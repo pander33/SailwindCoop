@@ -357,6 +357,8 @@ namespace SailwindCoop.Net
         /// </summary>
         public static bool AcceptOnWorldServer(MsgType type, bool senderHandshaked, bool senderIsBubbleLeader)
         {
+            if (type == MsgType.ClientWorldLoaded || type == MsgType.PauseRequest)
+                return false;
             if (type == MsgType.MissionReward)
                 return senderHandshaked;
             if (type == MsgType.GameplayNotice)

@@ -54,6 +54,27 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        /// <summary>
+        /// Unified factory shared by live startup recovery and read-only offline world inspection.
+        /// Binds <see cref="EconomyEngine"/> and <see cref="ModStateStore"/> onto one transaction lock
+        /// and replay router so live and offline replay always produce identical state.
+        /// </summary>
+        public static WalTransactionService CreateStandardReplayRouter(
+            WorldDatabase db,
+            WalJournal wal,
+            ReceiptCache receipts,
+            EconomyEngine economy,
+            ModStateStore modApi,
+            bool readOnlyMode = false)
+        {
+            var walTx = new WalTransactionService(db, wal, receipts, readOnlyMode);
+            if (economy != null)
+                economy.BindTransactionService(walTx);
+            if (modApi != null)
+                modApi.BindTransactionService(walTx);
+            return walTx;
+        }
+
         public bool IsReadOnly { get; }
         public WorldDatabase Database => _db;
         public WalJournal Wal => _wal;

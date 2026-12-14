@@ -48,8 +48,8 @@ namespace SailwindCoop.Runtime
         private const float BackY = -0.83f;
 
         private const float LabelX = -0.84f;
-        private const float GeneralTopY = 0.92f;
-        private const float GeneralStepY = 0.186f;
+        private const float GeneralTopY = 0.96f;
+        private const float GeneralStepY = 0.160f;
         private const float AudioTopY = 0.96f;
         private const float AudioStepY = 0.163f;
 
@@ -117,6 +117,8 @@ namespace SailwindCoop.Runtime
         private TextMesh _reconnectText;
         private CoopMenuButton _warningsBtn;
         private TextMesh _warningsText;
+        private CoopMenuButton _hostModeBtn;
+        private TextMesh _hostModeText;
 
         // Audio tab rows
         private AudioRowView[] _audioRows;
@@ -282,27 +284,31 @@ namespace SailwindCoop.Runtime
         private void BuildGeneralTab(Transform kit, Transform parent, GameObject rowSource)
         {
             CreateSettingRow(kit, parent, rowSource, "name", "Player name",
-                GeneralTopY - GeneralStepY * 0, 0.0138f, 0.38f, 0.92f, 0.175f, 0.0130f,
+                GeneralTopY - GeneralStepY * 0, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnPlayerNamePressed, out _nameBtn, out _nameText);
 
             CreateSettingRow(kit, parent, rowSource, "avatar", "Avatar",
-                GeneralTopY - GeneralStepY * 1, 0.0138f, 0.38f, 0.92f, 0.175f, 0.0130f,
+                GeneralTopY - GeneralStepY * 1, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnAvatarPressed, out _avatarBtn, out _avatarText);
 
+            CreateSettingRow(kit, parent, rowSource, "host_mode", "Host mode",
+                GeneralTopY - GeneralStepY * 2, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
+                OnHostModePressed, out _hostModeBtn, out _hostModeText);
+
             CreateSettingRow(kit, parent, rowSource, "wallet", "Host money",
-                GeneralTopY - GeneralStepY * 2, 0.0138f, 0.38f, 0.92f, 0.175f, 0.0130f,
+                GeneralTopY - GeneralStepY * 3, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnWalletPressed, out _walletBtn, out _walletText);
 
             CreateSettingRow(kit, parent, rowSource, "slot", "Guest save slot",
-                GeneralTopY - GeneralStepY * 3, 0.0138f, 0.38f, 0.92f, 0.175f, 0.0130f,
+                GeneralTopY - GeneralStepY * 4, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnSaveSlotPressed, out _slotBtn, out _slotText);
 
             CreateSettingRow(kit, parent, rowSource, "reconnect", "Auto-reconnect",
-                GeneralTopY - GeneralStepY * 4, 0.0138f, 0.38f, 0.92f, 0.175f, 0.0130f,
+                GeneralTopY - GeneralStepY * 5, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnReconnectPressed, out _reconnectBtn, out _reconnectText);
 
             CreateSettingRow(kit, parent, rowSource, "warnings", "Link warnings",
-                GeneralTopY - GeneralStepY * 5, 0.0138f, 0.38f, 0.92f, 0.175f, 0.0130f,
+                GeneralTopY - GeneralStepY * 6, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnWarningsPressed, out _warningsBtn, out _warningsText);
         }
 
@@ -726,6 +732,34 @@ namespace SailwindCoop.Runtime
             Refresh();
         }
 
+        private void OnHostModePressed()
+        {
+            _typingName = false;
+            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
+            bool classic = Plugin.Cfg.IsClassicP2PHostMode;
+            bool steam = _window.SteamMode;
+            if (!classic && !steam)
+            {
+                _window.UseSteam(true);
+            }
+            else if (!classic && steam)
+            {
+                Plugin.Cfg.HostMode.Value = CoopConfig.HostModeClassicP2P;
+                _window.UseSteam(false);
+            }
+            else if (classic && !steam)
+            {
+                _window.UseSteam(true);
+            }
+            else
+            {
+                Plugin.Cfg.HostMode.Value = CoopConfig.HostModeMultiShip;
+                _window.UseSteam(false);
+            }
+            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
+            Refresh();
+        }
+
         private void OnSoundOcclusionPressed()
         {
             _typingName = false;
@@ -895,6 +929,12 @@ namespace SailwindCoop.Runtime
             }
 
             SetButton(_avatarBtn, _avatarText, Clip(AvatarCatalog.DisplayNameFor(AvatarCatalog.CurrentSelection), 20), _baseButtonColor, true);
+
+            bool canChangeHostMode = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting;
+            string hostModeLabel = Plugin.Cfg.IsClassicP2PHostMode
+                ? "Classic P2P (" + (_window.SteamMode ? "Steam" : "LAN") + ")"
+                : "Multi-ship (" + (_window.SteamMode ? "Steam" : "LAN") + ")";
+            SetButton(_hostModeBtn, _hostModeText, hostModeLabel, _baseButtonColor, canChangeHostMode);
 
             bool isClient = (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedActive;
             string walletLabel = isClient

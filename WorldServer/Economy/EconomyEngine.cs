@@ -97,6 +97,7 @@ namespace SailwindCoop.WorldServer
             _wal = wal ?? throw new ArgumentNullException(nameof(wal));
             _receipts = receipts ?? throw new ArgumentNullException(nameof(receipts));
             IsSingleCrewMode = isSingleCrewMode;
+            BindTransactionService(new WalTransactionService(_db, _wal, _receipts, readOnlyMode: false));
         }
 
         internal EconomyEngine(WorldDatabase db, ReceiptCache receipts, bool isSingleCrewMode, bool readOnlyMode)
@@ -107,6 +108,7 @@ namespace SailwindCoop.WorldServer
             _wal = null;
             _receipts = receipts ?? throw new ArgumentNullException(nameof(receipts));
             IsSingleCrewMode = isSingleCrewMode;
+            BindTransactionService(new WalTransactionService(_db, null, _receipts, readOnlyMode: true));
         }
 
         public int[] ResolveActiveWallet(PlayerRecord player, out CrewRecord sharedCrew)
@@ -349,66 +351,12 @@ namespace SailwindCoop.WorldServer
             byte[] resultPayload,
             Action<ulong> applyAction)
         {
-            if (WalTx != null)
-                return WalTx.CommitAndReceiptLocked(kind, playerId, requestGuid, nowUtcMs, facts, resultPayload, applyAction);
-
-            ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
-            uint nextRev = _db.DomainRevision + 1;
-
-            var walRec = new WalRecord
-            {
-                OperationId = nextOpId,
-                OpKind = (ushort)kind,
-                PlayerId = playerId,
-                ClientRequestGuid = requestGuid,
-                UtcMs = nowUtcMs,
-                Facts = facts,
-                Receipt = resultPayload ?? Array.Empty<byte>(),
-            };
-            _wal.Append(walRec);
-
-            applyAction(nextOpId);
-
-            var receiptRec = new OperationReceiptRecord
-            {
-                OperationId = nextOpId,
-                PlayerId = playerId,
-                ClientRequestGuid = requestGuid,
-                OpKind = (ushort)kind,
-                Status = (byte)OperationReceiptStatus.Applied,
-                DomainRevision = nextRev,
-                UtcMs = nowUtcMs,
-                ResultPayload = resultPayload ?? Array.Empty<byte>(),
-            };
-            _receipts.Add(receiptRec);
-
-            return new OperationReceiptMsg
-            {
-                OperationId = receiptRec.OperationId,
-                ClientRequestGuid = receiptRec.ClientRequestGuid,
-                Status = (byte)OperationReceiptStatus.Applied,
-                DomainRevision = receiptRec.DomainRevision,
-                ResultPayload = receiptRec.ResultPayload,
-            };
+            return WalTx.CommitAndReceiptLocked(kind, playerId, requestGuid, nowUtcMs, facts, resultPayload, applyAction);
         }
 
         private bool TryGetCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg msg)
         {
-            if (WalTx != null)
-                return WalTx.TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out msg);
-
-            msg = null;
-            if (!_receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
-                return false;
-            msg = new OperationReceiptMsg
-            {
-                OperationId = rec.OperationId,
-                ClientRequestGuid = rec.ClientRequestGuid,
-                Status = (byte)OperationReceiptStatus.DuplicateCached,
-                DomainRevision = rec.DomainRevision,
-                ResultPayload = rec.ResultPayload ?? Array.Empty<byte>(),
-            };
-            return true;
+            return WalTx.TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out msg);
         }
 
         private OperationReceiptMsg RejectedReceipt(Guid requestGuid, OperationReceiptStatus status, string message)

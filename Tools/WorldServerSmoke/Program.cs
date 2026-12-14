@@ -11998,6 +11998,43 @@ internal static partial class Program
             catch (UnauthorizedAccessException) { adsBlocked = true; }
             Assert(adsBlocked, "IPluginStorageService must block colon/ADS file names");
 
+            // PacketDispatcher completeness guard: every MsgType accepted by MessageDirection.AcceptOnWorldServer
+            // must be covered by fast-path, dual-role/bubble relay, ServerModCompatCoordinator, or a registered PacketDispatcher handler.
+            var unhandledAccepted = new List<MsgType>();
+            foreach (MsgType mt in Enum.GetValues(typeof(MsgType)))
+            {
+                bool accepted = MessageDirection.AcceptOnWorldServer(mt, false, false) ||
+                                MessageDirection.AcceptOnWorldServer(mt, true, false) ||
+                                MessageDirection.AcceptOnWorldServer(mt, true, true);
+                if (!accepted) continue;
+                bool isPersonalBroadcast =
+                    mt == MsgType.PlayerState ||
+                    mt == MsgType.BeltState ||
+                    mt == MsgType.PlayerSound ||
+                    mt == MsgType.ChartCursor ||
+                    mt == MsgType.CrewNote;
+                bool handled =
+                    mt == MsgType.Hello || // Explicitly rejected at pre-gate with ProtocolMismatch
+                    mt == MsgType.VoiceData ||
+                    mt == MsgType.RadioAudio ||
+                    mt == MsgType.FarBoatState ||
+                    mt == MsgType.ControlEvent ||
+                    mt == MsgType.PumpStroke ||
+                    mt == MsgType.ItemRequest ||
+                    mt == MsgType.BubbleControlEnvelope ||
+                    MessageDirection.IsBubbleLeaderRequest(mt) ||
+                    (MessageDirection.IsBubbleBroadcastState(mt) && !isPersonalBroadcast && mt != MsgType.MissionReward) ||
+                    ServerModCompatCoordinator.IsHandledMsgType(mt) ||
+                    host.Dispatcher.IsDecodedRegistered(mt) ||
+                    host.Dispatcher.IsRawRegistered(mt);
+                if (!handled)
+                    unhandledAccepted.Add(mt);
+            }
+            Assert(unhandledAccepted.Count == 0,
+                "MessageDirection.AcceptOnWorldServer accepts unhandled MsgType(s): " + string.Join(", ", unhandledAccepted));
+            Assert(host.Dispatcher.DecodedHandlerCount >= 40,
+                "Expected >= 40 decoded PacketDispatcher handlers from IServerPacketRegistrar domain services (got " + host.Dispatcher.DecodedHandlerCount + ")");
+
             // Server endpoints advertisement in ModStateStore (zero protocol change)
             Assert(host.ModApi.TryGetGlobal(WorldServerHost.SystemServerEndpointsModId, WorldServerHost.SystemServerEndpointsKeyId, out byte[] epBytes, out _),
                 "Active server endpoints advertisement missing from ModStateStore");
@@ -12163,10 +12200,29 @@ internal static partial class Program
             // Private sidecar persistence
             Assert(host.Database.Sidecars.ContainsKey("plugin:com.smoke.v4provider:cfg"), "Plugin sidecar missing from WorldDatabase.Sidecars");
 
-            // WorldPausedChangedEvent
+            // WorldPausedChangedEvent + Session lock toggle (Stage 5 EmbeddedHost admission control)
             provider.Ctx.Control.SetPaused(true);
             provider.Ctx.Control.SetPaused(false);
             Assert(provider.PauseEvents >= 2, "WorldPausedChangedEvent did not fire on pause toggles");
+            host.SetSessionLocked(true);
+            Assert(host.IsSessionLocked, "SetSessionLocked(true) did not set IsSessionLocked");
+            int countBeforeLockedPeer = host.ConnectedPeerCount;
+            host.OnPeerConnected(9991u, "203.0.113.10:55555");
+            host.OnPeerConnected(9992u, "127.0.0.1.evil.com:55555");
+            host.OnPeerConnected(9993u, "localhost.evil.com:55555");
+            Assert(host.ConnectedPeerCount == countBeforeLockedPeer,
+                "Locked WorldServerHost must reject remote and prefix-spoofed peers on OnPeerConnected");
+            Assert(WorldServerHost.IsLoopbackEndpoint("127.0.0.1:7777") &&
+                   WorldServerHost.IsLoopbackEndpoint("[::1]:7777") &&
+                   WorldServerHost.IsLoopbackEndpoint("[::ffff:127.0.0.1]:7777") &&
+                   WorldServerHost.IsLoopbackEndpoint("inproc:local") &&
+                   !WorldServerHost.IsLoopbackEndpoint("127.0.0.1.evil.com:7777") &&
+                   !WorldServerHost.IsLoopbackEndpoint("localhost.evil.com:7777"),
+                "IsLoopbackEndpoint classification failed");
+            VesselSpawnPlan portPlan = host.VesselService.PlanPurchaseSpawn(999, 20, Vector3.zero, Quaternion.identity);
+            Assert(portPlan.RealPos != Vector3.zero, "VesselService.PlanPurchaseSpawn did not resolve portIndex when requestedPos is zero");
+            host.SetSessionLocked(false);
+            Assert(!host.IsSessionLocked, "SetSessionLocked(false) did not clear IsSessionLocked");
 
             // Scheduler timer + EnqueueMainThread + WorldDayChanged + CheckpointWritten events
             host.Database.TimeOfDay = 23.999f;
@@ -12258,9 +12314,8 @@ internal static partial class Program
         {
             var replayDb = WorldDatabase.CreateDefault(cfg.WorldId);
             var replayReceipts = new ReceiptCache(64, 1);
-            var replayWalTx = new WalTransactionService(replayDb, null, replayReceipts, readOnlyMode: true);
             var replayEcon = new EconomyEngine(replayDb, replayReceipts, false, readOnlyMode: true);
-            replayEcon.BindTransactionService(replayWalTx);
+            var replayWalTx = WalTransactionService.CreateStandardReplayRouter(replayDb, null, replayReceipts, replayEcon, modApi: null, readOnlyMode: true);
             var replayHandler = new SmokeCustomWalHandler();
             replayWalTx.RegisterReplayHandler(replayHandler);
             bool readOnlyBlocked = false;

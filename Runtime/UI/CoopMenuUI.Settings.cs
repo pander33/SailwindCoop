@@ -239,6 +239,26 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.ConnectionIndicator.Value = !_viewConnIndicator;
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Host mode", _text, GUILayout.Width(104f));
+            bool classicP2P = Plugin.Cfg.IsClassicP2PHostMode;
+            GUI.enabled = _mode == Mode.Offline;
+            if (GUILayout.Button(classicP2P ? "Classic P2P" : "Multi-ship", classicP2P ? _tab : _tabOn,
+                                 GUILayout.Width(116f), GUILayout.Height(24f)))
+                Plugin.Cfg.HostMode.Value = classicP2P ? CoopConfig.HostModeMultiShip : CoopConfig.HostModeClassicP2P;
+            GUI.enabled = true;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
+            GUILayout.Space(3f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Auto-sync save", _text, GUILayout.Width(104f));
+            bool autoSync = Plugin.Cfg.AutoSyncEmbeddedWorldOnStop.Value;
+            if (GUILayout.Button(autoSync ? "ON" : "off", autoSync ? _tabOn : _tab,
+                                 GUILayout.Width(72f), GUILayout.Height(24f)))
+                Plugin.Cfg.AutoSyncEmbeddedWorldOnStop.Value = !autoSync;
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
             DrawVoiceSettings();

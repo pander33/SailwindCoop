@@ -111,6 +111,13 @@ namespace SailwindCoop.WorldServer
         public int ActiveBubbleCount => Clusterer.CurrentBubbles.Count;
         public bool IsPaused => _paused;
         public bool IsDraining => _draining;
+        public bool IsSessionLocked { get; private set; }
+        public void SetSessionLocked(bool locked)
+        {
+            if (IsSessionLocked == locked) return;
+            IsSessionLocked = locked;
+            EmitLog(locked ? "Session locked: new remote peers will be rejected." : "Session opened: accepting new peers.");
+        }
         public long ReplayedWalRecords { get; private set; }
         private readonly bool _offlineMaintenanceMode;
         public string WorldBootstrapOrigin { get; private set; } = "loaded";

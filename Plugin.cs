@@ -133,6 +133,14 @@ namespace SailwindCoop
         public readonly ConfigEntry<int> CoopSaveSlot;
         public readonly ConfigEntry<bool> ForceHostSaveOnJoin;
         public readonly ConfigEntry<bool> PauseHostOnJoin;
+        public readonly ConfigEntry<bool> AutoSyncEmbeddedWorldOnStop;
+        public readonly ConfigEntry<string> HostMode;
+
+        public const string HostModeMultiShip = "MultiShip";
+        public const string HostModeClassicP2P = "ClassicP2P";
+
+        public bool IsClassicP2PHostMode =>
+            string.Equals((HostMode?.Value ?? "").Trim(), HostModeClassicP2P, System.StringComparison.OrdinalIgnoreCase);
 
         // Mod sharing (the host lists its mods before the world transfer; a client may download them).
         // The download entries do not exist in the Thunderstore edition: the feature is absent.
@@ -226,6 +234,8 @@ namespace SailwindCoop
             CoopSaveSlot = c.Bind("Save", "CoopSaveSlot", Runtime.CoopSettingsLogic.DedicatedCoopSaveSlot, "Save slot (0..6) where the client writes the received host world and loads from it. 6 (default) = dedicated hidden Co-op slot (slot6.save, never overwrites single-player slots 0..5). 0..5 = vanilla save slots 1..6 (WARNING: overwrites that local save). Join from the main menu.");
             ForceHostSaveOnJoin = c.Bind("Save", "ForceHostSaveOnJoin", true, "When a client joins, the host makes a fresh save so the client receives the current world (economy/objects/position). Disable to send the latest autosave without forcing a save.");
             PauseHostOnJoin = c.Bind("Save", "PauseHostOnJoin", true, "While the client loads the host world, the host world is paused (timeScale=0, like the settings menu) so items/anchor/moorings/waves match the snapshot on the client. The pause is lifted when the client reports loaded, disconnects, or after a 120 s timeout.");
+            AutoSyncEmbeddedWorldOnStop = c.Bind("Save", "AutoSyncEmbeddedWorldOnStop", true, "Automatically sync hosted multi-ship world progress back to your vanilla slot*.save when stopping the embedded server or leaving the game.");
+            HostMode = c.Bind("Coop", "HostMode", HostModeMultiShip, "Default engine used when pressing 'Host this world': MultiShip (default, embedded multi-boat WorldServer) or ClassicP2P (legacy single-boat P2P host).");
 
 #if !THUNDERSTORE
             ShareMods = c.Bind("Mods", "ShareMods", true, "Host: let joining players download the mods they lack straight from this PC. On by default; toggle it in the co-op menu (F8 -> Mods -> Sharing). When off, joining players are still told which of your mods they are missing, but must install them themselves. Share only mods whose authors allow redistribution.");

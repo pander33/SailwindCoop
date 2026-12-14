@@ -189,10 +189,26 @@ namespace SailwindCoop.Sync
                 msg.Kind == (byte)NetObjKind.Item && msg.InstanceId > 0 && fromPeer != null &&
                 SessionGateway.IsServerPushInDedicated(_net, fromPeer))
             {
+                ClientItemLedger restoreLedger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+                if (restoreLedger != null && !restoreLedger.TryAcceptSnapshot(
+                    (uint)msg.InstanceId,
+                    msg.Revision,
+                    msg.BoatIndex,
+                    (uint)Math.Max(0, msg.CrateId),
+                    isBaseline: true,
+                    explicitRestore: true))
+                    return;
+                _tombstones.Remove(msg.InstanceId);
                 QueueRestoredItem(msg);
                 return;
             }
             if (!SessionGateway.IsBubbleMember(_net) || msg.Kind != (byte)NetObjKind.Item) return;
+            if (SessionGateway.IsDedicatedPlaying && msg.InstanceId > 0 && !msg.IsBaselineItem)
+            {
+                ClientItemLedger ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+                if (ledger != null && ledger.IsTombstoned((uint)msg.InstanceId))
+                    return;
+            }
             if (TryDeferCargoTradeSpawn(msg)) return;
             if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
             uint myNetId = SessionGateway.LocalNetId(_net);
@@ -271,6 +287,8 @@ namespace SailwindCoop.Sync
                 _restoringItems.Remove(msg.InstanceId);
                 ItemOwnership.Forget((uint)msg.InstanceId);
                 MissionSync.Instance?.ForgetCrossCrewCargo(msg.InstanceId);
+                if (SessionGateway.IsDedicatedPlaying)
+                    Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger?.MarkTombstone((uint)msg.InstanceId);
             }
             // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
             if (msg.InstanceId == 0)

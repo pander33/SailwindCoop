@@ -103,11 +103,9 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < checkpointReceipts.Count; i++)
                 receipts.Add(checkpointReceipts[i]);
 
-            var walTx = new WalTransactionService(loadedDb, null, receipts, readOnlyMode: true);
             var economy = new EconomyEngine(loadedDb, receipts, effectiveCfg.IsSingleCrewMode, readOnlyMode: true);
-            economy.BindTransactionService(walTx);
             var modApi = new ModStateStore(loadedDb, economy, null, receipts, effectiveCfg, null);
-            modApi.BindTransactionService(walTx);
+            var walTx = WalTransactionService.CreateStandardReplayRouter(loadedDb, null, receipts, economy, modApi, readOnlyMode: true);
             var identity = new IdentityStore(effectiveCfg);
 
             List<WalRecord> replayRecords;

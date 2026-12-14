@@ -1,339 +1,32 @@
 using System;
 using System.Collections.Generic;
-using LiteNetLib;
 using SailwindCoop.Net;
-using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
     /// <summary>
-    /// Domain service facade over vessel lifecycle, spawning, recovery, and storage operations.
-    /// Enforces server-thread affinity for authoritative mutations.
+    /// Domain service owning bubble clustering, spatial queries, checkpoints, and vessel handovers.
     /// </summary>
-    public sealed class VesselDomainService
-    {
-        private readonly WorldServerHost _host;
-
-        public VesselDomainService(WorldServerHost host)
-        {
-            _host = host ?? throw new ArgumentNullException(nameof(host));
-        }
-
-        public IReadOnlyList<VesselRecord> GetAllVessels(bool includeStored = false)
-        {
-            lock (_host.WalTx.SyncRoot)
-            {
-                var list = new List<VesselRecord>(_host.Database.Vessels.Count);
-                foreach (VesselRecord v in _host.Database.Vessels.Values)
-                {
-                    if (v == null) continue;
-                    if (!includeStored && v.IsStored) continue;
-                    list.Add(v);
-                }
-                return list;
-            }
-        }
-
-        public bool TryGetVessel(Guid vesselId, out VesselRecord vessel)
-        {
-            lock (_host.WalTx.SyncRoot)
-                return _host.Database.Vessels.TryGetValue(vesselId, out vessel) && vessel != null;
-        }
-
-        public bool TryGetVesselByBoatIndex(ushort boatIndex, out VesselRecord vessel)
-        {
-            lock (_host.WalTx.SyncRoot)
-                return _host.Database.TryGetVesselByBoatIndex(boatIndex, out vessel) && vessel != null;
-        }
-
-        public VesselSpawnPlan PlanStarterSpawn(int region, int prefabIndex = 10)
-            => VesselSpawnService.PlanStarterSpawn(_host.Database, region, prefabIndex, _host.Ports);
-
-        public VesselSpawnPlan PlanPurchaseSpawn(int portIndex, int prefabIndex, Vector3 requestedPos, Quaternion requestedRot)
-            => VesselSpawnService.PlanPurchaseSpawn(_host.Database, prefabIndex, portIndex, requestedPos, requestedRot, _host.Ports, _host.VesselCatalog);
-
-        public bool RenameVessel(Guid actorPlayerId, Guid crewId, ushort boatIndex, string customName, bool bypassLeaderCheck, out VesselRecord renamed, out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(RenameVessel));
-            Guid targetVesselId = Guid.Empty;
-            if (boatIndex > 0)
-            {
-                lock (_host.WalTx.SyncRoot)
-                {
-                    if (crewId != Guid.Empty && _host.Database.Vessels.ContainsKey(crewId))
-                    {
-                        targetVesselId = crewId;
-                    }
-                    else if (!bypassLeaderCheck && crewId != Guid.Empty && !_host.Economy.IsSingleCrewMode &&
-                             _host.Database.TryGetVesselByBoatIndex(boatIndex, out VesselRecord byBoat) &&
-                             byBoat != null && byBoat.OwnerCrewId != crewId)
-                    {
-                        renamed = null;
-                        error = "Your crew does not own this vessel.";
-                        return false;
-                    }
-                }
-            }
-            else
-            {
-                targetVesselId = crewId;
-            }
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            bool ok = _host.Economy.RenameCrewVessel(actorPlayerId, targetVesselId, boatIndex, customName, bypassLeaderCheck, nowMs, out renamed, out error);
-            if (ok && renamed != null)
-            {
-                _host.NotifyVesselMetadataChangedExternal(renamed, "renamed");
-            }
-            return ok;
-        }
-
-        public bool AssignVesselToCrew(ushort boatIndex, Guid targetCrewId, out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(AssignVesselToCrew));
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            bool ok = _host.Economy.AssignVesselToCrew(boatIndex, targetCrewId, nowMs, out error);
-            if (ok && _host.Database.TryGetVesselByBoatIndex(boatIndex, out VesselRecord assigned) && assigned != null)
-            {
-                _host.NotifyVesselMetadataChangedExternal(assigned, "reassigned");
-            }
-            return ok;
-        }
-
-        public int SweepIdleStarterBoats()
-        {
-            _host.Scheduler.AssertServerThread(nameof(SweepIdleStarterBoats));
-            return _host.SweepIdleStarterBoats(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), _host.ClockMs);
-        }
-
-        public Dictionary<string, object> RunVesselAdminAction(Dictionary<string, object> request)
-        {
-            _host.Scheduler.AssertServerThread(nameof(RunVesselAdminAction));
-            return _host.RunVesselAdmin(request);
-        }
-
-        /// <summary>
-        /// Single Write Path for programmatic / plugin vessel spawning:
-        /// unified port planning -> VesselSpawnPlanningEvent -> WAL commit ->
-        /// VesselLifecycleStateMsg -> clustering -> roster -> VesselLifecycleEvent.
-        /// </summary>
-        public bool SpawnVessel(
-            int prefabIndex,
-            int portIndex,
-            Guid ownerCrewId,
-            Guid ownerPlayerId,
-            Vector3 requestedPos,
-            Quaternion requestedRot,
-            out ushort boatIndex,
-            out Guid vesselId,
-            out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(SpawnVessel));
-            boatIndex = 0;
-            vesselId = Guid.Empty;
-
-            Vector3 reqPos = requestedPos;
-            if (reqPos == Vector3.zero && _host.Ports.TryGetPort(portIndex, out PortCatalogEntry port))
-                reqPos = new Vector3(port.X, 0f, port.Z);
-
-            VesselSpawnPlan plan = VesselSpawnService.PlanPurchaseSpawn(_host.Database, prefabIndex, 0, reqPos, requestedRot, _host.Ports, _host.VesselCatalog);
-            if (!_host.Economy.TryRunVesselSpawnPlanningHook(ref plan, prefabIndex, isStarterSpawn: false, out string denyReason))
-            {
-                error = string.IsNullOrEmpty(denyReason) ? "Vessel spawn denied." : denyReason;
-                return false;
-            }
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (!_host.Economy.PluginSpawnVessel(prefabIndex, ownerCrewId, ownerPlayerId, plan, nowMs, out VesselRecord spawned, out error))
-                return false;
-
-            boatIndex = spawned.BoatIndex;
-            vesselId = spawned.VesselId;
-            _host.PublishItemUpdateExternal(new VesselLifecycleStateMsg
-            {
-                Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
-                Succeeded = true,
-                BoatIndex = spawned.BoatIndex,
-                VesselId = spawned.VesselId,
-                OwnerCrewId = spawned.OwnerCrewId,
-                Manifest = _host.BuildVesselManifestExternal(spawned),
-            });
-            _host.StepClustering(_host.CurrentLogicMsExternal(), forceRun: true);
-            _host.BroadcastCrewRosterExternal();
-            _host.PublishVesselLifecycleEvent("spawned", spawned);
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Domain service facade over wallets, treasury, economy adjustments, and reputation.
-    /// </summary>
-    public sealed class EconomyDomainService
-    {
-        private readonly WorldServerHost _host;
-
-        public EconomyDomainService(WorldServerHost host)
-        {
-            _host = host ?? throw new ArgumentNullException(nameof(host));
-        }
-
-        public bool IsSingleCrewMode => _host.Economy.IsSingleCrewMode;
-        public ulong DomainRevision => _host.Database.DomainRevision;
-
-        public OperationReceiptMsg AdjustWallet(Guid playerId, int currencyRegion, int delta, bool allowDebt = false)
-        {
-            _host.Scheduler.AssertServerThread(nameof(AdjustWallet));
-            if (playerId == Guid.Empty)
-                throw new ArgumentException("PlayerId must not be empty.", nameof(playerId));
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            OperationReceiptMsg receipt = _host.Economy.ApplyWalletDeltaExplicit(
-                playerId,
-                Guid.NewGuid(),
-                currencyRegion,
-                delta,
-                allowDebt,
-                nowMs);
-            if ((OperationReceiptStatus)receipt.Status == OperationReceiptStatus.Applied)
-                _host.NotifyWalletChangedExternal(playerId);
-            return receipt;
-        }
-
-        public bool AdjustCrewTreasury(Guid crewId, int currencyRegion, int delta, bool allowDebt, out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(AdjustCrewTreasury));
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            bool ok = _host.Economy.AdjustCrewTreasuryExplicit(crewId, currencyRegion, delta, allowDebt, nowMs, out error);
-            if (ok) _host.NotifyCrewWalletChangedExternal(crewId);
-            return ok;
-        }
-
-        public bool CreateContract(
-            int originPortId,
-            int destinationPortId,
-            int goodPrefabIndex,
-            int goodCount,
-            int totalPrice,
-            int currencyIndex,
-            int dueDay,
-            Guid crewId,
-            out Guid contractId,
-            out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(CreateContract));
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            return _host.Economy.PluginCreateContract(
-                originPortId, destinationPortId, goodPrefabIndex, goodCount, totalPrice, currencyIndex, dueDay, crewId, nowMs,
-                out contractId, out error);
-        }
-
-        public bool CompleteContract(Guid contractId, out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(CompleteContract));
-            Guid crewId = Guid.Empty;
-            lock (_host.WalTx.SyncRoot)
-            {
-                if (_host.Database.Contracts.TryGetValue(contractId, out ContractRecord cr) && cr != null)
-                    crewId = cr.CrewId;
-            }
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            bool ok = _host.Economy.PluginCompleteContract(contractId, nowMs, out error);
-            if (ok && crewId != Guid.Empty)
-                _host.NotifyCrewWalletChangedExternal(crewId);
-            return ok;
-        }
-    }
-
-    /// <summary>
-    /// Domain service facade over world clock, pause control, and gameplay notices.
-    /// </summary>
-    public sealed class WorldEnvironmentDomainService
-    {
-        private readonly WorldServerHost _host;
-
-        public WorldEnvironmentDomainService(WorldServerHost host)
-        {
-            _host = host ?? throw new ArgumentNullException(nameof(host));
-        }
-
-        public bool IsPaused => _host.IsPaused;
-        public int GameDay => _host.Database.GameDay;
-        public float TimeOfDay => _host.Database.TimeOfDay;
-        public long ServerTick => _host.Database.ServerTick;
-
-        public void SetPaused(bool paused)
-        {
-            _host.Scheduler.AssertServerThread(nameof(SetPaused));
-            _host.ExecuteAdminCommand(paused ? "pause on" : "pause off");
-        }
-
-        public void SetTimeOfDay(float hours, int? gameDay = null)
-        {
-            _host.Scheduler.AssertServerThread(nameof(SetTimeOfDay));
-            if (float.IsNaN(hours) || float.IsInfinity(hours))
-                throw new ArgumentOutOfRangeException(nameof(hours));
-            float wrapped = hours % 24f;
-            if (wrapped < 0f) wrapped += 24f;
-            _host.Database.TimeOfDay = wrapped;
-            if (gameDay.HasValue && gameDay.Value >= 1)
-                _host.Database.GameDay = gameDay.Value;
-            _host.BroadcastWorldClockExternal();
-        }
-
-        public void SendNoticeToPlayer(uint targetNetId, GameplayNoticeKind kind, string text)
-        {
-            _host.Scheduler.AssertServerThread(nameof(SendNoticeToPlayer));
-            _host.SendGameplayNoticeExternal(targetNetId, 0u, kind, text);
-        }
-
-        public void BroadcastNotice(GameplayNoticeKind kind, string text, uint bubbleId = 0u)
-        {
-            _host.Scheduler.AssertServerThread(nameof(BroadcastNotice));
-            _host.SendGameplayNoticeExternal(0u, bubbleId, kind, text);
-        }
-    }
-
-    /// <summary>
-    /// Domain service facade over crews, membership queries, and social features.
-    /// </summary>
-    public sealed class CrewDomainService
-    {
-        private readonly WorldServerHost _host;
-
-        public CrewDomainService(WorldServerHost host)
-        {
-            _host = host ?? throw new ArgumentNullException(nameof(host));
-        }
-
-        public bool TryGetCrew(Guid crewId, out CrewRecord crew)
-        {
-            lock (_host.WalTx.SyncRoot)
-                return _host.Database.Crews.TryGetValue(crewId, out crew) && crew != null;
-        }
-
-        public bool TryGetPlayerCrew(Guid playerId, out CrewRecord crew)
-        {
-            lock (_host.WalTx.SyncRoot)
-            {
-                if (_host.Database.Players.TryGetValue(playerId, out PlayerRecord pr) &&
-                    pr != null && pr.CrewId != Guid.Empty &&
-                    _host.Database.Crews.TryGetValue(pr.CrewId, out crew) && crew != null)
-                {
-                    return true;
-                }
-                crew = null;
-                return false;
-            }
-        }
-    }
-
-    /// <summary>
-    /// Domain service facade over bubble clustering and spatial queries.
-    /// </summary>
-    public sealed class BubbleDomainService
+    public sealed class BubbleDomainService : IServerPacketRegistrar
     {
         private readonly WorldServerHost _host;
 
         public BubbleDomainService(WorldServerHost host)
         {
             _host = host ?? throw new ArgumentNullException(nameof(host));
+        }
+
+        public void RegisterHandlers(PacketDispatcher dispatcher)
+        {
+            if (dispatcher == null) return;
+            dispatcher.RegisterDecoded(MsgType.BubbleCheckpoint, (in PacketDispatchContext ctx) =>
+                _host.HandleBubbleCheckpointExternal(ctx.Session, (BubbleCheckpointMsg)ctx.Message));
+            dispatcher.RegisterDecoded(MsgType.GameplayNotice, (in PacketDispatchContext ctx) =>
+                _host.HandleGameplayNoticeExternal(ctx.Session, (GameplayNoticeMsg)ctx.Message));
+            dispatcher.RegisterDecoded(MsgType.VesselHandoverSnapshot, (in PacketDispatchContext ctx) =>
+                _host.HandleVesselHandoverSnapshotExternal(ctx.Session, (VesselHandoverSnapshotMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.VesselHandoverCommit, (in PacketDispatchContext ctx) =>
+                _host.HandleVesselHandoverCommitExternal(ctx.Session, (VesselHandoverCommitMsg)ctx.Message));
         }
 
         public int ActiveBubbleCount => _host.ActiveBubbleCount;
@@ -346,15 +39,22 @@ namespace SailwindCoop.WorldServer
     }
 
     /// <summary>
-    /// Domain service facade over player moderation (kick/ban/unban/whitelist/op).
+    /// Domain service owning player moderation (kick/ban/unban/whitelist/op) and admin envelopes.
     /// </summary>
-    public sealed class ModerationDomainService
+    public sealed class ModerationDomainService : IServerPacketRegistrar
     {
         private readonly WorldServerHost _host;
 
         public ModerationDomainService(WorldServerHost host)
         {
             _host = host ?? throw new ArgumentNullException(nameof(host));
+        }
+
+        public void RegisterHandlers(PacketDispatcher dispatcher)
+        {
+            if (dispatcher == null) return;
+            dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
+                _host.HandleAdminEnvelopeExternal(ctx.Session, (WorldAdminEnvelopeMsg)ctx.Message));
         }
 
         public void KickPeer(uint netId, string reason)
@@ -389,15 +89,40 @@ namespace SailwindCoop.WorldServer
     }
 
     /// <summary>
-    /// Domain service facade over peer authentication, join sessions, and online player lookups.
+    /// Domain service owning peer authentication, join handshake, template/catch-up flow, and session lifecycle packets.
     /// </summary>
-    public sealed class AuthAndJoinService
+    public sealed class AuthAndJoinService : IServerPacketRegistrar
     {
         private readonly WorldServerHost _host;
 
         public AuthAndJoinService(WorldServerHost host)
         {
             _host = host ?? throw new ArgumentNullException(nameof(host));
+        }
+
+        public void RegisterHandlers(PacketDispatcher dispatcher)
+        {
+            if (dispatcher == null) return;
+            dispatcher.RegisterDecoded(MsgType.HelloExt, (in PacketDispatchContext ctx) =>
+                _host.HandleHelloExtExternal(ctx.Session, (HelloExtMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.SpawnSelect, (in PacketDispatchContext ctx) =>
+                _host.HandleSpawnSelectExternal(ctx.Session, (SpawnSelectMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.ClientBootstrapReady, (in PacketDispatchContext ctx) =>
+                _host.HandleClientBootstrapReadyExternal(ctx.Session, (ClientBootstrapReadyMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.TemplateRequest, (in PacketDispatchContext ctx) =>
+                _host.HandleTemplateRequestExternal(ctx.Session, (TemplateRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.CatchUpAck, (in PacketDispatchContext ctx) =>
+                _host.HandleCatchUpAckExternal(ctx.Session, (CatchUpAckMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.TimeSync, (in PacketDispatchContext ctx) =>
+                _host.HandleTimeSyncExternal(ctx.Session, (TimeSyncMsg)ctx.Message));
+#if !THUNDERSTORE
+            dispatcher.RegisterDecoded(MsgType.ModFileRequest, (in PacketDispatchContext ctx) =>
+                _host.HandleModFileRequestExternal(ctx.Session, (ModFileRequestMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.ModSyncResult, (in PacketDispatchContext ctx) =>
+                _host.HandleModSyncResultExternal(ctx.Session, (ModSyncResultMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+#endif
+            dispatcher.RegisterDecoded(MsgType.Disconnect, (in PacketDispatchContext ctx) =>
+                _host.OnPeerDisconnected(ctx.Session.SessionId, "client-disconnect"));
         }
 
         public int ConnectedPeerCount => _host.Sessions.ConnectedCount;
@@ -417,151 +142,28 @@ namespace SailwindCoop.WorldServer
     }
 
     /// <summary>
-    /// Domain service facade over authoritative item queries and lifecycle mutations.
+    /// Domain service owning third-party ModApi packet routing and durable mod state writes.
     /// </summary>
-    public sealed class ItemDomainService
+    public sealed class ModPlatformDomainService : IServerPacketRegistrar
     {
         private readonly WorldServerHost _host;
 
-        public ItemDomainService(WorldServerHost host)
+        public ModPlatformDomainService(WorldServerHost host)
         {
             _host = host ?? throw new ArgumentNullException(nameof(host));
         }
 
-        public bool TryGetItem(uint itemId, out ItemRecord item)
+        public void RegisterHandlers(PacketDispatcher dispatcher)
         {
-            lock (_host.WalTx.SyncRoot)
-                return _host.Database.Items.TryGetValue(itemId, out item) && item != null;
-        }
-
-        public IReadOnlyList<ItemRecord> GetItemsOnVessel(Guid vesselId)
-        {
-            lock (_host.WalTx.SyncRoot)
-            {
-                var list = new List<ItemRecord>();
-                foreach (ItemRecord item in _host.Database.Items.Values)
-                {
-                    if (item == null || item.Placement == ItemPlacementKind.Tombstone) continue;
-                    if (item.VesselId == vesselId)
-                        list.Add(item);
-                }
-                return list;
-            }
-        }
-
-        /// <summary>
-        /// Single Write Path for spawning an authoritative item with scoped replication
-        /// (vessel bubble or parked-vessel restore queue, or horizontal shore radius).
-        /// </summary>
-        public bool SpawnItem(
-            int prefabIndex,
-            ItemPlacementKind placement,
-            Guid vesselId,
-            Vector3 pos,
-            Quaternion rot,
-            Guid ownerPlayerId,
-            Guid ownerCrewId,
-            out uint itemId,
-            out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(SpawnItem));
-            itemId = 0u;
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (!_host.Economy.PluginSpawnItem(
-                prefabIndex,
-                placement,
-                vesselId,
-                pos,
-                rot,
-                ownerPlayerId,
-                ownerCrewId,
-                nowMs,
-                out ItemRecord spawned,
-                out error))
-            {
-                return false;
-            }
-            itemId = spawned.ItemId;
-            ushort boatIdx = 0;
-            VesselRecord targetVessel = null;
-            if (spawned.VesselId != Guid.Empty &&
-                _host.Database.Vessels.TryGetValue(spawned.VesselId, out VesselRecord vr) &&
-                vr != null)
-            {
-                targetVessel = vr;
-                boatIdx = vr.BoatIndex;
-            }
-            _host.PublishScopedPluginItemSpawn(spawned, targetVessel, new SpawnObjectMsg
-            {
-                Kind = (byte)NetObjKind.Item,
-                IsSnapshot = true,
-                IsBaselineItem = true,
-                Attached = spawned.Placement == ItemPlacementKind.Fixture,
-                CargoPort = -1,
-                MissionIndex = spawned.MissionIndex,
-                InstanceId = (int)spawned.ItemId,
-                PrefabIndex = spawned.PrefabIndex,
-                Revision = spawned.ItemRevision,
-                Frame = boatIdx != 0 ? CoordFrame.Boat : CoordFrame.World,
-                BoatIndex = boatIdx,
-                Pos = spawned.LocalPos,
-                Rot = spawned.LocalRot,
-                Sold = true,
-                Health = spawned.Health,
-                Amount = spawned.Amount,
-            });
-            return true;
-        }
-
-        public bool DespawnItem(uint itemId, out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(DespawnItem));
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (!_host.Economy.PluginDespawnItem(itemId, nowMs, out error))
-                return false;
-            _host.PublishItemUpdateExternal(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)itemId });
-            return true;
-        }
-
-        public bool SetItemOwner(uint itemId, Guid ownerPlayerId, Guid ownerCrewId, ItemAccessMode mode, out string error)
-        {
-            _host.Scheduler.AssertServerThread(nameof(SetItemOwner));
-            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (!_host.Economy.PluginSetItemOwner(itemId, ownerPlayerId, ownerCrewId, mode, nowMs, out error))
-                return false;
-            _host.PublishItemUpdateExternal(new ItemOwnershipMsg
-            {
-                ItemId = itemId,
-                Mode = (byte)mode,
-                Owner = mode == ItemAccessMode.Crew ? ownerCrewId : ownerPlayerId,
-                MissionIndex = -1,
-            });
-            return true;
-        }
-    }
-
-    /// <summary>
-    /// Domain service facade over exclusive houses and owned property queries.
-    /// </summary>
-    public sealed class HouseDomainService
-    {
-        private readonly WorldServerHost _host;
-
-        public HouseDomainService(WorldServerHost host)
-        {
-            _host = host ?? throw new ArgumentNullException(nameof(host));
-        }
-
-        public IReadOnlyDictionary<ushort, Guid> GetOwnedHousesSnapshot()
-        {
-            lock (_host.WalTx.SyncRoot)
-                return new Dictionary<ushort, Guid>(_host.Database.OwnedHouses);
-        }
-
-        public bool TryGetHouseOwner(ushort houseSceneIndex, out Guid ownerCrewId)
-        {
-            lock (_host.WalTx.SyncRoot)
-                return _host.Database.OwnedHouses.TryGetValue(houseSceneIndex, out ownerCrewId) && ownerCrewId != Guid.Empty;
+            if (dispatcher == null) return;
+            dispatcher.RegisterDecoded(MsgType.ModPacketReliable, (in PacketDispatchContext ctx) =>
+                _host.HandleModPacketReliableExternal(ctx.Session, (ModPacketReliableMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.ModPacketUnreliable, (in PacketDispatchContext ctx) =>
+                _host.HandleModPacketUnreliableExternal(ctx.Session, (ModPacketUnreliableMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.ModStateWrite, (in PacketDispatchContext ctx) =>
+                _host.HandleModStateWriteExternal(ctx.Session, (ModStateWriteMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.ModStreamChunk, (in PacketDispatchContext ctx) =>
+                _host.HandleModStreamChunkExternal(ctx.Session, (ModStreamChunkMsg)ctx.Message, ctx.LogicNowMs));
         }
     }
 }

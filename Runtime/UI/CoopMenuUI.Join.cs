@@ -68,6 +68,10 @@ namespace SailwindCoop.Runtime
         internal bool ViewPasscodeWrong => _viewPasscodeWrong;
         internal string ViewConnectingText => _viewConnectingText;
         internal bool ViewIsBubbleHosting => _viewIsBubbleHosting;
+        internal bool ViewBubbleAcceptingClients => _viewBubbleAcceptingClients;
+        internal bool ViewBubbleSteamRelay => _viewBubbleSteamRelay;
+        internal ulong ViewBubbleSteamId => _viewBubbleSteamId;
+        internal bool ViewHasStandaloneBubbleWorld => _viewHasStandaloneBubbleWorld;
         internal bool ViewBubbleHasSourceSave => _viewBubbleHasSourceSave;
         internal int ViewClientSlot => _viewClientSlot;
         internal int ViewBubbleHostPort => _viewBubbleHostPort;
@@ -162,6 +166,15 @@ namespace SailwindCoop.Runtime
         }
 
         internal void HostWorld() => StartHost();
+        internal void StartStandaloneBubbleWorld(bool resetExistingWorld)
+        {
+            if (!TryApplyConnectionFields(out int port)) return;
+            bool useSteam = _steamMode && _steamReady;
+            _coop.StartStandaloneBubbleWorldSession(port, enableSteam: useSteam, resetExistingWorld: resetExistingWorld);
+            _status = _coop.IsBubbleHosting
+                ? "Standalone multi-ship world hosted"
+                : (string.IsNullOrEmpty(_coop.JoinFailure) ? "Starting standalone multi-ship world..." : "");
+        }
         internal void UseSteam(bool steam) => SetSteamMode(steam);
         internal void FriendsOnly(bool friendsOnly) => SetSteamFriendsOnly(friendsOnly);
         internal void SharedWallet(bool shared) => SetSharedWallet(shared);
@@ -181,8 +194,42 @@ namespace SailwindCoop.Runtime
 
         internal void ToggleAccepting()
         {
+            if (_coop.IsBubbleHosting && _coop.EmbeddedHost != null)
+            {
+                bool next = !_coop.EmbeddedHost.AcceptingClients;
+                _coop.EmbeddedHost.SetAcceptingClients(next);
+                _status = next ? "Session open" : "Session locked";
+                return;
+            }
             _net.SetAcceptingClients(!_net.AcceptingClients);
             _status = _net.AcceptingClients ? "Session open" : "Session locked";
+        }
+
+        internal void CycleBubbleAdmission()
+        {
+            if (!_coop.IsBubbleHosting || _coop.EmbeddedHost == null) return;
+            if (!_viewBubbleSteamRelay)
+            {
+                ToggleAccepting();
+                return;
+            }
+            // Cycle: Open (anyone) -> Friends only -> Locked -> Open (anyone)
+            if (!_coop.EmbeddedHost.AcceptingClients)
+            {
+                SetSteamFriendsOnly(false);
+                _coop.EmbeddedHost.SetAcceptingClients(true);
+                _status = "Session open: anyone can join";
+            }
+            else if (!_coop.EmbeddedHost.SteamFriendsOnly)
+            {
+                SetSteamFriendsOnly(true);
+                _status = "Session open: Steam friends only";
+            }
+            else
+            {
+                _coop.EmbeddedHost.SetAcceptingClients(false);
+                _status = "Session locked";
+            }
         }
 
         internal void EndSession(string status)
@@ -193,6 +240,20 @@ namespace SailwindCoop.Runtime
 
         internal void CopyHostAddress()
         {
+            if (_viewIsBubbleHosting)
+            {
+                if (_viewBubbleSteamRelay && _viewBubbleSteamId != 0UL)
+                {
+                    GUIUtility.systemCopyBuffer = "steam:" + _viewBubbleSteamId;
+                    _status = "Steam server address copied";
+                }
+                else
+                {
+                    GUIUtility.systemCopyBuffer = JoinPreferences.EndpointOf(_viewHostAddress);
+                    _status = "Server address copied";
+                }
+                return;
+            }
             if (_hostingOverSteam) { GUIUtility.systemCopyBuffer = _steamMyId.ToString(); _status = "Your Steam ID is in the clipboard"; }
             else { GUIUtility.systemCopyBuffer = JoinPreferences.EndpointOf(_viewHostAddress); _status = "LAN address copied"; }
         }
@@ -242,9 +303,11 @@ namespace SailwindCoop.Runtime
 
         private void SetSteamFriendsOnly(bool friendsOnly)
         {
-            if (_steamFriendsOnly == friendsOnly) return;
+            if (_steamFriendsOnly == friendsOnly && !(_coop.IsBubbleHosting && _coop.EmbeddedHost != null && _coop.EmbeddedHost.SteamFriendsOnly != friendsOnly))
+                return;
             Plugin.Cfg.SteamFriendsOnly.Value = friendsOnly;
             _net.SetSteamFriendsOnly(friendsOnly);   // a running Steam session follows at once
+            _coop.EmbeddedHost?.SetSteamFriendsOnly(friendsOnly);
             _status = friendsOnly ? "Hosting accepts Steam friends only; the LAN port is closed"
                                   : "Hosting accepts anyone: by Steam ID and on the LAN port";
         }

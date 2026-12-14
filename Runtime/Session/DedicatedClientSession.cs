@@ -160,6 +160,11 @@ namespace SailwindCoop.Runtime
             _inPlaceDisconnectedAt = disconnectedAt;
         }
 
+        internal CoopSessionContext AuthorityInternal => _authority;
+        internal CrestWaterSync CrestWaterInternal => _crestWater;
+        internal void RaiseGameMessageInternal(MsgType type, INetMessage msg, NetPeer peer)
+            => OnGameMessage?.Invoke(type, msg, peer);
+
         public DedicatedClientSession(CoopSessionContext authority, BoatSync boats, CrestWaterSync crestWater, NetClock clock = null)
         {
             _authority = authority ?? throw new ArgumentNullException(nameof(authority));
@@ -174,6 +179,11 @@ namespace SailwindCoop.Runtime
             WaveSlewer = new CrestPhaseSlewer();
             Modules = new DedicatedModuleRegistry(msg => Plugin.Logger?.LogWarning(msg));
             ItemLedger = new ClientItemLedger();
+
+            Modules.Register(new WaveSlewerDedicatedModule(this));
+            Modules.Register(new FarBoatsDedicatedModule(this));
+            Modules.Register(new HandoversDedicatedModule(this));
+            Modules.Register(new BubblesDedicatedModule(this));
         }
 
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
@@ -388,14 +398,10 @@ namespace SailwindCoop.Runtime
 
             if (dt > 0f)
             {
-                WaveSlewer.Tick(dt, _crestWater);
-                FarBoats.Tick(dt);
-                Handovers.Tick(dt, ServerTick);
                 Modules.TickFrame(dt);
 
                 if (State == DedicatedClientState.Playing)
                 {
-                    Bubbles.Tick(dt, ServerTick, Send);
                     _timeSyncTimer += dt;
                     if (_timeSyncTimer >= 1f)
                     {
@@ -526,6 +532,8 @@ namespace SailwindCoop.Runtime
                     {
                         if (b.Message is SpawnObjectMsg spPending && spPending.Kind == (byte)NetObjKind.Item && spPending.InstanceId > 0)
                             ItemLedger.TryAcceptSnapshot((uint)spPending.InstanceId, spPending.Revision, spPending.BoatIndex, (uint)Math.Max(0, spPending.CrateId), spPending.IsBaselineItem, explicitRestore: spPending.IsSnapshot && spPending.IsBaselineItem);
+                        else if (b.Message is DespawnObjectMsg dsoPending && dsoPending.Kind == (byte)NetObjKind.Item && dsoPending.InstanceId > 0)
+                            ItemLedger.MarkTombstone((uint)dsoPending.InstanceId);
                         OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
                     }
                 }
@@ -745,10 +753,6 @@ namespace SailwindCoop.Runtime
                 _inPlaceDisconnectedAt = 0.0;
                 if (!preserveHouseScene)
                     HouseOwnershipSync.Clear(resetScene: resetHouseScene);
-                Bubbles.Clear();
-                Handovers.Clear();
-                FarBoats.Clear();
-                WaveSlewer.Clear();
                 Modules.TeardownAll();
                 ItemLedger.Clear();
                 _boats?.Clear();
@@ -909,6 +913,9 @@ namespace SailwindCoop.Runtime
 
         private void HandleMessage(MsgType type, INetMessage msg, NetPeer peer)
         {
+            if (Modules.TryDispatchPacket(type, msg, peer))
+                return;
+
             switch (msg)
             {
                 case HelloExtAckMsg ack:
@@ -1084,6 +1091,8 @@ namespace SailwindCoop.Runtime
 
                 case ItemOwnershipMsg ownership when State != DedicatedClientState.LoadingBootstrap && State != DedicatedClientState.WaitingCatchUp:
                     ItemOwnership.Apply(ownership);
+                    if (ownership.ItemId > 0u)
+                        ItemLedger.TryUpdateOwnership(ownership.ItemId, ownership.Owner, ownership.Mode);
                     break;
                 case GameplayNoticeMsg inviteNotice when inviteNotice.Kind == GameplayNoticeKind.CrewInviteSent:
                     CoopBehaviour.Instance?.ShowToast(inviteNotice.Detail, 4f);
@@ -1144,8 +1153,32 @@ namespace SailwindCoop.Runtime
                     {
                         // Install once before catch-up, including embedded hosts that skip disk staging.
                         if (Bootstrap.LastBootstrap != null)
-                            foreach (var item in Bootstrap.LastBootstrap.Items)
-                                if (item.Placement != ItemPlacementKind.Tombstone) ItemOwnership.Seed(item);
+                        {
+                            ItemLedger.Clear();
+                            var boatByVesselId = new Dictionary<Guid, ushort>();
+                            if (Bootstrap.LastBootstrap.Vessels != null)
+                            {
+                                foreach (var v in Bootstrap.LastBootstrap.Vessels)
+                                    if (v != null && v.VesselId != Guid.Empty) boatByVesselId[v.VesselId] = v.BoatIndex;
+                            }
+                            if (Bootstrap.LastBootstrap.Items != null)
+                            {
+                                foreach (var item in Bootstrap.LastBootstrap.Items)
+                                {
+                                    if (item == null || item.ItemId == 0u) continue;
+                                    if (item.Placement == ItemPlacementKind.Tombstone)
+                                    {
+                                        ItemLedger.MarkTombstone(item.ItemId, item.ItemRevision);
+                                        continue;
+                                    }
+                                    ItemOwnership.Seed(item);
+                                    ushort itemBoat = item.VesselId != Guid.Empty && boatByVesselId.TryGetValue(item.VesselId, out ushort bi) ? bi : (ushort)0;
+                                    ItemLedger.TryAcceptSnapshot(item.ItemId, item.ItemRevision, itemBoat, item.ParentItemId, isBaseline: true, explicitRestore: true);
+                                    Guid ownerId = item.AccessMode == ItemAccessMode.Crew ? item.OwnerCrewId : item.OwnerPlayerId;
+                                    ItemLedger.TryUpdateOwnership(item.ItemId, ownerId, (byte)item.AccessMode);
+                                }
+                            }
+                        }
                         if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
                         {
                             DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
@@ -1170,48 +1203,6 @@ namespace SailwindCoop.Runtime
                         Stop("bootstrap-failed", failed: true);
                         OnDisconnected?.Invoke(LastError);
                     }
-                    break;
-
-                case BubbleAssignMsg assign:
-                    bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == AssignedNetId;
-                    if (Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true) || promoted)
-                        WaveSlewer.Clear();
-                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, AssignedNetId);
-                    Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
-                    break;
-
-                case BubblePrewarmMsg prewarm:
-                    Bubbles.RegisterPrewarmVessels(prewarm.IncomingVessels);
-                    if (prewarm.IncomingVessels == null ||
-                        prewarm.IncomingVessels.Length == 0 ||
-                        !_authority.HasBubbleAssignment ||
-                        !_authority.IsBubbleLeader ||
-                        (AssignedNetId != 0u && prewarm.TargetLeaderNetId == AssignedNetId))
-                    {
-                        WaveSlewer.Clear();
-                    }
-                    else if (prewarm.TargetLeaderNetId != 0u)
-                    {
-                        WaveSlewer.BeginPrewarm(prewarm);
-                    }
-                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubblePrewarm(prewarm.IncomingVessels);
-                    break;
-
-                case VesselHandoverFreezeMsg freeze:
-                    SailwindCoop.ModApi.ModApiRuntime.OnBeforeHandoverFreeze(freeze.BoatIndices);
-                    Handovers.OnFreeze(freeze, ServerTick, Send);
-                    break;
-
-                case VesselHandoverSnapshotMsg snap:
-                    Handovers.OnSnapshot(snap, Send);
-                    break;
-
-                case VesselHandoverCommitMsg commit:
-                    Handovers.OnCommit(commit);
-                    break;
-
-                case FarBoatStateMsg farBoat:
-                    FarBoats.OnFarBoatState(farBoat);
                     break;
 
                 case CatchUpBarrierMsg barrier:
@@ -1240,10 +1231,6 @@ namespace SailwindCoop.Runtime
                         NotifyWorldSceneLoaded();
                     else
                         OnWorldLoadRequested?.Invoke(_coopSlot, spawnGrant);
-                    break;
-
-                case RelayStampedEnvelopeMsg env:
-                    Bubbles.TryDispatchEnvelope(env, (innerType, innerMsg, _) => OnGameMessage?.Invoke(innerType, innerMsg, peer));
                     break;
 
                 case TimeSyncMsg tSync:
@@ -1320,13 +1307,14 @@ namespace SailwindCoop.Runtime
                     if (_authority.HasBubbleAssignment && !IsAcceptedBubblePeerMessage(msg))
                         break;
                     if (msg is SpawnObjectMsg sp && sp.Kind == (byte)NetObjKind.Item && sp.InstanceId > 0)
-                        ItemLedger.TryAcceptSnapshot((uint)sp.InstanceId, sp.Revision, sp.BoatIndex, (uint)Math.Max(0, sp.CrateId), sp.IsBaselineItem, explicitRestore: sp.IsSnapshot && sp.IsBaselineItem);
+                    {
+                        bool explicitRestore = sp.IsSnapshot && sp.IsBaselineItem;
+                        if (!ItemLedger.TryAcceptSnapshot((uint)sp.InstanceId, sp.Revision, sp.BoatIndex, (uint)Math.Max(0, sp.CrateId), sp.IsBaselineItem, explicitRestore: explicitRestore) &&
+                            explicitRestore)
+                            break;
+                    }
                     else if (msg is DespawnObjectMsg dso && dso.Kind == (byte)NetObjKind.Item && dso.InstanceId > 0)
                         ItemLedger.MarkTombstone((uint)dso.InstanceId);
-                    else if (msg is ItemOwnershipMsg own && own.ItemId > 0u)
-                        ItemLedger.TryUpdateOwnership(own.ItemId, own.Owner, own.Mode);
-                    if (Modules.TryDispatchPacket(type, msg, peer))
-                        break;
                     OnGameMessage?.Invoke(type, msg, peer);
                     break;
             }

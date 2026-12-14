@@ -100,6 +100,8 @@ namespace SailwindCoop.Runtime
         private readonly TeamMenu _teams = new TeamMenu();
         private bool _serversSubPageOpen;
         private int _serversPageIndex;
+        private bool _hostWorldSubPageOpen;
+        private bool _confirmResetStandaloneWorld;
         private bool _crewSubPageOpen;
         private int _crewPageIndex;
         private ushort _crewTransferBoatIndex;
@@ -570,6 +572,8 @@ namespace SailwindCoop.Runtime
             _teams.Cancel();
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
+            _hostWorldSubPageOpen = false;
+            _confirmResetStandaloneWorld = false;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1038,6 +1042,8 @@ namespace SailwindCoop.Runtime
             _teams.Cancel();
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
+            _hostWorldSubPageOpen = false;
+            _confirmResetStandaloneWorld = false;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1058,6 +1064,8 @@ namespace SailwindCoop.Runtime
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
             if (_typing) { _typing = false; Refresh(); return; }
+            if (_confirmResetStandaloneWorld) { _confirmResetStandaloneWorld = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
+            if (_hostWorldSubPageOpen) { _hostWorldSubPageOpen = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_serversSubPageOpen) { _serversSubPageOpen = false; _serversPageIndex = 0; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
             if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
@@ -1090,6 +1098,8 @@ namespace SailwindCoop.Runtime
             _teams.Cancel();
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
+            _hostWorldSubPageOpen = false;
+            _confirmResetStandaloneWorld = false;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1284,8 +1294,12 @@ namespace SailwindCoop.Runtime
             {
                 _serversSubPageOpen = false;
                 _serversPageIndex = 0;
+                _hostWorldSubPageOpen = false;
+                _confirmResetStandaloneWorld = false;
             }
-            if (mode != CoopMenuUI.Mode.Joined || !_window.ViewDedicatedPlaying)
+            bool canOpenCrewPage = _window.ViewDedicatedPlaying &&
+                (mode == CoopMenuUI.Mode.Joined || (mode == CoopMenuUI.Mode.Hosting && _window.ViewIsBubbleHosting));
+            if (!canOpenCrewPage)
             {
                 _teams.Cancel();
                 _crewSubPageOpen = false;
@@ -1923,13 +1937,49 @@ namespace SailwindCoop.Runtime
 #else
             bool canJoin = PatchHealth.Blocker == null && !_coop.LeavingWorld;
 #endif
-            primary = _typing ? new Entry("Join", JoinTyped, canJoin) : world ? HostThisWorld() : default(Entry);
+            primary = _typing
+                ? new Entry("Join", JoinTyped, canJoin)
+                : world
+                    ? HostThisWorld()
+                    : HostStandaloneWorldEntry(canJoin);
             if (PatchHealth.Blocker != null)
             {
                 _serversSubPageOpen = false;
+                _hostWorldSubPageOpen = false;
+                _confirmResetStandaloneWorld = false;
                 rows.Add(Network());
                 if (!_typing) rows.Add(SettingsEntry());
                 return "Co-op is unavailable: " + PatchHealth.Blocker;
+            }
+
+            if (!_typing && !world && _hostWorldSubPageOpen)
+            {
+                bool netReady = !_window.SteamMode || _window.SteamReady;
+                if (_confirmResetStandaloneWorld)
+                {
+                    rows.Add(new Entry("Yes, reset & start fresh", () =>
+                    {
+                        _confirmResetStandaloneWorld = false;
+                        _hostWorldSubPageOpen = false;
+                        _window.StartStandaloneBubbleWorld(resetExistingWorld: true);
+                    }, canJoin && netReady));
+                    primary = new Entry("Cancel", () => { _confirmResetStandaloneWorld = false; PlayUiSound(UISounds.buttonBack); Refresh(); });
+                    return "Reset your standalone hosted world?\nThis deletes the existing new-world save and creates a fresh multi-ship world.";
+                }
+                rows.Add(new Entry("Continue hosted world", () =>
+                {
+                    _hostWorldSubPageOpen = false;
+                    _window.StartStandaloneBubbleWorld(resetExistingWorld: false);
+                }, canJoin && netReady));
+                rows.Add(new Entry("Start fresh world", () =>
+                {
+                    PlayUiSound(UISounds.buttonClick);
+                    _confirmResetStandaloneWorld = true;
+                    Refresh();
+                }, canJoin && netReady));
+                rows.Add(Network());
+                primary = new Entry("Back", Back);
+                return "Standalone Multi-Ship World.\nContinue your saved world or start a fresh one.";
             }
 
             List<Entry> available = !_typing ? CollectAvailableServers(canJoin) : null;
@@ -1957,7 +2007,6 @@ namespace SailwindCoop.Runtime
             fixedRows.Add(_typing
                 ? new Entry("Join: " + Tail(field, RowWidth - 8) + caret, JoinTyped, canJoin)
                 : new Entry("Join by address / ID" + (shownField.Length > 0 && shownField != "this PC" ? ": " + shownField : ""), StartTyping, canJoin));
-            if (world) fixedRows.Add(Network());
             if (!_typing) fixedRows.Add(SettingsEntry());
 
             int room = Rows - fixedRows.Count;
@@ -2199,6 +2248,22 @@ namespace SailwindCoop.Runtime
             return false;
         }
 
+        private Entry HostStandaloneWorldEntry(bool canJoin)
+        {
+            bool netReady = !_window.SteamMode || _window.SteamReady;
+            if (_window.ViewHasStandaloneBubbleWorld)
+            {
+                return new Entry("Host world", () =>
+                {
+                    PlayUiSound(UISounds.buttonClick);
+                    _hostWorldSubPageOpen = true;
+                    _confirmResetStandaloneWorld = false;
+                    Refresh();
+                }, canJoin && netReady);
+            }
+            return new Entry("Host new world", () => _window.StartStandaloneBubbleWorld(resetExistingWorld: false), canJoin && netReady);
+        }
+
         private Entry HostThisWorld()
         {
             bool available = PatchHealth.Blocker == null && !_coop.LeavingWorld;
@@ -2212,14 +2277,24 @@ namespace SailwindCoop.Runtime
                 if (_crewSubPageOpen)
                     return BuildCrewSubPage(rows, out primary);
                 rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
-                rows.Add(new Entry("Copy address", _window.CopyHostAddress, _window.ViewHostAddress.Length > 0));
+                bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
+                rows.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
+                string accessLabel = !_window.ViewBubbleAcceptingClients
+                    ? "Access: Locked"
+                    : (_window.ViewBubbleSteamRelay
+                        ? (_window.SteamFriendsOnly ? "Access: Friends" : "Access: Open")
+                        : "Access: Open");
+                rows.Add(new Entry(accessLabel, _window.CycleBubbleAdmission));
                 rows.Add(_window.ViewBubbleHasSourceSave
                     ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
                     : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
                 rows.Add(SettingsEntry());
                 primary = new Entry("Stop server", RequestEndSessionConfirm);
-                return "Bubble World Server active on port " + _window.ViewBubbleHostPort + ".\n" +
-                       (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
+                string addrLine = _window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL
+                    ? ("Steam: steam:" + _window.ViewBubbleSteamId)
+                    : (_window.ViewHostAddress.Length > 0 ? "Address: " + _window.ViewHostAddress : _window.ViewBubbleHostSummary);
+                return "Multi-Ship Server on port " + _window.ViewBubbleHostPort +
+                       (_window.ViewBubbleAcceptingClients ? "." : " (locked).") + "\n" + addrLine;
             }
             rows.Add(new Entry(net.OverSteam ? "Copy my Steam ID" : "Copy address", _window.CopyHostAddress,
                                net.OverSteam || _window.ViewHostAddress.Length > 0));

@@ -192,6 +192,7 @@ namespace SailwindCoop.Runtime
         private bool _viewPasscodeWrong;
         private string _passcodeField = "";
         private bool _viewIsBubbleHosting;
+        private bool _viewBubbleAcceptingClients;
         private int _viewBubbleHostPort;
         private string _viewBubbleHostSummary = "";
         private string _viewLastAdminReply = "";
@@ -590,6 +591,7 @@ namespace SailwindCoop.Runtime
                 _viewOwnedBoats = Array.Empty<BoatCrewOwnerDto>();
             }
             _viewIsBubbleHosting = bubbleHosting;
+            _viewBubbleAcceptingClients = bubbleHosting && _coop.EmbeddedHost != null && _coop.EmbeddedHost.AcceptingClients;
             _viewBubbleHostPort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
             _viewBubbleHostSummary = _coop.BubbleHostSummary ?? "";
             _viewLastAdminReply = _coop.LastDedicatedAdminReply ?? "";
@@ -1273,7 +1275,16 @@ namespace SailwindCoop.Runtime
         private void StartHost()
         {
             if (!TryApplyConnectionFields(out int port)) return;
-            _coop.StartHostSession(port, _steamMode && _steamReady);
+            bool useSteam = _steamMode && _steamReady;
+            if (Plugin.Cfg == null || !Plugin.Cfg.IsClassicP2PHostMode)
+            {
+                _coop.StartEmbeddedBubbleHostSession(port, enableSteam: useSteam);
+                _status = _coop.IsBubbleHosting
+                    ? "Multi-ship world hosted"
+                    : (string.IsNullOrEmpty(_coop.JoinFailure) ? "Starting multi-ship world..." : "");
+                return;
+            }
+            _coop.StartHostSession(port, useSteam);
             // A refused start explains itself in the notice line.
             _status = _net.Role == Role.Host ? "Session opened" : "";
         }
@@ -1568,6 +1579,17 @@ namespace SailwindCoop.Runtime
             }
             if (_viewDedicatedSummary.Length > 0)
                 GUILayout.Label(_viewDedicatedSummary, _muted);
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(_viewBubbleAcceptingClients ? "Lock session" : "Open session", _smallButton, GUILayout.Width(116f), GUILayout.Height(22f)))
+                ToggleAccepting();
+            if (_viewBubbleSteamRelay)
+            {
+                if (GUILayout.Button(_steamFriendsOnly ? "Steam: Friends only" : "Steam: Anyone", _smallButton, GUILayout.Width(148f), GUILayout.Height(22f)))
+                    SetSteamFriendsOnly(!_steamFriendsOnly);
+            }
+            GUILayout.FlexibleSpace();
+            GUILayout.EndHorizontal();
             GUILayout.Space(4f);
             float half = Split(2);
             GUILayout.BeginHorizontal();

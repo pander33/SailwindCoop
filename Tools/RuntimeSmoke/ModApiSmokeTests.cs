@@ -21,6 +21,7 @@ internal static class ModApiSmokeTests
         test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 142, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
         test("Mono.Cecil architecture guards: WorldServer Unity-free, ServerContracts zero external deps, Pure Core policies clean", () => TestArchitectureFitnessGuards(findRepoRoot));
         test("Dedicated Pure Core: BoatClonePolicy slot/generation/showcase rules and ClientItemLedger monotonic/tombstone/restore rules", TestDedicatedPureCorePolicies);
+        test("DedicatedModuleRegistry: duplicate guard, packet router, fault isolation, and reverse teardown", () => TestDedicatedModuleRegistryLifecycleAndIsolation(tempRoot, findRepoRoot, resolveGameRoot));
         test("CoopModBridge.cs compiles with zero SailwindCoop ref via CSharpCodeProvider and runs Solo + Bound", () => TestZeroDependencyBridgeCompilationAndModes(tempRoot, findRepoRoot, resolveGameRoot));
     }
 
@@ -281,6 +282,146 @@ internal static class ModApiSmokeTests
             "Explicit server restore must clear tombstone and move item to restored boat");
         ledger.Clear();
         Assert(ledger.Count == 0, "ClientItemLedger.Clear failed");
+    }
+
+    private static void TestDedicatedModuleRegistryLifecycleAndIsolation(string tempRoot, Func<string> findRepoRoot, Func<string, string> resolveGameRoot)
+    {
+        string repoRoot = findRepoRoot();
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        Assert(File.Exists(pluginPath), "Missing SailwindCoop.dll: " + pluginPath);
+        string isoRoot = resolveGameRoot(repoRoot);
+        string managedDir = Path.Combine(isoRoot, "Sailwind_Data", "Managed");
+        string bepDir = Path.Combine(isoRoot, "BepInEx", "core");
+        string libsDir = Path.Combine(repoRoot, "libs");
+        string liteNetDll = Path.Combine(libsDir, "LiteNetLib.dll");
+
+        string src = @"using System;
+using System.Collections.Generic;
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+
+public static class DedicatedModuleRegistryProbe
+{
+    private sealed class TraceModule : DedicatedSyncModuleBase
+    {
+        private readonly string _id;
+        private readonly List<string> _log;
+        private readonly bool _throwOnHooks;
+        public int PacketsReceived;
+
+        public TraceModule(string id, List<string> log, bool throwOnHooks = false)
+        {
+            _id = id;
+            _log = log;
+            _throwOnHooks = throwOnHooks;
+        }
+
+        public override string ModuleId { get { return _id; } }
+
+        public override void RegisterPackets(DedicatedPacketRouter router)
+        {
+            if (_id == ""mod.a"")
+                router.Register(MsgType.FarBoatState, (m, p) => { PacketsReceived++; _log.Add(""pkt:"" + _id + "":"" + m.Type); });
+        }
+
+        public override void OnConnected() { _log.Add(""conn:"" + _id); if (_throwOnHooks) throw new InvalidOperationException(""boom-conn""); }
+        public override void OnWorldLoaded() { _log.Add(""load:"" + _id); if (_throwOnHooks) throw new InvalidOperationException(""boom-load""); }
+        public override void OnBubbleRoleChanged(uint b, bool l) { _log.Add(""role:"" + _id + "":"" + b + "":"" + l); if (_throwOnHooks) throw new InvalidOperationException(""boom-role""); }
+        public override void OnFrameTick(float dt) { _log.Add(""frame:"" + _id); if (_throwOnHooks) throw new InvalidOperationException(""boom-frame""); }
+        public override void OnFixedTick(float dt) { _log.Add(""fixed:"" + _id); if (_throwOnHooks) throw new InvalidOperationException(""boom-fixed""); }
+        public override void OnTeardown() { _log.Add(""down:"" + _id); if (_throwOnHooks) throw new InvalidOperationException(""boom-down""); }
+    }
+
+    public static int Main()
+    {
+        var log = new List<string>();
+        var errors = new List<string>();
+        var reg = new DedicatedModuleRegistry(err => errors.Add(err));
+        var mA = new TraceModule(""mod.a"", log, throwOnHooks: false);
+        var mFault = new TraceModule(""mod.fault"", log, throwOnHooks: true);
+        var mB = new TraceModule(""mod.b"", log, throwOnHooks: false);
+
+        reg.Register(mA);
+        reg.Register(mFault);
+        reg.Register(mB);
+        if (reg.Count != 3) throw new Exception(""Expected 3 modules"");
+
+        bool dupBlocked = false;
+        try { reg.Register(new TraceModule(""MOD.A"", log)); }
+        catch (InvalidOperationException) { dupBlocked = true; }
+        if (!dupBlocked) throw new Exception(""Duplicate ModuleId (case-insensitive) must throw"");
+
+        if (!reg.Router.IsRegistered(MsgType.FarBoatState)) throw new Exception(""Packet handler not registered"");
+        var fb = new FarBoatStateMsg { BoatIndex = 10 };
+        if (!reg.TryDispatchPacket(MsgType.FarBoatState, fb, null) || mA.PacketsReceived != 1)
+            throw new Exception(""TryDispatchPacket failed for registered type"");
+        if (reg.TryDispatchPacket(MsgType.TimeSync, new TimeSyncMsg(), null))
+            throw new Exception(""TryDispatchPacket returned true for unregistered type"");
+
+        reg.NotifyConnected();
+        reg.NotifyWorldLoaded();
+        reg.NotifyBubbleRoleChanged(42u, true);
+        reg.TickFrame(0.016f);
+        reg.TickFixed(0.02f);
+        reg.TeardownAll();
+
+        // Faulting middle module must not block mB on forward hooks or mA on reverse teardown
+        if (errors.Count != 6) throw new Exception(""Expected 6 isolated fault logs, got "" + errors.Count);
+        if (!log.Contains(""conn:mod.b"") || !log.Contains(""load:mod.b"") || !log.Contains(""role:mod.b:42:True"") ||
+            !log.Contains(""frame:mod.b"") || !log.Contains(""fixed:mod.b""))
+            throw new Exception(""Faulting module interrupted forward notification"");
+
+        int downB = log.IndexOf(""down:mod.b"");
+        int downFault = log.IndexOf(""down:mod.fault"");
+        int downA = log.IndexOf(""down:mod.a"");
+        if (!(downB >= 0 && downFault > downB && downA > downFault))
+            throw new Exception(""TeardownAll must run in reverse registration order even across faults"");
+        return 0;
+    }
+}";
+
+        string runDir = Path.Combine(tempRoot, "ded-mod-reg-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(runDir);
+        string outExe = Path.Combine(runDir, "DedicatedModuleRegistryProbe.exe");
+        File.Copy(pluginPath, Path.Combine(runDir, "SailwindCoop.dll"), true);
+        File.Copy(liteNetDll, Path.Combine(runDir, "LiteNetLib.dll"), true);
+        string netstandard = Path.Combine(managedDir, "netstandard.dll");
+        if (File.Exists(netstandard)) File.Copy(netstandard, Path.Combine(runDir, "netstandard.dll"), true);
+        string unityCore = Path.Combine(managedDir, "UnityEngine.CoreModule.dll");
+        if (File.Exists(unityCore)) File.Copy(unityCore, Path.Combine(runDir, "UnityEngine.CoreModule.dll"), true);
+
+        using (var provider = new CSharpCodeProvider())
+        {
+            var cp = new CompilerParameters
+            {
+                GenerateExecutable = true,
+                GenerateInMemory = false,
+                OutputAssembly = outExe,
+                TreatWarningsAsErrors = true,
+            };
+            cp.ReferencedAssemblies.Add("System.dll");
+            cp.ReferencedAssemblies.Add("System.Core.dll");
+            cp.ReferencedAssemblies.Add(pluginPath);
+            cp.ReferencedAssemblies.Add(liteNetDll);
+            if (File.Exists(netstandard)) cp.ReferencedAssemblies.Add(netstandard);
+
+            CompilerResults res = provider.CompileAssemblyFromSource(cp, src);
+            if (res.Errors.HasErrors)
+                throw new Exception("DedicatedModuleRegistryProbe compile failed:\n" + string.Join("\n", res.Errors.Cast<CompilerError>().Select(e => e.ToString())));
+        }
+
+        var setup = new AppDomainSetup { ApplicationBase = runDir };
+        AppDomain dom = AppDomain.CreateDomain("DedicatedModuleRegistryDomain", null, setup);
+        try
+        {
+            int rc = dom.ExecuteAssembly(outExe);
+            Assert(rc == 0, "DedicatedModuleRegistryProbe exited with " + rc);
+        }
+        finally
+        {
+            AppDomain.Unload(dom);
+        }
     }
 
     private static Dictionary<string, List<string>> CollectModApiSignatures(AssemblyDefinition asm)

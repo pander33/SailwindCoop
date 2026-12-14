@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using LiteNetLib;
@@ -20,6 +21,11 @@ namespace SailwindCoop.WorldServer
             if (_draining)
             {
                 _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
+                return;
+            }
+            if (IsSessionLocked && !IsLoopbackEndpoint(endpoint))
+            {
+                _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Session is locked by the host.");
                 return;
             }
 
@@ -47,6 +53,38 @@ namespace SailwindCoop.WorldServer
             };
             session.Routing.PeerSessionId = sessionId;
             _sessionsById[sessionId] = session;
+        }
+
+        internal static bool IsLoopbackEndpoint(string endpoint)
+        {
+            if (string.IsNullOrWhiteSpace(endpoint)) return false;
+            string s = endpoint.Trim();
+            if (s.StartsWith("inproc:", StringComparison.OrdinalIgnoreCase))
+                return true;
+            string host = s;
+            if (host.StartsWith("[", StringComparison.Ordinal))
+            {
+                int close = host.IndexOf(']');
+                if (close <= 1) return false;
+                host = host.Substring(1, close - 1);
+            }
+            else
+            {
+                int firstColon = host.IndexOf(':');
+                int lastColon = host.LastIndexOf(':');
+                if (firstColon > 0 && firstColon == lastColon)
+                    host = host.Substring(0, firstColon);
+            }
+            if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase))
+                return true;
+            if (IPAddress.TryParse(host, out IPAddress ip))
+            {
+                if (IPAddress.IsLoopback(ip))
+                    return true;
+                if (ip.IsIPv4MappedToIPv6 && IPAddress.IsLoopback(ip.MapToIPv4()))
+                    return true;
+            }
+            return false;
         }
 
         public void OnPeerDisconnected(uint sessionId, string reason)
@@ -231,9 +269,18 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            string authPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+            if (IsSessionLocked && !Identity.IsAdmin(playerId, authPubKeyHex))
+            {
+                EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) + ": session is locked by the host.");
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
             if (PluginHost != null && PluginHost.PluginCount > 0)
             {
-                string pubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
+                string pubKeyHex = authPubKeyHex;
                 ModHookVerdict authVerdict = PluginHost.EvaluateAuthenticating(new PeerAuthContext
                 {
                     SessionId = session.SessionId,
@@ -387,6 +434,12 @@ namespace SailwindCoop.WorldServer
             if (!Identity.IsAdmin(playerId, pubHex) && !Identity.IsWhitelisted(playerId, pubHex))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Player is not on the server allowlist.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            if (IsSessionLocked && !Identity.IsAdmin(playerId, pubHex))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Session is locked by the host.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }

@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         public CrewDomainService CrewService { get; private set; }
         public BubbleDomainService BubbleService { get; private set; }
         public ModerationDomainService ModerationService { get; private set; }
+        public ModPlatformDomainService ModPlatformService { get; private set; }
 
         private void InitializeCoreServices()
         {
@@ -34,11 +35,9 @@ namespace SailwindCoop.WorldServer
             Ports = new PortCatalogService(_worldDir, EmitLog);
             VesselCatalog = new VesselCatalogService(_worldDir, EmitLog);
             ItemCatalog = new ItemCatalogService(_worldDir, EmitLog);
-            WalTx = new WalTransactionService(Database, Wal, Receipts, readOnlyMode: false);
-            Economy.BindTransactionService(WalTx);
+            WalTx = WalTransactionService.CreateStandardReplayRouter(Database, Wal, Receipts, Economy, ModApi, readOnlyMode: false);
             Economy.Ports = Ports;
             Economy.VesselCatalog = VesselCatalog;
-            ModApi.BindTransactionService(WalTx);
             Replication = new ScopedReplicationService(Sessions, Clusterer, Database, _transport);
             Ports.BerthsChanged += BroadcastCustomBerths;
             Economy.EventBus = Events;
@@ -54,6 +53,7 @@ namespace SailwindCoop.WorldServer
             CrewService = new CrewDomainService(this);
             BubbleService = new BubbleDomainService(this);
             ModerationService = new ModerationDomainService(this);
+            ModPlatformService = new ModPlatformDomainService(this);
 
             Services.Register(this);
             Services.Register(Config);
@@ -91,6 +91,7 @@ namespace SailwindCoop.WorldServer
             Services.Register(CrewService);
             Services.Register(BubbleService);
             Services.Register(ModerationService);
+            Services.Register(ModPlatformService);
 
             RegisterCorePacketHandlers(Dispatcher);
         }
@@ -98,35 +99,20 @@ namespace SailwindCoop.WorldServer
         private void RegisterCorePacketHandlers(PacketDispatcher dispatcher)
         {
             if (dispatcher == null) return;
-            dispatcher.RegisterDecoded(MsgType.HelloExt, (in PacketDispatchContext ctx) =>
-                HandleHelloExt(ctx.Session, (HelloExtMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
-            dispatcher.RegisterDecoded(MsgType.SpawnSelect, (in PacketDispatchContext ctx) =>
-                HandleSpawnSelect(ctx.Session, (SpawnSelectMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
-            dispatcher.RegisterDecoded(MsgType.ClientBootstrapReady, (in PacketDispatchContext ctx) =>
-                HandleClientBootstrapReady(ctx.Session, (ClientBootstrapReadyMsg)ctx.Message, ctx.LogicNowMs));
-            dispatcher.RegisterDecoded(MsgType.CrewActionRequest, (in PacketDispatchContext ctx) =>
-                HandleCrewActionRequest(ctx.Session, (CrewActionRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
-            dispatcher.RegisterDecoded(MsgType.CrewMissionRequest, (in PacketDispatchContext ctx) =>
-                HandleCrewMissionRequest(ctx.Session, (CrewMissionRequestMsg)ctx.Message, ctx.WallNowMs));
-            dispatcher.RegisterDecoded(MsgType.MissionReward, (in PacketDispatchContext ctx) =>
-                HandleMissionReward(ctx.Session, (MissionRewardMsg)ctx.Message, ctx.WallNowMs));
-            dispatcher.RegisterDecoded(MsgType.VesselPurchaseOrHouseRequest, (in PacketDispatchContext ctx) =>
-                HandleVesselPurchaseOrHouseRequest(ctx.Session, (VesselPurchaseOrHouseRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
-            dispatcher.RegisterDecoded(MsgType.PlayerCharacterState, (in PacketDispatchContext ctx) =>
-                ApplyPlayerCharacterState(ctx.Session, (PlayerCharacterStateMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs, ignoreThrottle: false));
-            dispatcher.RegisterDecoded(MsgType.BubbleCheckpoint, (in PacketDispatchContext ctx) =>
-                HandleBubbleCheckpoint(ctx.Session, (BubbleCheckpointMsg)ctx.Message));
-            dispatcher.RegisterDecoded(MsgType.ShopRequest, (in PacketDispatchContext ctx) =>
+            IServerPacketRegistrar[] registrars =
             {
-                if (ctx.Session.Stage == PeerJoinStage.Playing)
-                    HandleShopRequest(ctx.Session, (ShopRequestMsg)ctx.Message, ctx.WallNowMs);
-            });
-            dispatcher.RegisterDecoded(MsgType.MarketQuery, (in PacketDispatchContext ctx) =>
-            {
-                if (ctx.Session.Stage != PeerJoinStage.Playing) return;
-                MarketSnapshotMsg mSnap = Economy.QueryMarket((MarketQueryMsg)ctx.Message);
-                _transport.SendToPeer(ctx.Session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, mSnap);
-            });
+                AuthService,
+                BubbleService,
+                VesselService,
+                EconomyService,
+                CrewService,
+                HouseService,
+                EnvironmentService,
+                ModerationService,
+                ModPlatformService,
+            };
+            for (int i = 0; i < registrars.Length; i++)
+                dispatcher.RegisterAll(registrars[i]);
         }
 
         internal void NotifyWalletChangedExternal(Guid playerId)

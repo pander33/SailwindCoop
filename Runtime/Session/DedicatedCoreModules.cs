@@ -1,0 +1,127 @@
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+
+namespace SailwindCoop.Runtime
+{
+    /// <summary>
+    /// Built-in <see cref="IDedicatedSyncModule"/> adapters wiring WaveSlewer, FarBoats,
+    /// Handovers, and Bubbles into <see cref="DedicatedModuleRegistry"/> for unified packet routing,
+    /// frame ticking, and reverse-order fault-isolated teardown.
+    /// </summary>
+    internal sealed class WaveSlewerDedicatedModule : DedicatedSyncModuleBase
+    {
+        private readonly DedicatedClientSession _session;
+
+        public WaveSlewerDedicatedModule(DedicatedClientSession session) => _session = session;
+        public override string ModuleId => "core.wave_slewer";
+
+        public override void OnFrameTick(float dt)
+            => _session.WaveSlewer.Tick(dt, _session.CrestWaterInternal);
+
+        public override void OnTeardown()
+            => _session.WaveSlewer.Clear();
+    }
+
+    internal sealed class FarBoatsDedicatedModule : DedicatedSyncModuleBase
+    {
+        private readonly DedicatedClientSession _session;
+
+        public FarBoatsDedicatedModule(DedicatedClientSession session) => _session = session;
+        public override string ModuleId => "core.far_boats";
+
+        public override void RegisterPackets(DedicatedPacketRouter router)
+        {
+            router.Register(MsgType.FarBoatState, (msg, _) =>
+                _session.FarBoats.OnFarBoatState((FarBoatStateMsg)msg));
+        }
+
+        public override void OnFrameTick(float dt)
+            => _session.FarBoats.Tick(dt);
+
+        public override void OnTeardown()
+            => _session.FarBoats.Clear();
+    }
+
+    internal sealed class HandoversDedicatedModule : DedicatedSyncModuleBase
+    {
+        private readonly DedicatedClientSession _session;
+
+        public HandoversDedicatedModule(DedicatedClientSession session) => _session = session;
+        public override string ModuleId => "core.handovers";
+
+        public override void RegisterPackets(DedicatedPacketRouter router)
+        {
+            router.Register(MsgType.VesselHandoverFreeze, (msg, _) =>
+            {
+                var freeze = (VesselHandoverFreezeMsg)msg;
+                SailwindCoop.ModApi.ModApiRuntime.OnBeforeHandoverFreeze(freeze.BoatIndices);
+                _session.Handovers.OnFreeze(freeze, _session.ServerTick, _session.Send);
+            });
+            router.Register(MsgType.VesselHandoverSnapshot, (msg, _) =>
+                _session.Handovers.OnSnapshot((VesselHandoverSnapshotMsg)msg, _session.Send));
+            router.Register(MsgType.VesselHandoverCommit, (msg, _) =>
+                _session.Handovers.OnCommit((VesselHandoverCommitMsg)msg));
+        }
+
+        public override void OnFrameTick(float dt)
+            => _session.Handovers.Tick(dt, _session.ServerTick);
+
+        public override void OnTeardown()
+            => _session.Handovers.Clear();
+    }
+
+    internal sealed class BubblesDedicatedModule : DedicatedSyncModuleBase
+    {
+        private readonly DedicatedClientSession _session;
+
+        public BubblesDedicatedModule(DedicatedClientSession session) => _session = session;
+        public override string ModuleId => "core.bubbles";
+
+        public override void RegisterPackets(DedicatedPacketRouter router)
+        {
+            router.Register(MsgType.BubbleAssign, (msg, _) =>
+            {
+                var assign = (BubbleAssignMsg)msg;
+                bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
+                if (_session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true) || promoted)
+                    _session.WaveSlewer.Clear();
+                SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, _session.AssignedNetId);
+                _session.Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
+            });
+            router.Register(MsgType.BubblePrewarm, (msg, _) =>
+            {
+                var prewarm = (BubblePrewarmMsg)msg;
+                _session.Bubbles.RegisterPrewarmVessels(prewarm.IncomingVessels);
+                if (prewarm.IncomingVessels == null ||
+                    prewarm.IncomingVessels.Length == 0 ||
+                    !_session.AuthorityInternal.HasBubbleAssignment ||
+                    !_session.AuthorityInternal.IsBubbleLeader ||
+                    (_session.AssignedNetId != 0u && prewarm.TargetLeaderNetId == _session.AssignedNetId))
+                {
+                    _session.WaveSlewer.Clear();
+                }
+                else if (prewarm.TargetLeaderNetId != 0u)
+                {
+                    _session.WaveSlewer.BeginPrewarm(prewarm);
+                }
+                SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubblePrewarm(prewarm.IncomingVessels);
+            });
+            router.Register(MsgType.RelayStampedEnvelope, (msg, peer) =>
+            {
+                var env = (RelayStampedEnvelopeMsg)msg;
+                _session.Bubbles.TryDispatchEnvelope(env, (innerType, innerMsg, _) =>
+                    _session.RaiseGameMessageInternal(innerType, innerMsg, peer));
+            });
+        }
+
+        public override void OnFrameTick(float dt)
+        {
+            if (_session.State == DedicatedClientState.Playing)
+                _session.Bubbles.Tick(dt, _session.ServerTick, _session.Send);
+        }
+
+        public override void OnTeardown()
+            => _session.Bubbles.Clear();
+    }
+}

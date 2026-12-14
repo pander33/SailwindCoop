@@ -22,8 +22,10 @@ namespace SailwindCoop.Runtime
         private Guid _ownerPlayerId;
         private bool _running;
         private bool _steamRelayActive;
+        private bool _steamFriendsOnly;
         private bool _steamHooksOwned;
         private bool _lastSteamAdvertised;
+        private bool _syncedOnShutdown;
         private bool _disposed;
         private long _lastRealtimeClockMs;
         private long _realtimeAccumMs;
@@ -33,9 +35,12 @@ namespace SailwindCoop.Runtime
         public bool IsRunning => _running && _host != null && _transport != null;
         public int BoundPort => _transport != null ? _transport.BoundPort : 0;
         public bool SteamRelayActive => _tunnel != null && _steamRelayActive;
+        public bool SteamFriendsOnly => _steamFriendsOnly;
+        public bool AcceptingClients => IsRunning && !(_host?.IsSessionLocked ?? false);
         public string WorldDirectory { get; private set; } = "";
         public string SourceSavePath { get; private set; } = "";
         public bool HasSourceSave => !string.IsNullOrWhiteSpace(SourceSavePath);
+        public bool IsStandaloneNewWorld { get; private set; }
         public string AdminToken { get; private set; } = "";
         public string LastError { get; private set; } = "";
         public string SteamRelayNote { get; private set; } = "";
@@ -85,6 +90,9 @@ namespace SailwindCoop.Runtime
             LastError = "";
             SteamRelayNote = "";
             SourceSavePath = "";
+            IsStandaloneNewWorld = false;
+            _steamFriendsOnly = steamFriendsOnly;
+            _syncedOnShutdown = false;
 
             if (port < 0 || port > 65535)
             {
@@ -107,6 +115,7 @@ namespace SailwindCoop.Runtime
                 bool hasSave = allowVanillaSaveImport && TryFindCurrentVanillaSave(out savePath);
                 if (hasSave)
                     SourceSavePath = savePath;
+                IsStandaloneNewWorld = !hasSave && string.Equals((worldName ?? "").Trim(), StandaloneNewWorldName, StringComparison.OrdinalIgnoreCase);
 
                 ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
                 _ownerPlayerId = ownerIdentity.PlayerId;
@@ -304,6 +313,47 @@ namespace SailwindCoop.Runtime
             return writtenPath;
         }
 
+        public void SetAcceptingClients(bool accepting)
+        {
+            if (!IsRunning || _host == null) return;
+            _host.SetSessionLocked(!accepting);
+            UpdateSteamAdvertisement(force: true);
+        }
+
+        public void SetSteamFriendsOnly(bool friendsOnly)
+        {
+            _steamFriendsOnly = friendsOnly;
+            if (_steamRelayActive)
+            {
+                try { SteamLink.SetFriendsOnly(friendsOnly); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] SetFriendsOnly error: " + e.Message); }
+            }
+        }
+
+        /// <summary>
+        /// Best-effort automatic sync back to the owner's vanilla slot*.save before stopping the
+        /// embedded host. Protected against double execution; never overwrites an existing save on error.
+        /// </summary>
+        public bool TryAutoSyncWorldToSaveOnShutdown(DedicatedClientSession localClient, out string error)
+        {
+            error = "";
+            if (_syncedOnShutdown || !IsRunning || !HasSourceSave || IsStandaloneNewWorld)
+                return false;
+            _syncedOnShutdown = true;
+            try
+            {
+                SyncWorldToSave(localClient: localClient);
+                return true;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                Plugin.Logger?.LogWarning("[EmbeddedHost] Auto-sync on shutdown failed (vanilla save preserved; checkpoint kept in " +
+                    WorldDirectory + "): " + e.Message);
+                return false;
+            }
+        }
+
         public LanHost BuildLanHostInfo(string modVersion = "")
         {
             if (!IsRunning)
@@ -321,7 +371,7 @@ namespace SailwindCoop.Runtime
                 HostName = !string.IsNullOrEmpty(cfg?.WorldName) ? cfg.WorldName : "Sailwind Co-op",
                 Players = players,
                 MaxPlayers = maxPlayers,
-                Accepting = !_host.IsDraining && connected < maxPlayers,
+                Accepting = !_host.IsDraining && !_host.IsSessionLocked && connected < maxPlayers,
                 Address = cfg != null ? (cfg.BindAddress ?? "") : "",
                 Port = BoundPort,
                 IsDedicated = true,
@@ -428,15 +478,15 @@ namespace SailwindCoop.Runtime
             UpdateSteamAdvertisement();
         }
 
-        private void UpdateSteamAdvertisement()
+        private void UpdateSteamAdvertisement(bool force = false)
         {
             if (!_steamRelayActive || _host == null)
                 return;
 
             ServerConfig cfg = _host.Config;
             int max = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
-            bool shouldAdvertise = !_host.IsDraining && _host.PlayingCount < max;
-            if (shouldAdvertise == _lastSteamAdvertised)
+            bool shouldAdvertise = !_host.IsDraining && !_host.IsSessionLocked && _host.PlayingCount < max;
+            if (!force && shouldAdvertise == _lastSteamAdvertised)
                 return;
 
             ulong steamId = SteamLink.MyId;

@@ -70,14 +70,28 @@ namespace SailwindCoop.Runtime
         public EmbeddedHostController EmbeddedHost { get; private set; }
 
         private WorldPauseReason WorldPauseReasons => Net.Role == Role.Host ? Pause.Reasons : HostPause.Reasons;
-        internal bool ManualWorldPaused => (WorldPauseReasons & WorldPauseReason.Manual) != 0;
+        internal bool ManualWorldPaused =>
+            IsBubbleHosting
+                ? (EmbeddedHost?.Host?.IsPaused == true || (HostPause.Reasons & WorldPauseReason.Manual) != 0)
+                : ((WorldPauseReasons & WorldPauseReason.Manual) != 0);
         internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading &&
-            Net.State == LinkState.Connected && (Net.Role == Role.Host || (ClientJoined && HostPause.HasState));
+            ((Net.State == LinkState.Connected && (Net.Role == Role.Host || (ClientJoined && HostPause.HasState))) ||
+             (IsDedicatedPlaying && (IsBubbleHosting || Dedicated?.LatestCrewRoster?.ViewerIsAdmin == true)));
         internal string WorldPauseLabel => ManualWorldPaused ? "Resume world" : "Pause world";
 
         internal void ToggleWorldPause()
         {
             if (!CanUseWorldPause) return;
+            if (IsBubbleHosting || IsDedicatedPlaying)
+            {
+                bool nextPaused = !ManualWorldPaused;
+                string token = IsBubbleHosting ? (EmbeddedHost?.AdminToken ?? "") : "";
+                Dedicated?.SendAdminCommand(
+                    WorldAdminSubType.PauseToggle,
+                    nextPaused ? "on" : "off",
+                    token);
+                return;
+            }
             if (Net.Role == Role.Host) Pause.SetManual(!ManualWorldPaused);
             else Net.Broadcast(new PauseRequestMsg { Paused = !ManualWorldPaused }, LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
@@ -1284,6 +1298,7 @@ namespace SailwindCoop.Runtime
         private void OnApplicationQuit()
         {
             AvatarCatalog.FlushPending();
+            TryAutoSyncEmbeddedWorldBeforeStop("quit", notifyOnError: false);
             if (!IsInOwnHostedBubbleWorld)
                 SaveClientProfileBeforeStop("quit");
             SaveProfileAfterSession("quit");

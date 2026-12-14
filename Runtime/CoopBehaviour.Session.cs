@@ -2249,9 +2249,29 @@ namespace SailwindCoop.Runtime
             TeardownSession("disconnect:" + reason, saveClientProfile: true);
         }
 
+        private void TryAutoSyncEmbeddedWorldBeforeStop(string reason, bool notifyOnError)
+        {
+            if (EmbeddedHost == null ||
+                !EmbeddedHost.IsRunning ||
+                !EmbeddedHost.HasSourceSave ||
+                EmbeddedHost.IsStandaloneNewWorld ||
+                !(Plugin.Cfg?.AutoSyncEmbeddedWorldOnStop?.Value ?? true) ||
+                string.Equals(reason, "rehost-embedded", System.StringComparison.Ordinal))
+                return;
+
+            DedicatedClientSession liveOwner = (IsInOwnHostedBubbleWorld && GameState.playing && !GameState.currentlyLoading) ? Dedicated : null;
+            if (!EmbeddedHost.TryAutoSyncWorldToSaveOnShutdown(liveOwner, out string syncErr) &&
+                !string.IsNullOrEmpty(syncErr) &&
+                notifyOnError)
+            {
+                Notice("Auto-sync to vanilla save failed (checkpoint kept): " + syncErr);
+            }
+        }
+
         private void TeardownSession(string reason, bool saveClientProfile, bool preserveDedicatedFailure = false)
         {
             CoopKeybinds.CancelCapture(playSound: false);
+            TryAutoSyncEmbeddedWorldBeforeStop(reason, notifyOnError: !string.Equals(reason, "destroy", System.StringComparison.Ordinal));
             if (saveClientProfile && !IsInOwnHostedBubbleWorld)
                 SaveClientProfileBeforeStop(reason);
             _bubbleStayInOwnWorld = false;
