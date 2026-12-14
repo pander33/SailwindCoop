@@ -466,7 +466,7 @@ namespace SailwindCoop.WorldServer
             private readonly string _immutablePluginGuid;
             private readonly object _fallbackSync = new object();
 
-            private object DataLock => _host.Economy != null ? _host.Economy.TxSyncRoot : _fallbackSync;
+            private object DataLock => _host.WalTx != null ? _host.WalTx.SyncRoot : (_host.Economy != null ? _host.Economy.TxSyncRoot : _fallbackSync);
 
             public ScopedServerWorldView(WorldServerHost host, string immutablePluginGuid)
             {

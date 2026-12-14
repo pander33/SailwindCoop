@@ -1,0 +1,147 @@
+using System;
+using System.Collections.Generic;
+
+namespace SailwindCoop.Sync
+{
+    public struct ClientItemLedgerEntry
+    {
+        public uint ItemId;
+        public uint Revision;
+        public ushort BoatIndex;
+        public uint ParentItemId;
+        public Guid OwnerId;
+        public byte AccessMode;
+        public bool IsTombstone;
+        public bool IsBaseline;
+    }
+
+    /// <summary>
+    /// Pure, Unity-free authoritative ledger of Dedicated client item snapshots,
+    /// revisions, container hierarchy, ownership metadata, and tombstones.
+    /// Enforces monotonic revision acceptance and explicit server restore revocation.
+    /// </summary>
+    public sealed class ClientItemLedger
+    {
+        private readonly Dictionary<uint, ClientItemLedgerEntry> _entries = new Dictionary<uint, ClientItemLedgerEntry>();
+
+        public int Count => _entries.Count;
+
+        public bool TryGet(uint itemId, out ClientItemLedgerEntry entry)
+            => _entries.TryGetValue(itemId, out entry);
+
+        public bool IsTombstoned(uint itemId)
+            => _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && e.IsTombstone;
+
+        /// <summary>
+        /// Accepts an incoming item snapshot if its revision is newer (or equal on initial/explicit restore)
+        /// and the item is not tombstoned.
+        /// </summary>
+        public bool TryAcceptSnapshot(
+            uint itemId,
+            uint revision,
+            ushort boatIndex,
+            uint parentItemId,
+            bool isBaseline,
+            bool explicitRestore = false)
+        {
+            if (itemId == 0u) return false;
+            if (_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
+            {
+                if (cur.IsTombstone && !explicitRestore)
+                    return false;
+                if (revision != 0u && cur.Revision != 0u && revision < cur.Revision)
+                    return false;
+
+                cur.Revision = revision > cur.Revision ? revision : cur.Revision;
+                cur.BoatIndex = boatIndex;
+                cur.ParentItemId = parentItemId;
+                cur.IsBaseline = isBaseline;
+                cur.IsTombstone = false;
+                _entries[itemId] = cur;
+                return true;
+            }
+
+            _entries[itemId] = new ClientItemLedgerEntry
+            {
+                ItemId = itemId,
+                Revision = revision,
+                BoatIndex = boatIndex,
+                ParentItemId = parentItemId,
+                IsBaseline = isBaseline,
+                IsTombstone = false,
+            };
+            return true;
+        }
+
+        public bool MarkTombstone(uint itemId, uint revision = 0u)
+        {
+            if (itemId == 0u) return false;
+            if (_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
+            {
+                if (revision != 0u && cur.Revision != 0u && revision < cur.Revision)
+                    return false;
+                cur.IsTombstone = true;
+                cur.BoatIndex = 0;
+                cur.ParentItemId = 0u;
+                if (revision > cur.Revision) cur.Revision = revision;
+                _entries[itemId] = cur;
+                return true;
+            }
+
+            _entries[itemId] = new ClientItemLedgerEntry
+            {
+                ItemId = itemId,
+                Revision = revision,
+                IsTombstone = true,
+            };
+            return true;
+        }
+
+        public bool ClearTombstoneOnRestore(uint itemId, uint revision = 0u)
+        {
+            if (itemId == 0u) return false;
+            if (!_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
+                return false;
+            if (!cur.IsTombstone)
+                return false;
+            cur.IsTombstone = false;
+            if (revision > cur.Revision) cur.Revision = revision;
+            _entries[itemId] = cur;
+            return true;
+        }
+
+        public bool TryUpdateOwnership(uint itemId, Guid ownerId, byte accessMode)
+        {
+            if (itemId == 0u) return false;
+            if (!_entries.TryGetValue(itemId, out ClientItemLedgerEntry cur))
+            {
+                _entries[itemId] = new ClientItemLedgerEntry
+                {
+                    ItemId = itemId,
+                    OwnerId = ownerId,
+                    AccessMode = accessMode,
+                };
+                return true;
+            }
+            if (cur.IsTombstone) return false;
+            cur.OwnerId = ownerId;
+            cur.AccessMode = accessMode;
+            _entries[itemId] = cur;
+            return true;
+        }
+
+        public int CountActiveOnBoat(ushort boatIndex)
+        {
+            if (boatIndex == 0) return 0;
+            int n = 0;
+            foreach (ClientItemLedgerEntry e in _entries.Values)
+            {
+                if (!e.IsTombstone && e.BoatIndex == boatIndex)
+                    n++;
+            }
+            return n;
+        }
+
+        public void Clear() => _entries.Clear();
+    }
+}

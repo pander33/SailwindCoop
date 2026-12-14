@@ -741,6 +741,8 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying guest deck forces failed", e, ref _forceFailures); }
             try { ThrowingHooksCompat.HostFixedUpdate(); }
             catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying throwing hook forces failed", e, ref _throwingHookFailures); }
+            if (IsDedicatedPlaying)
+                Dedicated?.TickFixed(Time.fixedDeltaTime);
         }
 
         /// <summary>Runs after every physics step: a client's kinematic boat bodies lose the velocity

@@ -67,76 +67,20 @@ namespace SailwindCoop.WorldServer
             new PortCatalogEntry(33, "Saffron Island", 0, false, -37751.7f, -17208.1f),
         };
 
-        public static bool IsHouseSceneIndex(ushort sceneIndex) => sceneIndex >= 201 && sceneIndex <= 206;
+        public static bool IsHouseSceneIndex(ushort sceneIndex)
+            => VesselCatalogService.Default.IsHouseSceneIndex(sceneIndex);
 
         public static bool IsPurchasableShipSceneIndex(ushort sceneIndex)
-        {
-            switch (sceneIndex)
-            {
-                case 10:
-                case 20:
-                case 30:
-                case 40:
-                case 50:
-                case 70:
-                case 80:
-                case 90:
-                case 252:
-                    return true;
-                default:
-                    return false;
-            }
-        }
+            => VesselCatalogService.Default.IsPurchasableShipSceneIndex(sceneIndex);
 
         public static string DescribeHull(int sceneIndex)
-        {
-            switch (sceneIndex)
-            {
-                case 10: return "Dhow";
-                case 20: return "Sanbuq";
-                case 30: return "Ganja";
-                case 40: return "Cog";
-                case 50: return "Brig";
-                case 70: return "Jong";
-                case 80: return "Junk";
-                case 90: return "Kakham";
-                case 252: return "Cutter";
-                case 201:
-                case 202:
-                case 203:
-                case 204:
-                case 205:
-                case 206:
-                    return "House #" + sceneIndex;
-                default:
-                    return "Boat #" + sceneIndex;
-            }
-        }
+            => VesselCatalogService.Default.DescribeHull(sceneIndex);
 
         public static int GetShipGoldPrice(int sceneIndex, int expectedFallback = 2500)
-        {
-            switch (sceneIndex)
-            {
-                case 10: return 2500;
-                case 20: return 16000;
-                case 30: return 42000;
-                case 40: return 2500;
-                case 50: return 18000;
-                case 70: return 45000;
-                case 80: return 15000;
-                case 90: return 2500;
-                case 252: return 5000;
-                default: return Math.Max(2500, expectedFallback);
-            }
-        }
+            => VesselCatalogService.Default.GetShipGoldPrice(sceneIndex, expectedFallback);
 
         public static int GetSellRefundGold(int prefabIndex, int recordedPurchasePriceGold)
-        {
-            int full = recordedPurchasePriceGold > 0
-                ? recordedPurchasePriceGold
-                : GetShipGoldPrice(prefabIndex, 2500);
-            return Math.Max(0, full / 2);
-        }
+            => VesselCatalogService.Default.GetSellRefundGold(prefabIndex, recordedPurchasePriceGold);
 
         public static bool FindNearestPort(Vector3 realPos, out PortCatalogEntry nearest, out float distanceMeters)
         {

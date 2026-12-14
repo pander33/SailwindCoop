@@ -21,7 +21,7 @@ namespace SailwindCoop.WorldServer
 
         public IReadOnlyList<VesselRecord> GetAllVessels(bool includeStored = false)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
             {
                 var list = new List<VesselRecord>(_host.Database.Vessels.Count);
                 foreach (VesselRecord v in _host.Database.Vessels.Values)
@@ -36,13 +36,13 @@ namespace SailwindCoop.WorldServer
 
         public bool TryGetVessel(Guid vesselId, out VesselRecord vessel)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
                 return _host.Database.Vessels.TryGetValue(vesselId, out vessel) && vessel != null;
         }
 
         public bool TryGetVesselByBoatIndex(ushort boatIndex, out VesselRecord vessel)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
                 return _host.Database.TryGetVesselByBoatIndex(boatIndex, out vessel) && vessel != null;
         }
 
@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
             => VesselSpawnService.PlanStarterSpawn(_host.Database, region, prefabIndex, _host.Ports);
 
         public VesselSpawnPlan PlanPurchaseSpawn(int portIndex, int prefabIndex, Vector3 requestedPos, Quaternion requestedRot)
-            => VesselSpawnService.PlanPurchaseSpawn(_host.Database, prefabIndex, portIndex, requestedPos, requestedRot, _host.Ports);
+            => VesselSpawnService.PlanPurchaseSpawn(_host.Database, prefabIndex, portIndex, requestedPos, requestedRot, _host.Ports, _host.VesselCatalog);
 
         public bool RenameVessel(Guid actorPlayerId, Guid crewId, ushort boatIndex, string customName, bool bypassLeaderCheck, out VesselRecord renamed, out string error)
         {
@@ -58,7 +58,7 @@ namespace SailwindCoop.WorldServer
             Guid targetVesselId = Guid.Empty;
             if (boatIndex > 0)
             {
-                lock (_host.Economy.TxSyncRoot)
+                lock (_host.WalTx.SyncRoot)
                 {
                     if (crewId != Guid.Empty && _host.Database.Vessels.ContainsKey(crewId))
                     {
@@ -110,6 +110,57 @@ namespace SailwindCoop.WorldServer
             _host.Scheduler.AssertServerThread(nameof(RunVesselAdminAction));
             return _host.RunVesselAdmin(request);
         }
+
+        /// <summary>
+        /// Single Write Path for programmatic / plugin vessel spawning:
+        /// unified port planning -> VesselSpawnPlanningEvent -> WAL commit ->
+        /// VesselLifecycleStateMsg -> clustering -> roster -> VesselLifecycleEvent.
+        /// </summary>
+        public bool SpawnVessel(
+            int prefabIndex,
+            int portIndex,
+            Guid ownerCrewId,
+            Guid ownerPlayerId,
+            Vector3 requestedPos,
+            Quaternion requestedRot,
+            out ushort boatIndex,
+            out Guid vesselId,
+            out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(SpawnVessel));
+            boatIndex = 0;
+            vesselId = Guid.Empty;
+
+            Vector3 reqPos = requestedPos;
+            if (reqPos == Vector3.zero && _host.Ports.TryGetPort(portIndex, out PortCatalogEntry port))
+                reqPos = new Vector3(port.X, 0f, port.Z);
+
+            VesselSpawnPlan plan = VesselSpawnService.PlanPurchaseSpawn(_host.Database, prefabIndex, 0, reqPos, requestedRot, _host.Ports, _host.VesselCatalog);
+            if (!_host.Economy.TryRunVesselSpawnPlanningHook(ref plan, prefabIndex, isStarterSpawn: false, out string denyReason))
+            {
+                error = string.IsNullOrEmpty(denyReason) ? "Vessel spawn denied." : denyReason;
+                return false;
+            }
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (!_host.Economy.PluginSpawnVessel(prefabIndex, ownerCrewId, ownerPlayerId, plan, nowMs, out VesselRecord spawned, out error))
+                return false;
+
+            boatIndex = spawned.BoatIndex;
+            vesselId = spawned.VesselId;
+            _host.PublishItemUpdateExternal(new VesselLifecycleStateMsg
+            {
+                Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
+                Succeeded = true,
+                BoatIndex = spawned.BoatIndex,
+                VesselId = spawned.VesselId,
+                OwnerCrewId = spawned.OwnerCrewId,
+                Manifest = _host.BuildVesselManifestExternal(spawned),
+            });
+            _host.StepClustering(_host.CurrentLogicMsExternal(), forceRun: true);
+            _host.BroadcastCrewRosterExternal();
+            _host.PublishVesselLifecycleEvent("spawned", spawned);
+            return true;
+        }
     }
 
     /// <summary>
@@ -143,6 +194,50 @@ namespace SailwindCoop.WorldServer
             if ((OperationReceiptStatus)receipt.Status == OperationReceiptStatus.Applied)
                 _host.NotifyWalletChangedExternal(playerId);
             return receipt;
+        }
+
+        public bool AdjustCrewTreasury(Guid crewId, int currencyRegion, int delta, bool allowDebt, out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(AdjustCrewTreasury));
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            bool ok = _host.Economy.AdjustCrewTreasuryExplicit(crewId, currencyRegion, delta, allowDebt, nowMs, out error);
+            if (ok) _host.NotifyCrewWalletChangedExternal(crewId);
+            return ok;
+        }
+
+        public bool CreateContract(
+            int originPortId,
+            int destinationPortId,
+            int goodPrefabIndex,
+            int goodCount,
+            int totalPrice,
+            int currencyIndex,
+            int dueDay,
+            Guid crewId,
+            out Guid contractId,
+            out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(CreateContract));
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            return _host.Economy.PluginCreateContract(
+                originPortId, destinationPortId, goodPrefabIndex, goodCount, totalPrice, currencyIndex, dueDay, crewId, nowMs,
+                out contractId, out error);
+        }
+
+        public bool CompleteContract(Guid contractId, out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(CompleteContract));
+            Guid crewId = Guid.Empty;
+            lock (_host.WalTx.SyncRoot)
+            {
+                if (_host.Database.Contracts.TryGetValue(contractId, out ContractRecord cr) && cr != null)
+                    crewId = cr.CrewId;
+            }
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            bool ok = _host.Economy.PluginCompleteContract(contractId, nowMs, out error);
+            if (ok && crewId != Guid.Empty)
+                _host.NotifyCrewWalletChangedExternal(crewId);
+            return ok;
         }
     }
 
@@ -209,13 +304,13 @@ namespace SailwindCoop.WorldServer
 
         public bool TryGetCrew(Guid crewId, out CrewRecord crew)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
                 return _host.Database.Crews.TryGetValue(crewId, out crew) && crew != null;
         }
 
         public bool TryGetPlayerCrew(Guid playerId, out CrewRecord crew)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
             {
                 if (_host.Database.Players.TryGetValue(playerId, out PlayerRecord pr) &&
                     pr != null && pr.CrewId != Guid.Empty &&
@@ -335,13 +430,13 @@ namespace SailwindCoop.WorldServer
 
         public bool TryGetItem(uint itemId, out ItemRecord item)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
                 return _host.Database.Items.TryGetValue(itemId, out item) && item != null;
         }
 
         public IReadOnlyList<ItemRecord> GetItemsOnVessel(Guid vesselId)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
             {
                 var list = new List<ItemRecord>();
                 foreach (ItemRecord item in _host.Database.Items.Values)
@@ -352,6 +447,96 @@ namespace SailwindCoop.WorldServer
                 }
                 return list;
             }
+        }
+
+        /// <summary>
+        /// Single Write Path for spawning an authoritative item with scoped replication
+        /// (vessel bubble or parked-vessel restore queue, or horizontal shore radius).
+        /// </summary>
+        public bool SpawnItem(
+            int prefabIndex,
+            ItemPlacementKind placement,
+            Guid vesselId,
+            Vector3 pos,
+            Quaternion rot,
+            Guid ownerPlayerId,
+            Guid ownerCrewId,
+            out uint itemId,
+            out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(SpawnItem));
+            itemId = 0u;
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (!_host.Economy.PluginSpawnItem(
+                prefabIndex,
+                placement,
+                vesselId,
+                pos,
+                rot,
+                ownerPlayerId,
+                ownerCrewId,
+                nowMs,
+                out ItemRecord spawned,
+                out error))
+            {
+                return false;
+            }
+            itemId = spawned.ItemId;
+            ushort boatIdx = 0;
+            VesselRecord targetVessel = null;
+            if (spawned.VesselId != Guid.Empty &&
+                _host.Database.Vessels.TryGetValue(spawned.VesselId, out VesselRecord vr) &&
+                vr != null)
+            {
+                targetVessel = vr;
+                boatIdx = vr.BoatIndex;
+            }
+            _host.PublishScopedPluginItemSpawn(spawned, targetVessel, new SpawnObjectMsg
+            {
+                Kind = (byte)NetObjKind.Item,
+                IsSnapshot = true,
+                IsBaselineItem = true,
+                Attached = spawned.Placement == ItemPlacementKind.Fixture,
+                CargoPort = -1,
+                MissionIndex = spawned.MissionIndex,
+                InstanceId = (int)spawned.ItemId,
+                PrefabIndex = spawned.PrefabIndex,
+                Revision = spawned.ItemRevision,
+                Frame = boatIdx != 0 ? CoordFrame.Boat : CoordFrame.World,
+                BoatIndex = boatIdx,
+                Pos = spawned.LocalPos,
+                Rot = spawned.LocalRot,
+                Sold = true,
+                Health = spawned.Health,
+                Amount = spawned.Amount,
+            });
+            return true;
+        }
+
+        public bool DespawnItem(uint itemId, out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(DespawnItem));
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (!_host.Economy.PluginDespawnItem(itemId, nowMs, out error))
+                return false;
+            _host.PublishItemUpdateExternal(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)itemId });
+            return true;
+        }
+
+        public bool SetItemOwner(uint itemId, Guid ownerPlayerId, Guid ownerCrewId, ItemAccessMode mode, out string error)
+        {
+            _host.Scheduler.AssertServerThread(nameof(SetItemOwner));
+            long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (!_host.Economy.PluginSetItemOwner(itemId, ownerPlayerId, ownerCrewId, mode, nowMs, out error))
+                return false;
+            _host.PublishItemUpdateExternal(new ItemOwnershipMsg
+            {
+                ItemId = itemId,
+                Mode = (byte)mode,
+                Owner = mode == ItemAccessMode.Crew ? ownerCrewId : ownerPlayerId,
+                MissionIndex = -1,
+            });
+            return true;
         }
     }
 
@@ -369,13 +554,13 @@ namespace SailwindCoop.WorldServer
 
         public IReadOnlyDictionary<ushort, Guid> GetOwnedHousesSnapshot()
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
                 return new Dictionary<ushort, Guid>(_host.Database.OwnedHouses);
         }
 
         public bool TryGetHouseOwner(ushort houseSceneIndex, out Guid ownerCrewId)
         {
-            lock (_host.Economy.TxSyncRoot)
+            lock (_host.WalTx.SyncRoot)
                 return _host.Database.OwnedHouses.TryGetValue(houseSceneIndex, out ownerCrewId) && ownerCrewId != Guid.Empty;
         }
     }

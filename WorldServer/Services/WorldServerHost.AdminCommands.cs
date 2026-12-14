@@ -831,7 +831,7 @@ namespace SailwindCoop.WorldServer
                     return err;
                 BroadcastCrewRosterToAllPlaying();
                 return string.IsNullOrEmpty(renamedVr.CustomName)
-                    ? ("Cleared custom name on vessel #" + renamedVr.BoatIndex + " (" + WorldPortCatalog.DescribeHull(renamedVr.PrefabIndex) + ").")
+                    ? ("Cleared custom name on vessel #" + renamedVr.BoatIndex + " (" + (VesselCatalog ?? VesselCatalogService.Default).DescribeHull(renamedVr.PrefabIndex) + ").")
                     : ("Renamed vessel #" + renamedVr.BoatIndex + " to \"" + SanitizeForLog(renamedVr.CustomName, VesselManifestDto.MaxCustomNameChars) + "\".");
             }
 

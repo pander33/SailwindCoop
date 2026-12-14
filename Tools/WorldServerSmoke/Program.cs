@@ -11862,7 +11862,61 @@ internal static partial class Program
             Assert(host.Services.Get<ItemDomainService>() == host.ItemService, "ItemDomainService missing from ServiceContainer");
             Assert(host.Services.Get<HouseDomainService>() == host.HouseService, "HouseDomainService missing from ServiceContainer");
             Assert(host.Services.Get<PortCatalogService>() == host.Ports, "PortCatalogService missing from ServiceContainer");
+            Assert(host.Services.Get<VesselCatalogService>() == host.VesselCatalog, "VesselCatalogService missing from ServiceContainer");
             Assert(host.Services.Get<WalTransactionService>() == host.WalTx, "WalTransactionService missing from ServiceContainer");
+            Assert(host.Services.Get<ScopedReplicationService>() == host.Replication, "ScopedReplicationService missing from ServiceContainer");
+
+            // VesselCatalogService embedded defaults + vessels-catalog.override.json unified schema
+            Assert(host.VesselCatalog.GetShipGoldPrice(20) == 16000 && host.VesselCatalog.GetHullAnchorageClearance(70) == 28f &&
+                   host.VesselCatalog.IsHouseSceneIndex(201) && host.VesselCatalog.IsStarterHullPrefab(10),
+                "VesselCatalogService embedded defaults mismatch");
+            string vesselOverrideDir = Path.Combine(tempRoot, "vessel-override-unified");
+            Directory.CreateDirectory(vesselOverrideDir);
+            File.WriteAllText(Path.Combine(vesselOverrideDir, VesselCatalogService.OverrideFileName),
+                "{\n" +
+                "  \"vessels\": [\n" +
+                "    { \"sceneIndex\": 20, \"priceGold\": 12500, \"sellRefundRatio\": 0.6, \"anchorageClearanceMeters\": 24.0 },\n" +
+                "    { \"sceneIndex\": 310, \"name\": \"Mod Sloop\", \"region\": 2, \"isPurchasable\": true, \"priceGold\": 9000, \"anchorageClearanceMeters\": 20.0 }\n" +
+                "  ]\n" +
+                "}\n");
+            var customVessels = new VesselCatalogService(vesselOverrideDir);
+            Assert(customVessels.GetShipGoldPrice(20) == 12500 && customVessels.GetSellRefundGold(20, 0) == 7500 &&
+                   Math.Abs(customVessels.GetHullAnchorageClearance(20) - 24f) < 0.01f,
+                "VesselCatalogService override for existing hull failed");
+            Assert(customVessels.IsPurchasableShipSceneIndex(310) && customVessels.DescribeHull(310) == "Mod Sloop" &&
+                   customVessels.GetShipGoldPrice(310) == 9000,
+                "VesselCatalogService custom modded hull override failed");
+            bool invalidHullRejected = false;
+            try { customVessels.RegisterOrOverride(new VesselCatalogEntry(70000, "Bad", 0, false, true, false, 100, 0, 0.5f, 18f)); }
+            catch (ArgumentOutOfRangeException) { invalidHullRejected = true; }
+            Assert(invalidHullRejected, "VesselCatalogService must reject sceneIndex > ushort.MaxValue");
+
+            // Post-gate PacketDispatcher coverage + security gate enforcement (pre-handshake packet must NOT reach post-gate handler)
+            foreach (MsgType coreType in new[]
+            {
+                MsgType.HelloExt, MsgType.SpawnSelect, MsgType.ClientBootstrapReady,
+                MsgType.CrewActionRequest, MsgType.CrewMissionRequest, MsgType.MissionReward,
+                MsgType.VesselPurchaseOrHouseRequest, MsgType.PlayerCharacterState,
+                MsgType.BubbleCheckpoint, MsgType.ShopRequest, MsgType.MarketQuery
+            })
+            {
+                Assert(host.Dispatcher.IsDecodedRegistered(coreType), "Core PacketDispatcher handler missing for " + coreType);
+            }
+            int postGateHits = 0;
+            host.Dispatcher.RegisterPostGateRaw(MsgType.ForageTaken, (in PacketDispatchContext _) => postGateHits++);
+            long rejectedBefore = host.RejectedByDirectionGateCount;
+            host.OnPeerConnected(901u, "127.0.0.1:901");
+            host.OnPacketReceived(901u, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, MsgType.ForageTaken, new ArraySegment<byte>(new byte[] { 1, 2, 3, 4 }));
+            Assert(postGateHits == 0 && host.RejectedByDirectionGateCount > rejectedBefore,
+                "Post-gate PacketDispatcher handler must not bypass MessageDirection/handshake security gates");
+            host.OnPeerDisconnected(901u, "gate-test");
+
+            // ScopedReplicationService parked-vessel queueing
+            Guid queuedParkedId = Guid.Empty;
+            var parkedProbe = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1090, AssignedBubbleId = 0u, SimState = VesselSimState.Parked };
+            int sentParked = host.Replication.SendToVesselBubbleOrQueue(parkedProbe, _ => { }, id => queuedParkedId = id);
+            Assert(sentParked == 0 && queuedParkedId == parkedProbe.VesselId,
+                "ScopedReplicationService must queue parked vessels instead of broadcasting");
 
             // Two-phase Load -> Start for inter-plugin DI + server.config.json permission cap enforcement
             var provider = new SmokeV4ProviderPlugin();
@@ -12198,20 +12252,30 @@ internal static partial class Program
             Assert(hostReloaded.Database.Contracts.TryGetValue(createdContractId, out ContractRecord reloadedContract) &&
                    reloadedContract.Completed, "Plugin contract completion lost across WAL replay");
         }
-        // Verify custom IWalRecordHandler replay from the closed WAL journal
+        // Verify read-only WalTransactionService blocks commits and replays both Economy & custom WAL handlers cleanly
         using (var scanWal = new WalJournal(worldDir, cfg.WalSegmentRotateBytes))
         {
             var replayDb = WorldDatabase.CreateDefault(cfg.WorldId);
             var replayReceipts = new ReceiptCache(64, 1);
-            var replayEcon = new EconomyEngine(replayDb, scanWal, replayReceipts, false);
-            var replayWalTx = new WalTransactionService(replayDb, scanWal, replayReceipts, replayEcon);
+            var replayWalTx = new WalTransactionService(replayDb, null, replayReceipts, readOnlyMode: true);
+            var replayEcon = new EconomyEngine(replayDb, replayReceipts, false, readOnlyMode: true);
+            replayEcon.BindTransactionService(replayWalTx);
             var replayHandler = new SmokeCustomWalHandler();
             replayWalTx.RegisterReplayHandler(replayHandler);
+            bool readOnlyBlocked = false;
+            try
+            {
+                replayWalTx.CommitExternalTransaction((WalOpKind)5001, Guid.Empty, Guid.NewGuid(), 1L, Array.Empty<byte>(), Array.Empty<byte>(), _ => { });
+            }
+            catch (InvalidOperationException) { readOnlyBlocked = true; }
+            Assert(readOnlyBlocked, "Read-only WalTransactionService must reject CommitExternalTransaction");
             List<WalRecord> allWal = scanWal.OpenAndScan(0UL, out _);
-            for (int i = 0; i < allWal.Count; i++)
-                replayWalTx.TryReplayCustom(allWal[i]);
-            Assert(replayHandler.ReplayedCount >= 1 && replayHandler.LastNote == "wal-v4-ok",
-                "Custom IWalRecordHandler replay failed (count=" + replayHandler.ReplayedCount + ", note=" + replayHandler.LastNote + ")");
+            int firstReplayed = replayWalTx.ReplayAll(allWal);
+            int secondReplayed = replayWalTx.ReplayAll(allWal);
+            Assert(firstReplayed > 0 && secondReplayed == 0,
+                "WalTransactionService.ReplayAll must be idempotent on already-applied OperationIds");
+            Assert(replayHandler.ReplayedCount == 1 && replayHandler.LastNote == "wal-v4-ok",
+                "Custom IWalRecordHandler replay failed or duplicated (count=" + replayHandler.ReplayedCount + ", note=" + replayHandler.LastNote + ")");
         }
     }
 }

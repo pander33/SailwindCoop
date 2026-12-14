@@ -82,7 +82,9 @@ namespace SailwindCoop.WorldServer
         public SessionRegistry Sessions { get; private set; }
         public WorldStorageService Storage { get; private set; }
         public PortCatalogService Ports { get; private set; }
+        public VesselCatalogService VesselCatalog { get; private set; }
         public WalTransactionService WalTx { get; private set; }
+        public ScopedReplicationService Replication { get; private set; }
 
         public ServerConfig Config { get; private set; }
         public WorldDatabase Database { get; private set; }
@@ -266,21 +268,7 @@ namespace SailwindCoop.WorldServer
                         ResultPayload = rec.Receipt,
                     });
                 }
-                for (int i = 0; i < replayRecords.Count; i++)
-                {
-                    WalRecord rec = replayRecords[i];
-                    if (rec.OpKind == (ushort)WalOpKind.ModStateTransaction)
-                    {
-                        ModApi.ApplyWalReplay(rec);
-                    }
-                    else
-                    {
-                        Economy.ApplyWalReplay(rec);
-                        if (rec.OpKind == (ushort)WalOpKind.CrewMutation)
-                            ModApi.PruneOrphanedState(Database);
-                    }
-                    ReplayedWalRecords++;
-                }
+                ReplayedWalRecords = WalTx.ReplayAll(replayRecords);
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
                 foreach (var item in Database.Items.Values)

@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "defaults": {
+    "defaultShipPriceGold": 2500,
+    "defaultHouseMinPriceGold": 5000,
+    "defaultSellRefundRatio": 0.5,
+    "defaultAnchorageClearanceMeters": 18.0
+  },
+  "vessels": [
+    {
+      "sceneIndex": 10,
+      "name": "Dhow",
+      "region": 0,
+      "isStarter": true,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 2500,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 20,
+      "name": "Sanbuq",
+      "region": 0,
+      "isStarter": false,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 16000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 22.0
+    },
+    {
+      "sceneIndex": 30,
+      "name": "Ganja",
+      "region": 0,
+      "isStarter": false,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 42000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 28.0
+    },
+    {
+      "sceneIndex": 40,
+      "name": "Cog",
+      "region": 2,
+      "isStarter": true,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 2500,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 50,
+      "name": "Brig",
+      "region": 2,
+      "isStarter": false,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 18000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 22.0
+    },
+    {
+      "sceneIndex": 70,
+      "name": "Jong",
+      "region": 1,
+      "isStarter": false,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 45000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 28.0
+    },
+    {
+      "sceneIndex": 80,
+      "name": "Junk",
+      "region": 1,
+      "isStarter": false,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 15000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 22.0
+    },
+    {
+      "sceneIndex": 90,
+      "name": "Kakham",
+      "region": 1,
+      "isStarter": true,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 2500,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 252,
+      "name": "Cutter",
+      "region": 3,
+      "isStarter": false,
+      "isPurchasable": true,
+      "isHouse": false,
+      "priceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 201,
+      "name": "House #201",
+      "region": 0,
+      "isStarter": false,
+      "isPurchasable": false,
+      "isHouse": true,
+      "priceGold": 0,
+      "minPriceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 202,
+      "name": "House #202",
+      "region": 0,
+      "isStarter": false,
+      "isPurchasable": false,
+      "isHouse": true,
+      "priceGold": 0,
+      "minPriceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 203,
+      "name": "House #203",
+      "region": 1,
+      "isStarter": false,
+      "isPurchasable": false,
+      "isHouse": true,
+      "priceGold": 0,
+      "minPriceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 204,
+      "name": "House #204",
+      "region": 1,
+      "isStarter": false,
+      "isPurchasable": false,
+      "isHouse": true,
+      "priceGold": 0,
+      "minPriceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 205,
+      "name": "House #205",
+      "region": 2,
+      "isStarter": false,
+      "isPurchasable": false,
+      "isHouse": true,
+      "priceGold": 0,
+      "minPriceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    },
+    {
+      "sceneIndex": 206,
+      "name": "House #206",
+      "region": 2,
+      "isStarter": false,
+      "isPurchasable": false,
+      "isHouse": true,
+      "priceGold": 0,
+      "minPriceGold": 5000,
+      "sellRefundRatio": 0.5,
+      "anchorageClearanceMeters": 18.0
+    }
+  ]
+}

@@ -146,32 +146,20 @@ namespace SailwindCoop.WorldServer
 
             if (vessel != null)
             {
-                if (vessel.AssignedBubbleId == 0u ||
-                    !Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble) ||
-                    bubble == null || !bubble.SimulatedBoatIndices.Contains(vessel.BoatIndex))
-                {
-                    // Defer until a bubble wakes this parked hull so distant clients do not retain stale snapshots.
-                    _pendingRestoredVesselItems.Add(vessel.VesselId);
-                    return;
-                }
-                foreach (uint netId in bubble.MemberNetIds)
-                {
-                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) && peer != null && _sessionsById.ContainsKey(peer.SessionId))
-                        SendItemMessageToPeer(peer, spawn, ownership);
-                }
+                Replication.SendToVesselBubbleOrQueue(
+                    vessel,
+                    peer => SendItemMessageToPeer(peer, spawn, ownership),
+                    parkedId => _pendingRestoredVesselItems.Add(parkedId),
+                    includeJoiningPeers: true);
                 return;
             }
 
             // WorldShore: only notify clients near the island so distant clients do not spawn items over unloaded terrain.
-            const float shoreAoiRadiusSq = 1350f * 1350f;
-            foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
-            {
-                if (peer == null) continue;
-                float dx = peer.Routing.RealPos.x - item.LocalPos.x;
-                float dz = peer.Routing.RealPos.z - item.LocalPos.z;
-                if (dx * dx + dz * dz > shoreAoiRadiusSq) continue;
-                SendItemMessageToPeer(peer, spawn, ownership);
-            }
+            Replication.SendWithinHorizontalRadius(
+                item.LocalPos,
+                ScopedReplicationService.DefaultShoreItemRadiusMeters,
+                peer => SendItemMessageToPeer(peer, spawn, ownership),
+                includeJoiningPeers: true);
         }
 
         private void SendItemMessageToPeer(WorldClientSession peer, INetMessage first, INetMessage second)

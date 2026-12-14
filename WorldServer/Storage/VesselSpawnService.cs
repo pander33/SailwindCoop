@@ -270,24 +270,11 @@ namespace SailwindCoop.WorldServer
             return 2;                   // Neverdin
         }
 
-        public static bool IsStarterHullPrefab(int prefabIndex)
-            => prefabIndex == 10 || prefabIndex == 40 || prefabIndex == 90;
+        public static bool IsStarterHullPrefab(int prefabIndex, VesselCatalogService vesselCatalog = null)
+            => (vesselCatalog ?? VesselCatalogService.Default).IsStarterHullPrefab(prefabIndex);
 
-        public static float GetHullAnchorageClearance(int prefabIndex)
-        {
-            switch (prefabIndex)
-            {
-                case 30: // Ganja
-                case 70: // Jong
-                    return 28f;
-                case 20: // Sanbuq
-                case 50: // Brig
-                case 80: // Junk
-                    return 22f;
-                default:
-                    return 18f;
-            }
-        }
+        public static float GetHullAnchorageClearance(int prefabIndex, VesselCatalogService vesselCatalog = null)
+            => (vesselCatalog ?? VesselCatalogService.Default).GetHullAnchorageClearance(prefabIndex);
 
         public static WorldDatabase.StarterPierBerth[] GetRegionStarterBerths(int region)
         {
@@ -580,7 +567,8 @@ namespace SailwindCoop.WorldServer
             out Quaternion defaultRot,
             Vector3? avoidPos = null,
             Guid excludeVesselId = default,
-            PortCatalogService portCatalog = null)
+            PortCatalogService portCatalog = null,
+            VesselCatalogService vesselCatalog = null)
         {
             if (portCatalog != null && portCatalog.TryGetCustomAnchorageForPort(portIndex, out AnchorageSpec customSpec) && customSpec != null)
             {
@@ -595,7 +583,7 @@ namespace SailwindCoop.WorldServer
                     customSpec.RowSpacing,
                     customSpec.WaterlineY,
                     NormalizeOrIdentity(customSpec.Rot));
-                pose = ScanAnchorageGrid(db, grid, clearanceMeters, avoidPos, excludeVesselId);
+                pose = ScanAnchorageGrid(db, grid, clearanceMeters, avoidPos, excludeVesselId, vesselCatalog);
                 defaultRot = grid.DefaultRot;
                 return true;
             }
@@ -603,7 +591,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (SurveyedAnchorages[i].PortIndex == portIndex)
                 {
-                    pose = ScanAnchorageGrid(db, SurveyedAnchorages[i], clearanceMeters, avoidPos, excludeVesselId);
+                    pose = ScanAnchorageGrid(db, SurveyedAnchorages[i], clearanceMeters, avoidPos, excludeVesselId, vesselCatalog);
                     defaultRot = SurveyedAnchorages[i].DefaultRot;
                     return true;
                 }
@@ -680,7 +668,8 @@ namespace SailwindCoop.WorldServer
             int regionHint,
             Vector3 requestedSpawnPos,
             Quaternion requestedSpawnRot,
-            PortCatalogService portCatalog = null)
+            PortCatalogService portCatalog = null,
+            VesselCatalogService vesselCatalog = null)
         {
             _ = regionHint;
             Vector3 clampedPos = new Vector3(
@@ -702,7 +691,7 @@ namespace SailwindCoop.WorldServer
             // tracked/owned in the world database (so it is not sitting unowned with a FOR SALE sign).
             // Unowned showcase hulls (including starter hulls at non-start regions and #20/#30/#50/#70/#80/#252)
             // remain visible at their FOR SALE berth, so never spawn a purchased clone on top of them.
-            bool ownedVanillaStarter = IsStarterHullPrefab(prefabIndex) &&
+            bool ownedVanillaStarter = IsStarterHullPrefab(prefabIndex, vesselCatalog) &&
                 db != null && prefabIndex > 0 && prefabIndex <= ushort.MaxValue &&
                 db.VesselByBoatIndex.ContainsKey((ushort)prefabIndex);
             Vector3? avoidShowcase = ownedVanillaStarter ? (Vector3?)null : clampedPos;
@@ -717,7 +706,8 @@ namespace SailwindCoop.WorldServer
                 safeRot,
                 allowPierBerth: surveyed,
                 avoidShowcasePos: avoidShowcase,
-                portCatalog: portCatalog);
+                portCatalog: portCatalog,
+                vesselCatalog: vesselCatalog);
         }
 
         /// <summary>
@@ -731,11 +721,12 @@ namespace SailwindCoop.WorldServer
             float fallbackY,
             Quaternion rot,
             Guid excludeVesselId = default,
-            PortCatalogService portCatalog = null)
+            PortCatalogService portCatalog = null,
+            VesselCatalogService vesselCatalog = null)
         {
-            float clearance = GetHullAnchorageClearance(prefabIndex);
+            float clearance = GetHullAnchorageClearance(prefabIndex, vesselCatalog);
             Quaternion safeRot = NormalizeOrIdentity(rot);
-            if (TryFindSurveyedAnchoragePose(db, port.PortIndex, clearance, out Vector3 anchoragePos, out Quaternion defaultRot, excludeVesselId: excludeVesselId, portCatalog: portCatalog))
+            if (TryFindSurveyedAnchoragePose(db, port.PortIndex, clearance, out Vector3 anchoragePos, out Quaternion defaultRot, excludeVesselId: excludeVesselId, portCatalog: portCatalog, vesselCatalog: vesselCatalog))
             {
                 return new VesselSpawnPlan(
                     anchoragePos,
@@ -747,7 +738,7 @@ namespace SailwindCoop.WorldServer
                     portIndex: port.PortIndex);
             }
 
-            Vector3 fallbackPos = FindClearBerthNear(db, new Vector3(port.X, fallbackY, port.Z), clearance, excludeVesselId: excludeVesselId);
+            Vector3 fallbackPos = FindClearBerthNear(db, new Vector3(port.X, fallbackY, port.Z), clearance, excludeVesselId: excludeVesselId, vesselCatalog: vesselCatalog);
             return new VesselSpawnPlan(
                 fallbackPos,
                 safeRot,
@@ -823,7 +814,8 @@ namespace SailwindCoop.WorldServer
             Vector3 anchorPos,
             float minClearance = 18f,
             Vector3? avoidPos = null,
-            Guid excludeVesselId = default)
+            Guid excludeVesselId = default,
+            VesselCatalogService vesselCatalog = null)
         {
             float[] radii = { Math.Max(22f, minClearance + 4f), 34f, 48f, 64f, 84f };
             for (int r = 0; r < radii.Length; r++)
@@ -836,7 +828,7 @@ namespace SailwindCoop.WorldServer
                         anchorPos.x + (float)(Math.Cos(rad) * radius),
                         anchorPos.y,
                         anchorPos.z + (float)(Math.Sin(rad) * radius));
-                    if (IsAnchoragePoseClear(db, candidate, minClearance, avoidPos, excludeVesselId))
+                    if (IsAnchoragePoseClear(db, candidate, minClearance, avoidPos, excludeVesselId, vesselCatalog))
                         return candidate;
                 }
             }
@@ -851,9 +843,10 @@ namespace SailwindCoop.WorldServer
             Quaternion fallbackRot,
             bool allowPierBerth,
             Vector3? avoidShowcasePos,
-            PortCatalogService portCatalog = null)
+            PortCatalogService portCatalog = null,
+            VesselCatalogService vesselCatalog = null)
         {
-            float clearance = GetHullAnchorageClearance(prefabIndex);
+            float clearance = GetHullAnchorageClearance(prefabIndex, vesselCatalog);
 
             // 1. Surveyed pier berth first (same for starter and purchased vessels).
             if (allowPierBerth && portIndex >= 0 &&
@@ -873,7 +866,7 @@ namespace SailwindCoop.WorldServer
 
             // 2. Surveyed open-water harbour anchorage when pier berths are full or not requested.
             if (portIndex >= 0 &&
-                TryFindSurveyedAnchoragePose(db, portIndex, clearance, out Vector3 anchoragePos, out Quaternion defaultRot, avoidShowcasePos, portCatalog: portCatalog))
+                TryFindSurveyedAnchoragePose(db, portIndex, clearance, out Vector3 anchoragePos, out Quaternion defaultRot, avoidShowcasePos, portCatalog: portCatalog, vesselCatalog: vesselCatalog))
             {
                 return new VesselSpawnPlan(
                     anchoragePos,
@@ -886,7 +879,7 @@ namespace SailwindCoop.WorldServer
             }
 
             // 3. Unsurveyed port fallback (e.g. modded ports).
-            Vector3 finalPos = FindClearBerthNear(db, fallbackPos, clearance, avoidShowcasePos);
+            Vector3 finalPos = FindClearBerthNear(db, fallbackPos, clearance, avoidShowcasePos, vesselCatalog: vesselCatalog);
             return new VesselSpawnPlan(
                 finalPos,
                 fallbackRot,
@@ -902,7 +895,8 @@ namespace SailwindCoop.WorldServer
             HarbourAnchorageSpec spec,
             float clearanceMeters,
             Vector3? avoidPos,
-            Guid excludeVesselId = default)
+            Guid excludeVesselId = default,
+            VesselCatalogService vesselCatalog = null)
         {
             for (int row = 0; row <= 24; row++)
             {
@@ -910,7 +904,7 @@ namespace SailwindCoop.WorldServer
                 {
                     Vector3 candidate = spec.Origin + spec.Waterward * (spec.BaseDist + spec.RowStep * row) + spec.Lateral * spec.ColOffsets[c];
                     candidate.y = spec.WaterlineY;
-                    if (IsAnchoragePoseClear(db, candidate, clearanceMeters, avoidPos, excludeVesselId))
+                    if (IsAnchoragePoseClear(db, candidate, clearanceMeters, avoidPos, excludeVesselId, vesselCatalog))
                         return candidate;
                 }
             }
@@ -924,7 +918,8 @@ namespace SailwindCoop.WorldServer
             Vector3 candidate,
             float clearanceMeters,
             Vector3? avoidPos,
-            Guid excludeVesselId)
+            Guid excludeVesselId,
+            VesselCatalogService vesselCatalog = null)
         {
             float clearanceSq = clearanceMeters * clearanceMeters;
             if (avoidPos.HasValue && HorizontalDistSq(candidate, avoidPos.Value) < clearanceSq)
@@ -934,7 +929,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (v == null || v.IsStored || (excludeVesselId != Guid.Empty && v.VesselId == excludeVesselId))
                     continue;
-                float required = Math.Max(clearanceMeters, GetHullAnchorageClearance(v.PrefabIndex));
+                float required = Math.Max(clearanceMeters, GetHullAnchorageClearance(v.PrefabIndex, vesselCatalog));
                 if (HorizontalDistSq(v.RealPos, candidate) < required * required)
                     return false;
             }

@@ -19,6 +19,8 @@ internal static class ModApiSmokeTests
     {
         test("ModFaultTracker circuit breaker trips >50 faults/5s, decays across windows, and resets cleanly", TestModFaultTracker);
         test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 142, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
+        test("Mono.Cecil architecture guards: WorldServer Unity-free, ServerContracts zero external deps, Pure Core policies clean", () => TestArchitectureFitnessGuards(findRepoRoot));
+        test("Dedicated Pure Core: BoatClonePolicy slot/generation/showcase rules and ClientItemLedger monotonic/tombstone/restore rules", TestDedicatedPureCorePolicies);
         test("CoopModBridge.cs compiles with zero SailwindCoop ref via CSharpCodeProvider and runs Solo + Bound", () => TestZeroDependencyBridgeCompilationAndModes(tempRoot, findRepoRoot, resolveGameRoot));
     }
 
@@ -146,6 +148,139 @@ internal static class ModApiSmokeTests
                 }
             }
         }
+    }
+
+    private static void TestArchitectureFitnessGuards(Func<string> findRepoRoot)
+    {
+        string activePath = ItemReliabilityTests.PluginPath();
+        Assert(File.Exists(activePath), "Active SailwindCoop.dll missing: " + activePath);
+        string repoRoot = findRepoRoot();
+
+        // 1. WorldServer types inside SailwindCoop.dll must never reference Unity scene/runtime, BepInEx, or Harmony
+        using (var asm = AssemblyDefinition.ReadAssembly(activePath))
+        {
+            foreach (TypeDefinition t in asm.MainModule.GetTypes())
+            {
+                if (t.Namespace == "SailwindCoop.WorldServer" ||
+                    (t.Namespace != null && t.Namespace.StartsWith("SailwindCoop.WorldServer.", StringComparison.Ordinal)))
+                {
+                    foreach (MethodDefinition m in t.Methods)
+                    {
+                        if (!m.HasBody) continue;
+                        foreach (var ins in m.Body.Instructions)
+                        {
+                            if (ins.Operand is MemberReference mr && mr.DeclaringType != null)
+                            {
+                                string decl = mr.DeclaringType.FullName;
+                                Assert(!decl.StartsWith("BepInEx.", StringComparison.Ordinal) &&
+                                       !decl.StartsWith("HarmonyLib.", StringComparison.Ordinal),
+                                    "WorldServer type " + t.FullName + "." + m.Name + " must not reference " + decl);
+                                if (decl.StartsWith("UnityEngine.", StringComparison.Ordinal))
+                                {
+                                    bool allowedMath =
+                                        decl == "UnityEngine.Vector2" ||
+                                        decl == "UnityEngine.Vector3" ||
+                                        decl == "UnityEngine.Quaternion" ||
+                                        decl == "UnityEngine.Mathf" ||
+                                        decl == "UnityEngine.Color" ||
+                                        decl == "UnityEngine.Color32";
+                                    Assert(allowedMath,
+                                        "WorldServer type " + t.FullName + "." + m.Name + " references forbidden UnityEngine type " + decl);
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Pure Core client classes must remain strictly Unity-free
+                if (t.FullName == "SailwindCoop.Sync.BoatClonePolicy" ||
+                    t.FullName == "SailwindCoop.Sync.ClientItemLedger" ||
+                    t.FullName == "SailwindCoop.Runtime.DedicatedModuleRegistry" ||
+                    t.FullName == "SailwindCoop.Runtime.DedicatedPacketRouter")
+                {
+                    foreach (MethodDefinition m in t.Methods)
+                    {
+                        if (!m.HasBody) continue;
+                        foreach (var ins in m.Body.Instructions)
+                        {
+                            if (ins.Operand is MemberReference mr && mr.DeclaringType != null)
+                            {
+                                string decl = mr.DeclaringType.FullName;
+                                Assert(!decl.StartsWith("UnityEngine.", StringComparison.Ordinal) &&
+                                       !decl.StartsWith("BepInEx.", StringComparison.Ordinal) &&
+                                       !decl.StartsWith("HarmonyLib.", StringComparison.Ordinal),
+                                    "Pure Core type " + t.FullName + "." + m.Name + " must not reference " + decl);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. ServerContracts assembly must have zero external runtime/host dependencies
+        string contractsDll = Path.Combine(repoRoot, "ServerContracts", "bin", "Release", "net10.0", "SailwindCoop.Server.Contracts.dll");
+        if (File.Exists(contractsDll))
+        {
+            using (var contractsAsm = AssemblyDefinition.ReadAssembly(contractsDll))
+            {
+                foreach (AssemblyNameReference dep in contractsAsm.MainModule.AssemblyReferences)
+                {
+                    Assert(!dep.Name.Contains("SailwindCoop") &&
+                           !dep.Name.Contains("LiteNetLib") &&
+                           !dep.Name.Contains("UnityEngine") &&
+                           !dep.Name.Contains("BepInEx") &&
+                           !dep.Name.Contains("Harmony"),
+                        "SailwindCoop.Server.Contracts.dll must not reference external assembly " + dep.Name);
+                }
+            }
+        }
+    }
+
+    private static void TestDedicatedPureCorePolicies()
+    {
+        // BoatClonePolicy invariants
+        Assert(!SailwindCoop.Sync.BoatClonePolicy.IsClonedSceneIndex(999) &&
+               SailwindCoop.Sync.BoatClonePolicy.IsClonedSceneIndex(1000),
+            "BoatClonePolicy.IsClonedSceneIndex boundary failed");
+        Assert(SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(1000) &&
+               SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(1010) &&
+               !SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(1005) &&
+               !SailwindCoop.Sync.BoatClonePolicy.IsValidClonedSceneIndex(990),
+            "BoatClonePolicy.IsValidClonedSceneIndex stride validation failed");
+        Assert(SailwindCoop.Sync.BoatClonePolicy.ComputeAnchorSlotIndex(1020) == 1029,
+            "BoatClonePolicy anchor slot mismatch");
+        SailwindCoop.Sync.BoatClonePolicy.ComputeChildSlotRange(1020, out int cFirst, out int cLast);
+        Assert(cFirst == 1021 && cLast == 1028, "BoatClonePolicy child slot range mismatch");
+        Assert(SailwindCoop.Sync.BoatClonePolicy.ShouldReapplyGeneration(2u, 3u) &&
+               !SailwindCoop.Sync.BoatClonePolicy.ShouldReapplyGeneration(2u, 2u) &&
+               SailwindCoop.Sync.BoatClonePolicy.ShouldReapplyGeneration(2u, 0u),
+            "BoatClonePolicy generation check failed");
+        Assert(SailwindCoop.Sync.BoatClonePolicy.IsShowcaseConflictHorizontal(100f, 200f, 104f, 203f) &&
+               !SailwindCoop.Sync.BoatClonePolicy.IsShowcaseConflictHorizontal(100f, 200f, 108.1f, 200f),
+            "BoatClonePolicy showcase conflict radius failed (8.1m adjacent berth must remain clear)");
+
+        // ClientItemLedger invariants
+        var ledger = new SailwindCoop.Sync.ClientItemLedger();
+        Assert(ledger.TryAcceptSnapshot(50u, 3u, 1000, 0u, isBaseline: true), "Initial item snapshot rejected");
+        Assert(!ledger.TryAcceptSnapshot(50u, 2u, 1000, 0u, isBaseline: false), "Stale older revision must be rejected");
+        Assert(ledger.TryAcceptSnapshot(50u, 4u, 1000, 0u, isBaseline: false), "Newer revision must be accepted");
+        Assert(ledger.CountActiveOnBoat(1000) == 1, "CountActiveOnBoat mismatch");
+
+        Guid owner = Guid.NewGuid();
+        Assert(ledger.TryUpdateOwnership(50u, owner, 2) && ledger.TryGet(50u, out var entry) && entry.OwnerId == owner && entry.AccessMode == 2,
+            "ClientItemLedger ownership update failed");
+
+        Assert(ledger.MarkTombstone(50u, 5u) && ledger.IsTombstoned(50u) && ledger.CountActiveOnBoat(1000) == 0,
+            "ClientItemLedger tombstone failed");
+        Assert(!ledger.TryAcceptSnapshot(50u, 6u, 1000, 0u, isBaseline: false, explicitRestore: false),
+            "Normal snapshot must not resurrect tombstoned item");
+        Assert(!ledger.TryAcceptSnapshot(50u, 4u, 1010, 0u, isBaseline: true, explicitRestore: true),
+            "Stale older-revision explicit restore must still be rejected");
+        Assert(ledger.TryAcceptSnapshot(50u, 6u, 1010, 0u, isBaseline: true, explicitRestore: true) &&
+               !ledger.IsTombstoned(50u) && ledger.CountActiveOnBoat(1010) == 1,
+            "Explicit server restore must clear tombstone and move item to restored boat");
+        ledger.Clear();
+        Assert(ledger.Count == 0, "ClientItemLedger.Clear failed");
     }
 
     private static Dictionary<string, List<string>> CollectModApiSignatures(AssemblyDefinition asm)

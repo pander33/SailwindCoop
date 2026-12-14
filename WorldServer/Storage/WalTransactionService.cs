@@ -5,7 +5,8 @@ using SailwindCoop.Net;
 namespace SailwindCoop.WorldServer
 {
     /// <summary>
-    /// Handler capable of replaying one <see cref="WalOpKind"/> during crash recovery.
+    /// Handler capable of replaying one <see cref="WalOpKind"/> during crash recovery
+    /// or offline read-only inspection.
     /// </summary>
     public interface IWalRecordHandler
     {
@@ -14,30 +15,55 @@ namespace SailwindCoop.WorldServer
     }
 
     /// <summary>
-    /// Central coordinator for WAL replay routing, receipt deduplication, and transaction locking.
-    /// Services register their <see cref="IWalRecordHandler"/> implementations instead of adding
-    /// branches to a single monolithic switch statement.
+    /// Authoritative owner of the WorldServer transaction lock, WAL append + receipt cache,
+    /// ambient plugin attribution, and unified live/offline WAL replay routing.
     /// </summary>
     public sealed class WalTransactionService
     {
+        private readonly object _txLock;
         private readonly Dictionary<ushort, IWalRecordHandler> _replayHandlers = new Dictionary<ushort, IWalRecordHandler>();
+        private readonly Dictionary<ushort, List<Action<WorldDatabase, WalRecord>>> _postReplayHooks = new Dictionary<ushort, List<Action<WorldDatabase, WalRecord>>>();
         private readonly WorldDatabase _db;
         private readonly WalJournal _wal;
         private readonly ReceiptCache _receipts;
-        private readonly EconomyEngine _economy;
+        private Action<WalRecord> _fallbackReplayHandler;
 
-        public WalTransactionService(WorldDatabase db, WalJournal wal, ReceiptCache receipts, EconomyEngine economy)
+        public WalTransactionService(WorldDatabase db, WalJournal wal, ReceiptCache receipts, bool readOnlyMode = false)
         {
             _db = db ?? throw new ArgumentNullException(nameof(db));
-            _wal = wal ?? throw new ArgumentNullException(nameof(wal));
+            if (!readOnlyMode && wal == null)
+                throw new ArgumentNullException(nameof(wal));
+            _wal = wal;
             _receipts = receipts ?? throw new ArgumentNullException(nameof(receipts));
-            _economy = economy ?? throw new ArgumentNullException(nameof(economy));
+            _txLock = new object();
+            IsReadOnly = readOnlyMode;
         }
 
+        /// <summary>
+        /// Compatibility constructor that binds an existing <see cref="EconomyEngine"/> onto this
+        /// transaction coordinator and reuses its lock root.
+        /// </summary>
+        public WalTransactionService(WorldDatabase db, WalJournal wal, ReceiptCache receipts, EconomyEngine economy)
+            : this(db, wal, receipts, readOnlyMode: wal == null)
+        {
+            if (economy != null)
+            {
+                _txLock = economy.TxSyncRoot;
+                economy.BindTransactionService(this);
+                _fallbackReplayHandler = economy.ApplyWalReplayCore;
+            }
+        }
+
+        public bool IsReadOnly { get; }
         public WorldDatabase Database => _db;
         public WalJournal Wal => _wal;
         public ReceiptCache Receipts => _receipts;
-        public object SyncRoot => _economy.TxSyncRoot;
+        public object SyncRoot => _txLock;
+
+        /// <summary>
+        /// Ambient plugin GUID attributed to economy/domain WAL transactions executed while set.
+        /// </summary>
+        public string AmbientPluginGuid { get; internal set; }
 
         public void RegisterReplayHandler(IWalRecordHandler handler)
         {
@@ -45,18 +71,133 @@ namespace SailwindCoop.WorldServer
             _replayHandlers[(ushort)handler.OpKind] = handler;
         }
 
+        public void RegisterFallbackReplayHandler(Action<WalRecord> handler)
+        {
+            _fallbackReplayHandler = handler;
+        }
+
+        public void RegisterPostReplayHook(WalOpKind opKind, Action<WorldDatabase, WalRecord> hook)
+        {
+            if (hook == null) throw new ArgumentNullException(nameof(hook));
+            ushort key = (ushort)opKind;
+            if (!_postReplayHooks.TryGetValue(key, out List<Action<WorldDatabase, WalRecord>> list))
+            {
+                list = new List<Action<WorldDatabase, WalRecord>>();
+                _postReplayHooks[key] = list;
+            }
+            list.Add(hook);
+        }
+
         public bool TryReplayCustom(WalRecord record)
         {
-            if (record != null && _replayHandlers.TryGetValue(record.OpKind, out IWalRecordHandler handler))
+            if (record == null) return false;
+            lock (_txLock)
+            {
+                if (record.OperationId <= _db.LastOperationId) return false;
+            }
+            if (_replayHandlers.TryGetValue(record.OpKind, out IWalRecordHandler handler))
             {
                 handler.ApplyReplay(record);
+                lock (_txLock)
+                {
+                    if (record.OperationId > _db.LastOperationId)
+                        AdvanceOpLocked(record.OperationId);
+                }
+                InvokePostReplayHooks(record);
                 return true;
             }
             return false;
         }
 
+        /// <summary>
+        /// Unified WAL replay entrypoint shared by live startup recovery and read-only offline inspection.
+        /// </summary>
+        public int ReplayAll(IReadOnlyList<WalRecord> records)
+        {
+            if (records == null || records.Count == 0) return 0;
+            int count = 0;
+            for (int i = 0; i < records.Count; i++)
+            {
+                WalRecord rec = records[i];
+                if (rec == null) continue;
+                if (ReplayOne(rec))
+                    count++;
+            }
+            return count;
+        }
+
+        public bool ReplayOne(WalRecord rec)
+        {
+            if (rec == null) return false;
+            lock (_txLock)
+            {
+                if (rec.OperationId <= _db.LastOperationId) return false;
+            }
+            if (_replayHandlers.TryGetValue(rec.OpKind, out IWalRecordHandler handler))
+            {
+                handler.ApplyReplay(rec);
+                lock (_txLock)
+                {
+                    if (rec.OperationId > _db.LastOperationId)
+                        AdvanceOpLocked(rec.OperationId);
+                }
+            }
+            else if (_fallbackReplayHandler != null)
+            {
+                _fallbackReplayHandler(rec);
+                lock (_txLock)
+                {
+                    if (rec.OperationId > _db.LastOperationId)
+                        AdvanceOpLocked(rec.OperationId);
+                }
+            }
+            else
+            {
+                lock (_txLock)
+                {
+                    if (rec.OperationId > _db.LastOperationId)
+                        AdvanceOpLocked(rec.OperationId);
+                }
+            }
+            InvokePostReplayHooks(rec);
+            return true;
+        }
+
+        public T RunRead<T>(Func<WorldDatabase, T> reader)
+        {
+            if (reader == null) throw new ArgumentNullException(nameof(reader));
+            lock (_txLock)
+                return reader(_db);
+        }
+
+        public void RunLocked(Action<WorldDatabase> action)
+        {
+            if (action == null) throw new ArgumentNullException(nameof(action));
+            lock (_txLock)
+                action(_db);
+        }
+
         public bool TryGetCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg cached)
-            => _economy.TryGetExternalCachedReceipt(playerId, requestGuid, nowUtcMs, out cached);
+        {
+            lock (_txLock)
+                return TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out cached);
+        }
+
+        internal bool TryGetCachedReceiptLocked(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg msg)
+        {
+            msg = null;
+            if (!_receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
+                return false;
+            msg = new OperationReceiptMsg
+            {
+                OperationId = rec.OperationId,
+                ClientRequestGuid = rec.ClientRequestGuid,
+                Status = (byte)OperationReceiptStatus.DuplicateCached,
+                DomainRevision = rec.DomainRevision,
+                ResultPayload = rec.ResultPayload ?? Array.Empty<byte>(),
+            };
+            return true;
+        }
 
         public OperationReceiptMsg CommitExternalTransaction(
             WalOpKind kind,
@@ -66,6 +207,75 @@ namespace SailwindCoop.WorldServer
             byte[] facts,
             byte[] resultPayload,
             Action<ulong> applyAction)
-            => _economy.CommitExternalWalTransaction(kind, playerId, requestGuid, nowUtcMs, facts, resultPayload, applyAction);
+        {
+            lock (_txLock)
+                return CommitAndReceiptLocked(kind, playerId, requestGuid, nowUtcMs, facts, resultPayload, applyAction);
+        }
+
+        internal OperationReceiptMsg CommitAndReceiptLocked(
+            WalOpKind kind,
+            Guid playerId,
+            Guid requestGuid,
+            long nowUtcMs,
+            byte[] facts,
+            byte[] resultPayload,
+            Action<ulong> applyAction)
+        {
+            if (IsReadOnly || _wal == null)
+                throw new InvalidOperationException("Cannot commit WAL transaction in read-only mode.");
+
+            ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
+            uint nextRev = _db.DomainRevision + 1;
+
+            var walRec = new WalRecord
+            {
+                OperationId = nextOpId,
+                OpKind = (ushort)kind,
+                PlayerId = playerId,
+                ClientRequestGuid = requestGuid,
+                UtcMs = nowUtcMs,
+                Facts = facts,
+                Receipt = resultPayload ?? Array.Empty<byte>(),
+            };
+            _wal.Append(walRec);
+
+            applyAction?.Invoke(nextOpId);
+
+            var receiptRec = new OperationReceiptRecord
+            {
+                OperationId = nextOpId,
+                PlayerId = playerId,
+                ClientRequestGuid = requestGuid,
+                OpKind = (ushort)kind,
+                Status = (byte)OperationReceiptStatus.Applied,
+                DomainRevision = nextRev,
+                UtcMs = nowUtcMs,
+                ResultPayload = resultPayload ?? Array.Empty<byte>(),
+            };
+            _receipts.Add(receiptRec);
+
+            return new OperationReceiptMsg
+            {
+                OperationId = receiptRec.OperationId,
+                ClientRequestGuid = receiptRec.ClientRequestGuid,
+                Status = (byte)OperationReceiptStatus.Applied,
+                DomainRevision = receiptRec.DomainRevision,
+                ResultPayload = receiptRec.ResultPayload,
+            };
+        }
+
+        internal void AdvanceOpLocked(ulong opId)
+        {
+            _db.LastOperationId = opId;
+            _db.DomainRevision++;
+        }
+
+        private void InvokePostReplayHooks(WalRecord rec)
+        {
+            if (!_postReplayHooks.TryGetValue(rec.OpKind, out List<Action<WorldDatabase, WalRecord>> hooks))
+                return;
+            for (int i = 0; i < hooks.Count; i++)
+                hooks[i](_db, rec);
+        }
     }
 }

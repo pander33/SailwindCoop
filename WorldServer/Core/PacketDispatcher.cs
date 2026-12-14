@@ -5,57 +5,105 @@ using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
 {
-    public sealed class PacketDispatchContext
+    /// <summary>
+    /// Zero-allocation packet dispatch context passed to post-gate raw and decoded handlers.
+    /// </summary>
+    public readonly struct PacketDispatchContext
     {
-        public WorldClientSession Session;
-        public byte Channel;
-        public DeliveryMethod Method;
-        public MsgType Type;
-        public INetMessage Message;
-        public ArraySegment<byte> RawPayload;
-        public long LogicNowMs;
-        public long WallNowMs;
+        public readonly WorldClientSession Session;
+        public readonly byte Channel;
+        public readonly DeliveryMethod Method;
+        public readonly MsgType Type;
+        public readonly INetMessage Message;
+        public readonly ArraySegment<byte> RawPayload;
+        public readonly long LogicNowMs;
+        public readonly long WallNowMs;
+
+        public PacketDispatchContext(
+            WorldClientSession session,
+            byte channel,
+            DeliveryMethod method,
+            MsgType type,
+            INetMessage message,
+            ArraySegment<byte> rawPayload,
+            long logicNowMs,
+            long wallNowMs)
+        {
+            Session = session;
+            Channel = channel;
+            Method = method;
+            Type = type;
+            Message = message;
+            RawPayload = rawPayload;
+            LogicNowMs = logicNowMs;
+            WallNowMs = wallNowMs;
+        }
+    }
+
+    public delegate void PacketDispatchHandler(in PacketDispatchContext ctx);
+
+    /// <summary>
+    /// Implemented by server domain services that own one or more post-gate <see cref="MsgType"/> handlers.
+    /// </summary>
+    public interface IServerPacketRegistrar
+    {
+        void RegisterHandlers(PacketDispatcher dispatcher);
     }
 
     /// <summary>
-    /// Table-driven packet dispatcher allowing each domain service to register handlers
-    /// by <see cref="MsgType"/> instead of growing a monolithic switch inside WorldServerHost.
+    /// Table-driven post-gate packet dispatcher allowing domain services to register handlers
+    /// by <see cref="MsgType"/> strictly AFTER session, CheckingMods, MessageDirection, and
+    /// ModFeatures security gates have passed.
     /// </summary>
     public sealed class PacketDispatcher
     {
-        private readonly Dictionary<MsgType, Action<PacketDispatchContext>> _rawHandlers = new Dictionary<MsgType, Action<PacketDispatchContext>>();
-        private readonly Dictionary<MsgType, Action<PacketDispatchContext>> _decodedHandlers = new Dictionary<MsgType, Action<PacketDispatchContext>>();
+        private readonly Dictionary<MsgType, PacketDispatchHandler> _rawHandlers = new Dictionary<MsgType, PacketDispatchHandler>();
+        private readonly Dictionary<MsgType, PacketDispatchHandler> _decodedHandlers = new Dictionary<MsgType, PacketDispatchHandler>();
 
         public bool HasRawHandlers => _rawHandlers.Count > 0;
         public bool HasDecodedHandlers => _decodedHandlers.Count > 0;
+        public int RawHandlerCount => _rawHandlers.Count;
+        public int DecodedHandlerCount => _decodedHandlers.Count;
 
-        public void RegisterRaw(MsgType type, Action<PacketDispatchContext> handler)
+        public void RegisterRaw(MsgType type, PacketDispatchHandler handler)
+            => RegisterPostGateRaw(type, handler);
+
+        public void RegisterPostGateRaw(MsgType type, PacketDispatchHandler handler)
         {
             if (handler == null) throw new ArgumentNullException(nameof(handler));
             _rawHandlers[type] = handler;
         }
 
-        public void RegisterDecoded(MsgType type, Action<PacketDispatchContext> handler)
+        public void RegisterDecoded(MsgType type, PacketDispatchHandler handler)
         {
             if (handler == null) throw new ArgumentNullException(nameof(handler));
             _decodedHandlers[type] = handler;
         }
 
-        public bool TryDispatchRaw(PacketDispatchContext ctx)
+        public void RegisterAll(IServerPacketRegistrar registrar)
         {
-            if (ctx != null && _rawHandlers.TryGetValue(ctx.Type, out Action<PacketDispatchContext> handler))
+            if (registrar == null) throw new ArgumentNullException(nameof(registrar));
+            registrar.RegisterHandlers(this);
+        }
+
+        public bool IsRawRegistered(MsgType type) => _rawHandlers.ContainsKey(type);
+        public bool IsDecodedRegistered(MsgType type) => _decodedHandlers.ContainsKey(type);
+
+        public bool TryDispatchRaw(in PacketDispatchContext ctx)
+        {
+            if (_rawHandlers.TryGetValue(ctx.Type, out PacketDispatchHandler handler))
             {
-                handler(ctx);
+                handler(in ctx);
                 return true;
             }
             return false;
         }
 
-        public bool TryDispatchDecoded(PacketDispatchContext ctx)
+        public bool TryDispatchDecoded(in PacketDispatchContext ctx)
         {
-            if (ctx != null && _decodedHandlers.TryGetValue(ctx.Type, out Action<PacketDispatchContext> handler))
+            if (_decodedHandlers.TryGetValue(ctx.Type, out PacketDispatchHandler handler))
             {
-                handler(ctx);
+                handler(in ctx);
                 return true;
             }
             return false;

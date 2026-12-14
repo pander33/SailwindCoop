@@ -32,9 +32,13 @@ namespace SailwindCoop.WorldServer
             Scheduler.BindCurrentThreadAsServerThread();
             Dispatcher = new PacketDispatcher();
             Ports = new PortCatalogService(_worldDir, EmitLog);
-            WalTx = new WalTransactionService(Database, Wal, Receipts, Economy);
-            Economy.WalTx = WalTx;
+            VesselCatalog = new VesselCatalogService(_worldDir, EmitLog);
+            WalTx = new WalTransactionService(Database, Wal, Receipts, readOnlyMode: false);
+            Economy.BindTransactionService(WalTx);
             Economy.Ports = Ports;
+            Economy.VesselCatalog = VesselCatalog;
+            ModApi.BindTransactionService(WalTx);
+            Replication = new ScopedReplicationService(Sessions, Clusterer, Database, _transport);
             Ports.BerthsChanged += BroadcastCustomBerths;
             Economy.EventBus = Events;
 
@@ -71,7 +75,9 @@ namespace SailwindCoop.WorldServer
             Services.Register(Scheduler);
             Services.Register(Dispatcher);
             Services.Register(Ports);
+            Services.Register(VesselCatalog);
             Services.Register(WalTx);
+            Services.Register(Replication);
             Services.Register(AdminCommands);
             Services.Register(PanelExtensions);
             Services.Register(AuthService);
@@ -83,12 +89,65 @@ namespace SailwindCoop.WorldServer
             Services.Register(CrewService);
             Services.Register(BubbleService);
             Services.Register(ModerationService);
+
+            RegisterCorePacketHandlers(Dispatcher);
+        }
+
+        private void RegisterCorePacketHandlers(PacketDispatcher dispatcher)
+        {
+            if (dispatcher == null) return;
+            dispatcher.RegisterDecoded(MsgType.HelloExt, (in PacketDispatchContext ctx) =>
+                HandleHelloExt(ctx.Session, (HelloExtMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.SpawnSelect, (in PacketDispatchContext ctx) =>
+                HandleSpawnSelect(ctx.Session, (SpawnSelectMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.ClientBootstrapReady, (in PacketDispatchContext ctx) =>
+                HandleClientBootstrapReady(ctx.Session, (ClientBootstrapReadyMsg)ctx.Message, ctx.LogicNowMs));
+            dispatcher.RegisterDecoded(MsgType.CrewActionRequest, (in PacketDispatchContext ctx) =>
+                HandleCrewActionRequest(ctx.Session, (CrewActionRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.CrewMissionRequest, (in PacketDispatchContext ctx) =>
+                HandleCrewMissionRequest(ctx.Session, (CrewMissionRequestMsg)ctx.Message, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.MissionReward, (in PacketDispatchContext ctx) =>
+                HandleMissionReward(ctx.Session, (MissionRewardMsg)ctx.Message, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.VesselPurchaseOrHouseRequest, (in PacketDispatchContext ctx) =>
+                HandleVesselPurchaseOrHouseRequest(ctx.Session, (VesselPurchaseOrHouseRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+            dispatcher.RegisterDecoded(MsgType.PlayerCharacterState, (in PacketDispatchContext ctx) =>
+                ApplyPlayerCharacterState(ctx.Session, (PlayerCharacterStateMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs, ignoreThrottle: false));
+            dispatcher.RegisterDecoded(MsgType.BubbleCheckpoint, (in PacketDispatchContext ctx) =>
+                HandleBubbleCheckpoint(ctx.Session, (BubbleCheckpointMsg)ctx.Message));
+            dispatcher.RegisterDecoded(MsgType.ShopRequest, (in PacketDispatchContext ctx) =>
+            {
+                if (ctx.Session.Stage == PeerJoinStage.Playing)
+                    HandleShopRequest(ctx.Session, (ShopRequestMsg)ctx.Message, ctx.WallNowMs);
+            });
+            dispatcher.RegisterDecoded(MsgType.MarketQuery, (in PacketDispatchContext ctx) =>
+            {
+                if (ctx.Session.Stage != PeerJoinStage.Playing) return;
+                MarketSnapshotMsg mSnap = Economy.QueryMarket((MarketQueryMsg)ctx.Message);
+                _transport.SendToPeer(ctx.Session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, mSnap);
+            });
         }
 
         internal void NotifyWalletChangedExternal(Guid playerId)
         {
             BroadcastWalletStateToCrew(playerId, excludeSessionId: 0u);
         }
+
+        internal void NotifyCrewWalletChangedExternal(Guid crewId)
+        {
+            BroadcastWalletStateForCrewId(crewId);
+        }
+
+        internal void PublishItemUpdateExternal(INetMessage msg)
+        {
+            PublishItemUpdate(msg);
+        }
+
+        internal VesselManifestDto BuildVesselManifestExternal(VesselRecord vessel)
+            => BuildVesselManifest(vessel);
+
+        internal long CurrentLogicMsExternal() => CurrentLogicMs();
+
+        internal void BroadcastCrewRosterExternal() => BroadcastCrewRosterToAllPlaying();
 
         internal void NotifyVesselMetadataChangedExternal(VesselRecord vessel, string lifecycleKind)
         {
@@ -114,16 +173,15 @@ namespace SailwindCoop.WorldServer
             };
             if (targetNetId != 0u)
             {
-                if (_sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession target) && target.Stage == PeerJoinStage.Playing)
-                    _transport.SendToPeer(target.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                Replication.SendToNetId(targetNetId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                 return;
             }
-            foreach (WorldClientSession sess in _sessionsByNetId.Values)
+            if (bubbleId != 0u)
             {
-                if (sess.Stage != PeerJoinStage.Playing) continue;
-                if (bubbleId != 0u && sess.Routing.BubbleId != bubbleId) continue;
-                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                Replication.SendToBubble(bubbleId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                return;
             }
+            Replication.SendToAllPlaying(PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
         }
 
         internal void KickPeerExternal(uint netId, string reason)

@@ -74,9 +74,10 @@ namespace SailwindCoop.WorldServer
         private static bool HasAnchorage(PortCatalogService ports, int port)
             => ports != null ? ports.HasSurveyedAnchorage(port) : VesselSpawnService.HasSurveyedAnchorage(port);
 
-        private static Row VesselAdmin(WorldDatabase db, WorldServerHost host, Row req, PortCatalogService portCatalogOverride = null)
+        private static Row VesselAdmin(WorldDatabase db, WorldServerHost host, Row req, PortCatalogService portCatalogOverride = null, VesselCatalogService vesselCatalogOverride = null)
         {
             PortCatalogService ports = host?.Ports ?? portCatalogOverride;
+            VesselCatalogService vesselCatalog = host?.VesselCatalog ?? vesselCatalogOverride ?? VesselCatalogService.Default;
             string mode = Field(req, "mode"), action = Field(req, "action"), note = Field(req, "note");
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
             if (mode == "apply" || mode == "operation")
@@ -98,7 +99,7 @@ namespace SailwindCoop.WorldServer
             Row Summary(VesselRecord v) => new Row
             {
                 ["id"] = v.VesselId.ToString("N"), ["boat"] = v.BoatIndex,
-                ["name"] = v.CustomName ?? "", ["hull"] = WorldPortCatalog.DescribeHull(v.PrefabIndex),
+                ["name"] = v.CustomName ?? "", ["hull"] = vesselCatalog.DescribeHull(v.PrefabIndex),
                 ["owner"] = Player(v.OriginalOwnerPlayerId), ["ownerId"] = v.OriginalOwnerPlayerId.ToString("N"),
                 ["crew"] = db.Crews.TryGetValue(v.OwnerCrewId, out var c) ? c.Name : "",
                 ["crewId"] = v.OwnerCrewId.ToString("N"), ["storage"] = v.StorageKind, ["note"] = v.StorageNote,
@@ -226,7 +227,7 @@ namespace SailwindCoop.WorldServer
                 if (!HasAnchorage(ports, portId) || !(ports != null ? ports.TryGetPort(portId, out var port) : WorldPortCatalog.TryGetPort(portId, out port))) blocked.Add("port");
                 else
                 {
-                    float clearance = VesselSpawnService.GetHullAnchorageClearance(vessel.PrefabIndex);
+                    float clearance = VesselSpawnService.GetHullAnchorageClearance(vessel.PrefabIndex, vesselCatalog);
                     berth = VesselSpawnService.FindPortHarbourAnchoragePose(
                         db,
                         port.PortIndex,
@@ -237,7 +238,7 @@ namespace SailwindCoop.WorldServer
                     foreach (var other in db.Vessels.Values)
                     {
                         if (other.IsStored || other.VesselId == id) continue;
-                        float required = Math.Max(clearance, VesselSpawnService.GetHullAnchorageClearance(other.PrefabIndex));
+                        float required = Math.Max(clearance, VesselSpawnService.GetHullAnchorageClearance(other.PrefabIndex, vesselCatalog));
                         float dx = other.RealPos.x - berth.x, dz = other.RealPos.z - berth.z;
                         if (dx * dx + dz * dz < required * required) { blocked.Add("occupied"); break; }
                     }

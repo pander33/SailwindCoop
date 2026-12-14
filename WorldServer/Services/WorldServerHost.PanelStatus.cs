@@ -103,30 +103,18 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < checkpointReceipts.Count; i++)
                 receipts.Add(checkpointReceipts[i]);
 
+            var walTx = new WalTransactionService(loadedDb, null, receipts, readOnlyMode: true);
             var economy = new EconomyEngine(loadedDb, receipts, effectiveCfg.IsSingleCrewMode, readOnlyMode: true);
+            economy.BindTransactionService(walTx);
             var modApi = new ModStateStore(loadedDb, economy, null, receipts, effectiveCfg, null);
+            modApi.BindTransactionService(walTx);
             var identity = new IdentityStore(effectiveCfg);
 
             List<WalRecord> replayRecords;
             try
             {
                 WalJournal.ScanReadOnly(worldDir, loadedManifest.LastOperationId, out replayRecords);
-                for (int i = 0; i < replayRecords.Count; i++)
-                {
-                    WalRecord rec = replayRecords[i];
-                    if (rec.OpKind == (ushort)WalOpKind.ModStateTransaction)
-                    {
-                        modApi.ApplyWalReplay(rec);
-                    }
-                    else
-                    {
-                        economy.ApplyWalReplay(rec);
-                        if (rec.OpKind == (ushort)WalOpKind.CrewMutation)
-                            modApi.PruneOrphanedState(loadedDb);
-                    }
-                    if (rec.OperationId > loadedDb.LastOperationId)
-                        loadedDb.LastOperationId = rec.OperationId;
-                }
+                walTx.ReplayAll(replayRecords);
             }
             catch (Exception ex)
             {
@@ -137,7 +125,7 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
-            if (inspection != null) return VesselAdmin(loadedDb, null, inspection, new PortCatalogService(worldDir));
+            if (inspection != null) return VesselAdmin(loadedDb, null, inspection, new PortCatalogService(worldDir), new VesselCatalogService(worldDir));
             foreach (PlayerRecord pr in loadedDb.Players.Values)
             {
                 if (pr != null)

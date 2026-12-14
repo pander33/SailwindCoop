@@ -20,9 +20,10 @@ namespace SailwindCoop.WorldServer
             if (session.Stage != PeerJoinStage.Playing || req == null || session.PlayerId == Guid.Empty)
                 return;
 
-            if (WorldPortCatalog.IsHouseSceneIndex(req.SceneIndex))
+            VesselCatalogService vesselCatalog = VesselCatalog ?? VesselCatalogService.Default;
+            if (vesselCatalog.IsHouseSceneIndex(req.SceneIndex))
             {
-                int price = Math.Max(5000, req.ExpectedPrice);
+                int price = vesselCatalog.GetHouseGoldPrice(req.SceneIndex, req.ExpectedPrice);
                 if (!Economy.PurchaseExclusiveHouse(session.PlayerId, req.SceneIndex, price, wallNowMs, out string houseErr))
                 {
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
@@ -45,7 +46,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!WorldPortCatalog.IsPurchasableShipSceneIndex(req.SceneIndex) || !IsReasonablePos(req.SpawnPos) || !IsFinite(req.SpawnRot))
+            if (!vesselCatalog.IsPurchasableShipSceneIndex(req.SceneIndex) || !IsReasonablePos(req.SpawnPos) || !IsFinite(req.SpawnRot))
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
@@ -58,7 +59,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            int shipPrice = WorldPortCatalog.GetShipGoldPrice(req.SceneIndex, req.ExpectedPrice);
+            int shipPrice = vesselCatalog.GetShipGoldPrice(req.SceneIndex, req.ExpectedPrice);
             if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>())
             {
                 var actionEvt = new SailwindCoop.Server.Contracts.VesselActionValidatingEvent
@@ -101,7 +102,8 @@ namespace SailwindCoop.WorldServer
                 req.Region,
                 req.SpawnPos,
                 req.SpawnRot,
-                Ports);
+                Ports,
+                VesselCatalog);
             if (!Economy.TryRunVesselSpawnPlanningHook(ref spawnPlan, req.SceneIndex, isStarterSpawn: false, out string planDenyReason))
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
@@ -167,7 +169,7 @@ namespace SailwindCoop.WorldServer
                 });
             }
             EmitLog("[Economy] Player \"" + SanitizeForLog(session.PlayerName) + "\" purchased " +
-                WorldPortCatalog.DescribeHull(spawnedVr.PrefabIndex) + " clone #" + spawnedVr.BoatIndex + " for " + shipPrice + " Gold.");
+                vesselCatalog.DescribeHull(spawnedVr.PrefabIndex) + " clone #" + spawnedVr.BoatIndex + " for " + shipPrice + " Gold.");
         }
 
         private void ApplyPlayerShoreRecovery(PlayerRecord pr, WorldClientSession session, PortCatalogEntry port, Vector3 portShorePos, long logicNowMs)
@@ -311,7 +313,8 @@ namespace SailwindCoop.WorldServer
                 safeY,
                 levelRot,
                 excludeVesselId: vr.VesselId,
-                portCatalog: Ports);
+                portCatalog: Ports,
+                vesselCatalog: VesselCatalog);
             if (!Economy.TryRunVesselSpawnPlanningHook(ref recoveryPlan, vr.PrefabIndex, isStarterSpawn: false, out string recoveryError))
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg

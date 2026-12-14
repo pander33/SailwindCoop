@@ -20,19 +20,6 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
-            if (Dispatcher != null && Dispatcher.HasRawHandlers &&
-                Dispatcher.TryDispatchRaw(new PacketDispatchContext
-                {
-                    Session = session,
-                    Channel = channel,
-                    Method = method,
-                    Type = type,
-                    RawPayload = payload,
-                    LogicNowMs = CurrentLogicMs(),
-                    WallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                }))
-                return;
-
             if (type == MsgType.Hello)
             {
                 RejectedByDirectionGateCount++;
@@ -87,6 +74,21 @@ namespace SailwindCoop.WorldServer
                     RejectedByDirectionGateCount++;
                     return;
                 }
+            }
+
+            if (Dispatcher != null && Dispatcher.HasRawHandlers)
+            {
+                var rawCtx = new PacketDispatchContext(
+                    session,
+                    channel,
+                    method,
+                    type,
+                    message: null,
+                    payload,
+                    CurrentLogicMs(),
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                if (Dispatcher.TryDispatchRaw(in rawCtx))
+                    return;
             }
 
             if (type == MsgType.RadioAudio)
@@ -478,25 +480,23 @@ namespace SailwindCoop.WorldServer
             long logicNowMs = CurrentLogicMs();
             long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-            if (Dispatcher != null && Dispatcher.HasDecodedHandlers &&
-                Dispatcher.TryDispatchDecoded(new PacketDispatchContext
-                {
-                    Session = session,
-                    Method = method,
-                    Type = msg.Type,
-                    Message = msg,
-                    RawPayload = rawPayload,
-                    LogicNowMs = logicNowMs,
-                    WallNowMs = wallNowMs,
-                }))
-                return;
+            if (Dispatcher != null && Dispatcher.HasDecodedHandlers)
+            {
+                var decodedCtx = new PacketDispatchContext(
+                    session,
+                    channel: 0,
+                    method,
+                    msg.Type,
+                    msg,
+                    rawPayload,
+                    logicNowMs,
+                    wallNowMs);
+                if (Dispatcher.TryDispatchDecoded(in decodedCtx))
+                    return;
+            }
 
             switch (msg)
             {
-                case HelloExtMsg hello:
-                    HandleHelloExt(session, hello, logicNowMs, wallNowMs);
-                    break;
-
                 case TemplateRequestMsg treq:
                     if (session.Stage != PeerJoinStage.Handshaked && session.Stage != PeerJoinStage.StreamingTemplate)
                         break;
@@ -537,34 +537,6 @@ namespace SailwindCoop.WorldServer
                             Error = "Template hash mismatch.",
                         });
                     }
-                    break;
-
-                case SpawnSelectMsg spawnSel:
-                    HandleSpawnSelect(session, spawnSel, logicNowMs, wallNowMs);
-                    break;
-
-                case CrewActionRequestMsg crewAction:
-                    HandleCrewActionRequest(session, crewAction, logicNowMs, wallNowMs);
-                    break;
-
-                case CrewMissionRequestMsg crewMissionReq:
-                    HandleCrewMissionRequest(session, crewMissionReq, wallNowMs);
-                    break;
-
-                case MissionRewardMsg missionReward:
-                    HandleMissionReward(session, missionReward, wallNowMs);
-                    break;
-
-                case VesselPurchaseOrHouseRequestMsg purchaseReq:
-                    HandleVesselPurchaseOrHouseRequest(session, purchaseReq, logicNowMs, wallNowMs);
-                    break;
-
-                case PlayerCharacterStateMsg charState:
-                    ApplyPlayerCharacterState(session, charState, logicNowMs, wallNowMs, ignoreThrottle: false);
-                    break;
-
-                case ClientBootstrapReadyMsg ready:
-                    HandleClientBootstrapReady(session, ready, logicNowMs);
                     break;
 
                 case CatchUpAckMsg ack:
@@ -639,10 +611,6 @@ namespace SailwindCoop.WorldServer
                     }
                     break;
 
-                case BubbleCheckpointMsg cp:
-                    HandleBubbleCheckpoint(session, cp);
-                    break;
-
                 case VesselHandoverSnapshotMsg hSnap:
                     if (!Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
                         (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation))
@@ -678,12 +646,6 @@ namespace SailwindCoop.WorldServer
                                 _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, hCommit);
                         }
                     }
-                    break;
-
-                case MarketQueryMsg mq:
-                    if (session.Stage != PeerJoinStage.Playing) break;
-                    MarketSnapshotMsg mSnap = Economy.QueryMarket(mq);
-                    _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, mSnap);
                     break;
 
                 case PlayerStateMsg pState:
@@ -724,11 +686,6 @@ namespace SailwindCoop.WorldServer
                     if (session.Stage != PeerJoinStage.Playing) break;
                     crewNote.Actor = session.NetId;
                     BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, crewNote);
-                    break;
-
-                case ShopRequestMsg shopReq:
-                    if (session.Stage != PeerJoinStage.Playing) break;
-                    HandleShopRequest(session, shopReq, wallNowMs);
                     break;
 
                 case AvatarChangeMsg avatarChange:

@@ -15,7 +15,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed partial class EconomyEngine
     {
-        private readonly object _txLock = new object();
+        private object _txLock = new object();
         private readonly WorldDatabase _db;
         private readonly WalJournal _wal;
         private readonly ReceiptCache _receipts;
@@ -23,8 +23,27 @@ namespace SailwindCoop.WorldServer
         internal ServerPluginHost PluginHooks;
         internal WalTransactionService WalTx;
         internal PortCatalogService Ports;
+        internal VesselCatalogService VesselCatalog;
         internal ServerEventBus EventBus;
-        internal string AmbientPluginGuid;
+        private string _ambientPluginGuid;
+
+        internal string AmbientPluginGuid
+        {
+            get => WalTx != null && !string.IsNullOrEmpty(WalTx.AmbientPluginGuid) ? WalTx.AmbientPluginGuid : _ambientPluginGuid;
+            set
+            {
+                _ambientPluginGuid = value;
+                if (WalTx != null) WalTx.AmbientPluginGuid = value;
+            }
+        }
+
+        internal void BindTransactionService(WalTransactionService walTx)
+        {
+            if (walTx == null) return;
+            WalTx = walTx;
+            _txLock = walTx.SyncRoot;
+            walTx.RegisterFallbackReplayHandler(ApplyWalReplayCore);
+        }
 
         internal bool TryRunVesselSpawnPlanningHook(ref VesselSpawnPlan plan, int prefabIndex, bool isStarterSpawn, out string denyReason)
         {
@@ -107,14 +126,24 @@ namespace SailwindCoop.WorldServer
         public void ApplyWalReplay(WalRecord record)
         {
             if (record == null) return;
+            if (WalTx != null && WalTx.TryReplayCustom(record))
+            {
+                lock (_txLock)
+                {
+                    if (record.OperationId > _db.LastOperationId)
+                        AdvanceOp(record.OperationId);
+                }
+                return;
+            }
+            ApplyWalReplayCore(record);
+        }
+
+        internal void ApplyWalReplayCore(WalRecord record)
+        {
+            if (record == null) return;
             lock (_txLock)
             {
                 if (record.OperationId <= _db.LastOperationId) return;
-                if (WalTx != null && WalTx.TryReplayCustom(record))
-                {
-                    AdvanceOp(record.OperationId);
-                    return;
-                }
                 if (record.Facts == null || record.Facts.Length == 0)
                 {
                     _db.LastOperationId = record.OperationId;
@@ -320,6 +349,9 @@ namespace SailwindCoop.WorldServer
             byte[] resultPayload,
             Action<ulong> applyAction)
         {
+            if (WalTx != null)
+                return WalTx.CommitAndReceiptLocked(kind, playerId, requestGuid, nowUtcMs, facts, resultPayload, applyAction);
+
             ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
             uint nextRev = _db.DomainRevision + 1;
 
@@ -362,6 +394,9 @@ namespace SailwindCoop.WorldServer
 
         private bool TryGetCachedReceipt(Guid playerId, Guid requestGuid, long nowUtcMs, out OperationReceiptMsg msg)
         {
+            if (WalTx != null)
+                return WalTx.TryGetCachedReceiptLocked(playerId, requestGuid, nowUtcMs, out msg);
+
             msg = null;
             if (!_receipts.TryGet(playerId, requestGuid, nowUtcMs, out OperationReceiptRecord rec))
                 return false;

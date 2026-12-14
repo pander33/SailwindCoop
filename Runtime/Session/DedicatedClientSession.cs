@@ -77,6 +77,8 @@ namespace SailwindCoop.Runtime
         public BubbleClientController Bubbles { get; }
         public VesselHandoverClient Handovers { get; }
         public FarBoatRenderer FarBoats { get; }
+        public DedicatedModuleRegistry Modules { get; }
+        public ClientItemLedger ItemLedger { get; }
         internal string LocalPlayerName => _playerName;
         public CrestPhaseSlewer WaveSlewer { get; }
 
@@ -170,6 +172,8 @@ namespace SailwindCoop.Runtime
             Handovers = new VesselHandoverClient(_authority, _boats, Bubbles);
             FarBoats = new FarBoatRenderer(_authority);
             WaveSlewer = new CrestPhaseSlewer();
+            Modules = new DedicatedModuleRegistry(msg => Plugin.Logger?.LogWarning(msg));
+            ItemLedger = new ClientItemLedger();
         }
 
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
@@ -306,6 +310,7 @@ namespace SailwindCoop.Runtime
             LatestCrewRoster = null;
             _nextVesselRosterRequestAt = 0f;
             ItemOwnership.Clear();
+            ItemLedger.Clear();
             _subscriptionId = 0u;
             _maxBarrierSeq = 0u;
             _timeSyncTimer = 0f;
@@ -386,6 +391,7 @@ namespace SailwindCoop.Runtime
                 WaveSlewer.Tick(dt, _crestWater);
                 FarBoats.Tick(dt);
                 Handovers.Tick(dt, ServerTick);
+                Modules.TickFrame(dt);
 
                 if (State == DedicatedClientState.Playing)
                 {
@@ -408,6 +414,13 @@ namespace SailwindCoop.Runtime
                     }
                 }
             }
+        }
+
+        public void TickFixed(float dt)
+        {
+            if (_disposed || State != DedicatedClientState.Playing || dt <= 0f)
+                return;
+            Modules.TickFixed(dt);
         }
 
         public void NotifyWorldSceneLoaded()
@@ -496,6 +509,7 @@ namespace SailwindCoop.Runtime
 
             Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
+            Modules.NotifyWorldLoaded();
 
             if (pendingAfter != null)
             {
@@ -503,9 +517,17 @@ namespace SailwindCoop.Runtime
                 {
                     PendingModBaseline b = pendingAfter[i];
                     if (b.Message is ItemOwnershipMsg ownership)
+                    {
                         ItemOwnership.Apply(ownership);
+                        if (ownership.ItemId > 0u)
+                            ItemLedger.TryUpdateOwnership(ownership.ItemId, ownership.Owner, ownership.Mode);
+                    }
                     else if (b.Type != MsgType.ModStateBaseline && b.Type != MsgType.ModStateDelta)
+                    {
+                        if (b.Message is SpawnObjectMsg spPending && spPending.Kind == (byte)NetObjKind.Item && spPending.InstanceId > 0)
+                            ItemLedger.TryAcceptSnapshot((uint)spPending.InstanceId, spPending.Revision, spPending.BoatIndex, (uint)Math.Max(0, spPending.CrateId), spPending.IsBaselineItem, explicitRestore: spPending.IsSnapshot && spPending.IsBaselineItem);
                         OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
+                    }
                 }
             }
         }
@@ -727,6 +749,8 @@ namespace SailwindCoop.Runtime
                 Handovers.Clear();
                 FarBoats.Clear();
                 WaveSlewer.Clear();
+                Modules.TeardownAll();
+                ItemLedger.Clear();
                 _boats?.Clear();
                 _crestWater?.Clear();
                 _authority.Reset();
@@ -810,6 +834,7 @@ namespace SailwindCoop.Runtime
             State = DedicatedClientState.Handshaking;
             _sentCachedSha = "";
             _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
+            Modules.NotifyConnected();
 
             Send(new HelloExtMsg
             {
@@ -1152,6 +1177,7 @@ namespace SailwindCoop.Runtime
                     if (Bubbles.OnBubbleAssign(assign, AssignedNetId, isDedicatedClient: true) || promoted)
                         WaveSlewer.Clear();
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, AssignedNetId);
+                    Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
                     break;
 
                 case BubblePrewarmMsg prewarm:
@@ -1292,6 +1318,14 @@ namespace SailwindCoop.Runtime
                         break;
                     }
                     if (_authority.HasBubbleAssignment && !IsAcceptedBubblePeerMessage(msg))
+                        break;
+                    if (msg is SpawnObjectMsg sp && sp.Kind == (byte)NetObjKind.Item && sp.InstanceId > 0)
+                        ItemLedger.TryAcceptSnapshot((uint)sp.InstanceId, sp.Revision, sp.BoatIndex, (uint)Math.Max(0, sp.CrateId), sp.IsBaselineItem, explicitRestore: sp.IsSnapshot && sp.IsBaselineItem);
+                    else if (msg is DespawnObjectMsg dso && dso.Kind == (byte)NetObjKind.Item && dso.InstanceId > 0)
+                        ItemLedger.MarkTombstone((uint)dso.InstanceId);
+                    else if (msg is ItemOwnershipMsg own && own.ItemId > 0u)
+                        ItemLedger.TryUpdateOwnership(own.ItemId, own.Owner, own.Mode);
+                    if (Modules.TryDispatchPacket(type, msg, peer))
                         break;
                     OnGameMessage?.Invoke(type, msg, peer);
                     break;

@@ -835,11 +835,7 @@ namespace SailwindCoop.WorldServer
             public bool AdjustCrewTreasury(Guid crewId, int currencyRegion, int delta, bool allowDebt = false)
             {
                 _ctx.Require(PluginPermission.EconomyMutate, nameof(AdjustCrewTreasury));
-                _host.Scheduler.AssertServerThread(nameof(AdjustCrewTreasury));
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                bool ok = RunAttributed(() => _host.Economy.AdjustCrewTreasuryExplicit(crewId, currencyRegion, delta, allowDebt, nowMs, out _));
-                if (ok) _host.BroadcastWalletStateForCrewId(crewId);
-                return ok;
+                return RunAttributed(() => _host.EconomyService.AdjustCrewTreasury(crewId, currencyRegion, delta, allowDebt, out _));
             }
 
             public IDisposable RegisterMarketPriceModifier(string modifierId, Func<int, int, float, float> modifier)
@@ -865,12 +861,10 @@ namespace SailwindCoop.WorldServer
                 out string error)
             {
                 _ctx.Require(PluginPermission.EconomyMutate, nameof(CreateContract));
-                _host.Scheduler.AssertServerThread(nameof(CreateContract));
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 Guid created = Guid.Empty;
                 string err = "";
-                bool ok = RunAttributed(() => _host.Economy.PluginCreateContract(
-                    originPortId, destinationPortId, goodPrefabIndex, goodCount, totalPrice, currencyIndex, dueDay, crewId, nowMs,
+                bool ok = RunAttributed(() => _host.EconomyService.CreateContract(
+                    originPortId, destinationPortId, goodPrefabIndex, goodCount, totalPrice, currencyIndex, dueDay, crewId,
                     out created, out err));
                 contractId = created;
                 error = err;
@@ -880,18 +874,8 @@ namespace SailwindCoop.WorldServer
             public bool CompleteContract(Guid contractId, out string error)
             {
                 _ctx.Require(PluginPermission.EconomyMutate, nameof(CompleteContract));
-                _host.Scheduler.AssertServerThread(nameof(CompleteContract));
-                Guid crewId = Guid.Empty;
-                lock (_host.Economy.TxSyncRoot)
-                {
-                    if (_host.Database.Contracts.TryGetValue(contractId, out ContractRecord cr) && cr != null)
-                        crewId = cr.CrewId;
-                }
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
                 string err = "";
-                bool ok = RunAttributed(() => _host.Economy.PluginCompleteContract(contractId, nowMs, out err));
-                if (ok && crewId != Guid.Empty)
-                    _host.BroadcastWalletStateForCrewId(crewId);
+                bool ok = RunAttributed(() => _host.EconomyService.CompleteContract(contractId, out err));
                 error = err;
                 return ok;
             }
@@ -916,10 +900,7 @@ namespace SailwindCoop.WorldServer
                 out string error)
             {
                 _ctx.Require(PluginPermission.ItemMutate, nameof(SpawnItem));
-                _host.Scheduler.AssertServerThread(nameof(SpawnItem));
-                itemId = 0u;
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (!_host.Economy.PluginSpawnItem(
+                return _host.ItemService.SpawnItem(
                     prefabIndex,
                     (ItemPlacementKind)(byte)placement,
                     vesselId,
@@ -927,75 +908,25 @@ namespace SailwindCoop.WorldServer
                     new Quaternion(rot.X, rot.Y, rot.Z, rot.W),
                     ownerPlayerId,
                     ownerCrewId,
-                    nowMs,
-                    out ItemRecord spawned,
-                    out error))
-                {
-                    return false;
-                }
-                itemId = spawned.ItemId;
-                ushort boatIdx = 0;
-                VesselRecord targetVessel = null;
-                if (spawned.VesselId != Guid.Empty && _host.Database.Vessels.TryGetValue(spawned.VesselId, out VesselRecord vr) && vr != null)
-                {
-                    targetVessel = vr;
-                    boatIdx = vr.BoatIndex;
-                }
-                _host.PublishScopedPluginItemSpawn(spawned, targetVessel, new SpawnObjectMsg
-                {
-                    Kind = (byte)NetObjKind.Item,
-                    IsSnapshot = true,
-                    // Direct server snapshots use body-local poses, including on the bubble leader.
-                    IsBaselineItem = true,
-                    Attached = spawned.Placement == ItemPlacementKind.Fixture,
-                    CargoPort = -1,
-                    MissionIndex = spawned.MissionIndex,
-                    InstanceId = (int)spawned.ItemId,
-                    PrefabIndex = spawned.PrefabIndex,
-                    Revision = spawned.ItemRevision,
-                    Frame = boatIdx != 0 ? CoordFrame.Boat : CoordFrame.World,
-                    BoatIndex = boatIdx,
-                    Pos = spawned.LocalPos,
-                    Rot = spawned.LocalRot,
-                    Sold = true,
-                    Health = spawned.Health,
-                    Amount = spawned.Amount,
-                });
-                return true;
+                    out itemId,
+                    out error);
             }
 
             public bool DespawnItem(uint itemId, out string error)
             {
                 _ctx.Require(PluginPermission.ItemMutate, nameof(DespawnItem));
-                _host.Scheduler.AssertServerThread(nameof(DespawnItem));
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (!_host.Economy.PluginDespawnItem(itemId, nowMs, out error))
-                    return false;
-                _host.PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)itemId });
-                return true;
+                return _host.ItemService.DespawnItem(itemId, out error);
             }
 
             public bool SetItemOwner(uint itemId, Guid ownerPlayerId, Guid ownerCrewId, byte accessMode, out string error)
             {
                 _ctx.Require(PluginPermission.ItemMutate, nameof(SetItemOwner));
-                _host.Scheduler.AssertServerThread(nameof(SetItemOwner));
                 if (!Enum.IsDefined(typeof(ItemAccessMode), accessMode))
                 {
                     error = "Invalid item access mode.";
                     return false;
                 }
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                ItemAccessMode mode = (ItemAccessMode)accessMode;
-                if (!_host.Economy.PluginSetItemOwner(itemId, ownerPlayerId, ownerCrewId, mode, nowMs, out error))
-                    return false;
-                _host.PublishItemUpdate(new ItemOwnershipMsg
-                {
-                    ItemId = itemId,
-                    Mode = accessMode,
-                    Owner = mode == ItemAccessMode.Crew ? ownerCrewId : ownerPlayerId,
-                    MissionIndex = -1,
-                });
-                return true;
+                return _host.ItemService.SetItemOwner(itemId, ownerPlayerId, ownerCrewId, (ItemAccessMode)accessMode, out error);
             }
         }
 
@@ -1042,40 +973,16 @@ namespace SailwindCoop.WorldServer
                 out string error)
             {
                 _ctx.Require(PluginPermission.VesselMutate, nameof(SpawnVessel));
-                _host.Scheduler.AssertServerThread(nameof(SpawnVessel));
-                boatIndex = 0;
-                vesselId = Guid.Empty;
-
-                Vector3 reqPos = new Vector3(requestedPos.X, requestedPos.Y, requestedPos.Z);
-                if (reqPos == Vector3.zero && _host.Ports.TryGetPort(portIndex, out PortCatalogEntry port))
-                    reqPos = new Vector3(port.X, 0f, port.Z);
-                Quaternion reqRot = new Quaternion(requestedRot.X, requestedRot.Y, requestedRot.Z, requestedRot.W);
-
-                VesselSpawnPlan plan = VesselSpawnService.PlanPurchaseSpawn(_host.Database, prefabIndex, 0, reqPos, reqRot, _host.Ports);
-                if (!_host.Economy.TryRunVesselSpawnPlanningHook(ref plan, prefabIndex, isStarterSpawn: false, out string denyReason))
-                {
-                    error = string.IsNullOrEmpty(denyReason) ? "Vessel spawn denied." : denyReason;
-                    return false;
-                }
-                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (!_host.Economy.PluginSpawnVessel(prefabIndex, ownerCrewId, ownerPlayerId, plan, nowMs, out VesselRecord spawned, out error))
-                    return false;
-
-                boatIndex = spawned.BoatIndex;
-                vesselId = spawned.VesselId;
-                _host.PublishItemUpdate(new VesselLifecycleStateMsg
-                {
-                    Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
-                    Succeeded = true,
-                    BoatIndex = spawned.BoatIndex,
-                    VesselId = spawned.VesselId,
-                    OwnerCrewId = spawned.OwnerCrewId,
-                    Manifest = _host.BuildVesselManifest(spawned),
-                });
-                _host.StepClustering(_host.CurrentLogicMs(), forceRun: true);
-                _host.BroadcastCrewRosterToAllPlaying();
-                _host.PublishVesselLifecycleEvent("spawned", spawned);
-                return true;
+                return _host.VesselService.SpawnVessel(
+                    prefabIndex,
+                    portIndex,
+                    ownerCrewId,
+                    ownerPlayerId,
+                    new Vector3(requestedPos.X, requestedPos.Y, requestedPos.Z),
+                    new Quaternion(requestedRot.X, requestedRot.Y, requestedRot.Z, requestedRot.W),
+                    out boatIndex,
+                    out vesselId,
+                    out error);
             }
 
             public bool StoreVessel(Guid vesselId, string note, out string error)
@@ -1614,7 +1521,7 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.FileStorage, nameof(TryReadSidecar));
                 string fullKey = BuildSidecarKey(key);
-                lock (_host.Economy.TxSyncRoot)
+                lock (_host.WalTx.SyncRoot)
                 {
                     if (_host.Database.Sidecars.TryGetValue(fullKey, out byte[] raw) && raw != null)
                     {
@@ -1633,7 +1540,7 @@ namespace SailwindCoop.WorldServer
                 string fullKey = BuildSidecarKey(key);
                 if (payload != null && payload.Length > 4 * 1024 * 1024)
                     throw new ArgumentOutOfRangeException(nameof(payload), "Plugin sidecar payload exceeds 4 MiB limit.");
-                lock (_host.Economy.TxSyncRoot)
+                lock (_host.WalTx.SyncRoot)
                 {
                     if (payload == null)
                         _host.Database.Sidecars.Remove(fullKey);

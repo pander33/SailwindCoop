@@ -1230,9 +1230,10 @@ namespace SailwindCoop.WorldServer
                 if (vr.OwnerCrewId != Guid.Empty && Database.Crews.TryGetValue(vr.OwnerCrewId, out CrewRecord ownerCrew))
                     ownerName = SanitizeForLog(ownerCrew.Name);
 
+                VesselCatalogService vesselCatalog = VesselCatalog ?? VesselCatalogService.Default;
                 string vesselName = !string.IsNullOrWhiteSpace(vr.CustomName)
                     ? SanitizeForLog(vr.CustomName, VesselManifestDto.MaxCustomNameChars)
-                    : WorldPortCatalog.DescribeHull(vr.PrefabIndex);
+                    : vesselCatalog.DescribeHull(vr.PrefabIndex);
 
                 bool ownCrewBoat = Config.IsSingleCrewMode || vr.OwnerCrewId == crew.CrewId;
                 boatOwners.Add(new BoatCrewOwnerDto
@@ -1243,7 +1244,7 @@ namespace SailwindCoop.WorldServer
                     OwnerCrewId = vr.OwnerCrewId,
                     OwnerName = ownerName,
                     VesselName = vesselName,
-                    SellRefundGold = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold),
+                    SellRefundGold = vesselCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold),
                     IsPersonalOwner = vr.OriginalOwnerPlayerId == viewerPlayerId,
                     PrivateControls = vr.PrivateControls && vr.OriginalOwnerPlayerId != Guid.Empty,
                     LocationHint = ownCrewBoat ? WorldPortCatalog.FormatLocationHint(vr.RealPos) : "",

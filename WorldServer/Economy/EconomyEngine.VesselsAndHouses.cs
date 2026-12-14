@@ -869,7 +869,7 @@ namespace SailwindCoop.WorldServer
         public bool PurchaseExclusiveHouse(Guid playerId, ushort houseSceneIdx, int goldPrice, long nowUtcMs, out string error)
         {
             error = "";
-            if (!WorldPortCatalog.IsHouseSceneIndex(houseSceneIdx) || goldPrice < 0)
+            if (!(VesselCatalog ?? VesselCatalogService.Default).IsHouseSceneIndex(houseSceneIdx) || goldPrice < 0)
             {
                 error = "Invalid house.";
                 return false;
@@ -1168,7 +1168,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 portId = nearestPort.PortIndex;
-                int calcRefund = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold);
+                int calcRefund = (VesselCatalog ?? VesselCatalogService.Default).GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold);
                 if (PluginHooks != null)
                 {
                     ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext

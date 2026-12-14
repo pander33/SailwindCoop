@@ -109,7 +109,7 @@ namespace SailwindCoop.WorldServer
         }
     }
 
-    public sealed class ModStateStore : IServerModStateAccessor
+    public sealed class ModStateStore : IServerModStateAccessor, IWalRecordHandler
     {
         public const string SidecarKey = "modapi:v1";
         public const uint MagicSma1 = 0x534D4131u; // "SMA1"
@@ -123,6 +123,7 @@ namespace SailwindCoop.WorldServer
         private readonly object _fallbackLock = new object();
         private readonly WorldDatabase _db;
         private readonly EconomyEngine _economy;
+        private WalTransactionService _walTx;
         private readonly WalJournal _wal;
         private readonly ReceiptCache _receipts;
         private readonly ServerConfig _config;
@@ -136,7 +137,18 @@ namespace SailwindCoop.WorldServer
         private long _totalBytes;
         private uint _nextBaselineId = 1;
 
-        private object SyncRoot => _economy != null ? _economy.TxSyncRoot : _fallbackLock;
+        private object SyncRoot => _walTx != null ? _walTx.SyncRoot : (_economy != null ? _economy.TxSyncRoot : _fallbackLock);
+
+        WalOpKind IWalRecordHandler.OpKind => WalOpKind.ModStateTransaction;
+        void IWalRecordHandler.ApplyReplay(WalRecord record) => ApplyWalReplay(record);
+
+        public void BindTransactionService(WalTransactionService walTx)
+        {
+            if (walTx == null) return;
+            _walTx = walTx;
+            walTx.RegisterReplayHandler(this);
+            walTx.RegisterPostReplayHook(WalOpKind.CrewMutation, (db, _) => PruneOrphanedState(db));
+        }
 
         private int EffectiveMaxBytesPerMod =>
             _config != null && _config.ModApiMaxBytesPerMod > 0

@@ -96,6 +96,8 @@
     <Compile Include="..\..\Avatar\NpcAppearance.cs" Link="Avatar\NpcAppearance.cs" />
     <Compile Include="..\..\Avatar\AvatarOutfitStore.cs" Link="Avatar\AvatarOutfitStore.cs" />
     <Compile Include="..\..\ModApi\ModFaultTracker.cs" Link="ModApi\ModFaultTracker.cs" />
+    <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
+    <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />
     <Reference Include="LiteNetLib"><HintPath>..\..\libs\LiteNetLib.dll</HintPath></Reference>
     <None Include="..\..\libs\native\sailwind_opus.dll" Link="native\sailwind_opus.dll" CopyToOutputDirectory="PreserveNewest" />
     <None Include="..\..\libs\native\sailwind_rnnoise.dll" Link="native\sailwind_rnnoise.dll" CopyToOutputDirectory="PreserveNewest" />
