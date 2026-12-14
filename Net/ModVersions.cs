@@ -70,7 +70,7 @@ namespace SailwindCoop.Net
         }
 
         /// <summary>System.Version orders a missing part below zero: "0.4" would be older than "0.4.0".</summary>
-        private static bool TryParse(string text, out Version version)
+        internal static bool TryParse(string text, out Version version)
         {
             if (!Version.TryParse((text ?? "").Trim(), out version)) return false;
             version = new Version(version.Major, version.Minor, Math.Max(0, version.Build), Math.Max(0, version.Revision));

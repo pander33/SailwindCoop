@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using SailwindCoop.Net;
+using SailwindCoop.Server.Contracts;
 
 namespace SailwindCoop.WorldServer
 {
@@ -233,6 +234,7 @@ namespace SailwindCoop.WorldServer
         public int CurrencyIndex;
         public int ItemCount;
         public ushort TargetBoatIndex;
+        public string SourcePluginGuid = "";
     }
 
     public interface ISailwindServerWorldView
@@ -463,6 +465,8 @@ namespace SailwindCoop.WorldServer
         private readonly List<RegisteredCrewObserver> _crewObservers = new List<RegisteredCrewObserver>();
         private readonly Dictionary<uint, RegisteredServerEndpoint> _endpointsByModId = new Dictionary<uint, RegisteredServerEndpoint>();
         private readonly Action<string> _log;
+        internal ServerEventBus EventBus;
+        internal Action EndpointsChanged;
 
         public ServerPluginHost(Action<string> log = null)
         {
@@ -527,6 +531,19 @@ namespace SailwindCoop.WorldServer
                 Handler = handler,
                 Owner = owner,
             };
+            try { EndpointsChanged?.Invoke(); } catch { }
+        }
+
+        internal List<KeyValuePair<uint, ushort>> GetActiveEndpointsSnapshot()
+        {
+            var list = new List<KeyValuePair<uint, ushort>>(_endpointsByModId.Count);
+            foreach (var kv in _endpointsByModId)
+            {
+                if (kv.Value.Owner != null && kv.Value.Owner.Suspended) continue;
+                list.Add(new KeyValuePair<uint, ushort>(kv.Key, kv.Value.SchemaVersion));
+            }
+            list.Sort((a, b) => a.Key.CompareTo(b.Key));
+            return list;
         }
 
         internal RegisteredServerPlugin FindOwnerByPlugin(ISailwindServerPlugin plugin)
@@ -593,6 +610,21 @@ namespace SailwindCoop.WorldServer
                 }
                 catch (Exception e) { RecordPluginFault(p, "OnPeerAuthenticating", e); }
             }
+            if (EventBus != null && EventBus.HasSubscribers<PeerAuthenticatingEvent>())
+            {
+                var evt = new PeerAuthenticatingEvent
+                {
+                    SessionId = ctx.SessionId,
+                    PlayerId = ctx.PlayerId,
+                    PlayerName = ctx.PlayerName ?? "",
+                    Endpoint = ctx.Endpoint ?? "",
+                    IdentityPubKeyHex = ctx.IdentityPubKeyHex ?? "",
+                    IsAdmin = ctx.IsAdmin,
+                };
+                EventBus.Publish(evt);
+                if (evt.Verdict.IsDenied)
+                    return new ModHookVerdict((ModHookDecision)evt.Verdict.Decision, evt.Verdict.Reason);
+            }
             return ModHookVerdict.Allow();
         }
 
@@ -605,6 +637,10 @@ namespace SailwindCoop.WorldServer
                 try { p.Instance.OnPeerJoined(peer); }
                 catch (Exception e) { RecordPluginFault(p, "OnPeerJoined", e); }
             }
+            if (EventBus != null && peer != null && EventBus.HasSubscribers<PeerJoinedEvent>())
+            {
+                EventBus.Publish(new PeerJoinedEvent { Peer = ToPeerSnapshot(peer) });
+            }
         }
 
         public void NotifyPeerLeft(PeerSessionSnapshot peer, string reason)
@@ -615,6 +651,10 @@ namespace SailwindCoop.WorldServer
                 if (p.Suspended) continue;
                 try { p.Instance.OnPeerLeft(peer, reason); }
                 catch (Exception e) { RecordPluginFault(p, "OnPeerLeft", e); }
+            }
+            if (EventBus != null && peer != null && EventBus.HasSubscribers<PeerLeftEvent>())
+            {
+                EventBus.Publish(new PeerLeftEvent { Peer = ToPeerSnapshot(peer), Reason = reason ?? "" });
             }
         }
 
@@ -647,6 +687,23 @@ namespace SailwindCoop.WorldServer
                 }
                 catch (Exception e) { RecordPluginFault(p, "OnBeforeEconomyOp", e); }
             }
+            if (EventBus != null && EventBus.HasSubscribers<EconomyOpValidatingEvent>())
+            {
+                var evt = new EconomyOpValidatingEvent
+                {
+                    OpKind = (ushort)op.OpKind,
+                    PlayerId = op.PlayerId,
+                    ActorNetId = op.ActorNetId,
+                    PortId = op.PortId,
+                    TotalCostOrDelta = op.TotalCostOrDelta,
+                    CurrencyIndex = op.CurrencyIndex,
+                    TargetItemId = op.TargetItemId,
+                    TargetBoatIndex = op.TargetBoatIndex,
+                };
+                EventBus.Publish(evt);
+                if (evt.Verdict.IsDenied)
+                    return new ModHookVerdict((ModHookDecision)evt.Verdict.Decision, evt.Verdict.Reason);
+            }
             return ModHookVerdict.Allow();
         }
 
@@ -662,6 +719,21 @@ namespace SailwindCoop.WorldServer
                     if (v.IsDenied) return v;
                 }
                 catch (Exception e) { RecordPluginFault(p, "OnBeforeItemOp", e); }
+            }
+            if (EventBus != null && EventBus.HasSubscribers<ItemOpValidatingEvent>())
+            {
+                var evt = new ItemOpValidatingEvent
+                {
+                    OpKind = (ushort)op.OpKind,
+                    PlayerId = op.PlayerId,
+                    ActorNetId = op.ActorNetId,
+                    ItemId = op.ItemId,
+                    VesselId = op.VesselId,
+                    PrefabIndex = op.PrefabIndex,
+                };
+                EventBus.Publish(evt);
+                if (evt.Verdict.IsDenied)
+                    return new ModHookVerdict((ModHookDecision)evt.Verdict.Decision, evt.Verdict.Reason);
             }
             return ModHookVerdict.Allow();
         }
@@ -679,6 +751,26 @@ namespace SailwindCoop.WorldServer
                 }
                 catch (Exception e) { RecordPluginFault(p, "OnBeforeModStateWrite", e); }
             }
+            if (EventBus != null && EventBus.HasSubscribers<ModStateWriteValidatingEvent>())
+            {
+                var evt = new ModStateWriteValidatingEvent
+                {
+                    PlayerId = write.PlayerId,
+                    ActorNetId = write.ActorNetId,
+                    ModId = write.ModId,
+                    IsDurableWal = write.IsDurableWal,
+                    Scope = (ContractModStateScope)(byte)write.Scope,
+                    KeyId = write.KeyId,
+                    EntityGuid = write.EntityGuid,
+                    EntityUInt = write.EntityUInt,
+                    EntitySceneKey = write.EntitySceneKey ?? "",
+                    IsDelete = write.IsDelete,
+                    ValueBytes = write.ValueBytes,
+                };
+                EventBus.Publish(evt);
+                if (evt.Verdict.IsDenied)
+                    return new ModHookVerdict((ModHookDecision)evt.Verdict.Decision, evt.Verdict.Reason);
+            }
             return ModHookVerdict.Allow();
         }
 
@@ -695,6 +787,22 @@ namespace SailwindCoop.WorldServer
                 }
                 catch (Exception e) { RecordPluginFault(p, "OnBeforeModPacketRelay", e); }
             }
+            if (EventBus != null && EventBus.HasSubscribers<ModPacketRelayValidatingEvent>())
+            {
+                var evt = new ModPacketRelayValidatingEvent
+                {
+                    SenderNetId = packet.SenderNetId,
+                    SenderPlayerId = packet.SenderPlayerId,
+                    ModId = packet.ModId,
+                    MessageId = packet.MessageId,
+                    RoutingTarget = (byte)packet.RoutingTarget,
+                    Reliable = packet.Reliable,
+                    PayloadBytes = packet.PayloadBytes,
+                };
+                EventBus.Publish(evt);
+                if (evt.Verdict.IsDenied)
+                    return new ModHookVerdict((ModHookDecision)evt.Verdict.Decision, evt.Verdict.Reason);
+            }
             return ModHookVerdict.Allow();
         }
 
@@ -708,6 +816,24 @@ namespace SailwindCoop.WorldServer
                 if (!(p.Instance is ISailwindServerEconomyObserver observer)) continue;
                 try { observer.OnAfterEconomyOpCommitted(op); }
                 catch (Exception e) { RecordPluginFault(p, "OnAfterEconomyOpCommitted", e); }
+            }
+            if (EventBus != null && EventBus.HasSubscribers<EconomyOpCommittedEvent>())
+            {
+                EventBus.Publish(new EconomyOpCommittedEvent
+                {
+                    OperationId = op.OperationId,
+                    UtcMs = op.UtcMs,
+                    OpKind = (ushort)op.OpKind,
+                    OpKindName = op.OpKind.ToString(),
+                    PlayerId = op.PlayerId,
+                    PlayerName = op.PlayerName ?? "",
+                    PortId = op.PortId,
+                    AmountOrDelta = op.AmountOrDelta,
+                    CurrencyIndex = op.CurrencyIndex,
+                    ItemCount = op.ItemCount,
+                    TargetBoatIndex = op.TargetBoatIndex,
+                    SourcePluginGuid = op.SourcePluginGuid ?? "",
+                });
             }
         }
 
@@ -745,7 +871,35 @@ namespace SailwindCoop.WorldServer
                         RecordPluginFault(reg.Owner, "OnPlayerCrewChanged", e);
                 }
             }
+            if (EventBus != null && EventBus.HasSubscribers<PlayerCrewChangedEvent>())
+            {
+                EventBus.Publish(new PlayerCrewChangedEvent
+                {
+                    PlayerId = change.PlayerId,
+                    PlayerName = change.PlayerName ?? "",
+                    PreviousCrewId = change.PreviousCrewId,
+                    PreviousCrewName = change.PreviousCrewName ?? "",
+                    NewCrewId = change.NewCrewId,
+                    NewCrewName = change.NewCrewName ?? "",
+                    Reason = change.Reason ?? "",
+                });
+            }
         }
+
+        internal static PeerSnapshot ToPeerSnapshot(PeerSessionSnapshot s) => new PeerSnapshot
+        {
+            SessionId = s.SessionId,
+            NetId = s.NetId,
+            PlayerId = s.PlayerId,
+            PlayerName = s.PlayerName ?? "",
+            BubbleId = s.BubbleId,
+            IsBubbleLeader = s.IsBubbleLeader,
+            AboardBoatIndex = s.AboardBoatIndex,
+            PingMs = s.PingMs,
+            RealX = s.RealX,
+            RealY = s.RealY,
+            RealZ = s.RealZ,
+        };
 
         public ServerPluginRegistrationInfo[] GetPluginInfos()
         {
@@ -764,6 +918,22 @@ namespace SailwindCoop.WorldServer
                 };
             }
             return arr;
+        }
+
+        internal void RemovePluginAndEndpoints(ISailwindServerPlugin plugin)
+        {
+            if (plugin == null) return;
+            for (int i = _plugins.Count - 1; i >= 0; i--)
+            {
+                if (ReferenceEquals(_plugins[i].Instance, plugin))
+                {
+                    RegisteredServerPlugin entry = _plugins[i];
+                    _plugins.RemoveAt(i);
+                    RemoveOwnedEndpoints(entry);
+                    RemoveOwnedCrewObservers(entry);
+                    return;
+                }
+            }
         }
 
         public void ShutdownAll()
@@ -801,6 +971,10 @@ namespace SailwindCoop.WorldServer
             }
             for (int i = 0; i < remove.Count; i++)
                 _endpointsByModId.Remove(remove[i]);
+            if (remove.Count > 0)
+            {
+                try { EndpointsChanged?.Invoke(); } catch { }
+            }
         }
 
         private void RecordPluginFault(RegisteredServerPlugin p, string site, Exception e)

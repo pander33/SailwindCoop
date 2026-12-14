@@ -4,12 +4,11 @@ using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
-using SailwindCoop.Net;
-using SailwindCoop.WorldServer;
+using SailwindCoop.Server.Contracts;
 
 namespace SailwindWorldMap.ServerPlugin;
 
-public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServerEconomyObserver, IServerModEndpoint
+public sealed class WorldMapServerPlugin : ServerPluginBase, IServerModEndpointV4
 {
     public const string MapModGuid = "com.sailwind.worldmap";
     private const ushort AtlasStateKeyId = 1;
@@ -46,7 +45,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         201, 202, 206, 213, 214, 216, 224, 228,
     ];
 
-    private ISailwindServerContext? _ctx;
+    private IPluginContext? _ctx;
     private uint _modId;
     private string _dataDir = "";
     private string _leasePath = "";
@@ -87,16 +86,20 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private volatile bool _hostSupportsExtendedNames = true;
     private bool _forceWriteAll;
 
-    public int TargetServerPluginApiVersion => 2;
-    public string PluginGuid => MapModGuid;
-    public string DisplayName => "Sailwind World Map & Economy";
-    public string Version => "2.2.0";
+    public override PluginMetadata Metadata { get; } = new PluginMetadata
+    {
+        Guid = MapModGuid,
+        DisplayName = "Sailwind World Map & Economy",
+        Version = "2.3.0",
+        ApiVersion = PluginMetadata.CurrentApiVersion,
+        RequestedPermissions = PluginPermission.WorldRead | PluginPermission.ModNetwork | PluginPermission.ModStateWrite | PluginPermission.CustomCommands | PluginPermission.PanelRpc | PluginPermission.FileStorage,
+    };
 
-    public void Initialize(ISailwindServerContext context)
+    public override void OnLoad(IPluginContext context)
     {
         _ctx = context ?? throw new ArgumentNullException(nameof(context));
-        _modId = ModIdHasher.ComputeModId(MapModGuid);
-        _dataDir = context.World.GetPluginDataDirectory();
+        _modId = context.ModNet.ComputeModId(MapModGuid);
+        _dataDir = context.Storage.GetDataDirectory();
         _leasePath = Path.Combine(_dataDir, "viewer.lease");
         _atlasPath = Path.Combine(_dataDir, "atlas.json");
         _customAtlasPath = Path.Combine(_dataDir, "custom_atlas.json");
@@ -105,26 +108,31 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         _tracksPath = Path.Combine(_dataDir, "tracks.json");
         _lastTickUtc = DateTime.UtcNow;
 
-        context.RegisterModEndpoint(MapModGuid, 1, this);
+        context.ModNet.RegisterEndpoint(MapModGuid, 1, this);
+        context.Commands.RegisterCommand("worldmap", HandleWorldMapCommand, "worldmap [flush|reset-atlas]", "World Map telemetry status and maintenance");
+        context.Panel.RegisterStatusContributor("telemetry", BuildPanelTelemetryStatus);
+        context.Events.Subscribe<EconomyOpCommittedEvent>(OnAfterEconomyOpCommitted, ContractEventPriority.Monitor);
+        context.Events.Subscribe<PlayerCrewChangedEvent>(OnPlayerCrewChanged, ContractEventPriority.Monitor);
+        context.Scheduler.RunEvery(250, dt => OnServerTick(context.World.CurrentServerTick, dt));
 
         byte[] atlasBytes = ResolveInitialAtlasBytes();
         TryWriteFileAtomic(_atlasPath, atlasBytes);
 
         LoadExistingTracksIfSameWorld();
-        TryRegisterCrewObserverV3();
+        // v4 subscriptions registered via context.Events
 
         // Seed baseline snapshots once on startup so the panel renders immediately even before a viewer lease tick.
         FlushSnapshots(forceEconomy: true);
-        context.LogInfo("Initialized World Map telemetry dir=" + _dataDir);
+        context.Logger.Info("Initialized World Map telemetry dir=" + _dataDir);
     }
 
-    public void Shutdown()
+    public override void OnStop()
     {
         if (_ctx == null) return;
         FlushSnapshots(forceEconomy: true);
     }
 
-    public void OnServerTick(long serverTick, double deltaSeconds)
+    private void OnServerTick(long serverTick, double deltaSeconds)
     {
         if (_ctx == null) return;
 
@@ -175,22 +183,16 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         }
     }
 
-    public ModHookVerdict OnPeerAuthenticating(PeerAuthContext auth) => ModHookVerdict.Allow();
-    public void OnPeerJoined(PeerSessionSnapshot peer) { }
-    public void OnPeerLeft(PeerSessionSnapshot peer, string reason) { }
 
-    public bool OnConsoleOrAdminCommand(AdminCommandContext cmd)
+
+    private string HandleWorldMapCommand(string command, string arguments)
     {
-        if (cmd == null || !string.Equals(cmd.Command, "worldmap", StringComparison.OrdinalIgnoreCase))
-            return false;
-
-        string sub = (cmd.Arguments ?? "").Trim().ToLowerInvariant();
+        string sub = (arguments ?? "").Trim().ToLowerInvariant();
         if (sub == "flush")
         {
             TryWriteFileAtomic(_atlasPath, ResolveInitialAtlasBytes());
             FlushSnapshots(forceEconomy: true);
-            cmd.Reply = "World map snapshots flushed to " + _dataDir;
-            return true;
+            return "World map snapshots flushed to " + _dataDir;
         }
 
         if (sub == "reset-atlas")
@@ -206,30 +208,29 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
                 {
                     deleteFailed = true;
-                    _ctx?.LogWarning("WorldMap reset-atlas failed to delete custom_atlas.json: " + ex.Message);
+                    _ctx?.Logger.Warning("WorldMap reset-atlas failed to delete custom_atlas.json: " + ex.Message);
                 }
             }
             if (_ctx != null)
             {
                 _ctx.State.TryWriteState(
                     _modId,
-                    ModStateScope.Global,
+                    ContractModStateScope.Global,
                     AtlasStateKeyId,
                     Guid.Empty,
                     0u,
                     "",
                     Array.Empty<byte>(),
-                    ModVisibility.Public,
-                    ModWritePolicy.ServerPluginOnly,
+                    ContractModVisibility.Public,
+                    ContractModWritePolicy.ServerPluginOnly,
                     persistent: true,
                     delete: true,
                     out _);
             }
             bool atlasWriteOk = TryWriteFileAtomic(_atlasPath, VanillaSailwindAtlas.BuildDefaultAtlasJsonBytes());
-            cmd.Reply = (deleteFailed || !atlasWriteOk)
+            return (deleteFailed || !atlasWriteOk)
                 ? "World map atlas reset completed with warnings (check server log)."
                 : "World map atlas reset to vanilla.";
-            return true;
         }
 
         ulong totalTrades;
@@ -245,7 +246,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             ecoRev = _lastWrittenEconomyRevision;
         }
 
-        cmd.Reply = string.Format(
+        return string.Format(
             CultureInfo.InvariantCulture,
             "worldmap: dir=\"{0}\" viewerActive={1} ecoRev={2} tradesTotal={3} tradesBuffered={4}",
             _dataDir,
@@ -253,25 +254,26 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             ecoRev,
             totalTrades,
             bufferedTrades);
-        return true;
     }
 
-    public ModHookVerdict OnBeforeEconomyOp(EconomyOpHookContext op) => ModHookVerdict.Allow();
-    public ModHookVerdict OnBeforeItemOp(ItemOpHookContext op) => ModHookVerdict.Allow();
-    public ModHookVerdict OnBeforeModStateWrite(ModStateWriteHookContext write) => ModHookVerdict.Allow();
-    public ModHookVerdict OnBeforeModPacketRelay(ModPacketRelayHookContext packet) => ModHookVerdict.Allow();
-
-    private void TryRegisterCrewObserverV3()
+    private Dictionary<string, object> BuildPanelTelemetryStatus()
     {
-        if (_ctx == null) return;
-        try
+        ulong totalTrades;
+        lock (_tradeLock) totalTrades = _tradeSeq;
+        ulong ecoRev;
+        lock (_statusLock) ecoRev = _lastWrittenEconomyRevision;
+        return new Dictionary<string, object>(StringComparer.Ordinal)
         {
-            V3Hooks.TryRegisterCrewObserver(_ctx, this);
-        }
-        catch (Exception ex) when (ex is MissingMethodException or MissingFieldException or TypeLoadException)
-        {
-            _ctx.LogWarning("WorldMap skipped optional API v3 crew observer registration: " + ex.Message);
-        }
+            ["viewerActive"] = _viewerActive,
+            ["economyRevision"] = ecoRev,
+            ["tradesTotal"] = totalTrades,
+        };
+    }
+
+    private void OnPlayerCrewChanged(PlayerCrewChangedEvent change)
+    {
+        if (change == null) return;
+        RecordCrewEvent(change.PlayerId, change.PlayerName, change.PreviousCrewId, change.PreviousCrewName, change.NewCrewId, change.NewCrewName, change.Reason);
     }
 
     internal void RecordCrewEvent(
@@ -293,7 +295,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         {
             if (string.IsNullOrEmpty(playerName))
             {
-                foreach (PlayerWorldSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
+                foreach (PlayerSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
                 {
                     if (p.PlayerId == playerId)
                     {
@@ -306,10 +308,10 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             if ((previousCrewId != Guid.Empty && string.IsNullOrEmpty(oldCrewName)) ||
                 (newCrewId != Guid.Empty && string.IsNullOrEmpty(newCrewName)))
             {
-                EconomyWorldSnapshot eco = _ctx.World.GetEconomySnapshot();
+                EconomySnapshot eco = _ctx.World.GetEconomySnapshot();
                 for (int i = 0; i < eco.Crews.Length; i++)
                 {
-                    CrewWorldSnapshot cr = eco.Crews[i];
+                    CrewSnapshot cr = eco.Crews[i];
                     if (string.IsNullOrEmpty(oldCrewName) && cr.CrewId == previousCrewId)
                         oldCrewName = cr.Name ?? "";
                     if (string.IsNullOrEmpty(newCrewName) && cr.CrewId == newCrewId)
@@ -345,14 +347,14 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         }
     }
 
-    public void OnAfterEconomyOpCommitted(EconomyOpCommittedContext op)
+    private void OnAfterEconomyOpCommitted(EconomyOpCommittedEvent op)
     {
         if (op == null || _ctx == null) return;
 
         string actorName = op.PlayerName ?? "";
         if (string.IsNullOrEmpty(actorName) && op.PlayerId != Guid.Empty)
         {
-            foreach (PlayerWorldSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
+            foreach (PlayerSnapshot p in _ctx.World.GetPlayers(includeOffline: true))
             {
                 if (p.PlayerId == op.PlayerId)
                 {
@@ -372,7 +374,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 Seq = _tradeSeq,
                 OperationId = op.OperationId,
                 UtcMs = op.UtcMs,
-                OpKind = op.OpKind.ToString(),
+                OpKind = !string.IsNullOrEmpty(op.OpKindName) ? op.OpKindName : op.OpKind.ToString(),
                 PlayerName = actorName,
                 PortId = op.PortId,
                 Amount = op.AmountOrDelta,
@@ -383,20 +385,20 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         }
     }
 
-    public void OnModPacket(PeerSessionSnapshot sender, ushort messageId, byte[] payload, bool reliable)
+    public void OnModPacket(PeerSnapshot sender, ushort messageId, byte[] payload, bool reliable)
     {
         if (_ctx == null || sender == null || messageId != AtlasPacketMessageId || payload == null || payload.Length < 4 || payload.Length > MaxCustomAtlasWireBytes)
             return;
 
         if (!reliable)
         {
-            _ctx.LogWarning("Rejected unreliable atlas packet from " + sender.PlayerName + ".");
+            _ctx.Logger.Warning("Rejected unreliable atlas packet from " + sender.PlayerName + ".");
             return;
         }
 
         if (!sender.IsBubbleLeader)
         {
-            _ctx.LogWarning("Rejected non-leader custom atlas update from " + sender.PlayerName + ".");
+            _ctx.Logger.Warning("Rejected non-leader custom atlas update from " + sender.PlayerName + ".");
             return;
         }
 
@@ -408,7 +410,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 byte[]? inflated = TryDecompressGzip(payload, MaxCustomAtlasDecompressedBytes);
                 if (inflated == null || inflated.Length < 4)
                 {
-                    _ctx.LogWarning("Rejected corrupt or oversized compressed atlas packet from " + sender.PlayerName + ".");
+                    _ctx.Logger.Warning("Rejected corrupt or oversized compressed atlas packet from " + sender.PlayerName + ".");
                     return;
                 }
                 jsonPayload = inflated;
@@ -416,7 +418,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
             if (!TrySanitizeAtlasDocument(jsonPayload, out byte[] canonicalBytes, out int portCount))
             {
-                _ctx.LogWarning("Rejected invalid atlas schema from " + sender.PlayerName + ".");
+                _ctx.Logger.Warning("Rejected invalid atlas schema from " + sender.PlayerName + ".");
                 return;
             }
 
@@ -428,14 +430,14 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             {
                 _ctx.State.TryWriteState(
                     _modId,
-                    ModStateScope.Global,
+                    ContractModStateScope.Global,
                     AtlasStateKeyId,
                     Guid.Empty,
                     0u,
                     "",
                     storedPayload,
-                    ModVisibility.Public,
-                    ModWritePolicy.ServerPluginOnly,
+                    ContractModVisibility.Public,
+                    ContractModWritePolicy.ServerPluginOnly,
                     persistent: true,
                     delete: false,
                     out _);
@@ -444,24 +446,24 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             {
                 _ctx.State.TryWriteState(
                     _modId,
-                    ModStateScope.Global,
+                    ContractModStateScope.Global,
                     AtlasStateKeyId,
                     Guid.Empty,
                     0u,
                     "",
                     Array.Empty<byte>(),
-                    ModVisibility.Public,
-                    ModWritePolicy.ServerPluginOnly,
+                    ContractModVisibility.Public,
+                    ContractModWritePolicy.ServerPluginOnly,
                     persistent: true,
                     delete: true,
                     out _);
             }
 
-            _ctx.LogInfo($"Updated custom world atlas ({portCount} ports) from {sender.PlayerName}.");
+            _ctx.Logger.Info($"Updated custom world atlas ({portCount} ports) from {sender.PlayerName}.");
         }
         catch (Exception ex)
         {
-            _ctx.LogWarning("Rejected invalid atlas packet from " + sender.PlayerName + ": " + ex.Message);
+            _ctx.Logger.Warning("Rejected invalid atlas packet from " + sender.PlayerName + ": " + ex.Message);
         }
     }
 
@@ -780,15 +782,15 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     private bool WritePositionsSnapshot()
     {
         if (_ctx == null) return false;
-        IReadOnlyList<VesselWorldSnapshot> vessels = _ctx.World.GetVessels();
-        IReadOnlyList<PlayerWorldSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
-        IReadOnlyList<BubbleWorldSnapshot> bubbles = _ctx.World.GetActiveBubbles();
+        IReadOnlyList<VesselSnapshot> vessels = _ctx.World.GetVessels();
+        IReadOnlyList<PlayerSnapshot> players = _ctx.World.GetPlayers(includeOffline: true);
+        IReadOnlyList<BubbleSnapshot> bubbles = _ctx.World.GetActiveBubbles();
 
         var windByBubble = new Dictionary<uint, (double X, double Z)>(bubbles.Count);
         var bubbleDtos = new List<MapBubbleDto>(bubbles.Count);
         for (int i = 0; i < bubbles.Count; i++)
         {
-            BubbleWorldSnapshot b = bubbles[i];
+            BubbleSnapshot b = bubbles[i];
             bool hasBubbleWind = TryReadBubbleWind(b, out double wx, out double wz);
             if (hasBubbleWind && b.BubbleId != 0)
             {
@@ -811,9 +813,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var vesselDtos = new List<MapVesselDto>(vessels.Count);
         for (int i = 0; i < vessels.Count; i++)
         {
-            VesselWorldSnapshot v = vessels[i];
+            VesselSnapshot v = vessels[i];
             (double X, double Z) bw = default;
-            bool hasWind = v.SimState == VesselSimState.Simulated && v.BubbleId != 0 && windByBubble.TryGetValue(v.BubbleId, out bw);
+            bool hasWind = v.SimState == ContractVesselSimState.Simulated && v.BubbleId != 0 && windByBubble.TryGetValue(v.BubbleId, out bw);
             string customName = TryReadVesselCustomName(v);
             string ownerCrewName = TryReadVesselOwnerCrewName(v);
             string displayName = !string.IsNullOrWhiteSpace(customName) ? customName : v.HullName;
@@ -848,7 +850,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var playerDtos = new List<MapPlayerDto>(players.Count);
         for (int i = 0; i < players.Count; i++)
         {
-            PlayerWorldSnapshot p = players[i];
+            PlayerSnapshot p = players[i];
             playerDtos.Add(new MapPlayerDto
             {
                 PlayerId = p.PlayerId.ToString("N"),
@@ -875,10 +877,10 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         {
             SchemaVersion = 1,
             UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-            WorldId = _ctx.WorldId,
-            ServerTick = _ctx.CurrentServerTick,
-            GameDay = _ctx.GameDay,
-            TimeOfDay = SanitizeFinite(_ctx.TimeOfDay),
+            WorldId = _ctx.World.WorldId,
+            ServerTick = _ctx.World.CurrentServerTick,
+            GameDay = _ctx.World.GameDay,
+            TimeOfDay = SanitizeFinite(_ctx.World.TimeOfDay),
             IsPaused = _ctx.World.IsPaused,
             StartRegion = _ctx.World.StartRegion,
             Vessels = vesselDtos,
@@ -893,15 +895,15 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     // The panel also installs this plugin on older API v2 servers without live quotes.
-    private static readonly System.Reflection.FieldInfo? AvailableToBuyField = typeof(PortMarketWorldSnapshot).GetField("AvailableToBuy");
-    private static readonly System.Reflection.FieldInfo? AllowsConversionField = typeof(PortMarketWorldSnapshot).GetField("AllowsConversion");
-    private static readonly System.Reflection.FieldInfo? CurrencyBuysField = typeof(PortMarketWorldSnapshot).GetField("CurrencyBuys");
-    private static readonly System.Reflection.FieldInfo? CurrencySellsField = typeof(PortMarketWorldSnapshot).GetField("CurrencySells");
-    private static readonly System.Reflection.FieldInfo? CurrencyQuoteTimesField = typeof(PortMarketWorldSnapshot).GetField("CurrencyQuoteTimes");
-    private static readonly System.Reflection.FieldInfo? QuoteTimeField = typeof(PortMarketWorldSnapshot).GetField("QuoteUtcMs");
-    private static readonly System.Reflection.FieldInfo? CurrencyField = typeof(PortMarketWorldSnapshot).GetField("QuoteCurrencyIndex");
-    private static readonly System.Reflection.FieldInfo? BuyField = typeof(PortMarketWorldSnapshot).GetField("BuyPrices");
-    private static readonly System.Reflection.FieldInfo? SellField = typeof(PortMarketWorldSnapshot).GetField("SellPrices");
+    private static readonly System.Reflection.FieldInfo? AvailableToBuyField = typeof(PortMarketSnapshot).GetField("AvailableToBuy");
+    private static readonly System.Reflection.FieldInfo? AllowsConversionField = typeof(PortMarketSnapshot).GetField("AllowsConversion");
+    private static readonly System.Reflection.FieldInfo? CurrencyBuysField = typeof(PortMarketSnapshot).GetField("CurrencyBuys");
+    private static readonly System.Reflection.FieldInfo? CurrencySellsField = typeof(PortMarketSnapshot).GetField("CurrencySells");
+    private static readonly System.Reflection.FieldInfo? CurrencyQuoteTimesField = typeof(PortMarketSnapshot).GetField("CurrencyQuoteTimes");
+    private static readonly System.Reflection.FieldInfo? QuoteTimeField = typeof(PortMarketSnapshot).GetField("QuoteUtcMs");
+    private static readonly System.Reflection.FieldInfo? CurrencyField = typeof(PortMarketSnapshot).GetField("QuoteCurrencyIndex");
+    private static readonly System.Reflection.FieldInfo? BuyField = typeof(PortMarketSnapshot).GetField("BuyPrices");
+    private static readonly System.Reflection.FieldInfo? SellField = typeof(PortMarketSnapshot).GetField("SellPrices");
 
     private bool WriteEconomySnapshotIfChanged(bool force)
     {
@@ -936,7 +938,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 return true;
         }
 
-        EconomyWorldSnapshot snap = _ctx.World.GetEconomySnapshot();
+        EconomySnapshot snap = _ctx.World.GetEconomySnapshot();
         RefreshContractCargoCache(snap, curEcoRev);
         Dictionary<string, VesselCargoSummaryDto> vesselCargo = BuildVesselCargoSummariesSafe(out ulong cargoDigest);
 
@@ -965,7 +967,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var portDtos = new List<MapPortEconomyDto>(snap.Ports.Length);
         for (int i = 0; i < snap.Ports.Length; i++)
         {
-            PortMarketWorldSnapshot p = snap.Ports[i];
+            PortMarketSnapshot p = snap.Ports[i];
             float[] supply = p.Supply ?? Array.Empty<float>();
             var safeSupply = new double[supply.Length];
             for (int j = 0; j < supply.Length; j++)
@@ -976,7 +978,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             {
                 for (int g = 0; g < p.DatabaseGoods.Length; g++)
                 {
-                    MarketGoodsDto dg = p.DatabaseGoods[g];
+                    MarketGoodSnapshot dg = p.DatabaseGoods[g];
                     dbGoods.Add(new MapDbGoodDto
                     {
                         GoodId = dg.GoodId,
@@ -1017,7 +1019,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var demandDtos = new List<MapDemandEventDto>(snap.DemandEvents.Length);
         for (int i = 0; i < snap.DemandEvents.Length; i++)
         {
-            DemandEventWorldSnapshot ev = snap.DemandEvents[i];
+            DemandEventSnapshot ev = snap.DemandEvents[i];
             demandDtos.Add(new MapDemandEventDto
             {
                 EventId = ev.EventId,
@@ -1033,7 +1035,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var regionalDtos = new List<MapRegionalEventDto>(snap.RegionalEvents.Length);
         for (int i = 0; i < snap.RegionalEvents.Length; i++)
         {
-            RegionalEventWorldSnapshot re = snap.RegionalEvents[i];
+            RegionalEventSnapshot re = snap.RegionalEvents[i];
             regionalDtos.Add(new MapRegionalEventDto
             {
                 PortIndex = re.PortIndex,
@@ -1046,7 +1048,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var contractDtos = new List<MapContractDto>(snap.ActiveContracts.Length);
         for (int i = 0; i < snap.ActiveContracts.Length; i++)
         {
-            ContractWorldSnapshot c = snap.ActiveContracts[i];
+            ContractSnapshot c = snap.ActiveContracts[i];
             contractDtos.Add(new MapContractDto
             {
                 ContractId = c.ContractId.ToString("N"),
@@ -1064,7 +1066,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         var crewDtos = new List<MapCrewDto>(snap.Crews.Length);
         for (int i = 0; i < snap.Crews.Length; i++)
         {
-            CrewWorldSnapshot cr = snap.Crews[i];
+            CrewSnapshot cr = snap.Crews[i];
             crewDtos.Add(new MapCrewDto
             {
                 CrewId = cr.CrewId.ToString("N"),
@@ -1109,7 +1111,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         return false;
     }
 
-    private void RefreshContractCargoCache(EconomyWorldSnapshot eco, ulong curEcoRev)
+    private void RefreshContractCargoCache(EconomySnapshot eco, ulong curEcoRev)
     {
         lock (_statusLock)
         {
@@ -1119,7 +1121,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             {
                 for (int i = 0; i < eco.ActiveContracts.Length; i++)
                 {
-                    ContractWorldSnapshot c = eco.ActiveContracts[i];
+                    ContractSnapshot c = eco.ActiveContracts[i];
                     if (c == null || c.Completed) continue;
                     uint[] ids = TryReadContractCargoIds(c);
                     if (ids.Length > 0)
@@ -1147,12 +1149,12 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static uint[] ReadContractCargoIdsDirect(ContractWorldSnapshot contract)
+    private static uint[] ReadContractCargoIdsDirect(ContractSnapshot contract)
     {
         return contract.CargoItemIds ?? Array.Empty<uint>();
     }
 
-    private uint[] TryReadContractCargoIds(ContractWorldSnapshot contract)
+    private uint[] TryReadContractCargoIds(ContractSnapshot contract)
     {
         if (!_hostSupportsContractCargoIds)
             return Array.Empty<uint>();
@@ -1191,77 +1193,45 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         {
             _hostSupportsItemsV3 = false;
             digest = 14695981039346656037UL;
-            _ctx.LogWarning("WorldMap disabled vessel cargo manifest because host ServerPlugin API v3 GetItems is unavailable: " + ex.Message);
+            _ctx.Logger.Warning("WorldMap disabled vessel cargo manifest because host ServerPlugin API v3 GetItems is unavailable: " + ex.Message);
             return new Dictionary<string, VesselCargoSummaryDto>(StringComparer.Ordinal);
         }
     }
 
     private static class V3Hooks
     {
-        private sealed class CrewObserverProxy : ISailwindServerCrewObserver
-        {
-            private readonly WorldMapServerPlugin _owner;
-
-            public CrewObserverProxy(WorldMapServerPlugin owner)
-            {
-                _owner = owner;
-            }
-
-            public void OnPlayerCrewChanged(PlayerCrewChangedContext change)
-            {
-                if (change == null) return;
-                _owner.RecordCrewEvent(
-                    change.PlayerId,
-                    change.PlayerName,
-                    change.PreviousCrewId,
-                    change.PreviousCrewName,
-                    change.NewCrewId,
-                    change.NewCrewName,
-                    change.Reason);
-            }
-        }
-
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        public static void TryRegisterCrewObserver(ISailwindServerContext ctx, WorldMapServerPlugin owner)
-        {
-            if (ctx is ISailwindServerCrewRegistrar registrar)
-            {
-                registrar.RegisterCrewObserver(new CrewObserverProxy(owner));
-            }
-        }
-
         [MethodImpl(MethodImplOptions.NoInlining)]
         public static Dictionary<string, VesselCargoSummaryDto> BuildVesselCargoSummaries(
-            ISailwindServerContext ctx,
+            IPluginContext ctx,
             HashSet<uint> contractItemIds,
             Dictionary<(Guid CrewId, int PrefabIndex), int> contractFallbackCounts,
             out ulong digest)
         {
             digest = 14695981039346656037UL;
-            IReadOnlyList<ItemWorldSnapshot>? items = ctx.World.GetItems(includeTombstones: false);
+            IReadOnlyList<ItemSnapshot>? items = ctx.World.GetItems(includeTombstones: false);
             if (items == null || items.Count == 0)
             {
                 return new Dictionary<string, VesselCargoSummaryDto>(StringComparer.Ordinal);
             }
 
-            IReadOnlyList<VesselWorldSnapshot> vessels = ctx.World.GetVessels();
+            IReadOnlyList<VesselSnapshot> vessels = ctx.World.GetVessels();
             var vesselByBoat = new Dictionary<ushort, Guid>(vessels.Count);
             var ownerCrewByVessel = new Dictionary<Guid, Guid>(vessels.Count);
             for (int i = 0; i < vessels.Count; i++)
             {
-                VesselWorldSnapshot v = vessels[i];
+                VesselSnapshot v = vessels[i];
                 if (v.VesselId == Guid.Empty) continue;
                 if (v.BoatIndex != 0)
                     vesselByBoat[v.BoatIndex] = v.VesselId;
-                if (ctx.TryGetVesselOwnerCrew(v.VesselId, out Guid crewId))
+                if (ctx.World.TryGetVesselOwnerCrew(v.VesselId, out Guid crewId))
                     ownerCrewByVessel[v.VesselId] = crewId;
             }
 
-            var itemById = new Dictionary<uint, ItemWorldSnapshot>(items.Count);
-            var sortedItems = new List<ItemWorldSnapshot>(items.Count);
+            var itemById = new Dictionary<uint, ItemSnapshot>(items.Count);
+            var sortedItems = new List<ItemSnapshot>(items.Count);
             for (int i = 0; i < items.Count; i++)
             {
-                ItemWorldSnapshot it = items[i];
+                ItemSnapshot it = items[i];
                 if (it != null && it.ItemId != 0)
                 {
                     itemById[it.ItemId] = it;
@@ -1275,7 +1245,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
             for (int i = 0; i < sortedItems.Count; i++)
             {
-                ItemWorldSnapshot item = sortedItems[i];
+                ItemSnapshot item = sortedItems[i];
                 if (!TryResolveItemVessel(item, itemById, vesselByBoat, out Guid vesselGuid) || vesselGuid == Guid.Empty)
                     continue;
 
@@ -1401,22 +1371,22 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         }
 
         private static bool TryResolveItemVessel(
-            ItemWorldSnapshot item,
-            Dictionary<uint, ItemWorldSnapshot> itemById,
+            ItemSnapshot item,
+            Dictionary<uint, ItemSnapshot> itemById,
             Dictionary<ushort, Guid> vesselByBoat,
             out Guid vesselGuid)
         {
             vesselGuid = Guid.Empty;
             HashSet<uint>? visited = null;
-            ItemWorldSnapshot? cur = item;
+            ItemSnapshot? cur = item;
 
             for (int depth = 0; depth <= MaxParentItemWalkDepth && cur != null; depth++)
             {
                 if (cur.HolderPlayerId != Guid.Empty ||
-                    cur.Placement == ItemPlacementKind.PlayerBelt ||
-                    cur.Placement == ItemPlacementKind.PlayerHand ||
-                    cur.Placement == ItemPlacementKind.WorldShore ||
-                    cur.Placement == ItemPlacementKind.Tombstone)
+                    cur.Placement == ContractItemPlacementKind.PlayerBelt ||
+                    cur.Placement == ContractItemPlacementKind.PlayerHand ||
+                    cur.Placement == ContractItemPlacementKind.WorldShore ||
+                    cur.Placement == ContractItemPlacementKind.Tombstone)
                 {
                     return false;
                 }
@@ -1444,7 +1414,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
                 if (!visited.Add(cur.ParentItemId))
                     return false;
 
-                if (!itemById.TryGetValue(cur.ParentItemId, out ItemWorldSnapshot? parent))
+                if (!itemById.TryGetValue(cur.ParentItemId, out ItemSnapshot? parent))
                     return false;
                 cur = parent;
             }
@@ -1516,7 +1486,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         {
             TracksSnapshotDto? parsed = JsonSerializer.Deserialize<TracksSnapshotDto>(raw, JsonOptions);
             if (parsed == null || parsed.Vessels == null ||
-                !string.Equals(parsed.WorldId, _ctx.WorldId, StringComparison.OrdinalIgnoreCase))
+                !string.Equals(parsed.WorldId, _ctx.World.WorldId, StringComparison.OrdinalIgnoreCase))
             {
                 return;
             }
@@ -1559,17 +1529,17 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         }
     }
 
-    private void RecordTrackSamples(IReadOnlyList<VesselWorldSnapshot> vessels)
+    private void RecordTrackSamples(IReadOnlyList<VesselSnapshot> vessels)
     {
         if (_ctx == null) return;
         long utcSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-        double safeTimeOfDay = SanitizeFinite(_ctx.TimeOfDay);
-        double dayDecimal = Math.Round(_ctx.GameDay + (safeTimeOfDay / 24.0), 2);
+        double safeTimeOfDay = SanitizeFinite(_ctx.World.TimeOfDay);
+        double dayDecimal = Math.Round(_ctx.World.GameDay + (safeTimeOfDay / 24.0), 2);
         var activeKeys = new HashSet<string>(vessels.Count, StringComparer.OrdinalIgnoreCase);
 
         for (int i = 0; i < vessels.Count; i++)
         {
-            VesselWorldSnapshot v = vessels[i];
+            VesselSnapshot v = vessels[i];
             if (v.VesselId != Guid.Empty)
                 activeKeys.Add(v.VesselId.ToString("N"));
         }
@@ -1591,7 +1561,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
             for (int i = 0; i < vessels.Count; i++)
             {
-                VesselWorldSnapshot v = vessels[i];
+                VesselSnapshot v = vessels[i];
                 if (v.VesselId == Guid.Empty) continue;
                 string key = v.VesselId.ToString("N");
 
@@ -1600,7 +1570,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
 
                 double x = Math.Round(v.X, 1);
                 double z = Math.Round(v.Z, 1);
-                string ownerCrew = _ctx.TryGetVesselOwnerCrew(v.VesselId, out Guid crewGuid) && crewGuid != Guid.Empty
+                string ownerCrew = _ctx.World.TryGetVesselOwnerCrew(v.VesselId, out Guid crewGuid) && crewGuid != Guid.Empty
                     ? crewGuid.ToString("N")
                     : "";
 
@@ -1702,7 +1672,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             snapshot = new TracksSnapshotDto
             {
                 SchemaVersion = 1,
-                WorldId = _ctx.WorldId,
+                WorldId = _ctx.World.WorldId,
                 UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                 Vessels = vesselsDto,
             };
@@ -1717,7 +1687,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             }
             catch (Exception ex)
             {
-                _ctx.LogWarning("WorldMap skipped tracks serialization: " + ex.Message);
+                _ctx.Logger.Warning("WorldMap skipped tracks serialization: " + ex.Message);
                 tracksBytes = null;
             }
         }
@@ -1733,7 +1703,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static bool TryReadBubbleWindDirect(BubbleWorldSnapshot b, out float wx, out float wz)
+    private static bool TryReadBubbleWindDirect(BubbleSnapshot b, out float wx, out float wz)
     {
         if (!b.HasWind)
         {
@@ -1746,7 +1716,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         return true;
     }
 
-    private bool TryReadBubbleWind(BubbleWorldSnapshot b, out double wx, out double wz)
+    private bool TryReadBubbleWind(BubbleSnapshot b, out double wx, out double wz)
     {
         wx = 0.0;
         wz = 0.0;
@@ -1773,12 +1743,12 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
         catch (Exception ex) when (ex is MissingFieldException or TypeLoadException)
         {
             _hostSupportsBubbleWind = false;
-            _ctx?.LogWarning("WorldMap disabled live wind telemetry because host BubbleWorldSnapshot lacks wind fields: " + ex.Message);
+            _ctx?.Logger.Warning("WorldMap disabled live wind telemetry because host BubbleSnapshot lacks wind fields: " + ex.Message);
             return false;
         }
     }
 
-    private string TryReadVesselCustomName(VesselWorldSnapshot v)
+    private string TryReadVesselCustomName(VesselSnapshot v)
     {
         if (!_hostSupportsExtendedNames)
             return "";
@@ -1794,9 +1764,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static string ReadVesselCustomNameDirect(VesselWorldSnapshot v) => v.CustomName ?? "";
+    private static string ReadVesselCustomNameDirect(VesselSnapshot v) => v.CustomName ?? "";
 
-    private string TryReadVesselOwnerCrewName(VesselWorldSnapshot v)
+    private string TryReadVesselOwnerCrewName(VesselSnapshot v)
     {
         if (!_hostSupportsExtendedNames)
             return "";
@@ -1812,9 +1782,9 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static string ReadVesselOwnerCrewNameDirect(VesselWorldSnapshot v) => v.OwnerCrewName ?? "";
+    private static string ReadVesselOwnerCrewNameDirect(VesselSnapshot v) => v.OwnerCrewName ?? "";
 
-    private string TryReadPlayerCrewName(PlayerWorldSnapshot p)
+    private string TryReadPlayerCrewName(PlayerSnapshot p)
     {
         if (!_hostSupportsExtendedNames)
             return "";
@@ -1830,7 +1800,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
     }
 
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static string ReadPlayerCrewNameDirect(PlayerWorldSnapshot p) => p.CrewName ?? "";
+    private static string ReadPlayerCrewNameDirect(PlayerSnapshot p) => p.CrewName ?? "";
 
     private static double SanitizeCoord(float v) => float.IsFinite(v) ? Math.Round(v, 2) : 0.0;
     private static double SanitizeFinite(float v) => float.IsFinite(v) ? Math.Round(v, 3) : 0.0;
@@ -1862,7 +1832,7 @@ public sealed class WorldMapServerPlugin : ISailwindServerPlugin, ISailwindServe
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
                 try { if (File.Exists(tmp)) File.Delete(tmp); } catch { }
-                _ctx?.LogWarning("WorldMap transient telemetry write skip (" + Path.GetFileName(path) + "): " + ex.Message);
+                _ctx?.Logger.Warning("WorldMap transient telemetry write skip (" + Path.GetFileName(path) + "): " + ex.Message);
                 return false;
             }
             catch

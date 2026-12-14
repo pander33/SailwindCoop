@@ -13,16 +13,12 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" Condition="'$(SailwindServerDllPath)' == ''">
+    <ProjectReference Include="..\..\ServerContracts\SailwindCoop.Server.Contracts.csproj" Condition="'$(SailwindServerContractsDllPath)' == ''">
       <Private>false</Private>
       <ExcludeAssets>runtime</ExcludeAssets>
     </ProjectReference>
-    <Reference Include="SailwindCoop.Server" Condition="'$(SailwindServerDllPath)' != ''">
-      <HintPath>$(SailwindServerDllPath)</HintPath>
-      <Private>false</Private>
-    </Reference>
-    <Reference Include="LiteNetLib">
-      <HintPath>..\..\libs\LiteNetLib.dll</HintPath>
+    <Reference Include="SailwindCoop.Server.Contracts" Condition="'$(SailwindServerContractsDllPath)' != ''">
+      <HintPath>$(SailwindServerContractsDllPath)</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

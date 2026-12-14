@@ -1,0 +1,1218 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
+        {
+            string raw = msg.Payload != null && msg.Payload.Length > 0 ? Encoding.UTF8.GetString(msg.Payload) : "";
+            string token = "";
+            string arg = raw;
+            if (raw.StartsWith("token:", StringComparison.Ordinal))
+            {
+                int nl = raw.IndexOf('\n');
+                if (nl >= 0)
+                {
+                    token = raw.Substring(6, nl - 6).Trim();
+                    arg = nl + 1 < raw.Length ? raw.Substring(nl + 1) : "";
+                }
+                else
+                {
+                    token = raw.Substring(6).Trim();
+                    arg = "";
+                }
+            }
+
+            bool isInProc = !string.IsNullOrEmpty(session.Endpoint) &&
+                            session.Endpoint.StartsWith("inproc:", StringComparison.OrdinalIgnoreCase);
+            bool isIdentityAdmin = isInProc || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
+            bool authorized = isIdentityAdmin || Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, token);
+            if (!authorized)
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+                {
+                    SubType = (ushort)WorldAdminSubType.CommandResult,
+                    Payload = Encoding.UTF8.GetBytes("Unauthorized: admin privileges required."),
+                });
+                return;
+            }
+
+            EmitLog("Remote admin [" + SanitizeForLog(session.PlayerName) + " NetId=" + session.NetId + "]: " +
+                (WorldAdminSubType)msg.SubType +
+                (string.IsNullOrWhiteSpace(arg) ? "" : " " + SanitizeForLog(arg, 64)));
+
+            string replyText;
+            Action postReplyAction = null;
+            switch ((WorldAdminSubType)msg.SubType)
+            {
+                case WorldAdminSubType.None:
+                {
+                    string normalizedCmd = arg != null ? arg.TrimStart() : "";
+                    if (!isIdentityAdmin &&
+                        (normalizedCmd.StartsWith("op ", StringComparison.OrdinalIgnoreCase) ||
+                         normalizedCmd.StartsWith("deop ", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "op", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "deop", StringComparison.OrdinalIgnoreCase)))
+                    {
+                        replyText = "Denied: only operators in AdminIds or console can run op/deop.";
+                    }
+                    else
+                    {
+                        replyText = ExecuteAdminCommandCore(arg, session.SessionId, out postReplyAction);
+                    }
+                    break;
+                }
+                case WorldAdminSubType.StatusQuery:
+                    replyText = ExecuteAdminCommandCore("status", session.SessionId, out postReplyAction);
+                    break;
+                case WorldAdminSubType.SaveNow:
+                    replyText = ExecuteAdminCommandCore("save", session.SessionId, out postReplyAction);
+                    break;
+                case WorldAdminSubType.Drain:
+                    replyText = ExecuteAdminCommandCore("drain", session.SessionId, out postReplyAction);
+                    break;
+                case WorldAdminSubType.Kick:
+                    replyText = ExecuteAdminCommandCore("kick " + arg, session.SessionId, out postReplyAction);
+                    break;
+                case WorldAdminSubType.Ban:
+                    replyText = ExecuteAdminCommandCore("ban " + arg, session.SessionId, out postReplyAction);
+                    break;
+                case WorldAdminSubType.ImportOwner:
+                {
+                    if (!isIdentityAdmin)
+                    {
+                        replyText = "Denied: only operators in AdminIds or console can register owner identity.";
+                        break;
+                    }
+                    string pid = session.PlayerId != Guid.Empty ? session.PlayerId.ToString("N") : "";
+                    if (!string.IsNullOrEmpty(pid))
+                    {
+                        Identity.GrantAdmin(pid);
+                        if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, pid))
+                        {
+                            Config.AdminIds.Add(pid);
+                            SaveConfigSafe();
+                        }
+                    }
+                    replyText = !string.IsNullOrEmpty(pid)
+                        ? "Owner identity registered: " + pid
+                        : "Owner identity unavailable.";
+                    break;
+                }
+                case WorldAdminSubType.PauseToggle:
+                    replyText = ExecuteAdminCommandCore("pause " + arg, session.SessionId, out postReplyAction);
+                    break;
+                default:
+                    replyText = "Unsupported admin envelope subtype: " + msg.SubType;
+                    break;
+            }
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)WorldAdminSubType.CommandResult,
+                Payload = Encoding.UTF8.GetBytes(replyText ?? ""),
+            });
+            postReplyAction?.Invoke();
+        }
+
+        public string ExecuteAdminCommand(string commandLine)
+        {
+            string reply = ExecuteAdminCommandCore(commandLine, callerSessionId: null, out Action postReplyAction);
+            postReplyAction?.Invoke();
+            return reply;
+        }
+
+        private string ExecuteAdminCommandCore(string commandLine, uint? callerSessionId, out Action postReplyAction)
+        {
+            postReplyAction = null;
+            if (string.IsNullOrWhiteSpace(commandLine)) return "Empty command.";
+            string[] parts = commandLine.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+            string cmd = parts[0].ToLowerInvariant();
+            string arg = parts.Length > 1 ? parts[1].Trim() : "";
+
+            switch (cmd)
+            {
+                case "help":
+                case "?":
+                {
+                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins" +
+#if !THUNDERSTORE
+                           ", reload-mods" +
+#endif
+                           ", drain, stop";
+                    IReadOnlyList<AdminCommandRegistration> extraCmds = AdminCommands?.GetUniqueRegistrations();
+                    if (extraCmds == null || extraCmds.Count == 0)
+                        return baseHelp;
+                    var sbHelp = new StringBuilder(baseHelp);
+                    sbHelp.Append(" | Plugin commands: ");
+                    for (int i = 0; i < extraCmds.Count; i++)
+                    {
+                        if (i > 0) sbHelp.Append(", ");
+                        sbHelp.Append(SanitizeForLog(extraCmds[i].Name));
+                    }
+                    return sbHelp.ToString();
+                }
+
+                case "crew":
+                    return ExecuteCrewAdminCommand(arg);
+
+                case "modapi":
+                {
+                    string[] sub = string.IsNullOrWhiteSpace(arg)
+                        ? Array.Empty<string>()
+                        : arg.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                    string action = sub.Length > 0 ? sub[0].ToLowerInvariant() : "status";
+                    string param = sub.Length > 1 ? sub[1].Trim() : "";
+                    if (action == "status")
+                    {
+                        return "ModApi: entries=" + (ModApi?.EntryCount ?? 0) +
+                               " bytes=" + (ModApi?.TotalBytes ?? 0) +
+                               " droppedRate=" + (ModRouter?.DroppedByRateLimitCount ?? 0) +
+                               " droppedAuth=" + (ModRouter?.DroppedByAuthorityCount ?? 0) +
+                               " rejectedStreams=" + (ModRouter?.RejectedStreamsCount ?? 0);
+                    }
+                    if (action == "prune")
+                    {
+                        if (string.IsNullOrWhiteSpace(param))
+                            return "Usage: modapi prune <modGuid|0xModId>";
+                        int removed = ModApi != null ? ModApi.PruneMod(param) : 0;
+                        return "Pruned " + removed + " mod state entries for " + param + ".";
+                    }
+                    return "Usage: modapi [status|prune <modGuid|0xModId>]";
+                }
+
+                case "plugins":
+                {
+                    var v4Guids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                    var lines = new List<string>();
+                    for (int i = 0; i < _v4Plugins.Count; i++)
+                    {
+                        RegisteredV4Plugin v4 = _v4Plugins[i];
+                        if (v4 == null || v4.Metadata == null) continue;
+                        v4Guids.Add(v4.Metadata.Guid ?? "");
+                        lines.Add("  " + SanitizeForLog(v4.Metadata.DisplayName) + " (" + SanitizeForLog(v4.Metadata.Guid) +
+                            " v" + SanitizeForLog(v4.Metadata.Version) + ", api=v" + v4.Metadata.ApiVersion + ")" +
+                            (v4.FaultGuard.Suspended ? " [SUSPENDED]" : " [ACTIVE]") +
+                            " faults=" + v4.FaultGuard.TotalErrorCount);
+                    }
+                    ServerPluginRegistrationInfo[] infos = PluginHost != null ? PluginHost.GetPluginInfos() : Array.Empty<ServerPluginRegistrationInfo>();
+                    for (int i = 0; i < infos.Length; i++)
+                    {
+                        ServerPluginRegistrationInfo p = infos[i];
+                        if (v4Guids.Contains(p.PluginGuid ?? "")) continue;
+                        lines.Add("  " + SanitizeForLog(p.DisplayName) + " (" + SanitizeForLog(p.PluginGuid) +
+                            " v" + SanitizeForLog(p.Version) + ", api=v" + p.ApiVersion + ")" +
+                            (p.Suspended ? " [SUSPENDED]" : " [ACTIVE]") +
+                            " faults=" + p.ErrorCount);
+                    }
+                    if (lines.Count == 0)
+                        return "No server plugins loaded.";
+                    var sb = new StringBuilder();
+                    sb.Append("Server plugins (" + lines.Count + "):");
+                    for (int i = 0; i < lines.Count; i++)
+                        sb.Append('\n').Append(lines[i]);
+                    return sb.ToString();
+                }
+
+                case "players":
+                case "list":
+                {
+                    var list = new List<WorldClientSession>(_sessionsByNetId.Values);
+                    list.Sort((a, b) => a.NetId.CompareTo(b.NetId));
+                    var pendingModList = new List<WorldClientSession>();
+                    foreach (var s in _sessionsById.Values)
+                    {
+                        if (s.NetId == 0u && s.Stage == PeerJoinStage.CheckingMods)
+                            pendingModList.Add(s);
+                    }
+                    pendingModList.Sort((a, b) => a.SessionId.CompareTo(b.SessionId));
+
+                    int totalVisible = _sessionsByNetId.Count + pendingModList.Count;
+                    var sb = new StringBuilder();
+                    sb.Append("Players online: ").Append(PlayingCount).Append('/').Append(Config.MaxClients);
+                    if (totalVisible != PlayingCount)
+                        sb.Append(" (").Append(totalVisible).Append(" connected)");
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        WorldClientSession s = list[i];
+                        sb.Append('\n')
+                          .Append("  NetId=").Append(s.NetId)
+                          .Append(" \"").Append(SanitizeForLog(s.PlayerName)).Append('"')
+                          .Append(" [").Append(s.Stage).Append(']')
+                          .Append(" Bubble=").Append(s.Routing.BubbleId)
+                          .Append(s.Routing.IsBubbleLeader ? "*" : "");
+                        if (s.AboardBoatIndex != 0)
+                            sb.Append(" Boat=").Append(s.AboardBoatIndex);
+                        sb.Append(" Ping=").Append(s.PingMs).Append("ms")
+                          .Append(" PlayerId=").Append(s.PlayerId.ToString("N"));
+                    }
+                    for (int i = 0; i < pendingModList.Count; i++)
+                    {
+                        WorldClientSession s = pendingModList[i];
+                        sb.Append('\n')
+                          .Append("  Session=").Append(s.SessionId)
+                          .Append(" \"").Append(SanitizeForLog(s.EffectivePlayerName)).Append('"')
+                          .Append(" [").Append(s.Stage).Append(']')
+                          .Append(" Ping=").Append(s.PingMs).Append("ms")
+                          .Append(" PlayerId=").Append(s.EffectivePlayerId.ToString("N"));
+                    }
+                    return sb.ToString();
+                }
+
+                case "status":
+                    if (string.Equals(arg, "--json", StringComparison.OrdinalIgnoreCase))
+                        return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+                    return "World=" + Database.WorldId +
+                           " Tick=" + Database.ServerTick +
+                           " Day=" + Database.GameDay +
+                           " Peers=" + _sessionsById.Count +
+                           " Playing=" + PlayingCount +
+                           " Bubbles=" + Clusterer.CurrentBubbles.Count +
+                           " OpId=" + Database.LastOperationId +
+                           " Gen=" + Checkpoints.CurrentGeneration +
+                           " Paused=" + _paused;
+
+                case "panel-snapshot":
+                    return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+
+#if !THUNDERSTORE
+                case "reload-mods":
+                case "reloadmods":
+                {
+                    string cfgPath = Config.ResolveSavePath(_worldDir);
+                    if (!string.IsNullOrWhiteSpace(cfgPath) && (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak")))
+                    {
+                        if (ServerConfig.TryLoadReadOnlyFromFile(cfgPath, out ServerConfig diskCfg, out string loadErr) && diskCfg != null)
+                        {
+                            Config.RequiredModGuids = diskCfg.RequiredModGuids ?? new List<string>();
+                            Config.PinFirstClientMods = diskCfg.PinFirstClientMods;
+                            Config.ShareMods = diskCfg.ShareMods;
+                            Config.ClientModsDirectory = diskCfg.ClientModsDirectory ?? "";
+                        }
+                        else if (!string.IsNullOrEmpty(loadErr))
+                        {
+                            return loadErr;
+                        }
+                    }
+                    ModSharing?.AbortAllUploads(_transport);
+                    ModSharing?.Invalidate();
+                    ServerModCatalogSnapshot snap = ModSharing != null ? ModSharing.GetSnapshot(CurrentLogicMs()) : ServerModCatalogSnapshot.Empty;
+                    foreach (WorldClientSession sess in _sessionsById.Values)
+                    {
+                        if (sess.Stage == PeerJoinStage.CheckingMods)
+                            sess.OfferedModCatalog = snap;
+                    }
+                    int sharedCount = snap != null && snap.Entries != null ? snap.Entries.Length : 0;
+                    int reqCount = Config.RequiredModGuids != null ? Config.RequiredModGuids.Count : 0;
+                    return "Reloaded client mods: catalog=" + sharedCount + ", shareMods=" + Config.ShareMods + ", required=" + reqCount;
+                }
+#endif
+
+                case "save":
+                    GenerationManifest m = WriteAndPruneCheckpoint();
+                    return "Saved checkpoint generation " + m.Generation + " at OpId=" + m.LastOperationId;
+
+                case "pause":
+                {
+                    bool nextPaused;
+                    if (string.IsNullOrEmpty(arg))
+                        nextPaused = !_paused;
+                    else if (string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
+                        nextPaused = true;
+                    else if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(arg, "false", StringComparison.OrdinalIgnoreCase))
+                        nextPaused = false;
+                    else
+                        return "Usage: pause [on|off]";
+
+                    if (nextPaused != _paused)
+                    {
+                        _paused = nextPaused;
+                        _pauseRevision++;
+                        PauseStateMsg pMsg = BuildPauseStateMsg();
+                        foreach (var sess in _sessionsById.Values)
+                        {
+                            if (sess.Stage == PeerJoinStage.Playing)
+                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, pMsg);
+                        }
+                        if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.WorldPausedChangedEvent>())
+                        {
+                            Events.Publish(new SailwindCoop.Server.Contracts.WorldPausedChangedEvent
+                            {
+                                IsPaused = _paused,
+                            });
+                        }
+                    }
+                    return "Paused=" + _paused;
+                }
+
+                case "kick":
+                {
+                    string targetArg = UnwrapQuotes(arg);
+                    if (string.IsNullOrWhiteSpace(targetArg))
+                        return "Usage: kick <netId|playerName|playerId>";
+                    if (uint.TryParse(targetArg, out uint kickNetId) && _sessionsByNetId.TryGetValue(kickNetId, out WorldClientSession kSess))
+                    {
+                        _transport.DisconnectPeer(kSess.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                        OnPeerDisconnected(kSess.SessionId, "admin-kick");
+                        return "Kicked NetId " + kickNetId;
+                    }
+                    if (IdentityStore.TryNormalizePersistentIdentifier(targetArg, out string normKickId) &&
+                        (Guid.TryParse(normKickId, out Guid kickPid) || IdentityStore.TryDerivePlayerIdFromHexKey(normKickId, out kickPid)) &&
+                        kickPid != Guid.Empty)
+                    {
+                        var pidSessions = new List<WorldClientSession>();
+                        foreach (var sess in _sessionsById.Values)
+                        {
+                            if (sess.Stage != PeerJoinStage.Connected && sess.EffectivePlayerId == kickPid)
+                                pidSessions.Add(sess);
+                        }
+                        if (pidSessions.Count > 0)
+                        {
+                            for (int i = 0; i < pidSessions.Count; i++)
+                            {
+                                _transport.DisconnectPeer(pidSessions[i].SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                                OnPeerDisconnected(pidSessions[i].SessionId, "admin-kick");
+                            }
+                            return "Kicked PlayerId " + kickPid.ToString("N");
+                        }
+                    }
+                    var nameMatches = new List<WorldClientSession>();
+                    foreach (var sess in _sessionsById.Values)
+                    {
+                        if (sess.Stage != PeerJoinStage.Connected &&
+                            !string.IsNullOrEmpty(sess.EffectivePlayerName) &&
+                            string.Equals(sess.EffectivePlayerName, targetArg, StringComparison.OrdinalIgnoreCase))
+                        {
+                            nameMatches.Add(sess);
+                        }
+                    }
+                    if (nameMatches.Count == 1)
+                    {
+                        WorldClientSession target = nameMatches[0];
+                        string targetName = SanitizeForLog(target.EffectivePlayerName);
+                        uint targetNetId = target.NetId;
+                        _transport.DisconnectPeer(target.SessionId, RejectReason.SessionLocked, "Kicked by operator.");
+                        OnPeerDisconnected(target.SessionId, "admin-kick");
+                        return targetNetId != 0u
+                            ? ("Kicked NetId " + targetNetId + " (\"" + targetName + "\")")
+                            : ("Kicked \"" + targetName + "\"");
+                    }
+                    if (nameMatches.Count > 1)
+                        return "Multiple players match \"" + SanitizeForLog(targetArg) + "\"; use kick <netId|playerId>.";
+                    return "Unknown NetId or player name.";
+                }
+
+                case "reset-player":
+                case "resetplayer":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: reset-player <netId|playerName|playerId|pubKeyHex>";
+                    if (!TryResolveTargetIdentifier(arg, out string resolvedId, out string idErr))
+                        return idErr;
+                    if ((!Guid.TryParse(resolvedId, out Guid targetPid) &&
+                         !IdentityStore.TryDerivePlayerIdFromHexKey(resolvedId, out targetPid)) ||
+                        targetPid == Guid.Empty)
+                        return "Could not resolve target PlayerId.";
+
+                    var toKick = new List<uint>();
+                    foreach (var sess in _sessionsById.Values)
+                    {
+                        if (sess.EffectivePlayerId == targetPid)
+                            toKick.Add(sess.SessionId);
+                    }
+                    var deferredDisconnects = new List<uint>();
+                    for (int i = 0; i < toKick.Count; i++)
+                    {
+                        uint kickSid = toKick[i];
+                        if (callerSessionId.HasValue && callerSessionId.Value == kickSid)
+                            deferredDisconnects.Add(kickSid);
+                        else
+                            _transport.DisconnectPeer(kickSid, RejectReason.SessionLocked,
+                                "Character reset by admin; reconnect to choose a new starting location.");
+                        OnPeerDisconnected(kickSid, "admin-reset-player");
+                    }
+                    if (deferredDisconnects.Count > 0)
+                    {
+                        long disconnectAtMs = CurrentLogicMs() + 120L;
+                        postReplyAction = () =>
+                        {
+                            for (int i = 0; i < deferredDisconnects.Count; i++)
+                            {
+                                _scheduledDisconnects.Add(new ScheduledPeerDisconnect
+                                {
+                                    SessionId = deferredDisconnects[i],
+                                    ExecuteAtMs = disconnectAtMs,
+                                    Reason = RejectReason.SessionLocked,
+                                    Detail = "Character reset by admin; reconnect to choose a new starting location.",
+                                });
+                            }
+                        };
+                    }
+                    if (toKick.Count > 0)
+                        StepClustering(CurrentLogicMs(), forceRun: true);
+
+                    PrunePlayerCrewInvites(targetPid);
+
+                    int housesBeforeReset = Database.OwnedHouses.Count;
+                    var preResetVessels = new List<VesselRecord>(Database.Vessels.Count);
+                    foreach (VesselRecord curVr in Database.Vessels.Values)
+                    {
+                        if (curVr != null)
+                            preResetVessels.Add(curVr);
+                    }
+                    var preResetWorldItemIds = new List<uint>();
+                    foreach (ItemRecord curIr in Database.Items.Values)
+                    {
+                        if (curIr != null &&
+                            curIr.Placement != ItemPlacementKind.Tombstone &&
+                            curIr.Placement != ItemPlacementKind.PlayerBelt)
+                        {
+                            preResetWorldItemIds.Add(curIr.ItemId);
+                        }
+                    }
+                    bool resetOk = Economy.ResetPlayer(
+                        targetPid,
+                        boatIdx => Handovers.HasActiveHandover(boatIdx),
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                        out string summary,
+                        out string resetErr);
+                    if (!resetOk)
+                        return toKick.Count > 0 ? ("Disconnected active session; " + resetErr) : resetErr;
+
+                    var deletedResetVessels = new List<VesselRecord>();
+                    for (int vi = 0; vi < preResetVessels.Count; vi++)
+                    {
+                        VesselRecord oldV = preResetVessels[vi];
+                        if (!Database.Vessels.ContainsKey(oldV.VesselId))
+                        {
+                            deletedResetVessels.Add(oldV);
+                            InvalidateRefitLeasesForBoat(oldV.BoatIndex);
+                            _lastFarStateTickByBoat.Remove(oldV.BoatIndex);
+                        }
+                    }
+
+                    PruneOrphanedRefitLeases();
+                    Handovers.PurgeMissingVessels(Database);
+                    var modDeleteDeltas = ModApi != null ? new List<ModStateDeltaEntry>() : null;
+                    if (ModApi != null)
+                        ModApi.PruneOrphanedState(Database, modDeleteDeltas);
+
+                    StepClustering(CurrentLogicMs(), forceRun: true);
+                    for (int idx = 0; idx < preResetWorldItemIds.Count; idx++)
+                    {
+                        uint iid = preResetWorldItemIds[idx];
+                        if (Database.Items.TryGetValue(iid, out ItemRecord curItem) &&
+                            curItem != null &&
+                            curItem.Placement != ItemPlacementKind.Tombstone)
+                            continue;
+                        var dso = new DespawnObjectMsg
+                        {
+                            Kind = (byte)NetObjKind.Item,
+                            InstanceId = unchecked((int)iid),
+                        };
+                        var resetItemRecipients = new List<WorldClientSession>(_sessionsById.Values);
+                        for (int ri = 0; ri < resetItemRecipients.Count; ri++)
+                        {
+                            WorldClientSession playingSess = resetItemRecipients[ri];
+                            if (playingSess.Stage == PeerJoinStage.Playing ||
+                                playingSess.Stage == PeerJoinStage.WaitingCatchUpAck)
+                                _transport.SendToPeer(playingSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, dso);
+                            else if (playingSess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(playingSess, PeerExt.InteractiveChannel, dso);
+                        }
+                    }
+                    for (int vi = 0; vi < deletedResetVessels.Count; vi++)
+                    {
+                        VesselRecord delVr = deletedResetVessels[vi];
+                        if (delVr.BoatIndex == 0)
+                            continue;
+                        var removedMsg = new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                            Succeeded = true,
+                            BoatIndex = delVr.BoatIndex,
+                            VesselId = delVr.VesselId,
+                            OwnerCrewId = delVr.OwnerCrewId,
+                            ErrorReason = "reset",
+                        };
+                        var resetVesselRecipients = new List<WorldClientSession>(_sessionsById.Values);
+                        for (int ri = 0; ri < resetVesselRecipients.Count; ri++)
+                        {
+                            WorldClientSession playingSess = resetVesselRecipients[ri];
+                            if (playingSess.Stage == PeerJoinStage.Playing ||
+                                playingSess.Stage == PeerJoinStage.WaitingCatchUpAck)
+                                _transport.SendToPeer(playingSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, removedMsg);
+                            else if (playingSess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(playingSess, PeerExt.InteractiveChannel, removedMsg);
+                        }
+                    }
+                    if (modDeleteDeltas != null && modDeleteDeltas.Count > 0)
+                        BroadcastModDeltas(1u, modDeleteDeltas);
+                    BroadcastCrewRosterToAllPlaying();
+                    if (Database.OwnedHouses.Count != housesBeforeReset)
+                        BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+                    return summary;
+                }
+
+                case "ban":
+                {
+                    if (!TryResolveTargetIdentifier(arg, out string banId, out string err))
+                        return string.IsNullOrWhiteSpace(arg) ? "Usage: ban <netId|playerId|pubKeyHex>" : err;
+                    Identity.Ban(banId);
+                    if (!IdentityStore.ContainsMatchingIdentifier(Config.BlacklistIds, banId))
+                    {
+                        Config.BlacklistIds.Add(banId);
+                        SaveConfigSafe();
+                    }
+                    var toKick = new List<uint>();
+                    foreach (var sess in _sessionsById.Values)
+                    {
+                        if (Identity.IsBanned(sess.EffectivePlayerId, sess.EffectivePubKeyHex))
+                            toKick.Add(sess.SessionId);
+                    }
+                    for (int i = 0; i < toKick.Count; i++)
+                    {
+                        _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Banned by operator.");
+                        OnPeerDisconnected(toKick[i], "admin-ban");
+                    }
+                    return "Banned identifier " + banId;
+                }
+
+                case "unban":
+                case "pardon":
+                {
+                    if (string.IsNullOrWhiteSpace(arg))
+                        return "Usage: unban <playerId|pubKeyHex>";
+                    string lookup = arg.Trim();
+                    string err = "";
+                    bool resolved = IdentityStore.TryNormalizePersistentIdentifier(lookup, out string norm) ||
+                                    TryResolveTargetIdentifier(lookup, out norm, out err);
+                    if (!resolved)
+                        norm = lookup;
+                    bool memRemoved = Identity.Unban(norm);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, norm);
+                    if (cfgRemoved > 0) SaveConfigSafe();
+                    if (memRemoved || cfgRemoved > 0)
+                        return "Unbanned identifier " + SanitizeForLog(norm, 80);
+                    return resolved
+                        ? ("Identifier not found in ban list: " + norm)
+                        : err;
+                }
+
+                case "bans":
+                case "banlist":
+                    return (Config.BlacklistIds == null || Config.BlacklistIds.Count == 0)
+                        ? "Ban list is empty."
+                        : ("Banned (" + Config.BlacklistIds.Count + "): " + string.Join(", ", Config.BlacklistIds));
+
+                case "op":
+                {
+                    if (!TryResolveTargetIdentifier(arg, out string opId, out string err))
+                        return string.IsNullOrWhiteSpace(arg) ? "Usage: op <netId|playerId|pubKeyHex>" : err;
+                    Identity.GrantAdmin(opId);
+                    if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, opId))
+                    {
+                        Config.AdminIds.Add(opId);
+                        SaveConfigSafe();
+                    }
+                    BroadcastCrewRosterToAllPlaying();
+                    return "Granted admin to " + opId;
+                }
+
+                case "deop":
+                {
+                    string lookup = UnwrapQuotes(arg);
+                    if (string.IsNullOrWhiteSpace(lookup))
+                        return "Usage: deop <netId|playerId|pubKeyHex>";
+                    bool resolved = TryResolveTargetIdentifier(lookup, out string deopId, out string err);
+                    if (!resolved)
+                        deopId = lookup;
+                    bool memRemoved = Identity.RevokeAdmin(deopId);
+                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, deopId);
+                    if (cfgRemoved > 0) SaveConfigSafe();
+                    if (memRemoved || cfgRemoved > 0)
+                    {
+                        BroadcastCrewRosterToAllPlaying();
+                        return "Revoked admin from " + SanitizeForLog(deopId, 80);
+                    }
+                    return resolved
+                        ? ("Admin not found: " + deopId)
+                        : err;
+                }
+
+                case "ops":
+                case "admins":
+                    return (Config.AdminIds == null || Config.AdminIds.Count == 0)
+                        ? "Admin list is empty."
+                        : ("Admins (" + Config.AdminIds.Count + "): " + string.Join(", ", Config.AdminIds));
+
+                case "whitelist":
+                {
+                    string[] sub = string.IsNullOrWhiteSpace(arg)
+                        ? Array.Empty<string>()
+                        : arg.Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
+                    string action = sub.Length > 0 ? sub[0].ToLowerInvariant() : "list";
+                    string target = sub.Length > 1 ? sub[1].Trim() : "";
+                    if (action == "list")
+                    {
+                        return (Config.WhitelistIds == null || Config.WhitelistIds.Count == 0)
+                            ? "Whitelist is empty (all players allowed)."
+                            : ("Whitelist (" + Config.WhitelistIds.Count + "): " + string.Join(", ", Config.WhitelistIds));
+                    }
+                    if (action == "add")
+                    {
+                        if (!TryResolveTargetIdentifier(target, out string wlId, out string err))
+                            return string.IsNullOrWhiteSpace(target) ? "Usage: whitelist add <netId|playerId|pubKeyHex>" : err;
+                        Identity.AddWhitelist(wlId);
+                        if (!IdentityStore.ContainsMatchingIdentifier(Config.WhitelistIds, wlId))
+                        {
+                            Config.WhitelistIds.Add(wlId);
+                            SaveConfigSafe();
+                        }
+                        DisconnectNonWhitelistedPeers();
+                        return "Added to whitelist: " + wlId;
+                    }
+                    if (action == "remove")
+                    {
+                        string removeTarget = UnwrapQuotes(target);
+                        if (string.IsNullOrWhiteSpace(removeTarget))
+                            return "Usage: whitelist remove <netId|playerId|pubKeyHex>";
+                        bool resolved = TryResolveTargetIdentifier(removeTarget, out string wlRemoveId, out string err);
+                        if (!resolved)
+                            wlRemoveId = removeTarget;
+                        bool memRemoved = Identity.RemoveWhitelist(wlRemoveId);
+                        int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, wlRemoveId);
+                        if (cfgRemoved > 0) SaveConfigSafe();
+                        DisconnectNonWhitelistedPeers();
+                        if (memRemoved || cfgRemoved > 0)
+                            return "Removed from whitelist: " + SanitizeForLog(wlRemoveId, 80);
+                        return resolved
+                            ? ("Not in whitelist: " + wlRemoveId)
+                            : err;
+                    }
+                    return "Usage: whitelist [list|add <netId|playerId>|remove <netId|playerId>]";
+                }
+
+                case "drain":
+                    if (string.IsNullOrEmpty(arg) ||
+                        string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _draining = true;
+                        DisconnectPendingHandshakeSessionsForDrain();
+                        return "Draining server; new joins disabled.";
+                    }
+                    if (string.Equals(arg, "off", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(arg, "false", StringComparison.OrdinalIgnoreCase))
+                    {
+                        _draining = false;
+                        return "Drain cancelled; new joins enabled.";
+                    }
+                    return "Usage: drain [on|off]";
+
+                case "stop":
+                    _draining = true;
+                    DisconnectPendingHandshakeSessionsForDrain();
+                    return "Draining server; new joins disabled (use server console 'stop' or SIGTERM to exit process).";
+
+                default:
+                    if (AdminCommands != null && AdminCommands.TryExecuteRegistered(cmd, arg, out string registeredReply))
+                        return registeredReply ?? "";
+                    if (PluginHost != null && PluginHost.PluginCount > 0)
+                    {
+                        var cmdCtx = new AdminCommandContext
+                        {
+                            CommandLine = commandLine,
+                            Command = cmd,
+                            Arguments = arg,
+                        };
+                        if (PluginHost.TryHandleAdminCommand(cmdCtx))
+                            return cmdCtx.Reply ?? "";
+                    }
+                    return "Unknown command: " + cmd + " (type 'help' for commands)";
+            }
+        }
+
+        public void PollNetwork()
+        {
+            if (_disposed) return;
+            if (_transport is LiteNetLibWorldTransport liteNet)
+                liteNet.PollEvents();
+        }
+
+        private void FlushScheduledDisconnects(long nowMs)
+        {
+            if (_scheduledDisconnects.Count == 0) return;
+            for (int i = _scheduledDisconnects.Count - 1; i >= 0; i--)
+            {
+                ScheduledPeerDisconnect d = _scheduledDisconnects[i];
+                if (nowMs >= d.ExecuteAtMs)
+                {
+                    _scheduledDisconnects.RemoveAt(i);
+                    _transport.DisconnectPeer(d.SessionId, d.Reason, d.Detail);
+                }
+            }
+        }
+
+        private void AdvanceDiceTables(long nowMs)
+        {
+            long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            List<AdvancedDiceTable> advanced = Dice.AdvanceTables(nowMs, wallNowMs);
+            if (advanced == null) return;
+            for (int i = 0; i < advanced.Count; i++)
+            {
+                AdvancedDiceTable entry = advanced[i];
+                BroadcastDiceTableState(entry.BubbleId, entry.TableId, syncSeatedWallets: entry.Completed, sendBaseline: entry.Removed);
+                if (entry.Removed)
+                    Dice.PurgeIfRemoved(entry.TableId);
+            }
+        }
+
+        private string ExecuteCrewAdminCommand(string arg)
+        {
+            long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            string[] args = SplitQuotedTokens(arg);
+            string sub = args.Length > 0 ? args[0].ToLowerInvariant() : "list";
+
+            if (sub == "list")
+            {
+                var sb = new StringBuilder();
+                sb.Append("Crews (mode=").Append(Config.NormalizedCrewMode)
+                  .Append(", total=").Append(Database.Crews.Count).Append("):");
+                var crews = new List<CrewRecord>(Database.Crews.Values);
+                crews.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
+                for (int i = 0; i < crews.Count; i++)
+                {
+                    CrewRecord c = crews[i];
+                    string leaderName = c.LeaderPlayerId != Guid.Empty && Database.Players.TryGetValue(c.LeaderPlayerId, out PlayerRecord lpr)
+                        ? SanitizeForLog(lpr.Name)
+                        : "-";
+                    sb.Append('\n')
+                      .Append("  [").Append(c.CrewId.ToString("N").Substring(0, 8)).Append("] ")
+                      .Append('"').Append(SanitizeForLog(c.Name)).Append('"')
+                      .Append(c.IsGlobalSingleCrew ? " (global)" : (!c.IsExplicitTeam && c.MemberPlayerIds.Count <= 1 ? " (solo)" : " (team)"))
+                      .Append(" members=").Append(c.MemberPlayerIds.Count)
+                      .Append(" boats=").Append(c.OwnedVesselIds.Count)
+                      .Append(" sharedTreasury=").Append(c.UseSharedTreasury)
+                      .Append(" treasury=[").Append(string.Join(",", c.Treasury ?? new int[4])).Append(']')
+                      .Append(" leader=").Append(leaderName);
+                }
+                return sb.ToString();
+            }
+
+            if (sub == "rename-boat" || sub == "rename_boat")
+            {
+                if (args.Length < 3)
+                    return "Usage: crew rename-boat <boatIndex|vesselId> <newName|clear>";
+                string targetTok = UnwrapQuotes(args[1]);
+                Guid vGuid = Guid.Empty;
+                if (!ushort.TryParse(targetTok, NumberStyles.Integer, CultureInfo.InvariantCulture, out ushort bIdx) || bIdx == 0)
+                {
+                    if (!Guid.TryParse(targetTok, out vGuid) || vGuid == Guid.Empty)
+                        return "Usage: crew rename-boat <boatIndex|vesselId> <newName|clear>";
+                }
+                string rawBoatName = string.Join(" ", args, 2, args.Length - 2);
+                if (string.Equals(rawBoatName.Trim(), "clear", StringComparison.OrdinalIgnoreCase))
+                    rawBoatName = "";
+                if (!Economy.RenameCrewVessel(Guid.Empty, vGuid, bIdx, rawBoatName, bypassAuth: true, wallNowMs, out VesselRecord renamedVr, out string err))
+                    return err;
+                BroadcastCrewRosterToAllPlaying();
+                return string.IsNullOrEmpty(renamedVr.CustomName)
+                    ? ("Cleared custom name on vessel #" + renamedVr.BoatIndex + " (" + WorldPortCatalog.DescribeHull(renamedVr.PrefabIndex) + ").")
+                    : ("Renamed vessel #" + renamedVr.BoatIndex + " to \"" + SanitizeForLog(renamedVr.CustomName, VesselManifestDto.MaxCustomNameChars) + "\".");
+            }
+
+            if (Config.IsSingleCrewMode)
+                return "Crew mutations are disabled in single_crew mode.";
+
+            if (sub == "create")
+            {
+                if (args.Length < 2) return "Usage: crew create <leaderIdOrName> [crewName] [on|off]";
+                if (!TryResolvePlayerRecord(args[1], out PlayerRecord leader, out string pErr))
+                    return pErr;
+                string rawName = args.Length >= 3 ? (args[2] ?? "").Trim() : "";
+                string crewName = rawName.Length > 0 ? rawName : (leader.Name + "'s Crew");
+                if (crewName.Length > 40) crewName = crewName.Substring(0, 40);
+                bool shared = Database.Crews.TryGetValue(leader.CrewId, out CrewRecord existingCrew) && existingCrew.UseSharedTreasury;
+                if (args.Length >= 4)
+                {
+                    if (string.Equals(args[3], "on", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[3], "true", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(args[3], "1", StringComparison.Ordinal))
+                        shared = true;
+                    else if (string.Equals(args[3], "off", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(args[3], "false", StringComparison.OrdinalIgnoreCase) ||
+                             string.Equals(args[3], "0", StringComparison.Ordinal))
+                        shared = false;
+                    else
+                        return "Usage: crew create <leaderIdOrName> [crewName] [on|off]";
+                }
+                if (!Economy.CreateOrRenameCrew(leader.PlayerId, crewName, shared, wallNowMs, out string err))
+                    return err;
+                BroadcastWalletStateToCrew(leader.PlayerId);
+                BroadcastCrewRosterToAllPlaying();
+                return "Crew \"" + SanitizeForLog(crewName) + "\" updated for " + SanitizeForLog(leader.Name) + ".";
+            }
+
+            if (sub == "join")
+            {
+                if (args.Length < 3) return "Usage: crew join <playerIdOrName> <crewIdOrName>";
+                if (!TryResolvePlayerRecord(args[1], out PlayerRecord pr, out string pErr))
+                    return pErr;
+                if (!TryResolveCrewRecord(args[2], out CrewRecord targetCrew, out string cErr))
+                    return cErr;
+                Guid prevCrew = pr.CrewId;
+                if (!Economy.JoinCrew(pr.PlayerId, targetCrew.CrewId, wallNowMs, out string err))
+                    return err;
+                FlushPendingCargoChanges();
+                BroadcastWalletStateToCrew(pr.PlayerId);
+                BroadcastCrewRosterToAllPlaying();
+                BroadcastCrewMissions(targetCrew.CrewId, 0u, false, 0, 0, 0, 0, false);
+                if (prevCrew != Guid.Empty && prevCrew != targetCrew.CrewId)
+                    BroadcastCrewMissions(prevCrew, 0u, false, 0, 0, 0, 0, false);
+                if (Database.OwnedHouses.Count > 0)
+                    BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+                return "Moved " + SanitizeForLog(pr.Name) + " to crew \"" + SanitizeForLog(targetCrew.Name) + "\".";
+            }
+
+            if (sub == "leave" || sub == "kick")
+            {
+                if (args.Length < 2) return "Usage: crew leave <playerIdOrName>";
+                if (!TryResolvePlayerRecord(args[1], out PlayerRecord pr, out string pErr))
+                    return pErr;
+                Guid prevCrew = pr.CrewId;
+                if (!Economy.LeaveCrewToSolo(Guid.Empty, pr.PlayerId, bypassLeaderCheck: true, wallNowMs, out string err))
+                    return err;
+                FlushPendingCargoChanges();
+                if (_onlineSessionByPlayerId.TryGetValue(pr.PlayerId, out uint pSessId) &&
+                    _sessionsById.TryGetValue(pSessId, out WorldClientSession pSess) &&
+                    pSess.Stage == PeerJoinStage.Playing)
+                {
+                    SendPersonalWalletSnapshot(pSess);
+                    SendCrewRosterToSession(pSess);
+                    SendCrewMissionsToSession(pSess);
+                }
+                if (prevCrew != Guid.Empty) BroadcastWalletStateForCrewId(prevCrew);
+                BroadcastCrewRosterToAllPlaying();
+                if (Database.OwnedHouses.Count > 0)
+                    BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+                return "Moved " + SanitizeForLog(pr.Name) + " to an independent solo crew.";
+            }
+
+            if (sub == "leader")
+            {
+                if (args.Length < 2) return "Usage: crew leader <playerIdOrName>";
+                if (!TryResolvePlayerRecord(args[1], out PlayerRecord pr, out string pErr))
+                    return pErr;
+                if (!Economy.PromoteCrewLeader(Guid.Empty, pr.PlayerId, bypassLeaderCheck: true, wallNowMs, out string err))
+                    return err;
+                BroadcastCrewRosterToAllPlaying();
+                return SanitizeForLog(pr.Name) + " is now crew leader.";
+            }
+
+            if (sub == "treasury")
+            {
+                if (args.Length < 3) return "Usage: crew treasury <crewIdOrName> <on|off>";
+                if (!TryResolveCrewRecord(args[1], out CrewRecord crew, out string cErr))
+                    return cErr;
+                bool enable = string.Equals(args[2], "on", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(args[2], "true", StringComparison.OrdinalIgnoreCase) ||
+                              string.Equals(args[2], "1", StringComparison.Ordinal);
+                if (!Economy.SetCrewSharedTreasury(Guid.Empty, crew.CrewId, enable, bypassLeaderCheck: true, wallNowMs, out string err))
+                    return err;
+                BroadcastWalletStateForCrewId(crew.CrewId);
+                BroadcastCrewRosterToAllPlaying();
+                return "Shared treasury " + (enable ? "enabled" : "disabled") + " for crew \"" + SanitizeForLog(crew.Name) + "\".";
+            }
+
+            if (sub == "assign-boat")
+            {
+                if (args.Length < 3 || !ushort.TryParse(args[1], out ushort boatIdx))
+                    return "Usage: crew assign-boat <boatIndex> <crewIdOrName|none>";
+                Guid targetCrewId = Guid.Empty;
+                string targetName = "Unowned";
+                if (!string.Equals(args[2], "none", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!TryResolveCrewRecord(args[2], out CrewRecord crew, out string cErr))
+                        return cErr;
+                    targetCrewId = crew.CrewId;
+                    targetName = SanitizeForLog(crew.Name);
+                }
+                if (!Economy.AssignVesselToCrew(boatIdx, targetCrewId, wallNowMs, out string err))
+                    return err;
+                InvalidateRefitLeasesForBoat(boatIdx);
+                BroadcastCrewRosterToAllPlaying();
+                return "Assigned vessel #" + boatIdx + " to " + targetName + ".";
+            }
+
+            return "Usage: crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat]";
+        }
+
+        private bool TryResolvePlayerRecord(string raw, out PlayerRecord player, out string error)
+        {
+            player = null;
+            error = null;
+            string token = UnwrapQuotes(raw);
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                error = "Missing player identifier.";
+                return false;
+            }
+            if (uint.TryParse(token, out uint netId) &&
+                _sessionsByNetId.TryGetValue(netId, out WorldClientSession netSess) &&
+                Database.Players.TryGetValue(netSess.PlayerId, out player))
+            {
+                return true;
+            }
+            if (Guid.TryParse(token, out Guid pid) && Database.Players.TryGetValue(pid, out player))
+                return true;
+
+            if (IdentityStore.TryDerivePlayerIdFromHexKey(token, out Guid pubKeyPid) &&
+                Database.Players.TryGetValue(pubKeyPid, out player))
+            {
+                return true;
+            }
+
+            var exactMatches = new List<PlayerRecord>();
+            var prefixMatches = new List<PlayerRecord>();
+            foreach (var p in Database.Players.Values)
+            {
+                if (p == null) continue;
+                if (string.Equals(p.Name, token, StringComparison.OrdinalIgnoreCase))
+                    exactMatches.Add(p);
+                else if (p.PlayerId.ToString("N").StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                    prefixMatches.Add(p);
+            }
+            if (exactMatches.Count == 1) { player = exactMatches[0]; return true; }
+            if (exactMatches.Count > 1)
+            {
+                error = "Multiple players share name \"" + SanitizeForLog(token) + "\"; specify NetId or PlayerId.";
+                return false;
+            }
+            if (prefixMatches.Count == 1) { player = prefixMatches[0]; return true; }
+            if (prefixMatches.Count > 1)
+            {
+                error = "Ambiguous PlayerId prefix \"" + SanitizeForLog(token) + "\".";
+                return false;
+            }
+            error = "Player not found: " + SanitizeForLog(token);
+            return false;
+        }
+
+        private bool TryResolveCrewRecord(string raw, out CrewRecord crew, out string error)
+        {
+            crew = null;
+            error = null;
+            string token = UnwrapQuotes(raw);
+            if (string.IsNullOrWhiteSpace(token))
+            {
+                error = "Missing crew identifier.";
+                return false;
+            }
+            if (Guid.TryParse(token, out Guid cid) && Database.Crews.TryGetValue(cid, out crew))
+                return true;
+            var exactMatches = new List<CrewRecord>();
+            var prefixMatches = new List<CrewRecord>();
+            foreach (var c in Database.Crews.Values)
+            {
+                if (c == null) continue;
+                if (string.Equals(c.Name, token, StringComparison.OrdinalIgnoreCase))
+                    exactMatches.Add(c);
+                else if (c.CrewId.ToString("N").StartsWith(token, StringComparison.OrdinalIgnoreCase))
+                    prefixMatches.Add(c);
+            }
+            if (exactMatches.Count == 1) { crew = exactMatches[0]; return true; }
+            if (exactMatches.Count > 1)
+            {
+                error = "Multiple crews share name \"" + SanitizeForLog(token) + "\"; specify CrewId.";
+                return false;
+            }
+            if (prefixMatches.Count == 1) { crew = prefixMatches[0]; return true; }
+            if (prefixMatches.Count > 1)
+            {
+                error = "Ambiguous CrewId prefix \"" + SanitizeForLog(token) + "\".";
+                return false;
+            }
+            error = "Crew not found: " + SanitizeForLog(token);
+            return false;
+        }
+
+        private static string[] SplitQuotedTokens(string raw)
+        {
+            var result = new List<string>();
+            if (string.IsNullOrWhiteSpace(raw)) return Array.Empty<string>();
+            var cur = new StringBuilder();
+            bool inQuotes = false;
+            bool tokenStarted = false;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                char ch = raw[i];
+                if (ch == '"')
+                {
+                    inQuotes = !inQuotes;
+                    tokenStarted = true;
+                    continue;
+                }
+                if (char.IsWhiteSpace(ch) && !inQuotes)
+                {
+                    if (tokenStarted || cur.Length > 0)
+                    {
+                        result.Add(cur.ToString());
+                        cur.Length = 0;
+                        tokenStarted = false;
+                    }
+                    continue;
+                }
+                cur.Append(ch);
+                tokenStarted = true;
+            }
+            if (tokenStarted || cur.Length > 0)
+                result.Add(cur.ToString());
+            return result.ToArray();
+        }
+
+        private void DisconnectPendingHandshakeSessionsForDrain()
+        {
+#if !THUNDERSTORE
+            ModSharing?.AbortAllUploads(_transport);
+#endif
+            var pending = new List<uint>();
+            foreach (var sess in _sessionsById.Values)
+            {
+                if (sess.Stage == PeerJoinStage.Connected || sess.Stage == PeerJoinStage.CheckingMods)
+                    pending.Add(sess.SessionId);
+            }
+            for (int i = 0; i < pending.Count; i++)
+            {
+                _transport.DisconnectPeer(pending[i], RejectReason.SessionLocked, "Server is shutting down.");
+                OnPeerDisconnected(pending[i], "server-drain");
+            }
+        }
+
+        private void DisconnectNonWhitelistedPeers()
+        {
+            var toKick = new List<uint>();
+            foreach (var sess in _sessionsById.Values)
+            {
+                Guid effPid = sess.EffectivePlayerId;
+                string effPubKey = sess.EffectivePubKeyHex;
+                if (sess.Stage == PeerJoinStage.Connected || effPid == Guid.Empty)
+                    continue;
+                if (!Identity.IsAdmin(effPid, effPubKey) &&
+                    !Identity.IsWhitelisted(effPid, effPubKey))
+                {
+                    toKick.Add(sess.SessionId);
+                }
+            }
+            for (int i = 0; i < toKick.Count; i++)
+            {
+                _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Player is not on the server allowlist.");
+                OnPeerDisconnected(toKick[i], "admin-whitelist");
+            }
+        }
+
+        internal static int RunOfflineResetPlayer(
+            string worldDir,
+            ServerConfig cfg,
+            string rawTarget,
+            out string jsonResult,
+            out string errorMessage)
+        {
+            jsonResult = "";
+            errorMessage = "";
+            string cleanTarget = (rawTarget ?? "").Trim();
+            if (!IdentityStore.TryNormalizePersistentIdentifier(cleanTarget, out string normalizedTarget) ||
+                (!Guid.TryParse(normalizedTarget, out Guid targetPid) &&
+                 !IdentityStore.TryDerivePlayerIdFromHexKey(normalizedTarget, out targetPid)) ||
+                targetPid == Guid.Empty)
+            {
+                errorMessage = "Invalid target identifier. Specify a PlayerId GUID or 64-character public key hex.";
+                return 2;
+            }
+
+            if (string.IsNullOrWhiteSpace(worldDir) ||
+                (!File.Exists(Path.Combine(worldDir, "current.manifest")) &&
+                 !File.Exists(Path.Combine(worldDir, "previous.manifest")) &&
+                 !HasExistingCheckpointArtifacts(worldDir)))
+            {
+                errorMessage = "World directory does not contain an existing initialized world.";
+                return 2;
+            }
+
+            CheckpointWriter lockedCheckpoints = null;
+            try
+            {
+                lockedCheckpoints = new CheckpointWriter(worldDir);
+                lockedCheckpoints.AcquireWorldLock();
+            }
+            catch (IOException)
+            {
+                try { lockedCheckpoints?.Dispose(); } catch { }
+                errorMessage = "World directory is currently locked by another SailwindCoop.Server process.";
+                return 3;
+            }
+
+            WorldServerHost host = null;
+            try
+            {
+                host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints, offlineMaintenanceMode: true);
+                if (!host.Database.Players.TryGetValue(targetPid, out PlayerRecord existingPlayer) || existingPlayer == null)
+                {
+                    errorMessage = "Player record not found in world database: " + targetPid.ToString("N");
+                    host.SimulateCrashDispose();
+                    host = null;
+                    return 2;
+                }
+
+                string targetName = SanitizeForLog(existingPlayer.Name);
+                string summary = host.ExecuteAdminCommand("reset-player " + targetPid.ToString("N"));
+                if (host.Database.Players.ContainsKey(targetPid))
+                {
+                    errorMessage = string.IsNullOrWhiteSpace(summary) ? "Reset-player failed to remove player record." : summary;
+                    host.SimulateCrashDispose();
+                    host = null;
+                    return 2;
+                }
+
+                GenerationManifest manifest = host.WriteAndPruneCheckpoint();
+                host._shutdownSaved = true;
+                host.Dispose();
+                host = null;
+
+                jsonResult = SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
+                {
+                    { "ok", true },
+                    { "playerId", targetPid.ToString("N") },
+                    { "name", targetName },
+                    { "generation", manifest != null ? manifest.Generation : 0L },
+                    { "summary", summary ?? "" },
+                }, pretty: false);
+                return 0;
+            }
+            catch (Exception ex)
+            {
+                errorMessage = "Offline reset-player failed: " + ex.Message;
+                try { host?.SimulateCrashDispose(); } catch { }
+                return 2;
+            }
+            finally
+            {
+                try { if (host != null) host.SimulateCrashDispose(); } catch { }
+            }
+        }
+
+    }
+}

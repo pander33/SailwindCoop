@@ -658,6 +658,89 @@ public static class BridgeSmokeProgram
             ushort k = (ushort)entryType.GetField(""KeyId"").GetValue(item);
             if (k == 1) throw new Exception(""OwnerOnly entry for Alice leaked into Bob delta batch"");
         }
+
+        // Verify client-side ModApi decoding of SystemServerEndpointsModId (0x53574550u, keyId=1) into HasServerEndpoint / ServerEndpointSchemaVersion
+        Type apiType = pluginAsm.GetType(""SailwindCoop.ModApi.CoopModApi"");
+        MethodInfo tryGetMi = apiType.GetMethod(""TryGetModHandle"", BindingFlags.Public | BindingFlags.Static);
+        object[] getArgs = new object[] { ""com.smoke.lifecycle"", null };
+        if (!(bool)tryGetMi.Invoke(null, getArgs) || getArgs[1] == null)
+            throw new Exception(""TryGetModHandle failed for com.smoke.lifecycle"");
+        object lcHandle = getArgs[1];
+        PropertyInfo hasEpProp = lcHandle.GetType().GetProperty(""HasServerEndpoint"");
+        PropertyInfo epSchemaProp = lcHandle.GetType().GetProperty(""ServerEndpointSchemaVersion"");
+        if ((bool)hasEpProp.GetValue(lcHandle, null))
+            throw new Exception(""HasServerEndpoint must be false before advertisement"");
+
+        byte[] advPayload;
+        using (var ms = new MemoryStream())
+        using (var bw = new BinaryWriter(ms))
+        {
+            bw.Write((byte)1);
+            bw.Write((ushort)1);
+            bw.Write(lcBridge.ModId);
+            bw.Write((ushort)1);
+            advPayload = ms.ToArray();
+        }
+        object epEntry = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(epEntry, 0x53574550u);
+        entryType.GetField(""Scope"").SetValue(epEntry, Enum.ToObject(scopeEnum, (byte)0));
+        entryType.GetField(""KeyId"").SetValue(epEntry, (ushort)1);
+        entryType.GetField(""Revision"").SetValue(epEntry, 1u);
+        entryType.GetField(""Value"").SetValue(epEntry, advPayload);
+        Array epEntries = Array.CreateInstance(entryType, 1);
+        epEntries.SetValue(epEntry, 0);
+        object epBase = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(epBase, 9u);
+        baseType.GetField(""BatchIndex"").SetValue(epBase, 0u);
+        baseType.GetField(""BatchCount"").SetValue(epBase, 1u);
+        baseType.GetField(""Reason"").SetValue(epBase, Enum.ToObject(reasonEnum, (byte)0));
+        baseType.GetField(""Entries"").SetValue(epBase, epEntries);
+        baseMi.Invoke(null, new object[] { epBase });
+        if (!(bool)hasEpProp.GetValue(lcHandle, null) || (ushort)epSchemaProp.GetValue(lcHandle, null) != 1)
+            throw new Exception(""HasServerEndpoint/ServerEndpointSchemaVersion not populated from SystemServerEndpoints advertisement"");
+
+        // Server-only docks are delivered to clients without installing the port plugin.
+        using (var buffer = new MemoryStream())
+        using (var writer = new BinaryWriter(buffer))
+        {
+            writer.Write(12365f); writer.Write(-0.5f); writer.Write(-6790f);
+            writer.Write(""mod_b1""); writer.Write(""mod_b2"");
+            entryType.GetField(""KeyId"").SetValue(epEntry, (ushort)2);
+            entryType.GetField(""Value"").SetValue(epEntry, buffer.ToArray());
+        }
+        baseType.GetField(""BaselineId"").SetValue(epBase, 11u);
+        baseMi.Invoke(null, new object[] { epBase });
+        MethodInfo resolveDock = rtType.GetMethod(""TryIdentifyServerBerth"", BindingFlags.NonPublic | BindingFlags.Static);
+        object[] dockArgs = { Activator.CreateInstance(resolveDock.GetParameters()[0].ParameterType, new object[] { 12365f, -0.5f, -6790f }), null };
+        if (!(bool)resolveDock.Invoke(null, dockArgs) ||
+            (string)dockArgs[1].GetType().GetField(""FirstBollard"").GetValue(dockArgs[1]) != ""mod_b1"")
+            throw new Exception(""Missing custom mooring on client"");
+
+        // Verify live advertisement update (plugin torn down -> count=0) clears HasServerEndpoint mid-session
+        byte[] emptyAdvPayload = new byte[] { 1, 0, 0 };
+        object epEmptyEntry = Activator.CreateInstance(entryType);
+        entryType.GetField(""ModId"").SetValue(epEmptyEntry, 0x53574550u);
+        entryType.GetField(""Scope"").SetValue(epEmptyEntry, Enum.ToObject(scopeEnum, (byte)0));
+        entryType.GetField(""KeyId"").SetValue(epEmptyEntry, (ushort)1);
+        entryType.GetField(""Revision"").SetValue(epEmptyEntry, 2u);
+        entryType.GetField(""Value"").SetValue(epEmptyEntry, emptyAdvPayload);
+        Array epEmptyEntries = Array.CreateInstance(entryType, 1);
+        epEmptyEntries.SetValue(epEmptyEntry, 0);
+        object epEmptyBase = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(epEmptyBase, 10u);
+        baseType.GetField(""BatchIndex"").SetValue(epEmptyBase, 0u);
+        baseType.GetField(""BatchCount"").SetValue(epEmptyBase, 1u);
+        baseType.GetField(""Reason"").SetValue(epEmptyBase, Enum.ToObject(reasonEnum, (byte)0));
+        baseType.GetField(""Entries"").SetValue(epEmptyBase, epEmptyEntries);
+        baseMi.Invoke(null, new object[] { epEmptyBase });
+        if ((bool)hasEpProp.GetValue(lcHandle, null) || (ushort)epSchemaProp.GetValue(lcHandle, null) != 0)
+            throw new Exception(""Live empty SystemServerEndpoints advertisement must clear HasServerEndpoint mid-session"");
+
+        teardownMi.Invoke(null, new object[] { ""smoke-ep"" });
+        if ((bool)resolveDock.Invoke(null, dockArgs))
+            throw new Exception(""Custom berths leaked to the next session"");
+        if ((bool)hasEpProp.GetValue(lcHandle, null))
+            throw new Exception(""HasServerEndpoint must clear on session teardown"");
     }
 }";
 

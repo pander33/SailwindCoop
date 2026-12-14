@@ -22,9 +22,18 @@ namespace UnityEngine {
 public class PurchasableBoat { public SaveableObject Save; public T GetComponent<T>() where T:class=>Save as T; }
 public class SaveableObject { public bool extraSetting; }
 public class Port { public static Port[] ports; public static int Lookups; public IslandMarket Market; public T GetComponent<T>() where T:class { Lookups++; return Market as T; } }
-public class IslandMarket { public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public int PriceUpdates; public void UpdateSelfPriceReportForPlayer() { PriceUpdates++; if(knownPrices!=null && knownPrices.Length>0 && knownPrices[0]!=null){ knownPrices[0].day=GameState.day; knownPrices[0].approved=true; } } }
+public class PrefabsDirectory { public static PrefabsDirectory instance=new PrefabsDirectory(); public Good GetGood(int i)=>new Good(); }
+public enum Currency { Local }
+public class IslandMarket {
+ public bool allowCurrencyConversion=true;
+ public int GetPortRegion()=>0;
+ public bool HasGood(int i)=>currentSupply[i]>0;
+ public int GetBuyPrice(int i)=>10;
+ public int GetSellPrice(int i)=>8; public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public int PriceUpdates; public void UpdateSelfPriceReportForPlayer() { PriceUpdates++; if(knownPrices!=null && knownPrices.Length>0 && knownPrices[0]!=null){ knownPrices[0].day=GameState.day; knownPrices[0].approved=true; } } }
 public class EconomyUI { public static EconomyUI instance; public int Refreshes; public void RefreshPage() { Refreshes++; } }
-public class CurrencyMarket { public static CurrencyMarket instance; public float[] currentPrices; }
+public class CurrencyMarket {
+ public int GetBuyPriceInCurrency(Currency c,int value,bool fee)=>value;
+ public int GetSellPriceInCurrency(Currency c,int value,bool fee)=>value; public static CurrencyMarket instance; public float[] currentPrices; }
 public class CurrencyExchangeUI { public static CurrencyExchangeUI instance; public int Refreshes; public void RefreshUI() { Refreshes++; } }
 public class PriceReport { public bool approved; public int day; }
 public class DebugMarketTracker { public static DebugMarketTracker instance=new DebugMarketTracker(); public static float goodsAmountSoftCap=100; public float positivePriceMult=1,negativePriceMult=1; }
@@ -62,7 +71,9 @@ namespace SailwindCoop.Net {
  public struct MarketChange { public short Port,Good; public float Delta; }
  public struct TradeMarketEffect { public short Port,Good; public float Supply; public int Traded; }
  public struct MissionEntry {}
- public class EconomyStateMsg { public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public class MarketQuotesMsg { public ulong MarketRevision; public short Port; public byte CurrencyIndex; public int[] Buy,Sell; }
+ public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
+ public class EconomyStateMsg { public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  public class FinancedCargoMsg { public bool Enabled; public int[] InstanceIds=new int[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
@@ -71,7 +82,7 @@ namespace SailwindCoop.Net {
 }
 namespace SailwindCoop.Sync {
  public static class SessionGateway {
-  public static bool IsDedicatedPlaying;
+  public static bool SupportsTradeBookQuotes, IsDedicatedPlaying;
   public static bool DedicatedEconomyAuthority;
   public static bool IsDedicatedCatchingUp => false;
   public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
@@ -436,7 +447,7 @@ public static class CompatChecks {
  }
 }
 '@
-$sources = @('Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs') | ForEach-Object {
+$sources = @('Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.

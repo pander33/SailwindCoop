@@ -390,6 +390,7 @@ namespace SailwindCoop.Sync
                 {
                     _pendingLength.Remove((ushort)idx);
                     _pendingHandoverMoorings.Remove((ushort)idx);
+                    if (kind == MooringKind.Unmoor) CancelInitialMooring();
                 }
                 _remoteTargetLengthSq.Remove((ushort)idx);
                 if (SessionGateway.SimulatesBoat(_net, _boatId))
@@ -546,6 +547,7 @@ namespace SailwindCoop.Sync
             {
                 if (kind == MooringKind.Unmoor)
                 {
+                    if (SessionGateway.SimulatesBoat(_net, _boatId) && rope.IsMoored()) CancelInitialMooring();
                     _missingApplyDock.Remove(index);
                     _remoteTargetLengthSq.Remove(index);
                     if (rope.IsMoored())

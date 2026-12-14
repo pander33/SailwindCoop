@@ -114,7 +114,7 @@ if (Test-Path -LiteralPath $pluginBuildDir) { Remove-Item -LiteralPath $pluginBu
 New-Item -ItemType Directory -Force -Path $pluginBuildDir | Out-Null
 try {
     $global:LASTEXITCODE = 0
-    & dotnet build $worldMapPluginProj -c $Configuration "-p:SailwindServerDllPath=$(Join-Path $stageDir 'SailwindCoop.Server.dll')" "-p:OutDir=$pluginBuildDir/" "-p:SkipServerBinCopy=true" --nologo -v quiet "-p:Version=$resolvedVersion"
+    & dotnet build $worldMapPluginProj -c $Configuration "-p:SailwindServerContractsDllPath=$(Join-Path $stageDir 'SailwindCoop.Server.Contracts.dll')" "-p:OutDir=$pluginBuildDir/" "-p:SkipServerBinCopy=true" --nologo -v quiet "-p:Version=$resolvedVersion"
     if ($LASTEXITCODE -ne 0) {
         Fail "WorldMap ServerPlugin build failed with exit code $LASTEXITCODE"
     }
@@ -162,6 +162,7 @@ if (Test-Path -LiteralPath $licensePath) {
 
 $requiredFiles = @(
     'SailwindCoop.Server.dll',
+    'SailwindCoop.Server.Contracts.dll',
     'SailwindCoop.Server.deps.json',
     'SailwindCoop.Server.runtimeconfig.json',
     'LiteNetLib.dll',

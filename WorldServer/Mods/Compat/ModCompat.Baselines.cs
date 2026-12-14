@@ -1,0 +1,365 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class ServerModCompatCoordinator
+    {
+        public IReadOnlyList<ModCompatBaselineItem> BuildBaselineMessages(ModFeatures peerFeatures = ~ModFeatures.None, uint bubbleId = 0u)
+        {
+            var list = new List<ModCompatBaselineItem>();
+            AppendGlobalBaselineMessages(list, peerFeatures);
+            AppendRegisteredModulesGlobalBaseline(list, peerFeatures);
+            AppendBubbleScopedBaselineMessages(list, peerFeatures, bubbleId);
+            AppendRegisteredModulesBubbleBaseline(list, peerFeatures, bubbleId);
+            return list;
+        }
+
+        public IReadOnlyList<ModCompatBaselineItem> BuildBubbleScopedMessages(ModFeatures peerFeatures = ~ModFeatures.None, uint bubbleId = 0u)
+        {
+            var list = new List<ModCompatBaselineItem>();
+            AppendBubbleScopedBaselineMessages(list, peerFeatures, bubbleId);
+            AppendRegisteredModulesBubbleBaseline(list, peerFeatures, bubbleId);
+            return list;
+        }
+
+        private void AppendGlobalBaselineMessages(List<ModCompatBaselineItem> list, ModFeatures peerFeatures)
+        {
+            if ((peerFeatures & ModFeatures.BoatColors) != 0 && _boatColors.Count > 0)
+            {
+                foreach (var kv in _boatColors)
+                {
+                    AddBaseline(list, new BoatColorStateMsg
+                    {
+                        Key = kv.Key,
+                        R = kv.Value[0],
+                        G = kv.Value[1],
+                        B = kv.Value[2],
+                        A = kv.Value[3],
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.SailCustomization) != 0)
+            {
+                foreach (var kv in _sailPaint)
+                {
+                    AddBaseline(list, new SailPaintMsg
+                    {
+                        BaselineEnd = false,
+                        Key = kv.Key,
+                        Paint = kv.Value,
+                    });
+                }
+                AddBaseline(list, new SailPaintMsg { BaselineEnd = true });
+            }
+
+            if ((peerFeatures & ModFeatures.SailorsKeepsakes) != 0)
+            {
+                foreach (var rack in _keepsakeRacks.Values)
+                {
+                    AddBaseline(list, new KeepsakeStateMsg
+                    {
+                        Kind = KeepsakeKind.RackAttach,
+                        HolderInstanceId = rack.HolderId,
+                        ItemInstanceId = rack.ItemId,
+                        Slot = rack.Slot,
+                        Flag = rack.Flag,
+                    });
+                }
+                foreach (var kv in _keepsakeIncense)
+                {
+                    if (!kv.Value) continue;
+                    AddBaseline(list, new KeepsakeStateMsg
+                    {
+                        Kind = KeepsakeKind.IncenseToggle,
+                        HolderInstanceId = kv.Key,
+                        Flag = true,
+                    });
+                }
+                for (int i = 0; i < _keepsakeTreasures.Count; i++)
+                {
+                    var tr = _keepsakeTreasures[i];
+                    AddBaseline(list, new KeepsakeStateMsg
+                    {
+                        Kind = KeepsakeKind.TreasureTaken,
+                        ItemInstanceId = tr.Prefab,
+                        X = tr.X,
+                        Y = tr.Y,
+                        Z = tr.Z,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.HooksHangMore) != 0)
+            {
+                AddBaseline(list, new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll });
+                foreach (var hook in _hooks.Values)
+                {
+                    AddBaseline(list, new HookAttachmentMsg
+                    {
+                        Kind = hook.Kind,
+                        Attached = hook.Attached,
+                        BoatIndex = hook.BoatIndex,
+                        HookId = hook.HookId,
+                        HookPrefab = hook.HookPrefab,
+                        ItemId = hook.ItemId,
+                        ItemPrefab = hook.ItemPrefab,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.SailDamage) != 0)
+            {
+                var entries = new SailDamageEntry[_sailDamage.Count];
+                int idx = 0;
+                foreach (var kv in _sailDamage)
+                {
+                    entries[idx++] = new SailDamageEntry
+                    {
+                        Key = kv.Key,
+                        Values = (float[])kv.Value.Clone(),
+                    };
+                }
+                AddBaseline(list, new SailDamageMsg { ReplaceAll = true, Entries = entries });
+            }
+
+            if ((peerFeatures & ModFeatures.PlayerHome) != 0 && (_hasPlayerHomeBaseline || _playerHomes.Count > 0))
+            {
+                var ids = new string[Math.Min(_playerHomes.Count, PlayerHomeStateMsg.MaxIds)];
+                int idx = 0;
+                foreach (string id in _playerHomes)
+                {
+                    if (idx >= ids.Length) break;
+                    ids[idx++] = id;
+                }
+                AddBaseline(list, new PlayerHomeStateMsg { ReplaceAll = true, OwnedIds = ids });
+            }
+
+            if ((peerFeatures & ModFeatures.TentandPlank) != 0 && !string.IsNullOrEmpty(_tarpPayload))
+                AddBaseline(list, new TarpStateMsg { Payload = _tarpPayload });
+
+            if ((peerFeatures & ModFeatures.BetterPorts) != 0)
+                AddBaseline(list, new BetterPortsDockMsg { Closed = _betterPortsClosed });
+
+            if ((peerFeatures & ModFeatures.AlarmClock) != 0)
+            {
+                foreach (var clock in _alarmClocks.Values)
+                {
+                    AddBaseline(list, new AlarmClockStateMsg
+                    {
+                        Action = AlarmClockAction.Setting,
+                        InstanceId = clock.InstanceId,
+                        PrefabIndex = clock.PrefabIndex,
+                        Minute = clock.Minute,
+                        Enabled = clock.Enabled,
+                        NextDue = clock.NextDue,
+                        Cycle = clock.Cycle,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.Climate) != 0 && _climateState != null)
+                AddBaseline(list, CloneClimate(_climateState));
+
+            if ((peerFeatures & ModFeatures.EconomicEvents) != 0 && _economicEventsRevision > 0)
+            {
+                var evArr = new EconomicEventEntry[_economicEvents.Count];
+                int idx = 0;
+                foreach (var e in _economicEvents.Values) evArr[idx++] = e;
+                AddBaseline(list, new EconomicEventsStateMsg
+                {
+                    Revision = _economicEventsRevision,
+                    BaseRevision = 0u,
+                    Full = true,
+                    Entries = evArr,
+                });
+            }
+
+            if ((peerFeatures & ModFeatures.EconomyOverhaul) != 0)
+            {
+                if (_hasFinancedCargo)
+                {
+                    AddBaseline(list, new FinancedCargoMsg
+                    {
+                        Enabled = _financedEnabled,
+                        InstanceIds = (int[])_financedInstanceIds.Clone(),
+                    });
+                }
+                if (_officeData != null && _officeData.Length > 0)
+                    AddBaseline(list, new OfficeStateMsg { Data = (byte[])_officeData.Clone() });
+            }
+
+            if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
+                _petDogPurchaseWorldData != null && _petDogPurchaseWorldData.Length > 0)
+            {
+                AddBaseline(list, new PetStateMsg { Data = (byte[])_petDogPurchaseWorldData.Clone() });
+            }
+
+            ModFeatures marketFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade;
+            if (_hasMarket && (_marketVanillaStock || (peerFeatures & marketFeatures) != 0))
+                AddBaseline(list, BuildMarketSnapshotMsg(0u));
+
+            if ((peerFeatures & ModFeatures.CustomPaintings) != 0 && _paintings.Count > 0)
+            {
+                foreach (var p in _paintings.Values)
+                    AddBaseline(list, ClonePaintingState(p));
+            }
+        }
+
+        private static bool TryGetBubbleOrFallback<T>(Dictionary<uint, T> map, uint bubbleId, out T value)
+        {
+            if (bubbleId != 0u && map.TryGetValue(bubbleId, out value))
+                return true;
+            return map.TryGetValue(0u, out value);
+        }
+
+        private void AppendBubbleScopedBaselineMessages(List<ModCompatBaselineItem> list, ModFeatures peerFeatures, uint bubbleId)
+        {
+            if ((peerFeatures & ModFeatures.Clothesline) != 0 &&
+                TryGetBubbleOrFallback(_clotheslineByBubble, bubbleId, out ClotheslineStateMsg clothesline) &&
+                clothesline != null && clothesline.Lines != null && clothesline.Lines.Length > 0)
+            {
+                AddBaseline(list, CloneClothesline(clothesline));
+            }
+
+            if ((peerFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0)
+            {
+                foreach (var mug in _soupMugs.Values)
+                {
+                    AddBaseline(list, new SoupMugStateMsg
+                    {
+                        InstanceId = mug.InstanceId,
+                        FoodPerUnit = mug.FoodPerUnit,
+                        VitPerUnit = mug.VitPerUnit,
+                        ProtPerUnit = mug.ProtPerUnit,
+                        Heat = mug.Heat,
+                        Spoil = mug.Spoil,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.Leopard) != 0 &&
+                TryGetBubbleOrFallback(_leopardByBubble, bubbleId, out LeopardBubbleState leopard) &&
+                HasLeopardState(leopard))
+            {
+                AddBaseline(list, BuildLeopardSnapshot(leopard));
+            }
+
+            if ((peerFeatures & ModFeatures.RandomEncounters) != 0)
+            {
+                AddBaseline(list, new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll });
+                if (HasEncountersForBubble(bubbleId))
+                {
+                    if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc))
+                    {
+                        if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
+                        if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
+                        if (enc.Storm != null) AddBaseline(list, CloneEncounter(enc.Storm));
+                    }
+                    for (int i = 0; i < _encounterSpawns.Count; i++)
+                    {
+                        var s = _encounterSpawns[i];
+                        if (bubbleId == 0u || s.BubbleId == 0u || s.BubbleId == bubbleId)
+                            AddBaseline(list, CloneEncounter(s.Msg));
+                    }
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.SeaLife) != 0 && _seaLife.Count > 0)
+            {
+                foreach (var entry in _seaLife.Values)
+                {
+                    if (entry.OwnerNetId == 0u || entry.BubbleId == 0u)
+                        continue;
+                    if (bubbleId != 0u && entry.BubbleId != bubbleId)
+                        continue;
+                    AddBaseline(list, new SeaLifeMsg
+                    {
+                        Action = SeaLifeAction.Spawn,
+                        Tick = entry.Tick,
+                        Prefab = entry.Prefab,
+                        Scale = entry.Scale,
+                        Male = entry.Male,
+                        Spawn = entry.Pose,
+                    });
+                }
+            }
+
+            if ((peerFeatures & ModFeatures.BetterNpcBoats) != 0 && _fishingBoats != null && _fishingBoats.Boats.Length > 0 &&
+                (bubbleId == 0u || _fishingBoatsBubbleId == 0u || _fishingBoatsBubbleId == bubbleId))
+                AddBaseline(list, CloneFishingBoats(_fishingBoats));
+
+            if ((peerFeatures & ModFeatures.FurstMate) != 0 &&
+                TryGetBubbleOrFallback(_petWorldByBubble, bubbleId, out byte[] petWorldData) &&
+                petWorldData != null && petWorldData.Length > 0)
+            {
+                AddBaseline(list, new PetStateMsg { Data = (byte[])petWorldData.Clone() });
+            }
+
+            if ((peerFeatures & ModFeatures.SailwindRadio) != 0 &&
+                TryGetBubbleOrFallback(_radioByBubble, bubbleId, out RadioStateMsg radioState) &&
+                radioState != null)
+            {
+                AddBaseline(list, CloneRadioState(radioState));
+            }
+        }
+
+        /// <summary>
+        /// Sends all relevant persisted mod sidecars to the specified session before SpawnGrant / CatchUpBarrier.
+        /// </summary>
+        public int SendBaselineSidecars(
+            IWorldServerTransport transport,
+            uint sessionId,
+            ModFeatures peerFeatures = ~ModFeatures.None,
+            uint bubbleId = 0u)
+        {
+            if (transport == null || sessionId == 0u) return 0;
+            return SendItems(transport, sessionId, BuildBaselineMessages(peerFeatures, bubbleId));
+        }
+
+        /// <summary>
+        /// Sends only bubble-scoped sidecars on bubble transitions without re-sending global state.
+        /// </summary>
+        public int SendBubbleScopedSidecars(
+            IWorldServerTransport transport,
+            uint sessionId,
+            ModFeatures peerFeatures = ~ModFeatures.None,
+            uint bubbleId = 0u)
+        {
+            if (transport == null || sessionId == 0u) return 0;
+            return SendItems(transport, sessionId, BuildBubbleScopedMessages(peerFeatures, bubbleId));
+        }
+
+        private static int SendItems(IWorldServerTransport transport, uint sessionId, IReadOnlyList<ModCompatBaselineItem> items)
+        {
+            for (int i = 0; i < items.Count; i++)
+            {
+                ModCompatBaselineItem item = items[i];
+                if (item?.Message == null) continue;
+                transport.SendToPeer(sessionId, item.Channel, item.Delivery, item.Message);
+            }
+            return items.Count;
+        }
+
+
+        private static void AddBaseline(List<ModCompatBaselineItem> list, INetMessage msg)
+        {
+            list.Add(new ModCompatBaselineItem
+            {
+                Channel = PeerExt.ChannelFor(msg.Type),
+                Delivery = DeliveryMethod.ReliableOrdered,
+                Message = msg,
+            });
+        }
+
+
+    }
+}

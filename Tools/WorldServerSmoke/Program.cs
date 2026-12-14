@@ -169,6 +169,8 @@ internal static partial class Program
                 () => TestVesselDeckItemCoordinateContract(tempRoot));
             Test("Unified VesselSpawnService: purchased boats share starter pier-first -> anchorage pipeline, WAL replay, and showcase clearance",
                 () => TestUnifiedVesselSpawnServiceForPurchasedAndStarterBoats(tempRoot));
+            Test("Service architecture & Plugin API v4: DI, permissions, events, scheduler, ports, panel RPC, fault-breaker, and ALC WorldMap v4",
+                () => TestServiceArchitectureAndPluginApiV4(tempRoot));
         }
         finally
         {
@@ -6043,6 +6045,7 @@ internal static partial class Program
         PumpUntilAll(() => client.BootstrapEnds > prevEnds, 5000, host, all);
 
         int prevGrants = client.SpawnGrants;
+        // Grant shares only the interactive channel. ACK requires the final sequence across all three.
         int prevBarriers = client.CatchUpBarriers;
         client.Send(new ClientBootstrapReadyMsg
         {
@@ -6050,7 +6053,7 @@ internal static partial class Program
             AppliedBaselineTick = client.BaselineTick,
             SceneLoadOk = true,
         });
-        PumpUntilAll(() => client.SpawnGrants > prevGrants && client.CatchUpBarriers > prevBarriers, 5000, host, all);
+        PumpUntilAll(() => client.SpawnGrants > prevGrants && client.CatchUpBarriers >= prevBarriers + 3, 5000, host, all);
         client.Send(new CatchUpAckMsg { SubscriptionId = client.SubscriptionId, LastSeq = client.MaxBarrierSeq });
     }
 
@@ -6073,6 +6076,7 @@ internal static partial class Program
         Assert(client.ReceivedSpawnOptions.Count == 0, "Expected returning player to skip SpawnOptionsMsg");
 
         int prevGrants = client.SpawnGrants;
+        // Grant shares only the interactive channel. ACK requires the final sequence across all three.
         int prevBarriers = client.CatchUpBarriers;
         client.Send(new ClientBootstrapReadyMsg
         {
@@ -6080,7 +6084,7 @@ internal static partial class Program
             AppliedBaselineTick = client.BaselineTick,
             SceneLoadOk = true,
         });
-        PumpUntilAll(() => client.SpawnGrants > prevGrants && client.CatchUpBarriers > prevBarriers, 5000, host, all);
+        PumpUntilAll(() => client.SpawnGrants > prevGrants && client.CatchUpBarriers >= prevBarriers + 3, 5000, host, all);
         client.Send(new CatchUpAckMsg { SubscriptionId = client.SubscriptionId, LastSeq = client.MaxBarrierSeq });
     }
 
@@ -6176,6 +6180,8 @@ internal static partial class Program
                 SpawnSelectMsg PickAlAnkh(SpawnOptionsMsg opts) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
 
                 JoinInteractiveClient(host, port, cfg, c1, "Solo1", PickAlAnkh);
+                var mod = new SmokeV4ProviderPlugin();
+                host.RegisterServerPluginV4(mod);
                 JoinInteractiveClient(host, port, cfg, c2, "Solo2", PickAlAnkh, c1);
                 JoinInteractiveClient(host, port, cfg, c3, "Solo3", PickAlAnkh, c1, c2);
                 JoinInteractiveClient(host, port, cfg, c4, "Solo4", PickAlAnkh, c1, c2, c3);
@@ -6194,6 +6200,39 @@ internal static partial class Program
                     .Where(v => v.PrefabIndex == 10)
                     .OrderBy(v => v.BoatIndex)
                     .ToList();
+                foreach (var client in new[] { c1, c2, c3 })
+                {
+                    var player = host.Database.Players[client.Identity.PlayerId];
+                    var ship = dhows.Single(v => v.OwnerCrewId == player.CrewId);
+                    var grant = client.ReceivedAll.OfType<SpawnGrantMsg>().Last();
+                    Assert(WorldDatabase.TryIdentifyStarterPierBerth(ship.RealPos, out var dock) &&
+                           grant.SupportKind == (byte)SupportAnchorKind.Shore &&
+                           (grant.PosePos - dock.PlayerDockPos).sqrMagnitude < 0.0001f &&
+                           (player.SupportPos - dock.PlayerDockPos).sqrMagnitude < 0.0001f &&
+                           grant.PoseRot == dock.PlayerDockRot, "Wrong pier pose for #" + ship.BoatIndex);
+                }
+                // Existing peers receive an ordered update. New peers receive the same catalog on join.
+                var liveDock = c1.ReceivedAll.OfType<ModStateDeltaMsg>()
+                    .Where(m => m.ModId == WorldServerHost.SystemServerEndpointsModId)
+                    .SelectMany(m => m.Entries).Last(e => e.KeyId == WorldServerHost.SystemBerthKeyId);
+                var joinDock = c2.ReceivedAll.OfType<ModStateBaselineMsg>().SelectMany(m => m.Entries)
+                    .Last(e => e.ModId == WorldServerHost.SystemServerEndpointsModId && e.KeyId == WorldServerHost.SystemBerthKeyId);
+                var custom = VesselSpawnService.PierBerthSpec.DecodeDock(joinDock.Value);
+                Assert(liveDock.Value.SequenceEqual(joinDock.Value) &&
+                       VesselSpawnService.TryIdentifyPierBerth(new Vector3(12365f, -0.5f, -6790f), out var dockMatch, new[] { custom }) &&
+                       dockMatch.FirstBollard == "mod_b1" && dockMatch.SecondBollard == "mod_b2", "Custom docks lost on wire");
+
+                var deckPos = new SailwindCoop.Server.Contracts.WorldVec3(1f, 2f, 3f);
+                Assert(mod.Ctx.Items.SpawnItem(12, SailwindCoop.Server.Contracts.ContractItemPlacementKind.VesselDeck,
+                    dhows[0].VesselId, deckPos, SailwindCoop.Server.Contracts.WorldQuat.Identity,
+                    c1.Identity.PlayerId, dhows[0].OwnerCrewId, out uint itemId, out string itemError), itemError);
+                PumpUntilAll(() => c1.ReceivedAll.OfType<ItemOwnershipMsg>().Any(m => m.ItemId == itemId && m.Owner == dhows[0].OwnerCrewId),
+                    5000, host, c1, c2, c3, c4);
+                var spawn = c1.ReceivedAll.OfType<SpawnObjectMsg>().Last(m => m.InstanceId == itemId);
+                Assert(spawn.IsSnapshot && spawn.IsBaselineItem && spawn.Frame == CoordFrame.Boat &&
+                       spawn.BoatIndex == dhows[0].BoatIndex && spawn.Pos == host.Database.Items[itemId].LocalPos &&
+                       spawn.CargoPort == -1, "Plugin item must use the dedicated body-local snapshot path");
+
                 Assert(dhows.Count == 4, "Expected 4 Al'Ankh dhows, got " + dhows.Count);
                 Assert(dhows.Select(v => (int)v.BoatIndex).SequenceEqual(new[] { 10, 1000, 1010, 1020 }),
                     "Unexpected cloned boat indices: " + string.Join(",", dhows.Select(v => v.BoatIndex)));
@@ -6703,7 +6742,7 @@ internal static partial class Program
                 PumpUntilAll(() => c1.BootstrapEnds == 1, 5000, host, c1);
 
                 c1.Send(new ClientBootstrapReadyMsg { SessionId = c1.AssignedNetId, AppliedBaselineTick = c1.BaselineTick, SceneLoadOk = true });
-                PumpUntilAll(() => c1.ReceivedPrewarms.Count >= 1 && c1.SpawnGrants >= 1 && c1.CatchUpBarriers >= 1, 5000, host, c1);
+                PumpUntilAll(() => c1.ReceivedPrewarms.Count >= 1 && c1.SpawnGrants >= 1 && c1.CatchUpBarriers >= 3, 5000, host, c1);
 
                 BubblePrewarmMsg wake = c1.ReceivedPrewarms.FirstOrDefault(pw => pw.IncomingVessels.Any(iv => iv.BoatIndex == v.BoatIndex));
                 Assert(wake != null, "Expected cold-wakeup BubblePrewarmMsg for vessel #" + v.BoatIndex);
@@ -6755,7 +6794,7 @@ internal static partial class Program
                 c1.Send(new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
                 PumpUntilAll(() => c1.BootstrapEnds == 1, 5000, host, c1);
                 c1.Send(new ClientBootstrapReadyMsg { SessionId = c1.AssignedNetId, AppliedBaselineTick = c1.BaselineTick, SceneLoadOk = true });
-                PumpUntilAll(() => c1.SpawnGrants == 1 && c1.CatchUpBarriers >= 1, 5000, host, c1);
+                PumpUntilAll(() => c1.SpawnGrants == 1 && c1.CatchUpBarriers >= 3, 5000, host, c1);
                 c1.Send(new CatchUpAckMsg { SubscriptionId = c1.SubscriptionId, LastSeq = c1.MaxBarrierSeq });
                 PumpUntilAll(() => host.PlayingCount == 1, 5000, host, c1);
 
@@ -7187,7 +7226,7 @@ internal static partial class Program
                     cl.SendHello(impCfg.WorldId, playerName, host.Checkpoints.TemplateSha256);
                     PumpUntilAll(() => cl.BootstrapEnds == 1, 5000, host, all);
                     cl.Send(new ClientBootstrapReadyMsg { SessionId = cl.AssignedNetId, AppliedBaselineTick = cl.BaselineTick, SceneLoadOk = true });
-                    PumpUntilAll(() => cl.SpawnGrants == 1 && cl.CatchUpBarriers >= 1, 5000, host, all);
+                    PumpUntilAll(() => cl.SpawnGrants == 1 && cl.CatchUpBarriers >= 3, 5000, host, all);
                     cl.Send(new CatchUpAckMsg { SubscriptionId = cl.SubscriptionId, LastSeq = cl.MaxBarrierSeq });
                 }
 
@@ -8371,6 +8410,23 @@ internal static partial class Program
                     PumpUntilAll(() => cB.ReceivedLifecycles.Any(m =>
                         m.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && m.RequestId == 76u && !m.Succeeded),
                         5000, host, cA, cB);
+
+                    using (host.Events.Subscribe<SailwindCoop.Server.Contracts.VesselSpawnPlanningEvent>(e =>
+                        e.Verdict = SailwindCoop.Server.Contracts.PluginHookVerdict.Deny("no-recovery")))
+                    {
+                        var beforeGeneration = aliceVr.Generation;
+                        var beforeSupport = host.Database.Players[cA.Identity.PlayerId].SupportPos;
+                        cA.Send(new RecoverVesselRequestMsg
+                        {
+                            Mode = RecoverVesselRequestMsg.ModePlayerAndVessel, BoatIndex = aliceBoat,
+                            DestinationPortIndex = 9, ClientRequestId = 177u,
+                        });
+                        PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
+                            m.RequestId == 177u && !m.Succeeded && m.ErrorReason == "no-recovery"), 5000, host, cA, cB);
+                        Assert(aliceVr.Generation == beforeGeneration && aliceVr.WaterLevel == 0.6f &&
+                               aliceVr.RealPos == Vector3.zero && host.Database.Players[cA.Identity.PlayerId].SupportPos == beforeSupport,
+                            "Denied recovery must not change vessel or player");
+                    }
 
                     cA.Send(new RecoverVesselRequestMsg
                     {
@@ -10263,7 +10319,7 @@ internal static partial class Program
                         AppliedBaselineTick = cBoot.BaselineTick,
                         SceneLoadOk = true,
                     });
-                    PumpUntilAll(() => cBoot.SpawnGrants > 0 && cBoot.CatchUpBarriers > 0, 5000, host, cA, cB, cBoot);
+                    PumpUntilAll(() => cBoot.SpawnGrants > 0 && cBoot.CatchUpBarriers >= 3, 5000, host, cA, cB, cBoot);
                     cBoot.Send(new CatchUpAckMsg { SubscriptionId = cBoot.SubscriptionId, LastSeq = cBoot.MaxBarrierSeq });
                     PumpUntilAll(() => host.PlayingCount == 3, 5000, host, cA, cB, cBoot);
 
@@ -10666,7 +10722,7 @@ internal static partial class Program
                         cD.Send(new SpawnSelectMsg { OptionId = dOpt.OptionId, Kind = dOpt.Kind, Region = 2, VesselId = dOpt.VesselId });
                         PumpUntilAll(() => cD.BootstrapEnds > 0, 5000, host, cA, cC, cD);
                         cD.Send(new ClientBootstrapReadyMsg { SessionId = cD.AssignedNetId, AppliedBaselineTick = cD.BaselineTick, SceneLoadOk = true });
-                        PumpUntilAll(() => cD.SpawnGrants > 0 && cD.CatchUpBarriers > 0, 5000, host, cA, cC, cD);
+                        PumpUntilAll(() => cD.SpawnGrants > 0 && cD.CatchUpBarriers >= 3, 5000, host, cA, cC, cD);
 
                         cD.ReceivedChannelMessages.Clear();
                         cA.Send(new ModStateWriteMsg
@@ -10929,7 +10985,7 @@ internal static partial class Program
                     cC2.SendHello(cfg.WorldId, "Carol", host.Checkpoints.TemplateSha256);
                     PumpUntilAll(() => cC2.BootstrapEnds > 0, 5000, host, cA, cD, cC2);
                     cC2.Send(new ClientBootstrapReadyMsg { SessionId = cC2.AssignedNetId, AppliedBaselineTick = cC2.BaselineTick, SceneLoadOk = true });
-                    PumpUntilAll(() => cC2.SpawnGrants > 0 && cC2.CatchUpBarriers > 0, 5000, host, cA, cD, cC2);
+                    PumpUntilAll(() => cC2.SpawnGrants > 0 && cC2.CatchUpBarriers >= 3, 5000, host, cA, cD, cC2);
                     cC2.Send(new CatchUpAckMsg { SubscriptionId = cC2.SubscriptionId, LastSeq = cC2.MaxBarrierSeq });
                     PumpUntilAll(() => host.PlayingCount == 3 && host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD, cC2);
                     SpawnGrantMsg carolGrant = cC2.ReceivedAll.OfType<SpawnGrantMsg>().Last();
@@ -10948,7 +11004,7 @@ internal static partial class Program
                 cC.SendHello(cfg.WorldId, "Carol", host.Checkpoints.TemplateSha256);
                 PumpUntilAll(() => cC.BootstrapEnds > 0, 5000, host, cA, cD, cC);
                 cC.Send(new ClientBootstrapReadyMsg { SessionId = cC.AssignedNetId, AppliedBaselineTick = cC.BaselineTick, SceneLoadOk = true });
-                PumpUntilAll(() => cC.SpawnGrants > 0 && cC.CatchUpBarriers > 0, 5000, host, cA, cD, cC);
+                PumpUntilAll(() => cC.SpawnGrants > 0 && cC.CatchUpBarriers >= 3, 5000, host, cA, cD, cC);
                 cC.Send(new CatchUpAckMsg { SubscriptionId = cC.SubscriptionId, LastSeq = cC.MaxBarrierSeq });
                 PumpUntilAll(() => host.PlayingCount == 3 && host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD, cC);
                 PumpUntilAll(() =>
@@ -10995,6 +11051,16 @@ internal static partial class Program
                     PumpUntilAll(() => cEve.ReceivedSpawnOptions.Count >= 2, 5000, host, cA, cC, cD, cEve);
                     Assert(cEve.BootstrapEnds == 0 && host.Database.Vessels.Count == 2,
                         "Stale/stored Kind=1 SpawnSelect must re-send SpawnOptions instead of spawning a random boat");
+                    using (host.Events.Subscribe<SailwindCoop.Server.Contracts.VesselSpawnPlanningEvent>(e =>
+                        e.Verdict = SailwindCoop.Server.Contracts.PluginHookVerdict.Deny("no-starter")))
+                    {
+                        Assert(!host.Economy.RestoreStoredVesselsForPlayer(bobId.PlayerId, bobLastSeen + 8L * 86400000L, out _) &&
+                               bobVessel.IsStored, "Denied idle restore must leave the boat in storage");
+                        cEve.Send(new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 });
+                        PumpUntilAll(() => cEve.ReceivedSpawnOptions.Count >= 3, 5000, host, cA, cC, cD, cEve);
+                        Assert(cEve.BootstrapEnds == 0 && !host.Database.Players[cEve.Identity.PlayerId].HasCompletedInitialSpawn &&
+                               host.Database.Vessels.Count == 2, "Denied starter must not enter bootstrap or consume the grant");
+                    }
                 }
 
                 // Stored cargo remains preserved in Database.Items but excluded from JoinBootstrap
@@ -11036,7 +11102,7 @@ internal static partial class Program
                     cB2.SendHello(cfg.WorldId, "Bob", host.Checkpoints.TemplateSha256);
                     PumpUntilAll(() => cB2.BootstrapEnds > 0, 5000, host, cA, cC, cD, cB2);
                     cB2.Send(new ClientBootstrapReadyMsg { SessionId = cB2.AssignedNetId, AppliedBaselineTick = cB2.BaselineTick, SceneLoadOk = true });
-                    PumpUntilAll(() => cB2.SpawnGrants > 0 && cB2.CatchUpBarriers > 0, 5000, host, cA, cC, cD, cB2);
+                    PumpUntilAll(() => cB2.SpawnGrants > 0 && cB2.CatchUpBarriers >= 3, 5000, host, cA, cC, cD, cB2);
                     cB2.Send(new CatchUpAckMsg { SubscriptionId = cB2.SubscriptionId, LastSeq = cB2.MaxBarrierSeq });
                     PumpUntilAll(() =>
                         host.PlayingCount == 4 &&
@@ -11533,6 +11599,619 @@ internal static partial class Program
                    hostReloaded.Database.TryGetVesselByBoatIndex(grAnchorIdx, out var g3) && !g3.NeedsInitialDockMooring && g3.AnchorSet &&
                    Math.Abs(g3.AnchorLength - VesselSpawnService.DefaultAnchorageAnchorLength) < 1e-4f,
                 "WAL replay lost Gold Rock Sanbuq pier/anchorage states");
+        }
+    }
+
+    private interface ITestSharedBannerService
+    {
+        string GetBanner();
+    }
+
+    private sealed class TestSharedBannerServiceImpl : ITestSharedBannerService
+    {
+        public string GetBanner() => "v4-di-ok";
+    }
+
+    private sealed class SmokeV4ProviderPlugin : SailwindCoop.Server.Contracts.ServerPluginBase, SailwindCoop.Server.Contracts.IServerModEndpointV4
+    {
+        public int DayEvents;
+        public int CheckpointEvents;
+        public int PauseEvents;
+        public int TimerTicks;
+        public bool MainThreadRan;
+        public readonly List<string> LifecycleKinds = new List<string>();
+        public string LastEconomySourcePluginGuid = "";
+        public bool DenyNextSpawn;
+        public bool OverrideNextSpawnPosition;
+        public SailwindCoop.Server.Contracts.IPluginContext Ctx;
+
+        public override SailwindCoop.Server.Contracts.PluginMetadata Metadata { get; } = new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.smoke.v4provider",
+            DisplayName = "Smoke V4 Provider",
+            Version = "1.0.0",
+            ApiVersion = 4,
+            RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
+        };
+
+        public override void OnLoad(SailwindCoop.Server.Contracts.IPluginContext ctx)
+        {
+            Ctx = ctx;
+            ctx.Services.Register<ITestSharedBannerService>(new TestSharedBannerServiceImpl());
+            ctx.ModNet.RegisterEndpoint("com.smoke.v4mod", 2, this);
+            ctx.ModNet.RegisterRpcHandler("com.smoke.v4rpc", 3, 7, (sender, req) =>
+            {
+                var resp = new byte[(req?.Length ?? 0) + 1];
+                resp[0] = 0x7F;
+                if (req != null && req.Length > 0) Buffer.BlockCopy(req, 0, resp, 1, req.Length);
+                return resp;
+            });
+            ctx.Commands.RegisterCommand("v4ping", (cmd, args) => "pong:" + (args ?? "").Trim(), "v4ping <msg>", "Smoke test v4 command", "vp");
+            ctx.Panel.RegisterStatusContributor("health", () => new Dictionary<string, object>(StringComparer.Ordinal) { ["status"] = "green" });
+            ctx.Panel.RegisterRpcAction("v4_echo", req => new Dictionary<string, object>(StringComparer.Ordinal) { ["ok"] = true, ["echo"] = SimpleJson.GetString(req, "msg", "") });
+            ctx.Ports.RegisterCustomPort(
+                new SailwindCoop.Server.Contracts.PortInfoSnapshot { PortIndex = 999, Name = "Mod Isle", Region = 0, IsShipyardHub = true, X = 12345f, Z = -6789f },
+                new[] { new SailwindCoop.Server.Contracts.PierBerthInfo { Position = new SailwindCoop.Server.Contracts.WorldVec3(12365f, -0.5f, -6790f), FirstBollard = "mod_b1", SecondBollard = "mod_b2" } },
+                new SailwindCoop.Server.Contracts.AnchorageInfo { Origin = new SailwindCoop.Server.Contracts.WorldVec3(12360f, 0f, -6840f), Waterward = new SailwindCoop.Server.Contracts.WorldVec3(0f, 0f, -1f), Lateral = new SailwindCoop.Server.Contracts.WorldVec3(1f, 0f, 0f) });
+            ctx.Storage.WriteSidecar("cfg", new byte[] { 1, 2, 3, 4 });
+            ctx.Storage.SaveJsonConfig("settings.json", new Dictionary<string, object> { ["rate"] = 42, ["label"] = "alpha" });
+        }
+
+        public override void OnStart(SailwindCoop.Server.Contracts.IPluginContext ctx)
+        {
+            ctx.Events.Subscribe<SailwindCoop.Server.Contracts.WorldDayChangedEvent>(_ => DayEvents++);
+            ctx.Events.Subscribe<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>(_ => CheckpointEvents++);
+            ctx.Events.Subscribe<SailwindCoop.Server.Contracts.WorldPausedChangedEvent>(_ => PauseEvents++);
+            ctx.Events.Subscribe<SailwindCoop.Server.Contracts.VesselLifecycleEvent>(e => LifecycleKinds.Add(e.Kind));
+            ctx.Events.Subscribe<SailwindCoop.Server.Contracts.EconomyOpCommittedEvent>(e => LastEconomySourcePluginGuid = e.SourcePluginGuid ?? "");
+            ctx.Events.Subscribe<SailwindCoop.Server.Contracts.VesselSpawnPlanningEvent>(e =>
+            {
+                if (DenyNextSpawn)
+                {
+                    e.Verdict = SailwindCoop.Server.Contracts.PluginHookVerdict.Deny("blocked-by-v4-test");
+                    return;
+                }
+                if (OverrideNextSpawnPosition)
+                {
+                    e.Position = new SailwindCoop.Server.Contracts.WorldVec3(12355f, 0f, -6795f);
+                    e.Modified = true;
+                }
+            });
+            ctx.Scheduler.RunEvery(50, () => TimerTicks++);
+            System.Threading.Tasks.Task.Run(() => ctx.Scheduler.EnqueueMainThread(() => MainThreadRan = true)).GetAwaiter().GetResult();
+        }
+
+        public void OnModPacket(SailwindCoop.Server.Contracts.PeerSnapshot sender, ushort messageId, byte[] payload, bool reliable) { }
+    }
+
+    private sealed class SmokeV4ConsumerPlugin : SailwindCoop.Server.Contracts.ServerPluginBase
+    {
+        public string ResolvedBanner = "";
+        public bool DeniedEconomyMutation;
+        public bool DeniedSpawnMutation;
+        public bool IsolatedFromHostInternals;
+
+        public override SailwindCoop.Server.Contracts.PluginMetadata Metadata { get; } = new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.smoke.v4consumer",
+            DisplayName = "Smoke V4 Consumer",
+            Version = "1.0.0",
+            ApiVersion = 4,
+            RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
+        };
+
+        public override void OnStart(SailwindCoop.Server.Contracts.IPluginContext ctx)
+        {
+            try { ctx.Events.Subscribe<SailwindCoop.Server.Contracts.VesselSpawnPlanningEvent>(e => e.Modified = true); }
+            catch (UnauthorizedAccessException) { DeniedSpawnMutation = true; }
+            if (ctx.Services.TryGet<ITestSharedBannerService>(out var svc))
+                ResolvedBanner = svc.GetBanner();
+            IsolatedFromHostInternals =
+                !ctx.Services.TryGet<WorldServerHost>(out _) &&
+                !ctx.Services.TryGet<EconomyEngine>(out _) &&
+                !ctx.Services.TryGet<WorldDatabase>(out _);
+            try
+            {
+                ctx.Economy.AdjustWallet(Guid.NewGuid(), 0, 100);
+            }
+            catch (UnauthorizedAccessException)
+            {
+                DeniedEconomyMutation = true;
+            }
+        }
+    }
+
+    private sealed class SmokeV4FaultingPlugin : SailwindCoop.Server.Contracts.ServerPluginBase, SailwindCoop.Server.Contracts.IServerModEndpointV4
+    {
+        public override SailwindCoop.Server.Contracts.PluginMetadata Metadata { get; } = new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.smoke.v4fault",
+            DisplayName = "Smoke V4 Faulting",
+            Version = "1.0.0",
+            ApiVersion = 4,
+            RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
+        };
+
+        public override void OnLoad(SailwindCoop.Server.Contracts.IPluginContext ctx)
+        {
+            ctx.ModNet.RegisterEndpoint("com.smoke.v4fault.ep", 1, this);
+            ctx.Commands.RegisterCommand("v4boom", (c, a) => throw new InvalidOperationException("intentional fault"));
+        }
+
+        public void OnModPacket(SailwindCoop.Server.Contracts.PeerSnapshot sender, ushort messageId, byte[] payload, bool reliable)
+        {
+            throw new InvalidOperationException("intentional endpoint fault");
+        }
+    }
+
+    private sealed class SmokeV4StartFailPlugin : SailwindCoop.Server.Contracts.ServerPluginBase
+    {
+        public override SailwindCoop.Server.Contracts.PluginMetadata Metadata { get; } = new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.smoke.v4startfail",
+            DisplayName = "Smoke V4 StartFail",
+            Version = "1.0.0",
+            ApiVersion = 4,
+            RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.CustomCommands | SailwindCoop.Server.Contracts.PluginPermission.CustomPorts,
+        };
+
+        public override void OnLoad(SailwindCoop.Server.Contracts.IPluginContext ctx)
+        {
+            ctx.Ports.RegisterCustomPort(new SailwindCoop.Server.Contracts.PortInfoSnapshot { PortIndex = 899, Name = "Half-started" });
+            ctx.Ports.RegisterCustomPort(new SailwindCoop.Server.Contracts.PortInfoSnapshot { PortIndex = 999, Name = "Temporary override" });
+            ctx.Commands.RegisterCommand("v4halfstart", (c, a) => "should-be-torn-down");
+        }
+
+        public override void OnStart(SailwindCoop.Server.Contracts.IPluginContext ctx)
+        {
+            throw new InvalidOperationException("intentional OnStart failure");
+        }
+    }
+
+    private sealed class SmokeCustomWalHandler : IWalRecordHandler
+    {
+        public WalOpKind OpKind => (WalOpKind)5001;
+        public int ReplayedCount;
+        public string LastNote = "";
+
+        public void ApplyReplay(WalRecord record)
+        {
+            ReplayedCount++;
+            LastNote = record.Facts != null ? Encoding.UTF8.GetString(record.Facts) : "";
+        }
+    }
+
+    private sealed class SmokeCustomCompatModule : IServerCompatModule
+    {
+        public string ModuleId => "smoke.custom.compat";
+        public string SidecarKey => null;
+        public int HandledCount;
+        public int LastNote;
+
+        public bool HandlesMsgType(MsgType type) => type == MsgType.CrewNote;
+        public void Load(WorldDatabase database) { }
+        public void Save(WorldDatabase database) { }
+        public void Clear() { }
+        public void AppendGlobalBaseline(List<ModCompatBaselineItem> list, ModFeatures peerFeatures) { }
+        public void AppendBubbleBaseline(List<ModCompatBaselineItem> list, ModFeatures peerFeatures, uint bubbleId) { }
+
+        public bool HandleMessage(
+            INetMessage message,
+            ModCompatSenderContext sender,
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> activePeers)
+        {
+            if (message is CrewNoteMsg note)
+            {
+                HandledCount++;
+                LastNote = note.Note;
+                return true;
+            }
+            return false;
+        }
+
+        public void OnPeerDisconnected(uint netId, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers) { }
+    }
+
+    private sealed class SmokeDisposableService : IDisposable
+    {
+        public bool Disposed;
+        public void Dispose() => Disposed = true;
+    }
+
+    private static void TestServiceArchitectureAndPluginApiV4(string tempRoot)
+    {
+        string worldDir = Path.Combine(tempRoot, "service-arch-v4");
+        string serverRoot = Path.Combine(tempRoot, "service-arch-v4-root");
+        string pluginsDir = Path.Combine(serverRoot, "server_plugins");
+        Directory.CreateDirectory(pluginsDir);
+
+        var cfg = new ServerConfig
+        {
+            WorldId = "service-arch-v4-world",
+            UseRealStarterWorld = true,
+            StartRegion = 0,
+            PauseWhenEmpty = false,
+            EnableServerPlugins = true,
+            ServerPluginsDirectory = "server_plugins",
+            ServerPluginPermissions = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["com.smoke.v4consumer"] = new List<string> { "WorldRead" },
+            },
+        };
+        // Verify ServerPluginPermissions JSON round-trip
+        ServerConfig roundTrippedCfg = ServerConfig.FromJson(cfg.ToJson());
+        Assert(roundTrippedCfg.TryGetPluginPermissionCap("com.smoke.v4consumer", out var cap) &&
+               cap == SailwindCoop.Server.Contracts.PluginPermission.WorldRead,
+            "ServerConfig.ServerPluginPermissions JSON round-trip failed");
+
+        uint spawnedItemId = 0u;
+        Guid spawnedVesselId = Guid.Empty;
+        Guid createdContractId = Guid.Empty;
+        var customWalHandler = new SmokeCustomWalHandler();
+
+        using (var host = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            // Verify ServiceContainer wiring across all core and domain services
+            Assert(host.Services.Get<SessionRegistry>() == host.Sessions, "SessionRegistry missing from ServiceContainer");
+            Assert(host.Services.Get<WorldStorageService>() == host.Storage, "WorldStorageService missing from ServiceContainer");
+            Assert(host.Services.Get<AdminCommandService>() == host.AdminCommands, "AdminCommandService missing from ServiceContainer");
+            Assert(host.Services.Get<PanelExtensionService>() == host.PanelExtensions, "PanelExtensionService missing from ServiceContainer");
+            Assert(host.Services.Get<AuthAndJoinService>() == host.AuthService, "AuthAndJoinService missing from ServiceContainer");
+            Assert(host.Services.Get<VesselDomainService>() == host.VesselService, "VesselDomainService missing from ServiceContainer");
+            Assert(host.Services.Get<ItemDomainService>() == host.ItemService, "ItemDomainService missing from ServiceContainer");
+            Assert(host.Services.Get<HouseDomainService>() == host.HouseService, "HouseDomainService missing from ServiceContainer");
+            Assert(host.Services.Get<PortCatalogService>() == host.Ports, "PortCatalogService missing from ServiceContainer");
+            Assert(host.Services.Get<WalTransactionService>() == host.WalTx, "WalTransactionService missing from ServiceContainer");
+
+            // Two-phase Load -> Start for inter-plugin DI + server.config.json permission cap enforcement
+            var provider = new SmokeV4ProviderPlugin();
+            var consumer = new SmokeV4ConsumerPlugin();
+            var faulting = new SmokeV4FaultingPlugin();
+            var startFail = new SmokeV4StartFailPlugin();
+            host.RegisterServerPluginV4(provider, startImmediately: false);
+            host.RegisterServerPluginV4(consumer, startImmediately: false); // capped by ServerPluginPermissions in cfg!
+            host.RegisterServerPluginV4(faulting, startImmediately: false);
+            host.RegisterServerPluginV4(startFail, startImmediately: false);
+            var dependent = new SmokeV4ConsumerPlugin();
+            dependent.Metadata.Guid = "com.smoke.v4dependent";
+            dependent.Metadata.Dependencies = new[] {
+                new SailwindCoop.Server.Contracts.PluginDependencySpec { Guid = startFail.Metadata.Guid, MinVersion = "1.0" }
+            };
+            host.RegisterServerPluginV4(dependent, startImmediately: false);
+            var future = new SmokeV4ConsumerPlugin();
+            future.Metadata.Guid = "com.smoke.v4future";
+            future.Metadata.Dependencies = new[] {
+                new SailwindCoop.Server.Contracts.PluginDependencySpec { Guid = provider.Metadata.Guid, MinVersion = "1.0.1" }
+            };
+            bool versionDenied = false;
+            try { host.RegisterServerPluginV4(future, startImmediately: false); }
+            catch (InvalidOperationException) { versionDenied = true; }
+            Assert(versionDenied, "Too-old dependency must block registration");
+            host.StartPendingV4Plugins();
+
+            Assert(host.ExecuteAdminCommand("v4halfstart").StartsWith("Unknown command:", StringComparison.Ordinal),
+                "Plugin that threw in OnStart must be torn down immediately (command stayed active)");
+            Assert(host.ExecuteAdminCommand("plugins").Contains("com.smoke.v4startfail") &&
+                   host.ExecuteAdminCommand("plugins").Contains("[SUSPENDED]"),
+                "Plugin that threw in OnStart must be marked [SUSPENDED]");
+
+            Assert(consumer.DeniedSpawnMutation, "WorldRead must not grant mutable planning events");
+            Assert(!host.IsV4Started(dependent) && dependent.ResolvedBanner == "", "Dependent started after provider failure");
+            Assert(!host.Ports.TryGetPort(899, out _), "OnStart failure leaked custom port");
+            Assert(consumer.ResolvedBanner == "v4-di-ok", "Inter-plugin DI failed in OnStart");
+            Assert(consumer.IsolatedFromHostInternals, "Plugin DI container must NOT expose internal host services");
+            Assert(consumer.DeniedEconomyMutation, "ServerPluginPermissions config cap did not block EconomyMutate call");
+
+            // Custom commands, alias & help listing
+            Assert(host.ExecuteAdminCommand("v4ping hello") == "pong:hello", "v4 registered command failed");
+            Assert(host.ExecuteAdminCommand("vp hi") == "pong:hi", "v4 command alias failed");
+            Assert(host.ExecuteAdminCommand("help").Contains("v4ping"), "help command must list registered plugin commands");
+
+            // Reserved built-in panel RPC shadowing blocked
+            bool reservedRpcBlocked = false;
+            try { provider.Ctx.Panel.RegisterRpcAction("trash", _ => new Dictionary<string, object>()); }
+            catch (InvalidOperationException) { reservedRpcBlocked = true; }
+            Assert(reservedRpcBlocked, "PanelExtensionService must block overriding reserved built-in RPC actions");
+
+            // Panel status contributor + custom Panel RPC
+            Dictionary<string, object> status = host.BuildPanelStatusObject("running", 7777, 10L, "0.13.0");
+            Assert(status.ContainsKey("pluginStatus"), "Panel status missing pluginStatus section");
+            Dictionary<string, object> rpcRes = host.RunPanelRpc(new Dictionary<string, object>(StringComparer.Ordinal) { ["action"] = "v4_echo", ["msg"] = "ahoy" });
+            Assert(SimpleJson.GetString(rpcRes, "echo", "") == "ahoy", "Custom Panel RPC handler failed");
+
+            // Custom port catalog + VesselSpawnService integration
+            Assert(host.Ports.TryGetPort(999, out PortCatalogEntry modPort) && modPort.Name == "Mod Isle", "Custom port registration failed");
+            Assert(host.Ports.HasSurveyedAnchorage(999) && host.Ports.GetBerthsForPort(999).Count == 1, "Custom port berth/anchorage registration failed");
+            VesselSpawnPlan customPortPlan = VesselSpawnService.PlanPurchaseSpawn(host.Database, 20, 0, new Vector3(12345f, 0f, -6789f), Quaternion.identity, host.Ports);
+            var listed = provider.Ctx.Vessels.RunVesselAdminAction(new Dictionary<string, object> { ["mode"] = "list" });
+            Assert(((List<Dictionary<string, object>>)listed["ports"]).Any(p => (int)p["id"] == 999 && (string)p["name"] == "Mod Isle"),
+                "Vessel inspector must offer the same registered ports as restore");
+            Assert(customPortPlan.UsedPierBerth && customPortPlan.PierBerth.FirstBollard == "mod_b1",
+                "VesselSpawnService.PlanPurchaseSpawn did not use PortCatalogService custom berth");
+
+            // Confined JSON config + traversal protection
+            Dictionary<string, object> loadedCfg = provider.Ctx.Storage.LoadJsonConfig("settings.json");
+            Assert(SimpleJson.GetInt(loadedCfg, "rate", 0) == 42 && SimpleJson.GetString(loadedCfg, "label", "") == "alpha",
+                "IPluginStorageService JSON config round-trip failed");
+            bool traversalBlocked = false;
+            try { provider.Ctx.Storage.LoadJsonConfig("../escape.json"); }
+            catch (UnauthorizedAccessException) { traversalBlocked = true; }
+            Assert(traversalBlocked, "IPluginStorageService must block path traversal");
+            bool adsBlocked = false;
+            try { provider.Ctx.Storage.SaveJsonConfig("cfg.json:stream", new Dictionary<string, object>()); }
+            catch (UnauthorizedAccessException) { adsBlocked = true; }
+            Assert(adsBlocked, "IPluginStorageService must block colon/ADS file names");
+
+            // Server endpoints advertisement in ModStateStore (zero protocol change)
+            Assert(host.ModApi.TryGetGlobal(WorldServerHost.SystemServerEndpointsModId, WorldServerHost.SystemServerEndpointsKeyId, out byte[] epBytes, out _),
+                "Active server endpoints advertisement missing from ModStateStore");
+            Assert(epBytes != null && epBytes.Length >= 9, "Active server endpoints advertisement payload malformed");
+
+            // Typed RPC handler dispatch + response sender anti-spoof + schema mismatch guard
+            uint rpcModId = ModIdHasher.ComputeModId("com.smoke.v4rpc");
+            Assert(host.PluginHost.HasEndpoint(rpcModId, out ushort rpcSchema) && rpcSchema == 3, "RPC handler did not register endpoint");
+            byte[] reqEnvelope = new byte[] { 0x01, 0x05, 0x00, 0x00, 0x00, 0xAA, 0xBB };
+            Assert(host.PluginHost.DispatchModPacket(rpcModId, new PeerSessionSnapshot { NetId = 2u, PlayerName = "RpcTester" }, 7, reqEnvelope, true),
+                "RPC handler dispatch returned false");
+            bool schemaConflictRejected = false;
+            try { provider.Ctx.ModNet.RegisterRpcHandler("com.smoke.v4rpc", 99, 8, (s, p) => p); }
+            catch (InvalidOperationException) { schemaConflictRejected = true; }
+            Assert(schemaConflictRejected, "RegisterRpcHandler with conflicting schemaVersion must throw InvalidOperationException");
+
+            byte[] capturedRpcResp = null;
+            provider.Ctx.ModNet.SendRpcRequest(2u, rpcModId, 7, new byte[] { 0x01 }, resp => capturedRpcResp = resp, timeoutMs: 5000L);
+            byte[] spoofedResp = new byte[] { 0x02, 0x01, 0x00, 0x00, 0x00, 0xDE, 0xAD };
+            host.PluginHost.DispatchModPacket(rpcModId, new PeerSessionSnapshot { NetId = 99u, PlayerName = "Spoofer" }, 7, spoofedResp, true);
+            Assert(capturedRpcResp == null, "Spoofed RPC response from wrong NetId must be rejected");
+            byte[] validResp = new byte[] { 0x02, 0x01, 0x00, 0x00, 0x00, 0x42 };
+            host.PluginHost.DispatchModPacket(rpcModId, new PeerSessionSnapshot { NetId = 2u, PlayerName = "RpcTester" }, 7, validResp, true);
+            Assert(capturedRpcResp != null && capturedRpcResp.Length == 1 && capturedRpcResp[0] == 0x42,
+                "Valid RPC response from target NetId did not complete callback");
+
+            // Economy mutations: crew treasury + SourcePluginGuid attribution + market price modifier + contracts
+            Guid testPid = Guid.NewGuid();
+            PlayerRecord testPlayer = host.Economy.EnsurePlayerCreated(testPid, "V4Captain", "", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            Assert(provider.Ctx.Economy.AdjustCrewTreasury(testPlayer.CrewId, 0, 777), "AdjustCrewTreasury failed");
+            Assert(provider.LastEconomySourcePluginGuid == "com.smoke.v4provider",
+                "EconomyOpCommittedEvent.SourcePluginGuid was not attributed (got '" + provider.LastEconomySourcePluginGuid + "')");
+            host.Database.Markets[0] = new PortMarketRecord
+            {
+                PortId = 0,
+                Goods = new List<MarketGoodsDto> { new MarketGoodsDto { GoodId = 1, BasePrice = 100f, CurrentPrice = 100f, Supply = 10f } },
+            };
+            using (provider.Ctx.Economy.RegisterMarketPriceModifier("double_gold", (p, g, price) => p == 0 && g == 1 ? price * 2f : price))
+            {
+                MarketSnapshotMsg mSnap = host.Economy.QueryMarket(new MarketQueryMsg { PortId = 0, RequestId = 1u });
+                Assert(mSnap.Goods.Length == 1 && Math.Abs(mSnap.Goods[0].CurrentPrice - 200f) < 0.01f,
+                    "Market price modifier did not adjust QueryMarket price");
+            }
+            Assert(provider.Ctx.Economy.CreateContract(0, 2, 10, 2, 500, 0, 10, testPlayer.CrewId, out createdContractId, out string cErr),
+                "CreateContract failed: " + cErr);
+            Assert(provider.Ctx.Economy.CompleteContract(createdContractId, out string ccErr), "CompleteContract failed: " + ccErr);
+
+            // Vessel mutations: deny/override via VesselSpawnPlanningEvent + SpawnVessel + Store/Restore/Recover
+            provider.DenyNextSpawn = true;
+            Assert(!provider.Ctx.Vessels.SpawnVessel(20, 999, testPlayer.CrewId, testPid, default, SailwindCoop.Server.Contracts.WorldQuat.Identity, out _, out _, out string denyErr) &&
+                   denyErr.Contains("blocked-by-v4-test"), "VesselSpawnPlanningEvent deny failed");
+            provider.DenyNextSpawn = false;
+            provider.OverrideNextSpawnPosition = true;
+            Assert(provider.Ctx.Vessels.SpawnVessel(20, 999, testPlayer.CrewId, testPid, default, SailwindCoop.Server.Contracts.WorldQuat.Identity, out ushort v4Boat, out spawnedVesselId, out string spErr),
+                "SpawnVessel failed: " + spErr);
+            provider.OverrideNextSpawnPosition = false;
+            Assert(host.Database.Vessels.TryGetValue(spawnedVesselId, out VesselRecord spawnedVr) && Math.Abs(spawnedVr.RealPos.x - 12355f) < 0.1f,
+                "VesselSpawnPlanningEvent position override was not applied");
+            Assert(spawnedVr.AnchorSet && !spawnedVr.NeedsInitialDockMooring, "Moving off the pier must discard stale bollards");
+            Assert(provider.LifecycleKinds.Contains("spawned"), "VesselLifecycleEvent('spawned') did not fire");
+            Assert(provider.Ctx.Vessels.StoreVessel(spawnedVesselId, "v4-store", out string stErr), "StoreVessel failed: " + stErr);
+            Assert(provider.Ctx.Vessels.RestoreVessel(spawnedVesselId, 999, out string rsErr), "RestoreVessel at custom port 999 failed: " + rsErr);
+            Assert(provider.Ctx.Vessels.RecoverVessel(spawnedVesselId, 999, out string rvErr), "RecoverVessel at custom port 999 failed: " + rvErr);
+            Assert(provider.Ctx.Vessels.RenameVessel(testPid, testPlayer.CrewId, v4Boat, "V4 Renamed", bypassLeaderCheck: true, out string rnErr),
+                "RenameVessel failed: " + rnErr);
+            Assert(provider.LifecycleKinds.Contains("renamed"), "RenameVessel must publish VesselLifecycleEvent('renamed')");
+            Assert(provider.Ctx.Vessels.AssignVesselToCrew(v4Boat, testPlayer.CrewId, out string asErr),
+                "AssignVesselToCrew failed: " + asErr);
+            Assert(provider.LifecycleKinds.Contains("reassigned"), "AssignVesselToCrew must publish VesselLifecycleEvent('reassigned')");
+
+            // Item mutations: NaN rejection + SpawnItem, SetItemOwner, DespawnItem
+            Assert(!provider.Ctx.Items.SpawnItem(12, SailwindCoop.Server.Contracts.ContractItemPlacementKind.WorldShore, Guid.Empty, new SailwindCoop.Server.Contracts.WorldVec3(float.NaN, 0f, 0f), SailwindCoop.Server.Contracts.WorldQuat.Identity, testPid, testPlayer.CrewId, out _, out _),
+                "SpawnItem must reject NaN positions");
+            Assert(provider.Ctx.Items.SpawnItem(12, SailwindCoop.Server.Contracts.ContractItemPlacementKind.VesselDeck, spawnedVesselId, new SailwindCoop.Server.Contracts.WorldVec3(0f, 1f, 0f), SailwindCoop.Server.Contracts.WorldQuat.Identity, testPid, testPlayer.CrewId, out spawnedItemId, out string itErr),
+                "SpawnItem failed: " + itErr);
+            Assert(provider.Ctx.Items.SetItemOwner(spawnedItemId, testPid, testPlayer.CrewId, (byte)ItemAccessMode.Crew, out string owErr),
+                "SetItemOwner failed: " + owErr);
+            Assert(provider.Ctx.Items.DespawnItem(spawnedItemId, out string dsErr), "DespawnItem failed: " + dsErr);
+
+            // Moderation helpers + strict moderation command whitelist (prevent privilege escalation to stop/pause/plugin commands)
+            Assert(provider.Ctx.Moderation.SetWhitelisted(testPid.ToString("N"), true, out _), "SetWhitelisted failed");
+            Assert(provider.Ctx.Moderation.SetAdmin(testPid.ToString("N"), true, out _), "SetAdmin failed");
+            provider.Ctx.Moderation.BanPlayer(testPid, "test-ban");
+            Assert(provider.Ctx.Moderation.UnbanPlayer(testPid.ToString("N"), out _), "UnbanPlayer failed");
+            Assert(!string.IsNullOrEmpty(provider.Ctx.Moderation.ExecuteAdminCommand("status")), "Moderation ExecuteAdminCommand('status') failed");
+            Assert(!string.IsNullOrEmpty(provider.Ctx.Moderation.ExecuteAdminCommand("players")), "Moderation ExecuteAdminCommand('players') failed");
+            foreach (string forbiddenCmd in new[] { "stop", "pause on", "save", "v4ping escalate" })
+            {
+                bool blocked = false;
+                try { provider.Ctx.Moderation.ExecuteAdminCommand(forbiddenCmd); }
+                catch (UnauthorizedAccessException) { blocked = true; }
+                Assert(blocked, "Moderation ExecuteAdminCommand must reject non-moderation command '" + forbiddenCmd + "'");
+            }
+
+            // Custom IServerCompatModule dispatch for MsgType outside static IsHandledMsgType
+            var customCompat = new SmokeCustomCompatModule();
+            host.ModCompat.RegisterModule(customCompat);
+            var noteWriter = new NetDataWriter();
+            new CrewNoteMsg { Note = 77 }.Serialize(noteWriter);
+            var senderCtx = new ModCompatSenderContext { SessionId = 1u, NetId = 2u, PlayerId = testPid, IsPlaying = true, IsBubbleLeader = true };
+            bool compatHandled = host.ModCompat.HandleModMessage(MsgType.CrewNote, noteWriter.CopyData(), senderCtx, new NullTransport(), new[] { senderCtx });
+            Assert(compatHandled && customCompat.HandledCount == 1 && customCompat.LastNote == 77,
+                "Custom IServerCompatModule was not dispatched by ServerModCompatCoordinator.HandleModMessage");
+
+            // ServiceContainer.UnregisterOwner must dispose and evict owned IDisposable singletons (prevent ALC retention)
+            var localContainer = new ServiceContainer();
+            var ownedDisposable = new SmokeDisposableService();
+            localContainer.Register<SmokeDisposableService>(ownedDisposable, "smoke-alc-owner");
+            Assert(localContainer.TryGet<SmokeDisposableService>(out _), "Owned disposable service missing before UnregisterOwner");
+            localContainer.UnregisterOwner("smoke-alc-owner");
+            Assert(ownedDisposable.Disposed && !localContainer.TryGet<SmokeDisposableService>(out _),
+                "ServiceContainer.UnregisterOwner did not dispose/evict owned IDisposable singleton");
+
+            // Unified port-berths.override.json schema (canonical port-berths.json keys: portPos, boatPos/boatRot, playerPos/playerRot, firstBollard/secondBollard, anchorage colOffsets/baseDist/rowStep/defaultRot)
+            string overrideDir = Path.Combine(tempRoot, "port-override-unified");
+            Directory.CreateDirectory(overrideDir);
+            File.WriteAllText(Path.Combine(overrideDir, "port-berths.override.json"),
+                "{\n" +
+                "  \"ports\": [\n" +
+                "    {\n" +
+                "      \"portIndex\": 950,\n" +
+                "      \"name\": \"Unified Harbor\",\n" +
+                "      \"region\": 0,\n" +
+                "      \"isShipyardHub\": true,\n" +
+                "      \"portPos\": [21000, -4500],\n" +
+                "      \"berths\": [\n" +
+                "        {\n" +
+                "          \"boatPos\": [21020, -0.5, -4510],\n" +
+                "          \"boatRot\": [0, 0.7071, 0, 0.7071],\n" +
+                "          \"playerPos\": [21015, 1.5, -4505],\n" +
+                "          \"playerRot\": [0, 0, 0, 1],\n" +
+                "          \"firstBollard\": \"u_b1\",\n" +
+                "          \"secondBollard\": \"u_b2\"\n" +
+                "        }\n" +
+                "      ],\n" +
+                "      \"anchorage\": {\n" +
+                "        \"origin\": [21050, 0, -4550],\n" +
+                "        \"waterward\": [0, 0, -1],\n" +
+                "        \"lateral\": [1, 0, 0],\n" +
+                "        \"waterlineY\": -0.5,\n" +
+                "        \"defaultRot\": [0, 0, 0, 1],\n" +
+                "        \"baseDist\": 25,\n" +
+                "        \"colOffsets\": [0, -35, 35],\n" +
+                "        \"rowStep\": 40\n" +
+                "      }\n" +
+                "    }\n" +
+                "  ]\n" +
+                "}\n");
+            var unifiedCatalog = new PortCatalogService(overrideDir);
+            Assert(unifiedCatalog.TryGetPort(950, out PortCatalogEntry uPort) && uPort.Name == "Unified Harbor" && uPort.IsShipyardHub &&
+                   Math.Abs(uPort.X - 21000f) < 0.01f && Math.Abs(uPort.Z - (-4500f)) < 0.01f,
+                "Unified port-berths.override.json did not load portPos/isShipyardHub");
+            IReadOnlyList<VesselSpawnService.PierBerthSpec> uBerths = unifiedCatalog.GetBerthsForPort(950);
+            Assert(uBerths.Count == 1 && uBerths[0].BollardA == "u_b1" && uBerths[0].BollardB == "u_b2" &&
+                   Math.Abs(uBerths[0].ToBerth().PlayerDockPos.x - 21015f) < 0.01f &&
+                   Math.Abs(uBerths[0].ToBerth().PlayerDockPos.z - (-4505f)) < 0.01f,
+                "Unified port-berths.override.json did not preserve boatPos/playerPos/firstBollard/secondBollard");
+            var uDb = WorldDatabase.CreateDefault("unified-override-db");
+            Assert(VesselSpawnService.TryFindSurveyedAnchoragePose(uDb, 950, 18f, out Vector3 uAnchorPos, out _, avoidPos: null, excludeVesselId: Guid.Empty, portCatalog: unifiedCatalog) &&
+                   Math.Abs(uAnchorPos.x - 21050f) < 0.01f && Math.Abs(uAnchorPos.z - (-4575f)) < 0.01f,
+                "Unified port-berths.override.json anchorage baseDist/colOffsets were not respected");
+
+            // Private sidecar persistence
+            Assert(host.Database.Sidecars.ContainsKey("plugin:com.smoke.v4provider:cfg"), "Plugin sidecar missing from WorldDatabase.Sidecars");
+
+            // WorldPausedChangedEvent
+            provider.Ctx.Control.SetPaused(true);
+            provider.Ctx.Control.SetPaused(false);
+            Assert(provider.PauseEvents >= 2, "WorldPausedChangedEvent did not fire on pause toggles");
+
+            // Scheduler timer + EnqueueMainThread + WorldDayChanged + CheckpointWritten events
+            host.Database.TimeOfDay = 23.999f;
+            long baseMs = host.ClockMs;
+            for (int t = 1; t <= 4; t++)
+                host.Tick(baseMs + t * 60L);
+            Assert(provider.MainThreadRan, "Scheduler.EnqueueMainThread did not execute on server tick");
+            Assert(provider.TimerTicks >= 2, "Scheduler.RunEvery did not fire expected ticks");
+            Assert(provider.DayEvents >= 1, "WorldDayChangedEvent did not fire on day rollover");
+            host.ExecuteAdminCommand("save");
+            Assert(provider.CheckpointEvents >= 1, "CheckpointWrittenEvent did not fire on save");
+
+            // Custom WAL handler commit (tested across crash-reload below)
+            host.WalTx.RegisterReplayHandler(customWalHandler);
+            host.WalTx.CommitExternalTransaction((WalOpKind)5001, testPid, Guid.NewGuid(), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), Encoding.UTF8.GetBytes("wal-v4-ok"), Array.Empty<byte>(), _ => { });
+
+            // Server thread affinity guard
+            bool offThreadRejected = false;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try { host.EnvironmentService.SetPaused(true); }
+                catch (InvalidOperationException) { offThreadRejected = true; }
+            }).GetAwaiter().GetResult();
+            Assert(offThreadRejected, "Off-thread mutation must throw InvalidOperationException");
+
+            // Fault circuit breaker via OnModPacket suspends faulting v4 plugin, tears down its command & endpoint, and reports [SUSPENDED] in plugins command
+            uint faultEpModId = ModIdHasher.ComputeModId("com.smoke.v4fault.ep");
+            Assert(host.PluginHost.HasEndpoint(faultEpModId, out _), "Faulting plugin endpoint was not registered before trip");
+            for (int i = 0; i < 52; i++)
+                host.PluginHost.DispatchModPacket(faultEpModId, new PeerSessionSnapshot { NetId = 2u, PlayerName = "FaultTester" }, 1, Array.Empty<byte>(), true);
+            string afterSuspend = host.ExecuteAdminCommand("v4boom");
+            Assert(afterSuspend.StartsWith("Unknown command:", StringComparison.Ordinal),
+                "Faulting v4 plugin command was not unregistered after OnModPacket circuit-breaker trip (got: " + afterSuspend + ")");
+            Assert(!host.PluginHost.HasEndpoint(faultEpModId, out _),
+                "Faulting v4 plugin mod endpoint was not unregistered on TeardownV4Plugin");
+            string pluginsReply = host.ExecuteAdminCommand("plugins");
+            Assert(pluginsReply.Contains("com.smoke.v4fault") && pluginsReply.Contains("api=v4") && pluginsReply.Contains("[SUSPENDED]"),
+                "plugins command must report suspended v4 plugin with api=v4 (got: " + pluginsReply + ")");
+
+            // Verify real migrated SailwindWorldMap.ServerPlugin.dll AND starter template MySailwindPlugin.dll load cleanly in collectible ALCs
+            string worldMapDll = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "ServerPlugins", "WorldMap", "bin", "Release", "net10.0", "SailwindWorldMap.ServerPlugin.dll"));
+            string templateDll = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "Tools", "ServerPluginTemplate", "bin", "Release", "MySailwindPlugin.dll"));
+            int expectedExternal = 0;
+            if (File.Exists(worldMapDll))
+            {
+                File.Copy(worldMapDll, Path.Combine(pluginsDir, "SailwindWorldMap.ServerPlugin.dll"), overwrite: true);
+                expectedExternal++;
+            }
+            if (File.Exists(templateDll))
+            {
+                File.Copy(templateDll, Path.Combine(pluginsDir, "MySailwindPlugin.dll"), overwrite: true);
+                expectedExternal++;
+            }
+            if (expectedExternal > 0)
+            {
+                using (var loader = new SailwindCoop.Server.ServerPluginLoader())
+                {
+                    int loaded = loader.LoadFromConfig(host, serverRoot);
+                    Assert(loaded == expectedExternal, "ServerPluginLoader loaded " + loaded + " external v4 plugins, expected " + expectedExternal);
+                    if (File.Exists(worldMapDll))
+                    {
+                        string wmReply = host.ExecuteAdminCommand("worldmap");
+                        Assert(wmReply.StartsWith("worldmap:", StringComparison.Ordinal), "Migrated v4 WorldMap command failed: " + wmReply);
+                    }
+                    if (File.Exists(templateDll))
+                    {
+                        string tplReply = host.ExecuteAdminCommand("myplugin");
+                        Assert(tplReply.StartsWith("MySailwindPlugin active.", StringComparison.Ordinal), "Starter template command failed: " + tplReply);
+                        Dictionary<string, object> tplRpc = host.RunPanelRpc(new Dictionary<string, object>(StringComparer.Ordinal) { ["action"] = "myplugin.ping" });
+                        Assert(SimpleJson.GetBool(tplRpc, "ok", false), "Starter template Panel RPC failed");
+                    }
+                }
+            }
+
+            host.SimulateCrashDispose();
+        }
+
+        // Verify custom WAL replay + plugin vessel/item/contract WAL persistence across crash reload
+        using (var hostReloaded = new WorldServerHost(worldDir, new NullTransport(), cfg))
+        {
+            Assert(hostReloaded.Database.Vessels.ContainsKey(spawnedVesselId), "Plugin-spawned vessel lost across WAL replay");
+            Assert(hostReloaded.Database.Items.TryGetValue(spawnedItemId, out ItemRecord reloadedItem) &&
+                   reloadedItem.Placement == ItemPlacementKind.Tombstone, "Plugin-despawned item state lost across WAL replay");
+            Assert(hostReloaded.Database.Contracts.TryGetValue(createdContractId, out ContractRecord reloadedContract) &&
+                   reloadedContract.Completed, "Plugin contract completion lost across WAL replay");
+        }
+        // Verify custom IWalRecordHandler replay from the closed WAL journal
+        using (var scanWal = new WalJournal(worldDir, cfg.WalSegmentRotateBytes))
+        {
+            var replayDb = WorldDatabase.CreateDefault(cfg.WorldId);
+            var replayReceipts = new ReceiptCache(64, 1);
+            var replayEcon = new EconomyEngine(replayDb, scanWal, replayReceipts, false);
+            var replayWalTx = new WalTransactionService(replayDb, scanWal, replayReceipts, replayEcon);
+            var replayHandler = new SmokeCustomWalHandler();
+            replayWalTx.RegisterReplayHandler(replayHandler);
+            List<WalRecord> allWal = scanWal.OpenAndScan(0UL, out _);
+            for (int i = 0; i < allWal.Count; i++)
+                replayWalTx.TryReplayCustom(allWal[i]);
+            Assert(replayHandler.ReplayedCount >= 1 && replayHandler.LastNote == "wal-v4-ok",
+                "Custom IWalRecordHandler replay failed (count=" + replayHandler.ReplayedCount + ", note=" + replayHandler.LastNote + ")");
         }
     }
 }

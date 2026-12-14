@@ -10,6 +10,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\ServerContracts\SailwindCoop.Server.Contracts.csproj" />
     <Reference Include="LiteNetLib">
       <HintPath>..\libs\LiteNetLib.dll</HintPath>
       <Private>true</Private>

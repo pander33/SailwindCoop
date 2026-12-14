@@ -915,14 +915,16 @@ namespace SailwindCoop.Sync
             {
                 if (!ready.TryGetValue(msg.BoatIndex, out var batch))
                 {
-                    batch = BoatLocator.FindByIndex(msg.BoatIndex) == null ? null : new List<SailwindCoop.WorldServer.ItemRecord>();
+                    bool available = msg.Frame == CoordFrame.World ? CoordSpace.Ready : BoatLocator.FindByIndex(msg.BoatIndex) != null;
+                    batch = available ? new List<SailwindCoop.WorldServer.ItemRecord>() : null;
                     ready.Add(msg.BoatIndex, batch);
                 }
                 if (batch == null) continue;
                 batch.Add(new SailwindCoop.WorldServer.ItemRecord
                 {
                     ItemId = (uint)msg.InstanceId, PrefabIndex = msg.PrefabIndex, ItemRevision = msg.Revision,
-                    Placement = msg.Attached ? SailwindCoop.WorldServer.ItemPlacementKind.Fixture :
+                    Placement = msg.Frame == CoordFrame.World ? SailwindCoop.WorldServer.ItemPlacementKind.WorldShore :
+                        msg.Attached ? SailwindCoop.WorldServer.ItemPlacementKind.Fixture :
                         msg.CrateId > 0 ? SailwindCoop.WorldServer.ItemPlacementKind.Container : SailwindCoop.WorldServer.ItemPlacementKind.VesselDeck,
                     ParentItemId = (uint)msg.CrateId, LocalPos = msg.Pos, LocalRot = msg.Rot,
                     SceneKey = msg.CargoPort >= 0 ? "inv:" + (100 + msg.CargoPort) : "",
@@ -945,7 +947,7 @@ namespace SailwindCoop.Sync
                     return depth;
                 }
                 pair.Value.Sort((a, b) => Depth(a.ParentItemId).CompareTo(Depth(b.ParentItemId)));
-                ReconcileDedicatedBootstrapItemsInPlace(pair.Value, restoredBoat: pair.Key);
+                ReconcileDedicatedBootstrapItemsInPlace(pair.Value, restoredBoat: pair.Key, incremental: true);
                 foreach (var rec in pair.Value) _restoringItems.Remove((int)rec.ItemId);
                 restoredAny = true;
             }
@@ -956,10 +958,10 @@ namespace SailwindCoop.Sync
         internal void ReconcileDedicatedBootstrapItemsInPlace(
             IList<SailwindCoop.WorldServer.ItemRecord> bootstrapItems,
             IList<SailwindCoop.WorldServer.VesselRecord> bootstrapVessels = null,
-            Guid localPlayerId = default, ushort restoredBoat = 0)
+            Guid localPlayerId = default, ushort restoredBoat = 0, bool incremental = false)
         {
             if (!SessionGateway.IsDedicatedActive && _net.Role != Role.Client) return;
-            if (restoredBoat == 0)
+            if (!incremental)
             {
                 PrepareInPlaceRejoin();
                 _hostIds.Clear();
@@ -1007,7 +1009,7 @@ namespace SailwindCoop.Sync
             }
 
             int removedCached = 0;
-            if (restoredBoat == 0)
+            if (!incremental)
             {
                 PruneUnsharedItems();
                 removedCached = RemoveCachedItemsNotShared();
@@ -1090,7 +1092,7 @@ namespace SailwindCoop.Sync
                         int id = (int)rec.ItemId;
                         if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
                         {
-                            if (restoredBoat != 0 && live.Revision > rec.ItemRevision) continue;
+                            if (incremental && live.Revision > rec.ItemRevision) continue;
                             live.Revision = Math.Max(live.Revision, Math.Max(1u, rec.ItemRevision));
                             live.Gate.Clear();
                             if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item))
@@ -1204,7 +1206,7 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (restoredBoat != 0) return;
+            if (incremental) return;
             _baselineReady = true;
             _baselineCount = _items.Count;
             _baselineChangedAt = Time.unscaledTime - SettleSeconds;

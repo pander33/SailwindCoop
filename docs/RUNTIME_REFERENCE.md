@@ -767,6 +767,10 @@ Domain notes:
 
 ## WorldServer, dedicated mode, and Bubble Authority
 
+Dedicated starter and purchase placement uses the same port catalog. A surveyed pier keeps the player's shore pose separately from the hull pose. A custom starter berth without a shore pose places the player aboard. Server-provided berths use reserved system mod `0x53574550`, key 2, on the interactive channel for world join and live changes. Index zero begins a replacement list. Each entry carries three position floats and the two bollard names. Session teardown clears the list. The simulating client retries for six seconds while the docks load. Explicit unmooring cancels the retry. If no line is attached or held at timeout, the simulator lowers the anchor when available.
+
+Dedicated server item snapshots carry body-local positions on deck and real positions on shore. The server sends ownership after the snapshot. Leaders and members apply incremental snapshots through the restoration queue, which converts deck poses to hull space when the hull is ready.
+
 The dedicated panel reads and previews vessel operations through file RPC v1 under `logs/panel-rpc` beside the server configuration. The managed server handles the request on its tick thread. Offline reads replay the journal in memory. Offline writes hold the world lock. Crew mutation 35 records reversible changes and a bounded operation history. Only idle starter storage releases on login. Quarantine and trash require an explicit restore. See [the server guide](../Server/README-SERVER.md) for rollback.
 
 `SailwindCoop` runs both classic single-bubble P2P co-op and multi-ship **WorldServer + Bubble Authority** on the same codebase (`Protocol.Version = 138`, reserving `MsgType 173..199` for future expansion, assigning `200..222` and `254..255` to WorldServer/bubble messages, `223..228` to `SailwindCoop.ModApi`, `229..234` & `238..242` to dedicated/refit/fleet/house/sleep-warp sync, reserving `235..237` for `SailwindHeraldChat`, and keeping `243..253` unassigned with `250` asserted unknown in `ProtocolSmoke`).

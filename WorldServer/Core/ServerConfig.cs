@@ -374,12 +374,16 @@ namespace SailwindCoop.WorldServer
         public static int GetInt(Dictionary<string, object> map, string key, int fallback)
         {
             if (!map.TryGetValue(key, out object v) || v == null) return fallback;
+            if (v is int i) return i;
             if (v is long l)
             {
                 if (l > int.MaxValue) return int.MaxValue;
                 if (l < int.MinValue) return int.MinValue;
                 return (int)l;
             }
+            if (v is short s) return s;
+            if (v is ushort us) return us;
+            if (v is byte b) return b;
             if (v is double d && !double.IsNaN(d) && !double.IsInfinity(d))
             {
                 if (d >= int.MaxValue) return int.MaxValue;
@@ -393,6 +397,10 @@ namespace SailwindCoop.WorldServer
         {
             if (!map.TryGetValue(key, out object v) || v == null) return fallback;
             if (v is long l) return l;
+            if (v is int i) return i;
+            if (v is short s) return s;
+            if (v is ushort us) return us;
+            if (v is byte b) return b;
             if (v is double d && !double.IsNaN(d) && !double.IsInfinity(d))
             {
                 if (d >= long.MaxValue) return long.MaxValue;
@@ -499,6 +507,7 @@ namespace SailwindCoop.WorldServer
 #endif
         public bool EnableServerPlugins;
         public string ServerPluginsDirectory = "server_plugins";
+        public Dictionary<string, List<string>> ServerPluginPermissions = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
         public int ModApiMaxBytesPerMod = ModStateStore.DefaultMaxBytesPerMod;
         public int ModApiMaxTotalBytes = ModStateStore.DefaultMaxTotalBytes;
         /// <summary>When true, brand-new worlds seed real Sailwind starter boat sceneIndices and dock poses.</summary>
@@ -624,6 +633,17 @@ namespace SailwindCoop.WorldServer
             if (EnableServerPlugins != defaults.EnableServerPlugins) dict["EnableServerPlugins"] = EnableServerPlugins;
             if (!string.Equals(ServerPluginsDirectory ?? "server_plugins", defaults.ServerPluginsDirectory, StringComparison.Ordinal))
                 dict["ServerPluginsDirectory"] = string.IsNullOrWhiteSpace(ServerPluginsDirectory) ? "server_plugins" : ServerPluginsDirectory.Trim();
+            if (ServerPluginPermissions != null && ServerPluginPermissions.Count > 0)
+            {
+                var permOut = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in ServerPluginPermissions)
+                {
+                    if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+                        permOut[kv.Key.Trim()] = new List<string>(kv.Value);
+                }
+                if (permOut.Count > 0)
+                    dict["ServerPluginPermissions"] = permOut;
+            }
             if (ModApiMaxBytesPerMod != defaults.ModApiMaxBytesPerMod) dict["ModApiMaxBytesPerMod"] = ModApiMaxBytesPerMod;
             if (ModApiMaxTotalBytes != defaults.ModApiMaxTotalBytes) dict["ModApiMaxTotalBytes"] = ModApiMaxTotalBytes;
 
@@ -706,6 +726,27 @@ namespace SailwindCoop.WorldServer
             cfg.EnableServerPlugins = SimpleJson.GetBool(map, "EnableServerPlugins", cfg.EnableServerPlugins);
             string plugDir = SimpleJson.GetString(map, "ServerPluginsDirectory", cfg.ServerPluginsDirectory);
             cfg.ServerPluginsDirectory = string.IsNullOrWhiteSpace(plugDir) ? "server_plugins" : plugDir.Trim();
+            if (map.TryGetValue("ServerPluginPermissions", out object rawPerms) && rawPerms is Dictionary<string, object> permDict)
+            {
+                foreach (var kv in permDict)
+                {
+                    if (string.IsNullOrWhiteSpace(kv.Key)) continue;
+                    var perms = new List<string>();
+                    if (kv.Value is IEnumerable seq && !(kv.Value is string))
+                    {
+                        foreach (object item in seq)
+                        {
+                            if (item is string s && !string.IsNullOrWhiteSpace(s))
+                                perms.Add(s.Trim());
+                        }
+                    }
+                    else if (kv.Value is string single && !string.IsNullOrWhiteSpace(single))
+                    {
+                        perms.Add(single.Trim());
+                    }
+                    cfg.ServerPluginPermissions[kv.Key.Trim()] = perms;
+                }
+            }
             cfg.ModApiMaxBytesPerMod = Math.Max(65536, Math.Min(ModStateStore.DefaultMaxTotalBytes, SimpleJson.GetInt(map, "ModApiMaxBytesPerMod", cfg.ModApiMaxBytesPerMod)));
             cfg.ModApiMaxTotalBytes = Math.Max(65536, Math.Min(ModStateStore.DefaultMaxTotalBytes, SimpleJson.GetInt(map, "ModApiMaxTotalBytes", cfg.ModApiMaxTotalBytes)));
             cfg.UseRealStarterWorld = true;
@@ -808,6 +849,36 @@ namespace SailwindCoop.WorldServer
 
             Directory.CreateDirectory(worldDir);
             return LoadOrCreateFromFile(Path.Combine(worldDir, "server.config.json"), out _, defaultWorldDirectory: ".");
+        }
+
+        public bool TryGetPluginPermissionCap(string pluginGuid, out SailwindCoop.Server.Contracts.PluginPermission cap)
+        {
+            cap = SailwindCoop.Server.Contracts.PluginPermission.All;
+            if (ServerPluginPermissions == null || ServerPluginPermissions.Count == 0)
+                return false;
+            List<string> list = null;
+            if (!string.IsNullOrWhiteSpace(pluginGuid) && ServerPluginPermissions.TryGetValue(pluginGuid.Trim(), out List<string> specific))
+                list = specific;
+            else if (ServerPluginPermissions.TryGetValue("*", out List<string> wildcard))
+                list = wildcard;
+            if (list == null)
+                return false;
+
+            SailwindCoop.Server.Contracts.PluginPermission mask = SailwindCoop.Server.Contracts.PluginPermission.None;
+            for (int i = 0; i < list.Count; i++)
+            {
+                string raw = (list[i] ?? "").Trim();
+                if (raw.Length == 0) continue;
+                if (raw == "*" || string.Equals(raw, "All", StringComparison.OrdinalIgnoreCase))
+                {
+                    mask = SailwindCoop.Server.Contracts.PluginPermission.All;
+                    break;
+                }
+                if (Enum.TryParse(raw, ignoreCase: true, out SailwindCoop.Server.Contracts.PluginPermission flag))
+                    mask |= flag;
+            }
+            cap = mask;
+            return true;
         }
 
         public void Save(string path)

@@ -2,26 +2,81 @@
 
 [Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Authority & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md)
 
-This document defines the optional `ISailwindServerPlugin` SDK for the `.NET 10` dedicated daemon (`SailwindCoop.Server`), DoS/anti-dupe quotas and rate limiting, fault containment, and compliance with **Thunderstore** policies and [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1).
+This document defines the optional **Server Plugin API v4** (`SailwindCoop.Server.Contracts` — `IServerPlugin` / `ServerPluginBase`, recommended) and legacy v1–v3 (`ISailwindServerPlugin`) SDK for the `.NET 10` dedicated daemon (`SailwindCoop.Server`), DoS/anti-dupe quotas and rate limiting, fault containment, and compliance with **Thunderstore** policies and [Tools/scan-strings.ps1](../../Tools/scan-strings.ps1).
 
 ---
 
-## 1. Server Plugin Architecture (`ISailwindServerPlugin`)
+## 1. Server Plugin Architecture (`SailwindCoop.Server.Contracts` v4 & Legacy v1–v3)
 
 ### 1.1. Strict Isolation from the Client Plugin
 All dynamic assembly loading lives **exclusively** inside [Server/SailwindCoop.Server.csproj](../../Server/SailwindCoop.Server.csproj) (`HEADLESS_SERVER`, `.NET 10`) via [Server/Plugins/ServerPluginLoader.cs](../../Server/Plugins/ServerPluginLoader.cs). The `Server/` directory is removed from [SailwindCoop.csproj](../../SailwindCoop.csproj) (`<Compile Remove="Server\**\*.cs" />`).
 
-As a result, the client `SailwindCoop.dll` (both `Full` and `Thunderstore`) contains **zero** `AssemblyLoadContext` or `ServerPluginLoader` references; `WorldServer/Mods/ServerPluginContracts.cs` only declares pure contract interfaces.
+As a result, the client `SailwindCoop.dll` (both `Full` and `Thunderstore`) contains **zero** `AssemblyLoadContext` or `ServerPluginLoader` references; `ServerContracts/` and `WorldServer/Mods/ServerPluginContracts.cs` only declare pure contract types.
 
 ### 1.2. `server.config.json` Options (Disabled by Default)
 [ServerConfig.cs](../../WorldServer/Core/ServerConfig.cs) exposes top-level settings:
 - `"EnableServerPlugins": false` — plugins are off by default;
 - `"ServerPluginsDirectory": "server_plugins"` — folder resolved strictly under the server/world root (path traversal `..`, UNC paths, outside rooted paths, and reparse-point symlinks are rejected);
+- `"ServerPluginPermissions": { "<pluginGuid>|*": ["WorldRead", "CustomCommands", ...] }` — optional operator-side permission cap intersected with both `Metadata.RequestedPermissions` and the optional `<Plugin>.plugin.json` manifest;
 - `"ModApiMaxBytesPerMod"` / `"ModApiMaxTotalBytes"` — memory caps (default `2 MB` per mod and `15 MB` total in `ModStateStore`, clamped under the 16 MiB sidecar ceiling).
 
-Each `.dll` loads inside its own collectible `PluginLoadContext` (`AssemblyLoadContext`). Faults during initialization or hook invocation are isolated without bringing down the server process.
+Each `.dll` loads inside its own collectible `PluginLoadContext` (`AssemblyLoadContext`) that delegates `SailwindCoop.Server.Contracts`, `SailwindCoop.Server`, and `LiteNetLib` to the host context. V4 plugins support optional sidecar `<Plugin>.plugin.json` manifests, topological dependency ordering (`Metadata.Dependencies`), and two-phase lifecycle (`OnLoad` -> `OnStart` -> `OnStop`).
 
-### 1.3. `ISailwindServerPlugin` & `ISailwindServerContext` Contracts
+### 1.3. Recommended SDK: API v4 (`SailwindCoop.Server.Contracts`)
+
+Third-party `.NET 10` plugins should reference **only** `SailwindCoop.Server.Contracts.dll` (zero `SailwindCoop.Server` or `LiteNetLib` references) and subclass `ServerPluginBase`. A ready-to-build starter project lives in [Tools/ServerPluginTemplate/](../../Tools/ServerPluginTemplate/README.md) and the bundled reference plugin is [ServerPlugins/WorldMap/WorldMapServerPlugin.cs](../../ServerPlugins/WorldMap/WorldMapServerPlugin.cs).
+
+```csharp
+using SailwindCoop.Server.Contracts;
+
+public sealed class MyPlugin : ServerPluginBase
+{
+    public override PluginMetadata Metadata => new PluginMetadata
+    {
+        Guid = "com.example.myplugin",
+        DisplayName = "My Plugin",
+        Version = "1.0.0",
+        ApiVersion = PluginMetadata.CurrentApiVersion, // 4
+        RequestedPermissions = PluginPermission.WorldRead | PluginPermission.CustomCommands | PluginPermission.PanelRpc,
+    };
+
+    public override void OnLoad(IPluginContext ctx)
+    {
+        ctx.Commands.RegisterCommand("hello", (cmd, args) => "Hello from v4!");
+        ctx.Panel.RegisterStatusContributor("info", () => new Dictionary<string, object> { ["ok"] = true });
+    }
+
+    public override void OnStart(IPluginContext ctx)
+    {
+        ctx.Events.Subscribe<PeerJoinedEvent>(e => ctx.Logger.Info("Joined: " + e.Peer.PlayerName));
+        ctx.Scheduler.RunEvery(1000L, dt => { /* server-thread periodic work */ });
+    }
+}
+```
+
+Through `IPluginContext`, a v4 plugin receives capability-gated services (enforced by `PluginPermission` and server-thread affinity):
+1. **`Events` (`IServerEventBus`):** prioritized (`First`/`Normal`/`Last`/`Monitor`) subscriptions to `PeerAuthenticatingEvent`, `PeerJoinedEvent`, `PeerLeftEvent`, `EconomyOpValidatingEvent`, `EconomyOpCommittedEvent` (with `SourcePluginGuid`), `ItemOpValidatingEvent`, `ModStateWriteValidatingEvent`, `ModPacketRelayValidatingEvent`, `PlayerCrewChangedEvent`, `VesselSpawnPlanningEvent`, `VesselActionValidatingEvent`, `VesselLifecycleEvent`, `CrewActionValidatingEvent`, `SleepWarpValidatingEvent`, `BubbleTopologyChangedEvent`, `WorldDayChangedEvent`, `WorldPausedChangedEvent`, `CheckpointWrittenEvent`.
+2. **`World` (`IWorldQueryService`) & `Ports` (`IPortCatalogContract`):** read-only world/vessel/player/bubble/economy/item snapshots plus `RegisterCustomPort`/`RegisterCustomBerth`/`RegisterCustomAnchorage` (honored directly by `VesselSpawnService` alongside `world/port-berths.override.json`).
+3. **Mutations (`Economy`, `Items`, `Vessels`, `Control`, `Moderation`):** WAL-backed wallet & crew treasury adjustments, dynamic market price modifiers, contract creation/completion, item spawn/despawn/ownership, vessel spawn/rename/assign/store/restore/recover/sweep, pause/time/notice control, and kick/ban/unban/whitelist/admin operations.
+4. **`ModNet` (`IModNetworkService`) & `State` (`IModStateService`):** raw mod endpoints + typed request/response RPC (`RegisterRpcHandler`/`SendRpcRequest`) over `ModPacketReliable`, and `ServerPluginOnly` state writes. Active server endpoints are advertised to clients via reserved global key `(0x53574550u, 1)` so client mods can check `handle.HasServerEndpoint` and `handle.ServerEndpointSchemaVersion` without bumping `Protocol.Version`.
+5. **`Commands` (`ICommandRegistry`), `Panel` (`IPanelExtensionContract`), `Scheduler` (`ISchedulerContract`), `Storage` (`IPluginStorageService`), `Services` (`IPluginServiceRegistry`):** custom admin commands, `server.status.json` `plugins.<guid>` sections + `__panel_rpc` handlers, server-thread timers (`RunAfter`/`RunEvery`/`EnqueueMainThread`), confined JSON config & world sidecars, and typed inter-plugin service exchange.
+6. **Fault circuit breaker (`PluginFaultGuard`):** exceeding `50` exceptions in `5 s` suspends the offending plugin and automatically tears down its events, timers, commands, panel extensions, market modifiers, and mod endpoints (updating the client endpoint advertisement).
+
+Required dependencies must meet `MinVersion` (dotted numeric versions, with missing trailing parts treated as zero) at registration and must start before the dependent's `OnStart`. Failed plugins lose their port registrations, including overrides. The inspector lists all active ports with surveyed anchorages. Offline inspection includes file-based overrides. Runtime plugin ports are available while their plugin is running.
+
+Subscriptions to informational events require `WorldRead`. Mutable callbacks require the corresponding capability even at monitor priority.
+
+| Event | Required permission |
+| --- | --- |
+| Vessel planning and vessel action validation | `VesselMutate` |
+| Economy and item validation | `EconomyMutate` and `ItemMutate`, respectively |
+| State write and packet relay validation | `ModStateWrite` and `ModNetwork`, respectively |
+| Peer authentication | `Moderation` |
+| Crew actions and sleep warp validation | `WorldControl` |
+
+`SpawnItem` accepts `WorldShore` with an empty vessel ID, or `VesselDeck` and `Fixture` with an active vessel ID. Deck and fixture poses are body-local. Container and player placements require parent or holder data outside this API.
+
+### 1.4. Legacy Compatibility: API v1–v3 (`ISailwindServerPlugin`)
 
 ```csharp
 namespace SailwindCoop.WorldServer

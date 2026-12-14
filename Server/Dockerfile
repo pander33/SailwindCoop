@@ -11,6 +11,7 @@ COPY libs/ libs/
 COPY Net/ Net/
 COPY Sync/ Sync/
 COPY WorldServer/ WorldServer/
+COPY ServerContracts/ ServerContracts/
 COPY Server/ Server/
 COPY ServerPlugins/ ServerPlugins/
 COPY LICENSE ./
@@ -18,7 +19,7 @@ COPY LICENSE ./
 RUN rm -rf Server/bin Server/obj \
     && dotnet publish Server/SailwindCoop.Server.csproj -c Release -o /app/publish --no-self-contained -p:PublishTrimmed=false \
     && mkdir -p /app/publish/server_plugins /tmp/worldmap-plugin \
-    && dotnet build ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj -c Release -p:SailwindServerDllPath=/app/publish/SailwindCoop.Server.dll -p:OutDir=/tmp/worldmap-plugin/ -p:SkipServerBinCopy=true --nologo -v quiet \
+    && dotnet build ServerPlugins/WorldMap/SailwindWorldMap.ServerPlugin.csproj -c Release -p:SailwindServerContractsDllPath=/app/publish/SailwindCoop.Server.Contracts.dll -p:OutDir=/tmp/worldmap-plugin/ -p:SkipServerBinCopy=true --nologo -v quiet \
     && cp /tmp/worldmap-plugin/SailwindWorldMap.ServerPlugin.dll /app/publish/server_plugins/SailwindWorldMap.ServerPlugin.dll \
     && rm -rf /tmp/worldmap-plugin
 

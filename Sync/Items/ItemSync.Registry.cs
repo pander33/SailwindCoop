@@ -184,7 +184,8 @@ namespace SailwindCoop.Sync
 
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (msg.IsBaselineItem && msg.IsSnapshot && msg.Frame == CoordFrame.Boat && msg.BoatIndex != 0 &&
+            if (msg.IsBaselineItem && msg.IsSnapshot &&
+                ((msg.Frame == CoordFrame.Boat && msg.BoatIndex != 0) || (msg.Frame == CoordFrame.World && msg.BoatIndex == 0)) &&
                 msg.Kind == (byte)NetObjKind.Item && msg.InstanceId > 0 && fromPeer != null &&
                 SessionGateway.IsServerPushInDedicated(_net, fromPeer))
             {

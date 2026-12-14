@@ -342,7 +342,7 @@ namespace SailwindCoop.WorldServer
             receipt = null;
             var deltasOut = new List<ModStateDeltaEntry>();
             emittedDeltas = deltasOut;
-            if (msg == null || msg.ModId == 0u || msg.ModId == SystemPeerDirectoryModId)
+            if (msg == null || msg.ModId == 0u || msg.ModId == SystemPeerDirectoryModId || msg.ModId == WorldServerHost.SystemServerEndpointsModId)
             {
                 receipt = MakeReceipt(msg?.ClientRequestGuid ?? Guid.Empty, OperationReceiptStatus.Rejected, "Invalid ModId.");
                 return false;

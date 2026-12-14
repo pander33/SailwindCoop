@@ -2649,7 +2649,7 @@ internal static partial class Program
         DateTime pluginUtc = File.GetLastWriteTimeUtc(pluginPath);
         string newestFile = null;
         DateTime newestUtc = DateTime.MinValue;
-        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar", "Voice", "WorldServer" })
+        foreach (string folder in new[] { "Net", "Sync", "Runtime", "Avatar", "Voice", "WorldServer", "ServerContracts" })
         {
             string dir = Path.Combine(repoDir, folder);
             if (!Directory.Exists(dir)) continue;

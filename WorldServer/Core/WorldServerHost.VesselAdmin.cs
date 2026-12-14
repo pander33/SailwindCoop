@@ -20,38 +20,6 @@ namespace SailwindCoop.WorldServer
         internal static Row AdminError(string error) => new Row { ["error"] = error };
         private static string Field(Row r, string key) => SimpleJson.GetString(r, key, "");
 
-        private static void BackupBeforeUpgrade(string world)
-        {
-            string target = world.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
-                ".before-v6-" + Guid.NewGuid().ToString("N");
-            Directory.CreateDirectory(target);
-            void Copy(string dir, string dest)
-            {
-                foreach (string file in Directory.GetFiles(dir))
-                {
-                    if (dir == world && !new[] { "current.manifest", "previous.manifest", "template.save" }.Contains(Path.GetFileName(file))) continue;
-                    if (Path.GetFileName(file) == "world.lock" || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
-                    string copy = Path.Combine(dest, Path.GetFileName(file));
-                    File.Copy(file, copy);
-                    using (var hash = SHA256.Create())
-                    using (var a = File.OpenRead(file))
-                    using (var b = File.OpenRead(copy))
-                        if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b))) throw new IOException("Backup verification failed");
-                }
-                foreach (string child in Directory.GetDirectories(dir))
-                {
-                    if (dir == world && Path.GetFileName(child) != "generations" && Path.GetFileName(child) != "operations") continue;
-                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
-                    string next = Path.Combine(dest, Path.GetFileName(child));
-                    Directory.CreateDirectory(next);
-                    Copy(child, next);
-                }
-            }
-            Copy(world, target);
-            if (!CheckpointWriter.TryLoadLatestValidReadOnly(target, out _, out _, out _))
-                throw new InvalidDataException("Pre-upgrade checkpoint verification failed");
-        }
-
         internal static Row OfflineVesselAdmin(string world, ServerConfig cfg, Row request)
         {
             if (!Directory.Exists(world)) return AdminError("missingWorld");
@@ -73,13 +41,42 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private readonly Dictionary<string, Func<Row, Row>> _customPanelRpcHandlers =
+            new Dictionary<string, Func<Row, Row>>(StringComparer.OrdinalIgnoreCase);
+
+        internal void RegisterPanelRpcHandler(string actionName, Func<Row, Row> handler)
+        {
+            if (string.IsNullOrWhiteSpace(actionName) || handler == null) return;
+            _customPanelRpcHandlers[actionName.Trim()] = handler;
+        }
+
+        internal void UnregisterPanelRpcHandler(string actionName)
+        {
+            if (string.IsNullOrWhiteSpace(actionName)) return;
+            _customPanelRpcHandlers.Remove(actionName.Trim());
+        }
+
+        internal Row RunPanelRpc(Row request)
+        {
+            if (_draining) return AdminError("busy");
+            string action = Field(request, "action");
+            if (!string.IsNullOrEmpty(action) && _customPanelRpcHandlers.TryGetValue(action, out Func<Row, Row> custom))
+            {
+                try { return custom(request) ?? new Row { ["ok"] = true }; }
+                catch (Exception ex) { return AdminError(ex.Message ?? "failed"); }
+            }
+            return VesselAdmin(Database, this, request);
+        }
+
         internal Row RunVesselAdmin(Row request) => _draining ? AdminError("busy") : VesselAdmin(Database, this, request);
 
-        // Only ports with surveyed water-side anchorage poses in VesselSpawnService.
-        private static bool HasAnchorage(int port) => VesselSpawnService.HasSurveyedAnchorage(port);
+        // Only ports with surveyed or plugin-registered water-side anchorage poses.
+        private static bool HasAnchorage(PortCatalogService ports, int port)
+            => ports != null ? ports.HasSurveyedAnchorage(port) : VesselSpawnService.HasSurveyedAnchorage(port);
 
-        private static Row VesselAdmin(WorldDatabase db, WorldServerHost host, Row req)
+        private static Row VesselAdmin(WorldDatabase db, WorldServerHost host, Row req, PortCatalogService portCatalogOverride = null)
         {
+            PortCatalogService ports = host?.Ports ?? portCatalogOverride;
             string mode = Field(req, "mode"), action = Field(req, "action"), note = Field(req, "note");
             string op = Field(req, "operationId"), expected = Field(req, "fingerprint");
             if (mode == "apply" || mode == "operation")
@@ -92,6 +89,12 @@ namespace SailwindCoop.WorldServer
             }
             string Player(Guid id) => db.Players.TryGetValue(id, out var p) ? p.Name : "";
             object Coord(float f) => IsFinite(f) ? (object)f : null;
+            bool IsRemote(Vector3 pos)
+            {
+                bool found = ports != null ? ports.FindNearestPort(pos, out _, out float distance)
+                    : WorldPortCatalog.FindNearestPort(pos, out _, out distance);
+                return !found || distance > 130000;
+            }
             Row Summary(VesselRecord v) => new Row
             {
                 ["id"] = v.VesselId.ToString("N"), ["boat"] = v.BoatIndex,
@@ -102,7 +105,7 @@ namespace SailwindCoop.WorldServer
                 ["x"] = Coord(v.RealPos.x), ["y"] = Coord(v.RealPos.y), ["z"] = Coord(v.RealPos.z),
                 ["damage"] = Coord(v.HullDamage), ["water"] = Coord(v.WaterLevel), ["moorings"] = v.Moorings.Count,
                 ["outlier"] = !IsFinite(v.RealPos.x) || !IsFinite(v.RealPos.y) || !IsFinite(v.RealPos.z) ||
-                    !IsFinite(v.Rot) || Math.Abs(v.RealPos.y) > 1000 || !WorldPortCatalog.FindNearestPort(v.RealPos, out _, out float distance) || distance > 130000,
+                    !IsFinite(v.Rot) || Math.Abs(v.RealPos.y) > 1000 || IsRemote(v.RealPos),
                 ["clone"] = v.BoatIndex >= WorldDatabase.FirstClonedBoatIndex
             };
             if (mode == "list")
@@ -121,7 +124,7 @@ namespace SailwindCoop.WorldServer
                     if (count++ >= offset && rows.Count < 50) rows.Add(row);
                 }
                 return new Row { ["rows"] = rows, ["total"] = count, ["world"] = db.WorldId,
-                    ["ports"] = WorldPortCatalog.Ports.Where(p => HasAnchorage(p.PortIndex)).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList() };
+                    ["ports"] = (ports?.GetAllPorts() ?? WorldPortCatalog.Ports).Where(p => HasAnchorage(ports, p.PortIndex)).Select(p => new Row { ["id"] = p.PortIndex, ["name"] = p.Name }).ToList() };
             }
             if ((mode != "preview" && mode != "apply") || note.Length > 240 ||
                 !Guid.TryParse(Field(req, "id"), out Guid id) || !db.Vessels.TryGetValue(id, out var vessel)) return AdminError("invalid");
@@ -220,7 +223,7 @@ namespace SailwindCoop.WorldServer
             Vector3 berth = Vector3.zero;
             if (move)
             {
-                if (!HasAnchorage(portId) || !WorldPortCatalog.TryGetPort(portId, out var port)) blocked.Add("port");
+                if (!HasAnchorage(ports, portId) || !(ports != null ? ports.TryGetPort(portId, out var port) : WorldPortCatalog.TryGetPort(portId, out port))) blocked.Add("port");
                 else
                 {
                     float clearance = VesselSpawnService.GetHullAnchorageClearance(vessel.PrefabIndex);
@@ -229,7 +232,8 @@ namespace SailwindCoop.WorldServer
                         port.PortIndex,
                         clearance,
                         out _,
-                        excludeVesselId: id);
+                        excludeVesselId: id,
+                        portCatalog: ports);
                     foreach (var other in db.Vessels.Values)
                     {
                         if (other.IsStored || other.VesselId == id) continue;
@@ -277,7 +281,7 @@ namespace SailwindCoop.WorldServer
                 fingerprint = Convert.ToBase64String(hash.ComputeHash(Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(signature, false))));
             if (mode == "preview")
                 return new Row { ["vessel"] = Summary(vessel), ["blocked"] = blocked.Distinct().ToArray(),
-                    ["portName"] = WorldPortCatalog.TryGetPort(portId, out var selectedPort) ? selectedPort.Name : "—",
+                    ["portName"] = (ports != null ? ports.TryGetPort(portId, out var selectedPort) : WorldPortCatalog.TryGetPort(portId, out selectedPort)) ? selectedPort.Name : "—",
                     ["incomingMoorings"] = incoming, ["outgoingMoorings"] = outgoing,
                     ["items"] = items.Count, ["foreign"] = foreign, ["missions"] = missions, ["last"] = last,
                     ["aboard"] = aboard.Distinct().ToArray(), ["offline"] = offline, ["fingerprint"] = fingerprint };
@@ -342,6 +346,8 @@ namespace SailwindCoop.WorldServer
             {
                 StepClustering(CurrentLogicMs(), forceRun: true);
                 BroadcastCrewRosterToAllPlaying();
+                string lifecycleKind = v.IsStored ? "stored" : (action == "restore" ? "restored" : (action == "recover" ? "recovered" : action));
+                PublishVesselLifecycleEvent(lifecycleKind, v);
             }
         }
 

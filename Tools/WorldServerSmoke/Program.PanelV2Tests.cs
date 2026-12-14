@@ -177,28 +177,67 @@ internal static partial class Program
         protected override Assembly Load(AssemblyName assemblyName) => null;
     }
 
-    private sealed class Wave2MockWorld : ISailwindServerContext, ISailwindServerCrewRegistrar, ISailwindServerWorldView, IServerModStateAccessor
+    private sealed class Wave2MockWorld :
+        SailwindCoop.Server.Contracts.IPluginContext,
+        SailwindCoop.Server.Contracts.IWorldQueryService,
+        SailwindCoop.Server.Contracts.IModStateService,
+        SailwindCoop.Server.Contracts.IPluginStorageService,
+        SailwindCoop.Server.Contracts.IModNetworkService,
+        SailwindCoop.Server.Contracts.ICommandRegistry,
+        SailwindCoop.Server.Contracts.IPanelExtensionContract,
+        SailwindCoop.Server.Contracts.ISchedulerContract,
+        SailwindCoop.Server.Contracts.IServerEventBus,
+        SailwindCoop.Server.Contracts.IPluginLogger
     {
         private readonly string _dataDir;
-        public ISailwindServerCrewObserver RegisteredCrewObserver { get; private set; }
+        public Action<SailwindCoop.Server.Contracts.PlayerCrewChangedEvent> CrewHandler { get; private set; }
+        public Func<string, string, string> WorldMapCommand { get; private set; }
+        public Action ScheduledTick { get; private set; }
+
+        public SailwindCoop.Server.Contracts.PluginMetadata Metadata { get; } = new SailwindCoop.Server.Contracts.PluginMetadata
+        {
+            Guid = "com.sailwind.worldmap",
+            DisplayName = "WorldMap Mock",
+            Version = "2.3.0",
+            ApiVersion = 4,
+            RequestedPermissions = SailwindCoop.Server.Contracts.PluginPermission.All,
+        };
+        public SailwindCoop.Server.Contracts.PluginPermission GrantedPermissions => SailwindCoop.Server.Contracts.PluginPermission.All;
+        public bool HasPermission(SailwindCoop.Server.Contracts.PluginPermission p) => true;
+        public SailwindCoop.Server.Contracts.IPluginLogger Logger => this;
+        public SailwindCoop.Server.Contracts.IServerEventBus Events => this;
+        public SailwindCoop.Server.Contracts.IPluginServiceRegistry Services => null;
+        public SailwindCoop.Server.Contracts.IWorldQueryService World => this;
+        public SailwindCoop.Server.Contracts.IPortCatalogContract Ports => null;
+        public SailwindCoop.Server.Contracts.IEconomyMutationService EconomyOps => null;
+        SailwindCoop.Server.Contracts.IEconomyMutationService SailwindCoop.Server.Contracts.IPluginContext.Economy => null;
+        SailwindCoop.Server.Contracts.IItemMutationService SailwindCoop.Server.Contracts.IPluginContext.Items => null;
+        SailwindCoop.Server.Contracts.IVesselMutationService SailwindCoop.Server.Contracts.IPluginContext.Vessels => null;
+        public SailwindCoop.Server.Contracts.IWorldControlService Control => null;
+        public SailwindCoop.Server.Contracts.IModerationService Moderation => null;
+        public SailwindCoop.Server.Contracts.IModNetworkService ModNet => this;
+        public SailwindCoop.Server.Contracts.IModStateService State => this;
+        public SailwindCoop.Server.Contracts.ICommandRegistry Commands => this;
+        public SailwindCoop.Server.Contracts.IPanelExtensionContract Panel => this;
+        public SailwindCoop.Server.Contracts.ISchedulerContract Scheduler => this;
+        public SailwindCoop.Server.Contracts.IPluginStorageService Storage => this;
+
         public long CurrentServerTick { get; set; } = 100;
         public int GameDay { get; set; } = 5;
         public float TimeOfDay { get; set; } = 12.0f;
         public string WorldId { get; set; } = "wave2-test-world";
-        public IServerModStateAccessor State => this;
-        public ISailwindServerWorldView World => this;
 
         public bool ThrowMissingMethodOnGetItems { get; set; }
         public ulong EconomyRevision { get; set; } = 1;
         public bool IsPaused { get; set; }
         public int StartRegion { get; set; }
         public bool IsSingleCrewMode { get; set; }
-        public List<VesselWorldSnapshot> Vessels { get; } = new List<VesselWorldSnapshot>();
-        public List<PlayerWorldSnapshot> Players { get; } = new List<PlayerWorldSnapshot>();
-        public List<BubbleWorldSnapshot> Bubbles { get; } = new List<BubbleWorldSnapshot>();
-        public List<ItemWorldSnapshot> Items { get; } = new List<ItemWorldSnapshot>();
+        public List<SailwindCoop.Server.Contracts.VesselSnapshot> Vessels { get; } = new List<SailwindCoop.Server.Contracts.VesselSnapshot>();
+        public List<SailwindCoop.Server.Contracts.PlayerSnapshot> Players { get; } = new List<SailwindCoop.Server.Contracts.PlayerSnapshot>();
+        public List<SailwindCoop.Server.Contracts.BubbleSnapshot> Bubbles { get; } = new List<SailwindCoop.Server.Contracts.BubbleSnapshot>();
+        public List<SailwindCoop.Server.Contracts.ItemSnapshot> Items { get; } = new List<SailwindCoop.Server.Contracts.ItemSnapshot>();
         public Dictionary<Guid, Guid> VesselOwners { get; } = new Dictionary<Guid, Guid>();
-        public EconomyWorldSnapshot Economy { get; set; } = new EconomyWorldSnapshot { EconomyRevision = 1 };
+        public SailwindCoop.Server.Contracts.EconomySnapshot Economy { get; set; } = new SailwindCoop.Server.Contracts.EconomySnapshot { EconomyRevision = 1 };
         public List<string> Warnings { get; } = new List<string>();
 
         public Wave2MockWorld(string dataDir)
@@ -207,37 +246,55 @@ internal static partial class Program
             Directory.CreateDirectory(dataDir);
         }
 
-        public string GetPluginDataDirectory() => _dataDir;
-        public IReadOnlyList<VesselWorldSnapshot> GetVessels() => Vessels;
-        public IReadOnlyList<PlayerWorldSnapshot> GetPlayers(bool includeOffline = true) => Players;
-        public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles() => Bubbles;
-        public EconomyWorldSnapshot GetEconomySnapshot() => Economy;
-        public IReadOnlyList<ItemWorldSnapshot> GetItems(bool includeTombstones = false)
+        public string GetDataDirectory() => _dataDir;
+        public bool TryReadSidecar(string key, out byte[] payload) { payload = null; return false; }
+        public void WriteSidecar(string key, byte[] payload) { }
+        public Dictionary<string, object> LoadJsonConfig(string fileName) => new Dictionary<string, object>();
+        public void SaveJsonConfig(string fileName, Dictionary<string, object> data) { }
+        public void RegisterRpcHandler(string modGuid, ushort schemaVersion, ushort requestMessageId, Func<SailwindCoop.Server.Contracts.PeerSnapshot, byte[], byte[]> handler) { }
+        public void SendRpcRequest(uint targetNetId, uint modId, ushort messageId, byte[] requestPayload, Action<byte[]> onResponse, long timeoutMs = 5000L) { }
+        public IReadOnlyList<SailwindCoop.Server.Contracts.VesselSnapshot> GetVessels() => Vessels;
+        public IReadOnlyList<SailwindCoop.Server.Contracts.PlayerSnapshot> GetPlayers(bool includeOffline = true) => Players;
+        public IReadOnlyList<SailwindCoop.Server.Contracts.BubbleSnapshot> GetActiveBubbles() => Bubbles;
+        public SailwindCoop.Server.Contracts.EconomySnapshot GetEconomySnapshot() => Economy;
+        public IReadOnlyList<SailwindCoop.Server.Contracts.ItemSnapshot> GetItems(bool includeTombstones = false)
         {
             if (ThrowMissingMethodOnGetItems)
-                throw new MissingMethodException("Method not found: ISailwindServerWorldView.GetItems");
+                throw new MissingMethodException("Method not found: IWorldQueryService.GetItems");
             return Items;
         }
-        public bool TryGetItem(uint itemId, out ItemWorldSnapshot item) { item = null; return false; }
-        public IReadOnlyList<ItemWorldSnapshot> GetNearbyItems(Guid playerId, float radiusMeters = 15f) => Array.Empty<ItemWorldSnapshot>();
-        public void RegisterModEndpoint(string modGuid, ushort schemaVersion, IServerModEndpoint handler) { }
-        public void RegisterCrewObserver(ISailwindServerCrewObserver observer) => RegisteredCrewObserver = observer;
-        public void SendModPacketToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true) { }
-        public void BroadcastModPacket(uint modId, ushort messageId, byte[] payload, bool reliable = true, uint bubbleId = 0u) { }
-        public IReadOnlyList<PeerSessionSnapshot> GetOnlinePeers() => Array.Empty<PeerSessionSnapshot>();
-        public bool TryGetPeerByNetId(uint netId, out PeerSessionSnapshot peer) { peer = null; return false; }
+        public bool TryGetItem(uint itemId, out SailwindCoop.Server.Contracts.ItemSnapshot item) { item = null; return false; }
+        public IReadOnlyList<SailwindCoop.Server.Contracts.ItemSnapshot> GetNearbyItems(Guid playerId, float radiusMeters = 15f) => Array.Empty<SailwindCoop.Server.Contracts.ItemSnapshot>();
+        public uint ComputeModId(string modGuid) => ModIdHasher.ComputeModId(modGuid);
+        public void RegisterEndpoint(string modGuid, ushort schemaVersion, SailwindCoop.Server.Contracts.IServerModEndpointV4 handler) { }
+        public void SendToPeer(uint targetNetId, uint modId, ushort messageId, byte[] payload, bool reliable = true) { }
+        public void Broadcast(uint modId, ushort messageId, byte[] payload, bool reliable = true, uint bubbleId = 0u) { }
+        public IReadOnlyList<SailwindCoop.Server.Contracts.PeerSnapshot> GetOnlinePeers() => Array.Empty<SailwindCoop.Server.Contracts.PeerSnapshot>();
+        public bool TryGetPeerByNetId(uint netId, out SailwindCoop.Server.Contracts.PeerSnapshot peer) { peer = null; return false; }
         public bool TryGetVesselOwnerCrew(Guid vesselId, out Guid crewId) => VesselOwners.TryGetValue(vesselId, out crewId);
         public bool IsPlayerInVesselCrew(Guid vesselId, Guid playerId) => false;
-        public void KickPeer(uint netId, string reason) { }
-        public void BanPlayer(Guid playerId, string reason) { }
-        public void LogInfo(string message) { }
-        public void LogWarning(string message) => Warnings.Add(message ?? "");
+        public void Info(string message) { }
+        public void Warning(string message) => Warnings.Add(message ?? "");
+        public void Error(string message) => Warnings.Add(message ?? "");
         public bool TryGetGlobal(uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
         public bool TryGetVessel(Guid vesselId, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
         public bool TryGetItem(uint itemId, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
         public bool TryGetPlayer(Guid playerId, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
         public bool TryGetScene(string sceneKey, uint modId, ushort keyId, out byte[] value, out uint revision) { value = null; revision = 0; return false; }
-        public bool TryWriteState(uint modId, ModStateScope scope, ushort keyId, Guid entityGuid, uint entityUInt, string sceneKey, byte[] value, ModVisibility visibility, ModWritePolicy writePolicy, bool persistent, bool delete, out uint newRevision) { newRevision = 0; return false; }
+        public bool TryWriteState(uint modId, SailwindCoop.Server.Contracts.ContractModStateScope scope, ushort keyId, Guid entityGuid, uint entityUInt, string sceneKey, byte[] value, SailwindCoop.Server.Contracts.ContractModVisibility visibility, SailwindCoop.Server.Contracts.ContractModWritePolicy writePolicy, bool persistent, bool delete, out uint newRevision) { newRevision = 0; return false; }
+        public void RegisterCommand(string name, Func<string, string, string> execute, string usage = "", string description = "", params string[] aliases) { if (name == "worldmap") WorldMapCommand = execute; }
+        public void RegisterStatusContributor(string sectionKey, Func<Dictionary<string, object>> buildSection) { }
+        public void RegisterRpcAction(string actionName, Func<Dictionary<string, object>, Dictionary<string, object>> handler) { }
+        public IDisposable RunAfter(long delayMs, Action callback) => new DummyDisp();
+        public IDisposable RunEvery(long intervalMs, Action callback) { ScheduledTick = callback; return new DummyDisp(); }
+        public IDisposable RunEvery(long intervalMs, Action<double> callbackWithDeltaSeconds) { ScheduledTick = () => callbackWithDeltaSeconds?.Invoke(intervalMs / 1000.0); return new DummyDisp(); }
+        public bool EnqueueMainThread(Action callback) { callback?.Invoke(); return true; }
+        public IDisposable Subscribe<TEvent>(Action<TEvent> handler, SailwindCoop.Server.Contracts.ContractEventPriority priority = SailwindCoop.Server.Contracts.ContractEventPriority.Normal)
+        {
+            if (handler is Action<SailwindCoop.Server.Contracts.PlayerCrewChangedEvent> ch) CrewHandler = ch;
+            return new DummyDisp();
+        }
+        private sealed class DummyDisp : IDisposable { public void Dispose() { } }
     }
 
     private static string BuildWorldMapPluginForWave2Smoke(string tempRoot)
@@ -271,7 +328,7 @@ internal static partial class Program
         psi.ArgumentList.Add(csproj);
         psi.ArgumentList.Add("-c");
         psi.ArgumentList.Add("Release");
-        psi.ArgumentList.Add("-p:SailwindServerDllPath=" + typeof(WorldServerHost).Assembly.Location);
+        psi.ArgumentList.Add("-p:SailwindServerContractsDllPath=" + typeof(SailwindCoop.Server.Contracts.IServerPlugin).Assembly.Location);
         psi.ArgumentList.Add("-p:OutDir=" + outDir.Replace('\\', '/') + "/");
         psi.ArgumentList.Add("-p:SkipServerBinCopy=true");
         psi.ArgumentList.Add("--nologo");
@@ -295,10 +352,20 @@ internal static partial class Program
         try
         {
             Assembly pluginAsm = alc.LoadFromAssemblyPath(pluginDll);
+            // Verify migrated v4 plugin has zero references to SailwindCoop.Server or LiteNetLib
+            foreach (AssemblyName refAsm in pluginAsm.GetReferencedAssemblies())
+            {
+                Assert(!string.Equals(refAsm.Name, "SailwindCoop.Server", StringComparison.OrdinalIgnoreCase) &&
+                       !string.Equals(refAsm.Name, "LiteNetLib", StringComparison.OrdinalIgnoreCase),
+                    "Migrated v4 WorldMapServerPlugin must only reference SailwindCoop.Server.Contracts, found: " + refAsm.Name);
+            }
+
             Type pluginType = pluginAsm.GetType("SailwindWorldMap.ServerPlugin.WorldMapServerPlugin");
             Assert(pluginType != null, "WorldMapServerPlugin type not found");
+            MethodInfo tickMethod = pluginType.GetMethod("OnServerTick", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert(tickMethod != null, "WorldMapServerPlugin.OnServerTick helper not found");
 
-            // 1. Verify API v3 cargo aggregation (8-hop crate walk, cycle protection, belt/hand exclusion, contract tags) + tracks + crew events
+            // 1. Verify v4 cargo aggregation (8-hop crate walk, cycle protection, belt/hand exclusion, contract tags) + tracks + crew events
             string dataDir = Path.Combine(tempRoot, "wave2-map-data");
             var world = new Wave2MockWorld(dataDir);
             Guid vessel1 = Guid.NewGuid();
@@ -307,16 +374,16 @@ internal static partial class Program
             Guid player1 = Guid.NewGuid();
 
             world.VesselOwners[vessel1] = crew1;
-            world.Vessels.Add(new VesselWorldSnapshot { VesselId = vessel1, BoatIndex = 1, HullName = "Dhow", X = 0f, Z = 0f });
-            world.Vessels.Add(new VesselWorldSnapshot { VesselId = vessel2, BoatIndex = 2, HullName = "Cog", X = 500f, Z = 500f });
-            world.Players.Add(new PlayerWorldSnapshot { PlayerId = player1, Name = "Sinbad" });
-            world.Economy = new EconomyWorldSnapshot
+            world.Vessels.Add(new SailwindCoop.Server.Contracts.VesselSnapshot { VesselId = vessel1, BoatIndex = 1, HullName = "Dhow", X = 0f, Z = 0f });
+            world.Vessels.Add(new SailwindCoop.Server.Contracts.VesselSnapshot { VesselId = vessel2, BoatIndex = 2, HullName = "Cog", X = 500f, Z = 500f });
+            world.Players.Add(new SailwindCoop.Server.Contracts.PlayerSnapshot { PlayerId = player1, Name = "Sinbad" });
+            world.Economy = new SailwindCoop.Server.Contracts.EconomySnapshot
             {
                 EconomyRevision = 10,
-                Crews = new[] { new CrewWorldSnapshot { CrewId = crew1, Name = "Red Sails", MemberCount = 1, OwnedVesselIds = new[] { vessel1 } } },
+                Crews = new[] { new SailwindCoop.Server.Contracts.CrewSnapshot { CrewId = crew1, Name = "Red Sails", MemberCount = 1, OwnedVesselIds = new[] { vessel1 } } },
                 ActiveContracts = new[]
                 {
-                    new ContractWorldSnapshot
+                    new SailwindCoop.Server.Contracts.ContractSnapshot
                     {
                         ContractId = Guid.NewGuid(),
                         OriginPortId = 0,
@@ -330,49 +397,38 @@ internal static partial class Program
             };
 
             // Deck crate + contract gem item inside
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 10, PrefabIndex = 500, Placement = ItemPlacementKind.VesselDeck, VesselId = vessel1, BoatIndex = 1 });
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 11, PrefabIndex = 20, Placement = ItemPlacementKind.Container, ParentItemId = 10 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 10, PrefabIndex = 500, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.VesselDeck, VesselId = vessel1, BoatIndex = 1 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 11, PrefabIndex = 20, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 10 });
             // Chain depth exactly 8 -> included; chain depth 9 -> excluded
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 100, PrefabIndex = 500, Placement = ItemPlacementKind.VesselDeck, VesselId = vessel1, BoatIndex = 1 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 100, PrefabIndex = 500, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.VesselDeck, VesselId = vessel1, BoatIndex = 1 });
             for (uint d = 1; d <= 8; d++)
             {
-                world.Items.Add(new ItemWorldSnapshot { ItemId = 100u + d, PrefabIndex = 28, Placement = ItemPlacementKind.Container, ParentItemId = 100u + d - 1u });
+                world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 100u + d, PrefabIndex = 28, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 100u + d - 1u });
             }
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 109, PrefabIndex = 29, Placement = ItemPlacementKind.Container, ParentItemId = 108 }); // depth 9 -> ignored
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 109, PrefabIndex = 29, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 108 }); // depth 9 -> ignored
             // Cycle items -> must safely terminate without throwing/looping
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 200, PrefabIndex = 21, Placement = ItemPlacementKind.Container, ParentItemId = 201 });
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 201, PrefabIndex = 21, Placement = ItemPlacementKind.Container, ParentItemId = 200 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 200, PrefabIndex = 21, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 201 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 201, PrefabIndex = 21, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 200 });
             // Personal inventory items -> must never be exported
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 300, PrefabIndex = 22, Placement = ItemPlacementKind.PlayerBelt, HolderPlayerId = player1 });
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 301, PrefabIndex = 23, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = player1 });
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 302, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 301 });
-            // Simulate live WorldServerHost.BuildItemSnapshot: container in player's hand standing on vessel1 carries HolderPlayerId=player1 and VesselId=vessel1
-            world.Items.Add(new ItemWorldSnapshot { ItemId = 303, PrefabIndex = 12, Placement = ItemPlacementKind.Container, ParentItemId = 301, VesselId = vessel1, BoatIndex = 1, HolderPlayerId = player1 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 300, PrefabIndex = 22, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.PlayerBelt, HolderPlayerId = player1 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 301, PrefabIndex = 23, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.PlayerHand, HolderPlayerId = player1 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 302, PrefabIndex = 10, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 301 });
+            world.Items.Add(new SailwindCoop.Server.Contracts.ItemSnapshot { ItemId = 303, PrefabIndex = 12, Placement = SailwindCoop.Server.Contracts.ContractItemPlacementKind.Container, ParentItemId = 301, VesselId = vessel1, BoatIndex = 1, HolderPlayerId = player1 });
 
-            // Verify exported API metadata contains zero API v3 types on public types/interfaces
-            foreach (Type exportedType in pluginType.Assembly.GetExportedTypes())
-            {
-                foreach (Type iface in exportedType.GetInterfaces())
-                {
-                    Assert(iface != typeof(ISailwindServerCrewObserver) && iface != typeof(ISailwindServerCrewRegistrar),
-                        "Exported plugin type must not directly implement API v3 interface: " + iface.Name);
-                }
-            }
+            var plugin = (SailwindCoop.Server.Contracts.IServerPlugin)Activator.CreateInstance(pluginType);
+            Assert(plugin.Metadata.ApiVersion == 4, "WorldMapServerPlugin must target API v4");
+            plugin.OnLoad(world);
+            plugin.OnStart(world);
 
-            var plugin = (ISailwindServerPlugin)Activator.CreateInstance(pluginType);
-            Assert(plugin.TargetServerPluginApiVersion == 2, "Must stay on TargetServerPluginApiVersion=2 for backwards compat");
-            plugin.Initialize(world);
-
-            Assert(world.RegisteredCrewObserver != null, "Plugin must register crew observer via ISailwindServerCrewRegistrar");
-            world.RegisteredCrewObserver.OnPlayerCrewChanged(new PlayerCrewChangedContext
+            Assert(world.CrewHandler != null, "Plugin must subscribe to PlayerCrewChangedEvent on EventBus");
+            world.CrewHandler(new SailwindCoop.Server.Contracts.PlayerCrewChangedEvent
             {
                 PlayerId = player1,
                 PreviousCrewId = Guid.Empty,
                 NewCrewId = crew1,
                 Reason = "join",
             });
-            // Verify pre-captured names survive reset_player even when live lookup is gone
-            world.RegisteredCrewObserver.OnPlayerCrewChanged(new PlayerCrewChangedContext
+            world.CrewHandler(new SailwindCoop.Server.Contracts.PlayerCrewChangedEvent
             {
                 PlayerId = Guid.NewGuid(),
                 PlayerName = "DepartedSailor",
@@ -388,21 +444,20 @@ internal static partial class Program
 
             // Jitter < 120m must NOT record a second point
             world.Vessels[0].X = 60f;
-            plugin.OnServerTick(101, 2.5);
+            tickMethod.Invoke(plugin, new object[] { 101L, 2.5 });
 
             // Real movement >= 120m records point 2 (seg = 0)
             world.Vessels[0].X = 280f;
-            plugin.OnServerTick(102, 2.5);
+            tickMethod.Invoke(plugin, new object[] { 102L, 2.5 });
 
             // Teleport > 8000m records point 3 with segBreak = 1, and vessel2 removed -> pruned from tracks.json
             world.Vessels[0].X = 12500f;
             world.Vessels.RemoveAt(1);
-            plugin.OnServerTick(103, 5.5);
+            tickMethod.Invoke(plugin, new object[] { 103L, 5.5 });
 
-            // Flush via console & shutdown
-            var flushCmd = new AdminCommandContext { Command = "worldmap", Arguments = "flush" };
-            Assert(plugin.OnConsoleOrAdminCommand(flushCmd), "Expected worldmap flush command to succeed");
-            plugin.Shutdown();
+            // Flush via registered command & stop
+            Assert(world.WorldMapCommand != null && world.WorldMapCommand("worldmap", "flush").Contains("flushed"), "Expected worldmap flush command to succeed");
+            plugin.OnStop();
 
             string ecoJson = File.ReadAllText(Path.Combine(dataDir, "economy.json"));
             using (JsonDocument ecoDoc = JsonDocument.Parse(ecoJson))
@@ -412,7 +467,6 @@ internal static partial class Program
                 JsonElement cargoMap = root.GetProperty("vesselCargo");
                 JsonElement v1Cargo = cargoMap.GetProperty(vessel1.ToString("N"));
                 Assert(v1Cargo.GetProperty("contractCount").GetInt32() == 1, "Expected 1 contract item (Gems)");
-                // Items inside v1: #10 (500), #11 (20), #100 (500), #101..#108 (28 x8) = 11 items total (#109 depth 9 & belt/hand/cycle excluded)
                 Assert(v1Cargo.GetProperty("totalItems").GetInt32() == 11,
                     "Expected 11 valid vessel cargo items, got " + v1Cargo.GetProperty("totalItems").GetInt32());
 
@@ -451,35 +505,37 @@ internal static partial class Program
             var pruneWorld = new Wave2MockWorld(pruneDataDir);
             for (int k = 1; k <= 64; k++)
             {
-                pruneWorld.Vessels.Add(new VesselWorldSnapshot { VesselId = Guid.NewGuid(), BoatIndex = (ushort)k, HullName = "Boat" + k, X = k * 1000f, Z = 0f });
+                pruneWorld.Vessels.Add(new SailwindCoop.Server.Contracts.VesselSnapshot { VesselId = Guid.NewGuid(), BoatIndex = (ushort)k, HullName = "Boat" + k, X = k * 1000f, Z = 0f });
             }
-            var prunePlugin = (ISailwindServerPlugin)Activator.CreateInstance(pluginType);
-            prunePlugin.Initialize(pruneWorld);
+            var prunePlugin = (SailwindCoop.Server.Contracts.IServerPlugin)Activator.CreateInstance(pluginType);
+            prunePlugin.OnLoad(pruneWorld);
+            prunePlugin.OnStart(pruneWorld);
             pruneWorld.Vessels.RemoveAt(0);
             Guid boat65 = Guid.NewGuid();
-            pruneWorld.Vessels.Add(new VesselWorldSnapshot { VesselId = boat65, BoatIndex = 65, HullName = "Boat65", X = 99999f, Z = 0f });
+            pruneWorld.Vessels.Add(new SailwindCoop.Server.Contracts.VesselSnapshot { VesselId = boat65, BoatIndex = 65, HullName = "Boat65", X = 99999f, Z = 0f });
             pruneWorld.TimeOfDay = float.NaN;
             File.WriteAllText(Path.Combine(pruneDataDir, "viewer.lease"), "active");
-            prunePlugin.OnServerTick(10, 35.0);
-            prunePlugin.Shutdown();
+            tickMethod.Invoke(prunePlugin, new object[] { 10L, 35.0 });
+            prunePlugin.OnStop();
             string pruneTracks = File.ReadAllText(Path.Combine(pruneDataDir, "tracks.json"));
             Assert(pruneTracks.IndexOf(boat65.ToString("N"), StringComparison.OrdinalIgnoreCase) >= 0,
                 "Expected newly spawned vessel #65 to recycle freed track slot when old vessel removed");
 
-            // 2. Verify API v2 ABI compatibility fallback when GetItems throws MissingMethodException
+            // 2. Verify graceful fallback when GetItems throws MissingMethodException
             string v2DataDir = Path.Combine(tempRoot, "wave2-v2compat-data");
             var v2World = new Wave2MockWorld(v2DataDir) { ThrowMissingMethodOnGetItems = true };
-            v2World.Vessels.Add(new VesselWorldSnapshot { VesselId = Guid.NewGuid(), BoatIndex = 1, HullName = "Dhow" });
-            var v2Plugin = (ISailwindServerPlugin)Activator.CreateInstance(pluginType);
-            v2Plugin.Initialize(v2World);
+            v2World.Vessels.Add(new SailwindCoop.Server.Contracts.VesselSnapshot { VesselId = Guid.NewGuid(), BoatIndex = 1, HullName = "Dhow" });
+            var v2Plugin = (SailwindCoop.Server.Contracts.IServerPlugin)Activator.CreateInstance(pluginType);
+            v2Plugin.OnLoad(v2World);
+            v2Plugin.OnStart(v2World);
             v2World.EconomyRevision = 2;
             File.WriteAllText(Path.Combine(v2DataDir, "viewer.lease"), "active");
-            v2Plugin.OnServerTick(1, 6.0);
-            v2Plugin.Shutdown();
+            tickMethod.Invoke(v2Plugin, new object[] { 1L, 6.0 });
+            v2Plugin.OnStop();
 
-            Assert(v2World.Warnings.Count >= 1, "Expected one-time API v2 GetItems fallback warning");
-            Assert(File.Exists(Path.Combine(v2DataDir, "positions.json")), "positions.json should still emit cleanly on API v2");
-            Assert(File.Exists(Path.Combine(v2DataDir, "economy.json")), "economy.json should still emit cleanly on API v2");
+            Assert(v2World.Warnings.Count >= 1, "Expected one-time GetItems fallback warning");
+            Assert(File.Exists(Path.Combine(v2DataDir, "positions.json")), "positions.json should still emit cleanly on fallback");
+            Assert(File.Exists(Path.Combine(v2DataDir, "economy.json")), "economy.json should still emit cleanly on fallback");
         }
         finally
         {

@@ -3,6 +3,8 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Runtime.Loader;
+using System.Text;
+using SailwindCoop.Server.Contracts;
 using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Server
@@ -11,18 +13,21 @@ namespace SailwindCoop.Server
     {
         private readonly AssemblyDependencyResolver _resolver;
         private readonly string _hostAssemblyName;
+        private readonly string _contractsAssemblyName;
 
         public PluginLoadContext(string pluginPath)
             : base(name: Path.GetFileNameWithoutExtension(pluginPath), isCollectible: true)
         {
             _resolver = new AssemblyDependencyResolver(pluginPath);
             _hostAssemblyName = typeof(WorldServerHost).Assembly.GetName().Name;
+            _contractsAssemblyName = typeof(IServerPlugin).Assembly.GetName().Name;
         }
 
         protected override Assembly Load(AssemblyName assemblyName)
         {
             if (assemblyName == null) return null;
-            if (string.Equals(assemblyName.Name, _hostAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+            if (string.Equals(assemblyName.Name, _contractsAssemblyName, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(assemblyName.Name, _hostAssemblyName, StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(assemblyName.Name, "LiteNetLib", StringComparison.OrdinalIgnoreCase))
             {
                 return null;
@@ -66,8 +71,34 @@ namespace SailwindCoop.Server
         }
     }
 
+    internal sealed class PluginAlcLease : IDisposable
+    {
+        private LoadedAlcHandle _shared;
+        public PluginAlcLease(LoadedAlcHandle shared)
+        {
+            _shared = shared;
+            _shared.AddRef();
+        }
+        public void Dispose()
+        {
+            LoadedAlcHandle h = _shared;
+            _shared = null;
+            h?.Dispose();
+        }
+    }
+
+    internal sealed class DiscoveredV4Candidate
+    {
+        public IServerPlugin Plugin;
+        public IDisposable Lease;
+        public string FileName = "";
+        public PluginPermission? ManifestPermissionCap;
+        public List<string> RequiredDependencies = new List<string>();
+    }
+
     /// <summary>
-    /// Isolated .NET 10 assembly loader for ISailwindServerPlugin extensions.
+    /// Isolated .NET 10 assembly loader supporting both API v4 (<see cref="IServerPlugin"/>)
+    /// and legacy API v1-v3 (<see cref="ISailwindServerPlugin"/>) extensions.
     /// Compiled only inside SailwindCoop.Server (never included in client SailwindCoop.dll).
     /// </summary>
     public sealed class ServerPluginLoader : IDisposable
@@ -91,6 +122,9 @@ namespace SailwindCoop.Server
             Array.Sort(dlls, StringComparer.OrdinalIgnoreCase);
 
             int loadedNow = 0;
+            var discoveredV4 = new List<DiscoveredV4Candidate>();
+            var scanHandles = new List<LoadedAlcHandle>();
+
             for (int i = 0; i < dlls.Length; i++)
             {
                 string dllPath = Path.GetFullPath(dlls[i]);
@@ -112,6 +146,8 @@ namespace SailwindCoop.Server
                     continue;
                 }
 
+                PluginPermission? manifestPermCap = TryReadManifestPermissions(dllPath, log);
+
                 PluginLoadContext alc = null;
                 LoadedAlcHandle sharedHandle = null;
                 bool registeredAny = false;
@@ -119,53 +155,73 @@ namespace SailwindCoop.Server
                 {
                     alc = new PluginLoadContext(dllPath);
                     Assembly asm = alc.LoadFromAssemblyPath(dllPath);
-                    Type[] types;
-                    try
-                    {
-                        types = asm.GetExportedTypes();
-                    }
-                    catch (System.Reflection.ReflectionTypeLoadException rtle)
-                    {
-                        Type[] raw = rtle.Types;
-                        var valid = new List<Type>(raw != null ? raw.Length : 0);
-                        if (raw != null)
-                        {
-                            for (int ti = 0; ti < raw.Length; ti++)
-                            {
-                                if (raw[ti] != null && raw[ti].IsPublic)
-                                    valid.Add(raw[ti]);
-                            }
-                        }
-                        types = valid.ToArray();
-                    }
+                    Type[] types = GetExportedTypesSafe(asm);
                     sharedHandle = new LoadedAlcHandle(alc);
 
                     for (int t = 0; t < types.Length; t++)
                     {
                         Type candidate = types[t];
                         if (candidate.IsAbstract || candidate.IsInterface) continue;
-                        if (!typeof(ISailwindServerPlugin).IsAssignableFrom(candidate)) continue;
 
-                        if (!(Activator.CreateInstance(candidate) is ISailwindServerPlugin plugin))
-                            continue;
-
-                        sharedHandle.AddRef();
-                        try
+                        if (typeof(IServerPlugin).IsAssignableFrom(candidate))
                         {
-                            host.RegisterServerPlugin(plugin, sharedHandle);
+                            if (!(Activator.CreateInstance(candidate) is IServerPlugin v4Plugin))
+                                continue;
+
                             if (!registeredAny)
                             {
-                                sharedHandle.AddRef(); // Reserve loader handle ref so Dispose order stays safe
-                                _handles.Add(sharedHandle);
+                                // Hold a temporary scan ref until LoadFromConfig finishes registering v4 plugins.
+                                // If all v4 plugins in this DLL are skipped or fail, releasing the scan ref unloads the ALC immediately.
+                                sharedHandle.AddRef();
+                                scanHandles.Add(sharedHandle);
                                 registeredAny = true;
                             }
-                            loadedNow++;
-                            LoadedCount++;
+                            var lease = new PluginAlcLease(sharedHandle);
+
+                            var depGuids = new List<string>();
+                            PluginDependencySpec[] deps = v4Plugin.Metadata?.Dependencies;
+                            if (deps != null)
+                            {
+                                for (int d = 0; d < deps.Length; d++)
+                                {
+                                    if (deps[d] != null && !deps[d].Optional && !string.IsNullOrWhiteSpace(deps[d].Guid))
+                                        depGuids.Add(deps[d].Guid.Trim());
+                                }
+                            }
+                            discoveredV4.Add(new DiscoveredV4Candidate
+                            {
+                                Plugin = v4Plugin,
+                                Lease = lease,
+                                FileName = fileName,
+                                ManifestPermissionCap = manifestPermCap,
+                                RequiredDependencies = depGuids,
+                            });
+                            continue;
                         }
-                        catch
+
+                        if (typeof(ISailwindServerPlugin).IsAssignableFrom(candidate))
                         {
-                            sharedHandle.Dispose();
-                            throw;
+                            if (!(Activator.CreateInstance(candidate) is ISailwindServerPlugin plugin))
+                                continue;
+
+                            var legacyLease = new PluginAlcLease(sharedHandle);
+                            try
+                            {
+                                host.RegisterServerPlugin(plugin, legacyLease);
+                                if (!registeredAny)
+                                {
+                                    sharedHandle.AddRef();
+                                    _handles.Add(sharedHandle);
+                                    registeredAny = true;
+                                }
+                                loadedNow++;
+                                LoadedCount++;
+                            }
+                            catch
+                            {
+                                legacyLease.Dispose();
+                                throw;
+                            }
                         }
                     }
 
@@ -184,7 +240,170 @@ namespace SailwindCoop.Server
                 }
             }
 
+            if (discoveredV4.Count > 0)
+            {
+                var preloadedGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                host.CollectActiveV4PluginGuids(preloadedGuids);
+                List<DiscoveredV4Candidate> ordered = TopologicalSortV4(discoveredV4, preloadedGuids, log);
+                var loadedGuids = new HashSet<string>(preloadedGuids, StringComparer.OrdinalIgnoreCase);
+                for (int i = 0; i < ordered.Count; i++)
+                {
+                    DiscoveredV4Candidate c = ordered[i];
+                    bool missingDep = false;
+                    for (int d = 0; d < c.RequiredDependencies.Count; d++)
+                    {
+                        if (!loadedGuids.Contains(c.RequiredDependencies[d]))
+                        {
+                            log?.Invoke("[ServerPluginLoader] Skipping v4 plugin \"" + c.FileName + "\": required dependency \"" + c.RequiredDependencies[d] + "\" is missing or failed to load.");
+                            c.Lease.Dispose();
+                            missingDep = true;
+                            break;
+                        }
+                    }
+                    if (missingDep) continue;
+                    try
+                    {
+                        host.RegisterServerPluginV4(c.Plugin, c.ManifestPermissionCap, c.Lease, startImmediately: false);
+                        string g = c.Plugin.Metadata?.Guid;
+                        if (!string.IsNullOrWhiteSpace(g)) loadedGuids.Add(g.Trim());
+                    }
+                    catch (Exception ex)
+                    {
+                        log?.Invoke("[ServerPluginLoader] Failed to initialize v4 plugin \"" + c.FileName + "\": " + ex.Message);
+                        c.Lease.Dispose();
+                    }
+                }
+                host.StartPendingV4Plugins();
+                foreach (var candidate in ordered)
+                {
+                    if (!host.IsV4Started(candidate.Plugin)) continue;
+                    loadedNow++;
+                    LoadedCount++;
+                }
+            }
+
+            // Release temporary scan references; surviving v4 plugins own their own PluginAlcLease.
+            for (int i = 0; i < scanHandles.Count; i++)
+                scanHandles[i].Dispose();
+
             return loadedNow;
+        }
+
+        private static Type[] GetExportedTypesSafe(Assembly asm)
+        {
+            try
+            {
+                return asm.GetExportedTypes();
+            }
+            catch (ReflectionTypeLoadException rtle)
+            {
+                Type[] raw = rtle.Types;
+                var valid = new List<Type>(raw != null ? raw.Length : 0);
+                if (raw != null)
+                {
+                    for (int ti = 0; ti < raw.Length; ti++)
+                    {
+                        if (raw[ti] != null && raw[ti].IsPublic)
+                            valid.Add(raw[ti]);
+                    }
+                }
+                return valid.ToArray();
+            }
+        }
+
+        private static List<DiscoveredV4Candidate> TopologicalSortV4(List<DiscoveredV4Candidate> items, HashSet<string> preloadedGuids, Action<string> log)
+        {
+            var byGuid = new Dictionary<string, DiscoveredV4Candidate>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < items.Count; i++)
+            {
+                string g = items[i].Plugin.Metadata?.Guid ?? "";
+                if (!string.IsNullOrWhiteSpace(g))
+                    byGuid[g.Trim()] = items[i];
+            }
+
+            var result = new List<DiscoveredV4Candidate>(items.Count);
+            var visited = new HashSet<DiscoveredV4Candidate>();
+            var visiting = new HashSet<DiscoveredV4Candidate>();
+
+                var cyclic = new HashSet<DiscoveredV4Candidate>();
+
+                bool Visit(DiscoveredV4Candidate node)
+                {
+                    if (visited.Contains(node)) return !cyclic.Contains(node);
+                    if (!visiting.Add(node))
+                    {
+                        log?.Invoke("[ServerPluginLoader] Cyclic dependency detected involving " + (node.Plugin.Metadata?.Guid ?? node.FileName));
+                        cyclic.Add(node);
+                        return false;
+                    }
+                    bool ok = true;
+                    for (int d = 0; d < node.RequiredDependencies.Count; d++)
+                    {
+                        string depGuid = node.RequiredDependencies[d];
+                        if (byGuid.TryGetValue(depGuid, out DiscoveredV4Candidate dep))
+                        {
+                            if (!Visit(dep)) ok = false;
+                        }
+                        else if (preloadedGuids != null && preloadedGuids.Contains(depGuid))
+                        {
+                            continue;
+                        }
+                        else
+                        {
+                            log?.Invoke("[ServerPluginLoader] Warning: plugin " + (node.Plugin.Metadata?.Guid ?? node.FileName) + " missing required dependency " + depGuid);
+                            ok = false;
+                        }
+                    }
+                    visiting.Remove(node);
+                    visited.Add(node);
+                    if (ok)
+                        result.Add(node);
+                    else
+                    {
+                        cyclic.Add(node);
+                        node.Lease.Dispose();
+                    }
+                    return ok;
+                }
+
+                for (int i = 0; i < items.Count; i++)
+                    Visit(items[i]);
+
+                return result;
+        }
+
+        private static PluginPermission? TryReadManifestPermissions(string dllPath, Action<string> log)
+        {
+            try
+            {
+                string manifestPath = Path.ChangeExtension(dllPath, ".plugin.json");
+                if (!File.Exists(manifestPath))
+                    return null;
+                if ((File.GetAttributes(manifestPath) & FileAttributes.ReparsePoint) != 0)
+                    return null;
+                Dictionary<string, object> obj = SimpleJson.ParseObject(File.ReadAllText(manifestPath, Encoding.UTF8));
+                if (!obj.TryGetValue("permissions", out object permsObj) || !(permsObj is List<object> list))
+                    return null;
+                PluginPermission mask = PluginPermission.None;
+                for (int i = 0; i < list.Count; i++)
+                {
+                    string name = (Convert.ToString(list[i]) ?? "").Trim();
+                    if (name.Length == 0) continue;
+                    if (name == "*" || string.Equals(name, "All", StringComparison.OrdinalIgnoreCase))
+                    {
+                        mask = PluginPermission.All;
+                        break;
+                    }
+                    if (Enum.TryParse(name, ignoreCase: true, out PluginPermission flag))
+                        mask |= flag;
+                }
+                return mask;
+            }
+            catch (Exception ex)
+            {
+                log?.Invoke("[ServerPluginLoader] Ignored invalid manifest for " + Path.GetFileName(dllPath) + ": " + ex.Message);
+                return null;
+            }
         }
 
         internal static string ResolveConfinedDirectory(string baseRootDir, string configuredDir, Action<string> log)

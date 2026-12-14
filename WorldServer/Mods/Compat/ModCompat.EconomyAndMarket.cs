@@ -1,0 +1,658 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class ServerModCompatCoordinator
+    {
+        private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomicEvents) == 0 || msg.Entries == null)
+                return false;
+            if (msg.Entries.Length > 512) return false;
+
+            if (msg.Full)
+            {
+                if (_economicEventsRevision > 0 && msg.Revision <= _economicEventsRevision) return false;
+                _economicEvents.Clear();
+            }
+            else
+            {
+                if (msg.BaseRevision != _economicEventsRevision || msg.Revision <= _economicEventsRevision) return false;
+            }
+
+            for (int i = 0; i < msg.Entries.Length; i++)
+            {
+                EconomicEventEntry e = msg.Entries[i];
+                if (e.Event < 0) _economicEvents.Remove(e.Port);
+                else if (_economicEvents.Count < 512 || _economicEvents.ContainsKey(e.Port))
+                    _economicEvents[e.Port] = e;
+            }
+            _economicEventsRevision = Math.Max(msg.Revision, _economicEventsRevision + 1u);
+            _compatEconomyRevision++;
+            SaveEconomicEvents();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.EconomicEvents, msg);
+            return true;
+        }
+
+
+        private bool HandleFinancedCargo(FinancedCargoMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
+                msg.InstanceIds == null || msg.InstanceIds.Length > MaxEntriesPerMap)
+                return false;
+
+            _hasFinancedCargo = true;
+            _financedEnabled = msg.Enabled;
+            _financedInstanceIds = (int[])msg.InstanceIds.Clone();
+            SaveFinancedCargo();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.EconomyOverhaul, msg);
+            return true;
+        }
+
+        private bool HandleOfficeState(OfficeStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
+                msg.Data == null || msg.Data.Length > OfficeStateMsg.MaxBytes)
+                return false;
+
+            _officeData = (byte[])msg.Data.Clone();
+            SaveOfficeState();
+            Broadcast(transport, peers, sender.NetId, ModFeatures.EconomyOverhaul, msg);
+            return true;
+        }
+
+        private bool HandleEconomyState(EconomyStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            ModFeatures feature = msg.VanillaStock ? ModFeatures.None : ModFeatures.SharedMarkets;
+            if (!sender.IsBubbleLeader || (feature != ModFeatures.None && (sender.ModFeatures & feature) == 0))
+                return false;
+
+            bool transitionEoToVanilla = false;
+            if (msg.VanillaStock)
+            {
+                if (msg.HasDemand) return false;
+                if (!IsEconomyAuthoritySender(sender)) return false;
+                if (_hasMarket && !_marketVanillaStock)
+                {
+                    bool anyEoPeer = false;
+                    if (peers != null)
+                    {
+                        for (int i = 0; i < peers.Count; i++)
+                            if (peers[i] != null && peers[i].IsPlaying && (peers[i].ModFeatures & ModFeatures.SharedMarkets) != 0)
+                            {
+                                anyEoPeer = true;
+                                break;
+                            }
+                    }
+                    if (anyEoPeer) return false;
+                    transitionEoToVanilla = true;
+                }
+            }
+            else if (!IsEconomyAuthoritySender(sender))
+            {
+                return false;
+            }
+
+            if (!ValidateEconomyStateMsg(msg)) return false;
+            if (msg.HasFx && !IsValidPositiveRates(msg.Rates)) return false;
+            if (msg.MarketRevision != _marketRevision)
+            {
+                transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, BuildMarketSnapshotMsg(0u));
+                return false;
+            }
+
+            if (transitionEoToVanilla)
+            {
+                _marketVanillaStock = true;
+                _marketHasDemand = false;
+                _marketEvents = Array.Empty<MarketEvent>();
+                _marketBasis = Array.Empty<double>();
+                _marketSmooth = Array.Empty<double>();
+                _marketCloses = Array.Empty<double>();
+            }
+
+            _hasMarket = true;
+            if (!msg.VanillaStock || _marketPorts.Count == 0)
+                _marketVanillaStock = msg.VanillaStock;
+
+            if (msg.HasFx)
+            {
+                _marketHasFx = true;
+                _marketFxDay = msg.FxDay;
+                UpdateMarketRates((double[])msg.Rates.Clone());
+                _marketBasis = (double[])(msg.Basis ?? Array.Empty<double>()).Clone();
+                _marketSmooth = (double[])(msg.Smooth ?? Array.Empty<double>()).Clone();
+                _marketCloses = (double[])(msg.Closes ?? Array.Empty<double>()).Clone();
+            }
+
+            if (msg.HasDemand)
+            {
+                _marketHasDemand = true;
+                _marketEvents = (MarketEvent[])(msg.Events ?? Array.Empty<MarketEvent>()).Clone();
+            }
+
+            if (msg.Ports != null)
+            {
+                for (int i = 0; i < msg.Ports.Length; i++)
+                {
+                    MarketPort p = msg.Ports[i];
+                    if (_marketPorts.Count >= EconomyStateMsg.MaxPorts && !_marketPorts.ContainsKey(p.Port))
+                        continue;
+                    _quotes[p.Port] = new PortQuotes { MinimumRevision = _marketRevision + 1 };
+                    _marketPorts[p.Port] = new MarketPort
+                    {
+                        Port = p.Port,
+                        Bonus = p.Bonus,
+                        Supply = (float[])(p.Supply ?? Array.Empty<float>()).Clone(),
+                    };
+                }
+            }
+
+            msg.MarketRevision = ++_marketRevision;
+            _compatEconomyRevision++;
+            SaveMarket();
+            Broadcast(transport, peers, 0u, feature, msg);
+            return true;
+        }
+
+        private bool HandleEconomyDelta(EconomyDeltaMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
+            if (!isVanilla && (sender.ModFeatures & ModFeatures.SharedMarkets) == 0) return false;
+            if (isVanilla && !_hasMarket) return false;
+            if (isVanilla && ((msg.Cargo != null && msg.Cargo.Length > 0) || (msg.Shops != null && msg.Shops.Length > 0)))
+                return false;
+            if (msg.Changes == null || msg.Changes.Length > EconomyStateMsg.MaxPorts * 4) return false;
+            if (!AreDoublesFinite(msg.Cargo) || !AreDoublesFinite(msg.Shops) || !AreDoublesFinite(msg.Rates))
+                return false;
+            if ((msg.Cargo != null && msg.Cargo.Length > 4) || (msg.Shops != null && msg.Shops.Length > 4))
+                return false;
+            for (int i = 0; i < msg.Changes.Length; i++)
+                if (!IsFinite(msg.Changes[i].Delta)) return false;
+
+            // Validate post-addition FX rates before mutating state so Usable(rates) never breaks.
+            double[] candidateRates = null;
+            bool applyRates = _marketHasFx && msg.Rates != null && msg.Rates.Length > 0;
+            if (applyRates)
+            {
+                if (_marketRates.Length != msg.Rates.Length) return false;
+                candidateRates = new double[_marketRates.Length];
+                for (int i = 0; i < _marketRates.Length; i++)
+                {
+                    double nextRate = _marketRates[i] + msg.Rates[i];
+                    if (!IsFinite(nextRate) || nextRate <= 0.0001) return false;
+                    candidateRates[i] = nextRate;
+                }
+            }
+
+            // Validate cumulative supply sums atomically before committing.
+            var stagedSupply = new Dictionary<short, float[]>();
+            var touched = new HashSet<short>();
+            for (int i = 0; i < msg.Changes.Length; i++)
+            {
+                MarketChange ch = msg.Changes[i];
+                if (ch.Good < 0 || ch.Good >= EconomyStateMsg.MaxGoods) continue;
+                if (!stagedSupply.TryGetValue(ch.Port, out float[] supply))
+                {
+                    if (!_marketPorts.TryGetValue(ch.Port, out MarketPort existingPort) || existingPort.Supply == null)
+                        continue;
+                    supply = (float[])existingPort.Supply.Clone();
+                    stagedSupply[ch.Port] = supply;
+                }
+                if (ch.Good < supply.Length)
+                {
+                    float nextSupply = supply[ch.Good] + ch.Delta;
+                    if (!IsFinite(nextSupply)) return false;
+                    supply[ch.Good] = nextSupply;
+                    touched.Add(ch.Port);
+                }
+            }
+
+            if (msg.Cargo != null)
+            {
+                for (int i = 0; i < msg.Cargo.Length && i < 4; i++)
+                {
+                    double v = _marketFxCargo[i] + msg.Cargo[i];
+                    if (!IsFinite(v)) return false;
+                }
+            }
+            if (msg.Shops != null)
+            {
+                for (int i = 0; i < msg.Shops.Length && i < 4; i++)
+                {
+                    double v = _marketFxShops[i] + msg.Shops[i];
+                    if (!IsFinite(v)) return false;
+                }
+            }
+
+            foreach (short p in touched)
+            {
+                MarketPort port = _marketPorts[p];
+                _quotes[p] = new PortQuotes { MinimumRevision = _marketRevision + 1 };
+                port.Supply = stagedSupply[p];
+                _marketPorts[p] = port;
+            }
+            if (candidateRates != null)
+                UpdateMarketRates(candidateRates);
+            if (msg.Cargo != null)
+                for (int i = 0; i < msg.Cargo.Length && i < 4; i++)
+                    _marketFxCargo[i] += msg.Cargo[i];
+            if (msg.Shops != null)
+                for (int i = 0; i < msg.Shops.Length && i < 4; i++)
+                    _marketFxShops[i] += msg.Shops[i];
+
+            if (touched.Count > 0 || candidateRates != null ||
+                (msg.Cargo != null && msg.Cargo.Length > 0) ||
+                (msg.Shops != null && msg.Shops.Length > 0))
+            {
+                _hasMarket = true;
+                _compatEconomyRevision++;
+                SaveMarket();
+            }
+
+            var updatedPorts = new List<MarketPort>(touched.Count);
+            foreach (short p in touched)
+                if (_marketPorts.TryGetValue(p, out MarketPort port))
+                    updatedPorts.Add(CloneMarketPort(port));
+            if (updatedPorts.Count > 0 || candidateRates != null)
+                _marketRevision++;
+
+            if (transport != null && sender.SessionId != 0u)
+            {
+                var ack = new EconomyStateMsg
+                {
+                    AckSeq = msg.Seq,
+                    MarketRevision = _marketRevision,
+                    VanillaStock = isVanilla,
+                    HasFx = _marketHasFx && candidateRates != null,
+                    FxDay = _marketFxDay,
+                    Rates = _marketHasFx ? (double[])_marketRates.Clone() : Array.Empty<double>(),
+                    Basis = _marketHasFx ? (double[])_marketBasis.Clone() : Array.Empty<double>(),
+                    Smooth = _marketHasFx ? (double[])_marketSmooth.Clone() : Array.Empty<double>(),
+                    Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
+                    Ports = updatedPorts.ToArray(),
+                };
+                transport.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, ack);
+            }
+
+            if (updatedPorts.Count > 0 || candidateRates != null)
+            {
+                var relay = new EconomyStateMsg
+                {
+                    AckSeq = 0u,
+                    MarketRevision = _marketRevision,
+                    VanillaStock = isVanilla,
+                    HasFx = _marketHasFx && candidateRates != null,
+                    FxDay = _marketFxDay,
+                    Rates = _marketHasFx ? (double[])_marketRates.Clone() : Array.Empty<double>(),
+                    Basis = _marketHasFx ? (double[])_marketBasis.Clone() : Array.Empty<double>(),
+                    Smooth = _marketHasFx ? (double[])_marketSmooth.Clone() : Array.Empty<double>(),
+                    Closes = _marketHasFx ? (double[])_marketCloses.Clone() : Array.Empty<double>(),
+                    Ports = updatedPorts.ToArray(),
+                };
+                Broadcast(transport, peers, sender.NetId, isVanilla ? ModFeatures.None : ModFeatures.SharedMarkets, relay);
+            }
+
+            if (!isVanilla &&
+                ((msg.Cargo != null && msg.Cargo.Length > 0) ||
+                 (msg.Shops != null && msg.Shops.Length > 0)))
+            {
+                ForwardFxPressureToEconomyAuthority(transport, peers, sender, msg.Cargo, msg.Shops);
+            }
+            return true;
+        }
+
+
+        private bool HandlePostalBoard(PostalBoardMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
+            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.PostalExpansion) == 0 ||
+                msg.Address == null || msg.Offers?.Missions == null || msg.Total < 0)
+                return false;
+
+            long key = ((long)sender.BubbleId << 32) | msg.Address.Request;
+            if (_postalTargets.TryGetValue(key, out Queue<PendingRequester> q) && q.Count > 0)
+            {
+                PendingRequester req = q.Dequeue();
+                if (q.Count == 0) _postalTargets.Remove(key);
+                ModCompatSenderContext targetPeer = FindPeerInBubble(peers, sender.BubbleId, req.NetId, ModFeatures.PostalExpansion);
+                if (targetPeer != null)
+                    transport?.SendToPeer(targetPeer.SessionId, PeerExt.ChannelFor(msg.Type), DeliveryMethod.ReliableOrdered, msg);
+            }
+            return true;
+        }
+
+
+        private void ForwardFxPressureToEconomyAuthority(
+            IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers,
+            ModCompatSenderContext sender,
+            double[] cargo,
+            double[] shops)
+        {
+            if (transport == null || peers == null || sender == null ||
+                _primaryEconomyNetId == 0u || _primaryEconomyNetId == sender.NetId)
+                return;
+
+            ModCompatSenderContext ecoLeader = null;
+            for (int i = 0; i < peers.Count; i++)
+            {
+                ModCompatSenderContext p = peers[i];
+                if (p != null && p.IsPlaying && p.NetId == _primaryEconomyNetId &&
+                    p.SessionId != 0u && p.BubbleId != 0u && p.BubbleEpoch != 0u &&
+                    (p.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                {
+                    ecoLeader = p;
+                    break;
+                }
+            }
+            if (ecoLeader == null) return;
+
+            var fwd = new EconomyDeltaMsg
+            {
+                Seq = 0u,
+                Changes = Array.Empty<MarketChange>(),
+                Cargo = cargo != null && cargo.Length > 0 ? (double[])cargo.Clone() : Array.Empty<double>(),
+                Shops = shops != null && shops.Length > 0 ? (double[])shops.Clone() : Array.Empty<double>(),
+                Rates = Array.Empty<double>(),
+            };
+            var writer = new NetDataWriter();
+            fwd.Serialize(writer);
+            transport.SendRawEnvelope(
+                ecoLeader.SessionId,
+                PeerExt.MarketChannel,
+                DeliveryMethod.ReliableOrdered,
+                ecoLeader.BubbleId,
+                ecoLeader.BubbleEpoch,
+                sender.NetId,
+                MsgType.EconomyDelta,
+                new ArraySegment<byte>(writer.Data, 0, writer.Length));
+        }
+
+
+        private void SaveFinancedCargo() => WriteSidecar(SidecarFinancedCargo, w =>
+        {
+            w.Write(_hasFinancedCargo);
+            w.Write(_financedEnabled);
+            w.Write(_financedInstanceIds.Length);
+            for (int i = 0; i < _financedInstanceIds.Length; i++)
+                w.Write(_financedInstanceIds[i]);
+        });
+
+        private void LoadFinancedCargo() => ReadSidecar(SidecarFinancedCargo, r =>
+        {
+            _hasFinancedCargo = r.ReadBoolean();
+            _financedEnabled = r.ReadBoolean();
+            int count = ReadBoundedCount(r, MaxEntriesPerMap);
+            _financedInstanceIds = new int[count];
+            for (int i = 0; i < count; i++)
+                _financedInstanceIds[i] = r.ReadInt32();
+        });
+
+        private void SaveOfficeState() => WriteSidecar(SidecarOfficeState, w =>
+        {
+            byte[] data = _officeData ?? Array.Empty<byte>();
+            w.Write(data.Length);
+            if (data.Length > 0) w.Write(data);
+        });
+
+        private void LoadOfficeState() => ReadSidecar(SidecarOfficeState, r =>
+        {
+            int len = ReadBoundedCount(r, OfficeStateMsg.MaxBytes);
+            _officeData = len > 0 ? r.ReadBytes(len) : null;
+        });
+
+        private void SaveMarket() => WriteSidecar(SidecarMarket, w =>
+        {
+            var msg = BuildMarketSnapshotMsg(0u);
+            var writer = new NetDataWriter();
+            msg.WriteState(writer);
+            w.Write(writer.Length);
+            w.Write(writer.Data, 0, writer.Length);
+            for (int i = 0; i < 4; i++) w.Write(_marketFxCargo[i]);
+            for (int i = 0; i < 4; i++) w.Write(_marketFxShops[i]);
+        });
+
+        private void LoadMarket() => ReadSidecar(SidecarMarket, r =>
+        {
+            int len = ReadBoundedCount(r, 2 * 1024 * 1024);
+            byte[] bytes = r.ReadBytes(len);
+            var msg = new EconomyStateMsg();
+            msg.ReadState(new NetDataReader(bytes));
+            _hasMarket = true;
+            _marketVanillaStock = msg.VanillaStock;
+            _marketHasFx = msg.HasFx;
+            _marketFxDay = msg.FxDay;
+            _marketRates = msg.Rates ?? Array.Empty<double>();
+            _marketBasis = msg.Basis ?? Array.Empty<double>();
+            _marketSmooth = msg.Smooth ?? Array.Empty<double>();
+            _marketCloses = msg.Closes ?? Array.Empty<double>();
+            _marketHasDemand = msg.HasDemand;
+            _marketEvents = msg.Events ?? Array.Empty<MarketEvent>();
+            InvalidateQuotes(_marketRevision);
+            _marketPorts.Clear();
+            if (msg.Ports != null)
+            {
+                for (int i = 0; i < msg.Ports.Length; i++)
+                    _marketPorts[msg.Ports[i].Port] = CloneMarketPort(msg.Ports[i]);
+            }
+            if (r.BaseStream.Position + 8 * sizeof(double) <= r.BaseStream.Length)
+            {
+                for (int i = 0; i < 4; i++)
+                {
+                    double v = r.ReadDouble();
+                    _marketFxCargo[i] = IsFinite(v) ? v : 0.0;
+                }
+                for (int i = 0; i < 4; i++)
+                {
+                    double v = r.ReadDouble();
+                    _marketFxShops[i] = IsFinite(v) ? v : 0.0;
+                }
+            }
+            _compatEconomyRevision++;
+        });
+
+
+        private void SaveEconomicEvents() => WriteSidecar(SidecarEconomicEvents, w =>
+        {
+            w.Write(_economicEventsRevision);
+            w.Write(_economicEvents.Count);
+            foreach (var e in _economicEvents.Values)
+            {
+                w.Write(e.Port);
+                w.Write(e.Event);
+                w.Write(e.StartDay);
+                w.Write(e.EndDay);
+            }
+        });
+
+        private void LoadEconomicEvents() => ReadSidecar(SidecarEconomicEvents, r =>
+        {
+            _economicEventsRevision = r.ReadUInt32();
+            int count = ReadBoundedCount(r, 512);
+            for (int i = 0; i < count; i++)
+            {
+                var e = new EconomicEventEntry
+                {
+                    Port = r.ReadInt32(),
+                    Event = r.ReadInt32(),
+                    StartDay = r.ReadInt32(),
+                    EndDay = r.ReadInt32(),
+                };
+                _economicEvents[e.Port] = e;
+            }
+            _compatEconomyRevision++;
+        });
+
+        internal ulong CompatEconomyRevision => _compatEconomyRevision;
+
+        internal void PopulateEconomySnapshot(
+            out EconomySourceFlags flags,
+            out int fxDay,
+            out double[] rates,
+            out double[] closes,
+            out List<PortMarketWorldSnapshot> livePorts,
+            out DemandEventWorldSnapshot[] demandEvents,
+            out RegionalEventWorldSnapshot[] regionalEvents)
+        {
+            flags = EconomySourceFlags.None;
+            fxDay = 0;
+            rates = Array.Empty<double>();
+            closes = Array.Empty<double>();
+            livePorts = new List<PortMarketWorldSnapshot>(_marketPorts.Count);
+            demandEvents = Array.Empty<DemandEventWorldSnapshot>();
+            regionalEvents = Array.Empty<RegionalEventWorldSnapshot>();
+
+            if (_hasMarket)
+            {
+                flags |= _marketVanillaStock ? EconomySourceFlags.VanillaTradeBook : EconomySourceFlags.EconomyOverhaul;
+                if (_marketHasFx)
+                {
+                    fxDay = _marketFxDay;
+                    rates = _marketRates != null ? (double[])_marketRates.Clone() : Array.Empty<double>();
+                    closes = _marketCloses != null ? (double[])_marketCloses.Clone() : Array.Empty<double>();
+                }
+                foreach (var kv in _marketPorts)
+                {
+                    MarketPort mp = kv.Value;
+                    _quotes.TryGetValue(mp.Port, out var entry);
+                    var buys = new int[4][];
+                    var sells = new int[4][];
+                    var times = new long[4];
+                    for (int c = 0; c < 4; c++)
+                    {
+                        var price = entry.Prices?[c];
+                        if (price == null || price.MarketRevision < _currencyQuoteFloors[c])
+                        {
+                            buys[c] = sells[c] = Array.Empty<int>();
+                            continue;
+                        }
+                        buys[c] = (int[])price.Buy.Clone();
+                        sells[c] = (int[])price.Sell.Clone();
+                        times[c] = entry.ReceivedUtcMs[c];
+                    }
+                    int local = entry.LocalCurrency;
+                    var book = entry.Prices?[local] as TradeBookQuotesMsg;
+                    livePorts.Add(new PortMarketWorldSnapshot
+                    {
+                        PortIndex = mp.Port,
+                        QuoteUtcMs = times[local],
+                        QuoteCurrencyIndex = entry.Prices == null ? -1 : local,
+                        BuyPrices = (int[])buys[local].Clone(),
+                        SellPrices = (int[])sells[local].Clone(),
+                        AvailableToBuy = book == null ? Array.Empty<int>() : (int[])book.Available.Clone(),
+                        AllowsConversion = entry.AllowsConversion,
+                        CurrencyBuys = buys,
+                        CurrencySells = sells,
+                        CurrencyQuoteTimes = times,
+                        Bonus = mp.Bonus,
+                        Supply = mp.Supply != null ? (float[])mp.Supply.Clone() : Array.Empty<float>(),
+                        PortRevision = 0u,
+                        DatabaseGoods = Array.Empty<MarketGoodsDto>(),
+                    });
+                }
+                if (_marketHasDemand && _marketEvents != null && _marketEvents.Length > 0)
+                {
+                    demandEvents = new DemandEventWorldSnapshot[_marketEvents.Length];
+                    for (int i = 0; i < _marketEvents.Length; i++)
+                    {
+                        MarketEvent ev = _marketEvents[i];
+                        demandEvents[i] = new DemandEventWorldSnapshot
+                        {
+                            EventId = ev.Id,
+                            DemandPort = ev.Demand,
+                            ProducerPort = ev.Producer,
+                            GoodIndex = ev.Good,
+                            StartDay = ev.StartDay,
+                            Amount = ev.Amount,
+                            Added = ev.Added,
+                        };
+                    }
+                }
+            }
+
+            if (_economicEvents.Count > 0)
+            {
+                flags |= EconomySourceFlags.EconomicEvents;
+                regionalEvents = new RegionalEventWorldSnapshot[_economicEvents.Count];
+                int idx = 0;
+                foreach (var kv in _economicEvents)
+                {
+                    EconomicEventEntry ev = kv.Value;
+                    regionalEvents[idx++] = new RegionalEventWorldSnapshot
+                    {
+                        PortIndex = ev.Port,
+                        EventCode = ev.Event,
+                        StartDay = ev.StartDay,
+                        EndDay = ev.EndDay,
+                    };
+                }
+            }
+        }
+
+
+        private EconomyStateMsg BuildMarketSnapshotMsg(uint ackSeq)
+        {
+            var ports = new MarketPort[_marketPorts.Count];
+            int idx = 0;
+            foreach (var p in _marketPorts.Values) ports[idx++] = CloneMarketPort(p);
+            return new EconomyStateMsg
+            {
+                AckSeq = ackSeq,
+                MarketRevision = _marketRevision,
+                VanillaStock = _marketVanillaStock,
+                HasFx = _marketHasFx,
+                FxDay = _marketFxDay,
+                Rates = (double[])_marketRates.Clone(),
+                Basis = (double[])_marketBasis.Clone(),
+                Smooth = (double[])_marketSmooth.Clone(),
+                Closes = (double[])_marketCloses.Clone(),
+                HasDemand = _marketHasDemand,
+                Events = (MarketEvent[])_marketEvents.Clone(),
+                Ports = ports,
+            };
+        }
+
+
+        private static bool ValidateEconomyStateMsg(EconomyStateMsg msg)
+        {
+            if (msg.HasFx &&
+                (!AreDoublesFinite(msg.Rates) || !AreDoublesFinite(msg.Basis) ||
+                 !AreDoublesFinite(msg.Smooth) || !AreDoublesFinite(msg.Closes)))
+                return false;
+
+            if (msg.HasDemand && msg.Events != null)
+            {
+                if (msg.Events.Length > EconomyStateMsg.MaxEvents) return false;
+                for (int i = 0; i < msg.Events.Length; i++)
+                    if (!IsFinite(msg.Events[i].Amount) || !IsFinite(msg.Events[i].Added)) return false;
+            }
+
+            if (msg.Ports != null)
+            {
+                if (msg.Ports.Length > EconomyStateMsg.MaxPorts) return false;
+                for (int i = 0; i < msg.Ports.Length; i++)
+                {
+                    MarketPort p = msg.Ports[i];
+                    if (float.IsInfinity(p.Bonus)) return false;
+                    if (p.Supply != null)
+                    {
+                        if (p.Supply.Length > EconomyStateMsg.MaxGoods) return false;
+                        for (int g = 0; g < p.Supply.Length; g++)
+                            if (!IsFinite(p.Supply[g])) return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+
+    }
+}

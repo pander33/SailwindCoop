@@ -1,0 +1,1418 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private void HandleShopRequest(WorldClientSession session, ShopRequestMsg shopReq, long wallNowMs)
+        {
+            OperationReceiptMsg shopReceipt;
+            if (shopReq.Kind == ShopKind.Buy)
+            {
+                shopReceipt = Economy.BuyShopItem(
+                    session.PlayerId,
+                    Guid.NewGuid(),
+                    1,
+                    "chandlery",
+                    shopReq.KeeperIndex,
+                    wallNowMs,
+                    out _);
+            }
+            else if (shopReq.Kind == ShopKind.Sell && shopReq.InstanceId > 0)
+            {
+                shopReceipt = Economy.SellTradeCargo(
+                    session.PlayerId,
+                    Guid.NewGuid(),
+                    1,
+                    0,
+                    new[] { unchecked((uint)shopReq.InstanceId) },
+                    0,
+                    wallNowMs);
+            }
+            else
+            {
+                shopReceipt = new OperationReceiptMsg
+                {
+                    OperationId = 0UL,
+                    ClientRequestGuid = Guid.NewGuid(),
+                    Status = (byte)OperationReceiptStatus.Rejected,
+                    DomainRevision = Database.DomainRevision,
+                    ResultPayload = Encoding.UTF8.GetBytes("Unsupported shop operation."),
+                };
+            }
+            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, shopReceipt);
+            if (shopReceipt.Status == (byte)OperationReceiptStatus.Applied)
+            {
+                EnqueueEconomyReceiptToLoadingPeers(session.SessionId, shopReceipt);
+                BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: session.SessionId);
+            }
+        }
+
+        private bool IsActiveTeamCrew(Guid crewId)
+        {
+            if (Config.IsSingleCrewMode || crewId == Guid.Empty)
+                return false;
+            return Database.Crews.TryGetValue(crewId, out CrewRecord c) &&
+                   c != null &&
+                   (c.IsExplicitTeam || c.MemberPlayerIds.Count > 1);
+        }
+
+        private void HandleDiceRequest(WorldClientSession session, DiceRequestMsg diceReq, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !IsFinite(diceReq.X) || !IsFinite(diceReq.Y) || !IsFinite(diceReq.Z) || !IsFinite(diceReq.Yaw))
+                return;
+
+            if (diceReq.Action == DiceAction.RequestBaseline)
+            {
+                SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+                return;
+            }
+
+            long logicNowMs = CurrentLogicMs();
+            if (Dice.HandleRequest(session.PlayerId, session.NetId, session.PlayerName, session.Routing.BubbleId, diceReq, wallNowMs, out uint tableId, out uint displacedBubbleId, logicNowMs, out List<Guid> refundedPlayerIds) &&
+                tableId != 0)
+            {
+                bool syncWallets =
+                    diceReq.Action == DiceAction.Ready ||
+                    diceReq.Action == DiceAction.Start ||
+                    diceReq.Action == DiceAction.Roll ||
+                    diceReq.Action == DiceAction.Bank ||
+                    diceReq.Action == DiceAction.LiarChallenge ||
+                    diceReq.Action == DiceAction.CancelVote ||
+                    diceReq.Action == DiceAction.Remove ||
+                    diceReq.Action == DiceAction.Leave;
+                BroadcastDiceTableState(session.Routing.BubbleId, tableId, syncWallets, sendBaseline: diceReq.Action == DiceAction.Place);
+                if (refundedPlayerIds != null)
+                {
+                    for (int i = 0; i < refundedPlayerIds.Count; i++)
+                    {
+                        if (_onlineSessionByPlayerId.TryGetValue(refundedPlayerIds[i], out uint rSessId) &&
+                            _sessionsById.TryGetValue(rSessId, out WorldClientSession rSess) &&
+                            rSess.Stage == PeerJoinStage.Playing)
+                        {
+                            SendPersonalWalletSnapshot(rSess);
+                        }
+                    }
+                }
+                if (displacedBubbleId != 0 && displacedBubbleId != session.Routing.BubbleId &&
+                    Clusterer.CurrentBubbles.TryGetValue(displacedBubbleId, out ActiveBubble displacedBubble))
+                {
+                    uint[] displacedTables = Dice.GetBubbleTableIds(displacedBubbleId);
+                    var displacedBaseline = new DiceBaselineMsg { Revision = Dice.MaxRevision, Tables = displacedTables };
+                    for (int i = 0; i < displacedBubble.MemberNetIds.Count; i++)
+                    {
+                        if (_sessionsByNetId.TryGetValue(displacedBubble.MemberNetIds[i], out WorldClientSession dSess) &&
+                            dSess.Stage == PeerJoinStage.Playing)
+                        {
+                            _transport.SendToPeer(dSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, displacedBaseline);
+                        }
+                    }
+                }
+                Dice.PurgeIfRemoved(tableId);
+            }
+            else
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceResultMsg
+                {
+                    RequestId = diceReq.RequestId,
+                    Result = DiceResultKind.ResyncNeeded,
+                });
+            }
+        }
+
+        private void SendBubbleDiceBaselineToSession(WorldClientSession sess, uint bubbleId)
+        {
+            if (sess == null || sess.Stage != PeerJoinStage.Playing) return;
+            uint[] tableIds = Dice.GetBubbleTableIds(bubbleId);
+            uint maxRev = Dice.MaxRevision;
+            for (int i = 0; i < tableIds.Length; i++)
+            {
+                DiceStateMsg st = Dice.BuildStateForViewer(tableIds[i], sess.PlayerId);
+                if (st == null) continue;
+                if (st.Revision > maxRev) maxRev = st.Revision;
+                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, st);
+            }
+            _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+            {
+                Revision = maxRev,
+                Tables = tableIds,
+            });
+        }
+
+        private void BroadcastDiceTableState(uint bubbleId, uint tableId, bool syncSeatedWallets, bool sendBaseline = false)
+        {
+            List<Guid> seatedPlayers = null;
+            if (syncSeatedWallets)
+                Dice.TryGetTableInfo(tableId, out _, out seatedPlayers);
+
+            uint[] baselineIds = sendBaseline ? Dice.GetBubbleTableIds(bubbleId) : null;
+            if (Clusterer.CurrentBubbles.TryGetValue(bubbleId, out ActiveBubble bubble))
+            {
+                for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+                {
+                    if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out WorldClientSession mSess) ||
+                        mSess.Stage != PeerJoinStage.Playing)
+                        continue;
+
+                    DiceStateMsg view = Dice.BuildStateForViewer(tableId, mSess.PlayerId);
+                    if (view == null) continue;
+                    _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, view);
+                    if (sendBaseline && baselineIds != null)
+                    {
+                        _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new DiceBaselineMsg
+                        {
+                            Revision = Dice.MaxRevision,
+                            Tables = baselineIds,
+                        });
+                    }
+                }
+            }
+
+            if (syncSeatedWallets && seatedPlayers != null)
+            {
+                for (int i = 0; i < seatedPlayers.Count; i++)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(seatedPlayers[i], out uint sId) &&
+                        _sessionsById.TryGetValue(sId, out WorldClientSession seatSess) &&
+                        seatSess.Stage == PeerJoinStage.Playing)
+                    {
+                        SendPersonalWalletSnapshot(seatSess);
+                    }
+                }
+            }
+        }
+
+        private void SendPersonalWalletSnapshot(WorldClientSession target)
+        {
+            if (target == null || !Database.Players.TryGetValue(target.PlayerId, out PlayerRecord pr))
+                return;
+            int[] active = Economy.ResolveActiveWallet(pr, out CrewRecord sharedCrew);
+            _transport.SendToPeer(target.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new WalletStateMsg
+            {
+                Shared = sharedCrew != null,
+                AckSeq = target.LastWalletDeltaSeq,
+                Currency = (int[])(active ?? new int[4]).Clone(),
+            });
+        }
+
+        private void BroadcastWalletStateToCrew(Guid playerId, uint excludeSessionId = 0u)
+        {
+            if (!Database.Players.TryGetValue(playerId, out PlayerRecord pr))
+                return;
+            Economy.ResolveActiveWallet(pr, out CrewRecord sharedCrew);
+            if (sharedCrew != null)
+            {
+                for (int i = 0; i < sharedCrew.MemberPlayerIds.Count; i++)
+                {
+                    if (_onlineSessionByPlayerId.TryGetValue(sharedCrew.MemberPlayerIds[i], out uint mSessId) &&
+                        mSessId != excludeSessionId &&
+                        _sessionsById.TryGetValue(mSessId, out WorldClientSession mSess) &&
+                        mSess.Stage == PeerJoinStage.Playing)
+                    {
+                        SendPersonalWalletSnapshot(mSess);
+                    }
+                }
+            }
+            else if (_onlineSessionByPlayerId.TryGetValue(playerId, out uint sessId) &&
+                     sessId != excludeSessionId &&
+                     _sessionsById.TryGetValue(sessId, out WorldClientSession pSess) &&
+                     pSess.Stage == PeerJoinStage.Playing)
+            {
+                SendPersonalWalletSnapshot(pSess);
+            }
+        }
+
+        private static Guid BuildDeterministicWalletGuid(Guid playerId, uint subId, uint seq, int currencyIdx)
+        {
+            byte[] bytes = playerId.ToByteArray();
+            bytes[0] ^= (byte)(subId & 0xFF);
+            bytes[1] ^= (byte)((subId >> 8) & 0xFF);
+            bytes[2] ^= (byte)(seq & 0xFF);
+            bytes[3] ^= (byte)((seq >> 8) & 0xFF);
+            bytes[4] ^= (byte)((seq >> 16) & 0xFF);
+            bytes[5] ^= (byte)((seq >> 24) & 0xFF);
+            bytes[6] ^= (byte)(currencyIdx & 0xFF);
+            return new Guid(bytes);
+        }
+
+        private void EnqueueEconomyReceiptToLoadingPeers(uint excludeSessionId, OperationReceiptMsg receipt)
+        {
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.SessionId != excludeSessionId && s.Stage == PeerJoinStage.LoadingBootstrap)
+                    EnqueueCatchUp(s, PeerExt.MarketChannel, receipt);
+            }
+        }
+
+        private void HandleCrewActionRequest(WorldClientSession session, CrewActionRequestMsg req, long logicNowMs, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing || req == null)
+                return;
+            if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor))
+                return;
+
+            RefreshPendingCrewInvites(wallNowMs);
+
+            if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CrewActionValidatingEvent>())
+            {
+                var crewEvt = new SailwindCoop.Server.Contracts.CrewActionValidatingEvent
+                {
+                    ActionKind = (byte)req.Action,
+                    PlayerId = session.PlayerId,
+                    ActorNetId = session.NetId,
+                    TargetPlayerId = req.TargetPlayerId,
+                    TargetCrewId = req.TargetCrewId,
+                    Argument = req.TextArg ?? "",
+                };
+                Events.Publish(crewEvt);
+                if (crewEvt.Verdict.IsDenied)
+                {
+                    if (crewEvt.Verdict.Decision == SailwindCoop.Server.Contracts.PluginHookDecision.DenyWithNotice &&
+                        !string.IsNullOrWhiteSpace(crewEvt.Verdict.Reason))
+                    {
+                        SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, crewEvt.Verdict.Reason);
+                    }
+                    return;
+                }
+            }
+
+            switch (req.Action)
+            {
+                case CrewActionKind.RequestVesselRoster:
+                    if (logicNowMs >= session.NextVesselRosterRequestMs && Config.LockVesselsToCrew &&
+                        Database.TryGetVesselByBoatIndex(req.TargetBoatIndex, out var requestedBoat) && !requestedBoat.IsStored)
+                    {
+                        session.NextVesselRosterRequestMs = logicNowMs + 1000L;
+                        session.RequestedRosterBoat = requestedBoat.BoatIndex;
+                        SendCrewRosterToSession(session);
+                    }
+                    return;
+                case CrewActionKind.SetVesselAccess:
+                    if (Economy.SetVesselAccess(actor, req.TargetVesselId, req.BoolArg, wallNowMs))
+                        BroadcastCrewRosterToAllPlaying();
+                    return;
+                case CrewActionKind.SetItemAccess:
+                    if (Economy.ChangeAccess(actor, req.TargetItemId, (ItemAccessMode)req.CurrencyRegion, req.TargetPlayerId, wallNowMs))
+                        FlushPendingCargoChanges();
+                    return;
+                case CrewActionKind.RequestJoinTeam:
+                case CrewActionKind.DeclineJoinRequest:
+                case CrewActionKind.SetJoinPolicy:
+                    if (Economy.TeamAction(actor, req, wallNowMs)) BroadcastCrewRosterToAllPlaying();
+                    else SendCrewRosterToSession(session);
+                    return;
+                case CrewActionKind.ApproveJoinRequest:
+                case CrewActionKind.JoinOpenTeam:
+                {
+                    bool approve = req.Action == CrewActionKind.ApproveJoinRequest;
+                    Guid joining = approve ? req.TargetPlayerId : actor.PlayerId;
+                    if (Config.IsSingleCrewMode || !Database.Crews.TryGetValue(req.TargetCrewId, out CrewRecord target) ||
+                        !target.IsExplicitTeam || target.IsGlobalSingleCrew ||
+                        !Database.Players.TryGetValue(joining, out PlayerRecord player) ||
+                        !Database.Crews.TryGetValue(player.CrewId, out CrewRecord source) || source.IsExplicitTeam ||
+                        source.MemberPlayerIds.Count != 1) return;
+                    if (approve)
+                    {
+                        if (target.LeaderPlayerId != actor.PlayerId || actor.CrewId != target.CrewId ||
+                            target.JoinPolicy != CrewJoinPolicy.ByRequest || !target.PendingJoinRequests.Contains(joining)) return;
+                    }
+                    else if (target.JoinPolicy != CrewJoinPolicy.Open) return;
+                    if (!Economy.JoinCrew(joining, target.CrewId, wallNowMs, out _)) return;
+                    FlushPendingCargoChanges();
+                    PrunePlayerCrewInvites(joining);
+                    BroadcastWalletStateForCrewId(target.CrewId);
+                    BroadcastCrewRosterToAllPlaying();
+                    BroadcastCrewMissions(target.CrewId, 0u, false, 0, 0, 0, 0, false);
+                    if (Database.OwnedHouses.Count > 0) BroadcastHouseOwnershipSyncToAll(0u, 0u);
+                    return;
+                }
+                case CrewActionKind.CreateOrRename:
+                {
+                    if (!Economy.CreateOrRenameCrew(session.PlayerId, req.TextArg, req.BoolArg, wallNowMs, out string err))
+                    {
+                        EmitLog("[Crew] CreateOrRename denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    FlushPendingCargoChanges();
+                    BroadcastWalletStateToCrew(session.PlayerId);
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.InvitePlayer:
+                {
+                    if (Config.IsSingleCrewMode)
+                    {
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    if (req.TargetPlayerId == Guid.Empty || req.TargetPlayerId == session.PlayerId)
+                        return;
+                    if (!Database.Players.TryGetValue(req.TargetPlayerId, out PlayerRecord targetPr) || !targetPr.IsOnline)
+                    {
+                        SendCrewInviteError(session, "This player is no longer online.");
+                        return;
+                    }
+                    if (!Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew) ||
+                        !CanInviteToCrew(actor, crew))
+                    {
+                        SendCrewInviteError(session, "Only the team leader can invite players.");
+                        return;
+                    }
+                    if (!IsSoloInviteRecipient(targetPr))
+                    {
+                        SendCrewInviteError(session, "This player already belongs to a team.");
+                        return;
+                    }
+                    if (crew.MemberPlayerIds.Count >= CrewRosterStateMsg.MaxMembers)
+                    {
+                        SendCrewInviteError(session, "Your team is full.");
+                        return;
+                    }
+
+                    int pending = 0;
+                    foreach (var inv in _pendingCrewInvites.Values)
+                    {
+                        if (inv.TargetPlayerId != req.TargetPlayerId) continue;
+                        pending++;
+                        if (inv.CrewId == crew.CrewId)
+                        {
+                            inv.ExpiresAtMs = wallNowMs + 180000L;
+                            if (_onlineSessionByPlayerId.TryGetValue(req.TargetPlayerId, out uint exSessId) &&
+                                _sessionsById.TryGetValue(exSessId, out WorldClientSession exTarget))
+                                SendCrewRosterToSession(exTarget);
+                            SendCrewInviteNotice(session, GameplayNoticeKind.CrewInviteSent, "Invitation renewed for " + SanitizeForLog(targetPr.Name, 64) + ".");
+                            return;
+                        }
+                    }
+                    if (pending >= CrewRosterStateMsg.MaxInvites)
+                    {
+                        SendCrewInviteError(session, "This player's invite list is full.");
+                        return;
+                    }
+
+                    uint inviteId = _nextInviteId++;
+                    if (_nextInviteId == 0) _nextInviteId = 1;
+                    _pendingCrewInvites[inviteId] = new PendingCrewInvite
+                    {
+                        InviteId = inviteId,
+                        FromPlayerId = session.PlayerId,
+                        FromPlayerName = session.PlayerName ?? "",
+                        TargetPlayerId = req.TargetPlayerId,
+                        CrewId = crew.CrewId,
+                        ExpiresAtMs = wallNowMs + 180000L,
+                    };
+                    if (_onlineSessionByPlayerId.TryGetValue(req.TargetPlayerId, out uint targetSessId) &&
+                        _sessionsById.TryGetValue(targetSessId, out WorldClientSession targetSession))
+                        SendCrewRosterToSession(targetSession);
+                    SendCrewInviteNotice(session, GameplayNoticeKind.CrewInviteSent, "Invitation sent to " + SanitizeForLog(targetPr.Name, 64) + ".");
+                    return;
+                }
+
+                case CrewActionKind.AcceptInvite:
+                {
+                    if (!_pendingCrewInvites.TryGetValue(req.InviteId, out PendingCrewInvite inv) ||
+                        inv.TargetPlayerId != session.PlayerId)
+                    {
+                        SendCrewInviteError(session, "This invitation is no longer available.");
+                        return;
+                    }
+                    if (!IsSoloInviteRecipient(actor))
+                    {
+                        SendCrewInviteError(session, "Leave your current team before accepting an invitation.");
+                        return;
+                    }
+                    Guid prevCrewId = actor.CrewId;
+                    if (!Economy.JoinCrew(session.PlayerId, inv.CrewId, wallNowMs, out string err))
+                    {
+                        EmitLog("[Crew] AcceptInvite failed for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewInviteError(session, err);
+                        return;
+                    }
+                    PrunePlayerCrewInvites(session.PlayerId);
+                    FlushPendingCargoChanges();
+                    BroadcastWalletStateToCrew(session.PlayerId);
+                    BroadcastCrewRosterToAllPlaying();
+                    BroadcastCrewMissions(inv.CrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
+                    if (prevCrewId != Guid.Empty && prevCrewId != inv.CrewId)
+                        BroadcastCrewMissions(prevCrewId, excludeSessionId: 0u, false, 0, 0, 0, 0, false);
+                    RefreshPendingCrewInvites(wallNowMs);
+                    if (Database.OwnedHouses.Count > 0)
+                        BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+                    return;
+                }
+
+                case CrewActionKind.DeclineInvite:
+                {
+                    if (_pendingCrewInvites.TryGetValue(req.InviteId, out PendingCrewInvite inv) &&
+                        inv.TargetPlayerId == session.PlayerId)
+                    {
+                        _pendingCrewInvites.Remove(req.InviteId);
+                    }
+                    SendCrewRosterToSession(session);
+                    return;
+                }
+
+                case CrewActionKind.LeaveToSolo:
+                {
+                    Guid prevCrewId = actor.CrewId;
+                    if (!Economy.LeaveCrewToSolo(session.PlayerId, session.PlayerId, bypassLeaderCheck: false, wallNowMs, out string err))
+                    {
+                        EmitLog("[Crew] LeaveToSolo denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    FlushPendingCargoChanges();
+                    SendPersonalWalletSnapshot(session);
+                    SendCrewRosterToSession(session);
+                    SendCrewMissionsToSession(session);
+                    if (prevCrewId != Guid.Empty && Database.Crews.ContainsKey(prevCrewId))
+                    {
+                        BroadcastWalletStateForCrewId(prevCrewId);
+                    }
+                    BroadcastCrewRosterToAllPlaying();
+                    if (Database.OwnedHouses.Count > 0)
+                        BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+                    return;
+                }
+
+                case CrewActionKind.KickMember:
+                {
+                    Guid targetCrewId = actor.CrewId;
+                    if (!Economy.LeaveCrewToSolo(session.PlayerId, req.TargetPlayerId, bypassLeaderCheck: false, wallNowMs, out string err))
+                    {
+                        EmitLog("[Crew] KickMember denied: " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    FlushPendingCargoChanges();
+                    if (_onlineSessionByPlayerId.TryGetValue(req.TargetPlayerId, out uint kickedSessId) &&
+                        _sessionsById.TryGetValue(kickedSessId, out WorldClientSession kickedSess) &&
+                        kickedSess.Stage == PeerJoinStage.Playing)
+                    {
+                        SendPersonalWalletSnapshot(kickedSess);
+                        SendCrewRosterToSession(kickedSess);
+                        SendCrewMissionsToSession(kickedSess);
+                    }
+                    if (targetCrewId != Guid.Empty && Database.Crews.ContainsKey(targetCrewId))
+                        BroadcastWalletStateForCrewId(targetCrewId);
+                    BroadcastCrewRosterToAllPlaying();
+                    if (Database.OwnedHouses.Count > 0)
+                        BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+                    return;
+                }
+
+                case CrewActionKind.PromoteLeader:
+                {
+                    if (!Economy.PromoteCrewLeader(session.PlayerId, req.TargetPlayerId, bypassLeaderCheck: false, wallNowMs, out string err))
+                    {
+                        EmitLog("[Crew] PromoteLeader denied: " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.SetSharedTreasury:
+                {
+                    if (!Economy.SetCrewSharedTreasury(session.PlayerId, actor.CrewId, req.BoolArg, bypassLeaderCheck: false, wallNowMs, out string err))
+                    {
+                        EmitLog("[Crew] SetSharedTreasury denied: " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    BroadcastWalletStateForCrewId(actor.CrewId);
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.DepositToTreasury:
+                {
+                    if (!Economy.DepositReserveToTreasury(session.PlayerId, req.CurrencyRegion, req.Amount, wallNowMs, out _, out string err))
+                    {
+                        EmitLog("[Crew] DepositToTreasury denied: " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    BroadcastWalletStateForCrewId(actor.CrewId);
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.TeleportToCrewVessel:
+                {
+                    if (!Config.AllowCrewVesselTeleport)
+                    {
+                        EmitLog("[Crew] Vessel teleport disabled by server config.");
+                        return;
+                    }
+                    if (!Database.Vessels.TryGetValue(req.TargetVesselId, out VesselRecord vr) || vr == null || vr.IsStored)
+                        return;
+                    if (!Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId)))
+                        return;
+
+                    if (vr.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
+                        {
+                            TargetLeaderNetId = 0u,
+                            LeaderOriginStepsX = 0,
+                            LeaderOriginStepsZ = 0,
+                            IncomingVessels = new[] { BuildVesselManifest(vr) },
+                            Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
+                            PhasesWindAndInertia = Array.Empty<float>(),
+                        });
+                    }
+                    Economy.SetPlayerVesselSupport(session.PlayerId, vr, wallNowMs);
+                    session.AboardBoatIndex = vr.BoatIndex;
+                    session.Routing.RealPos = vr.RealPos;
+                    session.PendingTeleportTargetPos = vr.RealPos;
+                    session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
+                    session.PendingTeleportGuardUntilMs = logicNowMs + 3000L;
+                    Clusterer.ResetPlayerBubbleAffinity(session.NetId);
+                    StepClustering(logicNowMs, forceRun: true);
+
+                    uint leaderNetId = session.NetId;
+                    if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble targetBubble))
+                        leaderNetId = targetBubble.LeaderNetId;
+
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new SpawnGrantMsg
+                    {
+                        BubbleId = session.Routing.BubbleId,
+                        BubbleEpoch = session.Routing.BubbleEpoch,
+                        LeaderNetId = leaderNetId,
+                        SupportKind = (byte)SupportAnchorKind.Vessel,
+                        VesselId = vr.VesselId,
+                        BoatIndex = vr.BoatIndex,
+                        Generation = vr.Generation,
+                        PosePos = vr.RealPos + (vr.Rot * new Vector3(0f, 1.8f, 0f)),
+                        PoseRot = vr.Rot,
+                        CatchUpBarrierSeq = Array.Empty<uint>(),
+                    });
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.ClaimStarterSet:
+                {
+                    if (!session.Routing.IsBubbleLeader || session.Routing.BubbleId == 0u)
+                        return;
+                    VesselRecord cvr = null;
+                    if (req.TargetVesselId != Guid.Empty)
+                        Database.Vessels.TryGetValue(req.TargetVesselId, out cvr);
+                    else if (req.TargetBoatIndex > 0)
+                        Database.TryGetVesselByBoatIndex(req.TargetBoatIndex, out cvr);
+                    if (cvr == null || cvr.IsStored || !cvr.StarterSetPending)
+                        return;
+                    if (!Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble stBubble) ||
+                        !stBubble.SimulatedBoatIndices.Contains(cvr.BoatIndex))
+                        return;
+                    if (!Economy.ClaimStarterSet(session.PlayerId, cvr.VesselId, wallNowMs))
+                        return;
+
+                    byte starterRegion = (cvr.PrefabIndex == 90 || cvr.PrefabIndex == 80) ? (byte)1 : (cvr.PrefabIndex == 40 ? (byte)2 : (byte)0);
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                    {
+                        Kind = VesselLifecycleStateMsg.KindStarterSetGranted,
+                        Succeeded = true,
+                        BoatIndex = cvr.BoatIndex,
+                        VesselId = cvr.VesselId,
+                        OwnerCrewId = cvr.OwnerCrewId,
+                        StarterRegion = starterRegion,
+                    });
+                    return;
+                }
+
+                case CrewActionKind.SellVessel:
+                {
+                    int housesBeforeSell = Database.OwnedHouses.Count;
+                    VesselRecord targetSoldVr = null;
+                    if (req.TargetVesselId != Guid.Empty)
+                        Database.Vessels.TryGetValue(req.TargetVesselId, out targetSoldVr);
+                    else if (req.TargetBoatIndex > 0)
+                        Database.TryGetVesselByBoatIndex(req.TargetBoatIndex, out targetSoldVr);
+                    List<uint> candidateSoldItemIds = null;
+                    if (targetSoldVr != null)
+                    {
+                        foreach (var kvItem in Database.Items)
+                        {
+                            ItemRecord item = kvItem.Value;
+                            if (item != null &&
+                                item.Placement != ItemPlacementKind.Tombstone &&
+                                Database.IsItemAttachedToVessel(item, targetSoldVr.VesselId))
+                            {
+                                (candidateSoldItemIds ?? (candidateSoldItemIds = new List<uint>())).Add(item.ItemId);
+                            }
+                        }
+                    }
+
+                    if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>())
+                    {
+                        var sellEvt = new SailwindCoop.Server.Contracts.VesselActionValidatingEvent
+                        {
+                            Action = "sell",
+                            PlayerId = session.PlayerId,
+                            ActorNetId = session.NetId,
+                            BoatIndex = targetSoldVr != null ? targetSoldVr.BoatIndex : req.TargetBoatIndex,
+                            VesselId = targetSoldVr != null ? targetSoldVr.VesselId : req.TargetVesselId,
+                            PrefabIndex = targetSoldVr != null ? targetSoldVr.PrefabIndex : 0,
+                        };
+                        Events.Publish(sellEvt);
+                        if (sellEvt.Verdict.IsDenied)
+                        {
+                            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                            {
+                                Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                                Succeeded = false,
+                                ErrorReason = sellEvt.Verdict.Reason,
+                                BoatIndex = req.TargetBoatIndex,
+                                VesselId = req.TargetVesselId,
+                            });
+                            return;
+                        }
+                    }
+
+                    if (!Economy.SellCrewVessel(
+                        session.PlayerId,
+                        req.TargetVesselId,
+                        req.TargetBoatIndex,
+                        boatIdx => FindSessionAboardBoat(boatIdx, Guid.Empty) != null,
+                        HasMissionCargoOnVessel,
+                        wallNowMs,
+                        out VesselRecord soldVr,
+                        out int refundGold,
+                        out string sellErr))
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                            Succeeded = false,
+                            ErrorReason = sellErr,
+                            BoatIndex = req.TargetBoatIndex,
+                            VesselId = req.TargetVesselId,
+                        });
+                        return;
+                    }
+
+                    InvalidateRefitLeasesForBoat(soldVr.BoatIndex);
+                    _lastFarStateTickByBoat.Remove(soldVr.BoatIndex);
+                    Handovers.PurgeMissingVessels(Database);
+                    var modDeleteDeltas = ModApi != null ? new List<ModStateDeltaEntry>() : null;
+                    if (ModApi != null)
+                        ModApi.PruneOrphanedState(Database, modDeleteDeltas);
+                    StepClustering(logicNowMs, forceRun: true);
+                    PublishVesselLifecycleEvent("removed", soldVr);
+                    if (candidateSoldItemIds != null)
+                    {
+                        for (int idx = 0; idx < candidateSoldItemIds.Count; idx++)
+                        {
+                            uint iid = candidateSoldItemIds[idx];
+                            if (Database.Items.TryGetValue(iid, out ItemRecord curItem) &&
+                                curItem != null &&
+                                curItem.Placement != ItemPlacementKind.Tombstone)
+                                continue;
+                            _liveMissionCargoItemIds.Remove(iid);
+                            var dso = new DespawnObjectMsg
+                            {
+                                Kind = (byte)NetObjKind.Item,
+                                InstanceId = unchecked((int)iid),
+                            };
+                            var recipients = new List<WorldClientSession>(_sessionsById.Values);
+                            for (int ri = 0; ri < recipients.Count; ri++)
+                            {
+                                WorldClientSession s = recipients[ri];
+                                if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
+                                    _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, dso);
+                                else if (s.Stage == PeerJoinStage.LoadingBootstrap)
+                                    EnqueueCatchUp(s, PeerExt.InteractiveChannel, dso);
+                            }
+                        }
+                    }
+                    if (modDeleteDeltas != null && modDeleteDeltas.Count > 0)
+                        BroadcastModDeltas(1u, modDeleteDeltas);
+                    BroadcastWalletStateForCrewId(soldVr.OwnerCrewId);
+                    SendPersonalWalletSnapshot(session);
+                    BroadcastCrewRosterToAllPlaying();
+                    if (Database.OwnedHouses.Count != housesBeforeSell)
+                        BroadcastHouseOwnershipSyncToAll(requestId: 0u, requesterSessionId: 0u);
+
+                    var removedNotice = new VesselLifecycleStateMsg
+                    {
+                        Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                        Succeeded = true,
+                        BoatIndex = soldVr.BoatIndex,
+                        VesselId = soldVr.VesselId,
+                        OwnerCrewId = soldVr.OwnerCrewId,
+                    };
+                    var sellRecipients = new List<WorldClientSession>(_sessionsById.Values);
+                    for (int ri = 0; ri < sellRecipients.Count; ri++)
+                    {
+                        WorldClientSession s = sellRecipients[ri];
+                        if (s.Stage == PeerJoinStage.Playing || s.Stage == PeerJoinStage.WaitingCatchUpAck)
+                            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, removedNotice);
+                        else if (s.Stage == PeerJoinStage.LoadingBootstrap)
+                            EnqueueCatchUp(s, PeerExt.InteractiveChannel, removedNotice);
+                    }
+                    EmitLog("[Economy] Player \"" + SanitizeForLog(session.PlayerName) + "\" sold vessel #" + soldVr.BoatIndex +
+                        " for " + refundGold + " Gold.");
+                    return;
+                }
+
+                case CrewActionKind.RenameVessel:
+                {
+                    if (!Economy.RenameCrewVessel(session.PlayerId, req.TargetVesselId, req.TargetBoatIndex, req.TextArg, bypassAuth: false, wallNowMs, out VesselRecord renamedVr, out string err))
+                    {
+                        EmitLog("[Crew] RenameVessel denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    EmitLog("[Fleet] \"" + SanitizeForLog(session.PlayerName) + "\" renamed vessel #" + renamedVr.BoatIndex +
+                        " to \"" + SanitizeForLog(renamedVr.CustomName, VesselManifestDto.MaxCustomNameChars) + "\"");
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.TransferVesselToCrew:
+                {
+                    Guid targetCrewId = Guid.Empty;
+                    if (!string.IsNullOrWhiteSpace(req.TextArg))
+                        Guid.TryParse(req.TextArg.Trim(), out targetCrewId);
+                    if (!Economy.TransferCrewVessel(
+                        session.PlayerId,
+                        req.TargetVesselId,
+                        req.TargetBoatIndex,
+                        targetCrewId,
+                        req.TargetPlayerId,
+                        boatIdx => FindSessionAboardBoat(boatIdx, Guid.Empty) != null,
+                        wallNowMs,
+                        out VesselRecord transferredVr,
+                        out string err))
+                    {
+                        EmitLog("[Crew] TransferVesselToCrew denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    InvalidateRefitLeasesForBoat(transferredVr.BoatIndex);
+                    StepClustering(logicNowMs, forceRun: true);
+                    EmitLog("[Fleet] \"" + SanitizeForLog(session.PlayerName) + "\" transferred vessel #" + transferredVr.BoatIndex +
+                        " to crew " + transferredVr.OwnerCrewId.ToString("N"));
+                    BroadcastCrewRosterToAllPlaying();
+                    return;
+                }
+
+                case CrewActionKind.WithdrawFromTreasury:
+                {
+                    if (!Economy.WithdrawFromTreasury(session.PlayerId, req.CurrencyRegion, req.Amount, wallNowMs, out int withdrawnAmt, out string err))
+                    {
+                        EmitLog("[Crew] WithdrawFromTreasury denied for " + SanitizeForLog(session.PlayerName) + ": " + err);
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+                    BroadcastWalletStateForCrewId(actor.CrewId);
+                    SendPersonalWalletSnapshot(session);
+                    BroadcastCrewRosterToAllPlaying();
+                    EmitLog("[Crew] \"" + SanitizeForLog(session.PlayerName) + "\" withdrew " + withdrawnAmt + " (currency=" + req.CurrencyRegion + ") to personal reserve.");
+                    return;
+                }
+
+                case CrewActionKind.ClaimStarterBoat:
+                {
+                    if (Config.IsSingleCrewMode)
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
+                            Succeeded = false,
+                            ErrorReason = "Starter boats are shared in single_crew mode.",
+                        });
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+
+                    Vector3 playerPos = IsReasonablePos(session.Routing.RealPos) && session.Routing.RealPos != Vector3.zero
+                        ? session.Routing.RealPos
+                        : ResolveInitialSessionWorldPos(actor, session.SupportsInteractiveSpawn);
+                    int matchedRegion = -1;
+                    float bestSq = ClaimStarterPortRadiusMeters * ClaimStarterPortRadiusMeters;
+                    for (int r = 0; r < 3; r++)
+                    {
+                        WorldDatabase.GetRegionStarterSpec(r, out _, out _, out _, out Vector3 dockPos, out _, out _, out _, out _, out _, out _);
+                        float sq = (playerPos - dockPos).sqrMagnitude;
+                        if (sq <= bestSq)
+                        {
+                            bestSq = sq;
+                            matchedRegion = r;
+                        }
+                    }
+
+                    if (matchedRegion < 0)
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
+                            Succeeded = false,
+                            ErrorReason = "Move to Neverdin, Crab Beach, or Siren Song to claim your starter boat.",
+                        });
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+
+                    if (!Economy.ClaimStarterBoatLater(session.PlayerId, matchedRegion, wallNowMs, out VesselRecord claimedVr, out string claimErr))
+                    {
+                        _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindSpawnedPurchasedClone,
+                            Succeeded = false,
+                            ErrorReason = claimErr ?? "Cannot claim starter boat.",
+                        });
+                        SendCrewRosterToSession(session);
+                        return;
+                    }
+
+                    BroadcastStarterVesselSpawn(claimedVr);
+                    StepClustering(logicNowMs, forceRun: true);
+                    BroadcastCrewRosterToAllPlaying();
+                    EmitLog("[Starter] Player \"" + SanitizeForLog(session.PlayerName) + "\" claimed starter boat #" +
+                        claimedVr.BoatIndex + " in region " + matchedRegion + ".");
+                    return;
+                }
+            }
+        }
+
+        private void HandleMissionReward(WorldClientSession session, MissionRewardMsg reward, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor) ||
+                !Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
+                return;
+
+            var crewIds = new List<Guid>();
+            var recipients = new List<WorldClientSession>();
+            foreach (Guid playerId in crew.MemberPlayerIds)
+            {
+                if (playerId == actor.PlayerId ||
+                    !_onlineSessionByPlayerId.TryGetValue(playerId, out uint sessionId) ||
+                    !_sessionsById.TryGetValue(sessionId, out WorldClientSession teammate) ||
+                    teammate.Stage != PeerJoinStage.Playing)
+                    continue;
+                crewIds.Add(playerId);
+                recipients.Add(teammate);
+            }
+
+            int total = reward.Amount;
+            if (!Economy.CreditCrewMissionReward(actor.PlayerId, reward.Region, total, crewIds, wallNowMs,
+                out int each, out int actorAmount, out bool shared))
+                return;
+
+            SendPersonalWalletSnapshot(session);
+            if (shared)
+            {
+                foreach (var teammate in recipients)
+                    SendPersonalWalletSnapshot(teammate);
+                return;
+            }
+            if (actorAmount != total)
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                    new MissionRewardMsg { Region = reward.Region, Amount = actorAmount, LocalDelivery = true });
+            }
+
+            reward.Amount = each;
+            reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, recipients.Count + 1);
+            reward.LocalDelivery = false;
+            foreach (var teammate in recipients)
+            {
+                SendPersonalWalletSnapshot(teammate);
+                _transport.SendToPeer(teammate.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reward);
+            }
+        }
+
+        // Each bubble sees a different point in time. Only apply slots that this sender
+        // actually changed, and reject competing edits to the same slot atomically.
+        internal static bool TryMergeJournal(IList<MissionEntry> current, CrewMissionRequestMsg req,
+            out MissionEntry[] merged, out bool refresh)
+        {
+            merged = null;
+            refresh = false;
+            const int count = CrewMissionRequestMsg.MaxMissions;
+            MissionEntry?[] Index(IList<MissionEntry> entries)
+            {
+                var slots = new MissionEntry?[count];
+                foreach (var m in entries)
+                {
+                    if (m.MissionIndex >= count || slots[m.MissionIndex].HasValue) return null;
+                    if (m.PostalKind == 0)
+                    {
+                        if (m.GoodCount <= 0 || m.GoodPrefabIndex <= 0 || m.DeliveredGoods < 0 ||
+                            m.DeliveredGoods > m.GoodCount) return null;
+                    }
+                    else
+                    {
+                        if (m.GoodCount < 0 || m.GoodPrefabIndex < 0 || m.DeliveredGoods < 0 ||
+                            (m.GoodCount > 0 && m.DeliveredGoods > m.GoodCount)) return null;
+                    }
+                    slots[m.MissionIndex] = m;
+                }
+                return slots;
+            }
+            var live = Index(current);
+            var baseline = Index(req.BaseMissions);
+            var next = Index(req.Missions);
+            if (live == null || baseline == null || next == null) return false;
+            var result = new List<MissionEntry>(count);
+            for (int i = 0; i < count; i++)
+            {
+                if (!Nullable.Equals(baseline[i], next[i]))
+                {
+                    if (!Nullable.Equals(live[i], baseline[i])) return false;
+                    live[i] = next[i];
+                }
+                else if (!Nullable.Equals(live[i], next[i])) refresh = true;
+                if (live[i].HasValue) result.Add(live[i].Value);
+            }
+            merged = result.ToArray();
+            return true;
+        }
+
+        private void HandleCrewMissionRequest(WorldClientSession session, CrewMissionRequestMsg req, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing || req == null)
+                return;
+            if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor) ||
+                !Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
+                return;
+
+            if (req.Op == CrewMissionOp.RequestFullState)
+            {
+                SendCrewMissionsToSession(session);
+                return;
+            }
+
+            if (req.Op > CrewMissionOp.DeliverCargo || req.SourceCrewId != crew.CrewId || req.Slot >= CrewMissionRequestMsg.MaxMissions ||
+                !TryMergeJournal(crew.SavedMissions, req, out var merged, out bool refresh))
+            {
+                SendCrewMissionsToSession(session);
+                return;
+            }
+
+            bool journalUnchanged = System.Linq.Enumerable.SequenceEqual(crew.SavedMissions, merged);
+            if (journalUnchanged &&
+                (req.Op != CrewMissionOp.DeliverCargo || (req.RepAmount == 0 && req.RewardAmount == 0 && !req.MissionCompleted)))
+            {
+                if (refresh || req.Op == CrewMissionOp.DeliverCargo) SendCrewMissionsToSession(session);
+                return;
+            }
+            byte safeCurrencyRegion = req.CurrencyRegion < 4 ? req.CurrencyRegion : (byte)0;
+            byte safeRepRegion = req.RepRegion < 4 ? req.RepRegion : (byte)0;
+
+            if (req.Op == CrewMissionOp.DeliverCargo)
+            {
+                if (!journalUnchanged)
+                    Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
+
+                if (req.RepAmount != 0)
+                {
+                    Economy.ApplyCrewMissionReputation(session.PlayerId, crew.CrewId, safeRepRegion, req.RepAmount, wallNowMs);
+                    for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
+                    {
+                        if (_onlineSessionByPlayerId.TryGetValue(crew.MemberPlayerIds[i], out uint rSessId) &&
+                            _sessionsById.TryGetValue(rSessId, out WorldClientSession rSess))
+                        {
+                            rSess.SkipRepOverwriteUntilWallMs = wallNowMs + 5000L;
+                        }
+                    }
+                }
+
+                BroadcastCrewMissions(
+                    crew.CrewId,
+                    excludeSessionId: session.SessionId,
+                    hasRewardNotice: req.RewardAmount != 0 || req.RepAmount != 0 || req.MissionCompleted,
+                    req.RewardAmount,
+                    safeCurrencyRegion,
+                    safeRepRegion,
+                    req.RepAmount,
+                    req.MissionCompleted);
+                if (refresh) SendCrewMissionsToSession(session);
+                if (!crew.IsExplicitTeam) SendCrewRosterToSession(session);
+                return;
+            }
+
+            Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
+            if (refresh) SendCrewMissionsToSession(session);
+            if (!crew.IsExplicitTeam) SendCrewRosterToSession(session);
+            BroadcastCrewMissions(crew.CrewId, excludeSessionId: session.SessionId, false, 0, 0, 0, 0, false);
+        }
+
+        private void BroadcastWalletStateForCrewId(Guid crewId)
+        {
+            if (!Database.Crews.TryGetValue(crewId, out CrewRecord crew))
+                return;
+            for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
+            {
+                if (_onlineSessionByPlayerId.TryGetValue(crew.MemberPlayerIds[i], out uint mSessId) &&
+                    _sessionsById.TryGetValue(mSessId, out WorldClientSession mSess) &&
+                    mSess.Stage == PeerJoinStage.Playing)
+                {
+                    SendPersonalWalletSnapshot(mSess);
+                }
+            }
+        }
+
+        private void SendCrewMissionsToSession(WorldClientSession session)
+        {
+            if (session == null || !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                return;
+            if (!Database.Crews.TryGetValue(pr.CrewId, out CrewRecord crew))
+                return;
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new CrewMissionStateMsg
+            {
+                CrewId = crew.CrewId,
+                Revision = (uint)(Database.DomainRevision & 0xFFFFFFFFUL),
+                Missions = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>(),
+            });
+        }
+
+        private void BroadcastCrewMissions(
+            Guid crewId,
+            uint excludeSessionId,
+            bool hasRewardNotice,
+            int rewardAmount,
+            byte currencyRegion,
+            byte repRegion,
+            int repAmount,
+            bool missionCompleted)
+        {
+            if (!Database.Crews.TryGetValue(crewId, out CrewRecord crew))
+                return;
+            var msg = new CrewMissionStateMsg
+            {
+                CrewId = crew.CrewId,
+                Revision = (uint)(Database.DomainRevision & 0xFFFFFFFFUL),
+                Missions = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>(),
+                HasRewardNotice = hasRewardNotice,
+                RewardAmount = rewardAmount,
+                CurrencyRegion = currencyRegion,
+                RepRegion = repRegion,
+                RepAmount = repAmount,
+                MissionCompleted = missionCompleted,
+            };
+            for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
+            {
+                if (_onlineSessionByPlayerId.TryGetValue(crew.MemberPlayerIds[i], out uint mSessId) &&
+                    mSessId != excludeSessionId &&
+                    _sessionsById.TryGetValue(mSessId, out WorldClientSession mSess) &&
+                    mSess.Stage == PeerJoinStage.Playing)
+                {
+                    _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                }
+            }
+        }
+
+        private void SendCrewRosterToSession(WorldClientSession session)
+        {
+            if (session == null || session.Stage != PeerJoinStage.Playing)
+                return;
+            CrewRosterStateMsg roster = BuildCrewRosterStateMsg(session.PlayerId, session.RequestedRosterBoat);
+            if (roster != null)
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, roster);
+        }
+
+        private void BroadcastCrewRosterToAllPlaying()
+        {
+            FlushPendingCargoChanges();
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage == PeerJoinStage.Playing && s.PlayerId != Guid.Empty)
+                    SendCrewRosterToSession(s);
+            }
+        }
+
+        internal CrewRosterStateMsg BuildCrewRosterStateMsg(Guid viewerPlayerId, ushort requestedBoatIndex = 0)
+        {
+            if (!Database.Players.TryGetValue(viewerPlayerId, out PlayerRecord viewer) ||
+                !Database.Crews.TryGetValue(viewer.CrewId, out CrewRecord crew))
+                return null;
+
+            string viewerPubKeyHex = "";
+            uint viewerBubbleId = 0;
+            if (_onlineSessionByPlayerId.TryGetValue(viewerPlayerId, out uint viewerSessId) &&
+                _sessionsById.TryGetValue(viewerSessId, out WorldClientSession viewerSess))
+            {
+                viewerPubKeyHex = viewerSess.IdentityPubKeyHex ?? "";
+                viewerBubbleId = viewerSess.Routing.BubbleId;
+            }
+            bool viewerIsAdmin = Identity.IsAdmin(viewerPlayerId, viewerPubKeyHex);
+
+            var members = new List<CrewMemberDto>();
+            for (int i = 0; i < crew.MemberPlayerIds.Count && members.Count < CrewRosterStateMsg.MaxMembers; i++)
+            {
+                Guid mid = crew.MemberPlayerIds[i];
+                if (!Database.Players.TryGetValue(mid, out PlayerRecord mpr))
+                    continue;
+                uint netId = 0u;
+                ushort aboard = 0;
+                Vector3 memberRealPos = mpr.SupportPos;
+                if (mpr.IsOnline && _onlineSessionByPlayerId.TryGetValue(mid, out uint sId) &&
+                    _sessionsById.TryGetValue(sId, out WorldClientSession ms))
+                {
+                    netId = ms.NetId;
+                    aboard = ms.AboardBoatIndex;
+                    memberRealPos = ms.Routing.RealPos;
+                    if (memberRealPos == Vector3.zero && aboard != 0 &&
+                        Database.TryGetVesselByBoatIndex(aboard, out VesselRecord mav) && mav != null)
+                        memberRealPos = mav.RealPos;
+                }
+                else if (mpr.SupportKind == SupportAnchorKind.Vessel)
+                {
+                    VesselRecord ov = null;
+                    if (mpr.SupportVesselId != Guid.Empty)
+                        Database.Vessels.TryGetValue(mpr.SupportVesselId, out ov);
+                    if (ov == null && mpr.SupportBoatIndex != 0 && mpr.SupportBoatIndex != ushort.MaxValue)
+                        Database.TryGetVesselByBoatIndex(mpr.SupportBoatIndex, out ov);
+                    memberRealPos = (ov != null && !ov.IsStored) ? ov.RealPos : Database.DefaultSpawnPos;
+                }
+                members.Add(new CrewMemberDto
+                {
+                    PlayerId = mid,
+                    Name = SanitizeForLog(mpr.Name),
+                    OnlineNetId = netId,
+                    Online = mpr.IsOnline,
+                    IsLeader = crew.LeaderPlayerId == mid,
+                    AboardBoatIndex = aboard,
+                    LocationHint = WorldPortCatalog.FormatLocationHint(memberRealPos),
+                });
+            }
+
+            var crewBoats = new List<ushort>();
+            var boatOwners = new List<BoatCrewOwnerDto>();
+            var vesselsSorted = new List<VesselRecord>();
+            foreach (var vessel in Database.Vessels.Values)
+                if (vessel != null && !vessel.IsStored)
+                    vesselsSorted.Add(vessel);
+            if (vesselsSorted.Count > CrewRosterStateMsg.MaxBoats)
+            {
+                int Priority(VesselRecord vessel)
+                {
+                    if (vessel.BoatIndex == requestedBoatIndex) return 0;
+                    if (vessel.VesselId == viewer.SupportVesselId) return 1;
+                    if (vessel.OwnerCrewId == crew.CrewId) return 2;
+                    if (viewerBubbleId != 0 && vessel.AssignedBubbleId == viewerBubbleId) return 3;
+                    return 4;
+                }
+                vesselsSorted.Sort((a, b) =>
+                {
+                    int priority = Priority(a).CompareTo(Priority(b));
+                    return priority != 0 ? priority : a.BoatIndex.CompareTo(b.BoatIndex);
+                });
+                vesselsSorted.RemoveRange(CrewRosterStateMsg.MaxBoats, vesselsSorted.Count - CrewRosterStateMsg.MaxBoats);
+            }
+            vesselsSorted.Sort((a, b) => a.BoatIndex.CompareTo(b.BoatIndex));
+            foreach (var vr in vesselsSorted)
+            {
+                if (vr.OwnerCrewId == crew.CrewId && crewBoats.Count < CrewRosterStateMsg.MaxBoats)
+                    crewBoats.Add(vr.BoatIndex);
+
+                string ownerName = "";
+                if (vr.OwnerCrewId != Guid.Empty && Database.Crews.TryGetValue(vr.OwnerCrewId, out CrewRecord ownerCrew))
+                    ownerName = SanitizeForLog(ownerCrew.Name);
+
+                string vesselName = !string.IsNullOrWhiteSpace(vr.CustomName)
+                    ? SanitizeForLog(vr.CustomName, VesselManifestDto.MaxCustomNameChars)
+                    : WorldPortCatalog.DescribeHull(vr.PrefabIndex);
+
+                bool ownCrewBoat = Config.IsSingleCrewMode || vr.OwnerCrewId == crew.CrewId;
+                boatOwners.Add(new BoatCrewOwnerDto
+                {
+                    BoatIndex = vr.BoatIndex,
+                    VesselId = vr.VesselId,
+                    PrefabIndex = vr.PrefabIndex,
+                    OwnerCrewId = vr.OwnerCrewId,
+                    OwnerName = ownerName,
+                    VesselName = vesselName,
+                    SellRefundGold = WorldPortCatalog.GetSellRefundGold(vr.PrefabIndex, vr.PurchasePriceGold),
+                    IsPersonalOwner = vr.OriginalOwnerPlayerId == viewerPlayerId,
+                    PrivateControls = vr.PrivateControls && vr.OriginalOwnerPlayerId != Guid.Empty,
+                    LocationHint = ownCrewBoat ? WorldPortCatalog.FormatLocationHint(vr.RealPos) : "",
+                });
+            }
+
+            var onlinePlayers = new List<OnlinePlayerEntryDto>();
+            foreach (var s in _sessionsById.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing || s.PlayerId == Guid.Empty) continue;
+                if (!Database.Players.TryGetValue(s.PlayerId, out PlayerRecord opr)) continue;
+                string cName = "";
+                if (Database.Crews.TryGetValue(opr.CrewId, out CrewRecord oCrew))
+                    cName = SanitizeForLog(oCrew.Name);
+                onlinePlayers.Add(new OnlinePlayerEntryDto
+                {
+                    PlayerId = s.PlayerId,
+                    NetId = s.NetId,
+                    Name = SanitizeForLog(opr.Name),
+                    CrewId = opr.CrewId,
+                    CrewName = cName,
+                    IsSolo = IsSoloInviteRecipient(opr),
+                });
+                if (onlinePlayers.Count >= CrewRosterStateMsg.MaxOnlinePlayers)
+                    break;
+            }
+
+            var invites = new List<CrewInviteDto>();
+            foreach (var inv in _pendingCrewInvites.Values)
+            {
+                if (inv.TargetPlayerId != viewerPlayerId) continue;
+                string cName = "";
+                bool shared = false;
+                if (Database.Crews.TryGetValue(inv.CrewId, out CrewRecord invCrew))
+                {
+                    cName = SanitizeForLog(invCrew.Name);
+                    shared = invCrew.UseSharedTreasury;
+                }
+                invites.Add(new CrewInviteDto
+                {
+                    InviteId = inv.InviteId,
+                    FromPlayerId = inv.FromPlayerId,
+                    FromPlayerName = SanitizeForLog(inv.FromPlayerName),
+                    CrewId = inv.CrewId,
+                    CrewName = cName,
+                    UseSharedTreasury = shared,
+                });
+                if (invites.Count >= CrewRosterStateMsg.MaxInvites)
+                    break;
+            }
+
+            var teams = new List<PublicTeamDto>();
+            var applications = new List<CrewMemberDto>();
+            int active = crew.ActiveContracts.Count;
+            foreach (var mission in crew.SavedMissions)
+                if (mission.GoodCount != 0 || mission.GoodPrefabIndex != 0) active++;
+            if (!Config.IsSingleCrewMode)
+            {
+                if (!crew.IsExplicitTeam)
+                {
+                    foreach (var candidate in Database.Crews.Values)
+                    {
+                        if (!candidate.IsExplicitTeam || candidate.IsGlobalSingleCrew || candidate.MemberPlayerIds.Count == 0) continue;
+                        Database.Players.TryGetValue(candidate.LeaderPlayerId, out PlayerRecord leader);
+                        teams.Add(new PublicTeamDto
+                        {
+                            CrewId = candidate.CrewId, Name = candidate.Name, LeaderName = leader?.Name ?? "",
+                            MemberCount = (byte)Math.Min(64, candidate.MemberPlayerIds.Count),
+                            JoinPolicy = (byte)candidate.JoinPolicy, Shared = candidate.UseSharedTreasury,
+                            Applied = candidate.PendingJoinRequests.Contains(viewerPlayerId),
+                        });
+                        if (teams.Count == 64) break;
+                    }
+                    teams.Sort((a, b) => string.CompareOrdinal(a.Name, b.Name));
+                }
+                if (crew.LeaderPlayerId == viewerPlayerId)
+                    foreach (Guid id in crew.PendingJoinRequests)
+                        if (Database.Players.TryGetValue(id, out PlayerRecord applicant))
+                            applications.Add(new CrewMemberDto { PlayerId = id, Name = applicant.Name });
+            }
+            return new CrewRosterStateMsg
+            {
+                Teams = teams.ToArray(),
+                Applications = applications.ToArray(),
+                SoloMissions = crew.IsExplicitTeam ? (byte)0 : (byte)Math.Min(5, active),
+                JoinPolicy = (byte)crew.JoinPolicy,
+                OwnershipPolicy = (byte)Config.ItemOwnershipPolicy,
+                CrewMode = (byte)(Config.IsSingleCrewMode ? 1 : 0),
+                AllowCrewVesselTeleport = Config.AllowCrewVesselTeleport,
+                LockVesselsToCrew = Config.LockVesselsToCrew,
+                ViewerIsAdmin = viewerIsAdmin,
+                LocalPlayerId = viewerPlayerId,
+                CrewId = crew.CrewId,
+                CrewName = SanitizeForLog(crew.Name),
+                LeaderPlayerId = crew.LeaderPlayerId,
+                IsSoloCrew = IsSoloInviteRecipient(viewer),
+                UseSharedTreasury = crew.UseSharedTreasury,
+                CanClaimStarterBoat = !Config.IsSingleCrewMode && viewer != null && viewer.HasCompletedInitialSpawn && !viewer.StarterBoatGranted,
+                Treasury = (int[])(crew.Treasury ?? new int[4]).Clone(),
+                PersonalCurrencies = (int[])(viewer.Currencies ?? new int[4]).Clone(),
+                PersonalReserve = (int[])(viewer.PersonalReserve ?? new int[4]).Clone(),
+                Members = members.ToArray(),
+                CrewBoatIndices = crewBoats.ToArray(),
+                BoatOwners = boatOwners.ToArray(),
+                OnlinePlayers = onlinePlayers.ToArray(),
+                PendingInvites = invites.ToArray(),
+            };
+        }
+
+        private void PrunePlayerCrewInvites(Guid playerId)
+        {
+            if (_pendingCrewInvites.Count == 0 || playerId == Guid.Empty) return;
+            List<uint> removeKeys = null;
+            foreach (var kv in _pendingCrewInvites)
+            {
+                if (kv.Value.FromPlayerId == playerId || kv.Value.TargetPlayerId == playerId)
+                    (removeKeys ?? (removeKeys = new List<uint>())).Add(kv.Key);
+            }
+            if (removeKeys != null)
+            {
+                for (int i = 0; i < removeKeys.Count; i++)
+                    _pendingCrewInvites.Remove(removeKeys[i]);
+            }
+        }
+
+        private bool IsSoloInviteRecipient(PlayerRecord player)
+            => Database.Crews.TryGetValue(player.CrewId, out var crew) && !crew.IsExplicitTeam &&
+               !crew.IsGlobalSingleCrew && crew.MemberPlayerIds.Count == 1 && crew.MemberPlayerIds[0] == player.PlayerId;
+
+        private static bool CanInviteToCrew(PlayerRecord player, CrewRecord crew)
+            => player.CrewId == crew.CrewId && crew.LeaderPlayerId == player.PlayerId && !crew.IsGlobalSingleCrew;
+
+        private void SendCrewInviteError(WorldClientSession session, string detail)
+        {
+            SendCrewRosterToSession(session);
+            SendCrewInviteNotice(session, GameplayNoticeKind.ActionUnavailable, detail);
+        }
+
+        private void SendCrewInviteNotice(WorldClientSession session, GameplayNoticeKind kind, string detail)
+        {
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new GameplayNoticeMsg { Kind = kind, Detail = detail });
+        }
+
+        internal void RefreshPendingCrewInvites(long nowWallMs)
+        {
+            if (_pendingCrewInvites.Count == 0) return;
+            List<uint> expired = null;
+            HashSet<Guid> recipients = null;
+            foreach (var kv in _pendingCrewInvites)
+            {
+                var invite = kv.Value;
+                if (nowWallMs < invite.ExpiresAtMs &&
+                    Database.Crews.TryGetValue(invite.CrewId, out var crew) &&
+                    Database.Players.TryGetValue(invite.FromPlayerId, out var sender) && CanInviteToCrew(sender, crew) &&
+                    Database.Players.TryGetValue(invite.TargetPlayerId, out var recipient) && IsSoloInviteRecipient(recipient))
+                    continue;
+                (expired ?? (expired = new List<uint>())).Add(kv.Key);
+                (recipients ?? (recipients = new HashSet<Guid>())).Add(invite.TargetPlayerId);
+            }
+            if (expired == null) return;
+            foreach (uint id in expired) _pendingCrewInvites.Remove(id);
+            foreach (Guid recipient in recipients)
+            {
+                if (_onlineSessionByPlayerId.TryGetValue(recipient, out uint sessionId) &&
+                    _sessionsById.TryGetValue(sessionId, out var session) && session.Stage == PeerJoinStage.Playing)
+                    SendCrewRosterToSession(session);
+            }
+        }
+
+    }
+}

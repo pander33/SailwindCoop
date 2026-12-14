@@ -16,7 +16,7 @@ Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) 
 |---|---|---|---|
 | **Tier 1: [`Tools/ModApiSdk/CoopModBridge.cs`](../Tools/ModApiSdk/CoopModBridge.cs)** | Unity Mono (`net46`, C# 5.0+) | Zero DLL dependency (`Delegate.CreateDelegate`) | Gameplay & UI mods that must still run standalone when `SailwindCoop` is not installed |
 | **Tier 2: `SailwindCoop.ModApi`** | Unity Mono (`net46`) | `<Reference>` (`<Private>false</Private>`) | Complex mods wanting typed writers/readers, `IModNetInterpolator`, multi-op WAL CAS transactions |
-| **Tier 3: `ISailwindServerPlugin`** | `.NET 10` Dedicated Server only | Isolated collectible `AssemblyLoadContext` | Authoritative MMO/server logic, custom admin commands, anti-cheat hooks on `OnBeforeEconomyOp` / `OnBeforeItemOp` |
+| **Tier 3: `SailwindCoop.Server.Contracts` (API v4) / `ISailwindServerPlugin` (v1–v3)** | `.NET 10` Dedicated Server only | Zero host coupling (`SailwindCoop.Server.Contracts.dll`) in isolated collectible `AssemblyLoadContext` | Authoritative MMO/server logic, custom ports/berths, panel extensions, custom admin commands, typed RPC, event-driven anti-cheat & economy hooks (starter template: [`Tools/ServerPluginTemplate/`](../Tools/ServerPluginTemplate/README.md)) |
 
 ---
 
@@ -98,7 +98,7 @@ In `CoopBehaviour`:
 
 | Method / Wire Type | Channel & Reliability | Max Payload | Notes |
 |---|---|---|---|
-| `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Only delivered to a `.NET 10` `ISailwindServerPlugin` registering `RegisterModEndpoint` on `WorldServer`. |
+| `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Delivered to a `.NET 10` server plugin (`IModNetworkService.RegisterEndpoint` / `RegisterRpcHandler` in API v4 or `RegisterModEndpoint` in v1–v3). Clients can check `handle.HasServerEndpoint` and `handle.ServerEndpointSchemaVersion` to detect whether the connected dedicated server hosts a matching companion plugin. |
 | `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded to the bubble leader simulating the sender's bubble; loopbacks locally when the sender is already the bubble leader (or in `Offline`/Solo). |
 | `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | **Leader-only** (`IsBubbleLeader` / P2P host; packets from non-leaders are dropped). Relayed within current `BubbleId`; set `includeSelf: true` to loopback locally as well. |
 | `BroadcastToSessionPeers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed to every compatible peer across all bubbles; set `includeSelf: true` to include the sender. |

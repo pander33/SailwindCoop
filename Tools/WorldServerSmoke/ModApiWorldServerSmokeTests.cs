@@ -1304,7 +1304,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
         buildPsi.ArgumentList.Add(pluginProj);
         buildPsi.ArgumentList.Add("-c");
         buildPsi.ArgumentList.Add("Release");
-        buildPsi.ArgumentList.Add("-p:SailwindServerDllPath=" + typeof(WorldServerHost).Assembly.Location);
+        buildPsi.ArgumentList.Add("-p:SailwindServerContractsDllPath=" + typeof(SailwindCoop.Server.Contracts.IServerPlugin).Assembly.Location);
         buildPsi.ArgumentList.Add("-p:OutDir=" + pluginOutDir.Replace('\\', '/') + "/");
         buildPsi.ArgumentList.Add("-p:SkipServerBinCopy=true");
         buildPsi.ArgumentList.Add("--nologo");
@@ -1357,9 +1357,9 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             Assert(loadedList != null && loadedList.Count == 1 &&
                    loadedList[0] is Dictionary<string, object> pi &&
                    Equals(pi["guid"], "com.sailwind.worldmap") &&
-                   Equals(pi["apiVersion"], 2) &&
+                   Equals(pi["apiVersion"], 4) &&
                    Equals(pi["faulted"], false),
-                "Panel status should include com.sailwind.worldmap (apiVersion=2, faulted=false) in loadedServerPlugins");
+                "Panel status should include com.sailwind.worldmap (apiVersion=4, faulted=false) in loadedServerPlugins");
 
             string dataDir = Path.Combine(worldDir, "plugin_data", "com.sailwind.worldmap");
             string atlasPath = Path.Combine(dataDir, "atlas.json");

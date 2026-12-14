@@ -196,10 +196,47 @@ namespace SailwindCoop.ModApi
                             if (kv.Value.TryGetValue(ModId, out ushort s) && s == SchemaVersion)
                                 return true;
                         }
-                        if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
+                        if (HasServerEndpointsAdvertisement)
+                        {
+                            if (AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) && advSchema == SchemaVersion)
+                                return true;
+                        }
+                        else if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
                             (ep.NegotiatedFlags & 1u) != 0u && ep.SchemaVersion == SchemaVersion)
+                        {
                             return true;
+                        }
                         return false;
+                    }
+                }
+            }
+
+            public bool HasServerEndpoint
+            {
+                get
+                {
+                    lock (Sync)
+                    {
+                        if (HasServerEndpointsAdvertisement)
+                            return AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) && advSchema > 0;
+                        return NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
+                               (ep.NegotiatedFlags & 1u) != 0u;
+                    }
+                }
+            }
+
+            public ushort ServerEndpointSchemaVersion
+            {
+                get
+                {
+                    lock (Sync)
+                    {
+                        if (HasServerEndpointsAdvertisement)
+                            return AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) ? advSchema : (ushort)0;
+                        if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
+                            (ep.NegotiatedFlags & 1u) != 0u)
+                            return ep.SchemaVersion;
+                        return 0;
                     }
                 }
             }
@@ -209,9 +246,15 @@ namespace SailwindCoop.ModApi
                 if (peerNetId == 0u) return false;
                 lock (Sync)
                 {
-                    if (peerNetId == 1u && NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
-                        (ep.NegotiatedFlags & 1u) != 0u && ep.SchemaVersion == SchemaVersion)
-                        return true;
+                    if (peerNetId == 1u)
+                    {
+                        if (HasServerEndpointsAdvertisement)
+                            return AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) && advSchema == SchemaVersion;
+                        if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
+                            (ep.NegotiatedFlags & 1u) != 0u && ep.SchemaVersion == SchemaVersion)
+                            return true;
+                        return false;
+                    }
 
                     return PeerModSchemasByNetId.TryGetValue(peerNetId, out Dictionary<uint, ushort> map) &&
                            map.TryGetValue(ModId, out ushort s) &&
@@ -544,6 +587,14 @@ namespace SailwindCoop.ModApi
         private static readonly Dictionary<Guid, ushort> BoatByVesselId = new Dictionary<Guid, ushort>();
         private static readonly Dictionary<uint, Dictionary<uint, ushort>> PeerModSchemasByNetId = new Dictionary<uint, Dictionary<uint, ushort>>();
         private static readonly Dictionary<uint, NegotiatedModApiEntry> NegotiatedServerEndpoints = new Dictionary<uint, NegotiatedModApiEntry>();
+        private static readonly Dictionary<uint, ushort> AdvertisedServerEndpoints = new Dictionary<uint, ushort>();
+        private static bool HasServerEndpointsAdvertisement;
+        private static readonly List<VesselSpawnService.PierBerthSpec> ServerBerths = new List<VesselSpawnService.PierBerthSpec>();
+
+        internal static bool TryIdentifyServerBerth(Vector3 pos, out WorldDatabase.StarterPierBerth berth)
+        {
+            lock (Sync) return VesselSpawnService.TryIdentifyPierBerth(pos, out berth, ServerBerths);
+        }
         private static readonly Dictionary<uint, Guid> PeerPlayerIdByNetId = new Dictionary<uint, Guid>();
         private static readonly Dictionary<uint, string> PeerNameByNetId = new Dictionary<uint, string>();
         private static readonly Dictionary<Guid, PendingTxEntry> PendingTransactions = new Dictionary<Guid, PendingTxEntry>();
@@ -818,6 +869,9 @@ namespace SailwindCoop.ModApi
             {
                 _sessionActiveFlag = true;
                 NegotiatedServerEndpoints.Clear();
+                AdvertisedServerEndpoints.Clear();
+                HasServerEndpointsAdvertisement = false;
+                ServerBerths.Clear();
                 if (effectiveModApis != null)
                 {
                     for (int i = 0; i < effectiveModApis.Length; i++)
@@ -1229,6 +1283,9 @@ namespace SailwindCoop.ModApi
                 BoatByVesselId.Clear();
                 PeerModSchemasByNetId.Clear();
                 NegotiatedServerEndpoints.Clear();
+                AdvertisedServerEndpoints.Clear();
+                HasServerEndpointsAdvertisement = false;
+                ServerBerths.Clear();
                 PeerPlayerIdByNetId.Clear();
                 PeerNameByNetId.Clear();
                 PendingTransactions.Clear();
@@ -1873,6 +1930,22 @@ namespace SailwindCoop.ModApi
                 ApplySystemPeerDirectoryEntryLocked(e);
                 return null;
             }
+            if (e.ModId == WorldServerHost.SystemServerEndpointsModId && e.KeyId == WorldServerHost.SystemBerthKeyId)
+            {
+                if (e.EntityUInt == 0) ServerBerths.Clear();
+                if ((e.DeltaFlags & ModStateDeltaFlags.Deleted) == 0 && e.Value != null)
+                {
+                    try { ServerBerths.Add(VesselSpawnService.PierBerthSpec.DecodeDock(e.Value)); }
+                    catch (IOException) { }
+                    catch (FormatException) { }
+                }
+                return null;
+            }
+            if (e.ModId == WorldServerHost.SystemServerEndpointsModId && e.KeyId == WorldServerHost.SystemServerEndpointsKeyId)
+            {
+                ApplySystemServerEndpointsEntryLocked(e);
+                return null;
+            }
 
             if (!HandlesById.TryGetValue(e.ModId, out ModHandle handle))
                 return null;
@@ -1990,6 +2063,32 @@ namespace SailwindCoop.ModApi
                 catch { }
             }
             PeerModSchemasByNetId[peerNet] = schemas;
+        }
+
+        private static void ApplySystemServerEndpointsEntryLocked(ModStateDeltaEntry e)
+        {
+            HasServerEndpointsAdvertisement = true;
+            AdvertisedServerEndpoints.Clear();
+            if ((e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0 || e.Value == null || e.Value.Length < 3)
+                return;
+            try
+            {
+                using (var ms = new MemoryStream(e.Value, false))
+                using (var br = new BinaryReader(ms, Encoding.UTF8, true))
+                {
+                    byte formatVersion = br.ReadByte();
+                    if (formatVersion != 1) return;
+                    ushort count = br.ReadUInt16();
+                    for (int i = 0; i < count && ms.Position + 6 <= ms.Length; i++)
+                    {
+                        uint modId = br.ReadUInt32();
+                        ushort schema = br.ReadUInt16();
+                        if (modId != 0u && schema > 0)
+                            AdvertisedServerEndpoints[modId] = schema;
+                    }
+                }
+            }
+            catch { }
         }
 
         // ---- Outbound Senders ----------------------------------------------

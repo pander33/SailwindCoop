@@ -1,0 +1,363 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Server
+{
+    internal static class DedicatedServerApp
+    {
+        public static int Run(ServerCliOptions opt, string serverModVersion)
+        {
+            string configPath;
+            string configDir;
+            string worldDir;
+            ServerConfig cfg;
+            bool createdNewConfig;
+            try
+            {
+                if (!string.IsNullOrWhiteSpace(opt.ConfigArg))
+                {
+                    configPath = opt.ConfigArg;
+                    configDir = Path.GetDirectoryName(configPath);
+                    if (string.IsNullOrWhiteSpace(configDir)) configDir = opt.BaseDir;
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: "world");
+                    worldDir = !string.IsNullOrWhiteSpace(opt.WorldArg)
+                        ? opt.WorldArg
+                        : cfg.ResolveWorldDirectory(configDir);
+                    cfg.SecondarySaveSearchDir = configDir;
+                }
+                else if (!string.IsNullOrWhiteSpace(opt.WorldArg))
+                {
+                    worldDir = opt.WorldArg;
+                    configDir = worldDir;
+                    configPath = Path.Combine(worldDir, "server.config.json");
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: ".");
+                    cfg.SecondarySaveSearchDir = "";
+                }
+                else
+                {
+                    configDir = opt.BaseDir;
+                    configPath = Path.Combine(opt.BaseDir, "server.config.json");
+                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: "world");
+                    worldDir = cfg.ResolveWorldDirectory(opt.BaseDir);
+                    cfg.SecondarySaveSearchDir = opt.BaseDir;
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine("[SailwindCoop.Server] Failed to read configuration: " + ex.Message);
+                return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
+            }
+
+            string statusFilePath = !string.IsNullOrWhiteSpace(opt.StatusFileArg)
+                ? opt.StatusFileArg
+                : Path.Combine(configDir, "logs", "server.status.json");
+
+            using (var logger = new ServerLogger(Path.Combine(configDir, "logs")))
+            {
+                if (createdNewConfig)
+                    logger.Info("Created default server.config.json at \"" + configPath + "\"");
+
+                if (opt.PortOverride.HasValue) cfg.Port = opt.PortOverride.Value;
+                if (!string.IsNullOrEmpty(opt.BindOverride)) cfg.BindAddress = opt.BindOverride;
+                if (opt.MaxClientsOverride.HasValue) cfg.MaxClients = opt.MaxClientsOverride.Value;
+                if (!string.IsNullOrWhiteSpace(opt.NameOverride)) cfg.WorldName = opt.NameOverride.Trim();
+                if (opt.PasscodeOverride != null) cfg.Passcode = opt.PasscodeOverride;
+                if (opt.RegionOverride.HasValue) cfg.StartRegion = opt.RegionOverride.Value;
+
+                bool hasExistingWorld = File.Exists(Path.Combine(worldDir, "current.manifest")) ||
+                                        File.Exists(Path.Combine(worldDir, "previous.manifest")) ||
+                                        WorldServerHost.HasExistingCheckpointArtifacts(worldDir);
+                if (!string.IsNullOrWhiteSpace(opt.ImportSaveArg))
+                {
+                    if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(opt.ImportSaveArg))
+                    {
+                        logger.Error("Save file not found or not a valid Sailwind save: " + opt.ImportSaveArg);
+                        return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
+                    }
+                    cfg.ImportSavePath = opt.ImportSaveArg;
+                }
+                else if (!string.IsNullOrWhiteSpace(cfg.ImportSave))
+                {
+                    string rawImport = cfg.ImportSave.Trim();
+                    string resolvedImport;
+                    try
+                    {
+                        resolvedImport = Path.IsPathRooted(rawImport)
+                            ? Path.GetFullPath(rawImport)
+                            : Path.GetFullPath(Path.Combine(configDir, rawImport));
+                        if (!Path.IsPathRooted(rawImport) && !File.Exists(resolvedImport))
+                        {
+                            string worldRelative = Path.GetFullPath(Path.Combine(worldDir, rawImport));
+                            if (File.Exists(worldRelative))
+                                resolvedImport = worldRelative;
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("Invalid ImportSave path in server.config.json: " + ex.Message);
+                        return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
+                    }
+                    if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(resolvedImport))
+                    {
+                        logger.Error("ImportSave in server.config.json was not found or is not a valid Sailwind save: " + resolvedImport);
+                        return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
+                    }
+                    cfg.ImportSavePath = resolvedImport;
+                }
+
+                using (var transport = new LiteNetLibWorldTransport(2, 45000))
+                {
+                    bool transportStarted;
+                    try
+                    {
+                        transportStarted = transport.Start(cfg.BindAddress, opt.SmokeBoot ? 0 : cfg.Port, cfg.MaxClients);
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("Failed to bind UDP socket on " + cfg.BindAddress + ":" + cfg.Port + ": " + ex.Message);
+                        return ServerCliOptions.ReturnError(3, opt.SmokeBoot, opt.NoPause);
+                    }
+
+                    if (!transportStarted)
+                    {
+                        logger.Error("Failed to bind UDP socket on " + cfg.BindAddress + ":" + cfg.Port +
+                            ". Verify BindAddress and check if another program already uses port " + cfg.Port + ".");
+                        return ServerCliOptions.ReturnError(3, opt.SmokeBoot, opt.NoPause);
+                    }
+
+                    if (OperatingSystem.IsWindows() && !opt.SmokeBoot)
+                    {
+                        try
+                        {
+                            string displayName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim();
+                            Console.Title = "SailwindCoop.Server - " + displayName + " (UDP " + transport.BoundPort + ")";
+                        }
+                        catch { }
+                    }
+
+                    try
+                    {
+                        var serverUptime = Stopwatch.StartNew();
+                        using (var pluginLoader = new ServerPluginLoader())
+                        using (var host = new WorldServerHost(worldDir, transport, cfg))
+                        {
+                            host.LogSink = logger.Info;
+                            if (cfg.EnableServerPlugins)
+                            {
+                                BundledPluginSeeder.SeedOrUpdate(opt.BaseDir, configDir, cfg.ServerPluginsDirectory, logger.Info);
+                                pluginLoader.LoadFromConfig(host, configDir, logger.Info);
+                            }
+                            int actualPort = transport.BoundPort;
+                            try
+                            {
+                                ulong lanSessionId = LanBeacon.StableSessionId(host.Database.WorldId);
+                                transport.LanHostProvider = () =>
+                                {
+                                    int maxPlayers = Math.Max(1, cfg.MaxClients);
+                                    int players = host.PlayingCount;
+                                    int connected = host.ConnectedPeerCount;
+                                    return new LanHost
+                                    {
+                                        SessionId = lanSessionId,
+                                        ProtocolVersion = Protocol.Version,
+                                        ModVersion = serverModVersion,
+                                        HostName = string.IsNullOrWhiteSpace(cfg.WorldName) ? "Sailwind Server" : cfg.WorldName.Trim(),
+                                        Players = players,
+                                        MaxPlayers = maxPlayers,
+                                        Accepting = !host.IsDraining && connected < maxPlayers,
+                                        Address = cfg.BindAddress ?? "",
+                                        Port = transport.BoundPort,
+                                        IsDedicated = true,
+                                    };
+                                };
+                                logger.Info("Started world=" + host.Database.WorldId +
+                                    " name=\"" + cfg.WorldName + "\"" +
+                                    " region=" + ServerConfig.FormatRegionName(cfg.StartRegion) +
+                                    " origin=" + host.WorldBootstrapOrigin +
+                                    " config=\"" + cfg.ResolveSavePath(worldDir) + "\"" +
+                                    " dir=\"" + worldDir + "\"" +
+                                    " log=\"" + logger.LogFilePath + "\"" +
+                                    " udp=" + cfg.BindAddress + ":" + actualPort +
+                                    " maxClients=" + cfg.MaxClients +
+                                    " vessels=" + host.Database.Vessels.Count +
+                                    " items=" + host.Database.Items.Count +
+                                    " protocol=" + Protocol.Version +
+                                    " walReplayed=" + host.ReplayedWalRecords +
+                                    " gen=" + host.Checkpoints.CurrentGeneration);
+
+                                if (!string.IsNullOrWhiteSpace(cfg.PublicEndpoint) && actualPort > 0)
+                                    logger.Info("Join link: " + SteamJoinLink.FormatServer(cfg.PublicEndpoint, actualPort));
+                                else if (cfg.AllowSteamFriendJoin && !opt.SmokeBoot && actualPort > 0)
+                                    logger.Info("Tip: Set PublicEndpoint in server.config.json to advertise 1-click internet Steam Friend Join (srv:<PublicEndpoint>:" + actualPort + ").");
+
+                                StatusSnapshotWriter.WriteSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
+
+                                if (!opt.SmokeBoot && !Console.IsInputRedirected)
+                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, reload-mods, stop (or Ctrl+C)");
+
+                                if (opt.SmokeBoot)
+                                {
+                                    long baseMs = host.ClockMs;
+                                    for (int t = 0; t < 5; t++)
+                                        host.Tick(baseMs + t * 50L);
+                                    logger.Info("Smoke status: " + host.ExecuteAdminCommand("status"));
+                                    StatusSnapshotWriter.WriteSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
+                                    host.DrainAndSave();
+                                    StatusSnapshotWriter.WriteSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
+                                    logger.Info("Smoke boot cleanly saved and exited.");
+                                    return 0;
+                                }
+
+                                RunInteractiveLoop(host, cfg.TicksPerSecond, logger, () =>
+                                    StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
+                                host.DrainAndSave();
+                                StatusSnapshotWriter.WriteSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
+                                logger.Info("Shutdown complete.");
+                                return 0;
+                            }
+                            finally
+                            {
+                                host.LogSink = null;
+                                transport.LanHostProvider = null;
+                            }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        logger.Error("Failed to start world \"" + worldDir + "\": " + ex.Message);
+                        return ServerCliOptions.ReturnError(4, opt.SmokeBoot, opt.NoPause);
+                    }
+                }
+            }
+        }
+
+        private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger, Action onStatusTick)
+        {
+            int stepMs = Math.Max(15, 1000 / Math.Max(1, Math.Min(60, ticksPerSecond)));
+            var stopSignal = new ManualResetEventSlim(false);
+            var commands = new ConcurrentQueue<string>();
+            var rpc = new ConcurrentQueue<PanelRequest>();
+
+            ConsoleCancelEventHandler cancelHandler = (sender, e) =>
+            {
+                e.Cancel = true;
+                stopSignal.Set();
+            };
+            Console.CancelKeyPress += cancelHandler;
+
+            IDisposable sigTermReg = null;
+            IDisposable sigHupReg = null;
+            try { sigTermReg = PosixSignalRegistration.Create(PosixSignal.SIGTERM, ctx => { ctx.Cancel = true; stopSignal.Set(); }); } catch { }
+            try { sigHupReg = PosixSignalRegistration.Create(PosixSignal.SIGHUP, ctx => { ctx.Cancel = true; stopSignal.Set(); }); } catch { }
+
+            try
+            {
+                var inputThread = new Thread(() =>
+                {
+                    try
+                    {
+                        while (!stopSignal.IsSet)
+                        {
+                            string line = Console.ReadLine();
+                            if (line == null) break;
+                            string trimmed = line.Trim();
+                            if (trimmed.Length == 0) continue;
+                            if (string.Equals(trimmed, "quit", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(trimmed, "exit", StringComparison.OrdinalIgnoreCase) ||
+                                string.Equals(trimmed, "stop", StringComparison.OrdinalIgnoreCase))
+                            {
+                                stopSignal.Set();
+                                break;
+                            }
+                            if (trimmed.StartsWith("__panel_rpc ", StringComparison.Ordinal))
+                            {
+                                try
+                                {
+                                    var panelReq = PanelFileRpcHost.ReadRequest(host.Config.ConfigFilePath, trimmed.Substring(12));
+                                    if (rpc.Count < 8) rpc.Enqueue(panelReq);
+                                    else ThreadPool.QueueUserWorkItem(_ => PanelFileRpcHost.PublishResponse(panelReq, WorldServerHost.AdminError("busy")));
+                                }
+                                catch (Exception ex) { logger.Info("Panel request unavailable: " + ex.GetType().Name); }
+                                continue;
+                            }
+                            commands.Enqueue(trimmed);
+                        }
+                    }
+                    catch { }
+                })
+                {
+                    IsBackground = true,
+                    Name = "ServerConsoleInput",
+                };
+                inputThread.Start();
+
+                var sw = Stopwatch.StartNew();
+                long lastStatusWriteMs = 0;
+                long nextWorldTickMs = sw.ElapsedMilliseconds;
+                while (!stopSignal.IsSet)
+                {
+                    bool ranCommand = false;
+                    if (rpc.TryDequeue(out var pending))
+                    {
+                        Dictionary<string, object> response;
+                        try { response = host.RunPanelRpc(pending.Body); }
+                        catch (Exception ex)
+                        {
+                            logger.Info("Panel request failed: " + ex.GetType().Name);
+                            response = WorldServerHost.AdminError("failed");
+                        }
+                        ThreadPool.QueueUserWorkItem(_ => PanelFileRpcHost.PublishResponse(pending, response));
+                    }
+                    while (commands.TryDequeue(out string cmd))
+                    {
+                        ranCommand = true;
+                        string reply = host.ExecuteAdminCommand(cmd);
+                        logger.Info("[Admin] " + reply);
+                    }
+
+                    host.PollNetwork();
+
+                    long nowMs = sw.ElapsedMilliseconds;
+                    if (nowMs >= nextWorldTickMs)
+                    {
+                        host.Tick(host.ClockMs);
+                        nextWorldTickMs += stepMs;
+                        long afterTickMs = sw.ElapsedMilliseconds;
+                        if (nextWorldTickMs <= afterTickMs)
+                            nextWorldTickMs = afterTickMs + stepMs;
+                    }
+
+                    if (host.IsDraining && host.ConnectedPeerCount == 0)
+                    {
+                        onStatusTick?.Invoke();
+                        logger.Info("Drain complete (0 connected peers); shutting down cleanly.");
+                        stopSignal.Set();
+                        break;
+                    }
+
+                    if (ranCommand || sw.ElapsedMilliseconds - lastStatusWriteMs >= 1500)
+                    {
+                        lastStatusWriteMs = sw.ElapsedMilliseconds;
+                        onStatusTick?.Invoke();
+                    }
+
+                    int waitMs = (int)Math.Max(1L, Math.Min(2L, nextWorldTickMs - sw.ElapsedMilliseconds));
+                    stopSignal.Wait(waitMs);
+                }
+            }
+            finally
+            {
+                Console.CancelKeyPress -= cancelHandler;
+                try { sigTermReg?.Dispose(); } catch { }
+                try { sigHupReg?.Dispose(); } catch { }
+            }
+        }
+    }
+}

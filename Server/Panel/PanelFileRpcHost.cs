@@ -6,15 +6,15 @@ using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Server
 {
-    internal static partial class Program
+    internal sealed class PanelRequest
     {
-        private sealed class PanelRequest
-        {
-            public string Path;
-            public Dictionary<string, object> Body;
-        }
+        public string Path;
+        public Dictionary<string, object> Body;
+    }
 
-        private static PanelRequest ReadPanelRequest(string config, string id)
+    internal static class PanelFileRpcHost
+    {
+        public static PanelRequest ReadRequest(string config, string id)
         {
             if (!Guid.TryParseExact(id, "N", out _)) throw new InvalidDataException();
             string stem = Path.Combine(Path.GetDirectoryName(Path.GetFullPath(config)), "logs", "panel-rpc", id);
@@ -26,7 +26,7 @@ namespace SailwindCoop.Server
             return new PanelRequest { Path = stem, Body = body };
         }
 
-        private static void PublishPanelResponse(PanelRequest request, Dictionary<string, object> response)
+        public static void PublishResponse(PanelRequest request, Dictionary<string, object> response)
         {
             try
             {
@@ -37,21 +37,21 @@ namespace SailwindCoop.Server
             catch (Exception ex) { Console.Error.WriteLine("Panel response failed: " + ex.GetType().Name); }
         }
 
-        private static int OfflineRpc(string config, string world, string id)
+        public static int RunOfflineRpc(string config, string world, string id)
         {
             PanelRequest req = null;
             try
             {
                 if (string.IsNullOrEmpty(world) || !ServerConfig.TryLoadReadOnlyFromFile(config, out var cfg, out _)) return 2;
-                req = ReadPanelRequest(config, id);
+                req = ReadRequest(config, id);
                 var result = WorldServerHost.OfflineVesselAdmin(world, cfg, req.Body);
-                PublishPanelResponse(req, result);
+                PublishResponse(req, result);
                 return SimpleJson.GetString(result, "error", "") == "locked" ? 3 : 0;
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine("Offline panel request failed: " + ex.Message);
-                if (req != null) PublishPanelResponse(req, WorldServerHost.AdminError("failed"));
+                if (req != null) PublishResponse(req, WorldServerHost.AdminError("failed"));
                 return 2;
             }
         }

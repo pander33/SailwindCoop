@@ -62,6 +62,10 @@ try {
         dotnet build Tools\DevConsole\DevConsole.csproj -c Release --nologo
     }
 
+    Invoke-Step 'Build ServerContracts (Release)' {
+        dotnet build ServerContracts\SailwindCoop.Server.Contracts.csproj -c Release --nologo
+    }
+
     Invoke-Step 'Build Server (Release)' {
         dotnet build Server\SailwindCoop.Server.csproj -c Release --nologo
     }

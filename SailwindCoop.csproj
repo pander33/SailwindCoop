@@ -13,7 +13,7 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
     <Deterministic>true</Deterministic>
-    <DefaultItemExcludes>$(DefaultItemExcludes);dist\**;build\**;publish\**;Server\**;ServerPlugins\**;Tools\**</DefaultItemExcludes>
+    <DefaultItemExcludes>$(DefaultItemExcludes);dist\**;build\**;publish\**;Server\**;ServerPlugins\**;ServerContracts\bin\**;ServerContracts\obj\**;Tools\**</DefaultItemExcludes>
     <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
 
     <!-- Absolute paths to the installed game. Adjust GameDir if the game moves. -->
@@ -66,6 +66,8 @@
     <Compile Remove="Tools\**\*.cs" />
     <Compile Remove="Server\**\*.cs" />
     <Compile Remove="ServerPlugins\**\*.cs" />
+    <Compile Remove="ServerContracts\bin\**\*.cs" />
+    <Compile Remove="ServerContracts\obj\**\*.cs" />
     <Compile Remove="bin\**\*.cs" />
     <Compile Remove="obj\**\*.cs" />
     <EmbeddedResource Include="WorldServer\Data\port-berths.json" LogicalName="SailwindCoop.WorldServer.Data.port-berths.json" />

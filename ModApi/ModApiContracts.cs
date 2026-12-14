@@ -786,6 +786,8 @@ namespace SailwindCoop.ModApi
         event Action<float> NetworkLateTick;
 
         bool HasActiveRemotePeer { get; }
+        bool HasServerEndpoint { get; }
+        ushort ServerEndpointSchemaVersion { get; }
         bool IsPeerCompatible(uint peerNetId);
     }
 

@@ -1,0 +1,774 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private bool IsItemInBubbleScope(ItemRecord rec, ActiveBubble bubble)
+        {
+            if (rec == null || bubble == null)
+                return rec == null;
+            if (rec.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(rec))
+                return false;
+            ItemRecord cur = rec;
+            var visited = new HashSet<uint>();
+            for (int depth = 0; depth < 8 && cur != null; depth++)
+            {
+                if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
+                {
+                    if (cur.HolderPlayerId == Guid.Empty)
+                        return false;
+                    if (!_onlineSessionByPlayerId.TryGetValue(cur.HolderPlayerId, out uint hsId) ||
+                        !_sessionsById.TryGetValue(hsId, out WorldClientSession hs) ||
+                        hs.Stage != PeerJoinStage.Playing ||
+                        hs.Routing.BubbleId != bubble.BubbleId ||
+                        !bubble.MemberNetIds.Contains(hs.NetId))
+                        return false;
+                    return true;
+                }
+                if (cur.ParentItemId != 0u &&
+                    visited.Add(cur.ItemId) &&
+                    Database.Items.TryGetValue(cur.ParentItemId, out ItemRecord parent) &&
+                    parent != null)
+                {
+                    cur = parent;
+                    continue;
+                }
+                if (cur.VesselId != Guid.Empty &&
+                    (cur.Placement == ItemPlacementKind.VesselDeck ||
+                     cur.Placement == ItemPlacementKind.Container ||
+                     cur.Placement == ItemPlacementKind.Fixture))
+                {
+                    return Database.Vessels.TryGetValue(cur.VesselId, out VesselRecord cv) &&
+                           cv != null &&
+                           cv.AssignedBubbleId == bubble.BubbleId &&
+                           bubble.SimulatedBoatIndices.Contains(cv.BoatIndex);
+                }
+                if (HasNonWorldSceneMetadata(cur.SceneKey))
+                {
+                    if (TryExtractCargoInventorySlot(cur.SceneKey, out int invSlot) &&
+                        invSlot >= 100 &&
+                        WorldPortCatalog.TryGetPort(invSlot - 100, out PortCatalogEntry invPort))
+                    {
+                        return IsWorldPosNearBubble(new Vector3(invPort.X, 0f, invPort.Z), bubble, 4500f);
+                    }
+                    return true;
+                }
+                Vector3 shorePos = cur.LocalPos != Vector3.zero ? cur.LocalPos : cur.LastConfirmedPos;
+                return IsWorldPosNearBubble(shorePos, bubble, 4500f);
+            }
+            return false;
+        }
+
+        private bool IsWorldPosNearBubble(Vector3 realPos, ActiveBubble bubble, float maxDistMeters)
+        {
+            if (bubble == null || !IsFinite(realPos))
+                return false;
+            float maxDistSq = maxDistMeters * maxDistMeters;
+            if ((realPos - bubble.Centroid).sqrMagnitude <= maxDistSq)
+                return true;
+            for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+            {
+                if (_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out WorldClientSession ms) &&
+                    ms != null &&
+                    (realPos - ms.Routing.RealPos).sqrMagnitude <= maxDistSq)
+                    return true;
+            }
+            for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
+            {
+                if (Database.TryGetVesselByBoatIndex(bubble.SimulatedBoatIndices[i], out VesselRecord bv) &&
+                    bv != null &&
+                    (realPos - bv.RealPos).sqrMagnitude <= maxDistSq)
+                    return true;
+            }
+            return false;
+        }
+
+        private WorldClientSession FindSessionAboardBoat(ushort boatIndex, Guid vesselId, uint excludeSessionId = 0u)
+        {
+            foreach (var ps in _sessionsById.Values)
+            {
+                if (ps == null || ps.SessionId == excludeSessionId) continue;
+                if (ps.Stage != PeerJoinStage.Playing && ps.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                if (ps.AboardBoatIndex == boatIndex)
+                    return ps;
+                if (vesselId != Guid.Empty &&
+                    ps.PlayerId != Guid.Empty &&
+                    Database.Players.TryGetValue(ps.PlayerId, out PlayerRecord spr) &&
+                    spr != null &&
+                    spr.SupportKind == SupportAnchorKind.Vessel &&
+                    spr.SupportVesselId == vesselId)
+                    return ps;
+            }
+            return null;
+        }
+
+        private void PublishItemUpdate(INetMessage message)
+        {
+            // Catch-up overflow can disconnect a peer during enumeration.
+            foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+            {
+                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                    _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, message);
+                else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
+                    EnqueueCatchUp(peer, PeerExt.InteractiveChannel, message);
+            }
+        }
+
+        private void PublishOwnership(ItemRecord item)
+        {
+            PublishItemUpdate(BuildOwnershipMessage(item));
+        }
+
+        private static ItemOwnershipMsg BuildOwnershipMessage(ItemRecord item) => new ItemOwnershipMsg
+        {
+            ItemId = item.ItemId,
+            Mode = (byte)item.AccessMode,
+            Owner = item.AccessMode == ItemAccessMode.Crew ? item.OwnerCrewId : item.OwnerPlayerId,
+            MissionIndex = item.MissionIndex,
+        };
+
+        internal void PublishScopedPluginItemSpawn(ItemRecord item, VesselRecord vessel, SpawnObjectMsg spawn)
+        {
+            if (item == null || spawn == null) return;
+            var ownership = BuildOwnershipMessage(item);
+
+            if (vessel != null)
+            {
+                if (vessel.AssignedBubbleId == 0u ||
+                    !Clusterer.CurrentBubbles.TryGetValue(vessel.AssignedBubbleId, out ActiveBubble bubble) ||
+                    bubble == null || !bubble.SimulatedBoatIndices.Contains(vessel.BoatIndex))
+                {
+                    // Defer until a bubble wakes this parked hull so distant clients do not retain stale snapshots.
+                    _pendingRestoredVesselItems.Add(vessel.VesselId);
+                    return;
+                }
+                foreach (uint netId in bubble.MemberNetIds)
+                {
+                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) && peer != null && _sessionsById.ContainsKey(peer.SessionId))
+                        SendItemMessageToPeer(peer, spawn, ownership);
+                }
+                return;
+            }
+
+            // WorldShore: only notify clients near the island so distant clients do not spawn items over unloaded terrain.
+            const float shoreAoiRadiusSq = 1350f * 1350f;
+            foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
+            {
+                if (peer == null) continue;
+                float dx = peer.Routing.RealPos.x - item.LocalPos.x;
+                float dz = peer.Routing.RealPos.z - item.LocalPos.z;
+                if (dx * dx + dz * dz > shoreAoiRadiusSq) continue;
+                SendItemMessageToPeer(peer, spawn, ownership);
+            }
+        }
+
+        private void SendItemMessageToPeer(WorldClientSession peer, INetMessage first, INetMessage second)
+        {
+            if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+            {
+                _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, first);
+                if (second != null)
+                    _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, second);
+            }
+            else if (peer.Stage == PeerJoinStage.LoadingBootstrap)
+            {
+                EnqueueCatchUp(peer, PeerExt.InteractiveChannel, first);
+                if (second != null)
+                    EnqueueCatchUp(peer, PeerExt.InteractiveChannel, second);
+            }
+        }
+
+        private void FlushPendingCargoChanges()
+        {
+            if (Economy.CancelledCargo.Count > 0)
+            {
+                for (int i = 0; i < Economy.CancelledCargo.Count; i++)
+                {
+                    uint id = Economy.CancelledCargo[i];
+                    _liveMissionCargoItemIds.Remove(id);
+                    PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)id });
+                }
+                Economy.CancelledCargo.Clear();
+            }
+            if (Economy.ReassignedCargo.Count > 0)
+            {
+                for (int i = 0; i < Economy.ReassignedCargo.Count; i++)
+                    PublishOwnership(Economy.ReassignedCargo[i]);
+                Economy.ReassignedCargo.Clear();
+            }
+        }
+
+        private void InheritOperationOwnership(ActiveBubble bubble, WorldClientSession leader, ItemOperationResultMsg result)
+        {
+            if (result.Status != ItemOperationBody.Applied) return;
+            ItemRecord source = null;
+            foreach (int id in result.Consumed)
+                if (Database.Items.TryGetValue((uint)id, out var input) && input.AccessMode != ItemAccessMode.Public &&
+                    IsItemInBubbleScope(input, bubble)) { source = input; break; }
+            if (source == null)
+                foreach (var state in result.Changed)
+                    if (Database.Items.TryGetValue((uint)state.InstanceId, out var input) &&
+                        input.AccessMode != ItemAccessMode.Public && state.Amount < input.Amount &&
+                        IsItemInBubbleScope(input, bubble)) { source = input; break; }
+            if (source == null) return;
+
+            void Inherit(ItemRecord output)
+            {
+                if (output.AccessMode != ItemAccessMode.Public || output.Placement == ItemPlacementKind.Tombstone ||
+                    output.MissionIndex >= 0 || !IsItemInBubbleScope(output, bubble)) return;
+                output.AccessMode = source.AccessMode;
+                output.OwnerPlayerId = source.OwnerPlayerId;
+                output.OwnerCrewId = source.OwnerCrewId;
+                PublishOwnership(output);
+            }
+
+            foreach (var state in result.Changed)
+                if (Database.Items.TryGetValue((uint)state.InstanceId, out var output) && state.Amount > output.Amount)
+                    Inherit(output);
+            foreach (var created in result.Created)
+            {
+                var state = created.State;
+                if (state.InstanceId <= 0 || state.PrefabIndex <= 0) continue;
+                if (!Database.Items.TryGetValue((uint)state.InstanceId, out var output))
+                {
+                    var spawn = new SpawnObjectMsg
+                    {
+                        Kind = (byte)NetObjKind.Item, InstanceId = state.InstanceId, PrefabIndex = state.PrefabIndex,
+                        Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = state.Pos, Rot = state.Rot,
+                        HolderNetId = state.HolderNetId, InventorySlot = state.InventorySlot, CrateId = state.CrateId,
+                        CargoPort = state.CargoPort, Health = state.Health, Amount = state.Amount, Nailed = state.Nailed,
+                        Revision = state.Revision, Extras = state.Extras, Details = state.Details,
+                    };
+                    if (!HandleBubbleLeaderSpawnObject(bubble, leader, spawn, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) ||
+                        !Database.Items.TryGetValue((uint)state.InstanceId, out output)) continue;
+                }
+                if (output.PrefabIndex == state.PrefabIndex) Inherit(output);
+            }
+        }
+
+        // Live messages carry ItemDetails. Persist the layout used by SaveablePrefab.PrepareSaveData.
+        private static void SaveItemDetails(ItemRecord item, ItemDetails details)
+        {
+            if (details == null) return;
+            var extra = item.ExtraValues;
+            if (details.RecipeKind == 1)
+            {
+                if (!IsFinite(details.Water) || !IsFinite(details.Energy) || !IsFinite(details.UncookedEnergy) ||
+                    !IsFinite(details.SoupSpoiled) || !IsFinite(details.SoupSalted) ||
+                    !IsFinite(details.Vitamins) || !IsFinite(details.Protein)) return;
+                item.Health = details.Water;
+                item.Amount = details.Energy;
+                extra[0] = details.UncookedEnergy;
+                extra[1] = details.SoupSpoiled;
+                extra[2] = details.SoupSalted;
+                extra[3] = details.Vitamins;
+                extra[4] = details.Protein;
+            }
+            else if (details.RecipeKind == 2)
+            {
+                if (!IsFinite(details.Water) || !IsFinite(details.TeaAmount) || !IsFinite(details.CookedTeaAmount)) return;
+                item.Health = details.Water;
+                item.Amount = details.TeaType;
+                extra[0] = details.TeaAmount;
+                extra[1] = details.CookedTeaAmount;
+            }
+            else if (details.HasFood && IsFinite(details.Dried) && IsFinite(details.Smoked) &&
+                IsFinite(details.Salted) && IsFinite(details.Spoiled))
+            {
+                extra[0] = details.Dried;
+                extra[1] = details.Smoked;
+                extra[2] = details.Salted;
+                extra[3] = details.Spoiled;
+            }
+        }
+
+        private bool CanPlaceInCrate(ActiveBubble bubble, int instanceId, int crateId)
+        {
+            if (crateId <= 0) return true;
+            if (!Database.Items.TryGetValue((uint)crateId, out var parent) || !IsItemInBubbleScope(parent, bubble))
+                return false;
+            // Keep the entire chain within the eight records understood by bootstrap.
+            for (int depth = 1; depth < 8 && parent != null; depth++)
+            {
+                if (parent.ItemId == (uint)instanceId || parent.Placement == ItemPlacementKind.Tombstone) return false;
+                if (parent.ParentItemId == 0) return true;
+                if (!Database.Items.TryGetValue(parent.ParentItemId, out parent)) return false;
+            }
+            return false;
+        }
+
+        private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs)
+        {
+            if (sp == null)
+                return false;
+            if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
+                return true;
+            if (!CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
+            if (Database.Items.TryGetValue((uint)sp.InstanceId, out var existing) &&
+                (Math.Max(1u, sp.Revision) < existing.ItemRevision || Database.IsItemAnchoredToStoredVessel(existing)))
+                return false;
+            if (sp.IsSnapshot) return true;
+            if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))
+                return false;
+            bool hasBoatIndex = sp.BoatIndex != 0 && sp.BoatIndex != ushort.MaxValue;
+            if (sp.Frame == CoordFrame.Boat && !hasBoatIndex)
+                return false;
+            if (hasBoatIndex && !stateBubble.SimulatedBoatIndices.Contains(sp.BoatIndex))
+                return false;
+            WorldClientSession holderSess = null;
+            if (sp.HolderNetId != 0u &&
+                (!stateBubble.MemberNetIds.Contains(sp.HolderNetId) ||
+                 !_sessionsByNetId.TryGetValue(sp.HolderNetId, out holderSess) ||
+                 holderSess.Stage != PeerJoinStage.Playing ||
+                 holderSess.Routing.BubbleId != stateBubble.BubbleId ||
+                 holderSess.PlayerId == Guid.Empty))
+                return false;
+
+            uint iid = unchecked((uint)sp.InstanceId);
+            if (existing != null)
+            {
+                if (existing.Placement == ItemPlacementKind.Tombstone)
+                    return true;
+                if (!IsItemInBubbleScope(existing, stateBubble))
+                    return false;
+            }
+
+            if (iid < 0x80000000u && iid >= Database.NextItemId)
+                Database.NextItemId = iid + 1u;
+
+            ItemPlacementKind placement = ItemPlacementKind.WorldShore;
+            Guid vesselId = Guid.Empty;
+            uint parentItemId = 0u;
+            Guid holderId = Guid.Empty;
+            byte slotKey = 0;
+
+            VesselRecord boundVessel = null;
+            if (sp.InventorySlot >= 0 && sp.InventorySlot < 5 && holderSess != null)
+            {
+                placement = ItemPlacementKind.PlayerBelt;
+                holderId = holderSess.PlayerId;
+                slotKey = (byte)sp.InventorySlot;
+            }
+            else if (sp.CrateId > 0)
+            {
+                placement = ItemPlacementKind.Container;
+                parentItemId = unchecked((uint)sp.CrateId);
+                if (sp.Frame == CoordFrame.Boat && hasBoatIndex && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord cVr))
+                {
+                    vesselId = cVr.VesselId;
+                    boundVessel = cVr;
+                }
+            }
+            else if (sp.Frame == CoordFrame.Boat && hasBoatIndex && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out VesselRecord vr))
+            {
+                placement = ItemPlacementKind.VesselDeck;
+                vesselId = vr.VesselId;
+                boundVessel = vr;
+            }
+
+            // ItemSync wire poses for CoordFrame.Boat are hull-local (currentActualBoat), whereas
+            // ItemRecord.LocalPos/LocalRot store canonical SaveableObject body-local coordinates.
+            Vector3 storedPos = sp.Pos;
+            Quaternion storedRot = WorldPortCatalog.NormalizeOrIdentity(sp.Rot);
+            if (boundVessel != null && sp.Frame == CoordFrame.Boat && placement != ItemPlacementKind.PlayerBelt)
+            {
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(
+                    boundVessel.PrefabIndex, sp.Pos, sp.Rot, out storedPos, out storedRot);
+            }
+
+            ItemRecord rec = existing;
+            if (rec == null)
+            {
+                rec = new ItemRecord { ItemId = iid, MissionIndex = sp.MissionIndex };
+                Database.Items[iid] = rec;
+                if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
+                {
+                    rec.AccessMode = ItemAccessMode.Personal;
+                    rec.OwnerPlayerId = boundVessel.OriginalOwnerPlayerId;
+                    PublishOwnership(rec);
+                }
+                else if (sp.Purchased || sp.MissionIndex >= 0)
+                {
+                    Guid buyer = leaderSess.PlayerId;
+                    if (sp.AuthorRequester != 0 && stateBubble.MemberNetIds.Contains(sp.AuthorRequester) &&
+                        _sessionsByNetId.TryGetValue(sp.AuthorRequester, out WorldClientSession author))
+                        buyer = author.PlayerId;
+                    Economy.AssignPurchase(rec, buyer, sp.MissionIndex >= 0);
+                    PublishOwnership(rec);
+                }
+            }
+
+            string liveSceneKey = (placement != ItemPlacementKind.PlayerBelt &&
+                                   placement != ItemPlacementKind.PlayerHand &&
+                                   sp.CargoPort >= 0)
+                ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + sp.CargoPort)
+                : "";
+
+            rec.PrefabIndex = sp.PrefabIndex;
+            rec.Placement = placement;
+            rec.VesselId = vesselId;
+            rec.ParentItemId = parentItemId;
+            rec.HolderPlayerId = holderId;
+            rec.SlotKey = slotKey;
+            rec.SceneKey = liveSceneKey;
+            rec.LocalPos = storedPos;
+            rec.LocalRot = storedRot;
+            rec.Nailed = sp.Nailed;
+            rec.Health = !IsFinite(sp.Health) ? 100f : sp.Health;
+            rec.Amount = !IsFinite(sp.Amount) ? 1f : sp.Amount;
+            rec.ItemRevision = Math.Max(1u, sp.Revision);
+            rec.LastTickUtcMs = wallNowMs;
+            if (placement == ItemPlacementKind.VesselDeck)
+            {
+                rec.LastConfirmedKind = SupportAnchorKind.Vessel;
+                rec.LastConfirmedVesselId = vesselId;
+                rec.LastConfirmedSceneKey = liveSceneKey;
+                rec.LastConfirmedPos = storedPos;
+                rec.LastConfirmedRot = storedRot;
+            }
+            else if (placement == ItemPlacementKind.WorldShore)
+            {
+                rec.LastConfirmedKind = SupportAnchorKind.Shore;
+                rec.LastConfirmedVesselId = Guid.Empty;
+                rec.LastConfirmedSceneKey = liveSceneKey;
+                rec.LastConfirmedPos = storedPos;
+                rec.LastConfirmedRot = storedRot;
+            }
+            if (sp.Extras != null && sp.Extras.Length > 0 && AreFloatsFinite(sp.Extras))
+            {
+                for (int i = 0; i < 5 && i < sp.Extras.Length; i++)
+                    rec.ExtraValues[i] = sp.Extras[i];
+            }
+            SaveItemDetails(rec, sp.Details);
+
+            if (rec.MissionIndex >= 0)
+                _liveMissionCargoItemIds.Add(iid);
+            else
+                _liveMissionCargoItemIds.Remove(iid);
+            return true;
+        }
+
+        private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso)
+        {
+            if (dso == null)
+                return false;
+            if (dso.Kind != (byte)NetObjKind.Item || dso.InstanceId <= 0)
+                return true;
+            uint iid = unchecked((uint)dso.InstanceId);
+            if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
+            {
+                if (!IsItemInBubbleScope(rec, stateBubble))
+                    return false;
+                rec.Placement = ItemPlacementKind.Tombstone;
+                rec.TombstoneReason = "BubbleDespawn";
+                rec.LifecycleRevision++;
+            }
+            _liveMissionCargoItemIds.Remove(iid);
+            return true;
+        }
+
+        private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st, long wallNowMs)
+        {
+            if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0)
+                return false;
+            if (!IsFinite(st.Pos) || !IsFinite(st.Rot) || !IsFinite(st.Vel))
+                return false;
+            bool hasBoatIndex = st.BoatIndex != 0 && st.BoatIndex != ushort.MaxValue;
+            if (st.Frame == CoordFrame.Boat && !hasBoatIndex)
+                return false;
+            if (hasBoatIndex && !stateBubble.SimulatedBoatIndices.Contains(st.BoatIndex))
+                return false;
+            WorldClientSession holderSess = null;
+            if (st.HolderNetId != 0u &&
+                (!stateBubble.MemberNetIds.Contains(st.HolderNetId) ||
+                 !_sessionsByNetId.TryGetValue(st.HolderNetId, out holderSess) ||
+                 holderSess.Stage != PeerJoinStage.Playing ||
+                 holderSess.Routing.BubbleId != stateBubble.BubbleId ||
+                 holderSess.PlayerId == Guid.Empty))
+                return false;
+
+            uint iid = unchecked((uint)st.InstanceId);
+            if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
+            if (!Database.Items.TryGetValue(iid, out ItemRecord rec) || rec == null)
+                return true;
+            if (rec.Placement == ItemPlacementKind.Tombstone || Math.Max(1u, st.Revision) < rec.ItemRevision)
+                return false;
+            if (!IsItemInBubbleScope(rec, stateBubble))
+                return false;
+            if (!st.Sold)
+                return true;
+
+            VesselRecord vr = null;
+            if (st.Frame == CoordFrame.Boat && hasBoatIndex)
+                Database.TryGetVesselByBoatIndex(st.BoatIndex, out vr);
+
+            rec.PrefabIndex = st.PrefabIndex;
+            rec.Nailed = st.Nailed;
+            if (IsFinite(st.Health)) rec.Health = st.Health;
+            if (IsFinite(st.Amount)) rec.Amount = st.Amount;
+            rec.ItemRevision = Math.Max(rec.ItemRevision, Math.Max(1u, st.Revision));
+            rec.LastTickUtcMs = wallNowMs;
+            if (st.Extras != null && st.Extras.Length > 0 && AreFloatsFinite(st.Extras))
+            {
+                for (int i = 0; i < 5 && i < st.Extras.Length; i++)
+                    rec.ExtraValues[i] = st.Extras[i];
+            }
+            SaveItemDetails(rec, st.Details);
+
+            // Convert hull-local wire poses (CoordFrame.Boat) to canonical body-local coordinates
+            // before persisting into ItemRecord.
+            Vector3 boatBodyPos = st.Pos;
+            Quaternion boatBodyRot = WorldPortCatalog.NormalizeOrIdentity(st.Rot);
+            if (vr != null && st.Frame == CoordFrame.Boat)
+            {
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(
+                    vr.PrefabIndex, st.Pos, st.Rot, out boatBodyPos, out boatBodyRot);
+            }
+
+            string cargoSceneKey = st.CargoPort >= 0 ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + st.CargoPort) : "";
+
+            if (holderSess != null)
+            {
+                rec.Placement = ItemPlacementKind.PlayerHand;
+                rec.HolderPlayerId = holderSess.PlayerId;
+                rec.VesselId = vr != null ? vr.VesselId : Guid.Empty;
+                rec.ParentItemId = 0u;
+                rec.SlotKey = 0;
+                rec.SceneKey = "";
+            }
+            else if (st.InventorySlot >= 0 && st.InventorySlot < 5)
+            {
+                Guid beltHolderId = (rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.PlayerHand)
+                    ? rec.HolderPlayerId
+                    : Guid.Empty;
+                if (beltHolderId == Guid.Empty && stateBubble.MemberNetIds.Count == 1)
+                    beltHolderId = leaderSess.PlayerId;
+                if (beltHolderId != Guid.Empty &&
+                    _onlineSessionByPlayerId.TryGetValue(beltHolderId, out uint bsId) &&
+                    _sessionsById.TryGetValue(bsId, out WorldClientSession bs) &&
+                    bs.Stage == PeerJoinStage.Playing &&
+                    bs.Routing.BubbleId == stateBubble.BubbleId)
+                {
+                    rec.Placement = ItemPlacementKind.PlayerBelt;
+                    rec.HolderPlayerId = beltHolderId;
+                    rec.SlotKey = (byte)st.InventorySlot;
+                    rec.ParentItemId = 0u;
+                    rec.VesselId = Guid.Empty;
+                    rec.SceneKey = "";
+                    rec.LocalPos = st.Pos;
+                    rec.LocalRot = st.Rot;
+                }
+                else if (vr != null)
+                {
+                    rec.Placement = ItemPlacementKind.VesselDeck;
+                    rec.VesselId = vr.VesselId;
+                    rec.ParentItemId = 0u;
+                    rec.HolderPlayerId = Guid.Empty;
+                    rec.SlotKey = 0;
+                    rec.SceneKey = cargoSceneKey;
+                    rec.LocalPos = boatBodyPos;
+                    rec.LocalRot = boatBodyRot;
+                    rec.LastConfirmedKind = SupportAnchorKind.Vessel;
+                    rec.LastConfirmedVesselId = vr.VesselId;
+                    rec.LastConfirmedSceneKey = cargoSceneKey;
+                    rec.LastConfirmedPos = boatBodyPos;
+                    rec.LastConfirmedRot = boatBodyRot;
+                }
+            }
+            else if (st.CrateId > 0)
+            {
+                rec.Placement = ItemPlacementKind.Container;
+                rec.ParentItemId = unchecked((uint)st.CrateId);
+                rec.HolderPlayerId = Guid.Empty;
+                rec.SlotKey = 0;
+                rec.VesselId = vr != null ? vr.VesselId : Guid.Empty;
+                rec.SceneKey = cargoSceneKey;
+                rec.LocalPos = vr != null ? boatBodyPos : st.Pos;
+                rec.LocalRot = vr != null ? boatBodyRot : WorldPortCatalog.NormalizeOrIdentity(st.Rot);
+            }
+            else if (vr != null)
+            {
+                rec.Placement = ItemPlacementKind.VesselDeck;
+                rec.VesselId = vr.VesselId;
+                rec.ParentItemId = 0u;
+                rec.HolderPlayerId = Guid.Empty;
+                rec.SlotKey = 0;
+                rec.SceneKey = cargoSceneKey;
+                rec.LocalPos = boatBodyPos;
+                rec.LocalRot = boatBodyRot;
+                rec.LastConfirmedKind = SupportAnchorKind.Vessel;
+                rec.LastConfirmedVesselId = vr.VesselId;
+                rec.LastConfirmedSceneKey = cargoSceneKey;
+                rec.LastConfirmedPos = boatBodyPos;
+                rec.LastConfirmedRot = boatBodyRot;
+            }
+            else
+            {
+                rec.Placement = ItemPlacementKind.WorldShore;
+                rec.VesselId = Guid.Empty;
+                rec.ParentItemId = 0u;
+                rec.HolderPlayerId = Guid.Empty;
+                rec.SlotKey = 0;
+                rec.SceneKey = cargoSceneKey;
+                rec.LocalPos = st.Pos;
+                rec.LocalRot = st.Rot;
+                rec.LastConfirmedKind = SupportAnchorKind.Shore;
+                rec.LastConfirmedVesselId = Guid.Empty;
+                rec.LastConfirmedSceneKey = cargoSceneKey;
+                rec.LastConfirmedPos = st.Pos;
+                rec.LastConfirmedRot = st.Rot;
+            }
+            return true;
+        }
+
+        private static bool HasNonWorldSceneMetadata(string sceneKey)
+        {
+            if (string.IsNullOrEmpty(sceneKey))
+                return false;
+            return sceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
+                   sceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0;
+        }
+
+        private static bool TryExtractCargoInventorySlot(string sceneKey, out int invSlot)
+        {
+            invSlot = -1;
+            if (string.IsNullOrEmpty(sceneKey))
+                return false;
+            int idx = sceneKey.IndexOf("inv:", StringComparison.Ordinal);
+            if (idx < 0)
+                return false;
+            int start = idx + 4;
+            int end = start;
+            while (end < sceneKey.Length && sceneKey[end] >= '0' && sceneKey[end] <= '9')
+                end++;
+            return end > start && int.TryParse(sceneKey.Substring(start, end - start), out invSlot);
+        }
+
+        private bool HandleBubbleLeaderItemExtra(ActiveBubble stateBubble, ItemExtraStateMsg extra)
+        {
+            if (extra == null || extra.InstanceId <= 0 || !AreFloatsFinite(extra.Values))
+                return false;
+            uint iid = unchecked((uint)extra.InstanceId);
+            if (!Database.Items.TryGetValue(iid, out ItemRecord rec) || rec == null)
+                return true;
+            if (rec.Placement == ItemPlacementKind.Tombstone)
+                return false;
+            if (!IsItemInBubbleScope(rec, stateBubble))
+                return false;
+            if (extra.Values != null && extra.Values.Length > 0)
+            {
+                if (rec.ExtraValues == null || rec.ExtraValues.Length < 5)
+                    rec.ExtraValues = new float[5];
+                for (int i = 0; i < 5 && i < extra.Values.Length; i++)
+                    rec.ExtraValues[i] = extra.Values[i];
+            }
+            return true;
+        }
+
+        private bool HasMissionCargoOnVessel(Guid vesselId)
+        {
+            if (vesselId == Guid.Empty) return false;
+            foreach (var cr in Database.Contracts.Values)
+            {
+                if (cr?.CargoItemIds == null) continue;
+                for (int i = 0; i < cr.CargoItemIds.Count; i++)
+                {
+                    if (Database.Items.TryGetValue(cr.CargoItemIds[i], out ItemRecord item) &&
+                        Database.IsItemAttachedToVessel(item, vesselId))
+                    {
+                        return true;
+                    }
+                }
+            }
+            foreach (uint mid in _liveMissionCargoItemIds)
+            {
+                if (Database.Items.TryGetValue(mid, out ItemRecord item) &&
+                    Database.IsItemAttachedToVessel(item, vesselId))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private void RecordRecentShopTaken(ShopTakenMsg msg, long logicNowMs)
+        {
+            PruneRecentShopTaken(logicNowMs);
+            for (int i = 0; i < _recentShopTaken.Count; i++)
+            {
+                RecentShopTakenEntry existing = _recentShopTaken[i];
+                if (existing.PrefabIndex == msg.PrefabIndex && (existing.Pos - msg.Pos).sqrMagnitude < 0.01f)
+                {
+                    existing.ExpiresAtLogicMs = logicNowMs + ShopTakenMsg.RespawnMs;
+                    _recentShopTaken[i] = existing;
+                    return;
+                }
+            }
+            if (_recentShopTaken.Count >= 256)
+                _recentShopTaken.RemoveAt(0);
+            _recentShopTaken.Add(new RecentShopTakenEntry
+            {
+                ExpiresAtLogicMs = logicNowMs + ShopTakenMsg.RespawnMs,
+                PrefabIndex = msg.PrefabIndex,
+                Pos = msg.Pos,
+            });
+        }
+
+        private void PruneRecentShopTaken(long logicNowMs)
+        {
+            for (int i = _recentShopTaken.Count - 1; i >= 0; i--)
+            {
+                if (logicNowMs >= _recentShopTaken[i].ExpiresAtLogicMs)
+                    _recentShopTaken.RemoveAt(i);
+            }
+        }
+
+        private void ReplayRecentShopTakenToSession(WorldClientSession session, long logicNowMs)
+        {
+            if (session == null || _recentShopTaken.Count == 0) return;
+            PruneRecentShopTaken(logicNowMs);
+            Vector3 playerPos = session.Routing.RealPos;
+            for (int i = 0; i < _recentShopTaken.Count; i++)
+            {
+                RecentShopTakenEntry entry = _recentShopTaken[i];
+                if ((entry.Pos - playerPos).sqrMagnitude > 3000f * 3000f) continue;
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new ShopTakenMsg
+                {
+                    PrefabIndex = entry.PrefabIndex,
+                    Pos = entry.Pos,
+                    RemainingMs = (int)(entry.ExpiresAtLogicMs - logicNowMs),
+                });
+            }
+        }
+
+        private void ReplayBubbleWorldState(WorldClientSession session, long logicNowMs)
+        {
+            ReplayRecentShopTakenToSession(session, logicNowMs);
+            foreach (var door in _houseDoorStates)
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new HouseDoorMsg { Door = door.Key, Open = door.Value });
+
+            double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
+            foreach (var spot in _forageRespawnHours)
+            {
+                if (spot.Value <= nowHours) continue;
+                float remaining = double.IsPositiveInfinity(spot.Value) ? -999f : (float)(spot.Value - nowHours);
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new ForageTakenMsg { Spawner = spot.Key, Cooldown = remaining });
+            }
+        }
+
+    }
+}

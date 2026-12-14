@@ -1,0 +1,1112 @@
+using System;
+using System.Collections.Generic;
+using System.Diagnostics;
+using System.Globalization;
+using System.IO;
+using System.Security.Cryptography;
+using System.Text;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private bool ApplyPlayerCharacterState(
+            WorldClientSession session,
+            PlayerCharacterStateMsg charState,
+            long logicNowMs,
+            long wallNowMs,
+            bool ignoreThrottle)
+        {
+            if (session == null || charState == null ||
+                session.Stage != PeerJoinStage.Playing ||
+                session.PlayerId == Guid.Empty)
+                return false;
+            if (!ignoreThrottle && logicNowMs - session.LastCharStateLogicMs < 1000L)
+                return false;
+            if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord charPr) || charPr == null)
+                return false;
+
+            session.LastCharStateLogicMs = logicNowMs;
+            charPr.Food = ClampFiniteNeed(charState.Food, 0f, 200f, charPr.Food);
+            charPr.FoodDebt = ClampFiniteNeed(charState.FoodDebt, 0f, 200f, charPr.FoodDebt);
+            charPr.Water = ClampFiniteNeed(charState.Water, 0f, 200f, charPr.Water);
+            charPr.Sleep = ClampFiniteNeed(charState.Sleep, 0f, 200f, charPr.Sleep);
+            charPr.SleepDebt = ClampFiniteNeed(charState.SleepDebt, 0f, 200f, charPr.SleepDebt);
+            charPr.Vitamins = ClampFiniteNeed(charState.Vitamins, 0.01f, 200f, charPr.Vitamins);
+            charPr.Protein = ClampFiniteNeed(charState.Protein, 0.01f, 200f, charPr.Protein);
+            charPr.Alcohol = ClampFiniteNeed(charState.Alcohol, 0f, 200f, charPr.Alcohol);
+            charPr.Tobacco = ClampFiniteNeed(charState.TobaccoWhite, 0f, 200f, charPr.Tobacco);
+            charPr.TobaccoGreen = ClampFiniteNeed(charState.TobaccoGreen, 0f, 200f, charPr.TobaccoGreen);
+            charPr.TobaccoBlack = ClampFiniteNeed(charState.TobaccoBlack, 0f, 200f, charPr.TobaccoBlack);
+            charPr.TobaccoBrown = ClampFiniteNeed(charState.TobaccoBrown, 0f, 200f, charPr.TobaccoBrown);
+            if (charState.LastVisitedPort >= -1 && charState.LastVisitedPort <= 63)
+                charPr.LastVisitedPort = charState.LastVisitedPort;
+            if (wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
+                (ignoreThrottle || logicNowMs - session.LastRepSyncLogicMs >= 2000L))
+            {
+                session.LastRepSyncLogicMs = logicNowMs;
+                Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
+            }
+            session.CharStatesApplied++;
+            return true;
+        }
+
+        internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint, PlayerCharacterStateMsg charState)
+        {
+            if (_disposed || playerId == Guid.Empty) return false;
+            WorldClientSession target = null;
+            foreach (WorldClientSession sess in _sessionsById.Values)
+            {
+                if (sess != null && sess.PlayerId == playerId && sess.Stage == PeerJoinStage.Playing)
+                {
+                    target = sess;
+                    break;
+                }
+            }
+            if (target == null) return false;
+
+            bool anyApplied = false;
+            if (checkpoint != null)
+            {
+                HandleBubbleCheckpoint(target, checkpoint);
+                anyApplied = true;
+            }
+            if (charState != null)
+            {
+                long logicNowMs = CurrentLogicMs();
+                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (ApplyPlayerCharacterState(target, charState, logicNowMs, wallNowMs, ignoreThrottle: true))
+                    anyApplied = true;
+            }
+            return anyApplied;
+        }
+
+        private void HandleBubbleCheckpoint(WorldClientSession session, BubbleCheckpointMsg cp)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                session.Routing.BubbleId != cp.BubbleId ||
+                session.Routing.BubbleEpoch != cp.BubbleEpoch)
+                return;
+            if (!Clusterer.CurrentBubbles.TryGetValue(cp.BubbleId, out ActiveBubble bubble) ||
+                bubble.LeaderNetId != session.NetId)
+                return;
+
+            session.BubbleCheckpointsApplied++;
+
+            long logicNowMs = CurrentLogicMs();
+            var bubbleVesselIds = new HashSet<Guid>();
+            for (int i = 0; i < cp.Vessels.Length; i++)
+            {
+                VesselCheckpointDto dto = cp.Vessels[i];
+                if (!IsReasonablePos(dto.RealPos) || !IsFinite(dto.Rot) || !IsFinite(dto.LinearVel) || !IsFinite(dto.AngularVel) ||
+                    !IsFinite(dto.RudderInput) || !IsFinite(dto.Anchor.CurrentLength) ||
+                    !IsFinite(dto.Damage.HullDamage) || !IsFinite(dto.Damage.WaterLevel) || !IsFinite(dto.Damage.Oakum) ||
+                    !AreFloatsFinite(dto.RopeLengths) || !AreMooringsFinite(dto.Moorings))
+                    continue;
+                if (!Database.Vessels.TryGetValue(dto.VesselId, out VesselRecord vr) &&
+                    !Database.TryGetVesselByBoatIndex(dto.BoatIndex, out vr))
+                    continue;
+                if (vr.IsStored)
+                    continue;
+                if (vr.AssignedBubbleId != cp.BubbleId || !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
+                    continue;
+                if (dto.Generation != 0u && vr.Generation != 0u && dto.Generation != vr.Generation)
+                    continue;
+                if (cp.Tick < vr.LastCheckpointTick)
+                    continue;
+
+                bubbleVesselIds.Add(vr.VesselId);
+                if (logicNowMs < vr.SuppressPoseUpdatesUntilLogicMs)
+                    continue;
+                vr.RealPos = dto.RealPos;
+                vr.Rot = dto.Rot;
+                vr.LinearVel = dto.LinearVel;
+                vr.AngularVel = dto.AngularVel;
+                UpdateStarterHarbourLeftFlag(vr);
+                vr.RopeLengths = (float[])(dto.RopeLengths ?? Array.Empty<float>()).Clone();
+                vr.RudderInput = dto.RudderInput;
+                vr.WheelLocked = dto.WheelLocked;
+                vr.AnchorSet = dto.Anchor.Set;
+                vr.AnchorHeld = dto.Anchor.Held;
+                vr.AnchorLength = dto.Anchor.CurrentLength;
+                vr.HullDamage = dto.Damage.HullDamage;
+                vr.WaterLevel = dto.Damage.WaterLevel;
+                vr.Oakum = dto.Damage.Oakum;
+                vr.LastCheckpointTick = cp.Tick;
+                vr.Moorings.Clear();
+                vr.Moorings.AddRange(FilterStoredMoorings(dto.Moorings));
+                if (vr.NeedsInitialDockMooring &&
+                    (vr.Moorings.Count > 0 ||
+                     dto.Anchor.Set ||
+                     dto.LinearVel.sqrMagnitude > 1.0f))
+                {
+                    vr.NeedsInitialDockMooring = false;
+                }
+            }
+
+            for (int i = 0; i < cp.SettledItems.Length; i++)
+            {
+                SettledItemPoseDto si = cp.SettledItems[i];
+                if (!IsFinite(si.LocalPos) || !IsFinite(si.LocalRot) || !IsFinite(si.Health) || !IsFinite(si.Amount))
+                    continue;
+                if (!Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) ||
+                    ir == null ||
+                    ir.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(ir) ||
+                    ir.Placement == ItemPlacementKind.PlayerBelt ||
+                    ir.Placement == ItemPlacementKind.PlayerHand ||
+                    si.ItemRevision < ir.ItemRevision)
+                    continue;
+
+                Guid effectiveVesselId = si.VesselId != Guid.Empty
+                    ? si.VesselId
+                    : (ir.Placement == ItemPlacementKind.VesselDeck ? ir.VesselId : Guid.Empty);
+                if (effectiveVesselId == Guid.Empty)
+                    continue;
+                if (!Database.Vessels.TryGetValue(effectiveVesselId, out VesselRecord targetVessel) ||
+                    targetVessel.AssignedBubbleId != cp.BubbleId ||
+                    !bubble.SimulatedBoatIndices.Contains(targetVessel.BoatIndex))
+                    continue;
+                if (!IsItemInBubbleScope(ir, bubble))
+                    continue;
+                if ((ir.Placement == ItemPlacementKind.Container || ir.Placement == ItemPlacementKind.Fixture) &&
+                    ir.ParentItemId != 0u)
+                    continue;
+                if (TryExtractCargoInventorySlot(ir.SceneKey, out int existingInvSlot) && existingInvSlot >= 100)
+                    continue;
+
+                ir.Placement = ItemPlacementKind.VesselDeck;
+                ir.VesselId = effectiveVesselId;
+                ir.ParentItemId = 0u;
+                ir.SceneKey = "";
+                ir.LastConfirmedKind = SupportAnchorKind.Vessel;
+                ir.LastConfirmedVesselId = effectiveVesselId;
+                ir.LastConfirmedSceneKey = "";
+                ir.LastConfirmedPos = si.LocalPos;
+                ir.LastConfirmedRot = si.LocalRot;
+                ir.LocalPos = si.LocalPos;
+                ir.LocalRot = si.LocalRot;
+                ir.Nailed = si.Nailed;
+                ir.ItemRevision = Math.Max(ir.ItemRevision, si.ItemRevision);
+                ir.Health = si.Health;
+                ir.Amount = si.Amount;
+            }
+        }
+
+        private void ApplyHandoverSnapshotToDb(VesselHandoverSnapshotMsg snap)
+        {
+            if (snap == null ||
+                !IsReasonablePos(snap.RealPos) ||
+                !IsFinite(snap.Rot) ||
+                !IsFinite(snap.LinearVel) ||
+                !IsFinite(snap.AngularVel) ||
+                !IsFinite(snap.RudderInput) ||
+                !IsFinite(snap.Anchor.CurrentLength) ||
+                !IsFinite(snap.Damage.HullDamage) ||
+                !IsFinite(snap.Damage.WaterLevel) ||
+                !IsFinite(snap.Damage.Oakum) ||
+                !AreFloatsFinite(snap.RopeLengths) ||
+                !AreMooringsFinite(snap.Moorings) ||
+                !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
+                return;
+            if (vr.IsStored || CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || snap.Tick < vr.LastCheckpointTick)
+                return;
+
+            vr.RealPos = snap.RealPos;
+            vr.Rot = snap.Rot;
+            vr.LinearVel = snap.LinearVel;
+            vr.AngularVel = snap.AngularVel;
+            UpdateStarterHarbourLeftFlag(vr);
+            vr.RopeLengths = (float[])(snap.RopeLengths ?? Array.Empty<float>()).Clone();
+            vr.RudderInput = snap.RudderInput;
+            vr.WheelLocked = snap.WheelLocked;
+            vr.AnchorSet = snap.Anchor.Set;
+            vr.AnchorHeld = snap.Anchor.Held;
+            vr.AnchorLength = snap.Anchor.CurrentLength;
+            vr.HullDamage = snap.Damage.HullDamage;
+            vr.WaterLevel = snap.Damage.WaterLevel;
+            vr.Oakum = snap.Damage.Oakum;
+            vr.LastCheckpointTick = snap.Tick;
+            vr.Moorings.Clear();
+            if (snap.Moorings != null)
+                vr.Moorings.AddRange(snap.Moorings);
+            if (vr.NeedsInitialDockMooring &&
+                ((snap.Moorings != null && snap.Moorings.Length > 0) ||
+                 snap.Anchor.Set ||
+                 snap.LinearVel.sqrMagnitude > 1.0f))
+            {
+                vr.NeedsInitialDockMooring = false;
+            }
+
+            if (snap.LiveItems != null)
+            {
+                for (int i = 0; i < snap.LiveItems.Length; i++)
+                {
+                    DeckItemPoseDto live = snap.LiveItems[i];
+                    if (!IsFinite(live.LocalPos) || !IsFinite(live.LocalRot))
+                        continue;
+                    if (Database.Items.TryGetValue(live.ItemId, out ItemRecord ir) &&
+                        ir.Placement != ItemPlacementKind.Tombstone &&
+                        ir.Placement != ItemPlacementKind.PlayerBelt &&
+                        ir.Placement != ItemPlacementKind.PlayerHand &&
+                        live.ItemRevision >= ir.ItemRevision)
+                    {
+                        if (ir.Placement == ItemPlacementKind.VesselDeck && ir.VesselId != Guid.Empty && ir.VesselId != vr.VesselId)
+                            continue;
+                        ir.Placement = ItemPlacementKind.VesselDeck;
+                        ir.VesselId = vr.VesselId;
+                        ir.LocalPos = live.LocalPos;
+                        ir.LocalRot = live.LocalRot;
+                        ir.SceneKey = "";
+                        ir.LastConfirmedSceneKey = "";
+                        ir.ItemRevision = live.ItemRevision;
+                    }
+                }
+            }
+        }
+
+        private void UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
+        {
+            bool allowBoatAttach = false;
+            VesselRecord vr = null;
+            if (state.Frame == CoordFrame.Boat && Database.TryGetVesselByBoatIndex(state.BoatIndex, out vr))
+            {
+                bool sameBubble = Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble b) &&
+                                  b.SimulatedBoatIndices.Contains(state.BoatIndex);
+                allowBoatAttach = sameBubble || (vr.RealPos - session.Routing.RealPos).sqrMagnitude <= 250f * 250f;
+            }
+
+            Vector3 realPos;
+            if (allowBoatAttach && vr != null)
+                realPos = vr.RealPos + (vr.Rot * state.Pos);
+            else if (state.Frame == CoordFrame.Boat)
+                return;
+            else
+                realPos = state.Pos;
+
+            if (!IsReasonablePos(realPos))
+                return;
+            bool teleportGuardActive = false;
+            if (session.PendingTeleportGuardUntilMs > 0L)
+            {
+                long nowMs = CurrentLogicMs();
+                if (nowMs > session.PendingTeleportGuardUntilMs)
+                {
+                    session.PendingTeleportGuardUntilMs = 0L;
+                    session.PendingTeleportTargetBoatIndex = 0;
+                }
+                else if (state.Frame == CoordFrame.Boat)
+                {
+                    if (!allowBoatAttach || vr == null || vr.BoatIndex != session.PendingTeleportTargetBoatIndex)
+                        return;
+                    // Confirmed arrival aboard destination boat: release teleport guard.
+                    session.PendingTeleportGuardUntilMs = 0L;
+                    session.PendingTeleportTargetBoatIndex = 0;
+                }
+                else
+                {
+                    if ((realPos - session.PendingTeleportTargetPos).sqrMagnitude > 400f * 400f)
+                        return;
+                    // While BoatTeleport waits near target vessel before embark, update routing
+                    // position without clearing the guard or overwriting pr.SupportVesselId.
+                    teleportGuardActive = true;
+                }
+            }
+            if (teleportGuardActive)
+            {
+                session.Routing.RealPos = realPos;
+                return;
+            }
+            if (allowBoatAttach && vr != null)
+            {
+                session.AboardBoatIndex = state.BoatIndex;
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                {
+                    pr.SupportKind = SupportAnchorKind.Vessel;
+                    pr.SupportVesselId = vr.VesselId;
+                    pr.SupportBoatIndex = vr.BoatIndex;
+                    pr.SupportPos = state.Pos;
+                }
+            }
+            else
+            {
+                session.AboardBoatIndex = 0;
+                if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+                {
+                    pr.SupportKind = SupportAnchorKind.Shore;
+                    pr.SupportVesselId = Guid.Empty;
+                    pr.SupportBoatIndex = 0;
+                    pr.SupportPos = realPos;
+                }
+            }
+            session.Routing.RealPos = realPos;
+        }
+
+        public ClusterStepResult StepClustering(long nowMs, bool forceRun = false)
+        {
+            var prevLeaders = new Dictionary<ushort, uint>();
+            var prevBubblesByNetId = new Dictionary<uint, uint>(_sessionsByNetId.Count);
+            foreach (var bubble in Clusterer.CurrentBubbles.Values)
+            {
+                for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
+                    prevLeaders[bubble.SimulatedBoatIndices[i]] = bubble.LeaderNetId;
+            }
+            foreach (var kv in _sessionsByNetId)
+                prevBubblesByNetId[kv.Key] = kv.Value.Routing.BubbleId;
+
+            var playerInputs = new List<ClusterPlayerInput>();
+            foreach (var s in _sessionsByNetId.Values)
+            {
+                if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
+                Guid crewId = Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr) ? pr.CrewId : Guid.Empty;
+                playerInputs.Add(new ClusterPlayerInput
+                {
+                    NetId = s.NetId,
+                    PlayerId = s.PlayerId,
+                    CrewId = crewId,
+                    RealPos = s.Routing.RealPos,
+                    RealVel = default(Vector3),
+                    AboardBoatIndex = s.AboardBoatIndex,
+                    RttP95Ms = s.PingMs,
+                    JitterMs = s.JitterMs,
+                    LossRate = s.LossRate,
+                    IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing,
+                    DegradedHost = s.DegradedHost,
+                    SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
+                });
+            }
+
+            var vesselInputs = new List<ClusterVesselInput>();
+            foreach (var v in Database.Vessels.Values)
+            {
+                if (v == null || v.IsStored) continue;
+                vesselInputs.Add(new ClusterVesselInput
+                {
+                    VesselId = v.VesselId,
+                    BoatIndex = v.BoatIndex,
+                    OwnerCrewId = v.OwnerCrewId,
+                    RealPos = v.RealPos,
+                    RealVel = v.LinearVel,
+                });
+            }
+
+            var hardEdges = new List<HardDependencyEdge>(_manualHardEdges);
+            Handovers.CollectHardDependencyEdges(hardEdges);
+            ModRouter?.CollectActiveHardEdges(nowMs, hardEdges);
+            foreach (var v in Database.Vessels.Values)
+            {
+                if (v == null || v.IsStored) continue;
+                for (int m = 0; m < v.Moorings.Count; m++)
+                {
+                    var mooring = v.Moorings[m];
+                    if (mooring.IsActive && mooring.IsVesselTarget && mooring.TargetBoatIndex != 0)
+                    {
+                        hardEdges.Add(new HardDependencyEdge
+                        {
+                            Kind = HardDependencyKind.TowOrMooring,
+                            BoatIndexA = v.BoatIndex,
+                            BoatIndexB = mooring.TargetBoatIndex,
+                        });
+                    }
+                }
+            }
+
+            ClusterStepResult step = Clusterer.Step(nowMs, playerInputs, vesselInputs, hardEdges);
+
+            long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            double currentGameHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
+            var wokenVesselInfoByBoat = new Dictionary<ushort, double[]>();
+
+            // Apply updated Parked vs Prewarming vs Simulated vessel states
+            for (int i = 0; i < step.ParkedBoatIndices.Count; i++)
+            {
+                if (Database.TryGetVesselByBoatIndex(step.ParkedBoatIndices[i], out VesselRecord vr))
+                {
+                    vr.AssignedBubbleId = 0;
+                    if (vr.SimState != VesselSimState.Parked)
+                    {
+                        vr.SimState = VesselSimState.Parked;
+                        if (vr.ParkedAtUtcMs == 0L && (ModApi == null || !ModApi.HasParkedVessel(vr.VesselId)))
+                        {
+                            vr.ParkedAtUtcMs = wallNowMs;
+                            ModApi?.RecordVesselParked(vr.VesselId, currentGameHours);
+                        }
+                    }
+                }
+            }
+
+            var prewarmingBoats = new HashSet<ushort>();
+            for (int b = 0; b < step.Bubbles.Count; b++)
+            {
+                for (int p = 0; p < step.Bubbles[b].PrewarmBoatIndices.Count; p++)
+                    prewarmingBoats.Add(step.Bubbles[b].PrewarmBoatIndices[p]);
+            }
+            foreach (ushort pBoat in prewarmingBoats)
+            {
+                if (Database.TryGetVesselByBoatIndex(pBoat, out VesselRecord vr) &&
+                    !step.BoatToBubbleId.ContainsKey(pBoat))
+                {
+                    vr.AssignedBubbleId = 0;
+                    vr.SimState = VesselSimState.Prewarming;
+                }
+            }
+
+            var coldWakeManifestsByBubbleId = new Dictionary<uint, List<VesselManifestDto>>();
+            for (int b = 0; b < step.Bubbles.Count; b++)
+            {
+                ActiveBubble bubble = step.Bubbles[b];
+                List<VesselManifestDto> coldList = null;
+                for (int v = 0; v < bubble.SimulatedBoatIndices.Count; v++)
+                {
+                    ushort boatIdx = bubble.SimulatedBoatIndices[v];
+                    if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                    {
+                        bool wasSimulated = vr.SimState == VesselSimState.Simulated;
+                        if (!wasSimulated && ModApi != null)
+                        {
+                            ModApi.ClearVesselParked(vr.VesselId, currentGameHours, wallNowMs, out double elapsedGameHours, out double elapsedRealSec);
+                            wokenVesselInfoByBoat[boatIdx] = new[] { elapsedGameHours, elapsedRealSec };
+                        }
+                        if (!wasSimulated && !Handovers.HasActiveHandover(boatIdx))
+                        {
+                            (coldList ?? (coldList = new List<VesselManifestDto>())).Add(BuildVesselManifest(vr));
+                        }
+                        vr.SimState = VesselSimState.Simulated;
+                        vr.AssignedBubbleId = bubble.BubbleId;
+                    }
+
+                    if (prevLeaders.TryGetValue(boatIdx, out uint oldLeader) &&
+                        oldLeader != 0u &&
+                        oldLeader != bubble.LeaderNetId && bubble.LeaderNetId != 0u)
+                    {
+                        VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
+                            boatIdx,
+                            vr != null ? vr.VesselId : Guid.Empty,
+                            bubble.BubbleId,
+                            bubble.BubbleEpoch,
+                            oldLeader,
+                            bubble.LeaderNetId,
+                            nowMs);
+
+                        if (_sessionsByNetId.TryGetValue(oldLeader, out WorldClientSession oldLeaderSess))
+                            _transport.SendToPeer(oldLeaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, freeze);
+                    }
+                }
+                if (coldList != null && coldList.Count > 0)
+                    coldWakeManifestsByBubbleId[bubble.BubbleId] = coldList;
+
+                for (int m = 0; m < bubble.MemberNetIds.Count; m++)
+                {
+                    uint netId = bubble.MemberNetIds[m];
+                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess))
+                    {
+                        sess.Routing.BubbleId = bubble.BubbleId;
+                        sess.Routing.BubbleEpoch = bubble.BubbleEpoch;
+                        sess.Routing.IsBubbleLeader = bubble.LeaderNetId == netId;
+                        Dice.ReassignOwnerBubble(sess.PlayerId, netId, bubble.BubbleId, step.BoatToBubbleId);
+                    }
+                }
+            }
+
+            // Send cold-wakeup vessel manifests (moorings, anchor, ropes, wheel, damage) before BubbleAssign.
+            var coldBoatIndicesByBubbleId = new Dictionary<uint, HashSet<ushort>>();
+            foreach (var kv in coldWakeManifestsByBubbleId)
+            {
+                if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble b)) continue;
+                var sentSet = new HashSet<ushort>();
+                for (int i = 0; i < kv.Value.Count; i++)
+                    sentSet.Add(kv.Value[i].BoatIndex);
+                coldBoatIndicesByBubbleId[kv.Key] = sentSet;
+                for (int m = 0; m < b.MemberNetIds.Count; m++)
+                {
+                    if (!_sessionsByNetId.TryGetValue(b.MemberNetIds[m], out WorldClientSession sess)) continue;
+                    SendPrewarmManifestChunks(
+                        sess,
+                        sess.Stage == PeerJoinStage.LoadingBootstrap,
+                        0u,
+                        0,
+                        0,
+                        kv.Value,
+                        null,
+                        null,
+                        nowMs);
+                }
+            }
+
+            // Pass 1: Emit BubbleAssign for every changed bubble before any compat/sidecar/baseline messages.
+            for (int t = 0; t < step.Transitions.Count; t++)
+            {
+                BubbleTransition tr = step.Transitions[t];
+                bool sentBubbleColdWake = coldBoatIndicesByBubbleId.TryGetValue(tr.BubbleId, out HashSet<ushort> coldSentSet);
+                for (int m = 0; m < tr.MemberNetIds.Length; m++)
+                {
+                    uint netId = tr.MemberNetIds[m];
+                    if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
+
+                    bool joinedBubble = !prevBubblesByNetId.TryGetValue(netId, out uint prevBId) || prevBId != tr.BubbleId;
+                    if (joinedBubble && tr.SimulatedBoatIndices != null && tr.SimulatedBoatIndices.Length > 0)
+                    {
+                        List<VesselManifestDto> missingClones = null;
+                        for (int sb = 0; sb < tr.SimulatedBoatIndices.Length; sb++)
+                        {
+                            ushort boatIdx = tr.SimulatedBoatIndices[sb];
+                            if (boatIdx < WorldDatabase.FirstClonedBoatIndex) continue;
+                            if (sentBubbleColdWake && coldSentSet.Contains(boatIdx)) continue;
+                            if (Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                                (missingClones ?? (missingClones = new List<VesselManifestDto>())).Add(BuildVesselManifest(vr));
+                        }
+                        if (missingClones != null && missingClones.Count > 0)
+                        {
+                            SendPrewarmManifestChunks(
+                                sess,
+                                sess.Stage == PeerJoinStage.LoadingBootstrap,
+                                0u,
+                                0,
+                                0,
+                                missingClones,
+                                null,
+                                null,
+                                nowMs);
+                        }
+                    }
+
+                    bool isLeader = tr.LeaderNetId == netId;
+                    var assign = new BubbleAssignMsg
+                    {
+                        BubbleId = tr.BubbleId,
+                        BubbleEpoch = tr.BubbleEpoch,
+                        LeaderNetId = tr.LeaderNetId,
+                        Reason = tr.Reason,
+                        MemberNetIds = tr.MemberNetIds,
+                        SimulatedBoatIndices = isLeader ? tr.SimulatedBoatIndices : Array.Empty<ushort>(),
+                        SlavedBoatIndices = isLeader ? Array.Empty<ushort>() : tr.SimulatedBoatIndices,
+                    };
+
+                    if (sess.Stage == PeerJoinStage.LoadingBootstrap)
+                        EnqueueCatchUp(sess, PeerExt.InteractiveChannel, assign);
+                    else
+                        _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
+
+                    if (sess.Stage == PeerJoinStage.Playing &&
+                        (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
+                    {
+                        ModCompat?.OnPeerMovedBubble(prevBubbleId, tr.BubbleId);
+                    }
+                }
+            }
+
+            for (int t = 0; t < step.Transitions.Count; t++)
+            {
+                BubbleTransition tr = step.Transitions[t];
+                // Include the members whose bubble ID survived the merge.
+                bool changedBubble = Array.Exists(tr.MemberNetIds, netId =>
+                    prevBubblesByNetId.TryGetValue(netId, out uint previous) && previous != 0u && previous != tr.BubbleId);
+                if (!changedBubble) continue;
+                foreach (uint netId in tr.MemberNetIds)
+                    if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess) && sess.Stage == PeerJoinStage.Playing)
+                        ReplayBubbleWorldState(sess, nowMs);
+            }
+
+            if (ModCompat != null)
+            {
+                var leaderByBubbleId = new Dictionary<uint, uint>(Clusterer.CurrentBubbles.Count);
+                foreach (var kv in Clusterer.CurrentBubbles)
+                    leaderByBubbleId[kv.Key] = kv.Value.LeaderNetId;
+                ModCompat.OnActiveBubblesChanged(
+                    new HashSet<uint>(Clusterer.CurrentBubbles.Keys),
+                    leaderByBubbleId,
+                    _transport,
+                    BuildActiveModCompatPeers(),
+                    prevBubblesByNetId);
+            }
+
+            // Pass 2: Emit bubble-scoped compat baselines, avatars, and dice baselines AFTER BubbleAssign and OnActiveBubblesChanged.
+            for (int t = 0; t < step.Transitions.Count; t++)
+            {
+                BubbleTransition tr = step.Transitions[t];
+                for (int m = 0; m < tr.MemberNetIds.Length; m++)
+                {
+                    uint netId = tr.MemberNetIds[m];
+                    if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
+                    bool isLeader = tr.LeaderNetId == netId;
+
+                    if (sess.Stage == PeerJoinStage.Playing &&
+                        (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
+                    {
+                        ModCompat?.SendBubbleScopedSidecars(_transport, sess.SessionId, sess.ModFeatures, tr.BubbleId);
+                    }
+
+                    if (ModApi != null && tr.SimulatedBoatIndices != null && tr.SimulatedBoatIndices.Length > 0)
+                    {
+                        if (sess.Stage == PeerJoinStage.LoadingBootstrap ||
+                            (sess.Stage == PeerJoinStage.WaitingCatchUpAck && !sess.InitialModBaselinesSent))
+                        {
+                            if (isLeader)
+                            {
+                                double maxH = 0.0;
+                                double maxR = 0.0;
+                                for (int sbIdx = 0; sbIdx < tr.SimulatedBoatIndices.Length; sbIdx++)
+                                {
+                                    if (wokenVesselInfoByBoat.TryGetValue(tr.SimulatedBoatIndices[sbIdx], out double[] elapsedPair))
+                                    {
+                                        if (elapsedPair[0] > maxH) maxH = elapsedPair[0];
+                                        if (elapsedPair[1] > maxR) maxR = elapsedPair[1];
+                                    }
+                                }
+                                if (maxH > 0.0 || maxR > 0.0)
+                                    _pendingJoinWakeElapsedByNetId[netId] = new[] { maxH, maxR };
+                            }
+                        }
+                        else if (sess.Stage == PeerJoinStage.Playing ||
+                                 (sess.Stage == PeerJoinStage.WaitingCatchUpAck && sess.InitialModBaselinesSent))
+                        {
+                            bool joinedNewBubble = !prevBubblesByNetId.TryGetValue(netId, out uint oldB) || oldB != tr.BubbleId;
+                            if (isLeader)
+                            {
+                                for (int sbIdx = 0; sbIdx < tr.SimulatedBoatIndices.Length; sbIdx++)
+                                {
+                                    ushort boatIdx = tr.SimulatedBoatIndices[sbIdx];
+                                    if (Handovers.HasActiveHandover(boatIdx))
+                                        continue;
+                                    bool woken = wokenVesselInfoByBoat.TryGetValue(boatIdx, out double[] elapsedPair);
+                                    bool directFailover = prevLeaders.TryGetValue(boatIdx, out uint oldLdr) && oldLdr != 0u && oldLdr != netId && !_sessionsByNetId.ContainsKey(oldLdr);
+                                    if (woken || directFailover || joinedNewBubble)
+                                    {
+                                        ModBaselineReason bReason = directFailover ? ModBaselineReason.Failover : ModBaselineReason.VesselHandover;
+                                        double eHours = woken ? elapsedPair[0] : 0.0;
+                                        double eSec = woken ? elapsedPair[1] : 0.0;
+                                        SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(bReason, sess.ModApis, new[] { boatIdx }, eHours, eSec), PeerExt.InteractiveChannel);
+                                    }
+                                }
+                            }
+                            else if (joinedNewBubble)
+                            {
+                                SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(ModBaselineReason.ManualResync, sess.ModApis, tr.SimulatedBoatIndices, 0.0, 0.0), PeerExt.InteractiveChannel);
+                            }
+                        }
+                    }
+
+                    for (int k = 0; k < tr.MemberNetIds.Length; k++)
+                    {
+                        uint otherNetId = tr.MemberNetIds[k];
+                        if (otherNetId == 0u || otherNetId == netId) continue;
+                        if (_sessionsByNetId.TryGetValue(otherNetId, out WorldClientSession otherSess) &&
+                            Database.Players.TryGetValue(otherSess.PlayerId, out PlayerRecord otherPr) &&
+                            !string.IsNullOrEmpty(otherPr.Avatar))
+                        {
+                            var avMsg = new AvatarChangeMsg { NetId = otherNetId, BundleFile = otherPr.Avatar };
+                            if (sess.Stage == PeerJoinStage.LoadingBootstrap)
+                                EnqueueCatchUp(sess, PeerExt.InteractiveChannel, avMsg);
+                            else
+                                _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avMsg);
+                        }
+                    }
+                    if (sess.Stage == PeerJoinStage.Playing)
+                        SendBubbleDiceBaselineToSession(sess, tr.BubbleId);
+                }
+            }
+            RefreshPrimaryEconomyAuthority();
+            EmitPrewarmNotifications(step);
+            FlushPendingRestoredVesselItems();
+            if (step.Transitions.Count > 0 && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.BubbleTopologyChangedEvent>())
+            {
+                var bubbleSnaps = new SailwindCoop.Server.Contracts.BubbleSnapshot[step.Bubbles.Count];
+                for (int i = 0; i < step.Bubbles.Count; i++)
+                {
+                    ActiveBubble ab = step.Bubbles[i];
+                    bubbleSnaps[i] = new SailwindCoop.Server.Contracts.BubbleSnapshot
+                    {
+                        BubbleId = ab.BubbleId,
+                        BubbleEpoch = ab.BubbleEpoch,
+                        LeaderNetId = ab.LeaderNetId,
+                        CentroidX = ab.Centroid.x,
+                        CentroidZ = ab.Centroid.z,
+                        MemberNetIds = ab.MemberNetIds.ToArray(),
+                        SimulatedBoatIndices = ab.SimulatedBoatIndices.ToArray(),
+                    };
+                }
+                Events.Publish(new SailwindCoop.Server.Contracts.BubbleTopologyChangedEvent
+                {
+                    ActiveBubbleCount = step.Bubbles.Count,
+                    Bubbles = bubbleSnaps,
+                });
+            }
+            return step;
+        }
+
+        private void EmitPrewarmNotifications(ClusterStepResult step)
+        {
+            if (_bubbleWaveStateByBubbleId.Count > 0)
+            {
+                var staleIds = new List<uint>();
+                foreach (KeyValuePair<uint, BubbleWaveState> kv in _bubbleWaveStateByBubbleId)
+                {
+                    if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble ab) || ab == null)
+                    {
+                        staleIds.Add(kv.Key);
+                    }
+                    else if (kv.Value != null && kv.Value.HasWind && kv.Value.WindLeaderNetId != ab.LeaderNetId)
+                    {
+                        kv.Value.HasWind = false;
+                        kv.Value.WindLeaderNetId = 0u;
+                        kv.Value.LastWindLogicMs = 0L;
+                    }
+                }
+                for (int i = 0; i < staleIds.Count; i++)
+                    _bubbleWaveStateByBubbleId.Remove(staleIds[i]);
+            }
+
+            if (_prewarmStateByNetId.Count > 0)
+            {
+                var stalePeers = new List<uint>();
+                foreach (uint netId in _prewarmStateByNetId.Keys)
+                {
+                    if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession s) ||
+                        s.Stage != PeerJoinStage.Playing)
+                    {
+                        stalePeers.Add(netId);
+                    }
+                }
+                for (int i = 0; i < stalePeers.Count; i++)
+                    _prewarmStateByNetId.Remove(stalePeers[i]);
+            }
+
+            var transitionedBubbles = new HashSet<uint>();
+            for (int t = 0; t < step.Transitions.Count; t++)
+                transitionedBubbles.Add(step.Transitions[t].BubbleId);
+
+            long logicNowMs = CurrentLogicMs();
+            for (int b = 0; b < step.Bubbles.Count; b++)
+            {
+                ActiveBubble bubble = step.Bubbles[b];
+                var activePrewarmSet = new HashSet<ushort>(bubble.PrewarmBoatIndices);
+
+                var groupOrder = new List<uint>();
+                var vesselsBySrcBubble = new Dictionary<uint, List<VesselRecord>>();
+                var activeWaveSourceOrder = new List<uint>();
+                for (int i = 0; i < bubble.PrewarmBoatIndices.Count; i++)
+                {
+                    ushort boatIdx = bubble.PrewarmBoatIndices[i];
+                    if (!Database.TryGetVesselByBoatIndex(boatIdx, out VesselRecord vr))
+                        continue;
+
+                    uint srcBubbleId = (vr.AssignedBubbleId != 0u &&
+                        vr.AssignedBubbleId != bubble.BubbleId &&
+                        Clusterer.CurrentBubbles.TryGetValue(vr.AssignedBubbleId, out ActiveBubble srcB) &&
+                        srcB.LeaderNetId != 0u)
+                        ? vr.AssignedBubbleId
+                        : 0u;
+
+                    if (!vesselsBySrcBubble.TryGetValue(srcBubbleId, out List<VesselRecord> list))
+                    {
+                        list = new List<VesselRecord>();
+                        vesselsBySrcBubble[srcBubbleId] = list;
+                        groupOrder.Add(srcBubbleId);
+                        if (srcBubbleId != 0u)
+                            activeWaveSourceOrder.Add(srcBubbleId);
+                    }
+                    list.Add(vr);
+                }
+
+                bool bubbleHadTransition = transitionedBubbles.Contains(bubble.BubbleId);
+
+                for (int m = 0; m < bubble.MemberNetIds.Count; m++)
+                {
+                    uint memberNetId = bubble.MemberNetIds[m];
+                    if (!_sessionsByNetId.TryGetValue(memberNetId, out WorldClientSession sess) ||
+                        sess.Stage != PeerJoinStage.Playing)
+                        continue;
+
+                    if (!_prewarmStateByNetId.TryGetValue(memberNetId, out PeerPrewarmState state))
+                    {
+                        state = new PeerPrewarmState();
+                        _prewarmStateByNetId[memberNetId] = state;
+                    }
+
+                    bool isLeader = bubble.LeaderNetId == memberNetId;
+                    bool becameLeader = isLeader && !state.WasLeader;
+
+                    uint currentWaveSrcBubbleId = 0u;
+                    uint currentWaveLeaderNetId = 0u;
+                    if (activeWaveSourceOrder.Count > 0)
+                    {
+                        currentWaveSrcBubbleId = (state.WaveSourceBubbleId != 0u &&
+                            vesselsBySrcBubble.ContainsKey(state.WaveSourceBubbleId))
+                            ? state.WaveSourceBubbleId
+                            : activeWaveSourceOrder[0];
+                        if (Clusterer.CurrentBubbles.TryGetValue(currentWaveSrcBubbleId, out ActiveBubble waveSrcBubble))
+                            currentWaveLeaderNetId = waveSrcBubble.LeaderNetId;
+                    }
+
+                    bool hadActiveWave = state.WaveTargetLeaderNetId != 0u;
+                    if (hadActiveWave && currentWaveLeaderNetId == 0u)
+                    {
+                        _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new BubblePrewarmMsg
+                        {
+                            TargetLeaderNetId = 0u,
+                            LeaderOriginStepsX = 0,
+                            LeaderOriginStepsZ = 0,
+                            IncomingVessels = Array.Empty<VesselManifestDto>(),
+                            Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
+                            PhasesWindAndInertia = Array.Empty<float>(),
+                        });
+                        state.WaveSourceBubbleId = 0u;
+                        state.WaveTargetLeaderNetId = 0u;
+                        state.WaveHasCycle = false;
+                        state.WavePhaseCount = 0;
+                    }
+
+                    BubbleWaveState currentSrcWave = null;
+                    if (currentWaveSrcBubbleId != 0u)
+                        _bubbleWaveStateByBubbleId.TryGetValue(currentWaveSrcBubbleId, out currentSrcWave);
+                    bool currentWaveHasCycle = currentSrcWave != null &&
+                        currentSrcWave.HasCycle &&
+                        IsFinite(currentSrcWave.Cycle.CurrentTime) &&
+                        currentSrcWave.Cycle.CurrentTime > 0f;
+                    int currentWavePhaseCount = (currentWaveLeaderNetId != 0u && currentSrcWave != null)
+                        ? currentSrcWave.Phases.Length
+                        : 0;
+
+                    bool reemitActiveWave = currentWaveSrcBubbleId != 0u &&
+                        currentWaveLeaderNetId != 0u &&
+                        (currentWaveLeaderNetId != state.WaveTargetLeaderNetId ||
+                         currentWaveSrcBubbleId != state.WaveSourceBubbleId ||
+                         (currentWaveHasCycle && !state.WaveHasCycle) ||
+                         (currentWavePhaseCount > 0 && state.WavePhaseCount == 0) ||
+                         (isLeader && (becameLeader || bubbleHadTransition)));
+
+                    for (int g = 0; g < groupOrder.Count; g++)
+                    {
+                        uint srcBubbleId = groupOrder[g];
+                        List<VesselRecord> groupVessels = vesselsBySrcBubble[srcBubbleId];
+                        bool reemitGroup = srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && reemitActiveWave;
+
+                        var manifests = new List<VesselManifestDto>(groupVessels.Count);
+                        List<ushort> newBoats = null;
+                        for (int v = 0; v < groupVessels.Count; v++)
+                        {
+                            VesselRecord vr = groupVessels[v];
+                            if (!state.SentBoats.Contains(vr.BoatIndex))
+                            {
+                                manifests.Add(BuildVesselManifest(vr));
+                                if (ModApi != null)
+                                    (newBoats ?? (newBoats = new List<ushort>(groupVessels.Count))).Add(vr.BoatIndex);
+                            }
+                        }
+                        if (manifests.Count == 0 && reemitGroup)
+                        {
+                            for (int v = 0; v < groupVessels.Count; v++)
+                                manifests.Add(BuildVesselManifest(groupVessels[v]));
+                        }
+                        if (manifests.Count == 0)
+                            continue;
+
+                        uint targetLeaderNetId = 0u;
+                        int originStepsX = 0;
+                        int originStepsZ = 0;
+                        BubbleWaveState srcWaveState = null;
+
+                        if (srcBubbleId != 0u &&
+                            Clusterer.CurrentBubbles.TryGetValue(srcBubbleId, out ActiveBubble srcBubble))
+                        {
+                            targetLeaderNetId = srcBubble.LeaderNetId;
+                            if (_sessionsByNetId.TryGetValue(srcBubble.LeaderNetId, out WorldClientSession leaderSess) &&
+                                Database.Players.TryGetValue(leaderSess.PlayerId, out PlayerRecord leaderPr))
+                            {
+                                Vector3 leaderPos = (leaderPr.SupportKind == SupportAnchorKind.Vessel &&
+                                    Database.Vessels.TryGetValue(leaderPr.SupportVesselId, out VesselRecord lv))
+                                    ? lv.RealPos
+                                    : leaderPr.SupportPos;
+                                if (IsFinite(leaderPos))
+                                {
+                                    // FloatingOriginManager.outCurrentOffset ≈ -realPos
+                                    originStepsX = -(int)Math.Round(leaderPos.x / 1000.0);
+                                    originStepsZ = -(int)Math.Round(leaderPos.z / 1000.0);
+                                }
+                            }
+                            _bubbleWaveStateByBubbleId.TryGetValue(srcBubbleId, out srcWaveState);
+                        }
+
+                        bool hasValidWaveCycle = srcWaveState != null &&
+                            srcWaveState.HasCycle &&
+                            IsFinite(srcWaveState.Cycle.CurrentTime) &&
+                            srcWaveState.Cycle.CurrentTime > 0f;
+
+                        WaveCycleDto cycleDto = hasValidWaveCycle
+                            ? new WaveCycleDto
+                            {
+                                ServerTick = srcWaveState.Cycle.ServerTick > 0L ? srcWaveState.Cycle.ServerTick : logicNowMs,
+                                CurrentTime = srcWaveState.Cycle.CurrentTime,
+                                DistanceToLand = srcWaveState.Cycle.DistanceToLand,
+                                WindWeight = srcWaveState.Cycle.WindWeight,
+                                WindDir = srcWaveState.Cycle.WindDir,
+                            }
+                            : new WaveCycleDto
+                            {
+                                ServerTick = logicNowMs,
+                                CurrentTime = -1f,
+                            };
+                        float[] phasesDto = targetLeaderNetId != 0u && srcWaveState != null && srcWaveState.Phases.Length > 0
+                            ? (float[])srcWaveState.Phases.Clone()
+                            : Array.Empty<float>();
+
+                        SendPrewarmManifestChunks(
+                            sess,
+                            enqueueIfLoading: false,
+                            targetLeaderNetId,
+                            originStepsX,
+                            originStepsZ,
+                            manifests,
+                            cycleDto,
+                            phasesDto,
+                            logicNowMs);
+
+                        if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
+                        {
+                            state.WaveSourceBubbleId = srcBubbleId;
+                            state.WaveTargetLeaderNetId = targetLeaderNetId;
+                            state.WaveHasCycle = hasValidWaveCycle;
+                            state.WavePhaseCount = srcWaveState != null ? srcWaveState.Phases.Length : 0;
+                        }
+                        if (ModApi != null && newBoats != null && newBoats.Count > 0)
+                        {
+                            SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(ModBaselineReason.BubblePrewarm, sess.ModApis, newBoats.ToArray(), 0.0, 0.0), PeerExt.InteractiveChannel);
+                        }
+                    }
+
+                    state.SentBoats.Clear();
+                    foreach (ushort boatIdx in activePrewarmSet)
+                        state.SentBoats.Add(boatIdx);
+                    state.WasLeader = isLeader;
+                }
+            }
+        }
+
+        private void CacheLeaderWaveState(uint bubbleId, uint senderNetId, MsgType type, ArraySegment<byte> payload)
+        {
+            if (payload.Array == null || payload.Count <= 0)
+                return;
+            try
+            {
+                var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                INetMessage decoded = Protocol.ReadBody(type, reader);
+                if (decoded is EnvStateMsg env)
+                {
+                    if (!IsFinite(env.Wind) ||
+                        Math.Abs(env.Wind.x) > MaxTelemetryWindMps ||
+                        Math.Abs(env.Wind.y) > MaxTelemetryWindMps ||
+                        Math.Abs(env.Wind.z) > MaxTelemetryWindMps)
+                    {
+                        return;
+                    }
+
+                    if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
+                    {
+                        state = new BubbleWaveState();
+                        _bubbleWaveStateByBubbleId[bubbleId] = state;
+                    }
+                    state.HasWind = true;
+                    state.LiveWind = env.Wind;
+                    state.WindLeaderNetId = senderNetId;
+                    state.LastWindLogicMs = CurrentLogicMs();
+
+                    if (env.HasCrest &&
+                        IsFinite(env.CrestOceanTime) &&
+                        IsFinite(env.CrestDistanceToLand) &&
+                        IsFinite(env.CrestWindWavesWeight))
+                    {
+                        bool validTime = env.CrestOceanTime > 0f;
+                        state.HasCycle = validTime;
+                        state.Cycle = new WaveCycleDto
+                        {
+                            ServerTick = env.Tick > 0L ? env.Tick : CurrentLogicMs(),
+                            CurrentTime = validTime ? env.CrestOceanTime : -1f,
+                            DistanceToLand = env.CrestDistanceToLand,
+                            WindWeight = env.CrestWindWavesWeight,
+                            WindDir = env.Wind,
+                        };
+                    }
+                }
+                else if (decoded is WavePhasesMsg wp && wp.Sets != null && wp.Sets.Length > 0)
+                {
+                    var flat = new List<float>();
+                    for (int s = 0; s < wp.Sets.Length && flat.Count < BubblePrewarmMsg.MaxPhases; s++)
+                    {
+                        float[] set = wp.Sets[s];
+                        if (set == null) continue;
+                        for (int k = 0; k < set.Length && flat.Count < BubblePrewarmMsg.MaxPhases; k++)
+                        {
+                            float v = set[k];
+                            if (!IsFinite(v))
+                                return;
+                            flat.Add(v);
+                        }
+                    }
+                    if (flat.Count == 0)
+                        return;
+
+                    if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
+                    {
+                        state = new BubbleWaveState();
+                        _bubbleWaveStateByBubbleId[bubbleId] = state;
+                    }
+                    state.Phases = flat.ToArray();
+                }
+            }
+            catch
+            {
+                // Ignore malformed optional wave prewarm frames so relay keeps flowing.
+            }
+        }
+
+        private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
+        {
+            if (snapshot == null) return;
+            // Transfer the current starter-berth intent before the new leader applies the snapshot.
+            if (Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out VesselRecord vessel) && vessel.IsStarterVessel)
+            {
+                SendPrewarmManifestChunks(session, enqueueIfLoading: false, 0u, 0, 0,
+                    new List<VesselManifestDto> { BuildVesselManifest(vessel) }, null, null, nowMs);
+            }
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, snapshot);
+        }
+
+        private void DispatchHandoverSnapshots(List<KeyValuePair<uint, VesselHandoverSnapshotMsg>> snapshots)
+        {
+            for (int i = 0; i < snapshots.Count; i++)
+            {
+                uint targetNetId = snapshots[i].Key;
+                VesselHandoverSnapshotMsg snap = snapshots[i].Value;
+                if (_sessionsByNetId.TryGetValue(targetNetId, out WorldClientSession sess))
+                {
+                    if (ModApi != null && snap != null)
+                    {
+                        SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(
+                            ModBaselineReason.Failover,
+                            sess.ModApis,
+                            new[] { snap.BoatIndex },
+                            0.0,
+                            0.0), PeerExt.InteractiveChannel);
+                    }
+                    SendHandoverSnapshot(sess, snap, CurrentLogicMs());
+                }
+            }
+        }
+
+        private ActiveBubble FindReplacementBubble(ushort boatIndex, uint deadLeaderNetId)
+        {
+            foreach (var bubble in Clusterer.CurrentBubbles.Values)
+            {
+                if (bubble.LeaderNetId != deadLeaderNetId && _sessionsByNetId.ContainsKey(bubble.LeaderNetId) &&
+                    bubble.SimulatedBoatIndices.Contains(boatIndex))
+                    return bubble;
+            }
+            return null;
+        }
+
+    }
+}

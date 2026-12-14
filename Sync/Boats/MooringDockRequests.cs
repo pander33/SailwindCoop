@@ -37,6 +37,7 @@ namespace SailwindCoop.Sync
         private float _nextHandoverRetry;
         private float _pendingInitialMooringDeadline;
         private WorldDatabase.StarterPierBerth _pendingStarterBerth;
+        private Vector3 _pendingBerthPose;
         private float _nextInitialMooringRetry;
         private float _kinematicHoldDeadline;
         private bool _heldKinematicForMooring;
@@ -273,9 +274,8 @@ namespace SailwindCoop.Sync
                 else Plugin.Logger?.LogWarning("[MooringSync] ApplyInitialStarterDockMooring skipped: no context for boat=" + boatIndex);
                 return;
             }
-            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(_net, boatIndex) ||
-                !VesselSpawnService.TryIdentifyPierBerth(berthPose, out _pendingStarterBerth))
-                return;
+            if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(_net, boatIndex)) return;
+            _pendingBerthPose = berthPose;
             if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
             {
                 _pendingInitialMooringDeadline = 0f;
@@ -285,6 +285,27 @@ namespace SailwindCoop.Sync
             _pendingInitialMooringDeadline = Time.unscaledTime + 6f;
             _nextInitialMooringRetry = Time.unscaledTime + 0.25f;
             HoldKinematicWhileWaitingDock();
+        }
+
+        private void CancelInitialMooring()
+        {
+            if (_pendingInitialMooringDeadline <= 0f) return;
+            _pendingInitialMooringDeadline = 0f;
+            if (_pendingHandoverMoorings.Count == 0) ReleaseMooringKinematicHold();
+        }
+
+        private void AnchorIfStillUnmoored()
+        {
+            if (_boundBoat == null) return;
+            if (_bm?.ropes != null)
+                foreach (var rope in _bm.ropes)
+                    if (rope != null && (rope.IsMoored() || rope.held != null)) return;
+            var controller = _boundBoat.GetComponentInChildren<RopeControllerAnchor>(true);
+            Anchor anchor = controller != null && controller.joint != null
+                ? controller.joint.GetComponent<Anchor>() : _boundBoat.GetComponentInChildren<Anchor>(true);
+            if (anchor == null || anchor.held != null || anchor.IsSet()) return;
+            AnchorSync.ApplyAuthoritativeAnchorState(_boundBoat, anchor, controller, true, VesselSpawnService.DefaultAnchorageAnchorLength);
+            Plugin.Logger?.LogWarning("[MooringSync] No dock available, anchored boat=" + _boatId);
         }
 
         private void TickInitialStarterMooring()
@@ -298,8 +319,8 @@ namespace SailwindCoop.Sync
             float now = Time.unscaledTime;
             if (now >= _pendingInitialMooringDeadline)
             {
-                _pendingInitialMooringDeadline = 0f;
-                ReleaseMooringKinematicHold();
+                CancelInitialMooring();
+                if (_pendingHandoverMoorings.Count == 0) AnchorIfStillUnmoored();
                 return;
             }
             if (now < _nextInitialMooringRetry) return;
@@ -313,7 +334,9 @@ namespace SailwindCoop.Sync
 
         private bool TryAttachStarterDockMoorings(Transform boat)
         {
-            if (boat == null || !CoordSpace.Ready) return false;
+            // A join or handover may arrive before the catalog baseline.
+            if (boat == null || !CoordSpace.Ready ||
+                !ModApi.ModApiRuntime.TryIdentifyServerBerth(_pendingBerthPose, out _pendingStarterBerth)) return false;
             if (_bm == null || _bm.ropes == null || _bm.ropes.Length == 0) RefetchBoat();
             BoatMooringRopes foundBm = boat.GetComponentInChildren<BoatMooringRopes>(true);
             if (foundBm == null) foundBm = boat.GetComponentInParent<BoatMooringRopes>();
