@@ -1,4 +1,5 @@
 using System;
+using LiteNetLib;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -20,21 +21,96 @@ namespace SailwindCoop.WorldServer
         {
             if (dispatcher == null) return;
             dispatcher.RegisterDecoded(MsgType.MarketQuery, (in PacketDispatchContext ctx) =>
-                _host.HandleMarketQueryExternal(ctx.Session, (MarketQueryMsg)ctx.Message));
+                HandleMarketQuery(ctx.Session, (MarketQueryMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.ShopRequest, (in PacketDispatchContext ctx) =>
                 _host.HandleShopRequestExternal(ctx.Session, (ShopRequestMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.ShopTaken, (in PacketDispatchContext ctx) =>
-                _host.HandleShopTakenExternal(ctx.Session, (ShopTakenMsg)ctx.Message, ctx.LogicNowMs));
+                HandleShopTaken(ctx.Session, (ShopTakenMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.CrewMissionRequest, (in PacketDispatchContext ctx) =>
                 _host.HandleCrewMissionRequestExternal(ctx.Session, (CrewMissionRequestMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.MissionReward, (in PacketDispatchContext ctx) =>
                 _host.HandleMissionRewardExternal(ctx.Session, (MissionRewardMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.MoneyOffer, (in PacketDispatchContext ctx) =>
-                _host.HandleMoneyOfferExternal(ctx.Session, (MoneyOfferMsg)ctx.Message));
+                HandleMoneyOffer(ctx.Session, (MoneyOfferMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.MoneyTransfer, (in PacketDispatchContext ctx) =>
-                _host.HandleMoneyTransferExternal(ctx.Session, (MoneyTransferMsg)ctx.Message, ctx.WallNowMs));
+                HandleMoneyTransfer(ctx.Session, (MoneyTransferMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.WalletDelta, (in PacketDispatchContext ctx) =>
-                _host.HandleWalletDeltaExternal(ctx.Session, (WalletDeltaMsg)ctx.Message, ctx.WallNowMs));
+                HandleWalletDelta(ctx.Session, (WalletDeltaMsg)ctx.Message, ctx.WallNowMs));
+        }
+
+        private void HandleMarketQuery(WorldClientSession session, MarketQueryMsg msg)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            MarketSnapshotMsg mSnap = _host.Economy.QueryMarket(msg);
+            _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, mSnap);
+        }
+
+        private void HandleShopTaken(WorldClientSession session, ShopTakenMsg shopTaken, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing || !WorldServerHost.IsFiniteInternal(shopTaken.Pos)) return;
+            shopTaken.RemainingMs = ShopTakenMsg.RespawnMs;
+            _host.RecordRecentShopTakenExternal(shopTaken, logicNowMs);
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
+        }
+
+        private void HandleMoneyOffer(WorldClientSession session, MoneyOfferMsg offer)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            offer.FromNetId = session.NetId;
+            if (offer.ToNetId != 0 && offer.ToNetId != session.NetId &&
+                _host.SessionsByNetIdInternal.TryGetValue(offer.ToNetId, out WorldClientSession offerTarget) &&
+                offerTarget.Stage == PeerJoinStage.Playing &&
+                offerTarget.Routing.BubbleId == session.Routing.BubbleId)
+            {
+                _host.TransportInternal.SendToPeer(offerTarget.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
+            }
+        }
+
+        private void HandleMoneyTransfer(WorldClientSession session, MoneyTransferMsg xfer, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            xfer.FromNetId = session.NetId;
+            xfer.Returned = false;
+            if (xfer.Amount > 0 && xfer.Currency < 4 && xfer.ToNetId != 0 && xfer.ToNetId != session.NetId &&
+                _host.SessionsByNetIdInternal.TryGetValue(xfer.ToNetId, out WorldClientSession rxSess) &&
+                rxSess.Stage == PeerJoinStage.Playing)
+            {
+                OperationReceiptMsg rec = _host.Economy.TransferWallet(session.PlayerId, rxSess.PlayerId, Guid.NewGuid(), xfer.Currency, xfer.Amount, wallNowMs);
+                if (rec.Status == (byte)OperationReceiptStatus.Applied)
+                {
+                    _host.TransportInternal.SendToPeer(rxSess.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+                    _host.NotifyWalletChangedExternal(session.PlayerId);
+                    _host.NotifyWalletChangedExternal(rxSess.PlayerId);
+                    return;
+                }
+            }
+            xfer.Returned = true;
+            _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+        }
+
+        private void HandleWalletDelta(WorldClientSession session, WalletDeltaMsg wDelta, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing || wDelta.Delta == null)
+                return;
+            bool deltaShared = (wDelta.Seq & 0x80000000u) != 0u;
+            uint rawSeq = wDelta.Seq & 0x7FFFFFFFu;
+            if (rawSeq == 0u || rawSeq <= session.LastWalletDeltaSeq)
+                return;
+            session.LastWalletDeltaSeq = rawSeq;
+            bool anyRejected = false;
+            int deltaCount = Math.Min(4, wDelta.Delta.Length);
+            for (int c = 0; c < deltaCount; c++)
+            {
+                if (wDelta.Delta[c] == 0) continue;
+                Guid reqGuid = WorldServerHost.BuildDeterministicWalletGuidExternal(session.PlayerId, session.SubscriptionId, rawSeq, c);
+                OperationReceiptMsg rec = _host.Economy.ApplyWalletDeltaExplicit(session.PlayerId, reqGuid, c, wDelta.Delta[c], deltaShared, wallNowMs);
+                if (rec.Status == (byte)OperationReceiptStatus.Rejected)
+                    anyRejected = true;
+            }
+            bool activeShared = _host.Economy.IsPlayerUsingSharedWallet(session.PlayerId);
+            bool modeMismatch = deltaShared != activeShared;
+            _host.BroadcastWalletStateToCrewExternal(session.PlayerId, excludeSessionId: (anyRejected || modeMismatch) ? 0u : session.SessionId);
+            if (activeShared && !deltaShared) _host.SendCrewRosterToSessionExternal(session);
         }
 
         public bool IsSingleCrewMode => _host.Economy.IsSingleCrewMode;
@@ -49,13 +125,15 @@ namespace SailwindCoop.WorldServer
             if (playerId == Guid.Empty)
                 throw new ArgumentException("PlayerId must not be empty.", nameof(playerId));
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            bool useShared = _host.Economy.IsPlayerUsingSharedWallet(playerId);
             OperationReceiptMsg receipt = _host.Economy.ApplyWalletDeltaExplicit(
                 playerId,
                 Guid.NewGuid(),
                 currencyRegion,
                 delta,
-                allowDebt,
-                nowMs);
+                useShared,
+                nowMs,
+                allowDebt);
             if ((OperationReceiptStatus)receipt.Status == OperationReceiptStatus.Applied)
                 _host.NotifyWalletChangedExternal(playerId);
             return receipt;

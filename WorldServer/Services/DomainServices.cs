@@ -1,11 +1,12 @@
 using System;
 using System.Collections.Generic;
+using LiteNetLib;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
 {
     /// <summary>
-    /// Domain service owning bubble clustering, spatial queries, checkpoints, and vessel handovers.
+    /// Domain service owning bubble clustering, spatial queries, checkpoints, gameplay notices, and vessel handovers.
     /// </summary>
     public sealed class BubbleDomainService : IServerPacketRegistrar
     {
@@ -22,11 +23,85 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.BubbleCheckpoint, (in PacketDispatchContext ctx) =>
                 _host.HandleBubbleCheckpointExternal(ctx.Session, (BubbleCheckpointMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.GameplayNotice, (in PacketDispatchContext ctx) =>
-                _host.HandleGameplayNoticeExternal(ctx.Session, (GameplayNoticeMsg)ctx.Message));
+                HandleGameplayNotice(ctx.Session, (GameplayNoticeMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.VesselHandoverSnapshot, (in PacketDispatchContext ctx) =>
-                _host.HandleVesselHandoverSnapshotExternal(ctx.Session, (VesselHandoverSnapshotMsg)ctx.Message, ctx.LogicNowMs));
+                HandleVesselHandoverSnapshot(ctx.Session, (VesselHandoverSnapshotMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.VesselHandoverCommit, (in PacketDispatchContext ctx) =>
-                _host.HandleVesselHandoverCommitExternal(ctx.Session, (VesselHandoverCommitMsg)ctx.Message));
+                HandleVesselHandoverCommit(ctx.Session, (VesselHandoverCommitMsg)ctx.Message));
+        }
+
+        private void HandleGameplayNotice(WorldClientSession session, GameplayNoticeMsg notice)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !session.Routing.IsBubbleLeader ||
+                session.Routing.BubbleId == 0u)
+                return;
+
+            string detail = notice.Detail ?? "";
+            if (detail.Length > 256) detail = detail.Substring(0, 256);
+            notice.Detail = detail;
+            if (notice.ActorNetId != 0u &&
+                notice.ActorNetId != session.NetId &&
+                _host.SessionsByNetIdInternal.TryGetValue(notice.ActorNetId, out WorldClientSession noticeTarget) &&
+                noticeTarget.Stage == PeerJoinStage.Playing &&
+                noticeTarget.Routing.BubbleId == session.Routing.BubbleId)
+            {
+                _host.TransportInternal.SendToPeer(noticeTarget.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
+            }
+            else if (notice.ActorNetId == 0u &&
+                     notice.Kind == GameplayNoticeKind.BoatAlarm &&
+                     _host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble alarmBubble))
+            {
+                for (int i = 0; i < alarmBubble.MemberNetIds.Count; i++)
+                {
+                    uint memberNetId = alarmBubble.MemberNetIds[i];
+                    if (memberNetId == 0u || memberNetId == session.NetId) continue;
+                    if (_host.SessionsByNetIdInternal.TryGetValue(memberNetId, out WorldClientSession alarmTarget) &&
+                        alarmTarget.Stage == PeerJoinStage.Playing &&
+                        alarmTarget.Routing.BubbleId == alarmBubble.BubbleId)
+                    {
+                        _host.TransportInternal.SendToPeer(alarmTarget.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
+                    }
+                }
+            }
+        }
+
+        private void HandleVesselHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg hSnap, long logicNowMs)
+        {
+            if (!_host.Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
+                (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation))
+                return;
+            if (_host.Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
+            {
+                hSnap.Moorings = _host.FilterStoredMooringsExternal(hSnap.Moorings);
+                _host.ApplyHandoverSnapshotToDbExternal(hSnap);
+                if (_host.SessionsByNetIdInternal.TryGetValue(nextLeaderNetId, out WorldClientSession leaderSess))
+                {
+                    if (_host.ModApi != null)
+                    {
+                        _host.SendModBaselinesExternal(leaderSess, _host.ModApi.BuildVesselScopeBaselines(
+                            ModBaselineReason.VesselHandover,
+                            leaderSess.ModApis,
+                            new[] { hSnap.BoatIndex },
+                            0.0,
+                            0.0), PeerExt.InteractiveChannel);
+                    }
+                    _host.SendHandoverSnapshotExternal(leaderSess, fwd, logicNowMs);
+                }
+            }
+        }
+
+        private void HandleVesselHandoverCommit(WorldClientSession session, VesselHandoverCommitMsg hCommit)
+        {
+            if (_host.Handovers.OnCommitReceived(session.NetId, hCommit, out PendingHandover committed) &&
+                _host.Clusterer.CurrentBubbles.TryGetValue(committed.NewBubbleId, out ActiveBubble cBubble))
+            {
+                for (int i = 0; i < cBubble.MemberNetIds.Count; i++)
+                {
+                    if (_host.SessionsByNetIdInternal.TryGetValue(cBubble.MemberNetIds[i], out WorldClientSession mSess))
+                        _host.TransportInternal.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, hCommit);
+                }
+            }
         }
 
         public int ActiveBubbleCount => _host.ActiveBubbleCount;
@@ -110,20 +185,108 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.ClientBootstrapReady, (in PacketDispatchContext ctx) =>
                 _host.HandleClientBootstrapReadyExternal(ctx.Session, (ClientBootstrapReadyMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.TemplateRequest, (in PacketDispatchContext ctx) =>
-                _host.HandleTemplateRequestExternal(ctx.Session, (TemplateRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+                HandleTemplateRequest(ctx.Session, (TemplateRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.CatchUpAck, (in PacketDispatchContext ctx) =>
-                _host.HandleCatchUpAckExternal(ctx.Session, (CatchUpAckMsg)ctx.Message, ctx.LogicNowMs));
+                HandleCatchUpAck(ctx.Session, (CatchUpAckMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.TimeSync, (in PacketDispatchContext ctx) =>
-                _host.HandleTimeSyncExternal(ctx.Session, (TimeSyncMsg)ctx.Message));
+                HandleTimeSync(ctx.Session, (TimeSyncMsg)ctx.Message));
 #if !THUNDERSTORE
             dispatcher.RegisterDecoded(MsgType.ModFileRequest, (in PacketDispatchContext ctx) =>
-                _host.HandleModFileRequestExternal(ctx.Session, (ModFileRequestMsg)ctx.Message, ctx.LogicNowMs));
+                HandleModFileRequest(ctx.Session, (ModFileRequestMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.ModSyncResult, (in PacketDispatchContext ctx) =>
                 _host.HandleModSyncResultExternal(ctx.Session, (ModSyncResultMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
 #endif
             dispatcher.RegisterDecoded(MsgType.Disconnect, (in PacketDispatchContext ctx) =>
                 _host.OnPeerDisconnected(ctx.Session.SessionId, "client-disconnect"));
         }
+
+        private void HandleTemplateRequest(WorldClientSession session, TemplateRequestMsg treq, long logicNowMs, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Handshaked && session.Stage != PeerJoinStage.StreamingTemplate)
+                return;
+            if (!string.IsNullOrEmpty(treq.TemplateSha256) &&
+                string.Equals(treq.TemplateSha256, _host.Checkpoints.TemplateSha256, StringComparison.OrdinalIgnoreCase))
+            {
+                if (treq.ResumeChunkIndex < 0)
+                {
+                    session.TemplateTransferActive = false;
+                    _host.GateSpawnOrBeginBootstrapExternal(session, logicNowMs, wallNowMs);
+                }
+                else
+                {
+                    int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, _host.Config.TemplateChunkBytes));
+                    int totalChunks = Math.Max(1, (_host.Checkpoints.TemplateBytes.Length + chunkSize - 1) / chunkSize);
+                    if (treq.ResumeChunkIndex >= totalChunks)
+                    {
+                        _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
+                        {
+                            Ok = false,
+                            TemplateSha256 = _host.Checkpoints.TemplateSha256,
+                            Error = "Invalid template chunk index.",
+                        });
+                        return;
+                    }
+                    session.Stage = PeerJoinStage.StreamingTemplate;
+                    session.TemplateTransferActive = true;
+                    session.TemplateNextChunkIndex = treq.ResumeChunkIndex;
+                    session.TemplateStartedMs = logicNowMs;
+                }
+            }
+            else
+            {
+                _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
+                {
+                    Ok = false,
+                    TemplateSha256 = _host.Checkpoints.TemplateSha256,
+                    Error = "Template hash mismatch.",
+                });
+            }
+        }
+
+        private void HandleCatchUpAck(WorldClientSession session, CatchUpAckMsg ack, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.WaitingCatchUpAck ||
+                ack.SubscriptionId != session.SubscriptionId ||
+                ack.LastSeq < session.CatchUpBarrierMaxSeq)
+                return;
+
+            session.Stage = PeerJoinStage.Playing;
+            session.Routing.IsPlaying = true;
+            session.JoinedPlayingAtMs = logicNowMs;
+            // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
+            foreach (var stored in _host.Database.Vessels.Values)
+                if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                    _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                        new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                            BoatIndex = stored.BoatIndex,
+                            VesselId = stored.VesselId,
+                            OwnerCrewId = stored.OwnerCrewId,
+                            ErrorReason = "stored",
+                            Succeeded = true
+                        });
+            _host.StepClustering(logicNowMs, forceRun: true);
+            _host.CompleteCatchUpPlayingJoinExternal(session, logicNowMs);
+        }
+
+        private void HandleTimeSync(WorldClientSession session, TimeSyncMsg tSync)
+        {
+            _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, new TimeSyncMsg
+            {
+                IsReply = true,
+                ClientSendTick = tSync.ClientSendTick,
+                ServerTick = _host.CurrentLogicMsExternal(),
+            });
+        }
+
+#if !THUNDERSTORE
+        private void HandleModFileRequest(WorldClientSession session, ModFileRequestMsg modFileReq, long logicNowMs)
+        {
+            if (session.Stage == PeerJoinStage.CheckingMods)
+                _host.ModSharing?.OnFileRequest(session, modFileReq, _host.TransportInternal, logicNowMs, _host.IsDraining);
+        }
+#endif
 
         public int ConnectedPeerCount => _host.Sessions.ConnectedCount;
         public int PlayingCount => _host.Sessions.PlayingCount;
@@ -157,13 +320,34 @@ namespace SailwindCoop.WorldServer
         {
             if (dispatcher == null) return;
             dispatcher.RegisterDecoded(MsgType.ModPacketReliable, (in PacketDispatchContext ctx) =>
-                _host.HandleModPacketReliableExternal(ctx.Session, (ModPacketReliableMsg)ctx.Message, ctx.LogicNowMs));
+                HandleModPacketReliable(ctx.Session, (ModPacketReliableMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.ModPacketUnreliable, (in PacketDispatchContext ctx) =>
-                _host.HandleModPacketUnreliableExternal(ctx.Session, (ModPacketUnreliableMsg)ctx.Message, ctx.LogicNowMs));
+                HandleModPacketUnreliable(ctx.Session, (ModPacketUnreliableMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.ModStateWrite, (in PacketDispatchContext ctx) =>
                 _host.HandleModStateWriteExternal(ctx.Session, (ModStateWriteMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.ModStreamChunk, (in PacketDispatchContext ctx) =>
-                _host.HandleModStreamChunkExternal(ctx.Session, (ModStreamChunkMsg)ctx.Message, ctx.LogicNowMs));
+                HandleModStreamChunk(ctx.Session, (ModStreamChunkMsg)ctx.Message, ctx.LogicNowMs));
+        }
+
+        private void HandleModPacketReliable(WorldClientSession session, ModPacketReliableMsg modRel, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            _host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble relBubble);
+            _host.ModRouter?.RouteReliablePacket(session, session.ModApis, relBubble, _host.SessionsByNetIdInternal, s => s.ModApis, modRel, logicNowMs);
+        }
+
+        private void HandleModPacketUnreliable(WorldClientSession session, ModPacketUnreliableMsg modUnrel, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            _host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble unrelBubble);
+            _host.ModRouter?.RouteUnreliablePacket(session, session.ModApis, unrelBubble, _host.SessionsByNetIdInternal, s => s.ModApis, modUnrel, logicNowMs);
+        }
+
+        private void HandleModStreamChunk(WorldClientSession session, ModStreamChunkMsg modStream, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            _host.Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble streamBubble);
+            _host.ModRouter?.RouteStreamChunk(session, session.ModApis, streamBubble, _host.SessionsByNetIdInternal, s => s.ModApis, modStream, logicNowMs);
         }
     }
 }

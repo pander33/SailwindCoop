@@ -40,7 +40,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 MarketGoodsDto[] goodsOut = port.Goods.ToArray();
-                if (_marketPriceModifiers.Count > 0 && goodsOut.Length > 0)
+                if (MarketModifiers.Count > 0 && goodsOut.Length > 0)
                 {
                     var adjusted = new MarketGoodsDto[goodsOut.Length];
                     for (int i = 0; i < goodsOut.Length; i++)
@@ -645,7 +645,8 @@ namespace SailwindCoop.WorldServer
             int currencyIndex,
             int deltaAmount,
             bool deltaWasShared,
-            long nowUtcMs)
+            long nowUtcMs,
+            bool allowDebt = false)
         {
             lock (_txLock)
             {
@@ -660,7 +661,7 @@ namespace SailwindCoop.WorldServer
                 if (wallet == null)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Shared crew treasury is no longer active for this player.");
                 long nextBalance = (long)wallet[currencyIndex] + deltaAmount;
-                if (nextBalance < 0 || nextBalance > int.MaxValue)
+                if ((!allowDebt && nextBalance < 0) || nextBalance < int.MinValue || nextBalance > int.MaxValue)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient or overflowing balance for wallet delta.");
 
                 if (PluginHooks != null)
@@ -684,6 +685,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(currencyIndex);
                     bw.Write(deltaAmount);
                     bw.Write(targetMode);
+                    if (allowDebt) bw.Write(true);
                 });
 
                 byte[] payload = EncodeFacts(bw => bw.Write((int)nextBalance));
@@ -695,7 +697,7 @@ namespace SailwindCoop.WorldServer
                     nowUtcMs,
                     facts,
                     payload,
-                    opId => ApplyBalanceDelta(playerId, currencyIndex, deltaAmountValue, opId, targetMode));
+                    opId => ApplyBalanceDelta(playerId, currencyIndex, deltaAmountValue, opId, targetMode, allowDebt));
                 NotifyCommittedEconomyOp(receipt, WalOpKind.WalletDelta, playerId, -1, deltaAmountValue, currencyIndex, 0, 0, nowUtcMs);
                 return receipt;
             }

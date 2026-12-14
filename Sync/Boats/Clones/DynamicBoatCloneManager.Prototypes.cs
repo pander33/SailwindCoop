@@ -13,22 +13,16 @@ namespace SailwindCoop.Sync
         {
             if (prefabIndex <= 0 || prefabIndex >= FirstClonedSceneIndex || templateSaveable == null)
                 return;
-            if (_prototypes.TryGetValue(prefabIndex, out HullPrototype existing) &&
-                existing != null && existing.Container != null && existing.Body != null)
+            if (_prototypePool.HasValidPrototype(prefabIndex))
                 return;
 
             EnsureReflection();
             GameObject templateBody = templateSaveable.gameObject;
             if (templateBody == null) return;
 
-            if (_prototypeRoot == null)
-            {
-                _prototypeRoot = new GameObject("CoopBoatPrototypes");
-                _prototypeRoot.SetActive(false);
-            }
-
+            GameObject prototypeRoot = _prototypePool.EnsurePrototypeRoot();
             GameObject container = new GameObject("Proto_" + prefabIndex);
-            container.transform.SetParent(_prototypeRoot.transform, false);
+            container.transform.SetParent(prototypeRoot.transform, false);
 
             GameObject protoBody = null;
             GameObject protoWalkColObj = null;
@@ -382,7 +376,7 @@ namespace SailwindCoop.Sync
                     protoDamage.sunk = false;
                 }
 
-                _prototypes[prefabIndex] = new HullPrototype
+                _prototypePool.StorePrototype(prefabIndex, new HullPrototype
                 {
                     PrefabIndex = prefabIndex,
                     Container = container,
@@ -398,7 +392,7 @@ namespace SailwindCoop.Sync
                     BaseMass = baseMass,
                     BaseBuoyancy = baseBuoyancy,
                     ProbesAlreadyScaled = probesAlreadyScaled,
-                };
+                });
                 Plugin.Logger?.LogInfo("[BoatClone] Captured pristine hull prototype for prefab=#" + prefabIndex +
                     " (mass=" + baseMass.ToString("F0") + ", buoy=" + baseBuoyancy.ToString("F2") +
                     ", probesScaled=" + probesAlreadyScaled + ")");

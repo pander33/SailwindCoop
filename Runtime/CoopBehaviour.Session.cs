@@ -1686,7 +1686,10 @@ namespace SailwindCoop.Runtime
             {
                 string savedPath = EmbeddedHost.SyncWorldToSave(
                     localClient: (IsInOwnHostedBubbleWorld && GameState.playing && !GameState.currentlyLoading) ? Dedicated : null);
-                string msg = "Synced bubble world to save: " + savedPath;
+                int extraVessels = EmbeddedHost.LastSyncClonedVesselCount + EmbeddedHost.LastSyncStoredVesselCount;
+                string msg = extraVessels > 0
+                    ? "Synced vanilla boats & world to save (" + extraVessels + " multi-ship/stored vessel(s) remain in hosted world)"
+                    : "Synced bubble world to save: " + savedPath;
                 Notice(msg);
                 return msg;
             }

@@ -172,6 +172,8 @@ internal static partial class Program
                 () => TestUnifiedVesselSpawnServiceForPurchasedAndStarterBoats(tempRoot));
             Test("Service architecture & Plugin API v4: DI, permissions, events, scheduler, ports, panel RPC, fault-breaker, and ALC WorldMap v4",
                 () => TestServiceArchitectureAndPluginApiV4(tempRoot));
+            Test("Extracted domain engines: MarketPriceModifierRegistry, ItemAccessPolicyEngine, and WalFactsCodec",
+                TestExtractedDomainEngines);
         }
         finally
         {
@@ -12332,6 +12334,138 @@ internal static partial class Program
                 "WalTransactionService.ReplayAll must be idempotent on already-applied OperationIds");
             Assert(replayHandler.ReplayedCount == 1 && replayHandler.LastNote == "wal-v4-ok",
                 "Custom IWalRecordHandler replay failed or duplicated (count=" + replayHandler.ReplayedCount + ", note=" + replayHandler.LastNote + ")");
+        }
+    }
+
+    private static void TestExtractedDomainEngines()
+    {
+        // 1. MarketPriceModifierRegistry: stacking, fault isolation, owner cleanup, IDisposable
+        var mods = new MarketPriceModifierRegistry();
+        int faults = 0;
+        IDisposable m1 = mods.Register("m1", (p, g, price) => price * 1.5f, ownerKey: "plugin-a");
+        mods.Register("m2", (p, g, price) => throw new InvalidOperationException("boom"), ownerKey: "plugin-a", faultHandler: _ => faults++);
+        mods.Register("m3", (p, g, price) => price + 10f, ownerKey: "plugin-b");
+        float applied = mods.Apply(1, 2, 100f);
+        Assert(Math.Abs(applied - 160f) < 0.01f && faults == 1 && mods.Count == 3,
+            "MarketPriceModifierRegistry failed stacking/fault isolation: applied=" + applied + ", faults=" + faults);
+        m1.Dispose();
+        Assert(mods.Count == 2 && Math.Abs(mods.Apply(1, 2, 100f) - 110f) < 0.01f,
+            "MarketPriceModifierRegistry Dispose did not unregister m1");
+        mods.UnregisterByOwner("plugin-a");
+        Assert(mods.Count == 1 && faults == 2,
+            "MarketPriceModifierRegistry UnregisterByOwner failed");
+        mods.UnregisterByOwner("plugin-b");
+        Assert(mods.Count == 0 && Math.Abs(mods.Apply(1, 2, 100f) - 100f) < 0.01f,
+            "MarketPriceModifierRegistry should be empty after unregistering all owners");
+
+        // 2. ItemAccessPolicyEngine: Public/Personal/Crew policies, CanUse/CanDeliverCargo/CanSellCargo
+        var db = WorldDatabase.CreateDefault("access-test");
+        Guid captain = Guid.NewGuid();
+        Guid mate = Guid.NewGuid();
+        Guid outsider = Guid.NewGuid();
+        PlayerRecord pCap = db.GetOrCreatePlayer(captain, "Captain", "");
+        PlayerRecord pMate = db.GetOrCreatePlayer(mate, "Mate", "");
+        PlayerRecord pOut = db.GetOrCreatePlayer(outsider, "Outsider", "");
+        pMate.CrewId = pCap.CrewId;
+        db.Crews[pCap.CrewId].MemberPlayerIds.Add(mate);
+        db.Crews[pCap.CrewId].SavedMissions.Add(new MissionEntry
+        {
+            MissionIndex = 3,
+            GoodPrefabIndex = 5,
+            DestinationPort = 2,
+            GoodCount = 4,
+            DeliveredGoods = 1,
+        });
+        var item = new ItemRecord
+        {
+            ItemId = 42u,
+            PrefabIndex = 5,
+            Placement = ItemPlacementKind.WorldShore,
+            MissionIndex = -1,
+        };
+        ItemAccessPolicyEngine.SetAccess(item, ItemAccessMode.Personal, captain);
+        db.Items[42u] = item;
+
+        Assert(ItemAccessPolicyEngine.CanUse(pCap, item) && !ItemAccessPolicyEngine.CanUse(pMate, item),
+            "Personal item must only be usable by owner");
+        ItemAccessPolicyEngine.SetAccess(item, ItemAccessMode.Crew, pCap.CrewId);
+        Assert(item.OwnerCrewId == pCap.CrewId &&
+               item.OwnerPlayerId == Guid.Empty &&
+               ItemAccessPolicyEngine.CanUse(pMate, item) &&
+               !ItemAccessPolicyEngine.CanUse(pOut, item),
+            "Crew item must allow crewmate and deny outsider");
+
+        // Nested personal child inside a Crew crate blocks mate from selling under CrewOwned policy
+        var nestedChild = new ItemRecord
+        {
+            ItemId = 43u,
+            PrefabIndex = 9,
+            Placement = ItemPlacementKind.Container,
+            ParentItemId = 42u,
+            MissionIndex = -1,
+        };
+        ItemAccessPolicyEngine.SetAccess(nestedChild, ItemAccessMode.Personal, captain);
+        db.Items[43u] = nestedChild;
+        Assert(ItemAccessPolicyEngine.CanSellCargo(db, ItemOwnershipPolicy.CoopProtected, pCap, item) &&
+               !ItemAccessPolicyEngine.CanSellCargo(db, ItemOwnershipPolicy.CoopProtected, pMate, item) &&
+               ItemAccessPolicyEngine.CanSellCargo(db, ItemOwnershipPolicy.Open, pMate, item),
+            "CanSellCargo must recursively check nested container item access");
+
+        item.MissionIndex = 3;
+        Assert(ItemAccessPolicyEngine.CanDeliverCargo(db, pMate, item, prefab: 5, port: 2) &&
+               !ItemAccessPolicyEngine.CanDeliverCargo(db, pOut, item, prefab: 5, port: 2) &&
+               !ItemAccessPolicyEngine.CanDeliverCargo(db, pMate, item, prefab: 5, port: 9) &&
+               !ItemAccessPolicyEngine.CanSellCargo(db, ItemOwnershipPolicy.Open, pCap, item),
+            "Mission cargo must validate crew access, prefab/port match, and never be sellable");
+
+        // 3. WalFactsCodec: EncodeFacts, ReadCheckedCount, SaturatingAdd, SanitizePlayerName/VesselName
+        byte[] encoded = WalFactsCodec.EncodeFacts(bw => { bw.Write((byte)7); bw.Write(12345); });
+        Assert(encoded.Length == 5 && encoded[0] == 7, "WalFactsCodec.EncodeFacts mismatch");
+        Assert(WalFactsCodec.SaturatingAdd(int.MaxValue - 10, 50) == int.MaxValue &&
+               WalFactsCodec.SaturatingAdd(int.MinValue + 10, -50) == int.MinValue,
+            "WalFactsCodec.SaturatingAdd saturation failed");
+        Assert(WalFactsCodec.SanitizePlayerName("  Cap\tA  ") == "CapA" &&
+               WalFactsCodec.SanitizePlayerName("   ") == "",
+            "WalFactsCodec.SanitizePlayerName failed");
+        Assert(WalFactsCodec.SanitizeVesselName("  Sea\r\nWolf  ") == "SeaWolf",
+            "WalFactsCodec.SanitizeVesselName failed");
+
+        // 4. EconomyEngine.ApplyWalletDeltaExplicit allowDebt + WAL replay round-trip
+        var debtDb = WorldDatabase.CreateDefault("debt-test");
+        Guid debtPlayer = Guid.NewGuid();
+        PlayerRecord dp = debtDb.GetOrCreatePlayer(debtPlayer, "DebtTester", "");
+        dp.Currencies[0] = 100;
+        var debtReceipts = new ReceiptCache(32, 1);
+        var debtWalDir = Path.Combine(Path.GetTempPath(), "sailwind-debt-wal-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(debtWalDir);
+        try
+        {
+            using (var debtWal = new WalJournal(debtWalDir, 1024 * 1024))
+            {
+                debtWal.OpenAndScan(0UL, out _);
+                var debtEcon = new EconomyEngine(debtDb, debtWal, debtReceipts);
+                OperationReceiptMsg noDebt = debtEcon.ApplyWalletDeltaExplicit(debtPlayer, Guid.NewGuid(), 0, -250, deltaWasShared: false, nowUtcMs: 1000L, allowDebt: false);
+                Assert(noDebt.Status == (byte)OperationReceiptStatus.Rejected && dp.Currencies[0] == 100,
+                    "allowDebt=false must reject negative balance");
+                OperationReceiptMsg withDebt = debtEcon.ApplyWalletDeltaExplicit(debtPlayer, Guid.NewGuid(), 0, -250, deltaWasShared: false, nowUtcMs: 1001L, allowDebt: true);
+                Assert(withDebt.Status == (byte)OperationReceiptStatus.Applied && dp.Currencies[0] == -150,
+                    "allowDebt=true must permit negative balance, got " + dp.Currencies[0]);
+            }
+            using (var replayWal = new WalJournal(debtWalDir, 1024 * 1024))
+            {
+                List<WalRecord> recs = replayWal.OpenAndScan(0UL, out _);
+                var replayDb = WorldDatabase.CreateDefault("debt-test");
+                PlayerRecord rp = replayDb.GetOrCreatePlayer(debtPlayer, "DebtTester", "");
+                rp.Currencies[0] = 100;
+                var replayEcon = new EconomyEngine(replayDb, new ReceiptCache(32, 1), false, readOnlyMode: true);
+                for (int i = 0; i < recs.Count; i++) replayEcon.ApplyWalReplay(recs[i]);
+                Assert(rp.Currencies[0] == -150,
+                    "WAL replay of allowDebt=true WalletDelta must preserve negative balance, got " + rp.Currencies[0]);
+            }
+        }
+        finally
+        {
+            try { Directory.Delete(debtWalDir, true); } catch { }
         }
     }
 }

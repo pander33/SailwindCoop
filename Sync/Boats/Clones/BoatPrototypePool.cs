@@ -1,0 +1,98 @@
+using System;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    internal sealed class StockRigSnapshot
+    {
+        public NetSailConfiguration[] Sails;
+        public string ModRig;
+        public int[] PartLayout;
+        public int[] HullColors;
+    }
+
+    internal sealed class HullPrototype
+    {
+        public int PrefabIndex;
+        public GameObject Container;
+        public GameObject Body;
+        public GameObject WalkCol;
+        public GameObject AnchorObj;
+        public int BodyChildIndex;
+        public int WalkColChildIndex = -1;
+        public int AnchorChildIndex = -1;
+        public Transform WalkColParent;
+        public Vector3 WalkColBasePos;
+        public Quaternion WalkColBaseRot;
+        public float BaseMass;
+        public float BaseBuoyancy;
+        public bool ProbesAlreadyScaled;
+    }
+
+    /// <summary>
+    /// Owns pristine pre-load hull prototypes and stock rig snapshots used to stamp out
+    /// isolated multi-ship boat clones without inheriting runtime save/cargo mutations.
+    /// </summary>
+    internal sealed class BoatPrototypePool
+    {
+        private readonly Dictionary<int, StockRigSnapshot> _stockRigs = new Dictionary<int, StockRigSnapshot>();
+        private readonly Dictionary<int, HullPrototype> _prototypes = new Dictionary<int, HullPrototype>();
+        private GameObject _prototypeRoot;
+
+        public int PrototypeCount => _prototypes.Count;
+        public int StockRigCount => _stockRigs.Count;
+
+        public bool HasStockRig(int prefabIndex) => _stockRigs.ContainsKey(prefabIndex);
+
+        public bool TryGetStockRig(int prefabIndex, out StockRigSnapshot snapshot)
+            => _stockRigs.TryGetValue(prefabIndex, out snapshot) && snapshot != null;
+
+        public void SetStockRig(int prefabIndex, StockRigSnapshot snapshot)
+        {
+            if (prefabIndex <= 0 || snapshot == null) return;
+            _stockRigs[prefabIndex] = snapshot;
+        }
+
+        public bool HasValidPrototype(int prefabIndex)
+            => _prototypes.TryGetValue(prefabIndex, out HullPrototype proto) &&
+               proto != null && proto.Container != null && proto.Body != null;
+
+        public bool TryGetPrototype(int prefabIndex, out HullPrototype prototype)
+        {
+            if (_prototypes.TryGetValue(prefabIndex, out prototype) &&
+                prototype != null && prototype.Container != null && prototype.Body != null)
+                return true;
+            prototype = null;
+            return false;
+        }
+
+        public void StorePrototype(int prefabIndex, HullPrototype prototype)
+        {
+            if (prefabIndex <= 0 || prototype == null) return;
+            _prototypes[prefabIndex] = prototype;
+        }
+
+        public GameObject EnsurePrototypeRoot()
+        {
+            if (_prototypeRoot == null)
+            {
+                _prototypeRoot = new GameObject("CoopBoatPrototypes");
+                _prototypeRoot.SetActive(false);
+            }
+            return _prototypeRoot;
+        }
+
+        public void Clear()
+        {
+            _stockRigs.Clear();
+            _prototypes.Clear();
+            if (_prototypeRoot != null)
+            {
+                UnityEngine.Object.Destroy(_prototypeRoot);
+                _prototypeRoot = null;
+            }
+        }
+    }
+}

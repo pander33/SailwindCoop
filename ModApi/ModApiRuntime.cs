@@ -188,26 +188,7 @@ namespace SailwindCoop.ModApi
                 get
                 {
                     lock (Sync)
-                    {
-                        uint selfNet = CurrentLocalNetId();
-                        foreach (KeyValuePair<uint, Dictionary<uint, ushort>> kv in PeerModSchemasByNetId)
-                        {
-                            if (kv.Key == selfNet) continue;
-                            if (kv.Value.TryGetValue(ModId, out ushort s) && s == SchemaVersion)
-                                return true;
-                        }
-                        if (HasServerEndpointsAdvertisement)
-                        {
-                            if (AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) && advSchema == SchemaVersion)
-                                return true;
-                        }
-                        else if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
-                            (ep.NegotiatedFlags & 1u) != 0u && ep.SchemaVersion == SchemaVersion)
-                        {
-                            return true;
-                        }
-                        return false;
-                    }
+                        return Endpoints.HasActiveRemotePeer(ModId, SchemaVersion, CurrentLocalNetId());
                 }
             }
 
@@ -216,12 +197,7 @@ namespace SailwindCoop.ModApi
                 get
                 {
                     lock (Sync)
-                    {
-                        if (HasServerEndpointsAdvertisement)
-                            return AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) && advSchema > 0;
-                        return NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
-                               (ep.NegotiatedFlags & 1u) != 0u;
-                    }
+                        return Endpoints.HasServerEndpoint(ModId);
                 }
             }
 
@@ -230,14 +206,7 @@ namespace SailwindCoop.ModApi
                 get
                 {
                     lock (Sync)
-                    {
-                        if (HasServerEndpointsAdvertisement)
-                            return AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) ? advSchema : (ushort)0;
-                        if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
-                            (ep.NegotiatedFlags & 1u) != 0u)
-                            return ep.SchemaVersion;
-                        return 0;
-                    }
+                        return Endpoints.GetServerEndpointSchemaVersion(ModId);
                 }
             }
 
@@ -245,21 +214,7 @@ namespace SailwindCoop.ModApi
             {
                 if (peerNetId == 0u) return false;
                 lock (Sync)
-                {
-                    if (peerNetId == 1u)
-                    {
-                        if (HasServerEndpointsAdvertisement)
-                            return AdvertisedServerEndpoints.TryGetValue(ModId, out ushort advSchema) && advSchema == SchemaVersion;
-                        if (NegotiatedServerEndpoints.TryGetValue(ModId, out NegotiatedModApiEntry ep) &&
-                            (ep.NegotiatedFlags & 1u) != 0u && ep.SchemaVersion == SchemaVersion)
-                            return true;
-                        return false;
-                    }
-
-                    return PeerModSchemasByNetId.TryGetValue(peerNetId, out Dictionary<uint, ushort> map) &&
-                           map.TryGetValue(ModId, out ushort s) &&
-                           s == SchemaVersion;
-                }
+                    return Endpoints.IsPeerCompatible(ModId, SchemaVersion, peerNetId);
             }
 
             internal void EmitSessionStarted(ModSessionStartedContext ctx)
@@ -583,20 +538,13 @@ namespace SailwindCoop.ModApi
         private static readonly ModCoordService SharedCoordService = new ModCoordService();
         private static readonly ModEntityService SharedEntityService = new ModEntityService();
 
-        private static readonly Dictionary<ushort, Guid> VesselIdsByBoat = new Dictionary<ushort, Guid>();
-        private static readonly Dictionary<Guid, ushort> BoatByVesselId = new Dictionary<Guid, ushort>();
-        private static readonly Dictionary<uint, Dictionary<uint, ushort>> PeerModSchemasByNetId = new Dictionary<uint, Dictionary<uint, ushort>>();
-        private static readonly Dictionary<uint, NegotiatedModApiEntry> NegotiatedServerEndpoints = new Dictionary<uint, NegotiatedModApiEntry>();
-        private static readonly Dictionary<uint, ushort> AdvertisedServerEndpoints = new Dictionary<uint, ushort>();
-        private static bool HasServerEndpointsAdvertisement;
-        private static readonly List<VesselSpawnService.PierBerthSpec> ServerBerths = new List<VesselSpawnService.PierBerthSpec>();
+        private static readonly ModEntityBridge EntityBridge = new ModEntityBridge();
+        private static readonly ModEndpointRegistry Endpoints = new ModEndpointRegistry();
 
         internal static bool TryIdentifyServerBerth(Vector3 pos, out WorldDatabase.StarterPierBerth berth)
         {
-            lock (Sync) return VesselSpawnService.TryIdentifyPierBerth(pos, out berth, ServerBerths);
+            lock (Sync) return Endpoints.TryIdentifyServerBerth(pos, out berth);
         }
-        private static readonly Dictionary<uint, Guid> PeerPlayerIdByNetId = new Dictionary<uint, Guid>();
-        private static readonly Dictionary<uint, string> PeerNameByNetId = new Dictionary<uint, string>();
         private static readonly Dictionary<Guid, PendingTxEntry> PendingTransactions = new Dictionary<Guid, PendingTxEntry>();
         private static readonly Dictionary<uint, BaselineAssembly> PendingBaselines = new Dictionary<uint, BaselineAssembly>();
         private static readonly Dictionary<ulong, InboundStreamBuffer> InboundStreams = new Dictionary<ulong, InboundStreamBuffer>();
@@ -786,33 +734,14 @@ namespace SailwindCoop.ModApi
 
         internal static bool TryResolveVesselId(ushort boatIndex, out Guid vesselId)
         {
-            if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat)
-            {
-                vesselId = Guid.Empty;
-                return false;
-            }
             lock (Sync)
-            {
-                if (VesselIdsByBoat.TryGetValue(boatIndex, out vesselId) && vesselId != Guid.Empty)
-                    return true;
-            }
-            vesselId = new Guid(0x5341494Cu, boatIndex, 0, 0, 0, 0, 0, 0, 0, 0, 1);
-            return false;
+                return EntityBridge.TryResolveVesselId(boatIndex, out vesselId);
         }
 
         internal static ushort ResolveBoatIndex(Guid vesselId, ushort fallbackBoatIndex)
         {
-            if (fallbackBoatIndex != 0 && fallbackBoatIndex != BoatLocator.NoBoat)
-                return fallbackBoatIndex;
-            if (vesselId != Guid.Empty)
-            {
-                lock (Sync)
-                {
-                    if (BoatByVesselId.TryGetValue(vesselId, out ushort idx))
-                        return idx;
-                }
-            }
-            return BoatLocator.NoBoat;
+            lock (Sync)
+                return EntityBridge.ResolveBoatIndex(vesselId, fallbackBoatIndex);
         }
 
         internal static bool TryResolvePlayerId(uint netId, out Guid playerId)
@@ -823,9 +752,7 @@ namespace SailwindCoop.ModApi
                 return playerId != Guid.Empty;
             }
             lock (Sync)
-            {
-                return PeerPlayerIdByNetId.TryGetValue(netId, out playerId) && playerId != Guid.Empty;
-            }
+                return Endpoints.TryGetPeerPlayerId(netId, out playerId);
         }
 
         internal static bool TryResolvePeerName(uint netId, out string name)
@@ -836,9 +763,7 @@ namespace SailwindCoop.ModApi
                 return false;
             }
             lock (Sync)
-            {
-                return PeerNameByNetId.TryGetValue(netId, out name) && !string.IsNullOrEmpty(name);
-            }
+                return Endpoints.TryGetPeerName(netId, out name);
         }
 
         internal static double CurrentInterpClockMs()

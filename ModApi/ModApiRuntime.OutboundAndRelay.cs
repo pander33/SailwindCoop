@@ -233,32 +233,8 @@ namespace SailwindCoop.ModApi
 
             lock (Sync)
             {
-                if (owner.StateCache.TryGetValue(cacheKey, out CachedStateValue cached) && !cached.Deleted)
-                {
-                    value = (byte[])(cached.Value ?? Array.Empty<byte>()).Clone();
-                    revision = cached.Revision;
-                    return true;
-                }
-
-                // Fallback match by VesselId or BoatIndex alone for Vessel scope
-                if (scope == ModStateScope.Vessel)
-                {
-                    foreach (CachedStateValue cv in owner.StateCache.Values)
-                    {
-                        if (cv.Deleted || cv.Scope != ModStateScope.Vessel || cv.KeyId != keyId) continue;
-                        if ((boatIndex != 0 && cv.BoatIndex == boatIndex) || (vesselId != Guid.Empty && cv.VesselId == vesselId))
-                        {
-                            value = (byte[])(cv.Value ?? Array.Empty<byte>()).Clone();
-                            revision = cv.Revision;
-                            return true;
-                        }
-                    }
-                }
+                return ModStateMirror.TryLookup(owner.StateCache, cacheKey, out value, out revision);
             }
-
-            value = null;
-            revision = 0u;
-            return false;
         }
 
         private static void SendImmediateWriteInternal(
@@ -804,7 +780,7 @@ namespace SailwindCoop.ModApi
                 for (int i = 0; i < readyPeers.Length; i++)
                 {
                     uint pNet = readyPeers[i];
-                    if (PeerPlayerIdByNetId.TryGetValue(pNet, out Guid pid))
+                    if (Endpoints.TryGetPeerPlayerId(pNet, out Guid pid))
                         playerIdsByNet[pNet] = pid;
                     else if (P2PRemotePeers.TryGetValue(pNet, out P2PRemotePeerInfo info))
                         playerIdsByNet[pNet] = info.PlayerId;
@@ -865,9 +841,7 @@ namespace SailwindCoop.ModApi
             lock (Sync)
             {
                 if (!HandlesById.TryGetValue(modId, out ModHandle local)) return false;
-                return PeerModSchemasByNetId.TryGetValue(netId, out Dictionary<uint, ushort> schemas) &&
-                       schemas.TryGetValue(modId, out ushort s) &&
-                       s == local.SchemaVersion;
+                return Endpoints.IsPeerSchemaMatch(netId, modId, local.SchemaVersion);
             }
         }
 
@@ -886,8 +860,7 @@ namespace SailwindCoop.ModApi
                     Guid vid = new Guid(0x5341494Cu, idx, 0, 0, 0, 0, 0, 0, 0, 0, 1);
                     _p2pHostDb.Vessels[vid] = new VesselRecord { VesselId = vid, BoatIndex = idx };
                     _p2pHostDb.VesselByBoatIndex[idx] = vid;
-                    VesselIdsByBoat[idx] = vid;
-                    BoatByVesselId[vid] = idx;
+                    EntityBridge.RegisterVessel(idx, vid);
                 }
             }
         }
@@ -1154,9 +1127,7 @@ namespace SailwindCoop.ModApi
             if (netId == 0u) return false;
             lock (Sync)
             {
-                if (PeerModSchemasByNetId.ContainsKey(netId) ||
-                    PeerNameByNetId.ContainsKey(netId) ||
-                    PeerPlayerIdByNetId.ContainsKey(netId))
+                if (Endpoints.IsKnownPeer(netId))
                     return true;
             }
             CoopBehaviour coop = CoopBehaviour.Instance;
@@ -1194,14 +1165,7 @@ namespace SailwindCoop.ModApi
             uint selfNet = CurrentLocalNetId();
             var set = new HashSet<uint>();
             lock (Sync)
-            {
-                foreach (uint id in PeerModSchemasByNetId.Keys)
-                    if (id != 0u && id != selfNet) set.Add(id);
-                foreach (uint id in PeerNameByNetId.Keys)
-                    if (id != 0u && id != selfNet) set.Add(id);
-                foreach (uint id in PeerPlayerIdByNetId.Keys)
-                    if (id != 0u && id != selfNet) set.Add(id);
-            }
+                Endpoints.CollectKnownPeerNetIds(selfNet, set);
 
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop != null)

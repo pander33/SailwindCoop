@@ -44,6 +44,8 @@ namespace SailwindCoop.Runtime
         public string AdminToken { get; private set; } = "";
         public string LastError { get; private set; } = "";
         public string SteamRelayNote { get; private set; } = "";
+        public int LastSyncClonedVesselCount { get; private set; }
+        public int LastSyncStoredVesselCount { get; private set; }
         public WorldServerHost Host => _host;
 
         public int PlayingCount => _host != null ? _host.PlayingCount : 0;
@@ -302,14 +304,28 @@ namespace SailwindCoop.Runtime
                 ? targetSavePath
                 : (!string.IsNullOrWhiteSpace(SourceSavePath) ? SourceSavePath : null);
 
+            LiveSceneExportOverlay liveOverlay = localClient != null
+                ? LiveSceneSaveMerger.TryCaptureFromLiveScene()
+                : null;
+            WorldDatabase dbSnapshot;
+            lock (_host.WalTx.SyncRoot)
+                dbSnapshot = _host.Database.CloneSnapshot();
+            LiveSceneSaveMerger.CountNonVanillaVessels(dbSnapshot, out int clonedVessels, out int storedVessels);
+            LastSyncClonedVesselCount = clonedVessels;
+            LastSyncStoredVesselCount = storedVessels;
+
             string writtenPath = WorldPackExporter.ExportDatabaseToSave(
-                _host.Database,
+                dbSnapshot,
                 resolvedTarget,
                 _host.Checkpoints?.TemplateBytes,
                 _ownerPlayerId,
-                preserveBackup: true);
+                preserveBackup: true,
+                liveOverlay: liveOverlay);
 
-            Plugin.Logger?.LogInfo("[EmbeddedHost] Synced embedded world state to save: " + writtenPath);
+            string extraNote = (clonedVessels > 0 || storedVessels > 0)
+                ? " (cloned=" + clonedVessels + ", stored=" + storedVessels + " remain in hosted world)"
+                : "";
+            Plugin.Logger?.LogInfo("[EmbeddedHost] Synced embedded world state to save: " + writtenPath + extraNote);
             return writtenPath;
         }
 

@@ -277,7 +277,8 @@ namespace SailwindCoop.WorldServer
                             int cur = br.ReadInt32();
                             int delta = br.ReadInt32();
                             byte targetMode = ms.Position < ms.Length ? br.ReadByte() : (byte)0;
-                            ApplyBalanceDelta(pid, cur, delta, record.OperationId, targetMode);
+                            bool allowDebt = ms.Position < ms.Length && br.ReadBoolean();
+                            ApplyBalanceDelta(pid, cur, delta, record.OperationId, targetMode, allowDebt);
                             break;
                         }
                         case 10:
@@ -313,15 +314,7 @@ namespace SailwindCoop.WorldServer
         }
 
         private static int ReadCheckedWalCount(BinaryReader br, Stream stream, int maxCount, int elemBytes, string context)
-        {
-            if (stream.Length - stream.Position < sizeof(int))
-                throw new InvalidDataException("Truncated " + context + " count.");
-            int count = br.ReadInt32();
-            long remaining = stream.Length - stream.Position;
-            if (count < 0 || count > maxCount || (long)count * elemBytes > remaining)
-                throw new InvalidDataException(context + " count out of bounds: " + count);
-            return count;
-        }
+            => WalFactsCodec.ReadCheckedCount(br, stream, maxCount, elemBytes, context);
 
         private static bool IsFiniteFloat(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
@@ -387,21 +380,18 @@ namespace SailwindCoop.WorldServer
             AdvanceOp(opId);
         }
 
-        private static int SaturatingAdd(int a, int b)
-        {
-            long sum = (long)a + b;
-            if (sum > int.MaxValue) return int.MaxValue;
-            if (sum < int.MinValue) return int.MinValue;
-            return (int)sum;
-        }
+        private static int SaturatingAdd(int a, int b) => WalFactsCodec.SaturatingAdd(a, b);
 
-        private void ApplyBalanceDelta(Guid playerId, int currencyIndex, int deltaAmount, ulong opId, byte targetMode = 0)
+        private void ApplyBalanceDelta(Guid playerId, int currencyIndex, int deltaAmount, ulong opId, byte targetMode = 0, bool allowDebt = false)
         {
             if (currencyIndex >= 0 && currencyIndex < 4 && _db.Players.TryGetValue(playerId, out PlayerRecord p))
             {
                 int[] target = TryResolveExplicitWalletTarget(p, targetMode);
                 if (target != null && currencyIndex < target.Length)
-                    target[currencyIndex] = Math.Max(0, SaturatingAdd(target[currencyIndex], deltaAmount));
+                {
+                    int sum = SaturatingAdd(target[currencyIndex], deltaAmount);
+                    target[currencyIndex] = allowDebt ? sum : Math.Max(0, sum);
+                }
             }
             AdvanceOp(opId);
         }
@@ -535,38 +525,9 @@ namespace SailwindCoop.WorldServer
             });
         }
 
-        private static string SanitizePlayerName(string raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return "";
-            var sb = new System.Text.StringBuilder(raw.Length);
-            for (int i = 0; i < raw.Length; i++)
-            {
-                char ch = raw[i];
-                if (ch >= 0x20 && ch != 0x7F)
-                    sb.Append(ch);
-            }
-            string cleaned = sb.ToString().Trim();
-            return cleaned.Length <= 64 ? cleaned : cleaned.Substring(0, 64);
-        }
+        private static string SanitizePlayerName(string raw) => WalFactsCodec.SanitizePlayerName(raw);
 
-        private static string SanitizeVesselName(string raw)
-        {
-            if (string.IsNullOrWhiteSpace(raw)) return "";
-            var sb = new System.Text.StringBuilder(raw.Length);
-            for (int i = 0; i < raw.Length; i++)
-            {
-                char ch = raw[i];
-                if (!char.IsControl(ch) && ch != '\u2028' && ch != '\u2029')
-                    sb.Append(ch);
-            }
-            string cleaned = sb.ToString().Trim();
-            if (cleaned.Length <= VesselManifestDto.MaxCustomNameChars)
-                return cleaned;
-            int cut = VesselManifestDto.MaxCustomNameChars;
-            if (char.IsHighSurrogate(cleaned[cut - 1]))
-                cut--;
-            return cleaned.Substring(0, cut);
-        }
+        private static string SanitizeVesselName(string raw) => WalFactsCodec.SanitizeVesselName(raw);
 
         private static ShopShelfState FindShelf(PortMarketRecord port, string merchantKey, int slotKey)
         {
@@ -655,14 +616,6 @@ namespace SailwindCoop.WorldServer
             return 0;
         }
 
-        private static byte[] EncodeFacts(Action<BinaryWriter> write)
-        {
-            using (var ms = new MemoryStream(128))
-            using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
-            {
-                write(bw);
-                return ms.ToArray();
-            }
-        }
+        private static byte[] EncodeFacts(Action<BinaryWriter> write) => WalFactsCodec.EncodeFacts(write);
     }
 }

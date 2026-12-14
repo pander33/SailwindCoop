@@ -20,50 +20,16 @@ namespace SailwindCoop.WorldServer
         }
 
         private static void SetAccess(ItemRecord item, ItemAccessMode mode, Guid owner)
-        {
-            item.AccessMode = mode;
-            item.OwnerPlayerId = mode == ItemAccessMode.Personal ? owner : Guid.Empty;
-            item.OwnerCrewId = mode == ItemAccessMode.Crew ? owner : Guid.Empty;
-        }
+            => ItemAccessPolicyEngine.SetAccess(item, mode, owner);
 
         internal bool CanUse(PlayerRecord player, ItemRecord item)
-        {
-            return item.AccessMode == ItemAccessMode.Public ||
-                (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId == player.PlayerId) ||
-                (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == player.CrewId);
-        }
+            => ItemAccessPolicyEngine.CanUse(player, item);
 
         internal bool CanDeliverCargo(PlayerRecord actor, ItemRecord item, int prefab, int port)
-        {
-            if (item.Placement == ItemPlacementKind.Tombstone || item.PrefabIndex != prefab ||
-                !CanUse(actor, item) || !_db.Crews.TryGetValue(actor.CrewId, out var crew)) return false;
-            // Imported worlds without a binding still rely on vanilla's journal checks.
-            if (item.MissionIndex < 0) return item.AccessMode == ItemAccessMode.Public;
-            foreach (var mission in crew.SavedMissions)
-                if (mission.MissionIndex == item.MissionIndex)
-                    return mission.GoodPrefabIndex == prefab && mission.DestinationPort == port &&
-                           mission.DeliveredGoods < mission.GoodCount;
-            return false;
-        }
+            => ItemAccessPolicyEngine.CanDeliverCargo(_db, actor, item, prefab, port);
 
         internal bool CanSellCargo(PlayerRecord seller, ItemRecord item)
-        {
-            var pending = new Queue<ItemRecord>();
-            var seen = new HashSet<uint>();
-            pending.Enqueue(item);
-            while (pending.Count > 0)
-            {
-                ItemRecord next = pending.Dequeue();
-                if (!seen.Add(next.ItemId) || next.MissionIndex >= 0 ||
-                    (OwnershipPolicy != ItemOwnershipPolicy.Open && !CanUse(seller, next))) return false;
-                foreach (var contract in _db.Contracts.Values)
-                    if (!contract.Completed && contract.CargoItemIds.Contains(next.ItemId)) return false;
-                foreach (var child in _db.Items.Values)
-                    if (child.ParentItemId == next.ItemId && child.Placement == ItemPlacementKind.Container)
-                        pending.Enqueue(child);
-            }
-            return true;
-        }
+            => ItemAccessPolicyEngine.CanSellCargo(_db, OwnershipPolicy, seller, item);
 
         internal bool ChangeAccess(PlayerRecord actor, uint id, ItemAccessMode mode, Guid recipient, long now)
         {

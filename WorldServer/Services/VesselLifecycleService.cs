@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LiteNetLib;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -24,7 +25,7 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.VesselPurchaseOrHouseRequest, (in PacketDispatchContext ctx) =>
                 _host.HandleVesselPurchaseOrHouseRequestExternal(ctx.Session, (VesselPurchaseOrHouseRequestMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.BoatPurchase, (in PacketDispatchContext ctx) =>
-                _host.HandleBoatPurchaseExternal(ctx.Session, (BoatPurchaseMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+                HandleBoatPurchase(ctx.Session, (BoatPurchaseMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.RecoverVesselRequest, (in PacketDispatchContext ctx) =>
                 _host.HandleRecoverVesselRequestExternal(ctx.Session, (RecoverVesselRequestMsg)ctx.Message, ctx.LogicNowMs));
         }
@@ -175,6 +176,27 @@ namespace SailwindCoop.WorldServer
             _host.BroadcastCrewRosterExternal();
             _host.PublishVesselLifecycleEvent("spawned", spawned);
             return true;
+        }
+
+        private void HandleBoatPurchase(WorldClientSession session, BoatPurchaseMsg boatPurchase, long logicNowMs, long wallNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing ||
+                !boatPurchase.Owned ||
+                boatPurchase.SceneIndex <= 0 ||
+                boatPurchase.SceneIndex >= WorldDatabase.FirstClonedBoatIndex ||
+                WorldPortCatalog.IsHouseSceneIndex((ushort)boatPurchase.SceneIndex))
+                return;
+
+            if (_host.ClaimPurchasedBoatIfTrackedExternal(session.PlayerId, (ushort)boatPurchase.SceneIndex, wallNowMs) != null)
+            {
+                _host.StepClustering(logicNowMs, forceRun: true);
+                foreach (var other in _host.SessionsByIdInternal.Values)
+                {
+                    if (other.SessionId != session.SessionId && other.Stage == PeerJoinStage.Playing)
+                        _host.TransportInternal.SendToPeer(other.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, boatPurchase);
+                }
+                _host.BroadcastCrewRosterExternal();
+            }
         }
     }
 }

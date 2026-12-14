@@ -39,13 +39,19 @@ namespace SailwindCoop.WorldServer
         }
 
         public bool CanUse(PlayerRecord actor, ItemRecord item)
-            => _host.Economy.CanUse(actor, item);
+            => ItemAccessPolicyEngine.CanUse(actor, item);
 
         public bool CanDeliverCargo(PlayerRecord actor, ItemRecord cargo, int prefabIndex, int portIndex)
-            => _host.Economy.CanDeliverCargo(actor, cargo, prefabIndex, portIndex);
+        {
+            lock (_host.WalTx.SyncRoot)
+                return ItemAccessPolicyEngine.CanDeliverCargo(_host.Database, actor, cargo, prefabIndex, portIndex);
+        }
 
         public bool CanSellCargo(PlayerRecord actor, ItemRecord cargo)
-            => _host.Economy.CanSellCargo(actor, cargo);
+        {
+            lock (_host.WalTx.SyncRoot)
+                return ItemAccessPolicyEngine.CanSellCargo(_host.Database, _host.Economy.OwnershipPolicy, actor, cargo);
+        }
 
         /// <summary>
         /// Single Write Path for spawning an authoritative item with scoped replication

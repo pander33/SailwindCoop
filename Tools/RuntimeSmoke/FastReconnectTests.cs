@@ -457,11 +457,16 @@ internal static class FastReconnectTests
             var dedicated = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
             var cloneMgr = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DynamicBoatCloneManager");
             var needsFps = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.NeedsFrameRatePatches");
+            var handleMsg = Method(dedicated, "HandleMessage");
+            var handleHelloAck = Method(dedicated, "HandleHelloExtAck");
+            var handleBootstrapEnd = Method(dedicated, "HandleJoinBootstrapEnd");
             Assert(dedicated.Methods.Any(m => m.Name == "ArmInPlaceReconnect") &&
                 dedicated.Methods.Any(m => m.Name == "get_InPlaceReconnectMode") &&
-                Calls(Method(dedicated, "HandleMessage"), "ReconcileClonesInPlace") &&
-                Calls(Method(dedicated, "HandleMessage"), "DedicatedTemplateMatches") &&
-                Calls(Method(dedicated, "HandleMessage"), "IsOfflineWindowOpen"),
+                Calls(handleMsg, "HandleHelloExtAck") &&
+                Calls(handleMsg, "HandleJoinBootstrapEnd") &&
+                Calls(handleBootstrapEnd, "ReconcileClonesInPlace") &&
+                Calls(handleHelloAck, "DedicatedTemplateMatches") &&
+                Calls(handleBootstrapEnd, "IsOfflineWindowOpen"),
                 "DedicatedClientSession missing in-place fast reconnect wiring or ReconcileClonesInPlace");
             Assert(cloneMgr.Methods.Any(m => m.Name == "PruneClonesNotInManifests") &&
                 Calls(Method(cloneMgr, "ReconcileClonesInPlace"), "PruneClonesNotInManifests"),
@@ -483,10 +488,10 @@ internal static class FastReconnectTests
             Assert(Calls(Method(coop, "get_ClientAwaitingWorldSync"), "get_IsDedicatedActive") &&
                 Calls(Method(coop, "get_ClientAwaitingWorldSync"), "get_IsDedicatedPlaying"),
                 "ClientAwaitingWorldSync must freeze sync steps while Dedicated session is active and not yet Playing");
-            Assert(Calls(Method(dedicated, "HandleMessage"), "ReconcileVanillaVesselsInPlace") &&
-                Calls(Method(dedicated, "HandleMessage"), "ApplyBootstrapPlayerInPlace") &&
-                Calls(Method(dedicated, "HandleMessage"), "ReconcileDedicatedBootstrapItemsInPlace"),
-                "DedicatedClientSession.HandleMessage must reconcile vanilla vessels, player needs/wallet/reputation, and items on in-place reconnect");
+            Assert(Calls(handleBootstrapEnd, "ReconcileVanillaVesselsInPlace") &&
+                Calls(handleBootstrapEnd, "ApplyBootstrapPlayerInPlace") &&
+                Calls(handleBootstrapEnd, "ReconcileDedicatedBootstrapItemsInPlace"),
+                "DedicatedClientSession.HandleJoinBootstrapEnd must reconcile vanilla vessels, player needs/wallet/reputation, and items on in-place reconnect");
             Assert(Calls(Method(cloneMgr, "DestroyCloneEntry"), "EvacuateAndDisembarkVessel") &&
                 Calls(Method(recoveryPatches, "ForceDisembarkAndPlacePlayer"), "EvacuateAndDisembarkVessel"),
                 "Clone destroy and recovery disembark must use shared EvacuateAndDisembarkVessel");
@@ -608,8 +613,10 @@ internal static class FastReconnectTests
             var embeddedHost = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
             var boatContexts = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatContexts`1");
             var anchorSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.AnchorSync");
+            var mooringBinder = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatCloneMooringAnchorBinder");
             var handleMessage = Method(dedicated, "HandleMessage");
             Assert(!Calls(handleMessage, "ReconcileAllMooringsAndAnchorsInPlace") &&
+                   !Calls(handleBootstrapEnd, "ReconcileAllMooringsAndAnchorsInPlace") &&
                    CalledBefore(tryCompleteCatchUp, "set_State", "ReconcileAllMooringsAndAnchorsInPlace"),
                 "ReconcileAllMooringsAndAnchorsInPlace must run in TryCompleteCatchUp after State becomes Playing, never in LoadingBootstrap HandleMessage");
             Assert(Calls(Method(savePatches, "WriteWorld"), "StripDynamicClonesFromSaveContainer") &&
@@ -618,7 +625,8 @@ internal static class FastReconnectTests
                 Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
                 Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "GetEmbeddedClientFlushCounters") &&
                 Calls(Method(boatContexts, "Refresh"), "get_SetEpoch") &&
-                Calls(Method(cloneMgr, "ReconcileVesselMooringsAndAnchorInPlace"), "ApplyAuthoritativeAnchorState") &&
+                Calls(Method(cloneMgr, "ReconcileAllMooringsAndAnchorsInPlace"), "ReconcileAllInPlace") &&
+                Calls(Method(mooringBinder, "ReconcileVesselInPlace"), "ApplyAuthoritativeAnchorState") &&
                 Calls(Method(anchorSync, "ApplyAuthoritativeAnchorState"), "IsAnchorStartComplete") &&
                 Calls(Method(itemSync, "Tick"), "RetryPendingBootstrapMemberships"),
                 "Iteration 1-3 fixes: WriteWorld clone+belt stripping, EmbeddedHost direct flush + per-session counters, BoatContexts SetEpoch, anchor pre-Start guard, and pending bootstrap item retries must be wired");

@@ -21,21 +21,7 @@ namespace SailwindCoop.ModApi
             lock (Sync)
             {
                 _sessionActiveFlag = true;
-                NegotiatedServerEndpoints.Clear();
-                AdvertisedServerEndpoints.Clear();
-                HasServerEndpointsAdvertisement = false;
-                ServerBerths.Clear();
-                if (effectiveModApis != null)
-                {
-                    for (int i = 0; i < effectiveModApis.Length; i++)
-                    {
-                        NegotiatedModApiEntry e = effectiveModApis[i];
-                        if (e != null && e.ModId != 0u)
-                            NegotiatedServerEndpoints[e.ModId] = e;
-                    }
-                }
-                if (localNetId != 0u && localPlayerId != Guid.Empty)
-                    PeerPlayerIdByNetId[localNetId] = localPlayerId;
+                Endpoints.ResetForDedicatedHandshake(effectiveModApis, localNetId, localPlayerId);
             }
         }
 
@@ -43,17 +29,7 @@ namespace SailwindCoop.ModApi
         {
             if (vessels == null) return;
             lock (Sync)
-            {
-                for (int i = 0; i < vessels.Length; i++)
-                {
-                    VesselManifestDto v = vessels[i];
-                    if (v != null && v.BoatIndex != 0 && v.VesselId != Guid.Empty)
-                    {
-                        VesselIdsByBoat[v.BoatIndex] = v.VesselId;
-                        BoatByVesselId[v.VesselId] = v.BoatIndex;
-                    }
-                }
-            }
+                EntityBridge.SeedFromManifests(vessels);
         }
 
         internal static void OnDedicatedBubbleAssign(BubbleAssignMsg assign, uint localNetId)
@@ -127,14 +103,7 @@ namespace SailwindCoop.ModApi
             if (boatIndex == 0 || boatIndex == BoatLocator.NoBoat || vesselId == Guid.Empty)
                 return;
             lock (Sync)
-            {
-                if (VesselIdsByBoat.TryGetValue(boatIndex, out Guid prevId) && prevId != Guid.Empty && prevId != vesselId)
-                    BoatByVesselId.Remove(prevId);
-                if (BoatByVesselId.TryGetValue(vesselId, out ushort prevBoat) && prevBoat != 0 && prevBoat != boatIndex)
-                    VesselIdsByBoat.Remove(prevBoat);
-                VesselIdsByBoat[boatIndex] = vesselId;
-                BoatByVesselId[vesselId] = boatIndex;
-            }
+                EntityBridge.RegisterVessel(boatIndex, vesselId);
         }
 
         internal static void OnDedicatedVesselRemoved(ushort boatIndex, Guid vesselId)
@@ -142,20 +111,7 @@ namespace SailwindCoop.ModApi
             if (boatIndex == 0 && vesselId == Guid.Empty)
                 return;
             lock (Sync)
-            {
-                if (boatIndex != 0 && VesselIdsByBoat.TryGetValue(boatIndex, out Guid mappedId))
-                {
-                    VesselIdsByBoat.Remove(boatIndex);
-                    if (mappedId != Guid.Empty)
-                        BoatByVesselId.Remove(mappedId);
-                }
-                if (vesselId != Guid.Empty && BoatByVesselId.TryGetValue(vesselId, out ushort mappedBoat))
-                {
-                    BoatByVesselId.Remove(vesselId);
-                    if (mappedBoat != 0)
-                        VesselIdsByBoat.Remove(mappedBoat);
-                }
-            }
+                EntityBridge.RemoveVessel(boatIndex, vesselId);
         }
 
         internal static void SeedDedicatedBootstrapVessels(JoinBootstrapData bootstrap)
@@ -163,17 +119,7 @@ namespace SailwindCoop.ModApi
             if (bootstrap == null || bootstrap.Vessels == null)
                 return;
             lock (Sync)
-            {
-                for (int i = 0; i < bootstrap.Vessels.Count; i++)
-                {
-                    VesselRecord vr = bootstrap.Vessels[i];
-                    if (vr != null && vr.BoatIndex != 0 && vr.VesselId != Guid.Empty)
-                    {
-                        VesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
-                        BoatByVesselId[vr.VesselId] = vr.BoatIndex;
-                    }
-                }
-            }
+                EntityBridge.SeedFromVessels(bootstrap.Vessels);
         }
 
         internal static void OnDedicatedCatchUpComplete(string worldId, uint localNetId, Guid localPlayerId, JoinBootstrapData bootstrap)
@@ -183,8 +129,7 @@ namespace SailwindCoop.ModApi
             lock (Sync)
             {
                 _sessionActiveFlag = true;
-                if (localNetId != 0u && localPlayerId != Guid.Empty)
-                    PeerPlayerIdByNetId[localNetId] = localPlayerId;
+                Endpoints.SetPeerPlayerId(localNetId, localPlayerId);
 
                 snapshot = OrderedHandles.ToArray();
                 if (!_sessionStartedEmitted)
@@ -292,24 +237,9 @@ namespace SailwindCoop.ModApi
                     PlayerId = playerId,
                     Mods = mods ?? Array.Empty<ModRegistrationRecord>(),
                 };
-                if (playerId != Guid.Empty)
-                {
-                    PeerPlayerIdByNetId[netId] = playerId;
-                    if (_p2pHostDb != null)
-                        _p2pHostDb.Players[playerId] = new PlayerRecord { PlayerId = playerId, CurrentNetId = netId };
-                }
-
-                var map = new Dictionary<uint, ushort>();
-                if (mods != null)
-                {
-                    for (int i = 0; i < mods.Length; i++)
-                    {
-                        ModRegistrationRecord r = mods[i];
-                        if (r != null && r.ModId != 0u)
-                            map[r.ModId] = r.SchemaVersion == 0 ? (ushort)1 : r.SchemaVersion;
-                    }
-                }
-                PeerModSchemasByNetId[netId] = map;
+                if (playerId != Guid.Empty && _p2pHostDb != null)
+                    _p2pHostDb.Players[playerId] = new PlayerRecord { PlayerId = playerId, CurrentNetId = netId };
+                Endpoints.RegisterP2PPeer(netId, playerId, mods);
             }
         }
 
@@ -380,9 +310,7 @@ namespace SailwindCoop.ModApi
                 if (P2PRemotePeers.TryGetValue(netId, out P2PRemotePeerInfo info))
                     pid = info.PlayerId;
                 P2PRemotePeers.Remove(netId);
-                PeerModSchemasByNetId.Remove(netId);
-                PeerPlayerIdByNetId.Remove(netId);
-                PeerNameByNetId.Remove(netId);
+                Endpoints.RemovePeer(netId);
                 if (pid != Guid.Empty && _p2pHostDb != null)
                     _p2pHostDb.Players.Remove(pid);
 
@@ -432,15 +360,8 @@ namespace SailwindCoop.ModApi
                 _sessionStartedEmitted = false;
                 _p2pClientAwaitingInitialBaseline = false;
 
-                VesselIdsByBoat.Clear();
-                BoatByVesselId.Clear();
-                PeerModSchemasByNetId.Clear();
-                NegotiatedServerEndpoints.Clear();
-                AdvertisedServerEndpoints.Clear();
-                HasServerEndpointsAdvertisement = false;
-                ServerBerths.Clear();
-                PeerPlayerIdByNetId.Clear();
-                PeerNameByNetId.Clear();
+                EntityBridge.Clear();
+                Endpoints.Clear();
                 PendingTransactions.Clear();
                 PendingBaselines.Clear();
                 ActiveSimulatedBoats.Clear();

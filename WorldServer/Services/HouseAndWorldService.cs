@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LiteNetLib;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -20,7 +21,14 @@ namespace SailwindCoop.WorldServer
         {
             if (dispatcher == null) return;
             dispatcher.RegisterDecoded(MsgType.HouseDoor, (in PacketDispatchContext ctx) =>
-                _host.HandleHouseDoorExternal(ctx.Session, (HouseDoorMsg)ctx.Message));
+                HandleHouseDoor(ctx.Session, (HouseDoorMsg)ctx.Message));
+        }
+
+        private void HandleHouseDoor(WorldClientSession session, HouseDoorMsg houseDoor)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            _host.HouseDoorStatesInternal[houseDoor.Door] = houseDoor.Open;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
         }
 
         public IReadOnlyDictionary<ushort, Guid> GetOwnedHousesSnapshot()
@@ -52,11 +60,35 @@ namespace SailwindCoop.WorldServer
         {
             if (dispatcher == null) return;
             dispatcher.RegisterDecoded(MsgType.ForageTaken, (in PacketDispatchContext ctx) =>
-                _host.HandleForageTakenExternal(ctx.Session, (ForageTakenMsg)ctx.Message));
+                HandleForageTaken(ctx.Session, (ForageTakenMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.SleepPresence, (in PacketDispatchContext ctx) =>
-                _host.HandleSleepPresenceExternal(ctx.Session, (SleepPresenceMsg)ctx.Message, ctx.LogicNowMs));
+                HandleSleepPresence(ctx.Session, (SleepPresenceMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.SleepRequest, (in PacketDispatchContext ctx) =>
                 _host.HandleOnsenSleepRequestExternal(ctx.Session, (SleepRequestMsg)ctx.Message));
+        }
+
+        private void HandleForageTaken(WorldClientSession session, ForageTakenMsg forageTaken)
+        {
+            if (session.Stage != PeerJoinStage.Playing || !WorldServerHost.IsFiniteInternal(forageTaken.Cooldown)) return;
+            double nowHours = ModStateStore.TotalGameHours(_host.Database.GameDay, _host.Database.TimeOfDay);
+            if ((forageTaken.Cooldown > 0f || forageTaken.Cooldown <= -10f) &&
+                (_host.ForageRespawnHoursInternal.Count < 8192 || _host.ForageRespawnHoursInternal.ContainsKey(forageTaken.Spawner)))
+                _host.ForageRespawnHoursInternal[forageTaken.Spawner] = forageTaken.Cooldown <= -10f
+                    ? double.PositiveInfinity
+                    : nowHours + forageTaken.Cooldown;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, forageTaken);
+        }
+
+        private void HandleSleepPresence(WorldClientSession session, SleepPresenceMsg sleepPres, long logicNowMs)
+        {
+            if (session.Stage != PeerJoinStage.Playing || sleepPres == null) return;
+            byte incomingFlags = sleepPres.Flags;
+            if (logicNowMs < _host.SleepWarpCooldownUntilLogicMsInternal)
+                incomingFlags &= unchecked((byte)~(SleepPresenceMsg.InBed | SleepPresenceMsg.Wants));
+            session.SleepPresenceFlags = incomingFlags;
+            session.LastSleepPresenceMs = logicNowMs;
+            if (_host.UpdateServerSleepStateExternal(logicNowMs))
+                _host.BroadcastWorldClockExternal(logicNowMs);
         }
 
         public bool IsPaused => _host.IsPaused;

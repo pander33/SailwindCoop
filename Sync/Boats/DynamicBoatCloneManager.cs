@@ -34,37 +34,9 @@ namespace SailwindCoop.Sync
             public readonly List<int> RegisteredIndices = new List<int>();
         }
 
-        private sealed class StockRigSnapshot
-        {
-            public NetSailConfiguration[] Sails;
-            public string ModRig;
-            public int[] PartLayout;
-            public int[] HullColors;
-        }
-
-        private sealed class HullPrototype
-        {
-            public int PrefabIndex;
-            public GameObject Container;
-            public GameObject Body;
-            public GameObject WalkCol;
-            public GameObject AnchorObj;
-            public int BodyChildIndex;
-            public int WalkColChildIndex = -1;
-            public int AnchorChildIndex = -1;
-            public Transform WalkColParent;
-            public Vector3 WalkColBasePos;
-            public Quaternion WalkColBaseRot;
-            public float BaseMass;
-            public float BaseBuoyancy;
-            public bool ProbesAlreadyScaled;
-        }
-
         private static readonly Dictionary<int, CloneEntry> _clones = new Dictionary<int, CloneEntry>();
-        private static readonly Dictionary<int, StockRigSnapshot> _stockRigs = new Dictionary<int, StockRigSnapshot>();
-        private static readonly Dictionary<int, HullPrototype> _prototypes = new Dictionary<int, HullPrototype>();
+        private static readonly BoatPrototypePool _prototypePool = new BoatPrototypePool();
         private static readonly Dictionary<ushort, bool> _hiddenStoredVanillaBoats = new Dictionary<ushort, bool>();
-        private static GameObject _prototypeRoot;
         private static bool _anySaveLoadedInScene;
         private static int _nextOverflowChildSlot = OverflowChildSlotStart;
 
@@ -102,17 +74,11 @@ namespace SailwindCoop.Sync
 
         public static int GetRegisteredCount() => _clones.Count;
 
-        public static int GetPrototypeCount() => _prototypes.Count;
+        public static int GetPrototypeCount() => _prototypePool.PrototypeCount;
 
         public static void ClearStockRigs()
         {
-            _stockRigs.Clear();
-            _prototypes.Clear();
-            if (_prototypeRoot != null)
-            {
-                UnityEngine.Object.Destroy(_prototypeRoot);
-                _prototypeRoot = null;
-            }
+            _prototypePool.Clear();
             _anySaveLoadedInScene = false;
             _nextOverflowChildSlot = OverflowChildSlotStart;
             _lastStockRigScannedObjects = null;
@@ -292,9 +258,8 @@ namespace SailwindCoop.Sync
             bool anyDeferred = false;
             for (int sceneIdx = 1; sceneIdx < limit; sceneIdx++)
             {
-                bool haveRig = _stockRigs.ContainsKey(sceneIdx);
-                bool haveProto = _prototypes.TryGetValue(sceneIdx, out HullPrototype existingProto) &&
-                    existingProto != null && existingProto.Container != null && existingProto.Body != null;
+                bool haveRig = _prototypePool.HasStockRig(sceneIdx);
+                bool haveProto = _prototypePool.HasValidPrototype(sceneIdx);
                 if (haveRig && haveProto)
                 {
                     scannedBoats++;
@@ -324,21 +289,7 @@ namespace SailwindCoop.Sync
         }
 
         private static bool HasPendingMastStartSails(SaveableObject saveable)
-        {
-            if (saveable == null) return false;
-            Mast[] masts = saveable.GetComponentsInChildren<Mast>(true);
-            if (masts == null) return false;
-            for (int i = 0; i < masts.Length; i++)
-            {
-                Mast m = masts[i];
-                if (m == null || !m.gameObject.activeInHierarchy) continue;
-                bool expectsSail = m.startSailPrefab != null ||
-                    (m.startSailPrefabs != null && m.startSailPrefabs.Length > 0);
-                if (expectsSail && (m.sails == null || m.sails.Count == 0))
-                    return true;
-            }
-            return false;
-        }
+            => BoatCloneRigBuilder.HasPendingMastStartSails(saveable);
 
         public static bool EnsureClone(int cloneSceneIndex, int templatePrefabIndex, Vector3 realPos, Quaternion rot,
             bool suppressDefaultSails = false)
@@ -363,8 +314,7 @@ namespace SailwindCoop.Sync
                 return true;
 
             SaveableObject templateSaveable = FindTemplateSaveable(templatePrefabIndex);
-            if (_prototypes.TryGetValue(templatePrefabIndex, out HullPrototype proto) &&
-                proto != null && proto.Container != null && proto.Body != null)
+            if (_prototypePool.TryGetPrototype(templatePrefabIndex, out HullPrototype proto))
             {
                 if (templateSaveable != null)
                     EnsureStockRigCaptured(templatePrefabIndex, templateSaveable);
@@ -450,7 +400,7 @@ namespace SailwindCoop.Sync
 
         private static void EnsureStockRigCaptured(int key, SaveableObject saveable)
         {
-            if (key <= 0 || saveable == null || _stockRigs.ContainsKey(key)) return;
+            if (key <= 0 || saveable == null || _prototypePool.HasStockRig(key)) return;
             SaveableBoatCustomization custom = saveable.GetComponent<SaveableBoatCustomization>();
             if (custom == null) return;
             var coop = Runtime.CoopBehaviour.Instance;
@@ -526,13 +476,13 @@ namespace SailwindCoop.Sync
                     catch { }
                 }
                 string modRig = ShipyardExpansionRig.Capture(custom);
-                _stockRigs[key] = new StockRigSnapshot
+                _prototypePool.SetStockRig(key, new StockRigSnapshot
                 {
                     Sails = sailsList.ToArray(),
                     ModRig = modRig ?? "",
                     PartLayout = stockParts,
                     HullColors = stockColors,
-                };
+                });
             }
             catch (Exception e)
             {
@@ -613,11 +563,11 @@ namespace SailwindCoop.Sync
             StockRigSnapshot stockRig = null;
             if (resetUnspecifiedToDefault)
             {
-                if (!_stockRigs.TryGetValue(boatIndex, out stockRig) &&
+                if (!_prototypePool.TryGetStockRig(boatIndex, out stockRig) &&
                     _clones.TryGetValue(boatIndex, out CloneEntry cloneEntry) &&
                     cloneEntry != null)
                 {
-                    _stockRigs.TryGetValue(cloneEntry.PrefabIndex, out stockRig);
+                    _prototypePool.TryGetStockRig(cloneEntry.PrefabIndex, out stockRig);
                 }
             }
 
@@ -799,69 +749,7 @@ namespace SailwindCoop.Sync
         }
 
         private static void ApplyRigFromConfig(SaveableObject clonedSaveable, NetSailConfiguration[] sails, string modRig)
-        {
-            if (clonedSaveable == null) return;
-            BoatRefs refs = clonedSaveable.GetComponent<BoatRefs>();
-            if (refs != null && refs.masts != null)
-            {
-                HashSet<Transform> protectedHullAtts = CollectMastAttachments(refs.masts);
-                for (int m = 0; m < refs.masts.Length; m++)
-                {
-                    Mast mast = refs.masts[m];
-                    if (mast != null)
-                    {
-                        // Prevent Mast.Start() from spawning duplicate default sails on the next frame
-                        // when ApplyRigFromConfig runs on a freshly instantiated clone.
-                        mast.startSailPrefab = null;
-                        mast.startSailPrefabs = Array.Empty<GameObject>();
-                        if (mast.sails != null)
-                        {
-                            GameObject[] existingSails = mast.sails.ToArray();
-                            for (int si = 0; si < existingSails.Length; si++)
-                            {
-                                GameObject oldSail = existingSails[si];
-                                if (oldSail == null) continue;
-                                mast.sails.Remove(oldSail);
-                                DestroySailAndSatellites(oldSail, cloneRoot: null, protectedHullAtts);
-                            }
-                            mast.sails.Clear();
-                        }
-                        if (_mastDetachAllRopes != null)
-                        {
-                            try { _mastDetachAllRopes.Invoke(mast, null); } catch { }
-                        }
-                        try { mast.UpdateWinchesEnabled(); } catch { }
-                    }
-                }
-                if (sails != null && PrefabsDirectory.instance != null && PrefabsDirectory.instance.sails != null)
-                {
-                    for (int s = 0; s < sails.Length; s++)
-                    {
-                        NetSailConfiguration sc = sails[s];
-                        if (sc == null || sc.Mast < 0 || sc.Mast >= refs.masts.Length || refs.masts[sc.Mast] == null)
-                            continue;
-                        if (sc.Prefab < 0 || sc.Prefab >= PrefabsDirectory.instance.sails.Length ||
-                            PrefabsDirectory.instance.sails[sc.Prefab] == null)
-                            continue;
-                        refs.masts[sc.Mast].LoadSail(new SaveSailData
-                        {
-                            prefabIndex = sc.Prefab,
-                            mastIndex = sc.Mast,
-                            installHeight = sc.Height,
-                            minAngle = sc.MinAngle,
-                            maxAngle = sc.MaxAngle,
-                            health = sc.Health,
-                            sailColor = sc.Color,
-                            scaleY = sc.ScaleY,
-                            scaleZ = sc.ScaleZ,
-                        });
-                    }
-                }
-            }
-            SaveableBoatCustomization custom = clonedSaveable.GetComponent<SaveableBoatCustomization>();
-            if (custom != null)
-                ShipyardExpansionRig.Apply(custom, modRig ?? "");
-        }
+            => BoatCloneRigBuilder.ApplyRigFromConfig(clonedSaveable, sails, modRig, _mastDetachAllRopes);
 
     }
 }

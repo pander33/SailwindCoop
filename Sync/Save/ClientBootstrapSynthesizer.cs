@@ -950,41 +950,27 @@ namespace SailwindCoop.Sync
             byte[] templateBytes,
             JoinBootstrapData bootstrap,
             byte[] preservePersonalFromSaveBytes = null)
+            => SynthesizeSaveBytesForExportWithLiveOverlay(templateBytes, bootstrap, preservePersonalFromSaveBytes, null);
+
+        public static byte[] SynthesizeSaveBytesForExportWithLiveOverlay(
+            byte[] templateBytes,
+            JoinBootstrapData bootstrap,
+            byte[] preservePersonalFromSaveBytes,
+            LiveSceneExportOverlay liveOverlay)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
+            SaveContainer diskFallback = null;
             if (preservePersonalFromSaveBytes != null && preservePersonalFromSaveBytes.Length > 0)
             {
                 try
                 {
                     using (var ms = new MemoryStream(preservePersonalFromSaveBytes, false))
-                    {
-                        if (new BinaryFormatter().Deserialize(ms) is SaveContainer personal)
-                        {
-                            if (personal.savedMissions != null) container.savedMissions = personal.savedMissions;
-                            if (personal.loggedMissions != null) container.loggedMissions = personal.loggedMissions;
-                            if (personal.tradeReceipts != null) container.tradeReceipts = personal.tradeReceipts;
-                            if (personal.quests != null) container.quests = personal.quests;
-                            if (personal.playerKnownPrices != null) container.playerKnownPrices = personal.playerKnownPrices;
-                            if (personal.currencyDayLogs != null) container.currencyDayLogs = personal.currencyDayLogs;
-                            if (personal.dayLogs != null) container.dayLogs = personal.dayLogs;
-                            if (personal.modData != null && personal.modData.Count > 0)
-                            {
-                                if (container.modData == null)
-                                    container.modData = new Dictionary<string, string>();
-                                foreach (var kv in personal.modData)
-                                {
-                                    if (string.IsNullOrEmpty(kv.Key)) continue;
-                                    if (string.Equals(kv.Key, DiceJournal.SaveKey, StringComparison.Ordinal)) continue;
-                                    if (kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal)) continue;
-                                    container.modData[kv.Key] = kv.Value;
-                                }
-                            }
-                        }
-                    }
+                        diskFallback = new BinaryFormatter().Deserialize(ms) as SaveContainer;
                 }
                 catch { }
             }
+            LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
             EnsureLoadSafeFields(container);
             StripDynamicClonesFromSaveContainer(container);
             return SerializeContainer(container);

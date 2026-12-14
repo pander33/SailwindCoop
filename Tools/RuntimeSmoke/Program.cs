@@ -3964,6 +3964,79 @@ internal static partial class Program
                             "Exported SaveContainer must strip cloned boat crates and their nested children");
                     }
 
+                    // Level-A Live-Scene Base Merge regression: live overlay overrides stale disk fallback,
+                    // merges vanilla hull dirt while ignoring >=1000 clone dirt, and strips LiveHostSessionModKey
+                    Assembly coopAsm = synthType.Assembly;
+                    Type overlayType = coopAsm.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", throwOnError: true);
+                    Type dirtEntryType = coopAsm.GetType("SailwindCoop.Sync.HullDirtEntry", throwOnError: true);
+                    Type mergerType = coopAsm.GetType("SailwindCoop.Sync.LiveSceneSaveMerger", throwOnError: true);
+                    object liveOverlay = Activator.CreateInstance(overlayType);
+                    Array liveLoggedArr = Array.CreateInstance(loggedMissionType, 10);
+                    object lmLive = Activator.CreateInstance(loggedMissionType);
+                    loggedMissionType.GetField("destinationName").SetValue(lmLive, "LiveOverlayRun");
+                    liveLoggedArr.SetValue(lmLive, 0);
+                    overlayType.GetField("LoggedMissions").SetValue(liveOverlay, liveLoggedArr);
+                    overlayType.GetField("ModData").SetValue(liveOverlay, new Dictionary<string, string>
+                    {
+                        ["CustomVanillaKey"] = "live-wins",
+                        ["LiveOnlyKey"] = "fresh",
+                        ["SEboatSails.1000"] = "strip-clone-rig",
+                        ["SailwindCoop.LiveHostSession"] = "strip-session-token",
+                    });
+                    var dirtDict = (System.Collections.IDictionary)Activator.CreateInstance(
+                        typeof(Dictionary<,>).MakeGenericType(typeof(int), dirtEntryType));
+                    object dirtVanilla = Activator.CreateInstance(dirtEntryType);
+                    dirtEntryType.GetField("Texture").SetValue(dirtVanilla, new byte[] { 1, 2, 3, 4 });
+                    dirtDict[10] = dirtVanilla;
+                    object dirtClone = Activator.CreateInstance(dirtEntryType);
+                    dirtEntryType.GetField("Texture").SetValue(dirtClone, new byte[] { 9, 9 });
+                    dirtDict[1000] = dirtClone;
+                    overlayType.GetField("DirtBySceneIndex").SetValue(liveOverlay, dirtDict);
+                    MethodInfo exportWithLive = synthType.GetMethod("SynthesizeSaveBytesForExportWithLiveOverlay", BindingFlags.Public | BindingFlags.Static);
+                    byte[] mergedBytes = (byte[])exportWithLive.Invoke(null, new object[] { richBytes, expDto, preserveBytes, liveOverlay });
+                    object mergedSc;
+                    using (var mms = new MemoryStream(mergedBytes, false))
+                        mergedSc = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(mms);
+                    Array mergedLogged = (Array)scType.GetField("loggedMissions").GetValue(mergedSc);
+                    var mergedMod = (IDictionary<string, string>)scType.GetField("modData").GetValue(mergedSc);
+                    var mergedObjs = (System.Collections.IList)scType.GetField("savedObjects").GetValue(mergedSc);
+                    Assert(mergedLogged != null && mergedLogged.GetValue(0) != null &&
+                           (string)loggedMissionType.GetField("destinationName").GetValue(mergedLogged.GetValue(0)) == "LiveOverlayRun",
+                        "LiveSceneExportOverlay must override stale disk loggedMissions");
+                    Assert(mergedMod != null &&
+                           mergedMod.TryGetValue("CustomVanillaKey", out string liveModVal) && liveModVal == "live-wins" &&
+                           mergedMod.TryGetValue("LiveOnlyKey", out string freshVal) && freshVal == "fresh" &&
+                           !mergedMod.ContainsKey("SEboatSails.1000") &&
+                           !mergedMod.ContainsKey("SailwindCoop.LiveHostSession"),
+                        "LiveSceneExportOverlay must merge live modData and strip clone rigs & LiveHostSessionModKey");
+                    bool foundVanillaDirt = false;
+                    foreach (object obj in mergedObjs)
+                    {
+                        int sIdx = (int)sodType.GetField("sceneIndex").GetValue(obj);
+                        Assert(sIdx < 1000, "Merged SaveContainer must still strip >= 1000 clones");
+                        if (sIdx == 10)
+                        {
+                            byte[] tex = (byte[])sodType.GetField("texture").GetValue(obj);
+                            if (tex != null && tex.Length == 4 && tex[3] == 4) foundVanillaDirt = true;
+                        }
+                    }
+                    Assert(foundVanillaDirt, "LiveSceneExportOverlay must merge vanilla hull dirt onto sceneIndex 10");
+
+                    // CountNonVanillaVessels check
+                    object countDb = Activator.CreateInstance(coopAsm.GetType("SailwindCoop.WorldServer.WorldDatabase", throwOnError: true));
+                    var countVessels = (System.Collections.IDictionary)countDb.GetType().GetField("Vessels").GetValue(countDb);
+                    Type vrType = coopAsm.GetType("SailwindCoop.WorldServer.VesselRecord", throwOnError: true);
+                    object vrVan = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrVan, (ushort)10);
+                    object vrCln = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrCln, (ushort)1000);
+                    object vrSto = Activator.CreateInstance(vrType); vrType.GetField("BoatIndex").SetValue(vrSto, (ushort)40); vrType.GetProperty("IsStored").SetValue(vrSto, true, null);
+                    countVessels[Guid.NewGuid()] = vrVan;
+                    countVessels[Guid.NewGuid()] = vrCln;
+                    countVessels[Guid.NewGuid()] = vrSto;
+                    object[] countArgs = new object[] { countDb, 0, 0 };
+                    mergerType.GetMethod("CountNonVanillaVessels", BindingFlags.Public | BindingFlags.Static).Invoke(null, countArgs);
+                    Assert((int)countArgs[1] == 1 && (int)countArgs[2] == 1,
+                        "CountNonVanillaVessels expected (1 cloned, 1 stored), got (" + countArgs[1] + ", " + countArgs[2] + ")");
+
                     // Iteration 2 Regression: StripDynamicClonesFromSaveContainer removes excluded remote belt items and remaps stranded player onto owned vanilla boat or nearest port
                     MethodInfo stripExtended = synthType.GetMethods(BindingFlags.Public | BindingFlags.Static)
                         .First(m => m.Name == "StripDynamicClonesFromSaveContainer" && m.GetParameters().Length == 5);

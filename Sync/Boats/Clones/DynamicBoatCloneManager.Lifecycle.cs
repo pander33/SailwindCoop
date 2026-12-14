@@ -216,61 +216,8 @@ namespace SailwindCoop.Sync
 
         public static void ReconcileAllMooringsAndAnchorsInPlace(IList<VesselRecord> vessels)
         {
-            if (SaveLoadManager.instance == null || !GameState.playing || GameState.currentlyLoading || vessels == null)
-                return;
             EnsureReflection();
-            if (MooringSync.Instance != null)
-            {
-                BoatLocator.ForceRescan();
-                MooringSync.Instance.RefreshFleetNow();
-                MooringSync.Instance.Tick(0f);
-            }
-            for (int i = 0; i < vessels.Count; i++)
-            {
-                VesselRecord vr = vessels[i];
-                if (vr == null || vr.BoatIndex == 0)
-                    continue;
-                SaveableObject so = SaveLoadManager.instance.GetObject(vr.BoatIndex);
-                if (so != null)
-                    ReconcileVesselMooringsAndAnchorInPlace(vr.BoatIndex, so, vr, rescanMoorings: false);
-            }
-        }
-
-        private static void ReconcileVesselMooringsAndAnchorInPlace(ushort boatIndex, SaveableObject so, VesselRecord vr, bool rescanMoorings = true)
-        {
-            if (so == null || vr == null) return;
-            EnsureReflection();
-            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
-            if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
-
-            if (vr.Moorings == null || vr.Moorings.Count == 0)
-            {
-                MooringSync.Instance?.UnmoorAll(boatIndex, so.transform);
-                if (ropes != null)
-                {
-                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                    {
-                        try { ropes.UnmoorAllRopes(); } catch { }
-                    }
-                }
-            }
-            else if (MooringSync.Instance != null)
-            {
-                if (rescanMoorings)
-                {
-                    BoatLocator.ForceRescan();
-                    MooringSync.Instance.RefreshFleetNow();
-                    MooringSync.Instance.Tick(0f);
-                }
-                MooringSync.Instance.ApplyHandoverMoorings(boatIndex, vr.Moorings.ToArray());
-            }
-
-            RopeControllerAnchor anchorCtrl = ropes != null ? ropes.GetAnchorController() : null;
-            if (anchorCtrl == null) anchorCtrl = so.GetComponentInChildren<RopeControllerAnchor>(true);
-            Anchor anc = anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null;
-            if (anc == null && so.anchor != null) anc = so.anchor.GetComponent<Anchor>();
-            if (anc == null) anc = so.GetComponentInChildren<Anchor>(true);
-            AnchorSync.ApplyAuthoritativeAnchorState(so.transform, anc, anchorCtrl, vr.AnchorSet, vr.AnchorLength);
+            BoatCloneMooringAnchorBinder.ReconcileAllInPlace(vessels);
         }
 
         internal static void UnownAndResetVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
@@ -278,32 +225,7 @@ namespace SailwindCoop.Sync
             if (so == null) return;
             EnsureReflection();
             EvacuateAndDisembarkVessel(boatIndex, so.transform, null);
-            MooringSync.Instance?.UnmoorAll(boatIndex, so.transform);
-            BoatMooringRopes ropes = so.GetComponent<BoatMooringRopes>();
-            if (ropes == null) ropes = so.GetComponentInChildren<BoatMooringRopes>(true);
-            if (ropes != null)
-            {
-                using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                {
-                    try { ropes.UnmoorAllRopes(); } catch { }
-                }
-            }
-            RopeControllerAnchor anchorCtrl = ropes != null ? ropes.GetAnchorController() : null;
-            if (anchorCtrl == null) anchorCtrl = so.GetComponentInChildren<RopeControllerAnchor>(true);
-            Anchor anc = anchorCtrl != null && anchorCtrl.joint != null ? anchorCtrl.joint.GetComponent<Anchor>() : null;
-            if (anc == null && so.anchor != null) anc = so.anchor.GetComponent<Anchor>();
-            if (anc == null) anc = so.GetComponentInChildren<Anchor>(true);
-            if (anchorCtrl != null)
-            {
-                anchorCtrl.currentLength = 0f;
-                anchorCtrl.changed = true;
-                if (AnchorSync.IsAnchorStartComplete(anchorCtrl))
-                {
-                    try { anchorCtrl.ResetAnchor(); } catch { }
-                }
-            }
-            if (anc != null)
-                AnchorSync.ApplyHandoverAnchorState(anc, false);
+            BoatCloneMooringAnchorBinder.UnmoorAndResetAnchor(boatIndex, so);
             if (shipyard != null)
                 shipyard.UnownSceneVessel(so, pb);
             else

@@ -424,7 +424,8 @@ namespace SailwindCoop.Sync
             string targetSavePath = null,
             byte[] templateBytes = null,
             Guid playerId = default(Guid),
-            bool preserveBackup = false)
+            bool preserveBackup = false,
+            LiveSceneExportOverlay liveOverlay = null)
         {
             if (db == null)
                 throw new ArgumentNullException(nameof(db));
@@ -435,12 +436,17 @@ namespace SailwindCoop.Sync
             {
                 try { preservePersonalBytes = File.ReadAllBytes(resolvedPath); } catch { preservePersonalBytes = null; }
             }
-            byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes);
+            byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes, liveOverlay);
             WriteSaveBytes(resolvedPath, saveBytes, preserveBackup);
             return resolvedPath;
         }
 
-        private static byte[] SynthesizeSaveBytesFromDatabase(WorldDatabase db, byte[] templateBytes, Guid targetPlayerId, byte[] preservePersonalBytes = null)
+        private static byte[] SynthesizeSaveBytesFromDatabase(
+            WorldDatabase db,
+            byte[] templateBytes,
+            Guid targetPlayerId,
+            byte[] preservePersonalBytes = null,
+            LiveSceneExportOverlay liveOverlay = null)
         {
             Guid player = targetPlayerId;
             if (player == Guid.Empty || !db.Players.ContainsKey(player))
@@ -455,7 +461,7 @@ namespace SailwindCoop.Sync
 
             byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(player, db.ServerTick, fullWorldExport: true);
             JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
-            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExport(templateBytes, bootstrap, preservePersonalBytes);
+            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportWithLiveOverlay(templateBytes, bootstrap, preservePersonalBytes, liveOverlay);
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)

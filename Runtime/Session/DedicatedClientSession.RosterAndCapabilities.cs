@@ -1,0 +1,290 @@
+using System;
+using System.Net;
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class DedicatedClientSession
+    {
+        private bool IsAcceptedBubblePeerMessage(INetMessage msg)
+        {
+            switch (msg)
+            {
+                case PlayerStateMsg ps: return Bubbles.HasMember(ps.NetId);
+                case BeltStateMsg bs: return Bubbles.HasMember(bs.NetId);
+                case PlayerSoundMsg snd: return Bubbles.HasMember(snd.ActorNetId);
+                case ChartCursorMsg cc: return Bubbles.HasMember(cc.ActorNetId);
+                case CrewNoteMsg cn: return Bubbles.HasMember(cn.Actor);
+                case VoiceDataMsg vd: return Bubbles.HasMember(vd.SpeakerNetId);
+                default: return true;
+            }
+        }
+
+        private ModCapabilityEntry[] GetLocalCapabilities()
+        {
+            if (_cachedCapabilities == null)
+                _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
+            return _cachedCapabilities;
+        }
+
+        private static ModCapabilityEntry[] CollectCapabilitiesWithRuntimeFlags()
+        {
+            return DedicatedModCapabilities.CollectLocalCapabilities(null, ResolveLiveRuntimeFeatureFlags);
+        }
+
+        private static ulong ResolveLiveRuntimeFeatureFlags(string guid, ulong baseFlags)
+        {
+            try
+            {
+                if (string.Equals(guid, EconomyOverhaulCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!EconomyOverhaulCompat.Present) return 0UL;
+                    if (EconomyOverhaulCompat.TradeSalesOn)
+                        baseFlags |= (ulong)ModFeatures.EconomyTradeSales;
+                    if (EconomyOverhaulCompat.MarketsOn)
+                        baseFlags |= (ulong)ModFeatures.SharedMarkets;
+                }
+                else if (string.Equals(guid, BetterStovesCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return BetterStovesCompat.SyncEnabled ? (ulong)BetterStovesCompat.Feature : 0UL;
+                }
+                else if (string.Equals(guid, WorldContentCompat.BetterPortsGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return BetterPortsDockSync.Ready ? (ulong)ModFeatures.BetterPorts : 0UL;
+                }
+                else if (string.Equals(guid, RadioCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return RadioCompat.Ready ? (ulong)ModFeatures.SailwindRadio : 0UL;
+                }
+                else if (string.Equals(guid, CustomPaintingsCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                {
+                    return CustomPaintingsCompat.Ready ? (ulong)ModFeatures.CustomPaintings : 0UL;
+                }
+            }
+            catch { }
+            return baseFlags;
+        }
+
+        private static bool TryParsePublicEndpoint(string rawEndpoint, int fallbackPort, out string host, out int port)
+        {
+            host = "";
+            port = fallbackPort;
+            if (string.IsNullOrWhiteSpace(rawEndpoint)) return false;
+            string s = rawEndpoint.Trim();
+            if (s.StartsWith("[", StringComparison.Ordinal))
+            {
+                int close = s.IndexOf(']');
+                if (close <= 1) return false;
+                host = s.Substring(1, close - 1).Trim();
+                if (close + 1 < s.Length && s[close + 1] == ':')
+                {
+                    if (int.TryParse(s.Substring(close + 2).Trim(), out int p) && p > 0 && p <= 65535)
+                        port = p;
+                }
+                return !string.IsNullOrEmpty(host);
+            }
+            int colon = s.IndexOf(':');
+            if (colon > 0 && colon == s.LastIndexOf(':'))
+            {
+                host = s.Substring(0, colon).Trim();
+                if (int.TryParse(s.Substring(colon + 1).Trim(), out int p) && p > 0 && p <= 65535)
+                    port = p;
+                return !string.IsNullOrEmpty(host);
+            }
+            host = s;
+            return !string.IsNullOrEmpty(host);
+        }
+
+        private static bool IsLoopbackHost(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host))
+                return false;
+            string trimmed = host.Trim();
+            if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
+                return true;
+            return IPAddress.TryParse(trimmed, out IPAddress ip) &&
+                   (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any));
+        }
+
+        public string ResolveOnlinePlayerName(uint netId)
+        {
+            if (netId == 0u) return null;
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null) return null;
+            if (roster.OnlinePlayers != null)
+            {
+                for (int i = 0; i < roster.OnlinePlayers.Length; i++)
+                {
+                    if (roster.OnlinePlayers[i] != null &&
+                        roster.OnlinePlayers[i].NetId == netId &&
+                        !string.IsNullOrEmpty(roster.OnlinePlayers[i].Name))
+                    {
+                        return roster.OnlinePlayers[i].Name;
+                    }
+                }
+            }
+            if (roster.Members != null)
+            {
+                for (int i = 0; i < roster.Members.Length; i++)
+                {
+                    if (roster.Members[i] != null &&
+                        roster.Members[i].OnlineNetId == netId &&
+                        !string.IsNullOrEmpty(roster.Members[i].Name))
+                    {
+                        return roster.Members[i].Name;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private static void NotifyCrewRosterTransitions(CrewRosterStateMsg prev, CrewRosterStateMsg next)
+        {
+            if (next == null) return;
+            if (next.PendingInvites != null)
+            {
+                for (int i = 0; i < next.PendingInvites.Length; i++)
+                {
+                    CrewInviteDto inv = next.PendingInvites[i];
+                    if (inv == null) continue;
+                    bool alreadyKnown = false;
+                    if (prev?.PendingInvites != null)
+                    {
+                        for (int j = 0; j < prev.PendingInvites.Length; j++)
+                        {
+                            if (prev.PendingInvites[j] != null && prev.PendingInvites[j].InviteId == inv.InviteId)
+                            {
+                                alreadyKnown = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!alreadyKnown)
+                    {
+                        string fromName = string.IsNullOrEmpty(inv.FromPlayerName) ? "Captain" : inv.FromPlayerName;
+                        string crewTitle = string.IsNullOrEmpty(inv.CrewName) ? "Crew" : inv.CrewName;
+                        CoopBehaviour coop = CoopBehaviour.Instance;
+                        if (coop != null)
+                            coop.ShowToast("Crew invite from " + fromName + " for \"" + crewTitle + "\". Check F8 -> Crew or Esc -> Co-op.", 7f);
+                    }
+                }
+            }
+
+            if (prev == null) return;
+
+            CoopBehaviour toastCoop = CoopBehaviour.Instance;
+            if (toastCoop == null) return;
+
+            if (prev.CrewId != next.CrewId)
+            {
+                if (next.IsSoloCrew)
+                    toastCoop.ShowToast("Returned to solo crew.", 5f);
+                else
+                    toastCoop.ShowToast("Joined crew \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\"." +
+                        (prev.IsSoloCrew && prev.SoloMissions > 0 ? " Solo missions cancelled." : ""), 5f);
+            }
+            else if (next.LocalPlayerId != Guid.Empty &&
+                     prev.LeaderPlayerId != next.LeaderPlayerId &&
+                     next.LeaderPlayerId == next.LocalPlayerId &&
+                     !next.IsSoloCrew)
+            {
+                toastCoop.ShowToast("You are now the leader of \"" + (string.IsNullOrEmpty(next.CrewName) ? "Crew" : next.CrewName) + "\".", 5f);
+            }
+            else if (prev.UseSharedTreasury != next.UseSharedTreasury && !next.IsSoloCrew)
+            {
+                toastCoop.ShowToast(next.UseSharedTreasury
+                    ? "Crew treasury mode set to Shared."
+                    : "Crew treasury mode set to Personal.", 5f);
+            }
+        }
+
+        internal bool SelectSpawnOption(SpawnOptionDto opt)
+        {
+            if (opt == null || State != DedicatedClientState.WaitingSpawnSelection)
+                return false;
+            PendingSpawnOptions = null;
+            State = DedicatedClientState.LoadingBootstrap;
+            Send(new SpawnSelectMsg
+            {
+                OptionId = opt.OptionId,
+                Kind = opt.Kind,
+                Region = opt.Region,
+                VesselId = opt.VesselId,
+            }, DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
+        internal void SendCrewAction(CrewActionRequestMsg msg)
+        {
+            if (msg == null || State != DedicatedClientState.Playing)
+                return;
+            Send(msg, DeliveryMethod.ReliableOrdered);
+        }
+
+        internal bool IsLeaderInSameCrew()
+        {
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null || roster.CrewMode == 1)
+                return true;
+            if (_authority.IsBubbleLeader)
+                return true;
+            uint leaderNetId = _authority.LeaderNetId;
+            if (leaderNetId == 0u || roster.Members == null)
+                return false;
+            for (int i = 0; i < roster.Members.Length; i++)
+            {
+                CrewMemberDto m = roster.Members[i];
+                if (m != null && m.Online && m.OnlineNetId == leaderNetId)
+                    return true;
+            }
+            return false;
+        }
+
+        internal bool TryGetBoatOwner(ushort boatIndex, out BoatCrewOwnerDto owner)
+        {
+            owner = null;
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null || roster.BoatOwners == null || boatIndex == 0 || boatIndex == BoatLocator.NoBoat)
+                return false;
+            BoatLocator.TryGetVesselRoot(boatIndex, out ushort rootIndex, out _);
+            for (int i = 0; i < roster.BoatOwners.Length; i++)
+            {
+                BoatCrewOwnerDto candidate = roster.BoatOwners[i];
+                if (candidate == null) continue;
+                if (candidate.BoatIndex == boatIndex)
+                {
+                    owner = candidate;
+                    return true;
+                }
+                if (rootIndex != BoatLocator.NoBoat && candidate.BoatIndex == rootIndex) owner = candidate;
+            }
+            return owner != null;
+        }
+
+        internal bool CanInteractWithBoat(ushort boatIndex)
+        {
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null || roster.CrewMode == 1)
+                return true;
+            if (!TryGetBoatOwner(boatIndex, out BoatCrewOwnerDto owner))
+            {
+                if (!roster.LockVesselsToCrew ||
+                    !BoatLocator.TryGetVesselRoot(boatIndex, out ushort rootIndex, out bool purchased) || !purchased)
+                    return true;
+                if (State == DedicatedClientState.Playing && Time.unscaledTime >= _nextVesselRosterRequestAt)
+                {
+                    _nextVesselRosterRequestAt = Time.unscaledTime + 1.5f;
+                    SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RequestVesselRoster, TargetBoatIndex = rootIndex });
+                }
+                return false;
+            }
+            if (owner.PrivateControls) return owner.IsPersonalOwner;
+            if (!roster.LockVesselsToCrew || owner.OwnerCrewId == Guid.Empty)
+                return true;
+            return owner.OwnerCrewId == roster.CrewId;
+        }
+    }
+}

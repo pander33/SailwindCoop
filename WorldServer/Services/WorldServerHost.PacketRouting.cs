@@ -492,6 +492,20 @@ namespace SailwindCoop.WorldServer
             Dispatcher.TryDispatchDecoded(in decodedCtx);
         }
 
+        internal IWorldServerTransport TransportInternal => _transport;
+        internal Dictionary<uint, WorldClientSession> SessionsByIdInternal => _sessionsById;
+        internal Dictionary<uint, WorldClientSession> SessionsByNetIdInternal => _sessionsByNetId;
+        internal Dictionary<ushort, bool> HouseDoorStatesInternal => _houseDoorStates;
+        internal Dictionary<int, double> ForageRespawnHoursInternal => _forageRespawnHours;
+        internal long SleepWarpCooldownUntilLogicMsInternal => _sleepWarpCooldownUntilLogicMs;
+
+        internal static bool IsFiniteInternal(Vector3 v) => IsFinite(v);
+        internal static bool IsFiniteInternal(Quaternion q) => IsFinite(q);
+        internal static bool IsFiniteInternal(float v) => IsFinite(v);
+
+        internal void BroadcastWithinBubbleInternal(WorldClientSession sender, byte channel, DeliveryMethod method, INetMessage msg)
+            => BroadcastWithinBubble(sender, channel, method, msg);
+
         internal void HandleHelloExtExternal(WorldClientSession session, HelloExtMsg msg, long logicNowMs, long wallNowMs)
             => HandleHelloExt(session, msg, logicNowMs, wallNowMs);
 
@@ -525,13 +539,6 @@ namespace SailwindCoop.WorldServer
                 HandleShopRequest(session, msg, wallNowMs);
         }
 
-        internal void HandleMarketQueryExternal(WorldClientSession session, MarketQueryMsg msg)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            MarketSnapshotMsg mSnap = Economy.QueryMarket(msg);
-            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, mSnap);
-        }
-
         internal void HandleDiceRequestExternal(WorldClientSession session, DiceRequestMsg diceReq, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing) return;
@@ -554,83 +561,15 @@ namespace SailwindCoop.WorldServer
             => HandleRecoverVesselRequest(session, recReq, logicNowMs);
 
 #if !THUNDERSTORE
-        internal void HandleModFileRequestExternal(WorldClientSession session, ModFileRequestMsg modFileReq, long logicNowMs)
-        {
-            if (session.Stage == PeerJoinStage.CheckingMods)
-                ModSharing?.OnFileRequest(session, modFileReq, _transport, logicNowMs, _draining);
-        }
-
         internal void HandleModSyncResultExternal(WorldClientSession session, ModSyncResultMsg modSyncRes, long logicNowMs, long wallNowMs)
             => HandleModSyncResult(session, modSyncRes, logicNowMs, wallNowMs);
 #endif
 
-        internal void HandleTemplateRequestExternal(WorldClientSession session, TemplateRequestMsg treq, long logicNowMs, long wallNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Handshaked && session.Stage != PeerJoinStage.StreamingTemplate)
-                return;
-            if (!string.IsNullOrEmpty(treq.TemplateSha256) &&
-                string.Equals(treq.TemplateSha256, Checkpoints.TemplateSha256, StringComparison.OrdinalIgnoreCase))
-            {
-                if (treq.ResumeChunkIndex < 0)
-                {
-                    session.TemplateTransferActive = false;
-                    GateSpawnOrBeginBootstrap(session, logicNowMs, wallNowMs);
-                }
-                else
-                {
-                    int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.TemplateChunkBytes));
-                    int totalChunks = Math.Max(1, (Checkpoints.TemplateBytes.Length + chunkSize - 1) / chunkSize);
-                    if (treq.ResumeChunkIndex >= totalChunks)
-                    {
-                        _transport.SendToPeer(session.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
-                        {
-                            Ok = false,
-                            TemplateSha256 = Checkpoints.TemplateSha256,
-                            Error = "Invalid template chunk index.",
-                        });
-                        return;
-                    }
-                    session.Stage = PeerJoinStage.StreamingTemplate;
-                    session.TemplateTransferActive = true;
-                    session.TemplateNextChunkIndex = treq.ResumeChunkIndex;
-                    session.TemplateStartedMs = logicNowMs;
-                }
-            }
-            else
-            {
-                _transport.SendToPeer(session.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered, new TemplateEndMsg
-                {
-                    Ok = false,
-                    TemplateSha256 = Checkpoints.TemplateSha256,
-                    Error = "Template hash mismatch.",
-                });
-            }
-        }
+        internal void GateSpawnOrBeginBootstrapExternal(WorldClientSession session, long logicNowMs, long wallNowMs)
+            => GateSpawnOrBeginBootstrap(session, logicNowMs, wallNowMs);
 
-        internal void HandleCatchUpAckExternal(WorldClientSession session, CatchUpAckMsg ack, long logicNowMs)
+        internal void CompleteCatchUpPlayingJoinExternal(WorldClientSession session, long logicNowMs)
         {
-            if (session.Stage != PeerJoinStage.WaitingCatchUpAck ||
-                ack.SubscriptionId != session.SubscriptionId ||
-                ack.LastSeq < session.CatchUpBarrierMaxSeq)
-                return;
-
-            session.Stage = PeerJoinStage.Playing;
-            session.Routing.IsPlaying = true;
-            session.JoinedPlayingAtMs = logicNowMs;
-            // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
-            foreach (var stored in Database.Vessels.Values)
-                if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
-                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
-                        new VesselLifecycleStateMsg
-                        {
-                            Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
-                            BoatIndex = stored.BoatIndex,
-                            VesselId = stored.VesselId,
-                            OwnerCrewId = stored.OwnerCrewId,
-                            ErrorReason = "stored",
-                            Succeeded = true
-                        });
-            StepClustering(logicNowMs, forceRun: true);
             EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" joined the world (NetId=" + session.NetId +
                 ", Bubble=" + session.Routing.BubbleId +
                 ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
@@ -651,287 +590,44 @@ namespace SailwindCoop.WorldServer
                 PluginHost.NotifyPeerJoined(BuildPeerSnapshot(session));
         }
 
-        internal void HandleGameplayNoticeExternal(WorldClientSession session, GameplayNoticeMsg notice)
+        internal MooringLinkDto[] FilterStoredMooringsExternal(MooringLinkDto[] links)
+            => FilterStoredMoorings(links);
+
+        internal void ApplyHandoverSnapshotToDbExternal(VesselHandoverSnapshotMsg hSnap)
+            => ApplyHandoverSnapshotToDb(hSnap);
+
+        internal void SendModBaselinesExternal(WorldClientSession target, List<ModStateBaselineMsg> baselines, byte channel)
+            => SendModBaselines(target, baselines, channel);
+
+        internal void SendHandoverSnapshotExternal(WorldClientSession target, VesselHandoverSnapshotMsg fwd, long logicNowMs)
+            => SendHandoverSnapshot(target, fwd, logicNowMs);
+
+        internal void UpdatePlayerPoseFromStateExternal(WorldClientSession session, PlayerStateMsg pState)
+            => UpdatePlayerPoseFromState(session, pState);
+
+        internal VesselRecord ClaimPurchasedBoatIfTrackedExternal(Guid playerId, ushort boatIndex, long nowWallMs)
+            => ClaimPurchasedBoatIfTracked(playerId, boatIndex, nowWallMs);
+
+        internal void RecordRecentShopTakenExternal(ShopTakenMsg shopTaken, long logicNowMs)
+            => RecordRecentShopTaken(shopTaken, logicNowMs);
+
+        internal static Guid BuildDeterministicWalletGuidExternal(Guid playerId, uint subscriptionId, uint seq, int currency)
+            => BuildDeterministicWalletGuid(playerId, subscriptionId, seq, currency);
+
+        internal void BroadcastWalletStateToCrewExternal(Guid playerId, uint excludeSessionId)
+            => BroadcastWalletStateToCrew(playerId, excludeSessionId);
+
+        internal void SendCrewRosterToSessionExternal(WorldClientSession session)
+            => SendCrewRosterToSession(session);
+
+        internal bool UpdateServerSleepStateExternal(long logicNowMs)
         {
-            if (session.Stage != PeerJoinStage.Playing ||
-                !session.Routing.IsBubbleLeader ||
-                session.Routing.BubbleId == 0u)
-                return;
-
-            string detail = notice.Detail ?? "";
-            if (detail.Length > 256) detail = detail.Substring(0, 256);
-            notice.Detail = detail;
-            if (notice.ActorNetId != 0u &&
-                notice.ActorNetId != session.NetId &&
-                _sessionsByNetId.TryGetValue(notice.ActorNetId, out WorldClientSession noticeTarget) &&
-                noticeTarget.Stage == PeerJoinStage.Playing &&
-                noticeTarget.Routing.BubbleId == session.Routing.BubbleId)
-            {
-                _transport.SendToPeer(noticeTarget.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
-            }
-            else if (notice.ActorNetId == 0u &&
-                     notice.Kind == GameplayNoticeKind.BoatAlarm &&
-                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble alarmBubble))
-            {
-                for (int i = 0; i < alarmBubble.MemberNetIds.Count; i++)
-                {
-                    uint memberNetId = alarmBubble.MemberNetIds[i];
-                    if (memberNetId == 0u || memberNetId == session.NetId) continue;
-                    if (_sessionsByNetId.TryGetValue(memberNetId, out WorldClientSession alarmTarget) &&
-                        alarmTarget.Stage == PeerJoinStage.Playing &&
-                        alarmTarget.Routing.BubbleId == alarmBubble.BubbleId)
-                    {
-                        _transport.SendToPeer(alarmTarget.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, notice);
-                    }
-                }
-            }
-        }
-
-        internal void HandleVesselHandoverSnapshotExternal(WorldClientSession session, VesselHandoverSnapshotMsg hSnap, long logicNowMs)
-        {
-            if (!Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
-                (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation))
-                return;
-            if (Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
-            {
-                hSnap.Moorings = FilterStoredMoorings(hSnap.Moorings);
-                ApplyHandoverSnapshotToDb(hSnap);
-                if (_sessionsByNetId.TryGetValue(nextLeaderNetId, out WorldClientSession leaderSess))
-                {
-                    if (ModApi != null)
-                    {
-                        SendModBaselines(leaderSess, ModApi.BuildVesselScopeBaselines(
-                            ModBaselineReason.VesselHandover,
-                            leaderSess.ModApis,
-                            new[] { hSnap.BoatIndex },
-                            0.0,
-                            0.0), PeerExt.InteractiveChannel);
-                    }
-                    SendHandoverSnapshot(leaderSess, fwd, logicNowMs);
-                }
-            }
-        }
-
-        internal void HandleVesselHandoverCommitExternal(WorldClientSession session, VesselHandoverCommitMsg hCommit)
-        {
-            if (Handovers.OnCommitReceived(session.NetId, hCommit, out PendingHandover committed) &&
-                Clusterer.CurrentBubbles.TryGetValue(committed.NewBubbleId, out ActiveBubble cBubble))
-            {
-                for (int i = 0; i < cBubble.MemberNetIds.Count; i++)
-                {
-                    if (_sessionsByNetId.TryGetValue(cBubble.MemberNetIds[i], out WorldClientSession mSess))
-                        _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, hCommit);
-                }
-            }
-        }
-
-        internal void HandlePlayerStateExternal(WorldClientSession session, PlayerStateMsg pState, DeliveryMethod method)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            if (!IsFinite(pState.Pos) || !IsFinite(pState.Rot) || !IsFinite(pState.Vel))
-                return;
-            if (pState.Frame == CoordFrame.Boat &&
-                (!Database.TryGetVesselByBoatIndex(pState.BoatIndex, out var support) || support.IsStored))
-                return;
-            pState.NetId = session.NetId;
-            UpdatePlayerPoseFromState(session, pState);
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, pState);
-        }
-
-        internal void HandleBeltStateExternal(WorldClientSession session, BeltStateMsg beltState, DeliveryMethod method)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            beltState.NetId = session.NetId;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, beltState);
-        }
-
-        internal void HandlePlayerSoundExternal(WorldClientSession session, PlayerSoundMsg pSound, DeliveryMethod method)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            pSound.ActorNetId = session.NetId;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, pSound);
-        }
-
-        internal void HandleChartCursorExternal(WorldClientSession session, ChartCursorMsg chartCursor, DeliveryMethod method)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            if (!IsFinite(chartCursor.X) || !IsFinite(chartCursor.Y) ||
-                !IsFinite(chartCursor.StartX) || !IsFinite(chartCursor.StartY))
-                return;
-            chartCursor.ActorNetId = session.NetId;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, chartCursor);
-        }
-
-        internal void HandleCrewNoteExternal(WorldClientSession session, CrewNoteMsg crewNote, DeliveryMethod method)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            crewNote.Actor = session.NetId;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, method, crewNote);
-        }
-
-        internal void HandleAvatarChangeExternal(WorldClientSession session, AvatarChangeMsg avatarChange)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            string bundle = avatarChange.BundleFile ?? "";
-            if (bundle.Length > BubbleWire.MaxAvatarChars) bundle = "npc:auto";
-            avatarChange.BundleFile = bundle;
-            avatarChange.NetId = session.NetId;
-            if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord avatarPr))
-                avatarPr.Avatar = bundle;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avatarChange);
-        }
-
-        internal void HandleHouseDoorExternal(WorldClientSession session, HouseDoorMsg houseDoor)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            _houseDoorStates[houseDoor.Door] = houseDoor.Open;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, houseDoor);
-        }
-
-        internal void HandleShopTakenExternal(WorldClientSession session, ShopTakenMsg shopTaken, long logicNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing || !IsFinite(shopTaken.Pos)) return;
-            shopTaken.RemainingMs = ShopTakenMsg.RespawnMs;
-            RecordRecentShopTaken(shopTaken, logicNowMs);
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
-        }
-
-        internal void HandleForageTakenExternal(WorldClientSession session, ForageTakenMsg forageTaken)
-        {
-            if (session.Stage != PeerJoinStage.Playing || !IsFinite(forageTaken.Cooldown)) return;
-            double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
-            if ((forageTaken.Cooldown > 0f || forageTaken.Cooldown <= -10f) &&
-                (_forageRespawnHours.Count < 8192 || _forageRespawnHours.ContainsKey(forageTaken.Spawner)))
-                _forageRespawnHours[forageTaken.Spawner] = forageTaken.Cooldown <= -10f
-                    ? double.PositiveInfinity
-                    : nowHours + forageTaken.Cooldown;
-            BroadcastWithinBubble(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, forageTaken);
-        }
-
-        internal void HandleBoatPurchaseExternal(WorldClientSession session, BoatPurchaseMsg boatPurchase, long logicNowMs, long wallNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing ||
-                !boatPurchase.Owned ||
-                boatPurchase.SceneIndex <= 0 ||
-                boatPurchase.SceneIndex >= WorldDatabase.FirstClonedBoatIndex ||
-                WorldPortCatalog.IsHouseSceneIndex((ushort)boatPurchase.SceneIndex))
-                return;
-
-            if (ClaimPurchasedBoatIfTracked(session.PlayerId, (ushort)boatPurchase.SceneIndex, wallNowMs) != null)
-            {
-                StepClustering(logicNowMs, forceRun: true);
-                foreach (var other in _sessionsById.Values)
-                {
-                    if (other.SessionId != session.SessionId && other.Stage == PeerJoinStage.Playing)
-                        _transport.SendToPeer(other.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, boatPurchase);
-                }
-                BroadcastCrewRosterToAllPlaying();
-            }
-        }
-
-        internal void HandleMoneyOfferExternal(WorldClientSession session, MoneyOfferMsg offer)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            offer.FromNetId = session.NetId;
-            if (offer.ToNetId != 0 && offer.ToNetId != session.NetId &&
-                _sessionsByNetId.TryGetValue(offer.ToNetId, out WorldClientSession offerTarget) &&
-                offerTarget.Stage == PeerJoinStage.Playing &&
-                offerTarget.Routing.BubbleId == session.Routing.BubbleId)
-            {
-                _transport.SendToPeer(offerTarget.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
-            }
-        }
-
-        internal void HandleMoneyTransferExternal(WorldClientSession session, MoneyTransferMsg xfer, long wallNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            xfer.FromNetId = session.NetId;
-            xfer.Returned = false;
-            if (xfer.Amount > 0 && xfer.Currency < 4 && xfer.ToNetId != 0 && xfer.ToNetId != session.NetId &&
-                _sessionsByNetId.TryGetValue(xfer.ToNetId, out WorldClientSession rxSess) &&
-                rxSess.Stage == PeerJoinStage.Playing)
-            {
-                OperationReceiptMsg rec = Economy.TransferWallet(session.PlayerId, rxSess.PlayerId, Guid.NewGuid(), xfer.Currency, xfer.Amount, wallNowMs);
-                if (rec.Status == (byte)OperationReceiptStatus.Applied)
-                {
-                    _transport.SendToPeer(rxSess.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
-                    BroadcastWalletStateToCrew(session.PlayerId);
-                    BroadcastWalletStateToCrew(rxSess.PlayerId);
-                    return;
-                }
-            }
-            xfer.Returned = true;
-            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
-        }
-
-        internal void HandleWalletDeltaExternal(WorldClientSession session, WalletDeltaMsg wDelta, long wallNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing || wDelta.Delta == null)
-                return;
-            bool deltaShared = (wDelta.Seq & 0x80000000u) != 0u;
-            uint rawSeq = wDelta.Seq & 0x7FFFFFFFu;
-            if (rawSeq == 0u || rawSeq <= session.LastWalletDeltaSeq)
-                return;
-            session.LastWalletDeltaSeq = rawSeq;
-            bool anyRejected = false;
-            int deltaCount = Math.Min(4, wDelta.Delta.Length);
-            for (int c = 0; c < deltaCount; c++)
-            {
-                if (wDelta.Delta[c] == 0) continue;
-                Guid reqGuid = BuildDeterministicWalletGuid(session.PlayerId, session.SubscriptionId, rawSeq, c);
-                OperationReceiptMsg rec = Economy.ApplyWalletDeltaExplicit(session.PlayerId, reqGuid, c, wDelta.Delta[c], deltaShared, wallNowMs);
-                if (rec.Status == (byte)OperationReceiptStatus.Rejected)
-                    anyRejected = true;
-            }
-            bool activeShared = Economy.IsPlayerUsingSharedWallet(session.PlayerId);
-            bool modeMismatch = deltaShared != activeShared;
-            BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: (anyRejected || modeMismatch) ? 0u : session.SessionId);
-            if (activeShared && !deltaShared) SendCrewRosterToSession(session);
-        }
-
-        internal void HandleTimeSyncExternal(WorldClientSession session, TimeSyncMsg tSync)
-        {
-            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, new TimeSyncMsg
-            {
-                IsReply = true,
-                ClientSendTick = tSync.ClientSendTick,
-                ServerTick = CurrentLogicMs(),
-            });
-        }
-
-        internal void HandleModPacketReliableExternal(WorldClientSession session, ModPacketReliableMsg modRel, long logicNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble relBubble);
-            ModRouter?.RouteReliablePacket(session, session.ModApis, relBubble, _sessionsByNetId, s => s.ModApis, modRel, logicNowMs);
-        }
-
-        internal void HandleModPacketUnreliableExternal(WorldClientSession session, ModPacketUnreliableMsg modUnrel, long logicNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble unrelBubble);
-            ModRouter?.RouteUnreliablePacket(session, session.ModApis, unrelBubble, _sessionsByNetId, s => s.ModApis, modUnrel, logicNowMs);
-        }
-
-        internal void HandleModStreamChunkExternal(WorldClientSession session, ModStreamChunkMsg modStream, long logicNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing) return;
-            Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble streamBubble);
-            ModRouter?.RouteStreamChunk(session, session.ModApis, streamBubble, _sessionsByNetId, s => s.ModApis, modStream, logicNowMs);
-        }
-
-        internal void HandleSleepPresenceExternal(WorldClientSession session, SleepPresenceMsg sleepPres, long logicNowMs)
-        {
-            if (session.Stage != PeerJoinStage.Playing || sleepPres == null) return;
-            byte incomingFlags = sleepPres.Flags;
-            if (logicNowMs < _sleepWarpCooldownUntilLogicMs)
-                incomingFlags &= unchecked((byte)~(SleepPresenceMsg.InBed | SleepPresenceMsg.Wants));
-            session.SleepPresenceFlags = incomingFlags;
-            session.LastSleepPresenceMs = logicNowMs;
             UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out bool sleepChanged);
-            if (sleepChanged)
-                BroadcastWorldClockState(logicNowMs);
+            return sleepChanged;
         }
+
+        internal void BroadcastWorldClockExternal(long logicNowMs)
+            => BroadcastWorldClockState(logicNowMs);
 
         private void BroadcastWithinBubble(WorldClientSession sender, byte channel, DeliveryMethod method, INetMessage msg)
         {

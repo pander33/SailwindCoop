@@ -80,54 +80,16 @@ namespace SailwindCoop.Sync
                 Rigidbody clonedHullRb = clonedBody.GetComponent<Rigidbody>();
                 BoatMooringRopes clonedMoorings = clonedBody.GetComponent<BoatMooringRopes>();
                 var registeredIndices = new List<int> { cloneSceneIndex };
-                if (clonedMoorings != null)
-                {
-                    clonedMoorings.mooringFront = null;
-                    clonedMoorings.mooringBack = null;
-                    if (clonedMoorings.mooringSet != null && clonedMoorings.mooringSet.ropes != null)
-                    {
-                        int ropeCount = clonedMoorings.mooringSet.ropes.Length;
-                        if (clonedMoorings.ropes == null || clonedMoorings.ropes.Length != ropeCount)
-                            clonedMoorings.ropes = new PickupableBoatMooringRope[ropeCount];
-                        for (int i = 0; i < ropeCount; i++)
-                        {
-                            SaveableObject ropeSo = clonedMoorings.mooringSet.ropes[i];
-                            if (ropeSo == null) continue;
-                            int expectedIdx = cloneSceneIndex + i + 1;
-                            ropeSo.sceneIndex = expectedIdx;
-                            ropeSo.extraSetting = false;
-                            ResetSaveableFlags(ropeSo);
-                            registeredIndices.Add(expectedIdx);
-
-                            PickupableBoatMooringRope clonedRope = ropeSo.GetComponent<PickupableBoatMooringRope>();
-                            clonedMoorings.ropes[i] = clonedRope;
-                            if (clonedRope != null)
-                            {
-                                clonedRope.held = null;
-                                if (clonedRope.gameObject.layer == 2) clonedRope.gameObject.layer = 0;
-                                Collider ropeCol = clonedRope.GetComponent<Collider>();
-                                if (ropeCol != null) ropeCol.enabled = true;
-                                if (_ropeSpring != null) _ropeSpring.SetValue(clonedRope, null);
-                                if (_ropeInitialParent != null) _ropeInitialParent.SetValue(clonedRope, clonedRope.transform.parent);
-                                if (_ropeBoatRb != null && clonedHullRb != null) _ropeBoatRb.SetValue(clonedRope, clonedHullRb);
-                            }
-                        }
-                    }
-                }
-
-                MooringRopeLengthAdjuster[] clonedAdjusters = clonedBody.GetComponentsInChildren<MooringRopeLengthAdjuster>(true);
-                if (clonedAdjusters != null)
-                {
-                    for (int a = 0; a < clonedAdjusters.Length; a++)
-                    {
-                        MooringRopeLengthAdjuster adj = clonedAdjusters[a];
-                        if (adj == null) continue;
-                        adj.held = null;
-                        if (adj.gameObject.layer == 2) adj.gameObject.layer = 0;
-                        if (adj.mooringRope != null && _ropeLengthAdjuster != null)
-                            _ropeLengthAdjuster.SetValue(adj.mooringRope, adj);
-                    }
-                }
+                BoatCloneMooringAnchorBinder.ResetClonedMooringsAndAdjusters(
+                    clonedBody,
+                    clonedHullRb,
+                    cloneSceneIndex,
+                    registeredIndices,
+                    ResetSaveableFlags,
+                    _ropeSpring,
+                    _ropeInitialParent,
+                    _ropeBoatRb,
+                    _ropeLengthAdjuster);
 
                 AssignRemainingChildSaveableIndices(clonedBody, clonedSaveable, cloneSceneIndex, registeredIndices);
 
@@ -862,126 +824,16 @@ namespace SailwindCoop.Sync
         }
 
         private static HashSet<Transform> CollectMastAttachments(Mast[] masts)
-        {
-            var set = new HashSet<Transform>();
-            if (masts == null) return set;
-            for (int i = 0; i < masts.Length; i++)
-            {
-                Mast m = masts[i];
-                if (m == null) continue;
-                if (m.midRopeAtt != null)
-                    for (int j = 0; j < m.midRopeAtt.Length; j++)
-                        if (m.midRopeAtt[j] != null) set.Add(m.midRopeAtt[j]);
-                if (m.mastReefAtt != null)
-                    for (int j = 0; j < m.mastReefAtt.Length; j++)
-                        if (m.mastReefAtt[j] != null) set.Add(m.mastReefAtt[j]);
-                if (m.mastReefAttExtension != null)
-                    for (int j = 0; j < m.mastReefAttExtension.Length; j++)
-                        if (m.mastReefAttExtension[j] != null) set.Add(m.mastReefAttExtension[j]);
-            }
-            return set;
-        }
-
-        private static void DestroyChildIfUnderRoot(Component comp, Transform cloneRoot, HashSet<Transform> protectedTransforms)
-        {
-            if (comp == null) return;
-            GameObject go = comp.gameObject;
-            if (go == null) return;
-            if (protectedTransforms != null && protectedTransforms.Contains(go.transform)) return;
-            if (cloneRoot == null || (go.transform != cloneRoot && go.transform.IsChildOf(cloneRoot)))
-                UnityEngine.Object.DestroyImmediate(go);
-        }
+            => BoatCloneRigBuilder.CollectMastAttachments(masts);
 
         private static void DestroySailAndSatellites(GameObject sail, Transform cloneRoot, HashSet<Transform> protectedTransforms)
-        {
-            if (sail == null) return;
-            SailConnections sc = sail.GetComponent<SailConnections>();
-            if (sc != null)
-            {
-                // Mast.AttachSailToMast and GPButtonRopeWinch.AttachToController reparent these
-                // controllers and rope attachments out of the sail onto winches/mast/walkCol.
-                DestroyChildIfUnderRoot(sc.colChecker, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.reefController, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.angleControllerMid, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.angleControllerLeft, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.angleControllerRight, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.midRopeAttachment, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.mastReefAttachment, cloneRoot, protectedTransforms);
-                DestroyChildIfUnderRoot(sc.mastReefAttExtension, cloneRoot, protectedTransforms);
-            }
-            if (protectedTransforms != null && protectedTransforms.Contains(sail.transform)) return;
-            if (cloneRoot == null || (sail.transform != cloneRoot && sail.transform.IsChildOf(cloneRoot)))
-                UnityEngine.Object.DestroyImmediate(sail);
-        }
+            => BoatCloneRigBuilder.DestroySailAndSatellites(sail, cloneRoot, protectedTransforms);
 
         private static void DestroyCopiedSails(Mast mast, Transform cloneRoot, HashSet<Transform> protectedTransforms)
-        {
-            if (mast == null) return;
-            if (mast.sails != null)
-            {
-                for (int i = 0; i < mast.sails.Count; i++)
-                {
-                    GameObject sail = mast.sails[i];
-                    if (sail != null)
-                        DestroySailAndSatellites(sail, cloneRoot, protectedTransforms);
-                }
-                mast.sails.Clear();
-            }
-            if (_mastDetachAllRopes != null)
-            {
-                try { _mastDetachAllRopes.Invoke(mast, null); } catch { }
-            }
-        }
-
-        private static bool IsActiveRelativeToRoot(Transform t, Transform root)
-        {
-            while (t != null)
-            {
-                if (!t.gameObject.activeSelf) return false;
-                if (t == root) return true;
-                t = t.parent;
-            }
-            return true;
-        }
+            => BoatCloneRigBuilder.DestroyCopiedSails(mast, cloneRoot, protectedTransforms, _mastDetachAllRopes);
 
         private static void StripOrphanedSailControllers(Transform cloneRoot, HashSet<Transform> protectedTransforms)
-        {
-            if (cloneRoot == null) return;
-            // Only strip active runtime sails/controllers; leave inactive baked-in hull remnants
-            // (such as dhow's legacy SAIL_dhow_lateen & inactive rope controllers) intact so hull
-            // attachments (e.g. Mast.midRopeAtt) and ControlsSync layouts match the vanilla template.
-            SailConnections[] strayConnections = cloneRoot.GetComponentsInChildren<SailConnections>(true);
-            if (strayConnections != null)
-            {
-                for (int i = 0; i < strayConnections.Length; i++)
-                {
-                    if (strayConnections[i] != null && IsActiveRelativeToRoot(strayConnections[i].transform, cloneRoot))
-                        DestroySailAndSatellites(strayConnections[i].gameObject, cloneRoot, protectedTransforms);
-                }
-            }
-
-            var doomed = new List<GameObject>();
-            foreach (RopeControllerSailAngle c in cloneRoot.GetComponentsInChildren<RopeControllerSailAngle>(true))
-                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
-            foreach (RopeControllerSailAngleJib c in cloneRoot.GetComponentsInChildren<RopeControllerSailAngleJib>(true))
-                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
-            foreach (RopeControllerSailAngleSquare c in cloneRoot.GetComponentsInChildren<RopeControllerSailAngleSquare>(true))
-                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
-            foreach (RopeControllerSailReef c in cloneRoot.GetComponentsInChildren<RopeControllerSailReef>(true))
-                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
-            foreach (RopeControllerMirror c in cloneRoot.GetComponentsInChildren<RopeControllerMirror>(true))
-                if (c != null && IsActiveRelativeToRoot(c.transform, cloneRoot)) doomed.Add(c.gameObject);
-            foreach (ShipyardSailColChecker c in cloneRoot.GetComponentsInChildren<ShipyardSailColChecker>(true))
-                if (c != null) doomed.Add(c.gameObject);
-
-            for (int i = 0; i < doomed.Count; i++)
-            {
-                GameObject go = doomed[i];
-                if (go != null && go.transform != cloneRoot &&
-                    (protectedTransforms == null || !protectedTransforms.Contains(go.transform)))
-                    UnityEngine.Object.DestroyImmediate(go);
-            }
-        }
+            => BoatCloneRigBuilder.StripOrphanedSailControllers(cloneRoot, protectedTransforms);
 
         private static void MapHierarchyRecursive(Transform src, Transform dst, Dictionary<Transform, Transform> map)
         {

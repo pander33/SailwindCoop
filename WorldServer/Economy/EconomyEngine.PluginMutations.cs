@@ -9,89 +9,19 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class EconomyEngine
     {
-        private sealed class MarketPriceModifierEntry
-        {
-            public string Id = "";
-            public string OwnerKey = "";
-            public Func<int, int, float, float> Fn;
-            public Action<Exception> FaultHandler;
-        }
-
-        private readonly List<MarketPriceModifierEntry> _marketPriceModifiers = new List<MarketPriceModifierEntry>();
+        public MarketPriceModifierRegistry MarketModifiers { get; } = new MarketPriceModifierRegistry();
 
         public IDisposable RegisterMarketPriceModifier(string modifierId, Func<int, int, float, float> modifier, string ownerKey = "", Action<Exception> faultHandler = null)
-        {
-            if (string.IsNullOrWhiteSpace(modifierId)) throw new ArgumentException("Modifier id required.", nameof(modifierId));
-            if (modifier == null) throw new ArgumentNullException(nameof(modifier));
-            string cleanId = modifierId.Trim();
-            lock (_txLock)
-            {
-                for (int i = _marketPriceModifiers.Count - 1; i >= 0; i--)
-                {
-                    if (string.Equals(_marketPriceModifiers[i].Id, cleanId, StringComparison.OrdinalIgnoreCase))
-                        _marketPriceModifiers.RemoveAt(i);
-                }
-                _marketPriceModifiers.Add(new MarketPriceModifierEntry
-                {
-                    Id = cleanId,
-                    OwnerKey = ownerKey ?? "",
-                    Fn = modifier,
-                    FaultHandler = faultHandler,
-                });
-            }
-            return new MarketModifierDisposer(this, cleanId);
-        }
+            => MarketModifiers.Register(modifierId, modifier, ownerKey, faultHandler);
 
         public void UnregisterMarketPriceModifier(string modifierId)
-        {
-            if (string.IsNullOrWhiteSpace(modifierId)) return;
-            lock (_txLock)
-            {
-                for (int i = _marketPriceModifiers.Count - 1; i >= 0; i--)
-                {
-                    if (string.Equals(_marketPriceModifiers[i].Id, modifierId.Trim(), StringComparison.OrdinalIgnoreCase))
-                        _marketPriceModifiers.RemoveAt(i);
-                }
-            }
-        }
+            => MarketModifiers.Unregister(modifierId);
 
         public void UnregisterMarketPriceModifiersByOwner(string ownerKey)
-        {
-            if (string.IsNullOrWhiteSpace(ownerKey)) return;
-            lock (_txLock)
-            {
-                for (int i = _marketPriceModifiers.Count - 1; i >= 0; i--)
-                {
-                    if (string.Equals(_marketPriceModifiers[i].OwnerKey, ownerKey, StringComparison.OrdinalIgnoreCase))
-                        _marketPriceModifiers.RemoveAt(i);
-                }
-            }
-        }
+            => MarketModifiers.UnregisterByOwner(ownerKey);
 
         public float ApplyMarketPriceModifiers(int portId, int goodIndex, float basePrice)
-        {
-            float price = basePrice;
-            MarketPriceModifierEntry[] snapshot;
-            lock (_txLock)
-            {
-                if (_marketPriceModifiers.Count == 0) return price;
-                snapshot = _marketPriceModifiers.ToArray();
-            }
-            for (int i = 0; i < snapshot.Length; i++)
-            {
-                try
-                {
-                    float next = snapshot[i].Fn(portId, goodIndex, price);
-                    if (!float.IsNaN(next) && !float.IsInfinity(next) && next >= 0f)
-                        price = next;
-                }
-                catch (Exception ex)
-                {
-                    try { snapshot[i].FaultHandler?.Invoke(ex); } catch { }
-                }
-            }
-            return price;
-        }
+            => MarketModifiers.Apply(portId, goodIndex, basePrice);
 
         private static bool IsFiniteVec3(Vector3 v)
             => !float.IsNaN(v.x) && !float.IsInfinity(v.x) &&
@@ -105,20 +35,6 @@ namespace SailwindCoop.WorldServer
                 return Quaternion.identity;
             float inv = (float)(1.0 / Math.Sqrt(lenSq));
             return new Quaternion(q.x * inv, q.y * inv, q.z * inv, q.w * inv);
-        }
-
-        private sealed class MarketModifierDisposer : IDisposable
-        {
-            private readonly EconomyEngine _engine;
-            private readonly string _id;
-            private bool _disposed;
-            public MarketModifierDisposer(EconomyEngine engine, string id) { _engine = engine; _id = id; }
-            public void Dispose()
-            {
-                if (_disposed) return;
-                _disposed = true;
-                _engine.UnregisterMarketPriceModifier(_id);
-            }
         }
 
         public bool AdjustCrewTreasuryExplicit(Guid crewId, int currencyRegion, int delta, bool allowDebt, long nowUtcMs, out string error)

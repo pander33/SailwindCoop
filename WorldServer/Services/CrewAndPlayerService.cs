@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using LiteNetLib;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -24,19 +25,77 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.PlayerCharacterState, (in PacketDispatchContext ctx) =>
                 _host.HandlePlayerCharacterStateExternal(ctx.Session, (PlayerCharacterStateMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.PlayerState, (in PacketDispatchContext ctx) =>
-                _host.HandlePlayerStateExternal(ctx.Session, (PlayerStateMsg)ctx.Message, ctx.Method));
+                HandlePlayerState(ctx.Session, (PlayerStateMsg)ctx.Message, ctx.Method));
             dispatcher.RegisterDecoded(MsgType.BeltState, (in PacketDispatchContext ctx) =>
-                _host.HandleBeltStateExternal(ctx.Session, (BeltStateMsg)ctx.Message, ctx.Method));
+                HandleBeltState(ctx.Session, (BeltStateMsg)ctx.Message, ctx.Method));
             dispatcher.RegisterDecoded(MsgType.PlayerSound, (in PacketDispatchContext ctx) =>
-                _host.HandlePlayerSoundExternal(ctx.Session, (PlayerSoundMsg)ctx.Message, ctx.Method));
+                HandlePlayerSound(ctx.Session, (PlayerSoundMsg)ctx.Message, ctx.Method));
             dispatcher.RegisterDecoded(MsgType.ChartCursor, (in PacketDispatchContext ctx) =>
-                _host.HandleChartCursorExternal(ctx.Session, (ChartCursorMsg)ctx.Message, ctx.Method));
+                HandleChartCursor(ctx.Session, (ChartCursorMsg)ctx.Message, ctx.Method));
             dispatcher.RegisterDecoded(MsgType.CrewNote, (in PacketDispatchContext ctx) =>
-                _host.HandleCrewNoteExternal(ctx.Session, (CrewNoteMsg)ctx.Message, ctx.Method));
+                HandleCrewNote(ctx.Session, (CrewNoteMsg)ctx.Message, ctx.Method));
             dispatcher.RegisterDecoded(MsgType.AvatarChange, (in PacketDispatchContext ctx) =>
-                _host.HandleAvatarChangeExternal(ctx.Session, (AvatarChangeMsg)ctx.Message));
+                HandleAvatarChange(ctx.Session, (AvatarChangeMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.DiceRequest, (in PacketDispatchContext ctx) =>
                 _host.HandleDiceRequestExternal(ctx.Session, (DiceRequestMsg)ctx.Message, ctx.WallNowMs));
+        }
+
+        private void HandlePlayerState(WorldClientSession session, PlayerStateMsg pState, DeliveryMethod method)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            if (!WorldServerHost.IsFiniteInternal(pState.Pos) ||
+                !WorldServerHost.IsFiniteInternal(pState.Rot) ||
+                !WorldServerHost.IsFiniteInternal(pState.Vel))
+                return;
+            if (pState.Frame == CoordFrame.Boat &&
+                (!_host.Database.TryGetVesselByBoatIndex(pState.BoatIndex, out var support) || support.IsStored))
+                return;
+            pState.NetId = session.NetId;
+            _host.UpdatePlayerPoseFromStateExternal(session, pState);
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, pState);
+        }
+
+        private void HandleBeltState(WorldClientSession session, BeltStateMsg beltState, DeliveryMethod method)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            beltState.NetId = session.NetId;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, beltState);
+        }
+
+        private void HandlePlayerSound(WorldClientSession session, PlayerSoundMsg pSound, DeliveryMethod method)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            pSound.ActorNetId = session.NetId;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, pSound);
+        }
+
+        private void HandleChartCursor(WorldClientSession session, ChartCursorMsg chartCursor, DeliveryMethod method)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            if (!WorldServerHost.IsFiniteInternal(chartCursor.X) || !WorldServerHost.IsFiniteInternal(chartCursor.Y) ||
+                !WorldServerHost.IsFiniteInternal(chartCursor.StartX) || !WorldServerHost.IsFiniteInternal(chartCursor.StartY))
+                return;
+            chartCursor.ActorNetId = session.NetId;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, chartCursor);
+        }
+
+        private void HandleCrewNote(WorldClientSession session, CrewNoteMsg crewNote, DeliveryMethod method)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            crewNote.Actor = session.NetId;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, crewNote);
+        }
+
+        private void HandleAvatarChange(WorldClientSession session, AvatarChangeMsg avatarChange)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            string bundle = avatarChange.BundleFile ?? "";
+            if (bundle.Length > BubbleWire.MaxAvatarChars) bundle = "npc:auto";
+            avatarChange.BundleFile = bundle;
+            avatarChange.NetId = session.NetId;
+            if (_host.Database.Players.TryGetValue(session.PlayerId, out PlayerRecord avatarPr))
+                avatarPr.Avatar = bundle;
+            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, avatarChange);
         }
 
         public bool TryGetCrew(Guid crewId, out CrewRecord crew)

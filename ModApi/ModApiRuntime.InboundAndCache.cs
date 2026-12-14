@@ -482,27 +482,8 @@ namespace SailwindCoop.ModApi
 
         private static ModStateChangeEvent? ApplyDeltaEntryLocked(ModStateDeltaEntry e, bool isBaseline, bool enqueueCallback = true)
         {
-            if (e.ModId == ModStateStore.SystemPeerDirectoryModId)
-            {
-                ApplySystemPeerDirectoryEntryLocked(e);
+            if (Endpoints.TryApplySystemStateEntry(e))
                 return null;
-            }
-            if (e.ModId == WorldServerHost.SystemServerEndpointsModId && e.KeyId == WorldServerHost.SystemBerthKeyId)
-            {
-                if (e.EntityUInt == 0) ServerBerths.Clear();
-                if ((e.DeltaFlags & ModStateDeltaFlags.Deleted) == 0 && e.Value != null)
-                {
-                    try { ServerBerths.Add(VesselSpawnService.PierBerthSpec.DecodeDock(e.Value)); }
-                    catch (IOException) { }
-                    catch (FormatException) { }
-                }
-                return null;
-            }
-            if (e.ModId == WorldServerHost.SystemServerEndpointsModId && e.KeyId == WorldServerHost.SystemServerEndpointsKeyId)
-            {
-                ApplySystemServerEndpointsEntryLocked(e);
-                return null;
-            }
 
             if (!HandlesById.TryGetValue(e.ModId, out ModHandle handle))
                 return null;
@@ -510,142 +491,23 @@ namespace SailwindCoop.ModApi
             ushort boatIdx = 0;
             if (e.Scope == ModStateScope.Vessel)
             {
-                boatIdx = ResolveBoatIndex(e.EntityGuid, (ushort)Math.Min(ushort.MaxValue, e.EntityUInt));
+                boatIdx = EntityBridge.ResolveBoatIndex(e.EntityGuid, (ushort)Math.Min(ushort.MaxValue, e.EntityUInt));
                 if (e.EntityGuid != Guid.Empty && boatIdx != BoatLocator.NoBoat && boatIdx != 0)
-                {
-                    VesselIdsByBoat[boatIdx] = e.EntityGuid;
-                    BoatByVesselId[e.EntityGuid] = boatIdx;
-                }
+                    EntityBridge.RegisterVessel(boatIdx, e.EntityGuid);
             }
 
-            bool deleted = (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0;
-            bool fromPlugin = (e.DeltaFlags & ModStateDeltaFlags.FromServerPlugin) != 0;
-            var cacheKey = new ModStateCacheKey
+            ModStateChangeEvent? changeEv = ModStateMirror.ApplyDeltaToCache(handle.StateCache, e, boatIdx, isBaseline);
+            if (changeEv.HasValue && enqueueCallback)
             {
-                Scope = e.Scope,
-                KeyId = e.KeyId,
-                BoatIndex = boatIdx,
-                VesselId = e.Scope == ModStateScope.Vessel ? e.EntityGuid : Guid.Empty,
-                ItemId = e.Scope == ModStateScope.Item ? e.EntityUInt : 0u,
-                PlayerId = e.Scope == ModStateScope.Player ? e.EntityGuid : Guid.Empty,
-                SceneKey = e.Scope == ModStateScope.Scene ? ModIdHasher.SanitizeSceneKey(e.EntitySceneKey) : "",
-            };
-
-            if (handle.StateCache.TryGetValue(cacheKey, out CachedStateValue existing) && e.Revision <= existing.Revision)
-                return null;
-
-            byte[] valCopy = deleted ? Array.Empty<byte>() : (byte[])(e.Value ?? Array.Empty<byte>()).Clone();
-            handle.StateCache[cacheKey] = new CachedStateValue
-            {
-                Scope = e.Scope,
-                Visibility = e.Visibility,
-                WritePolicy = e.WritePolicy,
-                Deleted = deleted,
-                FromServerPlugin = fromPlugin,
-                BoatIndex = boatIdx,
-                VesselId = e.Scope == ModStateScope.Vessel ? e.EntityGuid : Guid.Empty,
-                ItemId = cacheKey.ItemId,
-                PlayerId = cacheKey.PlayerId,
-                SceneKey = cacheKey.SceneKey,
-                KeyId = e.KeyId,
-                Revision = e.Revision,
-                Value = valCopy,
-            };
-
-            var changeEv = new ModStateChangeEvent(
-                e.Scope,
-                e.KeyId,
-                boatIdx,
-                e.Scope == ModStateScope.Vessel ? e.EntityGuid : Guid.Empty,
-                cacheKey.ItemId,
-                cacheKey.PlayerId,
-                cacheKey.SceneKey,
-                e.Revision,
-                deleted,
-                fromPlugin,
-                isBaseline,
-                (byte[])valCopy.Clone());
-            if (enqueueCallback)
-            {
+                ModStateChangeEvent ev = changeEv.Value;
                 QueuedCallbacks.Enqueue(new QueuedCallback
                 {
                     TargetMod = handle,
                     Site = "StateChanged",
-                    Invoke = () => handle.EmitStateChanged(changeEv),
+                    Invoke = () => handle.EmitStateChanged(ev),
                 });
             }
             return changeEv;
-        }
-
-        private static void ApplySystemPeerDirectoryEntryLocked(ModStateDeltaEntry e)
-        {
-            uint peerNet = e.EntityUInt;
-            if (peerNet == 0u) return;
-
-            bool deleted = (e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0;
-            if (deleted)
-            {
-                PeerModSchemasByNetId.Remove(peerNet);
-                PeerPlayerIdByNetId.Remove(peerNet);
-                PeerNameByNetId.Remove(peerNet);
-                return;
-            }
-
-            if (e.EntityGuid != Guid.Empty)
-                PeerPlayerIdByNetId[peerNet] = e.EntityGuid;
-
-            var schemas = new Dictionary<uint, ushort>();
-            if (e.Value != null && e.Value.Length >= 2)
-            {
-                try
-                {
-                    using (var ms = new MemoryStream(e.Value, false))
-                    using (var br = new BinaryReader(ms, Encoding.UTF8, true))
-                    {
-                        ushort count = br.ReadUInt16();
-                        for (int i = 0; i < count && ms.Position + 6 <= ms.Length; i++)
-                        {
-                            uint modId = br.ReadUInt32();
-                            ushort schema = br.ReadUInt16();
-                            if (modId != 0u) schemas[modId] = schema;
-                        }
-                        if (ms.Position < ms.Length)
-                        {
-                            string peerName = br.ReadString();
-                            if (!string.IsNullOrEmpty(peerName))
-                                PeerNameByNetId[peerNet] = peerName;
-                        }
-                    }
-                }
-                catch { }
-            }
-            PeerModSchemasByNetId[peerNet] = schemas;
-        }
-
-        private static void ApplySystemServerEndpointsEntryLocked(ModStateDeltaEntry e)
-        {
-            HasServerEndpointsAdvertisement = true;
-            AdvertisedServerEndpoints.Clear();
-            if ((e.DeltaFlags & ModStateDeltaFlags.Deleted) != 0 || e.Value == null || e.Value.Length < 3)
-                return;
-            try
-            {
-                using (var ms = new MemoryStream(e.Value, false))
-                using (var br = new BinaryReader(ms, Encoding.UTF8, true))
-                {
-                    byte formatVersion = br.ReadByte();
-                    if (formatVersion != 1) return;
-                    ushort count = br.ReadUInt16();
-                    for (int i = 0; i < count && ms.Position + 6 <= ms.Length; i++)
-                    {
-                        uint modId = br.ReadUInt32();
-                        ushort schema = br.ReadUInt16();
-                        if (modId != 0u && schema > 0)
-                            AdvertisedServerEndpoints[modId] = schema;
-                    }
-                }
-            }
-            catch { }
         }
 
     }

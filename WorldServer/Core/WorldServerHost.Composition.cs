@@ -67,6 +67,7 @@ namespace SailwindCoop.WorldServer
             Services.Register(Clusterer);
             Services.Register(Handovers);
             Services.Register(Economy);
+            Services.Register(Economy.MarketModifiers);
             Services.Register(Dice);
             Services.Register(Router);
             Services.Register(PluginHost);
