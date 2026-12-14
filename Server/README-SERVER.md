@@ -103,7 +103,9 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 1. Get the server archive for your OS and architecture. For the Linux x64 `.tar.gz`, put `SHA256SUMS` next to it and run `sha256sum -c SHA256SUMS` from that directory.
 2. Stop the service cleanly and back up the active `server.config.json`, world directory, and any custom server plugins. Check the service arguments for custom `--config` or `--world` paths.
 3. Extract the update over the server installation, keeping the existing service arguments. The archive leaves `server.config.json` and world data in place. If you manage your own WorldMap plugin, check the bundled `server_plugins/SailwindWorldMap.ServerPlugin.dll` before replacing it.
-4. Restart the service, confirm `protocol=142` in the startup log, and update all clients to protocol 142. Schema v5 reads v1–v4 checkpoints. Keep a pre-upgrade backup for rollback.
+4. Restart the service, confirm `protocol=142` in the startup log, and update all clients to protocol 142. Schema v6 reads v1–v5 checkpoints. Update the client plugin for live cargo restoration, mooring updates, repair, draining and levelling even if both builds advertise protocol 142.
+
+On the first writable open of an older world, the server copies and verifies the checkpoint generations, manifests, template and journal in a sibling directory named `<world>.before-v6-<id>`. Ensure the parent directory of `--world` is writable (for Docker or restricted `systemd` units, mount or allow writes to the parent directory during migration) and reserve space for that copy and two new checkpoints. Keep a separate backup of your configuration and plugins. To roll back, stop the server, keep the upgraded world separate and restore the old copy with the matching binaries. Progress made since migration stays in the upgraded world.
 
 To smoke-test the archive before deployment, extract it to a separate directory and run `./start-server.sh --smoke-boot` there. The command creates a test world and writes a checkpoint. Self-contained Linux builds bundle .NET 10 and use the system ICU libraries for globalization.
 

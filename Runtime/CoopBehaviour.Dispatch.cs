@@ -817,6 +817,52 @@ namespace SailwindCoop.Runtime
                     }
                     if (msg.Manifest != null)
                     {
+                        if (msg.ErrorReason == "admin-moorings")
+                        {
+                            // Refresh the source vessel without teleporting it or waking its cargo.
+                            BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
+                            if (Dedicated?.Bubbles != null && Dedicated.Bubbles.TryGetKnownVesselState(msg.BoatIndex, out var known))
+                            {
+                                known.Generation = msg.Manifest.Generation;
+                                known.Moorings = msg.Manifest.Moorings;
+                            }
+                            if (BoatLocator.FindByIndex(msg.BoatIndex) != null)
+                                Mooring?.ApplyHandoverMoorings(msg.BoatIndex, msg.Manifest.Moorings);
+                            break;
+                        }
+                        if (msg.ErrorReason == "admin-repair" || msg.ErrorReason == "admin-drain" || msg.ErrorReason == "admin-level")
+                        {
+                            BoatGenerationBook.Session.Set(msg.BoatIndex, System.Math.Max(1u, msg.Manifest.Generation));
+                            if (Dedicated?.Bubbles != null && Dedicated.Bubbles.TryGetKnownVesselState(msg.BoatIndex, out var known))
+                            {
+                                known.Generation = msg.Manifest.Generation;
+                                known.Damage = msg.Manifest.Damage;
+                                if (msg.ErrorReason == "admin-level") known.Rot = msg.Rot;
+                            }
+                            Transform target = BoatLocator.FindByIndex(msg.BoatIndex);
+                            if (target == null) break;
+                            Transform root = BoatSync.ResolveSaveableBody(target) ?? target;
+                            BoatDamage damage = root.GetComponent<BoatDamage>() ?? target.GetComponentInChildren<BoatDamage>(true);
+                            if (damage != null && msg.ErrorReason == "admin-repair") damage.hullDamage = 0f;
+                            if (damage != null && msg.ErrorReason == "admin-drain")
+                            {
+                                damage.waterLevel = 0f;
+                                damage.sunk = false;
+                                damage.enabled = true;
+                                Damage?.ResetRemoteWaterLevel(msg.BoatIndex, 0f);
+                            }
+                            if (msg.ErrorReason == "admin-level")
+                            {
+                                Rigidbody rb = root.GetComponent<Rigidbody>();
+                                if (rb == null) root.rotation = msg.Rot;
+                                else
+                                {
+                                    rb.rotation = msg.Rot;
+                                    if (!rb.isKinematic) rb.velocity = rb.angularVelocity = Vector3.zero;
+                                }
+                            }
+                            break;
+                        }
                         bool isInitialStarter = msg.ErrorReason == VesselLifecycleStateMsg.InitialStarterSpawn;
                         bool isStarter = string.Equals(msg.ErrorReason, "starter", System.StringComparison.OrdinalIgnoreCase);
                         bool isRestored = string.Equals(msg.ErrorReason, "restored", System.StringComparison.OrdinalIgnoreCase);
@@ -847,7 +893,7 @@ namespace SailwindCoop.Runtime
                         }
                         else if (isRestored && ownCrew)
                         {
-                            ShowToast("Stored starter boat returned to harbour", 4f);
+                            ShowToast("Stored vessel returned to harbour", 4f);
                         }
                     }
                     break;
@@ -936,6 +982,7 @@ namespace SailwindCoop.Runtime
                             dmg.waterLevel = 0f;
                             dmg.sunk = false;
                             dmg.enabled = true;
+                            Damage?.ResetRemoteWaterLevel(msg.BoatIndex, 0f);
                         }
                         Vector3 localPos = CoordSpace.RealToLocal(msg.RealPos);
                         Rigidbody rb = body.GetComponent<Rigidbody>();

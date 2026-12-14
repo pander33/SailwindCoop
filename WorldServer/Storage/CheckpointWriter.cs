@@ -112,6 +112,20 @@ namespace SailwindCoop.WorldServer
             _templateSha256 = ComputeSha256Hex(_templateBytes);
         }
 
+        internal GenerationManifest WriteAdminBaseline(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
+        {
+            // Normal saves tolerate a failed rotation of previous.manifest. An admin WAL
+            // entry must be replayable against either pointer, so require both here.
+            var previous = WriteCheckpoint(snapshot, receipts);
+            var current = WriteCheckpoint(snapshot, receipts);
+            if (!TryLoadFromManifestPointerCore(_worldDir, _previousManifestPath, out _, out _, out var fallback) ||
+                fallback.Generation != previous.Generation ||
+                !TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out var latest) ||
+                latest.Generation != current.Generation)
+                throw new IOException("Unable to verify both vessel administration checkpoints.");
+            return current;
+        }
+
         public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));

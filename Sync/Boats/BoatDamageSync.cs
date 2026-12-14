@@ -162,6 +162,19 @@ namespace SailwindCoop.Sync
         public void OnPumpStroke(PumpStrokeMsg msg, LiteNetLib.NetPeer peer)
             => _pumpSync?.Receive(msg, peer);
 
+        internal void ResetRemoteWaterLevel(ushort boatIndex, float waterLevel = 0f)
+        {
+            if (_fleet != null)
+            {
+                _fleet.Get(boatIndex)?.ResetRemoteWaterLevel(boatIndex, waterLevel);
+                return;
+            }
+            float clamped = Mathf.Clamp01(FiniteOrZero(waterLevel));
+            _targetWaterLevel = _clientWaterLevel = _lastAppliedWaterLevel = clamped;
+            _hasWaterSmoothing = true;
+            _localPumpHoldUntil = Time.unscaledTime + 0.6f;
+        }
+
         public void OnDamageState(BoatDamageStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (_fleet != null)

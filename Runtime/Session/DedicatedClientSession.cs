@@ -502,7 +502,9 @@ namespace SailwindCoop.Runtime
                 for (int i = 0; i < pendingAfter.Length; i++)
                 {
                     PendingModBaseline b = pendingAfter[i];
-                    if (b.Type != MsgType.ModStateBaseline && b.Type != MsgType.ModStateDelta)
+                    if (b.Message is ItemOwnershipMsg ownership)
+                        ItemOwnership.Apply(ownership);
+                    else if (b.Type != MsgType.ModStateBaseline && b.Type != MsgType.ModStateDelta)
                         OnGameMessage?.Invoke(b.Type, b.Message, b.Peer);
                 }
             }
@@ -1055,7 +1057,7 @@ namespace SailwindCoop.Runtime
                     State = DedicatedClientState.WaitingSpawnSelection;
                     break;
 
-                case ItemOwnershipMsg ownership:
+                case ItemOwnershipMsg ownership when State != DedicatedClientState.LoadingBootstrap && State != DedicatedClientState.WaitingCatchUp:
                     ItemOwnership.Apply(ownership);
                     break;
                 case GameplayNoticeMsg inviteNotice when inviteNotice.Kind == GameplayNoticeKind.CrewInviteSent:
@@ -1263,6 +1265,8 @@ namespace SailwindCoop.Runtime
                     if ((State == DedicatedClientState.LoadingBootstrap ||
                          State == DedicatedClientState.WaitingCatchUp) &&
                         (ServerModCompatCoordinator.IsHandledMsgType(type) ||
+                         type == MsgType.SpawnObject ||
+                         msg is ItemOwnershipMsg ||
                          type == MsgType.DespawnObject ||
                          type == MsgType.ModStateBaseline ||
                          type == MsgType.ModStateDelta ||
@@ -1278,6 +1282,12 @@ namespace SailwindCoop.Runtime
                                 Message = msg,
                                 Peer = peer,
                             });
+                        }
+                        else
+                        {
+                            LastError = "Too many world updates during loading. Reconnect for a fresh snapshot.";
+                            Stop("catch-up-overflow", failed: true);
+                            OnDisconnected?.Invoke(LastError);
                         }
                         break;
                     }

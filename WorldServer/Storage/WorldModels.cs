@@ -95,11 +95,16 @@ namespace SailwindCoop.WorldServer
         public string ModRig = "";
         public bool PrivateControls;
         public bool AllowsControls(Guid actor) => !PrivateControls || OriginalOwnerPlayerId == Guid.Empty || OriginalOwnerPlayerId == actor;
-        public bool IsStored;
+        public byte StorageKind; // 0 active, 1 idle starter, 2 quarantine, 3 trash
+        public bool IsStored { get => StorageKind != 0; set => StorageKind = value ? (byte)1 : (byte)0; }
+        public bool AdminStored => StorageKind >= 2;
+        public string StorageNote = "";
+        public string AdminOperation = "";
         public bool IsStarterVessel;
         public byte StarterRegion;
         public bool HasLeftStarterHarbour;
         public long StoredAtUtcMs;
+        public long LastManualRestoreUtcMs;
 
         public long LastCheckpointTick;
         public long ParkedAtUtcMs;

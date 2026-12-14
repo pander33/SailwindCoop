@@ -162,18 +162,28 @@ namespace SailwindCoop.Sync
 
         internal void UnownSceneVessel(SaveableObject so, PurchasableBoat boat) => Unown(so, boat);
 
+        internal static void SetPurchaseUiVisible(PurchasableBoat boat, bool visible)
+        {
+            if (boat == null) return;
+            try
+            {
+                var ui = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(boat) as UnityEngine.GameObject;
+                if (ui != null) ui.SetActive(visible);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] for-sale sign: " + e.Message); }
+        }
+
         /// <summary>The boat back to the shipyard: not owned, its for-sale sign out again.</summary>
         private static void Unown(SaveableObject so, PurchasableBoat boat)
         {
             if (so != null) so.extraSetting = false;
             if (boat == null) return;
+            SetPurchaseUiVisible(boat, true);
             try
             {
-                var ui = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(boat) as UnityEngine.GameObject;
-                if (ui != null) ui.SetActive(true);
                 if (GameState.lastOwnedBoat == boat.transform) GameState.lastOwnedBoat = null;
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] for-sale sign: " + e.Message); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] lastOwnedBoat: " + e.Message); }
         }
     }
 
@@ -262,6 +272,7 @@ namespace SailwindCoop.Sync
                 var so = __instance.GetComponent<SaveableObject>();
                 if (so == null) return;
                 if (so.sceneIndex >= DynamicBoatCloneManager.FirstClonedSceneIndex ||
+                    DynamicBoatCloneManager.IsHiddenStoredVanillaBoat(so.sceneIndex) ||
                     (__instance.isHouse && HouseOwnershipSync.IsAnyCrewOwned(so.sceneIndex)))
                 {
                     ui.SetActive(false);

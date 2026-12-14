@@ -444,11 +444,13 @@ namespace SailwindCoop.Sync
         {
             foreach (ushort boatIndex in boats)
             {
-                if (boatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex ||
-                    !_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) ||
+                if (!_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) ||
                     BoatLocator.FindByIndex(boatIndex) != null)
                     continue;
-                DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
+                if (boatIndex < DynamicBoatCloneManager.FirstClonedSceneIndex)
+                    DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(manifest);
+                else
+                    DynamicBoatCloneManager.EnsureVesselFromManifest(manifest);
             }
         }
 
@@ -483,6 +485,8 @@ namespace SailwindCoop.Sync
 
                 if (boatIdx >= DynamicBoatCloneManager.FirstClonedSceneIndex)
                     DynamicBoatCloneManager.EnsureVesselFromManifest(state);
+                else if (BoatLocator.FindByIndex(boatIdx) == null)
+                    DynamicBoatCloneManager.ApplyManifestToVanillaVesselIfLoaded(state);
 
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIdx) : BoatLocator.FindByIndex(boatIdx);
                 if (boat == null)
@@ -1033,7 +1037,7 @@ namespace SailwindCoop.Sync
                 RopeControllerAnchor anchorRope = boat.GetComponentInChildren<RopeControllerAnchor>(true);
                 if (anchorRope != null)
                 {
-                    anchorRope.currentLength = anchor.CurrentLength;
+                    anchorRope.currentLength = Mathf.Clamp01(anchor.CurrentLength);
                     anchorRope.changed = true;
                 }
                 Anchor anc = anchorRope != null && anchorRope.joint != null

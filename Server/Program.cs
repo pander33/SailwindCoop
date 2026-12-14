@@ -13,7 +13,7 @@ using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Server
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static readonly string ServerModVersion = ResolveModVersion();
 
@@ -53,7 +53,7 @@ namespace SailwindCoop.Server
             string inspectSavePath = null;
             string inspectSaveJsonPath = null;
             string inspectWorldJsonDir = null;
-            string resetPlayerArg = null;
+            string resetPlayerArg = null, rpcId = null;
             string statusFileArg = null;
             int? regionOverride = null;
             bool smokeBoot = false;
@@ -108,6 +108,8 @@ namespace SailwindCoop.Server
                         { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-world-json."); return ReturnError(2, smokeBoot, noPause); }
                         inspectWorldJsonDir = Path.GetFullPath(args[++i]);
                     }
+                    else if (arg == "--world-rpc-file" && i + 1 < args.Length)
+                        rpcId = args[++i];
                     else if (string.Equals(arg, "--reset-player", StringComparison.OrdinalIgnoreCase))
                     {
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -195,6 +197,7 @@ namespace SailwindCoop.Server
                 return ReturnError(InspectSaveFile(inspectSavePath), smokeBoot, noPause);
             if (!string.IsNullOrEmpty(inspectSaveJsonPath))
                 return ReturnError(InspectSaveFileJson(inspectSaveJsonPath), smokeBoot, noPause);
+            if (rpcId != null) return OfflineRpc(configArg, worldArg, rpcId);
             if (!string.IsNullOrEmpty(inspectWorldJsonDir))
                 return ReturnError(InspectWorldDirectoryJson(inspectWorldJsonDir, configArg, worldArg, baseDir), smokeBoot, noPause);
             if (!string.IsNullOrEmpty(resetPlayerArg))
@@ -667,6 +670,7 @@ namespace SailwindCoop.Server
             int stepMs = Math.Max(15, 1000 / Math.Max(1, Math.Min(60, ticksPerSecond)));
             var stopSignal = new ManualResetEventSlim(false);
             var commands = new ConcurrentQueue<string>();
+            var rpc = new ConcurrentQueue<PanelRequest>();
 
             ConsoleCancelEventHandler cancelHandler = (sender, e) =>
             {
@@ -699,6 +703,17 @@ namespace SailwindCoop.Server
                                 stopSignal.Set();
                                 break;
                             }
+                            if (trimmed.StartsWith("__panel_rpc ", StringComparison.Ordinal))
+                            {
+                                try
+                                {
+                                    var panelReq = ReadPanelRequest(host.Config.ConfigFilePath, trimmed.Substring(12));
+                                    if (rpc.Count < 8) rpc.Enqueue(panelReq);
+                                    else ThreadPool.QueueUserWorkItem(_ => PublishPanelResponse(panelReq, WorldServerHost.AdminError("busy")));
+                                }
+                                catch (Exception ex) { logger.Info("Panel request unavailable: " + ex.GetType().Name); }
+                                continue;
+                            }
                             commands.Enqueue(trimmed);
                         }
                     }
@@ -716,6 +731,17 @@ namespace SailwindCoop.Server
                 while (!stopSignal.IsSet)
                 {
                     bool ranCommand = false;
+                    if (rpc.TryDequeue(out var pending))
+                    {
+                        Dictionary<string, object> response;
+                        try { response = host.RunVesselAdmin(pending.Body); }
+                        catch (Exception ex)
+                        {
+                            logger.Info("Panel request failed: " + ex.GetType().Name);
+                            response = WorldServerHost.AdminError("failed");
+                        }
+                        ThreadPool.QueueUserWorkItem(_ => PublishPanelResponse(pending, response));
+                    }
                     while (commands.TryDequeue(out string cmd))
                     {
                         ranCommand = true;

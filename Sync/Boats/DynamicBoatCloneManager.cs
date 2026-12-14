@@ -132,10 +132,13 @@ namespace SailwindCoop.Sync
             if (_hiddenStoredVanillaBoats.Count == 0)
                 return;
             SaveLoadManager slm = SaveLoadManager.instance;
+            var hidden = new List<KeyValuePair<ushort, bool>>(_hiddenStoredVanillaBoats);
+            _hiddenStoredVanillaBoats.Clear();
             if (slm != null)
             {
-                foreach (var kv in _hiddenStoredVanillaBoats)
+                for (int i = 0; i < hidden.Count; i++)
                 {
+                    var kv = hidden[i];
                     SaveableObject so = slm.GetObject(kv.Key);
                     if (so != null)
                     {
@@ -144,10 +147,11 @@ namespace SailwindCoop.Sync
                         Rigidbody rb = so.GetComponent<Rigidbody>();
                         if (rb != null)
                             rb.isKinematic = kv.Value;
+                        if (!so.extraSetting)
+                            ShipyardSync.SetPurchaseUiVisible(so.GetComponent<PurchasableBoat>(), true);
                     }
                 }
             }
-            _hiddenStoredVanillaBoats.Clear();
         }
 
         private static bool UnhideStoredVanillaVessel(ushort boatIndex, SaveableObject so)
@@ -215,11 +219,15 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal static bool IsHiddenStoredVanillaBoat(int sceneIndex)
+            => sceneIndex > 0 && sceneIndex < FirstClonedSceneIndex && _hiddenStoredVanillaBoats.ContainsKey((ushort)sceneIndex);
+
         internal static void HideStoredVanillaVessel(ushort boatIndex, SaveableObject so, PurchasableBoat pb, ShipyardSync shipyard)
         {
             if (so == null || boatIndex == 0 || boatIndex >= FirstClonedSceneIndex)
                 return;
             UnownAndResetVanillaVessel(boatIndex, so, pb, shipyard);
+            ShipyardSync.SetPurchaseUiVisible(pb, false);
             Rigidbody rb = so.GetComponent<Rigidbody>();
             bool prevKinematic = rb != null && rb.isKinematic;
             if (rb != null)
@@ -735,6 +743,7 @@ namespace SailwindCoop.Sync
                             purchasable: pb,
                             forceRebuild: true);
                         ApplyVesselPoseAndAnchor(so, manifest.RealPos, manifest.Rot, resetAnchorTransform: manifest.Anchor == null || !manifest.Anchor.Set);
+                        if (wasHidden) BoatLocator.ForceRescan();
                         BubbleClientController.ApplyManifestReefState(BoatLocator.FindByIndex(manifest.BoatIndex), manifest);
                         return;
                     }
@@ -1003,9 +1012,11 @@ namespace SailwindCoop.Sync
                     }
                     else
                     {
-                        UnhideStoredVanillaVessel((ushort)sceneIdx, so);
+                        bool wasHidden = UnhideStoredVanillaVessel((ushort)sceneIdx, so);
                         if (so.extraSetting)
                             UnownAndResetVanillaVessel((ushort)sceneIdx, so, pb, shipyard);
+                        else if (wasHidden)
+                            ShipyardSync.SetPurchaseUiVisible(pb, true);
                     }
                 }
             }
@@ -1089,7 +1100,7 @@ namespace SailwindCoop.Sync
             }
             else if (anchorCtrl != null)
             {
-                anchorCtrl.currentLength = vr.AnchorLength;
+                anchorCtrl.currentLength = Mathf.Clamp01(vr.AnchorLength);
                 anchorCtrl.changed = true;
             }
             if (anc != null)

@@ -1611,6 +1611,7 @@ namespace SailwindCoop.WorldServer
             JoinAndCancel = 32,
             LeaveAndDisband = 33,
             VesselAccess = 34,
+            AdminVessel = 35,
         }
 
         public bool ReconcileWorldForSoloTeamsMode(long nowUtcMs)
@@ -1800,7 +1801,7 @@ namespace SailwindCoop.WorldServer
                     {
                         foreach (var v in _db.Vessels.Values)
                         {
-                            if (v.OwnerCrewId == Guid.Empty || (isSingle && v.BoatIndex != primaryBoatIndex))
+                            if (!v.IsStored && (v.OwnerCrewId == Guid.Empty || (isSingle && v.BoatIndex != primaryBoatIndex)))
                                 singleUntouchedStarter = v;
                         }
                     }
@@ -1922,6 +1923,8 @@ namespace SailwindCoop.WorldServer
 
                 Guid prevCrewId = pr.CrewId;
                 string prevCrewName = _db.Crews.TryGetValue(prevCrewId, out CrewRecord prevCrewObj) ? (prevCrewObj?.Name ?? "") : "";
+                if ((_db.Vessels.TryGetValue(claimVesselId, out var held) && held.AdminStored) ||
+                    (_db.Vessels.TryGetValue(removeUntouchedStarterId, out var removed) && removed.AdminStored)) return false;
                 CommitCrewMutation(playerId, CrewMutationSubOp.CompleteInitialSpawn, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
@@ -2209,6 +2212,7 @@ namespace SailwindCoop.WorldServer
 
                 var removeVessels = new List<Guid>();
                 var unclaimVessels = new List<Guid>();
+                bool disbandsCrew = false;
                 if (_db.Crews.TryGetValue(pr.CrewId, out CrewRecord crew) && crew != null && !crew.IsGlobalSingleCrew)
                 {
                     int otherMembers = 0;
@@ -2217,7 +2221,17 @@ namespace SailwindCoop.WorldServer
                         if (crew.MemberPlayerIds[i] != playerId)
                             otherMembers++;
                     }
-                    if (otherMembers == 0)
+                    disbandsCrew = otherMembers == 0;
+                }
+                foreach (var vessel in _db.Vessels.Values)
+                    if (vessel.AdminStored && (vessel.OriginalOwnerPlayerId == playerId ||
+                        (disbandsCrew && vessel.OwnerCrewId == crew.CrewId)))
+                    {
+                        error = "Restore the administratively stored vessel before resetting this profile.";
+                        return false;
+                    }
+                if (disbandsCrew)
+                {
                     {
                         var ownedCandidates = new List<Guid>(crew.OwnedVesselIds.Count);
                         for (int i = 0; i < crew.OwnedVesselIds.Count; i++)
@@ -3195,6 +3209,9 @@ namespace SailwindCoop.WorldServer
                     ApplyClaimStarterBoat(pid, reg, claimUnowned, claimVid, createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor);
                     break;
                 }
+                case CrewMutationSubOp.AdminVessel:
+                    ApplyAdminVessel(br);
+                    break;
                 case CrewMutationSubOp.StoreIdleStarterVessel:
                 {
                     if (stream.Length - stream.Position < 16 + 8)
@@ -3418,7 +3435,7 @@ namespace SailwindCoop.WorldServer
                 var toRestore = new List<VesselRecord>();
                 foreach (var v in _db.Vessels.Values)
                 {
-                    if (v == null || !v.IsStored) continue;
+                    if (v == null || v.StorageKind != 1) continue;
                     bool matchesOwner = (pr.CrewId != Guid.Empty && v.OwnerCrewId == pr.CrewId) ||
                         (v.OwnerCrewId == Guid.Empty && v.OriginalOwnerPlayerId == playerId);
                     if (matchesOwner)
@@ -4540,7 +4557,7 @@ namespace SailwindCoop.WorldServer
                 global.MemberPlayerIds.Add(playerId);
             foreach (var v in _db.Vessels.Values)
             {
-                if (v.OwnerCrewId == Guid.Empty)
+                if (!v.AdminStored && v.OwnerCrewId == Guid.Empty)
                 {
                     v.OwnerCrewId = global.CrewId;
                     v.OriginalOwnerPlayerId = Guid.Empty;
@@ -4723,7 +4740,7 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var v in _db.Vessels.Values)
                 {
-                    if (v.OwnerCrewId == Guid.Empty || (claimAllUnowned && !_db.Crews.ContainsKey(v.OwnerCrewId)))
+                    if (!v.AdminStored && (v.OwnerCrewId == Guid.Empty || (claimAllUnowned && !_db.Crews.ContainsKey(v.OwnerCrewId))))
                     {
                         v.OwnerCrewId = crew.CrewId;
                         if (claimAllUnowned && !isSingle && v.OriginalOwnerPlayerId == Guid.Empty)
@@ -5699,7 +5716,7 @@ namespace SailwindCoop.WorldServer
         {
             foreach (var v in _db.Vessels.Values)
             {
-                if (v != null && (v.OwnerCrewId == Guid.Empty || !_db.Crews.ContainsKey(v.OwnerCrewId)))
+                if (v != null && !v.AdminStored && (v.OwnerCrewId == Guid.Empty || !_db.Crews.ContainsKey(v.OwnerCrewId)))
                     return true;
             }
             foreach (var kv in _db.OwnedHouses)

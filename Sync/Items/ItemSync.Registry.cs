@@ -184,6 +184,13 @@ namespace SailwindCoop.Sync
 
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (msg.IsBaselineItem && msg.IsSnapshot && msg.Frame == CoordFrame.Boat && msg.BoatIndex != 0 &&
+                msg.Kind == (byte)NetObjKind.Item && msg.InstanceId > 0 && fromPeer != null &&
+                SessionGateway.IsServerPushInDedicated(_net, fromPeer))
+            {
+                QueueRestoredItem(msg);
+                return;
+            }
             if (!SessionGateway.IsBubbleMember(_net) || msg.Kind != (byte)NetObjKind.Item) return;
             if (TryDeferCargoTradeSpawn(msg)) return;
             if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
@@ -260,6 +267,7 @@ namespace SailwindCoop.Sync
             if (msg.Kind != (byte)NetObjKind.Item) return;
             if (msg.InstanceId > 0)
             {
+                _restoringItems.Remove(msg.InstanceId);
                 ItemOwnership.Forget((uint)msg.InstanceId);
                 MissionSync.Instance?.ForgetCrossCrewCargo(msg.InstanceId);
             }

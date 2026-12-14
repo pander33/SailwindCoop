@@ -86,6 +86,12 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
+            Test("Vessel inspector, quarantine WAL, stale preview and offline restore", () => TestVesselAdmin(tempRoot));
+            Test("Vessel quarantine: personal containers, stale moorings and fallback WAL", () => TestAdminFallback(tempRoot));
+            Test("Manual starter restore restarts idle period through WAL and restart", () => TestManualRestoreIdle(tempRoot));
+            Test("Vessel admin regressions: moved crates, GetItems, ResetPlayer, shore fallback, maintenance", () => TestVesselAdminRegressions(tempRoot));
+            if (args.Contains("--vessel-admin-only")) return _failed == 0 ? 0 : 1;
             Test("Zero-Unity dependency audit and Crc32 / SteamJoinLink sanity", TestZeroUnityAndPrimitives);
             Test("IdentityStore secp256k1 Schnorr auth, tamper rejection, reload, and banlist", () => TestIdentity(tempRoot));
             Test("WalJournal crash tail recovery and idempotent ReceiptCache", () => TestWalRecovery(tempRoot));
@@ -375,6 +381,586 @@ internal static partial class Program
                    recoveredDb.Players[p2].Currencies[0] == 10000,
                    "Replayed balances mismatch after WAL recovery");
         }
+    }
+
+    private static void TestVesselMigration(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "upgrade");
+        var db = WorldDatabase.CreateStarterWorld("upgrade");
+        var vessel = db.Vessels.Values.Single();
+        vessel.IsStored = true;
+        using (var cp = new CheckpointWriter(world))
+        {
+            cp.AcquireWorldLock();
+            cp.EnsureTemplate();
+            var manifest = cp.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+            // Build the old WST5 layout explicitly, using the same profile and market formats.
+            using var stream = new MemoryStream();
+            using var w = new BinaryWriter(stream, Encoding.UTF8, true);
+            w.Write(0x57535435u);
+            w.Write(5);
+            w.Write(db.WorldId);
+            w.Write(db.ServerTick);
+            w.Write(db.GameDay);
+            w.Write(db.TimeOfDay);
+            w.Write(db.LastOperationId);
+            w.Write(db.DomainRevision);
+            w.Write(db.NextItemId);
+            w.Write(db.NextBoatIndex);
+            w.Write(1);
+            WorldDatabase.WriteVessel(w, vessel, 5);
+            w.Write(0);
+            w.Write(0);
+            w.Flush();
+            byte[] legacy = stream.ToArray();
+            manifest.SchemaVersion = 5;
+            manifest.WorldStateSha256 = CheckpointWriter.ComputeSha256Hex(legacy);
+            string gen = Path.Combine(world, "generations", "000001");
+            File.WriteAllBytes(Path.Combine(gen, "world-state.bin"), legacy);
+            File.WriteAllText(Path.Combine(gen, "manifest.json"), manifest.ToJson());
+            File.WriteAllText(Path.Combine(world, "current.manifest"), manifest.ToJson());
+        }
+        using var upgraded = new WorldServerHost(world, new NullTransport(), new ServerConfig { WorldId = "upgrade", Port = 0 });
+        Assert(upgraded.Database.Vessels[vessel.VesselId].StorageKind == 1, "idle starter migration");
+        string copy = Directory.GetDirectories(tempRoot, "upgrade.before-v6-*").Single();
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(copy, out _, out _, out var saved) && saved.SchemaVersion == 5,
+            "missing readable legacy backup");
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out var current) && current.SchemaVersion == 6,
+            "migration did not persist v6");
+        string prevPath = Path.Combine(world, "previous.manifest");
+        Assert(File.Exists(prevPath) && GenerationManifest.FromJson(File.ReadAllText(prevPath)).SchemaVersion == 6,
+            "migration did not rotate previous.manifest to v6");
+    }
+
+    private static void TestVesselAdminRegressions(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "admin-regressions");
+        var cfg = new ServerConfig { WorldId = "admin-reg", Port = 0, CrewMode = "solo_teams" };
+        var transport = new CapturingTransport();
+        using (var host = new WorldServerHost(world, transport, cfg))
+        {
+            var plugin = new SmokeV3CrewObserverPlugin();
+            host.RegisterServerPlugin(plugin);
+            var db = host.Database;
+            var target = db.Vessels.Values.First();
+            var other = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1120, PrefabIndex = 10, Generation = 2 };
+            db.Vessels[other.VesselId] = other;
+            db.VesselByBoatIndex[other.BoatIndex] = other.VesselId;
+
+            // 1. Moved crates (shore & other boat) whose children still carry stale VesselId == target.VesselId.
+            db.Items[20000] = new ItemRecord { ItemId = 20000, Placement = ItemPlacementKind.WorldShore, VesselId = Guid.Empty };
+            db.Items[20001] = new ItemRecord { ItemId = 20001, ParentItemId = 20000, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
+            db.Items[20010] = new ItemRecord { ItemId = 20010, Placement = ItemPlacementKind.VesselDeck, VesselId = other.VesselId };
+            db.Items[20011] = new ItemRecord { ItemId = 20011, ParentItemId = 20010, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
+            // Valid item actually on target.
+            db.Items[20020] = new ItemRecord { ItemId = 20020, Placement = ItemPlacementKind.VesselDeck, VesselId = target.VesselId };
+
+            var req = new Dictionary<string, object>
+            {
+                ["mode"] = "preview", ["action"] = "quarantine",
+                ["id"] = target.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N"),
+                ["confirm"] = target.BoatIndex.ToString()
+            };
+            var okPreview = host.RunVesselAdmin(req);
+            Assert(((string[])okPreview["blocked"]).Length == 0 && (int)okPreview["items"] == 1,
+                "moved crates with stale child VesselId must not block original vessel");
+
+            // 2. Genuinely corrupted root (WorldShore with non-empty VesselId, or VesselDeck with empty VesselId) MUST block.
+            db.Items[20030] = new ItemRecord { ItemId = 20030, Placement = ItemPlacementKind.WorldShore, VesselId = target.VesselId };
+            Assert(((string[])host.RunVesselAdmin(req)["blocked"]).Contains("container"), "corrupted shore root must block");
+            db.Items.Remove(20030);
+            db.Items[20033] = new ItemRecord { ItemId = 20033, Placement = ItemPlacementKind.VesselDeck, VesselId = Guid.Empty };
+            db.Items[20034] = new ItemRecord { ItemId = 20034, ParentItemId = 20033, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
+            Assert(((string[])host.RunVesselAdmin(req)["blocked"]).Contains("container"), "empty-vessel deck root must block");
+            db.Items.Remove(20033);
+            db.Items.Remove(20034);
+
+            // 2b. WST6 trailing garbage after manual-restore trailer must fail LoadWorldState.
+            target.LastManualRestoreUtcMs = 123456789L;
+            byte[] wst6 = db.SerializeWorldState();
+            target.LastManualRestoreUtcMs = 0L;
+            byte[] withGarbage = new byte[wst6.Length + 4];
+            Buffer.BlockCopy(wst6, 0, withGarbage, 0, wst6.Length);
+            bool rejectedGarbage = false;
+            try { new WorldDatabase().LoadWorldState(withGarbage); }
+            catch (InvalidDataException) { rejectedGarbage = true; }
+            Assert(rejectedGarbage, "WST6 trailing bytes must be rejected");
+
+            // 3. Cyclic container chain MUST block.
+            db.Items[20031] = new ItemRecord { ItemId = 20031, ParentItemId = 20032, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
+            db.Items[20032] = new ItemRecord { ItemId = 20032, ParentItemId = 20031, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
+            Assert(((string[])host.RunVesselAdmin(req)["blocked"]).Contains("container"), "cyclic container must block");
+            db.Items.Remove(20031);
+            db.Items.Remove(20032);
+
+            // 4. Live maintenance (repair) must not strip SimulatedBoatIndices or force cold wakeup.
+            host.OnPeerConnected(1, "localhost");
+            var sessions = (Dictionary<uint, WorldClientSession>)typeof(WorldServerHost)
+                .GetField("_sessionsById", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(host);
+            var peer = sessions[1];
+            peer.Stage = PeerJoinStage.Playing;
+            peer.NetId = 33;
+            peer.Routing.BubbleId = target.AssignedBubbleId = 9;
+            peer.Routing.BubbleEpoch = 1;
+            var bubble = new ActiveBubble { BubbleId = 9, BubbleEpoch = 1, LeaderNetId = 33 };
+            bubble.SimulatedBoatIndices.Add(target.BoatIndex);
+            ((IDictionary<uint, ActiveBubble>)host.Clusterer.CurrentBubbles)[9] = bubble;
+            uint prevGen = target.Generation;
+            target.HullDamage = 0.4f;
+            var repairReq = new Dictionary<string, object>
+            {
+                ["mode"] = "preview", ["action"] = "repair",
+                ["id"] = target.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N")
+            };
+            repairReq["fingerprint"] = host.RunVesselAdmin(repairReq)["fingerprint"];
+            repairReq["mode"] = "apply";
+            Assert(host.RunVesselAdmin(repairReq).ContainsKey("applied"), "repair failed");
+            Assert(target.HullDamage == 0f && target.Generation == prevGen + 1 && bubble.SimulatedBoatIndices.Contains(target.BoatIndex),
+                "repair must preserve bubble simulation and advance generation");
+            ((IDictionary<uint, ActiveBubble>)host.Clusterer.CurrentBubbles).Remove(9);
+            sessions.Remove(1);
+
+            // 5. Shore fallback when DefaultSpawnPos == Vector3.zero must place offline player at regional dock, not origin.
+            var pOwner = db.GetOrCreatePlayer(Guid.NewGuid(), "SoloOwner", "");
+            var pMate = db.GetOrCreatePlayer(Guid.NewGuid(), "Teammate", "");
+            var team = new CrewRecord { CrewId = Guid.NewGuid(), Name = "Duo", IsExplicitTeam = true };
+            team.MemberPlayerIds.Add(pOwner.PlayerId);
+            team.MemberPlayerIds.Add(pMate.PlayerId);
+            team.OwnedVesselIds.Add(target.VesselId);
+            db.Crews[team.CrewId] = team;
+            pOwner.CrewId = pMate.CrewId = target.OwnerCrewId = team.CrewId;
+            target.OriginalOwnerPlayerId = pOwner.PlayerId;
+            pOwner.SupportKind = SupportAnchorKind.Vessel;
+            pOwner.SupportVesselId = target.VesselId;
+            pOwner.SupportBoatIndex = target.BoatIndex;
+            db.DefaultSpawnPos = Vector3.zero;
+            req["mode"] = "preview";
+            req["operationId"] = Guid.NewGuid().ToString("N");
+            req["fingerprint"] = host.RunVesselAdmin(req)["fingerprint"];
+            req["mode"] = "apply";
+            Assert(host.RunVesselAdmin(req).ContainsKey("applied"), "quarantine with zero DefaultSpawnPos");
+            Assert(pOwner.SupportKind == SupportAnchorKind.Shore && pOwner.SupportPos != Vector3.zero,
+                "offline passenger moved to origin instead of regional dock");
+
+            // 6. Server Plugin API GetItems() must exclude items anchored to stored vessel.
+            Assert(!plugin.Context.World.GetItems().Any(i => i.ItemId == 20020), "GetItems leaked stored vessel item");
+            Assert(plugin.Context.World.GetItems().Any(i => i.ItemId == 20001), "GetItems hid shore-moved nested item");
+
+            // 6b. IsItemAnchoredToStoredVessel excludes WorldShore even with stale stored VesselId.
+            var shoreWithStaleVessel = new ItemRecord { ItemId = 20030, Placement = ItemPlacementKind.WorldShore, VesselId = target.VesselId };
+            Assert(!db.IsItemAnchoredToStoredVessel(shoreWithStaleVessel), "WorldShore item misclassified as anchored to stored vessel");
+
+            // 7. ResetPlayer blocks original owner, allows unrelated teammate in multi-member team.
+            Assert(!host.Economy.ResetPlayer(pOwner.PlayerId, 1000, out _, out _), "owner reset must be blocked");
+            Assert(host.Economy.ResetPlayer(pMate.PlayerId, 1000, out _, out _), "non-owner teammate reset must succeed");
+
+            // 7b. Live restore uses normalized AnchorLength (0.35f), !AnchorHeld, and scopes restored item snapshots to the waking bubble.
+            Vector3 neverdinBerth = db.FindHarbourAnchoragePose(0);
+            host.OnPeerConnected(10, "near");
+            host.OnPeerConnected(11, "far");
+            var nearPeer = sessions[10];
+            nearPeer.Stage = PeerJoinStage.Playing;
+            nearPeer.NetId = 101;
+            nearPeer.PlayerId = pOwner.PlayerId;
+            nearPeer.Routing.IsPlaying = true;
+            nearPeer.Routing.RealPos = neverdinBerth;
+            var farPeer = sessions[11];
+            farPeer.Stage = PeerJoinStage.Playing;
+            farPeer.NetId = 102;
+            farPeer.PlayerId = Guid.NewGuid();
+            farPeer.Routing.IsPlaying = true;
+            farPeer.Routing.RealPos = new Vector3(120000f, 0f, 80000f);
+            var byNetId = (Dictionary<uint, WorldClientSession>)typeof(WorldServerHost)
+                .GetField("_sessionsByNetId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(host);
+            byNetId[101] = nearPeer;
+            byNetId[102] = farPeer;
+            transport.Sent.Clear();
+            var restoreReq = new Dictionary<string, object>
+            {
+                ["mode"] = "preview", ["action"] = "restore",
+                ["id"] = target.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N"), ["port"] = 2L
+            };
+            restoreReq["fingerprint"] = host.RunVesselAdmin(restoreReq)["fingerprint"];
+            restoreReq["mode"] = "apply";
+            Assert(host.RunVesselAdmin(restoreReq).ContainsKey("applied"), "live restore failed");
+            Assert(target.AnchorSet && !target.AnchorHeld && Math.Abs(target.AnchorLength - 0.35f) < 0.001f,
+                "restore must use normalized harbour anchor length 0.35f");
+            Assert(transport.Sent.Any(p => p.SessionId == 10 && p.Msg is SpawnObjectMsg sp && sp.InstanceId == 20020),
+                "near bubble peer did not receive restored item snapshot");
+            Assert(!transport.Sent.Any(p => p.SessionId == 11 && p.Msg is SpawnObjectMsg sp && sp.InstanceId == 20020),
+                "far peer >100km away must not receive stale restored item snapshot");
+            // 7c. Parked restore defers item snapshot until the first bubble actually wakes the vessel.
+            sessions.Remove(10); byNetId.Remove(101);
+            var q2 = new Dictionary<string, object>
+            {
+                ["mode"] = "preview", ["action"] = "quarantine",
+                ["id"] = target.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N"),
+                ["confirm"] = target.BoatIndex.ToString()
+            };
+            q2["fingerprint"] = host.RunVesselAdmin(q2)["fingerprint"];
+            q2["mode"] = "apply";
+            Assert(host.RunVesselAdmin(q2).ContainsKey("applied"), "second quarantine");
+            transport.Sent.Clear();
+            var r2 = new Dictionary<string, object>
+            {
+                ["mode"] = "preview", ["action"] = "restore",
+                ["id"] = target.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N"), ["port"] = 2L
+            };
+            r2["fingerprint"] = host.RunVesselAdmin(r2)["fingerprint"];
+            r2["mode"] = "apply";
+            Assert(host.RunVesselAdmin(r2).ContainsKey("applied"), "parked restore");
+            Assert(!transport.Sent.Any(p => p.SessionId == 11 && p.Msg is SpawnObjectMsg sp && sp.InstanceId == 20020),
+                "parked restore must not push items to distant peer");
+            farPeer.Routing.RealPos = target.RealPos;
+            host.StepClustering(10000L, forceRun: true);
+            Assert(transport.Sent.Any(p => p.SessionId == 11 && p.Msg is SpawnObjectMsg sp && sp.InstanceId == 20020),
+                "waking parked restored vessel must deliver its nested items to the waking bubble");
+            sessions.Remove(11);
+            byNetId.Remove(102);
+        }
+
+        // 8. single_crew mode: unrelated player can still reset when a shared vessel is quarantined.
+        string singleWorld = Path.Combine(tempRoot, "admin-reg-single");
+        var singleCfg = new ServerConfig { WorldId = "admin-reg-single", Port = 0, CrewMode = "single_crew" };
+        using (var host = new WorldServerHost(singleWorld, new NullTransport(), singleCfg))
+        {
+            var db = host.Database;
+            var globalCrew = db.GetOrCreateGlobalSingleCrew();
+            var sharedShip = db.Vessels.Values.First();
+            sharedShip.OwnerCrewId = globalCrew.CrewId;
+            sharedShip.OriginalOwnerPlayerId = Guid.Empty;
+            var player = db.GetOrCreatePlayer(Guid.NewGuid(), "CrewMember", "");
+            player.CrewId = globalCrew.CrewId;
+            globalCrew.MemberPlayerIds.Add(player.PlayerId);
+            var req = new Dictionary<string, object>
+            {
+                ["mode"] = "preview", ["action"] = "quarantine",
+                ["id"] = sharedShip.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N"),
+                ["confirm"] = sharedShip.BoatIndex.ToString()
+            };
+            // Hiding the crew's sole IdleStarter boat must also require last-vessel confirmation.
+            sharedShip.StorageKind = 1;
+            var idleLastPreview = host.RunVesselAdmin(req);
+            Assert((bool)idleLastPreview["last"], "hiding sole IdleStarter must flag last=true");
+            req["fingerprint"] = idleLastPreview["fingerprint"];
+            req["mode"] = "apply";
+            req["confirm"] = "";
+            Assert(host.RunVesselAdmin(req).ContainsKey("error"), "sole IdleStarter hide must reject missing confirm");
+            req["confirm"] = sharedShip.BoatIndex.ToString();
+            Assert(host.RunVesselAdmin(req).ContainsKey("applied"), "single_crew quarantine");
+            Assert(host.Economy.ResetPlayer(player.PlayerId, 1000, out _, out _),
+                "single_crew player reset must not be blocked by unrelated shared vessel");
+        }
+    }
+
+    private static void TestManualRestoreIdle(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "manual-restore-idle");
+        var cfg = new ServerConfig { WorldId = "restore-idle", Port = 0, StoreIdleStarterBoatAfterDays = 7 };
+        var host = new WorldServerHost(world, new NullTransport(), cfg);
+        var vessel = host.Database.Vessels.Values.First();
+        long restored;
+        try
+        {
+            var owner = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Offline", "");
+            owner.LastSeenUtcMs = DateTimeOffset.UtcNow.AddDays(-10).ToUnixTimeMilliseconds();
+            owner.SupportKind = SupportAnchorKind.Shore;
+            owner.IsOnline = false;
+            var crew = new CrewRecord { CrewId = Guid.NewGuid() };
+            crew.MemberPlayerIds.Add(owner.PlayerId);
+            crew.OwnedVesselIds.Add(vessel.VesselId);
+            host.Database.Crews.Add(crew.CrewId, crew);
+            owner.CrewId = vessel.OwnerCrewId = crew.CrewId;
+            vessel.OriginalOwnerPlayerId = owner.PlayerId;
+            vessel.IsStarterVessel = true;
+            vessel.StarterRegion = 0;
+            foreach (string action in new[] { "quarantine", "restore" })
+            {
+                var req = new Dictionary<string, object> { ["mode"] = "preview", ["id"] = vessel.VesselId.ToString("N"),
+                    ["action"] = action, ["operationId"] = Guid.NewGuid().ToString("N"), ["port"] = 2L,
+                    ["confirm"] = vessel.BoatIndex.ToString() };
+                req["fingerprint"] = host.RunVesselAdmin(req)["fingerprint"];
+                req["mode"] = "apply";
+                Assert(host.RunVesselAdmin(req).ContainsKey("applied"), action);
+            }
+            restored = vessel.LastManualRestoreUtcMs;
+            Assert(restored > owner.LastSeenUtcMs && host.SweepIdleStarterBoats(restored + 1000, 1000) == 0,
+                "manual restore immediately undone");
+        }
+        finally { host.SimulateCrashDispose(); }
+        using (var replay = new WorldServerHost(world, new NullTransport(), cfg))
+            Assert(replay.Database.Vessels[vessel.VesselId].LastManualRestoreUtcMs == restored, "restore time lost on replay");
+        using var restart = new WorldServerHost(world, new NullTransport(), cfg);
+        long due = restored + 7L * 86400000;
+        Assert(restart.Database.Vessels[vessel.VesselId].LastManualRestoreUtcMs == restored &&
+            restart.SweepIdleStarterBoats(due - 1, 2000) == 0 && restart.SweepIdleStarterBoats(due, 3000) == 1,
+            "wrong post-restart idle deadline");
+    }
+
+    private static void TestAdminFallback(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "admin-fallback");
+        var cfg = new ServerConfig { WorldId = "admin-fallback", Port = 0 };
+        var transport = new CapturingTransport();
+        var host = new WorldServerHost(world, transport, cfg);
+        var db = host.Database;
+        var target = db.Vessels.Values.First();
+        var source = new VesselRecord { VesselId = Guid.NewGuid(), BoatIndex = 1112, PrefabIndex = 10, Generation = 8 };
+        var owner = Guid.NewGuid();
+        long latest;
+        try
+        {
+            db.Vessels.Add(source.VesselId, source);
+            db.VesselByBoatIndex.Add(source.BoatIndex, source.VesselId);
+            var line = new MooringLinkDto { IsActive = true, IsVesselTarget = true, TargetBoatIndex = target.BoatIndex };
+            var dock = new MooringLinkDto { IsActive = true, MooringIndex = 1, TargetDockId = 25 };
+            source.Moorings.AddRange(new[] { line, dock });
+            var player = db.GetOrCreatePlayer(owner, "Carrier", "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            var crate = new ItemRecord { ItemId = 19000, VesselId = target.VesselId, Placement = ItemPlacementKind.VesselDeck };
+            db.Items[19000] = crate;
+            db.Items[19001] = new ItemRecord { ItemId = 19001, ParentItemId = 19000, Placement = ItemPlacementKind.Container,
+                VesselId = target.VesselId, OwnerPlayerId = owner };
+            db.Items[19002] = new ItemRecord { ItemId = 19002, Placement = ItemPlacementKind.VesselDeck,
+                VesselId = target.VesselId, OwnerPlayerId = owner };
+            host.Checkpoints.WriteCheckpoint(db.CloneSnapshot(), host.Receipts.Snapshot());
+            crate.Placement = ItemPlacementKind.PlayerBelt;
+            crate.HolderPlayerId = owner;
+            crate.VesselId = Guid.Empty;
+            player.BeltItemIds = new uint[] { 19000, 0, 0, 0, 0 };
+            db.Items[19002].Placement = ItemPlacementKind.WorldShore;
+            db.Items[19002].VesselId = Guid.Empty;
+
+            host.OnPeerConnected(1, "localhost");
+            var sessions = (Dictionary<uint, WorldClientSession>)typeof(WorldServerHost)
+                .GetField("_sessionsById", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(host);
+            var peer = sessions[1];
+            peer.Stage = PeerJoinStage.WaitingCatchUpAck;
+            var req = new Dictionary<string, object> { ["mode"] = "preview", ["action"] = "quarantine",
+                ["id"] = target.VesselId.ToString("N"), ["operationId"] = Guid.NewGuid().ToString("N"),
+                ["confirm"] = target.BoatIndex.ToString() };
+            var preview = host.RunVesselAdmin(req);
+            Assert((int)preview["items"] == 0 && (int)preview["incomingMoorings"] == 1, "wrong dependencies");
+            req["mode"] = "apply";
+            req["fingerprint"] = preview["fingerprint"];
+            Assert(host.RunVesselAdmin(req).ContainsKey("applied"), "hide with personal container");
+            latest = host.Checkpoints.CurrentGeneration;
+            Assert(source.Generation == 9 && source.Moorings.Single() == dock, "lost unrelated dock or stale generation");
+            var update = transport.Sent.Select(p => p.Msg).OfType<VesselLifecycleStateMsg>().Single(m => m.BoatIndex == 1112);
+            Assert(update.ErrorReason == "admin-moorings" && update.Manifest.Generation == 9 &&
+                update.Manifest.Moorings.Single().TargetDockId == 25, "missing source notification");
+            Assert(!db.IsItemAnchoredToStoredVessel(db.Items[19001]), "belt child hidden");
+            crate.Placement = ItemPlacementKind.PlayerHand;
+            Assert(!db.IsItemAnchoredToStoredVessel(db.Items[19001]), "hand child hidden");
+
+            peer.Stage = PeerJoinStage.Playing;
+            peer.NetId = 22;
+            peer.Routing.BubbleId = source.AssignedBubbleId = 5;
+            peer.Routing.BubbleEpoch = 7;
+            var bubble = new ActiveBubble { BubbleId = 5, BubbleEpoch = 7, LeaderNetId = 22 };
+            bubble.SimulatedBoatIndices.Add(source.BoatIndex);
+            ((IDictionary<uint, ActiveBubble>)host.Clusterer.CurrentBubbles)[5] = bubble;
+            peer.PlayerId = owner;
+            peer.Routing.RealPos = target.RealPos;
+            peer.Routing.IsBubbleLeader = peer.Routing.IsPlaying = true;
+            bubble.MemberNetIds.Add(peer.NetId);
+            void Send(INetMessage message)
+            {
+                var writer = new NetDataWriter();
+                message.Serialize(writer);
+                host.OnPacketReceived(1, PeerExt.ChannelFor(message.Type), DeliveryMethod.ReliableOrdered,
+                    message.Type, new ArraySegment<byte>(writer.CopyData()));
+            }
+            Send(new PlayerStateMsg { Frame = CoordFrame.Boat, BoatIndex = target.BoatIndex, Rot = Quaternion.identity });
+            Assert(peer.AboardBoatIndex == 0 && player.SupportKind == SupportAnchorKind.Shore, "late reattachment");
+            Send(new PlayerStateMsg { Frame = CoordFrame.Boat, BoatIndex = source.BoatIndex, Rot = Quaternion.identity });
+            Assert(peer.AboardBoatIndex == source.BoatIndex, "valid boarding blocked");
+            db.Items[19003] = new ItemRecord { ItemId = 19003, Placement = ItemPlacementKind.VesselDeck, VesselId = target.VesselId };
+            var shore = db.Items[19002];
+            shore.ItemRevision = 9;
+            var state = new ItemStateMsg { InstanceId = 19002, PrefabIndex = 31, Sold = true, Frame = CoordFrame.World,
+                BoatIndex = ushort.MaxValue, Rot = Quaternion.identity, Revision = 8, Health = 7 };
+            Send(state);
+            Assert(shore.Health != 7, "accepted stale item");
+            state.Revision = 10;
+            state.CrateId = 19003;
+            Send(state);
+            Assert(shore.ItemRevision == 9 && shore.ParentItemId == 0, "accepted hidden crate");
+            Send(new SpawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 19004, PrefabIndex = 31, CrateId = 19003,
+                Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Rot = Quaternion.identity, Revision = 1 });
+            Assert(!db.Items.ContainsKey(19004), "spawned inside hidden crate");
+            state.CrateId = 0;
+            state.Details = new ItemDetails { RecipeKind = 1, Water = 8, Energy = 9, UncookedEnergy = 1,
+                SoupSpoiled = 2, SoupSalted = 3, Vitamins = 4, Protein = 5 };
+            Send(state);
+            Assert(shore.ItemRevision == 10 && shore.Health == 8 && shore.Amount == 9 &&
+                shore.ExtraValues.SequenceEqual(new float[] { 1, 2, 3, 4, 5 }), "soup data lost");
+            state.Details = new ItemDetails { RecipeKind = 2, Water = 6, TeaType = 1, TeaAmount = 3, CookedTeaAmount = 2 };
+            Send(state);
+            Assert(shore.Health == 6 && shore.Amount == 1 && shore.ExtraValues[0] == 3 && shore.ExtraValues[1] == 2, "tea data lost");
+            state.Details = new ItemDetails { HasFood = true, Dried = 4, Smoked = 3, Salted = 2, Spoiled = 1 };
+            Send(state);
+            Assert(shore.ExtraValues.Take(4).SequenceEqual(new float[] { 4, 3, 2, 1 }), "food data lost");
+            var dto = new VesselCheckpointDto { VesselId = source.VesselId, BoatIndex = source.BoatIndex,
+                Generation = 8, Moorings = new[] { line, dock } };
+            var cp = new BubbleCheckpointMsg { BubbleId = 5, BubbleEpoch = 7, Tick = 123, Vessels = new[] { dto } };
+            var apply = typeof(WorldServerHost).GetMethod("HandleBubbleCheckpoint", BindingFlags.NonPublic | BindingFlags.Instance);
+            apply.Invoke(host, new object[] { peer, cp });
+            Assert(source.LastCheckpointTick != 123 && source.Moorings.Single() == dock, "accepted stale generation");
+            dto.Generation = source.Generation;
+            apply.Invoke(host, new object[] { peer, cp });
+            Assert(source.LastCheckpointTick == 123 && source.Moorings.Single() == dock, "stored target reattached");
+        }
+        finally { host.SimulateCrashDispose(); }
+
+        File.WriteAllText(Path.Combine(world, "generations", latest.ToString("D6"), "world-state.bin"), "corrupt");
+        using var fallback = new WorldServerHost(world, new NullTransport(), cfg);
+        var recovered = fallback.Database;
+        Assert(fallback.Checkpoints.LoadedFromPreviousFallback && fallback.ReplayedWalRecords == 1 &&
+            recovered.Vessels[target.VesselId].AdminStored, "did not replay quarantine from previous generation");
+        Assert(recovered.Items[19002].Placement == ItemPlacementKind.WorldShore &&
+            recovered.Items[19000].Placement == ItemPlacementKind.PlayerBelt, "fallback lost current placements");
+        var join = JoinBootstrapCodec.Decode(recovered.BuildJoinBootstrapRaw(owner, 1));
+        Assert(join.Items.Any(i => i.ItemId == 19001 && i.ParentItemId == 19000), "missing personal cargo on rejoin");
+        Assert(recovered.Vessels[source.VesselId].Generation == 9 &&
+            recovered.Vessels[source.VesselId].Moorings.Single().TargetDockId == 25, "fallback mooring divergence");
+    }
+
+    private static void TestVesselAdmin(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "vessel-admin");
+        var cfg = new ServerConfig { WorldId = "admin-world", Port = 0 };
+        var host = new WorldServerHost(world, new NullTransport(), cfg);
+        var id = Guid.NewGuid();
+        var owner = Guid.NewGuid();
+        var request = new Dictionary<string, object> { ["mode"] = "preview", ["action"] = "quarantine",
+            ["id"] = id.ToString("N"), ["note"] = "test", ["operationId"] = Guid.NewGuid().ToString("N"), ["confirm"] = "1111" };
+        try
+        {
+            var db = host.Database;
+            db.GetOrCreatePlayer(owner, "Owner", "");
+            db.Vessels[id] = new VesselRecord { VesselId = id, BoatIndex = 1111, PrefabIndex = 10,
+                OriginalOwnerPlayerId = owner, WaterLevel = 0.6f, HullDamage = 0.5f };
+            db.VesselByBoatIndex[1111] = id;
+            var other = Guid.NewGuid();
+            db.Vessels[other] = new VesselRecord { VesselId = other, BoatIndex = 1112, PrefabIndex = 10 };
+            db.VesselByBoatIndex[1112] = other;
+            var passenger = db.GetOrCreatePlayer(Guid.NewGuid(), "Passenger", "");
+            passenger.SupportKind = SupportAnchorKind.Vessel;
+            passenger.SupportVesselId = other;
+            passenger.SupportBoatIndex = 1111;
+            var conflict = host.RunVesselAdmin(request);
+            Assert(((string[])conflict["blocked"]).Contains("support") && ((List<string>)conflict["offline"]).Count == 0,
+                "conflicting index must not move unrelated passenger");
+            passenger.SupportVesselId = id;
+            passenger.SupportBoatIndex = 1112;
+            Assert(((string[])host.RunVesselAdmin(request)["blocked"]).Contains("support"), "conflicting GUID");
+            passenger.SupportVesselId = other;
+            var byIndex = db.GetOrCreatePlayer(Guid.NewGuid(), "Index", "");
+            byIndex.SupportKind = SupportAnchorKind.Vessel;
+            byIndex.SupportBoatIndex = 1111;
+            var byId = db.GetOrCreatePlayer(Guid.NewGuid(), "Guid", "");
+            byId.SupportKind = SupportAnchorKind.Vessel;
+            byId.SupportVesselId = id;
+            var dock = new MooringLinkDto { TargetDockId = 25 };
+            var incoming = new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = 1111 };
+            db.Vessels[id].Moorings.Add(dock);
+            db.Vessels[other].Moorings.Add(incoming);
+            foreach (var change in new Action[] { () => dock.TargetDockId = 51, () => incoming.SpringLength = 9,
+                () => byIndex.SupportVesselId = id })
+            {
+                var before = host.RunVesselAdmin(request);
+                Assert((int)before["incomingMoorings"] == 1 && (int)before["outgoingMoorings"] == 1 &&
+                    ((List<string>)before["offline"]).Count == 2, "wrong release preview");
+                request["fingerprint"] = before["fingerprint"];
+                change();
+                request["mode"] = "apply";
+                Assert(host.RunVesselAdmin(request).ContainsKey("error") && !db.Vessels[id].IsStored, "stale links accepted");
+                request["mode"] = "preview";
+            }
+            byIndex.SupportVesselId = Guid.Empty;
+            db.Items[903] = new ItemRecord { ItemId = 903, VesselId = id, Placement = ItemPlacementKind.VesselDeck,
+                OwnerPlayerId = Guid.NewGuid() };
+            host.Checkpoints.WriteCheckpoint(db.CloneSnapshot(), host.Receipts.Snapshot());
+            db.Items[903].Placement = ItemPlacementKind.WorldShore;
+            db.Items[903].VesselId = Guid.Empty;
+            request["fingerprint"] = host.RunVesselAdmin(request)["fingerprint"];
+            db.Items[901] = new ItemRecord { ItemId = 901, VesselId = id, Placement = ItemPlacementKind.VesselDeck };
+            db.Items[902] = new ItemRecord { ItemId = 902, ParentItemId = 901, Placement = ItemPlacementKind.Container,
+                OwnerPlayerId = Guid.NewGuid() };
+            var blocked = host.RunVesselAdmin(request);
+            Assert(((string[])blocked["blocked"]).Contains("foreign"), "nested foreign cargo must block");
+            db.Items[902].OwnerPlayerId = owner;
+            request["mode"] = "apply";
+            Assert(host.RunVesselAdmin(request).ContainsKey("error"), "stale preview accepted");
+            request["mode"] = "preview";
+            var preview = host.RunVesselAdmin(request);
+            Assert((int)preview["items"] == 2, "nested cargo missing");
+            request["fingerprint"] = preview["fingerprint"];
+            request["mode"] = "apply";
+            Assert(host.RunVesselAdmin(request).ContainsKey("applied"), "quarantine failed");
+            Assert(passenger.SupportVesselId == other && passenger.SupportKind == SupportAnchorKind.Vessel &&
+                byId.SupportKind == SupportAnchorKind.Shore && byIndex.SupportKind == SupportAnchorKind.Shore, "wrong passenger moved");
+            Assert(db.Vessels[other].Moorings.Count == 0 && db.Vessels[id].Moorings.Count == 0, "mooring left behind");
+            ulong op = db.LastOperationId;
+            Assert(host.RunVesselAdmin(request).ContainsKey("applied") && db.LastOperationId == op, "duplicate WAL");
+            Assert(!host.Economy.RestoreStoredVesselsForPlayer(owner, 1, out _), "automatic release");
+        }
+        finally { host.SimulateCrashDispose(); }
+
+        var bytes = File.ReadAllBytes(Path.Combine(world, "current.manifest"));
+        request["mode"] = "preview";
+        request["action"] = "restore";
+        request["port"] = 2L;
+        var read = WorldServerHost.OfflineVesselAdmin(world, cfg, request);
+        Assert(read.ContainsKey("fingerprint") && File.ReadAllBytes(Path.Combine(world, "current.manifest")).SequenceEqual(bytes),
+            "read-only WAL replay failed or changed checkpoint");
+        request["fingerprint"] = read["fingerprint"];
+        request["operationId"] = Guid.NewGuid().ToString("N");
+        request["mode"] = "apply";
+        var result = WorldServerHost.OfflineVesselAdmin(world, cfg, request);
+        Assert(result.ContainsKey("applied"), "offline restore failed " + SimpleJson.SerializeObject(result, false) + SimpleJson.SerializeObject(read, false));
+        var transport = new CapturingTransport();
+        using var reloaded = new WorldServerHost(world, transport, cfg);
+        Assert(reloaded.Database.Items[903].Placement == ItemPlacementKind.WorldShore &&
+            reloaded.Database.Items[903].VesselId == Guid.Empty, "WAL replay hid cargo moved ashore");
+        var restored = reloaded.Database.Vessels[id];
+        Assert(!restored.IsStored && reloaded.Database.Items[902].ParentItemId == 901, "lost vessel or cargo");
+        foreach (var action in new[] { "repair", "drain", "level", "recover", "trash" })
+        {
+            request["action"] = action;
+            request["mode"] = "preview";
+            request["fingerprint"] = reloaded.RunVesselAdmin(request)["fingerprint"];
+            request["operationId"] = Guid.NewGuid().ToString("N");
+            request["mode"] = "apply";
+            Assert(reloaded.RunVesselAdmin(request).ContainsKey("applied"), action);
+        }
+        Assert(restored.StorageKind == 3 && restored.WaterLevel == 0 && restored.HullDamage == 0, "trash or repair failed");
+        reloaded.Database.Items[900] = new ItemRecord { ItemId = 900, ParentItemId = 902,
+            ExtraValues = new float[] { 1, 2, 3, 4, 5 }, Placement = ItemPlacementKind.Container, ItemRevision = 42, SceneKey = "inv:105", LocalPos = new Vector3(1,2,3) };
+        reloaded.OnPeerConnected(1, "localhost");
+        var sessions = (Dictionary<uint, WorldClientSession>)typeof(WorldServerHost)
+            .GetField("_sessionsById", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(reloaded);
+        var byNet = (Dictionary<uint, WorldClientSession>)typeof(WorldServerHost)
+            .GetField("_sessionsByNetId", BindingFlags.NonPublic | BindingFlags.Instance).GetValue(reloaded);
+        sessions[1].Stage = PeerJoinStage.WaitingCatchUpAck;
+        sessions[1].NetId = 1;
+        sessions[1].Routing.RealPos = reloaded.Database.FindHarbourAnchoragePose(0);
+        byNet[1] = sessions[1];
+        request["mode"] = "preview";
+        request["action"] = "restore";
+        request["operationId"] = Guid.NewGuid().ToString("N");
+        request["fingerprint"] = reloaded.RunVesselAdmin(request)["fingerprint"];
+        request["mode"] = "apply";
+        Assert(reloaded.RunVesselAdmin(request).ContainsKey("applied"), "online restore");
+        var spawns = transport.Sent.Select(p => p.Msg).OfType<SpawnObjectMsg>().ToArray();
+        Assert(spawns.Select(s => s.InstanceId).SequenceEqual(new[] {901,902,900}) && spawns[1].CrateId == 901,
+            "restore must deliver parents before children");
+        var wire = new NetDataWriter();
+        spawns[2].Serialize(wire);
+        var child = (SpawnObjectMsg)Protocol.ReadBody(MsgType.SpawnObject, new NetDataReader(wire.CopyData()));
+        Assert(child.IsSnapshot && child.IsBaselineItem && child.BoatIndex == 1111 && child.CrateId == 902 &&
+            child.Extras.SequenceEqual(new float[] { 1, 2, 3, 4, 5 }) && child.CargoPort == 5 && child.Revision == 42 && child.Pos.z == 3, "lost nested state on wire");
     }
 
     private static void TestCheckpointFallback(string tempRoot)

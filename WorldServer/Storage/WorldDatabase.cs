@@ -14,7 +14,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class WorldDatabase
     {
-        public const int CurrentSchemaVersion = 5;
+        public const int CurrentSchemaVersion = 6;
         public const ushort FirstClonedBoatIndex = 1000;
         public const ushort ClonedBoatIndexStride = 10;
         private const string HousesSidecarKey = "world_houses";
@@ -992,15 +992,14 @@ namespace SailwindCoop.WorldServer
             {
                 if (cur.Placement == ItemPlacementKind.PlayerHand || cur.Placement == ItemPlacementKind.PlayerBelt)
                     return false;
-                if (cur.VesselId != Guid.Empty && Vessels.TryGetValue(cur.VesselId, out VesselRecord vr) && vr != null && vr.IsStored)
-                    return true;
-                if ((cur.Placement == ItemPlacementKind.Container || cur.Placement == ItemPlacementKind.Fixture) && cur.ParentItemId != 0 &&
-                    Items.TryGetValue(cur.ParentItemId, out ItemRecord parent))
+                // A nested item's cached vessel can predate the last move of its container.
+                if (cur.ParentItemId != 0 && Items.TryGetValue(cur.ParentItemId, out ItemRecord parent))
                 {
                     cur = parent;
                     continue;
                 }
-                break;
+                return cur.Placement != ItemPlacementKind.WorldShore &&
+                    cur.VesselId != Guid.Empty && Vessels.TryGetValue(cur.VesselId, out VesselRecord vr) && vr != null && vr.IsStored;
             }
             return false;
         }
@@ -1053,7 +1052,7 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x57535435u); // "WST5"
+                bw.Write(0x57535436u); // "WST6"
                 bw.Write(SchemaVersion);
                 bw.Write(WorldId ?? "");
                 bw.Write(ServerTick);
@@ -1071,7 +1070,14 @@ namespace SailwindCoop.WorldServer
                     return cmp != 0 ? cmp : a.VesselId.CompareTo(b.VesselId);
                 });
                 bw.Write(vessels.Count);
-                for (int i = 0; i < vessels.Count; i++) WriteVessel(bw, vessels[i], CurrentSchemaVersion);
+                foreach (var vessel in vessels)
+                {
+                    WriteVessel(bw, vessel, CurrentSchemaVersion);
+                    // Storage metadata stays out of the Protocol 142 join manifest.
+                    bw.Write(vessel.StorageKind);
+                    bw.Write(vessel.StorageNote ?? "");
+                    bw.Write(vessel.AdminOperation ?? "");
+                }
 
                 var items = new List<ItemRecord>(Items.Values);
                 items.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
@@ -1089,6 +1095,21 @@ namespace SailwindCoop.WorldServer
                     bw.Write(val.Length);
                     if (val.Length > 0) bw.Write(val);
                 }
+                // Optional WST6 trailer. Existing saves end after sidecars, and the
+                // shared vessel codec also serves Protocol 142 and must stay unchanged.
+                int restoredCount = 0;
+                foreach (var vessel in vessels)
+                    if (vessel.LastManualRestoreUtcMs > 0) restoredCount++;
+                if (restoredCount > 0)
+                {
+                    bw.Write(restoredCount);
+                    foreach (var vessel in vessels)
+                    {
+                        if (vessel.LastManualRestoreUtcMs <= 0) continue;
+                        WriteGuid(bw, vessel.VesselId);
+                        bw.Write(vessel.LastManualRestoreUtcMs);
+                    }
+                }
                 return ms.ToArray();
             }
         }
@@ -1105,6 +1126,7 @@ namespace SailwindCoop.WorldServer
                 else if (magic == 0x57535433u) formatVersion = 3;
                 else if (magic == 0x57535434u) formatVersion = 4;
                 else if (magic == 0x57535435u) formatVersion = 5;
+                else if (magic == 0x57535436u) formatVersion = 6;
                 else throw new InvalidDataException("Invalid world-state.bin magic.");
                 SchemaVersion = br.ReadInt32();
                 WorldId = br.ReadString();
@@ -1123,6 +1145,14 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < vCount; i++)
                 {
                     var v = ReadVessel(br, formatVersion);
+                    if (formatVersion >= 6)
+                    {
+                        byte kind = br.ReadByte();
+                        if (kind > 3 || v.IsStored != (kind != 0)) throw new InvalidDataException("Invalid vessel storage state");
+                        v.StorageKind = kind;
+                        v.StorageNote = br.ReadString();
+                        v.AdminOperation = br.ReadString();
+                    }
                     Vessels[v.VesselId] = v;
                     VesselByBoatIndex[v.BoatIndex] = v.VesselId;
                 }
@@ -1142,6 +1172,20 @@ namespace SailwindCoop.WorldServer
                     string key = br.ReadString();
                     byte[] blob = ReadCheckedBytes(br, 16 * 1024 * 1024);
                     Sidecars[key] = blob;
+                }
+                if (formatVersion == 6 && ms.Position < ms.Length)
+                {
+                    int restoredCount = ReadCheckedCount(br, vCount, 24);
+                    for (int i = 0; i < restoredCount; i++)
+                    {
+                        Guid id = ReadGuid(br);
+                        long restoredAt = br.ReadInt64();
+                        if (!Vessels.TryGetValue(id, out var vessel) || restoredAt <= 0 || vessel.LastManualRestoreUtcMs != 0)
+                            throw new InvalidDataException("Invalid manual vessel restore timestamp.");
+                        vessel.LastManualRestoreUtcMs = restoredAt;
+                    }
+                    if (ms.Position != ms.Length)
+                        throw new InvalidDataException("Unexpected trailing bytes after WST6 manual restore section.");
                 }
                 RestoreSpawnSidecar();
                 RestoreHousesSidecar();

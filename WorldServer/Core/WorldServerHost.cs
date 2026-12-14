@@ -133,7 +133,7 @@ namespace SailwindCoop.WorldServer
     /// Shared authoritative server kernel run both by Dedicated SailwindCoop.Server (.NET 10)
     /// and EmbeddedWorldServer inside PeerHost (net46). Holds 0 Unity scene/GPU dependencies.
     /// </summary>
-    public sealed class WorldServerHost : IDisposable
+    public sealed partial class WorldServerHost : IDisposable
     {
         public const ushort BubbleRelayExcludeSenderSubType = 0x5201;
 
@@ -560,6 +560,7 @@ namespace SailwindCoop.WorldServer
                 {
                     Checkpoints.EnsureTemplate();
                     Database = loadedDb;
+                    if (loadedManifest.SchemaVersion < 6) BackupBeforeUpgrade(_worldDir);
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
                     WorldBootstrapOrigin = "checkpoint-gen-" + loadedManifest.Generation;
@@ -687,6 +688,11 @@ namespace SailwindCoop.WorldServer
                 foreach (var item in Database.Items.Values)
                     if (item.MissionIndex >= 0) _liveMissionCargoItemIds.Add(item.ItemId);
                 LoadUnlockedOnsenSidecar();
+                if (loadedManifest != null && loadedManifest.SchemaVersion < 6)
+                {
+                    // Both manifest pointers must use v6 before accepting any new administrative mutations.
+                    WriteAndPruneCheckpoint(adminBaseline: true);
+                }
                 if (!offlineMaintenanceMode)
                 {
                     long nowWallMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -1425,6 +1431,13 @@ namespace SailwindCoop.WorldServer
                         session.Stage = PeerJoinStage.Playing;
                         session.Routing.IsPlaying = true;
                         session.JoinedPlayingAtMs = logicNowMs;
+                        // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
+                        foreach (var stored in Database.Vessels.Values)
+                            if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                                    new VesselLifecycleStateMsg { Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                                        BoatIndex = stored.BoatIndex, VesselId = stored.VesselId, OwnerCrewId = stored.OwnerCrewId,
+                                        ErrorReason = "stored", Succeeded = true });
                         StepClustering(logicNowMs, forceRun: true);
                         EmitLog("Player \"" + SanitizeForLog(session.PlayerName) + "\" joined the world (NetId=" + session.NetId +
                             ", Bubble=" + session.Routing.BubbleId +
@@ -1487,8 +1500,13 @@ namespace SailwindCoop.WorldServer
                     break;
 
                 case VesselHandoverSnapshotMsg hSnap:
+                    if (!Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
+                        (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation))
+                        break;
                     if (Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
                     {
+                        // The same snapshot is forwarded to the next leader.
+                        hSnap.Moorings = FilterStoredMoorings(hSnap.Moorings);
                         ApplyHandoverSnapshotToDb(hSnap);
                         if (_sessionsByNetId.TryGetValue(nextLeaderNetId, out WorldClientSession leaderSess))
                         {
@@ -1527,6 +1545,10 @@ namespace SailwindCoop.WorldServer
                 case PlayerStateMsg pState:
                     if (session.Stage != PeerJoinStage.Playing) break;
                     if (!IsFinite(pState.Pos) || !IsFinite(pState.Rot) || !IsFinite(pState.Vel))
+                        break;
+                    // A late boat-local pose must neither reattach a player nor reach peers.
+                    if (pState.Frame == CoordFrame.Boat &&
+                        (!Database.TryGetVesselByBoatIndex(pState.BoatIndex, out var support) || support.IsStored))
                         break;
                     pState.NetId = session.NetId;
                     UpdatePlayerPoseFromState(session, pState);
@@ -3548,7 +3570,7 @@ namespace SailwindCoop.WorldServer
         {
             if (rec == null || bubble == null)
                 return rec == null;
-            if (rec.Placement == ItemPlacementKind.Tombstone)
+            if (rec.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(rec))
                 return false;
             ItemRecord cur = rec;
             var visited = new HashSet<uint>();
@@ -3645,7 +3667,8 @@ namespace SailwindCoop.WorldServer
 
         private void PublishItemUpdate(INetMessage message)
         {
-            foreach (var peer in _sessionsById.Values)
+            // Catch-up overflow can disconnect a peer during enumeration.
+            foreach (var peer in new List<WorldClientSession>(_sessionsById.Values))
             {
                 if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
                     _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, message);
@@ -3723,7 +3746,7 @@ namespace SailwindCoop.WorldServer
                         Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = state.Pos, Rot = state.Rot,
                         HolderNetId = state.HolderNetId, InventorySlot = state.InventorySlot, CrateId = state.CrateId,
                         CargoPort = state.CargoPort, Health = state.Health, Amount = state.Amount, Nailed = state.Nailed,
-                        Revision = state.Revision, Extras = state.Extras,
+                        Revision = state.Revision, Extras = state.Extras, Details = state.Details,
                     };
                     if (!HandleBubbleLeaderSpawnObject(bubble, leader, spawn, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) ||
                         !Database.Items.TryGetValue((uint)state.InstanceId, out output)) continue;
@@ -3732,12 +3755,68 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Live messages carry ItemDetails. Persist the layout used by SaveablePrefab.PrepareSaveData.
+        private static void SaveItemDetails(ItemRecord item, ItemDetails details)
+        {
+            if (details == null) return;
+            var extra = item.ExtraValues;
+            if (details.RecipeKind == 1)
+            {
+                if (!IsFinite(details.Water) || !IsFinite(details.Energy) || !IsFinite(details.UncookedEnergy) ||
+                    !IsFinite(details.SoupSpoiled) || !IsFinite(details.SoupSalted) ||
+                    !IsFinite(details.Vitamins) || !IsFinite(details.Protein)) return;
+                item.Health = details.Water;
+                item.Amount = details.Energy;
+                extra[0] = details.UncookedEnergy;
+                extra[1] = details.SoupSpoiled;
+                extra[2] = details.SoupSalted;
+                extra[3] = details.Vitamins;
+                extra[4] = details.Protein;
+            }
+            else if (details.RecipeKind == 2)
+            {
+                if (!IsFinite(details.Water) || !IsFinite(details.TeaAmount) || !IsFinite(details.CookedTeaAmount)) return;
+                item.Health = details.Water;
+                item.Amount = details.TeaType;
+                extra[0] = details.TeaAmount;
+                extra[1] = details.CookedTeaAmount;
+            }
+            else if (details.HasFood && IsFinite(details.Dried) && IsFinite(details.Smoked) &&
+                IsFinite(details.Salted) && IsFinite(details.Spoiled))
+            {
+                extra[0] = details.Dried;
+                extra[1] = details.Smoked;
+                extra[2] = details.Salted;
+                extra[3] = details.Spoiled;
+            }
+        }
+
+        private bool CanPlaceInCrate(ActiveBubble bubble, int instanceId, int crateId)
+        {
+            if (crateId <= 0) return true;
+            if (!Database.Items.TryGetValue((uint)crateId, out var parent) || !IsItemInBubbleScope(parent, bubble))
+                return false;
+            // Keep the entire chain within the eight records understood by bootstrap.
+            for (int depth = 1; depth < 8 && parent != null; depth++)
+            {
+                if (parent.ItemId == (uint)instanceId || parent.Placement == ItemPlacementKind.Tombstone) return false;
+                if (parent.ParentItemId == 0) return true;
+                if (!Database.Items.TryGetValue(parent.ParentItemId, out parent)) return false;
+            }
+            return false;
+        }
+
         private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs)
         {
             if (sp == null)
                 return false;
-            if (sp.Kind != (byte)NetObjKind.Item || sp.IsSnapshot || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
+            if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
                 return true;
+            if (!CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
+            if (Database.Items.TryGetValue((uint)sp.InstanceId, out var existing) &&
+                (Math.Max(1u, sp.Revision) < existing.ItemRevision || Database.IsItemAnchoredToStoredVessel(existing)))
+                return false;
+            if (sp.IsSnapshot) return true;
             if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))
                 return false;
             bool hasBoatIndex = sp.BoatIndex != 0 && sp.BoatIndex != ushort.MaxValue;
@@ -3755,7 +3834,7 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             uint iid = unchecked((uint)sp.InstanceId);
-            if (Database.Items.TryGetValue(iid, out ItemRecord existing) && existing != null)
+            if (existing != null)
             {
                 if (existing.Placement == ItemPlacementKind.Tombstone)
                     return true;
@@ -3869,6 +3948,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < 5 && i < sp.Extras.Length; i++)
                     rec.ExtraValues[i] = sp.Extras[i];
             }
+            SaveItemDetails(rec, sp.Details);
 
             if (rec.MissionIndex >= 0)
                 _liveMissionCargoItemIds.Add(iid);
@@ -3917,9 +3997,10 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             uint iid = unchecked((uint)st.InstanceId);
+            if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
             if (!Database.Items.TryGetValue(iid, out ItemRecord rec) || rec == null)
                 return true;
-            if (rec.Placement == ItemPlacementKind.Tombstone)
+            if (rec.Placement == ItemPlacementKind.Tombstone || Math.Max(1u, st.Revision) < rec.ItemRevision)
                 return false;
             if (!IsItemInBubbleScope(rec, stateBubble))
                 return false;
@@ -3941,6 +4022,7 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < 5 && i < st.Extras.Length; i++)
                     rec.ExtraValues[i] = st.Extras[i];
             }
+            SaveItemDetails(rec, st.Details);
 
             // Convert hull-local wire poses (CoordFrame.Boat) to canonical body-local coordinates
             // before persisting into ItemRecord.
@@ -5618,13 +5700,9 @@ namespace SailwindCoop.WorldServer
                 vr.Oakum = dto.Damage.Oakum;
                 vr.LastCheckpointTick = cp.Tick;
                 vr.Moorings.Clear();
-                if (dto.Moorings != null)
-                {
-                    for (int m = 0; m < dto.Moorings.Length; m++)
-                        vr.Moorings.Add(dto.Moorings[m]);
-                }
+                vr.Moorings.AddRange(FilterStoredMoorings(dto.Moorings));
                 if (vr.NeedsInitialDockMooring &&
-                    ((dto.Moorings != null && dto.Moorings.Length > 0) ||
+                    (vr.Moorings.Count > 0 ||
                      dto.Anchor.Set ||
                      dto.LinearVel.sqrMagnitude > 1.0f))
                 {
@@ -5639,7 +5717,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 if (!Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) ||
                     ir == null ||
-                    ir.Placement == ItemPlacementKind.Tombstone ||
+                    ir.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(ir) ||
                     ir.Placement == ItemPlacementKind.PlayerBelt ||
                     ir.Placement == ItemPlacementKind.PlayerHand ||
                     si.ItemRevision < ir.ItemRevision)
@@ -5696,7 +5774,7 @@ namespace SailwindCoop.WorldServer
                 !AreMooringsFinite(snap.Moorings) ||
                 !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
                 return;
-            if (vr.IsStored || snap.Tick < vr.LastCheckpointTick)
+            if (vr.IsStored || CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || snap.Tick < vr.LastCheckpointTick)
                 return;
 
             vr.RealPos = snap.RealPos;
@@ -7036,6 +7114,7 @@ namespace SailwindCoop.WorldServer
                             latestOwnerActivityMs = mpr.LastSeenUtcMs;
                     }
                 }
+                latestOwnerActivityMs = Math.Max(latestOwnerActivityMs, v.LastManualRestoreUtcMs);
                 if (anyCrewMemberOnline || latestOwnerActivityMs <= 0L || wallNowMs - latestOwnerActivityMs < thresholdMs)
                     continue;
 
@@ -7471,6 +7550,7 @@ namespace SailwindCoop.WorldServer
             }
             RefreshPrimaryEconomyAuthority();
             EmitPrewarmNotifications(step);
+            FlushPendingRestoredVesselItems();
             return step;
         }
 
@@ -7896,6 +7976,14 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < values.Length; i++)
                 if (!IsFinite(values[i])) return false;
             return true;
+        }
+
+        private MooringLinkDto[] FilterStoredMoorings(MooringLinkDto[] links)
+        {
+            if (links == null || links.Length == 0) return Array.Empty<MooringLinkDto>();
+            bool Stored(MooringLinkDto link) => link.IsVesselTarget &&
+                Database.TryGetVesselByBoatIndex(link.TargetBoatIndex, out var target) && target.IsStored;
+            return Array.Exists(links, Stored) ? Array.FindAll(links, link => !Stored(link)) : links;
         }
 
         private static bool AreMooringsFinite(MooringLinkDto[] moorings)
@@ -8383,11 +8471,15 @@ namespace SailwindCoop.WorldServer
             WriteAndPruneCheckpoint();
         }
 
-        private GenerationManifest WriteAndPruneCheckpoint()
+        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false)
         {
             ModApi?.PruneOrphanedState(Database);
             ModApi?.SaveToSidecar(Database);
-            GenerationManifest manifest = Checkpoints.WriteCheckpoint(Database.CloneSnapshot(), Receipts.Snapshot());
+            var snapshot = Database.CloneSnapshot();
+            var receipts = Receipts.Snapshot();
+            GenerationManifest manifest = adminBaseline
+                ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
+                : Checkpoints.WriteCheckpoint(snapshot, receipts);
             if (Config.CheckpointKeepGenerations > 0)
             {
                 Checkpoints.PruneOldGenerations(Config.CheckpointKeepGenerations, out ulong minRetainedOpId);
@@ -8453,7 +8545,7 @@ namespace SailwindCoop.WorldServer
                 BuildLoadedServerPluginsStatus());
         }
 
-        public static Dictionary<string, object> InspectWorldOfflineObject(string worldDir, ServerConfig cfg, string serverVersion)
+        public static Dictionary<string, object> InspectWorldOfflineObject(string worldDir, ServerConfig cfg, string serverVersion, Dictionary<string, object> inspection = null)
         {
             if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
             {
@@ -8515,6 +8607,7 @@ namespace SailwindCoop.WorldServer
                 };
             }
 
+            if (inspection != null) return VesselAdmin(loadedDb, null, inspection);
             foreach (PlayerRecord pr in loadedDb.Players.Values)
             {
                 if (pr != null)
@@ -8859,6 +8952,7 @@ namespace SailwindCoop.WorldServer
                     { "ownerCrewName", vOwnerCrewName },
                     { "needsInitialDockMooring", v.NeedsInitialDockMooring },
                     { "isStored", v.IsStored },
+                    { "storageKind", (int)v.StorageKind },
                     { "simState", v.SimState.ToString() },
                     { "bubbleId", v.AssignedBubbleId },
                     { "x", v.RealPos.x },
@@ -8937,6 +9031,7 @@ namespace SailwindCoop.WorldServer
                 { "state", resolvedState },
                 { "version", serverVersion ?? "" },
                 { "protocolVersion", Protocol.Version },
+                { "vesselAdminVersion", 1 },
                 { "boundPort", actualPort },
                 { "bindAddress", config.BindAddress ?? "0.0.0.0" },
                 { "publicEndpoint", config.PublicEndpoint ?? "" },
@@ -9888,7 +9983,7 @@ namespace SailwindCoop.WorldServer
                     var result = new List<ItemWorldSnapshot>(_host.Database.Items.Count);
                     foreach (ItemRecord ir in _host.Database.Items.Values)
                     {
-                        if (ir == null || ir.ItemId == 0u) continue;
+                        if (ir == null || ir.ItemId == 0u || _host.Database.IsItemAnchoredToStoredVessel(ir)) continue;
                         ItemWorldSnapshot snap = BuildItemSnapshot(ir, out bool effectivelyTombstoned, out _);
                         if (!includeTombstones && effectivelyTombstoned) continue;
                         result.Add(snap);
@@ -9926,7 +10021,8 @@ namespace SailwindCoop.WorldServer
                     var result = new List<ItemWorldSnapshot>();
                     foreach (ItemRecord ir in _host.Database.Items.Values)
                     {
-                        if (ir == null || ir.ItemId == 0u || ir.Placement == ItemPlacementKind.Tombstone) continue;
+                        if (ir == null || ir.ItemId == 0u || ir.Placement == ItemPlacementKind.Tombstone ||
+                            _host.Database.IsItemAnchoredToStoredVessel(ir)) continue;
                         ItemWorldSnapshot snap = BuildItemSnapshot(ir, out bool effectivelyTombstoned, out bool hadInvalidCoords);
                         if (effectivelyTombstoned) continue;
                         if (snap.HolderPlayerId == playerId)
@@ -10047,6 +10143,11 @@ namespace SailwindCoop.WorldServer
                             if (cur.VesselId != Guid.Empty &&
                                 _host.Database.Vessels.TryGetValue(cur.VesselId, out VesselRecord vr) && vr != null)
                             {
+                                if (vr.IsStored)
+                                {
+                                    effectivelyTombstoned = true;
+                                    break;
+                                }
                                 effectiveVesselId = vr.VesselId;
                                 effectiveBoatIdx = vr.BoatIndex;
                                 if (TryTransformVesselLocal(vr, cur.LocalPos, out Vector3 candidate))
@@ -10090,6 +10191,11 @@ namespace SailwindCoop.WorldServer
                                 if (cur.VesselId != Guid.Empty &&
                                     _host.Database.Vessels.TryGetValue(cur.VesselId, out VesselRecord fvr) && fvr != null)
                                 {
+                                    if (fvr.IsStored)
+                                    {
+                                        effectivelyTombstoned = true;
+                                        break;
+                                    }
                                     effectiveVesselId = fvr.VesselId;
                                     effectiveBoatIdx = fvr.BoatIndex;
                                     if (TryTransformVesselLocal(fvr, cur.LocalPos, out Vector3 candidate))

@@ -8,6 +8,53 @@ namespace SailwindCoop.Sync
 {
     internal static partial class ItemComponents
     {
+        // SaveablePrefab.Load also registers the object and moves it. Restore only its
+        // saved component fields on objects already bound by ItemSync.
+        internal static void RestoreSavedValues(ShipItem item, SailwindCoop.WorldServer.ItemRecord record)
+        {
+            var extra = record.ExtraValues;
+            if (item == null || extra == null || extra.Length < 5) return;
+            var food = item.GetComponent<FoodState>();
+            if (food != null)
+            {
+                food.dried = extra[0];
+                food.smoked = extra[1];
+                food.salted = extra[2];
+                food.spoiled = extra[3];
+                try { FoodLookText?.Invoke(food, null); }
+                catch (Exception e) { Plugin.Logger.LogWarning("[ItemSync] Refresh restored food: " + e.Message); }
+            }
+            bool refreshLook = false;
+            if (item is ShipItemSoup soup)
+            {
+                soup.currentWater = record.Health;
+                soup.currentEnergy = record.Amount;
+                soup.currentUncookedEnergy = extra[0];
+                soup.currentSpoiled = extra[1];
+                soup.currentSalted = extra[2];
+                soup.currentVitamins = extra[3];
+                soup.currentProtein = extra[4];
+                refreshLook = true;
+            }
+            if (item is ShipItemKettle kettle)
+            {
+                kettle.currentWater = record.Health;
+                kettle.currentTeaType = (LiquidType)record.Amount;
+                kettle.currentTeaAmount = extra[0];
+                kettle.currentCookedTeaAmount = extra[1];
+                refreshLook = true;
+            }
+            if (refreshLook)
+            {
+                try { item.UpdateLookText(); } catch { }
+                if (item.itemRigidbodyC != null)
+                {
+                    try { item.itemRigidbodyC.UpdateMass(); }
+                    catch (NullReferenceException) { }
+                }
+            }
+        }
+
         private static readonly Dictionary<Type, Dictionary<string, FieldInfo>> Fields = new Dictionary<Type, Dictionary<string, FieldInfo>>();
         private static readonly Dictionary<ShipItem, ItemDetails> Pending = new Dictionary<ShipItem, ItemDetails>();
         private static readonly MethodInfo FoodLookText = typeof(FoodState).GetMethod("UpdateLookText", BindingFlags.Instance | BindingFlags.NonPublic);

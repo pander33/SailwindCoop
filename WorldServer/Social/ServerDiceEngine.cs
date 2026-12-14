@@ -44,6 +44,14 @@ namespace SailwindCoop.WorldServer
         }
 
         private readonly object _diceLock = new object();
+        internal bool HasTableOn(ushort boat)
+        {
+            lock (_diceLock)
+                foreach (var t in _tables.Values)
+                    if (t.BoatIndex == boat && t.Game.Phase != DicePhase.Removed) return true;
+            return false;
+        }
+
         private readonly Dictionary<uint, TableSession> _tables = new Dictionary<uint, TableSession>();
         private readonly HashSet<uint> _removedTableIds = new HashSet<uint>();
         private readonly EconomyEngine _economy;
