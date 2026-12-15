@@ -32,6 +32,9 @@ namespace SailwindCoop.Sync
         public bool IsTombstoned(uint itemId)
             => _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && e.IsTombstone;
 
+        public bool IsLive(uint itemId)
+            => itemId != 0u && _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && !e.IsTombstone;
+
         /// <summary>
         /// Accepts an incoming item snapshot if its revision is newer (or equal on initial/explicit restore)
         /// and the item is not tombstoned.

@@ -586,8 +586,9 @@ namespace SailwindCoop.Sync
             MoveProxyToItem(item, kinematic: false, vel);
             if (Instance != null && Instance._byItem.TryGetValue(item, out var entry))
             {
+                entry.WasActive = true;
                 entry.HostMoving = true;
-                entry.HostMovingUntil = Time.time + 0.25f;
+                entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.25f);
                 Instance.InvalidateLooseCache();
             }
             LogItemTransition("after free " + reason, item);
@@ -779,6 +780,13 @@ namespace SailwindCoop.Sync
                     ReleaseAt = Time.time + 0.15f,
                     Reason = reason,
                 });
+                if (_byItem.TryGetValue(item, out var entry))
+                {
+                    entry.WasActive = true;
+                    entry.HostMoving = true;
+                    entry.HostMovingUntil = Mathf.Max(entry.HostMovingUntil, Time.time + 0.40f);
+                    InvalidateLooseCache();
+                }
             }
             LogItemTransition("after pending-free " + reason, item);
         }

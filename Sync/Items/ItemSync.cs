@@ -428,6 +428,8 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                _pendingManifestPeers.Clear();
+                _pendingDedicatedManifest = false;
                 _pendingDynamic.Clear();
                 _hostHeldFromBelt.Clear();
                 for (int i = 0; i < _items.Count; i++)
@@ -444,6 +446,8 @@ namespace SailwindCoop.Sync
         private readonly List<ShipItem> _poseScratch = new List<ShipItem>();
         private readonly List<PendingDynamicRelease> _pendingDynamic = new List<PendingDynamicRelease>();
         private readonly HashSet<ShipItem> _suppressNextDrop = new HashSet<ShipItem>();
+        private readonly HashSet<LiteNetLib.NetPeer> _pendingManifestPeers = new HashSet<LiteNetLib.NetPeer>();
+        private bool _pendingDedicatedManifest;
 
         // Client: host item ids we've "claimed" into our own belt. When the host's despawn (from our claim
         // request) echoes back, we keep the local item (it's now player-local) instead of destroying it.
@@ -853,6 +857,8 @@ namespace SailwindCoop.Sync
             _hostIds.Clear();
             _pendingSpawns.Clear();
             _pendingSpawnScratch.Clear();
+            _pendingManifestPeers.Clear();
+            _pendingDedicatedManifest = false;
             _nextPendingSpawnCheck = 0f;
             _pendingStates.Clear();
             _pendingStateBuffer.Clear();
@@ -1529,6 +1535,7 @@ namespace SailwindCoop.Sync
             TickPuppetsAwaitingStart();
 
             if (!isLeader) return;
+            FlushDeferredManifests();
             RetryCrateRequests();
             SendCancelledCrateResults();
             ProcessPendingDynamic();
@@ -2720,6 +2727,8 @@ namespace SailwindCoop.Sync
             ClearOperations();
             PreserveHostIdsForOfflineRejoin();
             _hostIds.Clear();
+            _pendingManifestPeers.Clear();
+            _pendingDedicatedManifest = false;
             _restoringItems.Clear();
             _tombstones.Clear();
             _pendingStates.Clear();

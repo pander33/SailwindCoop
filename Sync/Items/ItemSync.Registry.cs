@@ -340,6 +340,7 @@ namespace SailwindCoop.Sync
             if (!_baselineReady) return;
             RefreshItems(force: true);
             var leftovers = new List<ItemEntry>();
+            int protectedLedgerCount = 0;
             foreach (var e in _items)
             {
                 if (e.Item == null || _hostIds.Contains(e.InstanceId)) continue;
@@ -349,6 +350,14 @@ namespace SailwindCoop.Sync
                     _localClaimed.Contains(e.InstanceId) || _pendingClientItems.Contains(e.Item) ||
                     IsOperationCreated(e.Item) || e.Item == _pendingHeldItem || e.Item.held != null ||
                     _localHeld.ContainsKey(e.Item)) continue;
+                // On Dedicated, WorldServer's ItemLedger is the durable authority for live world items.
+                // Never let an empty/partial peer-leader manifest wipe items the server confirmed alive.
+                if (!_tombstones.Contains(e.InstanceId) && ItemDedicatedBridge.IsAuthoritativeLiveItem(e.InstanceId))
+                {
+                    _hostIds.Add(e.InstanceId);
+                    protectedLedgerCount++;
+                    continue;
+                }
                 leftovers.Add(e);
             }
             foreach (var e in leftovers)
@@ -368,7 +377,8 @@ namespace SailwindCoop.Sync
             int cached = !_hasLoadedWorldBaseline && _saveIdentity.Count == 0 ? RemoveCachedItemsNotShared() : 0;
             Plugin.Logger.LogInfo("[ItemSync] role=Client host manifest complete: " + _hostIds.Count +
                                   " host items, removed " + leftovers.Count + " local and " + cached +
-                                  " cached items the host does not have");
+                                  " cached items the host does not have" +
+                                  (protectedLedgerCount > 0 ? (" (protected " + protectedLedgerCount + " live ledger items)") : ""));
         }
 
         /// <summary>Client: drop every cached far-boat/house item whose id the host has not named.</summary>
@@ -1193,10 +1203,62 @@ namespace SailwindCoop.Sync
             RefreshItems(force: true);
         }
 
-        /// <summary>Host: send a SpawnObject for every replicated item so a freshly-ready client can match/spawn.</summary>
-        private void SendManifest(LiteNetLib.NetPeer peer)
+        private bool IsLeaderManifestReady()
+            => _baselineReady && GameState.playing && !GameState.currentlyLoading &&
+               Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true &&
+               (!SessionGateway.IsDedicatedActive || SessionGateway.IsDedicatedPlaying);
+
+        private void QueueDeferredManifest(LiteNetLib.NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleLeader(_net) || SessionGateway.SenderNetId(_net, peer) == 0) return;
+            if (SessionGateway.IsDedicatedActive)
+            {
+                _pendingDedicatedManifest = true;
+                return;
+            }
+            if (peer != null)
+                _pendingManifestPeers.Add(peer);
+        }
+
+        private void FlushDeferredManifests()
+        {
+            if (!_pendingDedicatedManifest && _pendingManifestPeers.Count == 0) return;
+            if (!SessionGateway.IsBubbleLeader(_net) || !IsLeaderManifestReady()) return;
+
+            RefreshItems(force: true);
+            if (!IsLeaderManifestReady()) return;
+
+            if (_pendingDedicatedManifest)
+            {
+                _pendingDedicatedManifest = false;
+                if (SessionGateway.IsDedicatedPlaying)
+                    SendManifest(null, allowDedicatedBroadcast: true);
+            }
+            if (_pendingManifestPeers.Count > 0)
+            {
+                var peers = new List<LiteNetLib.NetPeer>(_pendingManifestPeers);
+                _pendingManifestPeers.Clear();
+                for (int i = 0; i < peers.Count; i++)
+                {
+                    var peer = peers[i];
+                    if (peer == null || peer.ConnectionState != LiteNetLib.ConnectionState.Connected) continue;
+                    if (!_net.CanPeerExchangeItems(peer)) continue;
+                    SendManifest(peer);
+                }
+            }
+        }
+
+        /// <summary>Host: send a SpawnObject for every replicated item so a freshly-ready client can match/spawn.</summary>
+        private void SendManifest(LiteNetLib.NetPeer peer, bool allowDedicatedBroadcast = false)
+        {
+            if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (peer == null)
+            {
+                if (!allowDedicatedBroadcast || !SessionGateway.IsDedicatedPlaying) return;
+            }
+            else if (!allowDedicatedBroadcast && SessionGateway.SenderNetId(_net, peer) == 0)
+            {
+                return;
+            }
             int n = 0;
             foreach (var e in _items)
             {
@@ -1208,14 +1270,16 @@ namespace SailwindCoop.Sync
             foreach (int deadId in _tombstones)
             {
                 if (deadId <= 0) continue;
-                peer.Send(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = deadId },
-                          LiteNetLib.DeliveryMethod.ReliableOrdered);
+                var despawn = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = deadId };
+                if (peer == null) SessionGateway.Send(_net, despawn, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                else SessionGateway.Send(_net, peer, despawn, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 tombstonesSent++;
             }
             // Manifest end (InstanceId == 0, same sentinel idea as the ready ping): the client now knows
             // the whole host set and drops local items that are not in it.
-            SessionGateway.Send(_net, peer, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 0 },
-                      LiteNetLib.DeliveryMethod.ReliableOrdered);
+            var manifestEnd = new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 0 };
+            if (peer == null) SessionGateway.Send(_net, manifestEnd, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            else SessionGateway.Send(_net, peer, manifestEnd, LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[ItemSync] Item manifest sent: " + n + " items, " + tombstonesSent + " tombstones");
         }
 

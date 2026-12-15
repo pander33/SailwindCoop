@@ -222,7 +222,9 @@ namespace SailwindCoop.Sync
                         state.Vel = WorldToFrameAxes(state.Frame, state.BoatIndex, throwVelocity);
                 }
                 RecordHostSentPose(e, state, clearDeferredFar: true);
-                e.WasActive = false;
+                // Keep WasActive armed for dynamic free drops so the landed/water resting pose is
+                // always flushed via SendReliableSettle even if the fall finishes between stream ticks.
+                e.WasActive = !placedAttach && !item.nailed && !ItemComponents.InStove(item) && !IsHanging(item);
                 SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out drop(host) #" + e.Index + " '" + item.name + "'");
             }
@@ -257,6 +259,13 @@ namespace SailwindCoop.Sync
                 // Charts and dirt textures are not pushed here: the client asks for each map and each
                 // surface when it binds it, and pushing them as well sent every texture twice.
                 RefreshItems(force: true);
+                // Never answer with an empty/partial manifest while this leader is still loading or
+                // settling its own baseline; otherwise the member's PruneUnsharedItems wipes its world.
+                if (!IsLeaderManifestReady())
+                {
+                    QueueDeferredManifest(fromPeer);
+                    return;
+                }
                 SendManifest(fromPeer);
                 return;
             }
@@ -534,11 +543,12 @@ namespace SailwindCoop.Sync
                         // state tells the client it does not hang.
                         ClearStaleHangFlags(e.Item);
                         EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook occupied #" + e.Index);
+                        e.WasActive = false;
                         var freeState = BuildState(e, _net.Clock.ServerTick);
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
                         RecordHostSentPose(e, freeState, clearDeferredFar: true);
-                        e.WasActive = false;
+                        e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                         SessionGateway.Send(_net, freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         Remember("reject lamp-hook #" + e.Index + " hook=" + msg.CrateId + " occupied, actor=" + actor);
                         return;
@@ -575,11 +585,12 @@ namespace SailwindCoop.Sync
                                       FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
                         ClearStaleHangFlags(e.Item);
                         EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook missing #" + e.Index);
+                        e.WasActive = false;
                         var freeState = BuildState(e, _net.Clock.ServerTick);
                         freeState.HolderNetId = 0;
                         freeState.Attached = false;
                         RecordHostSentPose(e, freeState, clearDeferredFar: true);
-                        e.WasActive = false;
+                        e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                         SessionGateway.Send(_net, freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                     }
                     Remember("reject lamp-hook item=" + msg.InstanceId + " hook=" + msg.CrateId);
@@ -654,6 +665,9 @@ namespace SailwindCoop.Sync
                     ScheduleFreeDynamic(e.Item, msg.Frame, msg.Vel, "host delayed drop #" + e.Index);
                 else
                     EnterFreeDynamic(e.Item, msg.Frame, msg.Vel, "host drop #" + e.Index);
+                // Keep BuildState from reading a hand-to-drop history spike; WasActive is re-armed
+                // below after RecordHostSentPose for dynamic drops.
+                e.WasActive = false;
             }
             var state = BuildState(e, _net.Clock.ServerTick);
             if (msg.Action != ItemAction.Pose && msg.Action != ItemAction.State && state.HolderNetId == actor)
@@ -686,7 +700,8 @@ namespace SailwindCoop.Sync
             }
             bool reliableRelay = !(msg.Action == ItemAction.Pose && SessionGateway.CanSendUnreliable(_net));
             RecordHostSentPose(e, state, clearDeferredFar: reliableRelay);
-            if (msg.Action == ItemAction.Drop) e.WasActive = false;
+            if (msg.Action == ItemAction.Drop)
+                e.WasActive = !attachedDrop && !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
             // A holder's resting pose arrives reliably and is relayed the same way: no later packet would repair it.
             SessionGateway.Send(_net, state, reliableRelay
                 ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
@@ -937,6 +952,7 @@ namespace SailwindCoop.Sync
                     e.WasActive = false;
                     var releasedState = BuildState(e, _net.Clock.ServerTick);
                     RecordHostSentPose(e, releasedState, clearDeferredFar: true);
+                    e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                     SessionGateway.Send(_net, releasedState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                 }
                 released++;

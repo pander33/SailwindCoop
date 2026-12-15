@@ -82,5 +82,19 @@ namespace SailwindCoop.Sync
             if (instanceId > 0 && SessionGateway.IsDedicatedPlaying)
                 Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger?.MarkTombstone((uint)instanceId);
         }
+
+        /// <summary>
+        /// True when a Dedicated item is live (non-tombstoned) in the server-seeded
+        /// <see cref="ClientItemLedger"/>, so a peer leader's empty or partial manifest must not
+        /// prune it locally.
+        /// </summary>
+        public static bool ShouldProtectFromPrune(ClientItemLedger ledger, int instanceId)
+            => ledger != null && instanceId > 0 && ledger.IsLive((uint)instanceId);
+
+        public static bool IsAuthoritativeLiveItem(int instanceId)
+        {
+            if (!SessionGateway.IsDedicatedActive || instanceId <= 0) return false;
+            return ShouldProtectFromPrune(Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger, instanceId);
+        }
     }
 }

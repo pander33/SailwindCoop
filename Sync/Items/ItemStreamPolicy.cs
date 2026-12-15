@@ -257,6 +257,17 @@ namespace SailwindCoop.Sync
 
             if (wasActive || holderReleased)
             {
+                // Keep WasActive armed while still in the initial drop-grace window with sub-5 mm
+                // displacement (whether velocity is still zero pre-FixedUpdate or just starting to
+                // accelerate on frame 1), so a freshly dropped item never disarms at its mid-air
+                // release pose before falling and later missing its ocean/ground SendReliableSettle.
+                if (wasActive && !holderReleased && inDropGrace &&
+                    posDeltaSq <= FreeActivePosEpsSq && rotDeltaDeg <= 0.5f)
+                {
+                    nextWasActive = true;
+                    nextDeferredFar = false;
+                    return HostItemStreamAction.None;
+                }
                 nextWasActive = false;
                 nextDeferredFar = false;
                 return HostItemStreamAction.SendReliableSettle;

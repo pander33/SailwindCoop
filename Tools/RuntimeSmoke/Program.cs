@@ -2069,6 +2069,56 @@ internal static partial class Program
                     "non-buoyant sinking item accepted as floating");
                 Assert(!ItemStreamPolicy.IsClientCrestFloatCandidate(2, -1, true, 0, -1, false, false, false, true, 0f, false),
                     "player-held item accepted as floating");
+
+                // 9. Freshly dropped item with WasActive armed stays armed through pre-FixedUpdate zero-velocity drop grace,
+                //    then flushes reliable settle when landing in ocean even if horizontal drift < 35 cm
+                var dropPreGravity = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: true, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: true, deferredFarSync: false,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 1.0f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0f,
+                    out wasActive, out deferredFar);
+                Assert(dropPreGravity == HostItemStreamAction.None && wasActive && !deferredFar,
+                    "pre-gravity drop-grace tick prematurely disarmed WasActive");
+
+                var dropFrame1Accel = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: true, inDropGrace: true, isOceanFloating: false,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 0.066f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 0.002f * 0.002f, horizPosDeltaSq: 0f, rotDeltaDeg: 0f, velSq: 0.2f * 0.2f,
+                    out wasActive, out deferredFar);
+                Assert(dropFrame1Accel == HostItemStreamAction.None && wasActive && !deferredFar,
+                    "first accelerating frame (<5 mm) during drop grace prematurely disarmed WasActive");
+
+                var dropLandedInWater = ItemStreamPolicy.EvaluateHostTick(
+                    hostHeld: false, remoteHolderNetId: 0, inInventorySlot: false,
+                    isPhysicsMoving: false, inDropGrace: false, isOceanFloating: true,
+                    hasHostSentPose: true, wasActive: wasActive, deferredFarSync: deferredFar,
+                    farQuietDurationSec: 0f, sinceLastUnreliableSec: 1.0f,
+                    onOccupiedBoat: false, nearestPlayerDistSq: 4f,
+                    frame: 0, boatIndex: ushort.MaxValue, holder: 0, sentFrame: 0, sentBoatIndex: ushort.MaxValue, sentHolder: 0,
+                    posDeltaSq: 1.5f * 1.5f, horizPosDeltaSq: 0.15f * 0.15f, rotDeltaDeg: 10f, velSq: 0.0004f,
+                    out wasActive, out deferredFar);
+                Assert(dropLandedInWater == HostItemStreamAction.SendReliableSettle && !wasActive && !deferredFar,
+                    "dropped item landing vertically into water failed to emit reliable settle");
+
+                // 10. ClientItemLedger.IsLive protects live Dedicated ledger items and rejects tombstones/unknowns
+                var pruneLedger = new ClientItemLedger();
+                pruneLedger.TryAcceptSnapshot(101u, 1u, 0, 0u, isBaseline: true, explicitRestore: true);
+                pruneLedger.TryAcceptSnapshot(102u, 2u, 0, 0u, isBaseline: true, explicitRestore: true);
+                pruneLedger.MarkTombstone(102u, 3u);
+                Assert(pruneLedger.IsLive(101u), "live ledger item must be protected from peer manifest prune");
+                Assert(!pruneLedger.IsLive(102u), "tombstoned ledger item must not be protected from prune");
+                Assert(!pruneLedger.IsLive(999u), "unknown item must not be protected from prune");
+                Assert(!pruneLedger.IsLive(0u), "zero item id must not be live");
+                pruneLedger.TryAcceptSnapshot(102u, 4u, 0, 0u, isBaseline: true, explicitRestore: true);
+                Assert(pruneLedger.IsLive(102u), "explicitly restored ledger item must be protected from prune");
             });
             Test("ControlStreamPolicy filters gentle wave hinge oscillation while keeping inputs and occupancy crisp", () => {
                 bool hingesMoving = false;
@@ -2836,6 +2886,8 @@ internal static partial class Program
                 "ItemSync.SendHeldFromBelt must reuse _heldFromBeltScratch");
 
             var itemTick = items.Methods.Single(m => m.Name == "Tick");
+            Assert(itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "FlushDeferredManifests"),
+                "ItemSync.Tick must flush deferred manifests once leader baseline settles");
             Assert(itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "PeekWirePose") &&
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RecordHostSentPose") &&
                    itemTick.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
@@ -2843,6 +2895,36 @@ internal static partial class Program
                    itemTick.Body.Instructions.Any(i => i.OpCode == Mono.Cecil.Cil.OpCodes.Stfld &&
                        i.Operand is FieldReference fr && fr.DeclaringType.Name == "ItemStateMsg" && fr.Name == "Vel"),
                 "ItemSync.Tick must drive ItemStreamPolicy.EvaluateHostTick and zero ItemStateMsg.Vel on reliable settle");
+
+            var onItemReq = items.Methods.Single(m => m.Name == "OnItemRequest");
+            Assert(onItemReq.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLeaderManifestReady") &&
+                   onItemReq.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "QueueDeferredManifest"),
+                "ItemSync.OnItemRequest must defer manifests while leader baseline is not ready");
+
+            var isManifestReady = items.Methods.Single(m => m.Name == "IsLeaderManifestReady");
+            Assert(isManifestReady.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "SessionGateway" && mr.Name == "get_IsDedicatedPlaying"),
+                "ItemSync.IsLeaderManifestReady must require SessionGateway.IsDedicatedPlaying when Dedicated is active");
+
+            var flushDeferred = items.Methods.Single(m => m.Name == "FlushDeferredManifests");
+            Assert(flushDeferred.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RefreshItems"),
+                "ItemSync.FlushDeferredManifests must refresh _items immediately before sending deferred manifests");
+
+            var pruneUnshared = items.Methods.Single(m => m.Name == "PruneUnsharedItems");
+            Assert(pruneUnshared.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "ItemDedicatedBridge" && mr.Name == "IsAuthoritativeLiveItem"),
+                "ItemSync.PruneUnsharedItems must protect live Dedicated ItemLedger items from premature peer manifests");
+
+            var dedicatedBridge = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemDedicatedBridge");
+            var shouldProtect = dedicatedBridge.Methods.Single(m => m.Name == "ShouldProtectFromPrune");
+            Assert(shouldProtect.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "ClientItemLedger" && mr.Name == "IsLive"),
+                "ItemDedicatedBridge.ShouldProtectFromPrune must check ClientItemLedger.IsLive");
+
+            var sendManifest = items.Methods.Single(m => m.Name == "SendManifest");
+            Assert(!sendManifest.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "NetPeer" && mr.Name == "Send"),
+                "ItemSync.SendManifest must route tombstones through SessionGateway.Send, never raw NetPeer.Send");
 
             var hasSupport = items.Methods.Single(m => m.Name == "HasSolidSupportBelow");
             Assert(hasSupport.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "RaycastNonAlloc"),
