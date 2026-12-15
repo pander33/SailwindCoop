@@ -51,10 +51,39 @@ internal static partial class Program
             int check = calls.IndexOf("PreflightSave");
             Assert(check >= 0 && calls.IndexOf("WipeWorldArtifactsLocked") > check && calls.IndexOf("ExportSaveToWorldDirectory") > check,
                 "embedded startup must preflight config before wiping or re-exporting its world");
+            var client = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
+            var ack = client.Methods.Single(method => method.Name == "HandleHelloExtAck");
+            var ackCalls = ack.Body.Instructions.Select(instruction => instruction.Operand as MethodReference)
+                .Where(method => method != null).Select(method => method.Name).ToList();
+            Assert(!ackCalls.Contains("HasCachedTemplate") && ackCalls.Count(name => name == "OnHelloExtAck") == 1,
+                "handshake must validate the cached template only after final acknowledgement");
         }
 
         WithRuntimeAssembly(asm =>
         {
+            var synth = asm.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
+            const BindingFlags staticFlags = BindingFlags.Static | BindingFlags.NonPublic;
+            var tryRead = synth.GetMethod("TryReadCachedTemplate", staticFlags);
+            var hash = asm.GetType("SailwindCoop.WorldServer.CheckpointWriter", true).GetMethod("ComputeSha256Hex");
+            string expectedSha = (string)hash.Invoke(null, new object[] { previous });
+            string template = Path.Combine(dir, "cache-template.save");
+            bool ReadTemplate(int expectedBytes, out byte[] bytes)
+            {
+                object[] args = { template, expectedSha, expectedBytes, null };
+                bool ok = (bool)tryRead.Invoke(null, args);
+                bytes = (byte[])args[3];
+                return ok;
+            }
+            Assert(!ReadTemplate(previous.Length, out _), "missing cached template must be fetched");
+            File.WriteAllBytes(template, previous);
+            Assert(ReadTemplate(previous.Length, out byte[] cached) && cached.SequenceEqual(previous),
+                "matching cached template should be reused");
+            Assert(!ReadTemplate(previous.Length + 1, out _), "advertised size must agree with the cache");
+            File.WriteAllBytes(template, replacement);
+            Assert(!ReadTemplate(previous.Length, out _), "changed cached asset must not pass the SHA check");
+            File.WriteAllBytes(template, previous);
+            Assert(ReadTemplate(previous.Length, out _), "restored cache must be checked afresh");
+
             var type = asm.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer+JoinChunkBuffer", true);
             object buffer = Activator.CreateInstance(type, true);
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
@@ -78,6 +107,30 @@ internal static partial class Program
                 Assert((bool)finish.Invoke(buffer, args) && ((byte[])args[0]).SequenceEqual(first.Concat(tail)) &&
                     !(bool)active.GetValue(buffer), "join did not assemble and release the stream");
             }
+            // Both the raw and gzip paths must deliver identical bytes without retaining chunks.
+            MethodInfo finishPayload = type.GetMethod("FinishPayload", flags);
+            var raw = new byte[128 * 1024 + 17];
+            new Random(139).NextBytes(raw);
+            for (int i = 0; i < raw.Length; i += 2) raw[i] = 0;
+            byte[] packed = SaveCompression.Pack(raw);
+            Assert(packed != null && packed.Length > 32768, "bootstrap gzip fixture must span multiple chunks");
+            foreach (var payload in new[] { packed, raw })
+            {
+                const int chunkBytes = 32768;
+                int count = (payload.Length + chunkBytes - 1) / chunkBytes;
+                begin.Invoke(buffer, new object[] { payload.Length, count });
+                for (int i = 0; i < count; i++)
+                {
+                    int offset = i * chunkBytes;
+                    var piece = new byte[Math.Min(chunkBytes, payload.Length - offset)];
+                    Buffer.BlockCopy(payload, offset, piece, 0, piece.Length);
+                    Assert((bool)append.Invoke(buffer, new object[] { i, piece }), "bootstrap payload rejected");
+                }
+                var assembled = new object[] { raw.Length, null };
+                Assert((bool)finishPayload.Invoke(buffer, assembled) && ((byte[])assembled[1]).SequenceEqual(raw) &&
+                    !(bool)active.GetValue(buffer), "bootstrap payload changed or retained after assembly");
+            }
+
             begin.Invoke(buffer, new object[] { 1025, 2 });
             append.Invoke(buffer, new object[] { 0, first });
             Assert(!(bool)finish.Invoke(buffer, new object[] { null }) && !(bool)active.GetValue(buffer),

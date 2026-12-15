@@ -69,6 +69,9 @@ namespace SailwindCoop.WorldServer
                 serverVersion,
                 pinnedMods,
                 BuildLoadedServerPluginsStatus());
+#if HEADLESS_SERVER
+            payload["serverPerformance"] = Storage.Performance.ToStatus();
+#endif
             Dictionary<string, object> pluginSections = PanelExtensions?.CollectPluginStatusSections();
             if (pluginSections != null && pluginSections.Count > 0)
                 payload["pluginStatus"] = pluginSections;
@@ -400,6 +403,21 @@ namespace SailwindCoop.WorldServer
                 });
             }
 
+            // Index active contracts once per snapshot. Explicit ActiveContracts below
+            // still contribute even when a legacy record has no matching CrewId.
+            Dictionary<Guid, HashSet<Guid>> contractsByCrew = null;
+            if (database.Crews.Count > 0 && database.Contracts.Count > 0)
+            {
+                contractsByCrew = new Dictionary<Guid, HashSet<Guid>>();
+                foreach (ContractRecord contract in database.Contracts.Values)
+                {
+                    if (contract == null || contract.Completed || contract.Abandoned) continue;
+                    if (!contractsByCrew.TryGetValue(contract.CrewId, out var ids))
+                        contractsByCrew.Add(contract.CrewId, ids = new HashSet<Guid>());
+                    ids.Add(contract.ContractId);
+                }
+            }
+
             var sortedCrews = new List<CrewRecord>(database.Crews.Values);
             sortedCrews.Sort((a, b) => string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase));
             var crewList = new List<object>(sortedCrews.Count);
@@ -423,9 +441,9 @@ namespace SailwindCoop.WorldServer
                         if (c.SavedMissions[m].GoodPrefabIndex != 0 || c.SavedMissions[m].GoodCount != 0)
                             activeMissions++;
                 }
-                if (database.Contracts != null && database.Contracts.Count > 0)
+                if (contractsByCrew != null)
                 {
-                    var activeContractIds = new HashSet<Guid>();
+                    contractsByCrew.TryGetValue(c.CrewId, out var activeContractIds);
                     if (c.ActiveContracts != null)
                     {
                         for (int m = 0; m < c.ActiveContracts.Count; m++)
@@ -433,15 +451,10 @@ namespace SailwindCoop.WorldServer
                             Guid cid = c.ActiveContracts[m];
                             if (database.Contracts.TryGetValue(cid, out ContractRecord cr) &&
                                 cr != null && !cr.Completed && !cr.Abandoned)
-                                activeContractIds.Add(cid);
+                                (activeContractIds ??= new HashSet<Guid>()).Add(cid);
                         }
                     }
-                    foreach (ContractRecord cr in database.Contracts.Values)
-                    {
-                        if (cr != null && !cr.Completed && !cr.Abandoned && cr.CrewId == c.CrewId)
-                            activeContractIds.Add(cr.ContractId);
-                    }
-                    activeMissions += activeContractIds.Count;
+                    activeMissions += activeContractIds?.Count ?? 0;
                 }
                 crewList.Add(new Dictionary<string, object>(StringComparer.Ordinal)
                 {

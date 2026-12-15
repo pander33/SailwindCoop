@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 using System.IO;
 using System.Net;
 using System.Runtime.CompilerServices;
@@ -27,8 +28,7 @@ namespace SailwindCoop.Runtime
         private bool _lastSteamAdvertised;
         private bool _syncedOnShutdown;
         private bool _disposed;
-        private long _lastRealtimeClockMs;
-        private long _realtimeAccumMs;
+        private FixedTickCadence _realtimeCadence;
 
         public const string StandaloneNewWorldName = "new-world";
 
@@ -188,8 +188,8 @@ namespace SailwindCoop.Runtime
                 if (enableSteam)
                     TryStartSteamHostRelay(cfg, steamFriendsOnly);
 
-                _lastRealtimeClockMs = _host.ClockMs;
-                _realtimeAccumMs = 0L;
+                _realtimeCadence = new FixedTickCadence(Stopwatch.Frequency, cfg.TicksPerSecond,
+                    Stopwatch.GetTimestamp(), immediate: false);
                 _running = true;
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Started in '" + targetWorldDir + "' on port " + BoundPort +
                                        (SteamRelayActive ? " with Steam relay active" : ""));
@@ -228,33 +228,15 @@ namespace SailwindCoop.Runtime
                 return;
 
             long nowClockMs = _host.ClockMs;
-            long stepMs = Math.Max(16L, 1000L / Math.Max(1, _host.Config?.TicksPerSecond ?? 20));
-            if (_lastRealtimeClockMs < 0L || nowClockMs < _lastRealtimeClockMs)
-            {
-                _lastRealtimeClockMs = nowClockMs;
-                _realtimeAccumMs = stepMs;
-            }
-            else
-            {
-                _realtimeAccumMs += nowClockMs - _lastRealtimeClockMs;
-                _lastRealtimeClockMs = nowClockMs;
-            }
-
-            if (_realtimeAccumMs < stepMs)
+            int steps = _realtimeCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
+            if (steps == 0)
             {
                 _host.PollNetwork();
                 return;
             }
 
-            int steps = 0;
-            while (_realtimeAccumMs >= stepMs && steps < 5)
-            {
-                _realtimeAccumMs -= stepMs;
+            for (int i = 0; i < steps; i++)
                 Tick(nowClockMs);
-                steps++;
-            }
-            if (_realtimeAccumMs >= stepMs)
-                _realtimeAccumMs %= stepMs;
         }
 
         public void FlushNetworkAndWriteCheckpoint(DedicatedClientSession localClient = null)
@@ -403,8 +385,7 @@ namespace SailwindCoop.Runtime
         {
             bool wasActive = _running || _host != null || _transport != null || _tunnel != null || _steamHooksOwned;
             _running = false;
-            _lastRealtimeClockMs = 0L;
-            _realtimeAccumMs = 0L;
+            _realtimeCadence = default;
 
             if (_host != null)
             {
@@ -442,8 +423,7 @@ namespace SailwindCoop.Runtime
         private void CleanupPartiallyStarted()
         {
             _running = false;
-            _lastRealtimeClockMs = 0L;
-            _realtimeAccumMs = 0L;
+            _realtimeCadence = default;
 
             if (_host != null)
             {

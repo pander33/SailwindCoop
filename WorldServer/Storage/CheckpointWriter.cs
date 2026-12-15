@@ -74,6 +74,7 @@ namespace SailwindCoop.WorldServer
         public byte[] TemplateBytes => _templateBytes;
         public long CurrentGeneration => _nextGeneration - 1;
         public bool LoadedFromPreviousFallback { get; private set; }
+        internal long VerificationTicks { get; private set; }
 
         public CheckpointWriter(string worldDir)
         {
@@ -180,9 +181,13 @@ namespace SailwindCoop.WorldServer
             WriteFileDurable(Path.Combine(genDir, "manifest.json"), jsonBytes);
 
             // Preserve the last validated pointer before switching current.manifest.
-            if (File.Exists(_currentManifestPath) &&
-                TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out GenerationManifest prevManifest) &&
-                prevManifest != null)
+            long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            GenerationManifest prevManifest = null;
+            bool verified = File.Exists(_currentManifestPath) &&
+                TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out prevManifest) &&
+                prevManifest != null;
+            VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
+            if (verified)
             {
                 try
                 {

@@ -101,6 +101,7 @@ namespace SailwindCoop.WorldServer
                     payload.Count <= RadioAudioMsg.MaxPayloadBytes + 9 &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble radioBubble))
                 {
+                    var radio = new WorldFanout(_transport, MsgType.RadioAudio, payload);
                     for (int i = 0; i < radioBubble.MemberNetIds.Count; i++)
                     {
                         uint targetNetId = radioBubble.MemberNetIds[i];
@@ -110,7 +111,7 @@ namespace SailwindCoop.WorldServer
                             member.Routing.BubbleId != radioBubble.BubbleId ||
                             (member.ModFeatures & ModFeatures.SailwindRadio) == 0)
                             continue;
-                        _transport.SendRawDirect(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, MsgType.RadioAudio, payload);
+                        radio.Send(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable);
                     }
                 }
                 return;
@@ -640,14 +641,15 @@ namespace SailwindCoop.WorldServer
 
         private void BroadcastWithinBubble(WorldClientSession sender, byte channel, DeliveryMethod method, INetMessage msg)
         {
-            if (sender.Stage != PeerJoinStage.Playing) return;
+            if (sender.Stage != PeerJoinStage.Playing || msg == null) return;
             if (!Clusterer.CurrentBubbles.TryGetValue(sender.Routing.BubbleId, out ActiveBubble bubble)) return;
+            var broadcast = new WorldFanout(_transport, msg);
             for (int i = 0; i < bubble.MemberNetIds.Count; i++)
             {
                 uint target = bubble.MemberNetIds[i];
                 if (target == sender.NetId) continue;
                 if (_sessionsByNetId.TryGetValue(target, out WorldClientSession mSess) && mSess.Stage == PeerJoinStage.Playing)
-                    _transport.SendToPeer(mSess.SessionId, channel, method, msg);
+                    broadcast.Send(mSess.SessionId, channel, method);
             }
         }
 

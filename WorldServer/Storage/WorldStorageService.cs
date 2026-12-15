@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Diagnostics;
 using System.Linq;
 using System.Security.Cryptography;
 
@@ -23,6 +24,7 @@ namespace SailwindCoop.WorldServer
         public CheckpointWriter Checkpoints { get; private set; }
         public string WorldBootstrapOrigin { get; private set; } = "loaded";
         public long ReplayedWalRecords { get; private set; }
+        internal ServerPerformance Performance { get; } = new ServerPerformance();
 
         public WorldStorageService(
             string worldDir,
@@ -57,20 +59,26 @@ namespace SailwindCoop.WorldServer
             bool adminBaseline = false)
         {
             if (Database == null || Checkpoints == null || _disposed) return null;
+            long start = Stopwatch.GetTimestamp();
             beforeWriteCallback?.Invoke();
             modApi?.PruneOrphanedState(Database);
             modApi?.SaveToSidecar(Database);
             var snapshot = Database.CloneSnapshot();
             var receipts = Receipts.Snapshot();
+            long snapshotDone = Stopwatch.GetTimestamp();
+            long previousVerifyTicks = Checkpoints.VerificationTicks;
             GenerationManifest manifest = adminBaseline
                 ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
                 : Checkpoints.WriteCheckpoint(snapshot, receipts);
+            long written = Stopwatch.GetTimestamp();
             if (config.CheckpointKeepGenerations > 0)
             {
                 Checkpoints.PruneOldGenerations(config.CheckpointKeepGenerations, out ulong minRetainedOpId);
                 if (minRetainedOpId > 0UL)
                     Wal?.PruneCoveredSegments(minRetainedOpId);
             }
+            Performance.RecordCheckpoint(start, snapshotDone, written, Stopwatch.GetTimestamp(),
+                Checkpoints.VerificationTicks - previousVerifyTicks, adminBaseline);
             return manifest;
         }
 

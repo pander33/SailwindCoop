@@ -55,13 +55,69 @@ namespace SailwindCoop.Sync
                 return true;
             }
 
+            private bool Complete => Active && _received == _totalBytes &&
+                (_chunkCount == 0 || _chunks.Count == _chunkCount);
+
+            internal bool FinishPayload(int rawLength, out byte[] bytes)
+            {
+                if (_totalBytes == rawLength) return Finish(out bytes);
+                bytes = null;
+                try
+                {
+                    if (!Complete || rawLength < _totalBytes || rawLength > MaxRawBytes) return false;
+                    using (var input = new ChunkReader(_chunks))
+                        bytes = SaveCompression.UnpackStream(input, _received, rawLength);
+                    return true;
+                }
+                finally { Clear(); }
+            }
+
+            // Forward-only. The inflater consumes these owned arrays synchronously.
+            private sealed class ChunkReader : Stream
+            {
+                private readonly List<byte[]> _parts;
+                private int _index, _offset;
+                internal ChunkReader(List<byte[]> parts) => _parts = parts;
+
+                public override int Read(byte[] buffer, int offset, int count)
+                {
+                    if (buffer == null) throw new ArgumentNullException(nameof(buffer));
+                    if (offset < 0 || count < 0 || offset > buffer.Length - count)
+                        throw new ArgumentOutOfRangeException();
+                    int written = 0;
+                    while (written < count && _index < _parts.Count)
+                    {
+                        byte[] part = _parts[_index];
+                        int n = Math.Min(count - written, part.Length - _offset);
+                        Buffer.BlockCopy(part, _offset, buffer, offset + written, n);
+                        written += n;
+                        _offset += n;
+                        if (_offset == part.Length)
+                        {
+                            _parts[_index++] = null;
+                            _offset = 0;
+                        }
+                    }
+                    return written;
+                }
+
+                public override bool CanRead => true;
+                public override bool CanSeek => false;
+                public override bool CanWrite => false;
+                public override long Length => throw new NotSupportedException();
+                public override long Position { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
+                public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+                public override void SetLength(long value) => throw new NotSupportedException();
+                public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+                public override void Flush() { }
+            }
+
             internal bool Finish(out byte[] bytes)
             {
                 bytes = null;
                 try
                 {
-                    if (!Active || _received != _totalBytes || (_chunkCount > 0 && _chunks.Count != _chunkCount))
-                        return false;
+                    if (!Complete) return false;
                     bytes = new byte[_totalBytes];
                     int offset = 0;
                     foreach (var chunk in _chunks)
@@ -201,20 +257,45 @@ namespace SailwindCoop.Sync
             return Path.Combine(CacheRootDir, safe + ".save");
         }
 
-        public bool HasCachedTemplate(string sha256, out byte[] bytes)
+        public bool HasCachedTemplate(string sha256, out byte[] bytes) =>
+            TryReadCachedTemplateForSha(sha256, 0, out bytes);
+
+        private bool TryReadCachedTemplateForSha(string sha256, int expectedBytes, out byte[] bytes)
         {
             bytes = null;
             if (string.IsNullOrEmpty(sha256)) return false;
+            try { return TryReadCachedTemplate(TemplatePathFor(sha256), sha256, expectedBytes, out bytes); }
+            catch { return false; }
+        }
+
+        internal static bool TryReadCachedTemplate(string path, string sha256, int expectedBytes, out byte[] bytes)
+        {
+            bytes = null;
+            // A missing cache entry is normal and should not allocate an exception.
+            if (string.IsNullOrEmpty(sha256) || !File.Exists(path)) return false;
             try
             {
-                string path = TemplatePathFor(sha256);
-                var file = new FileInfo(path);
-                if (!file.Exists || file.Length <= 0 || file.Length > MaxTemplateBytes) return false;
-                byte[] candidate = File.ReadAllBytes(path);
-                if (string.Equals(CheckpointWriter.ComputeSha256Hex(candidate), sha256, StringComparison.OrdinalIgnoreCase))
+                // Check the open file's size before allocating; validate the actual bytes
+                // read so an asset replaced between the two acknowledgements never wins.
+                using (var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
-                    bytes = candidate;
-                    return true;
+                    long length = stream.Length;
+                    if (length <= 0 || length > MaxTemplateBytes || (expectedBytes > 0 && length != expectedBytes))
+                        return false;
+                    byte[] candidate = new byte[(int)length];
+                    int offset = 0;
+                    while (offset < candidate.Length)
+                    {
+                        int n = stream.Read(candidate, offset, candidate.Length - offset);
+                        if (n == 0) return false;
+                        offset += n;
+                    }
+                    if (stream.ReadByte() == -1 &&
+                        string.Equals(CheckpointWriter.ComputeSha256Hex(candidate), sha256, StringComparison.OrdinalIgnoreCase))
+                    {
+                        bytes = candidate;
+                        return true;
+                    }
                 }
             }
             catch { }
@@ -237,7 +318,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (HasCachedTemplate(_expectedTemplateSha, out byte[] cached) && cached.Length == ack.TemplateRawBytes)
+            if (TryReadCachedTemplateForSha(_expectedTemplateSha, ack.TemplateRawBytes, out byte[] cached))
             {
                 _cachedTemplateBytes = cached;
                 Plugin.Logger?.LogInfo("[Bootstrap] Template cache hit: " + _expectedTemplateSha);
@@ -349,23 +430,22 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
-            if (!_bootstrapChunks.Finish(out byte[] packed))
-            {
-                LastError = "Incomplete bootstrap chunks";
-                SendBootstrapFailure(send);
-                return false;
-            }
-
             byte[] raw;
             try
             {
-                raw = packed.Length < _bootstrapRawBytes
-                    ? SaveCompression.Unpack(packed, _bootstrapRawBytes)
-                    : packed;
+                if (!_bootstrapChunks.FinishPayload(_bootstrapRawBytes, out raw))
+                    raw = null;
             }
             catch (Exception e)
             {
                 LastError = "Bootstrap decompression failed: " + e.Message;
+                SendBootstrapFailure(send);
+                return false;
+            }
+
+            if (raw == null)
+            {
+                LastError = "Incomplete bootstrap chunks";
                 SendBootstrapFailure(send);
                 return false;
             }

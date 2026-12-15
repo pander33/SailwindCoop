@@ -240,7 +240,6 @@ namespace SailwindCoop.Server
 
         private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger, Action onStatusTick)
         {
-            int stepMs = Math.Max(15, 1000 / Math.Max(1, Math.Min(60, ticksPerSecond)));
             var stopSignal = new ManualResetEventSlim(false);
             var commands = new ConcurrentQueue<string>();
             var rpc = new ConcurrentQueue<PanelRequest>();
@@ -300,7 +299,9 @@ namespace SailwindCoop.Server
 
                 var sw = Stopwatch.StartNew();
                 long lastStatusWriteMs = 0;
-                long nextWorldTickMs = sw.ElapsedMilliseconds;
+                var cadence = new FixedTickCadence(Stopwatch.Frequency, ticksPerSecond, sw.ElapsedTicks, immediate: true);
+                long lastPollAt = 0;
+                var performance = host.Storage.Performance;
                 while (!stopSignal.IsSet)
                 {
                     bool ranCommand = false;
@@ -322,16 +323,20 @@ namespace SailwindCoop.Server
                         logger.Info("[Admin] " + reply);
                     }
 
+                    long pollAt = Stopwatch.GetTimestamp();
+                    if (lastPollAt != 0) performance.RecordPollGap(pollAt - lastPollAt);
+                    lastPollAt = pollAt;
                     host.PollNetwork();
 
-                    long nowMs = sw.ElapsedMilliseconds;
-                    if (nowMs >= nextWorldTickMs)
+                    long now = sw.ElapsedTicks;
+                    if (cadence.IsDue(now))
                     {
+                        double delayMs = cadence.LatenessMs(now);
+                        long start = Stopwatch.GetTimestamp();
                         host.Tick(host.ClockMs);
-                        nextWorldTickMs += stepMs;
-                        long afterTickMs = sw.ElapsedMilliseconds;
-                        if (nextWorldTickMs <= afterTickMs)
-                            nextWorldTickMs = afterTickMs + stepMs;
+                        long elapsed = Stopwatch.GetTimestamp() - start;
+                        bool resetDeadline = cadence.CompleteDedicatedTick(sw.ElapsedTicks);
+                        performance.RecordTick(elapsed, cadence.PeriodMs, delayMs, resetDeadline);
                     }
 
                     if (host.IsDraining && host.ConnectedPeerCount == 0)
@@ -348,8 +353,7 @@ namespace SailwindCoop.Server
                         onStatusTick?.Invoke();
                     }
 
-                    int waitMs = (int)Math.Max(1L, Math.Min(2L, nextWorldTickMs - sw.ElapsedMilliseconds));
-                    stopSignal.Wait(waitMs);
+                    stopSignal.Wait(cadence.WaitMilliseconds(sw.ElapsedTicks));
                 }
             }
             finally

@@ -803,12 +803,19 @@ namespace SailwindCoop.Sync
             // Ordered by instance id: the index is the item's address in messages. The ids are read
             // once per item here, not on every comparison.
             var ordered = buffers.Ordered;
+            int lastId = 0;
+            bool ascending = true;
             foreach (var item in alive.Values)
             {
                 var s = item.GetComponent<SaveablePrefab>();
-                ordered.Add(new OrderedItem { Item = item, InstanceId = s != null ? s.instanceId : 0, PrefabIndex = s != null ? s.prefabIndex : 0 });
+                int id = s != null ? s.instanceId : 0;
+                // Do not assume dictionary ordering. Only strictly increasing positive ids
+                // can skip the full comparator (including its tie and zero-id handling).
+                if (id <= lastId) ascending = false;
+                lastId = id;
+                ordered.Add(new OrderedItem { Item = item, InstanceId = id, PrefabIndex = s != null ? s.prefabIndex : 0 });
             }
-            ordered.Sort(CompareOrdered);
+            if (!ascending) ordered.Sort(CompareOrdered);
 
             InvalidateLooseCache();
             for (int i = 0; i < _heldEntries.Count; i++) _heldEntries[i].InHeldEntries = false;

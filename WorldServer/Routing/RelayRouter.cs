@@ -133,6 +133,7 @@ namespace SailwindCoop.WorldServer
             }
 
             byte channel = PeerExt.ChannelFor(msgType);
+            var broadcast = new WorldFanout(_transport, msgType, payload);
             int sent = 0;
             for (int i = 0; i < bubble.MemberNetIds.Count; i++)
             {
@@ -141,7 +142,7 @@ namespace SailwindCoop.WorldServer
                 if (!peersByNetId.TryGetValue(targetNetId, out PeerEndpointInfo member) || !member.IsPlaying) continue;
                 if (member.BubbleId != bubble.BubbleId) continue;
 
-                _transport.SendRawDirect(member.PeerSessionId, channel, method, msgType, payload);
+                broadcast.Send(member.PeerSessionId, channel, method);
                 sent++;
             }
 
@@ -177,6 +178,7 @@ namespace SailwindCoop.WorldServer
             bool isEndMarker = (voice.Flags & (byte)VoiceFlags.EndOfBurst) != 0 && voice.Length == 0;
             float maxDist = (isShout ? ShoutVoiceRangeMeters : NormalVoiceRangeMeters) + (isEndMarker ? 15f : 0f);
             float maxDistSq = maxDist * maxDist;
+            var broadcast = new WorldFanout(_transport, voice);
 
             int sent = 0;
             int droppedDistance = 0;
@@ -196,7 +198,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 }
 
-                _transport.SendToPeer(member.PeerSessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, voice);
+                broadcast.Send(member.PeerSessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable);
                 sent++;
             }
 
@@ -214,6 +216,7 @@ namespace SailwindCoop.WorldServer
         {
             if (sender == null || allBubbles == null || peersByNetId == null) return 0;
 
+            var broadcast = new WorldFanout(_transport, MsgType.FarBoatState, payload);
             int sent = 0;
             for (int b = 0; b < allBubbles.Count; b++)
             {
@@ -227,7 +230,7 @@ namespace SailwindCoop.WorldServer
                     if (!peersByNetId.TryGetValue(targetNetId, out PeerEndpointInfo member) || !member.IsPlaying)
                         continue;
 
-                    _transport.SendRawDirect(member.PeerSessionId, PeerExt.BulkStateChannel, DeliveryMethod.Unreliable, MsgType.FarBoatState, payload);
+                    broadcast.Send(member.PeerSessionId, PeerExt.BulkStateChannel, DeliveryMethod.Unreliable);
                     sent++;
                 }
             }
@@ -237,11 +240,13 @@ namespace SailwindCoop.WorldServer
         }
     }
 
-    public sealed class LiteNetLibWorldTransport : IWorldServerTransport, INetEventListener, IDisposable
+    public sealed class LiteNetLibWorldTransport : IWorldServerTransport, IWorldFrameTransport, INetEventListener, IDisposable
     {
         public const string ConnectionKey = "sailwind_coop";
 
         private readonly NetManager _net;
+        private readonly WorldTrafficCounters[] _traffic = new WorldTrafficCounters[256];
+        public WorldTrafficCounters GetTraffic(MsgType type) => _traffic[(byte)type];
         private readonly Dictionary<uint, NetPeer> _peersById = new Dictionary<uint, NetPeer>();
         private readonly Dictionary<int, uint> _peerIdsByLiteId = new Dictionary<int, uint>();
         private readonly Dictionary<int, long> _pendingAcceptTicks = new Dictionary<int, long>();
@@ -346,6 +351,7 @@ namespace SailwindCoop.WorldServer
                         "The server mod catalog exceeds the transfer limit. Ask the administrator to reduce the catalog.");
                     return;
                 }
+                _traffic[(byte)msg.Type].FramesPrepared++;
                 SendChecked(peer, w, msg.Type, channel, method);
             }
             catch
@@ -375,6 +381,7 @@ namespace SailwindCoop.WorldServer
             w.Put(innerPayload.Count);
             if (innerPayload.Count > 0 && innerPayload.Array != null)
                 w.Put(innerPayload.Array, innerPayload.Offset, innerPayload.Count);
+            _traffic[(byte)MsgType.RelayStampedEnvelope].FramesPrepared++;
             SendChecked(peer, w, MsgType.RelayStampedEnvelope, channel, method);
         }
 
@@ -391,12 +398,21 @@ namespace SailwindCoop.WorldServer
             w.Put((byte)msgType);
             if (payload.Count > 0 && payload.Array != null)
                 w.Put(payload.Array, payload.Offset, payload.Count);
+            _traffic[(byte)msgType].FramesPrepared++;
             SendChecked(peer, w, msgType, channel, method);
         }
 
         private const int MaxModManifestWireBytes = 4 * 1024 * 1024;
 
-        private static void SendChecked(NetPeer peer, NetDataWriter writer, MsgType msgType, byte preferredChannel, DeliveryMethod method)
+        void IWorldFrameTransport.SendFrame(uint sessionId, byte channel, DeliveryMethod method, MsgType type,
+            NetDataWriter frame, bool firstRecipient)
+        {
+            if (firstRecipient) _traffic[(byte)type].FramesPrepared++;
+            if (_peersById.TryGetValue(sessionId, out NetPeer peer))
+                SendChecked(peer, frame, type, channel, method);
+        }
+
+        private void SendChecked(NetPeer peer, NetDataWriter writer, MsgType msgType, byte preferredChannel, DeliveryMethod method)
         {
             if (peer == null || peer.ConnectionState != ConnectionState.Connected || writer == null) return;
             int maxBytes = (msgType == MsgType.ModManifest && method == DeliveryMethod.ReliableOrdered)
@@ -413,6 +429,8 @@ namespace SailwindCoop.WorldServer
                 if (!upgraded && preferredChannel < PeerExt.ChannelCount)
                     channel = preferredChannel;
                 peer.Send(writer, channel, actualMethod);
+                _traffic[(byte)msgType].SentPackets++;
+                _traffic[(byte)msgType].SentBytes += writer.Length;
             }
             catch
             {
@@ -540,6 +558,8 @@ namespace SailwindCoop.WorldServer
                 int count = reader.AvailableBytes;
                 if (count > BubbleWire.MaxEnvelopeBytes)
                     return;
+                _traffic[(byte)type].ReceivedPackets++;
+                _traffic[(byte)type].ReceivedBytes += count + 1;
                 byte[] copy = count > 0 ? new byte[count] : Array.Empty<byte>();
                 if (count > 0) Buffer.BlockCopy(reader.RawData, offset, copy, 0, count);
                 PacketReceived?.Invoke(sessionId, channelNumber, deliveryMethod, type, new ArraySegment<byte>(copy, 0, count));

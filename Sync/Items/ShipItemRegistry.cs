@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
         internal static void Add(ShipItem item)
         {
             if (item == null) return;
-            _items.Add(item);
+            if (_items.Add(item) && item is ShipItemLight) LightSync.Instance?.InvalidateLightCount();
             if (item is ShipItemStove stove) _stoves.Add(stove);
         }
 

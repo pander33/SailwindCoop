@@ -54,6 +54,13 @@ namespace SailwindCoop.Net
 
         private NetEntry RegisterInternal(uint netId, NetObjKind kind, uint ownerNetId, object target, bool advanceAllocator)
         {
+            // Stable item passes re-register every live object. Only reuse the exact same
+            // binding: Unity object equality can treat two destroyed wrappers as equal.
+            if (!advanceAllocator && kind == NetObjKind.Item &&
+                _byId.TryGetValue(netId, out var existing) && existing.NetId == netId &&
+                existing.Kind == kind && existing.OwnerNetId == ownerNetId && ReferenceEquals(existing.Target, target))
+                return existing;
+
             var e = new NetEntry { NetId = netId, Kind = kind, OwnerNetId = ownerNetId, Target = target };
             _byId[netId] = e;
             if (kind == NetObjKind.Player) _players[netId] = e;

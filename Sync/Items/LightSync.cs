@@ -18,7 +18,8 @@ namespace SailwindCoop.Sync
         private readonly CoopNet _net;
         private readonly List<ShipItemLight> _lights = new List<ShipItemLight>();
         private readonly List<ShipItem> _sceneBuffer = new List<ShipItem>();
-        private float _refreshTimer;
+        private const float RefreshInterval = 4f;
+        private float _refreshTimer = RefreshInterval;
         private string _last = "—";
         private long _lastTick;
 
@@ -102,16 +103,15 @@ namespace SailwindCoop.Sync
             catch { return light != null && light.amount >= 1f; }
         }
 
+        internal void InvalidateLightCount() => _refreshTimer = RefreshInterval;
+
         private void RefreshLights(float dt)
         {
+            // Light state uses ItemSync; this scan is only a diagnostic count.
+            // Cache zero too. New lights invalidate the count on Awake.
             _refreshTimer += dt;
-            if (_refreshTimer < 4f && _lights.Count > 0) return;
+            if (_refreshTimer < RefreshInterval) return;
             _refreshTimer = 0f;
-            RefreshLights(force: true);
-        }
-
-        private void RefreshLights(bool force)
-        {
             _lights.Clear();
             // Lights are ship items: the shared registry replaces a scene search of their own (same set:
             // both see only active objects). Count active lights without allocating hierarchy paths.
@@ -134,7 +134,7 @@ namespace SailwindCoop.Sync
         {
             _lights.Clear();
             _sceneBuffer.Clear();
-            _refreshTimer = 0f;
+            InvalidateLightCount();
             _last = "—";
             _lastTick = 0L;
         }

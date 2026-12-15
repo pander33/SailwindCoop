@@ -358,10 +358,16 @@ namespace SailwindCoop.Net
         public MsgType Type => MsgType.JoinBootstrapChunk;
 
         public void Serialize(NetDataWriter w)
+            => WriteBody(w, SessionId, ChunkIndex, new ArraySegment<byte>(Data ?? Array.Empty<byte>()));
+
+        internal static void WriteBody(NetDataWriter w, ulong sessionId, int index, ArraySegment<byte> slice)
         {
-            w.Put(SessionId);
-            w.Put(ChunkIndex);
-            BubbleWire.PutBytesInt(w, Data, BubbleWire.MaxChunkBytes);
+            if (slice.Count > BubbleWire.MaxChunkBytes)
+                throw new InvalidDataException("Byte array exceeds limit " + BubbleWire.MaxChunkBytes);
+            w.Put(sessionId);
+            w.Put(index);
+            w.Put(slice.Count);
+            if (slice.Count != 0) w.Put(slice.Array, slice.Offset, slice.Count);
         }
 
         public void Deserialize(NetDataReader r)

@@ -37,13 +37,21 @@ namespace SailwindCoop.Sync
         /// transfer. The length arrives from the network, so no more than it is ever read.</summary>
         internal static byte[] Unpack(byte[] packed, int rawLength)
         {
-            if (packed == null || rawLength <= 0) throw new InvalidDataException("empty world snapshot");
+            if (packed == null) throw new InvalidDataException("empty world snapshot");
+            using (var stream = new MemoryStream(packed, false))
+                return UnpackStream(stream, packed.Length, rawLength);
+        }
+
+        // Join chunks can be read directly, without allocating a contiguous packed copy.
+        internal static byte[] UnpackStream(Stream packed, int packedLength, int rawLength)
+        {
+            if (packedLength <= 0 || rawLength <= 0) throw new InvalidDataException("empty world snapshot");
             // Deflate cannot expand beyond about 1032:1. A larger announced length is a broken header,
             // and it must not size the buffer: the packed bytes were received, this number was only told.
-            if (rawLength > (long)packed.Length * MaxRatio)
-                throw new InvalidDataException("world snapshot of " + packed.Length + " bytes cannot unpack to " + rawLength);
+            if (rawLength > (long)packedLength * MaxRatio)
+                throw new InvalidDataException("world snapshot of " + packedLength + " bytes cannot unpack to " + rawLength);
             var raw = new byte[rawLength];
-            using (var gzip = new GZipStream(new MemoryStream(packed), CompressionMode.Decompress))
+            using (var gzip = new GZipStream(packed, CompressionMode.Decompress, true))
             {
                 int total = 0, read;
                 while (total < rawLength && (read = gzip.Read(raw, total, rawLength - total)) > 0) total += read;

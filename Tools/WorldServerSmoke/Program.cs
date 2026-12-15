@@ -80,13 +80,21 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--tick-cadence")) return RunTickCadence(args.Contains("--wall"));
+        if (args.Contains("--server-perf")) return RunServerPerf();
+        bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
-        if (!auditOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
-        if (!auditOnly && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
+        if (!auditOnly && !networkPerf) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (!auditOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (networkPerf)
+            {
+                RunNetworkPerf(tempRoot);
+                return 0;
+            }
             if (auditOnly || !args.Contains("--vessel-admin-only"))
             {
                 Test("Dice tables, disconnect, rematch and owner reconnect", TestAuditDiceLifecycle);
@@ -96,6 +104,10 @@ internal static partial class Program
                 Test("World clock matches vanilla speed with pause, sleep and midnight", () => TestVanillaWorldClockRate(tempRoot));
                 Test("Shared item custody retains economic ownership and private belt storage", AuditSaleOnlyItemOwnership);
                 RunNetworkAuditTests();
+                Test("Shared fanout preserves recipient order, bytes and filters", () => VerifyNetworkFanout(tempRoot));
+#if !PERF_BASELINE
+                Test("Bootstrap chunks retain order and wire bytes", VerifyBootstrapFrameParity);
+#endif
                 if (auditOnly)
                 {
                     Console.WriteLine("WorldServer audit: " + _passed + " passed, " + _failed + " failed");

@@ -21,6 +21,9 @@ namespace SailwindCoop.Sync
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
         private readonly List<ushort> _simulatedBoats = new List<ushort>();
+        // Reuse storage, never the hierarchy: refits and a new leader can change rope order.
+        private readonly List<RopeController> _farRopes = new List<RopeController>();
+        private readonly List<byte> _farLengths = new List<byte>(FarBoatStateMsg.MaxSailBytes);
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
         private readonly Dictionary<ushort, float> _pendingHandoverReleaseAt = new Dictionary<ushort, float>();
         private readonly Dictionary<ushort, Guid> _vesselIdsByBoat = new Dictionary<ushort, Guid>();
@@ -641,7 +644,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal static FarBoatStateMsg CaptureFarBoatState(ushort boatIndex, Transform boat, BoatSync boatSync, long serverTick)
+        internal FarBoatStateMsg CaptureFarBoatState(ushort boatIndex, Transform boat, BoatSync boatSync, long serverTick)
         {
             Transform body = BoatSync.ResolveSaveableBody(boat);
             Vector3 realPos = CoordSpace.LocalToReal(body != null ? body.position : boat.position);
@@ -651,17 +654,22 @@ namespace SailwindCoop.Sync
                 boatSync.TryGetSimulatedBodyPose(boatIndex, out realPos, out rot, out linVel, out _);
 
             byte[] sailCompact = Array.Empty<byte>();
-            RopeController[] ropes = boat.GetComponentsInChildren<RopeController>(true);
-            if (ropes != null && ropes.Length > 0)
+            try
             {
-                var compact = new List<byte>(Math.Min(ropes.Length, FarBoatStateMsg.MaxSailBytes));
-                for (int i = 0; i < ropes.Length && compact.Count < FarBoatStateMsg.MaxSailBytes; i++)
+                boat.GetComponentsInChildren(true, _farRopes);
+                for (int i = 0; i < _farRopes.Count && _farLengths.Count < FarBoatStateMsg.MaxSailBytes; i++)
                 {
-                    RopeController rc = ropes[i];
+                    RopeController rc = _farRopes[i];
                     if (rc == null || rc is RopeControllerAnchor || rc is RopeControllerSteeringWheel) continue;
-                    compact.Add((byte)Mathf.RoundToInt(Mathf.Clamp01(rc.currentLength) * 255f));
+                    _farLengths.Add((byte)Mathf.RoundToInt(Mathf.Clamp01(rc.currentLength) * 255f));
                 }
-                if (compact.Count > 0) sailCompact = compact.ToArray();
+                // Messages can outlive this capture; give them their own compact bytes.
+                if (_farLengths.Count > 0) sailCompact = _farLengths.ToArray();
+            }
+            finally
+            {
+                _farRopes.Clear();
+                _farLengths.Clear();
             }
 
             return new FarBoatStateMsg
@@ -693,6 +701,7 @@ namespace SailwindCoop.Sync
 
             var vessels = new List<VesselCheckpointDto>(_simulatedBoats.Count);
             var settledItems = new List<SettledItemPoseDto>();
+            var dockLookup = new DockSpringLookup();
 
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
@@ -702,7 +711,7 @@ namespace SailwindCoop.Sync
                 if (boat == null) continue;
 
                 _vesselIdsByBoat.TryGetValue(idx, out Guid vesselId);
-                VesselCheckpointDto dto = CaptureVesselCheckpoint(idx, boat, _boats, vesselId);
+                VesselCheckpointDto dto = CaptureVesselCheckpoint(idx, boat, _boats, vesselId, ref dockLookup);
                 vessels.Add(dto);
                 if (vesselId != Guid.Empty)
                     CaptureSettledItems(boat, vesselId, settledItems);
@@ -723,7 +732,8 @@ namespace SailwindCoop.Sync
             CheckpointsSent++;
         }
 
-        internal static VesselCheckpointDto CaptureVesselCheckpoint(ushort boatIndex, Transform boat, BoatSync boatSync, Guid vesselId = default)
+        internal static VesselCheckpointDto CaptureVesselCheckpoint(ushort boatIndex, Transform boat, BoatSync boatSync, Guid vesselId,
+                                                                    ref DockSpringLookup dockLookup)
         {
             Transform body = BoatSync.ResolveSaveableBody(boat);
             Vector3 realPos = CoordSpace.LocalToReal(body != null ? body.position : boat.position);
@@ -754,7 +764,7 @@ namespace SailwindCoop.Sync
                 RudderInput = rudderInput,
                 WheelLocked = wheelLocked,
                 Anchor = anchor,
-                Moorings = CaptureBoatMoorings(boatIndex, boat),
+                Moorings = CaptureBoatMoorings(boatIndex, boat, ref dockLookup),
                 Damage = damage,
             };
         }
@@ -814,6 +824,12 @@ namespace SailwindCoop.Sync
 
         internal static MooringLinkDto[] CaptureBoatMoorings(ushort boatIndex, Transform boat)
         {
+            var dockLookup = new DockSpringLookup();
+            return CaptureBoatMoorings(boatIndex, boat, ref dockLookup);
+        }
+
+        private static MooringLinkDto[] CaptureBoatMoorings(ushort boatIndex, Transform boat, ref DockSpringLookup dockLookup)
+        {
             if (boat == null) return Array.Empty<MooringLinkDto>();
             BoatMooringRopes mooring = boat.GetComponentInChildren<BoatMooringRopes>(true);
             if (mooring == null) mooring = boat.GetComponentInParent<BoatMooringRopes>();
@@ -832,17 +848,7 @@ namespace SailwindCoop.Sync
                 if (dock == null)
                     dock = rope.GetComponentInParent<GPButtonDockMooring>();
                 if (dock == null && spring != null)
-                {
-                    GPButtonDockMooring[] allDocks = UnityEngine.Object.FindObjectsOfType<GPButtonDockMooring>();
-                    for (int d = 0; d < allDocks.Length; d++)
-                    {
-                        if (allDocks[d] != null && allDocks[d].spring == spring)
-                        {
-                            dock = allDocks[d];
-                            break;
-                        }
-                    }
-                }
+                    dock = dockLookup.Find(spring);
                 if (dock == null && spring == null) continue;
 
                 Transform targetTr = dock != null ? dock.transform : spring.transform;

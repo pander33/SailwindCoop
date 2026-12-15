@@ -47,7 +47,6 @@ namespace SailwindCoop.Runtime
         private string _playerName = "Player";
         private string _avatar = "";
         private string _passcode = "";
-        private string _sentCachedSha = "";
         private string _lastKnownTemplateSha = "";
         private uint _subscriptionId;
         private uint _maxBarrierSeq;
@@ -331,6 +330,7 @@ namespace SailwindCoop.Runtime
             _economyAuthorityReceived = false;
 
             Bootstrap.Reset();
+            NetTrafficStats.Reset();
 
             _net = new NetManager(this)
             {
@@ -661,7 +661,6 @@ namespace SailwindCoop.Runtime
         {
             _serverPeer = peer;
             State = DedicatedClientState.Handshaking;
-            _sentCachedSha = "";
             _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
             Modules.NotifyConnected();
 
@@ -721,6 +720,7 @@ namespace SailwindCoop.Runtime
             {
                 if (reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
+                NetTrafficStats.RecordRecv(type, reader.AvailableBytes + 1);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
                 HandleMessage(type, msg, peer);

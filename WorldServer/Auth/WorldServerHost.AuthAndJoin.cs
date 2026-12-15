@@ -675,20 +675,7 @@ namespace SailwindCoop.WorldServer
                 PayloadCrc32 = crc32,
             });
 
-            for (int c = 0; c < chunkCount; c++)
-            {
-                int offset = c * chunkSize;
-                int count = Math.Min(chunkSize, packed.Length - offset);
-                byte[] slice = new byte[count];
-                if (count > 0) Buffer.BlockCopy(packed, offset, slice, 0, count);
-
-                _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new JoinBootstrapChunkMsg
-                {
-                    SessionId = session.SessionId,
-                    ChunkIndex = c,
-                    Data = slice,
-                });
-            }
+            SendBootstrapChunks(_transport, session.SessionId, packed, chunkSize, chunkCount);
 
             _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new JoinBootstrapEndMsg
             {
@@ -697,6 +684,39 @@ namespace SailwindCoop.WorldServer
                 Ok = true,
                 Error = "",
             });
+        }
+
+        internal static void SendBootstrapChunks(IWorldServerTransport transport, uint sessionId,
+            byte[] packed, int chunkSize, int chunkCount)
+        {
+            // Only reuse a frame when the transport explicitly consumes it synchronously.
+            // Retaining transports must still get independent, exact-sized chunk payloads.
+            var frames = transport as IWorldFrameTransport;
+            var frame = frames == null ? null : new NetDataWriter(true,
+                Math.Min(chunkSize, packed.Length) + sizeof(byte) + sizeof(ulong) + 2 * sizeof(int));
+            for (int c = 0; c < chunkCount; c++)
+            {
+                int offset = c * chunkSize;
+                int count = Math.Min(chunkSize, packed.Length - offset);
+                if (frames != null)
+                {
+                    frame.Reset();
+                    frame.Put((byte)MsgType.JoinBootstrapChunk);
+                    JoinBootstrapChunkMsg.WriteBody(frame, sessionId, c, new ArraySegment<byte>(packed, offset, count));
+                    frames.SendFrame(sessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered,
+                        MsgType.JoinBootstrapChunk, frame, true);
+                    continue;
+                }
+
+                byte[] slice = new byte[count];
+                if (count > 0) Buffer.BlockCopy(packed, offset, slice, 0, count);
+                transport.SendToPeer(sessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new JoinBootstrapChunkMsg
+                {
+                    SessionId = sessionId,
+                    ChunkIndex = c,
+                    Data = slice,
+                });
+            }
         }
 
         private void GateSpawnOrBeginBootstrap(WorldClientSession session, long logicNowMs, long wallNowMs)

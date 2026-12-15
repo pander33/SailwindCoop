@@ -381,7 +381,8 @@ namespace SailwindCoop.Runtime
 
                 WorldId = ack.WorldId;
                 _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
-                _sentCachedSha = Bootstrap.HasCachedTemplate(_lastKnownTemplateSha, out _) ? _lastKnownTemplateSha : "";
+                // The server waits for TemplateRequest after the final ack. Verify the cache
+                // there once, against the SHA and size it confirms for this session.
                 _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
 
                 byte[] hash = IdentityCrypto.BuildHelloSignaturePayload(
@@ -406,7 +407,6 @@ namespace SailwindCoop.Runtime
                     IdentityPubKey = _identity.PublicKey,
                     AuthSignature = sig,
                     SteamTicketOpt = string.IsNullOrEmpty(_passcode) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(_passcode),
-                    CachedTemplateSha256 = _sentCachedSha,
                     Capabilities = GetLocalCapabilities(),
                     ClientModApis = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
                     GameBuild = Application.version ?? "",
@@ -447,7 +447,7 @@ namespace SailwindCoop.Runtime
             }
             catch { }
 
-            Bootstrap.OnHelloExtAck(ack, Send, _sentCachedSha);
+            Bootstrap.OnHelloExtAck(ack, Send);
             if (StopOnTransferError()) return;
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedHandshakeAck(ack.EffectiveModApis, AssignedNetId, PlayerId);
             State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
