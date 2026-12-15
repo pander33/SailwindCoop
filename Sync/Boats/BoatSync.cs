@@ -28,12 +28,33 @@ namespace SailwindCoop.Sync
             public bool HaveSent;
         }
 
+        // Engaged can also mean a local freeze awaiting the next leader. Only actual
+        // samples received from the current stream count towards shipyard readiness.
+        private struct RemotePoseReadiness
+        {
+            private int _samples;
+            private long _firstTick;
+            internal bool Ready { get; private set; }
+
+            internal void Receive(long tick)
+            {
+                if (_samples == 0) _firstTick = tick;
+                if (_samples < SamplesBeforeEngage) _samples++;
+            }
+
+            internal void Placed(double renderTick)
+            {
+                if (_samples >= SamplesBeforeEngage && renderTick >= _firstTick) Ready = true;
+            }
+        }
+
         private sealed class ClientBoat
         {
             public ushort Index;
             public Transform Boat;
             public readonly NetTransform Net = new NetTransform { SmoothUnderruns = true };
             public readonly PlayerPlaybackClock Playback = new PlayerPlaybackClock();
+            public RemotePoseReadiness RemotePose;
             public double RenderTick;
             /// <summary>The boat's body: on the hull itself or, as in game 0.39, on the hull's parent
             /// (the object with <c>BoatProbes</c> and <c>BoatDamage</c>). This is what is placed — the
@@ -296,6 +317,7 @@ namespace SailwindCoop.Sync
             double serverNow = localNow + _net.Clock.OffsetMs;
             if (msg.Tick > cb.LastRecvTick)
             {
+                cb.RemotePose.Receive(msg.Tick);
                 long tickGap = cb.HaveRecvPose ? msg.Tick - cb.LastRecvTick : 0L;
                 bool stationaryKeepalive = cb.HaveRecvPose && (
                     (msg.RealVel.sqrMagnitude <= 0.0025f &&
@@ -387,6 +409,7 @@ namespace SailwindCoop.Sync
             if (cb.Rb == null)
             {
                 cb.Boat.SetPositionAndRotation(hullPos, hullRot);
+                cb.RemotePose.Placed(cb.RenderTick);
                 return;
             }
             if (!TryClaimBody(cb)) return;
@@ -409,6 +432,7 @@ namespace SailwindCoop.Sync
             Quaternion hullInBody = Quaternion.Inverse(body.rotation) * cb.Boat.rotation;
             Quaternion bodyRot = hullRot * Quaternion.Inverse(hullInBody);
             body.SetPositionAndRotation(hullPos - bodyRot * hullOffset, bodyRot);
+            cb.RemotePose.Placed(cb.RenderTick);
 
             // RealVel is per second of the host's clock (real time); a body's velocity is per second of
             // local game time. The host can warp its clock during shared sleep while ours stays normal.
@@ -827,6 +851,7 @@ namespace SailwindCoop.Sync
             }
 
             cb.Net.Clear();
+            cb.RemotePose = default;
             cb.Rb = null;
             cb.OwnsBody = false;
             cb.PhysSwitcher = null;
@@ -941,6 +966,20 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal void ResetRemotePoseReadiness()
+        {
+            foreach (var cb in _clientBoats.Values) cb.RemotePose = default;
+        }
+
+        internal void ResetRemotePoseReadiness(ushort index)
+        {
+            if (_clientBoats.TryGetValue(index, out var cb)) cb.RemotePose = default;
+        }
+
+        internal bool HasAppliedRemotePose(ushort index) =>
+            _clientBoats.TryGetValue(index, out var cb) && cb.Engaged && cb.RemotePose.Ready &&
+            cb.Boat != null && cb.Boat == BoatLocator.FindByIndex(index);
+
         public void DisengageSlave(ushort boatIndex)
         {
             if (_clientBoats.TryGetValue(boatIndex, out var cb))
@@ -1034,6 +1073,7 @@ namespace SailwindCoop.Sync
                 _clientBoats[boatIndex] = cb;
             }
             if (cb.Rb == null) cb.Rb = FindBody(boat);
+            cb.RemotePose = default;
             cb.HaveLastRot = false;
             cb.Velocity = linVel;
             cb.AngularVelocity = angVel;
@@ -1074,6 +1114,30 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal static bool NeedsCargoHold(bool cached, bool settled, bool kinematic)
+            => cached || (kinematic && !settled);
+
+        internal static bool WaitingForCargo(Transform boat)
+        {
+            var items = boat.GetComponent<BoatLocalItems>() ?? boat.GetComponentInParent<BoatLocalItems>()
+                ?? boat.GetComponentInChildren<BoatLocalItems>(true);
+            if (items == null) return false;
+            // Only a kinematic body advances the vanilla ten-frame settling counter.
+            var body = items.GetComponent<Rigidbody>();
+            bool kinematic = body != null && body.isKinematic;
+            bool cached = items.HasLocalItems();
+            bool settled = items.SafeToEnableBoatPhysics();
+            // If cachedItems is already null while itemsLoaded remained false, BoatLocalItems.FixedUpdate
+            // would never advance fixedFramesAfterSpawning and physics would deadlock kinematic forever.
+            if (!cached && !settled && kinematic)
+                items.SetItemsLoaded(true);
+            if (!NeedsCargoHold(cached, settled, kinematic))
+                return false;
+            var horizon = items.GetComponentInChildren<BoatHorizon>(true) ?? items.GetComponentInParent<BoatHorizon>();
+            if (horizon != null) NpcBoatPatches.ClearCooldown(horizon);
+            return true;
+        }
+
         public bool PromoteToDynamicLeader(ushort boatIndex, Vector3 realPos, Quaternion rot, Vector3 linVel, Vector3 angVel)
         {
             Transform boat = GetBoatByIndex(boatIndex);
@@ -1092,6 +1156,9 @@ namespace SailwindCoop.Sync
                 playerLocalRot = Quaternion.Inverse(boat.rotation) * player.rotation;
             }
 
+            // A transfer can time out before the island loads. Complete the network handover,
+            // but leave the body to BoatHorizon until BoatLocalItems has unpacked its cache.
+            bool waitForCargo = WaitingForCargo(boat);
             DisengageSlave(boatIndex);
 
             Vector3 targetLocalPos = CoordSpace.RealToLocal(realPos);
@@ -1134,10 +1201,13 @@ namespace SailwindCoop.Sync
                 }
 
                 SnapDetachedAnchorIfStretched(boat, body);
-                rb.isKinematic = false;
+                rb.isKinematic = waitForCargo;
                 rb.interpolation = RigidbodyInterpolation.Interpolate;
-                rb.velocity = linVel;
-                rb.angularVelocity = angVel;
+                if (!waitForCargo)
+                {
+                    rb.velocity = linVel;
+                    rb.angularVelocity = angVel;
+                }
             }
             else if (rb == null)
             {

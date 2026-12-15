@@ -699,6 +699,8 @@ namespace SailwindCoop.Sync
         {
             if (manifest == null || manifest.BoatIndex == 0 || manifest.BoatIndex >= FirstClonedSceneIndex)
                 return;
+            if (ShipyardSync.Suspended(manifest.BoatIndex))
+                return;
             uint targetGen = Math.Max(1u, manifest.Generation);
             if (SaveLoadManager.instance != null && GameState.playing && !GameState.currentlyLoading)
             {

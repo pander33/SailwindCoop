@@ -388,7 +388,7 @@ namespace SailwindCoop.Sync
             return null;
         }
 
-        private static bool IsScrambledSeasExport(string path)
+        internal static bool IsScrambledSeasExport(string path)
         {
             string name = Path.GetFileNameWithoutExtension(path);
             string extension = Path.GetExtension(path);

@@ -527,6 +527,7 @@ namespace SailwindCoop.Runtime
             Dedicated.Bubbles.OnLeaderNetIdChanged = _ =>
             {
                 OriginCatchUp.ForgetHostOffset();
+                Boats?.ResetRemotePoseReadiness();
                 if (!Authority.IsBubbleLeader)
                 {
                     Storms?.ResetClientResync();
@@ -747,10 +748,13 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _afterPhysicsFailures;
         private CoopLog.Repeat _forceFailures;
         private CoopLog.Repeat _throwingHookFailures;
+        private CoopLog.Repeat _heldProbeFailures;
 
         private void FixedUpdate()
         {
             if (!IsMultiplayerConnected || ClientAwaitingWorldSync) return;
+            try { Items?.TickHeldProbeFixed(); }
+            catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Syncing held item probe failed", e, ref _heldProbeFailures); }
             try { Interactions?.ApplyForces(Time.fixedDeltaTime); }
             catch (System.Exception e) { Plugin.Logger.ReportError("[Coop] Applying guest deck forces failed", e, ref _forceFailures); }
             try { ThrowingHooksCompat.HostFixedUpdate(); }
@@ -1293,6 +1297,9 @@ namespace SailwindCoop.Runtime
             SteamLink.Shutdown();
             FurstMateCompat.Unpatch();
             _harmony?.UnpatchSelf();
+#if !THUNDERSTORE
+            ModSync.FlushPendingUpdatesOnExit();
+#endif
         }
 
         private void OnApplicationQuit()
@@ -1309,6 +1316,9 @@ namespace SailwindCoop.Runtime
             EmbeddedHost?.Dispose();
             Net?.Stop();
             SteamLink.Shutdown();
+#if !THUNDERSTORE
+            ModSync.FlushPendingUpdatesOnExit();
+#endif
         }
 
         /// <summary>The profile was written when the session ended; what the guest did in the host's

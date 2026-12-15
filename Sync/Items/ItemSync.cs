@@ -727,7 +727,7 @@ namespace SailwindCoop.Sync
                         }
                         if (cachedList.Count == 0)
                         {
-                            _fBoatCachedItems.SetValue(localItems, null);
+                            ClearEmptyBoatItemsCache(localItems);
                             cachedList = null;
                         }
                     }
@@ -1471,6 +1471,12 @@ namespace SailwindCoop.Sync
         private int _oceanDriftTick;
         private float _nextPendingSpawnCheck;
 
+        internal void TickHeldProbeFixed()
+        {
+            if (SessionGateway.IsConnected(_net) && SessionGateway.IsBubbleMember(_net))
+                HeldProbe.SyncPose();
+        }
+
         public void Tick(float dt)
         {
             TickTradeSales();
@@ -1505,13 +1511,19 @@ namespace SailwindCoop.Sync
             if (isMember && _pendingMissionGoods.Count != 0) RetryMissionGoods();
             TickUnsealedCrate();
             if (_rowingOar != null && Time.frameCount - _lastRowFrame > 1) FlushOarStroke();
-            SendLocalHeldPose(dt);
             // Only a synced item is a puppet in the hand; any other is the game's own.
+            // Run before SendLocalHeldPose so StreamLocalPose -> SetPuppet sees HeldProbe.Holds(item)
+            // even on the first frame after pickup.
             if (isMember)
             {
                 var hand = HeldItem() as ShipItem;
                 HeldProbe.Tick(hand != null && _byItem.ContainsKey(hand) ? hand : null);
             }
+            else
+            {
+                HeldProbe.Release();
+            }
+            SendLocalHeldPose(dt);
             TickInstruments(dt);
             TickOperations(dt);
             TickPuppetsAwaitingStart();
@@ -1648,7 +1660,7 @@ namespace SailwindCoop.Sync
                         bool hadLast = e.HaveLast;
                         var state = BuildStateReusable(e, tick);
                         if (!hadLast && state.Vel.sqrMagnitude <= 1e-8f && physVel.sqrMagnitude > 0.0001f)
-                            state.Vel = frame == CoordFrame.Boat ? ProxyToBoatAxes(e.Item, physVel) : physVel;
+                            state.Vel = ProxyToWireAxes(e.Item, state.Frame, physVel);
                         RecordHostSentPose(e, state);
                         e.LastUnreliableSendAt = unscaledNow;
                         SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
@@ -2005,9 +2017,13 @@ namespace SailwindCoop.Sync
                 double tick = boats != null && boats.TryGetRenderTick(boatIdx, out double hullTick)
                     ? hullTick : serverNow - e.Net.InterpDelayMs;
                 Transform parent = target.parent;
+                bool justParentedToBoat = false;
                 if (boat != null && freeRemote &&
                     (parent == null || parent == worldRoot || (parent == e.Item.currentActualBoat && parent != boat)))
+                {
                     EnsureBoatParentState(e.Item, boatIdx);
+                    justParentedToBoat = true;
+                }
                 if (boat != null && target.parent == boat)
                 {
                     if (e.PendingDrop)
@@ -2015,12 +2031,15 @@ namespace SailwindCoop.Sync
                         if (Time.unscaledTime <= e.PendingDropUntil && (!e.Net.HasData || tick < e.Net.OldestTick))
                         {
                             StepPendingDropPose(e, worldRoot);
+                            if (justParentedToBoat) SyncBoatEmbarkTrigger(e.Item);
                             return false;
                         }
                         Vector3 preHandover = target.position;
                         bool netSettled = e.Net.ApplyLocalAt(target, tick, out bool localSettled) && localSettled;
                         FinishPendingDropHandover(e, target, preHandover);
                         ApplyDropBlendOffset(e, target);
+                        if (justParentedToBoat || (netSettled && e.DropBlendRemaining <= 0f))
+                            SyncBoatEmbarkTrigger(e.Item);
                         if (netSettled && e.DropBlendRemaining <= 0f)
                         {
                             settledBoat = boat;
@@ -2032,6 +2051,8 @@ namespace SailwindCoop.Sync
                     if (e.PendingDropHandover)
                         FinishPendingDropHandover(e, target, e.PendingDropHandoverWorld);
                     ApplyDropBlendOffset(e, target);
+                    if (justParentedToBoat || (settledByNet && e.DropBlendRemaining <= 0f))
+                        SyncBoatEmbarkTrigger(e.Item);
                     if (settledByNet && e.DropBlendRemaining <= 0f)
                     {
                         settledBoat = boat;
@@ -2498,6 +2519,18 @@ namespace SailwindCoop.Sync
         private void BufferClientHeldPose(ItemEntry e, ItemRequestMsg msg)
         {
             if (ItemComponents.InStove(e.Item)) return;
+            CoordFrame frame = msg.Frame;
+            ushort boatIndex = msg.BoatIndex;
+            Vector3 pos = msg.Pos;
+            Quaternion rot = msg.Rot;
+            Vector3 vel = msg.Vel;
+            if (!TrySanitizeDedicatedWirePose(ref frame, ref boatIndex, ref pos, ref rot, ref vel))
+                return;
+            msg.Frame = frame;
+            msg.BoatIndex = boatIndex;
+            msg.Pos = pos;
+            msg.Rot = rot;
+            msg.Vel = vel;
             var last = e.HeldSample;
             if (last == null || !e.Net.HasData || last.Frame != msg.Frame || last.BoatIndex != msg.BoatIndex)
             {
@@ -2657,6 +2690,8 @@ namespace SailwindCoop.Sync
         {
             HeldProbe.Reset();
             _solidCargo.Clear();
+            _activeBoatHulls.Clear();
+            _activeBoatHullsFrame = -1;
             foreach (var e in _items)
                 if (e != null && e.Item != null)
                     RestoreTeardownItem(e);

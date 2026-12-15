@@ -503,6 +503,8 @@ namespace SailwindCoop.Sync
             if (isMember && port < 0)
             {
                 PrepareLocalWithdrawPickup(item);
+                SyncHeldBoatMembership(item);
+                if (item.held != null) SetPuppet(item, true);
                 e.DropWithoutProxyVelocity = true;
                 e.ForceWorldPoseUntilDrop = LocalPlayerBoat(resolveNow: true) == null;
             }

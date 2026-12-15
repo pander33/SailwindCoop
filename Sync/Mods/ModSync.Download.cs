@@ -30,6 +30,20 @@ namespace SailwindCoop.Sync
         private bool _leaveAfterInstall;
         private bool _drainingStale;
 
+        private struct DiffActionInfo
+        {
+            public bool Actionable;
+            public string Problem;
+        }
+
+        private bool _planCacheValid;
+        private string _planCacheExcludeValue = "";
+        private List<ModDownloadPlan> _cachedPlans = new List<ModDownloadPlan>();
+        private DiffActionInfo[] _cachedDiffActions = new DiffActionInfo[0];
+        private int _cachedMissingCount;
+        private int _cachedUpdateCount;
+        private long _cachedDownloadBytes;
+
         private sealed class Upload
         {
             public NetPeer Peer;
@@ -37,6 +51,12 @@ namespace SailwindCoop.Sync
         }
 
         private static string StagingRoot => Path.Combine(Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop"), "modsync");
+        private static string PendingRoot => Path.Combine(Path.Combine(BepInEx.Paths.CachePath, "SailwindCoop"), "modsync-pending");
+
+        public static void FlushPendingUpdatesOnExit()
+        {
+            ModPendingUpdates.LaunchOnExit(PendingRoot, PluginsRoot, msg => Plugin.Logger?.LogInfo("[Mods] " + msg));
+        }
 
         public void OnFileRequest(ModFileRequestMsg msg, NetPeer peer)
         {
@@ -110,17 +130,17 @@ namespace SailwindCoop.Sync
             }
         }
 
-        /// <summary>Menu: download every missing mod the host offers.</summary>
+        /// <summary>Menu: download every missing or updatable differing mod the host offers.</summary>
         public void Download()
         {
-            if ((_phase != Phase.Deciding && _phase != Phase.Failed) || !CanDownload(out _, out _)) return;
+            if (_phase != Phase.Deciding && _phase != Phase.Failed) return;
+            InvalidateDownloadPlanCache();
+            EnsureDownloadPlanCache();
+            if (_cachedPlans.Count == 0 || !_downloadAllowed || !Plugin.Cfg.AllowModDownload.Value)
+                return;
             try
             {
-                var wanted = new List<KeyValuePair<int, ModEntry>>();
-                foreach (ModDiff diff in _diffs)
-                    if (CanInstallMod(diff))
-                        wanted.Add(new KeyValuePair<int, ModEntry>(diff.Index, diff.Entry));
-                _download = new ModDownload(StagingRoot, PluginsRoot, wanted);
+                _download = new ModDownload(StagingRoot, PluginsRoot, _cachedPlans);
                 _phase = Phase.Downloading;
                 _message = "";
                 RequestNext();
@@ -162,12 +182,23 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            List<string> installed = _download.Commit(ActiveHostLabel);
+            List<string> installed = _download.Commit(ActiveHostLabel, PendingRoot, out List<string> deferred);
             DropDownload();
             _phase = Phase.RestartRequired;
-            _installedNames = string.Join(", ", installed.ToArray());
-            _message = "Mods installed from the host: " + _installedNames +
-                       ". You are not connected yet: quit the game, start it again, then join the host again.";
+            var allNames = new List<string>(installed.Count + deferred.Count);
+            allNames.AddRange(installed);
+            allNames.AddRange(deferred);
+            _installedNames = string.Join(", ", allNames.ToArray());
+            if (deferred.Count > 0)
+            {
+                _message = "Mods ready to apply on exit: " + _installedNames +
+                           ". You are not connected yet: quit Sailwind so the update finishes, then start it again and rejoin.";
+            }
+            else
+            {
+                _message = "Mods installed from the host: " + _installedNames +
+                           ". You are not connected yet: quit the game, start it again, then join the host again.";
+            }
             Plugin.Logger.LogInfo("[Mods] role=Client " + _message);
             SendResult(ModSyncDecision.Abort);
             _dedicatedClientActive = false;
@@ -187,11 +218,16 @@ namespace SailwindCoop.Sync
 
         private void Fail(string reason)
         {
-            Plugin.Logger.LogError("[Mods] role=Client mod download failed, nothing was installed: " + reason);
             bool wasDownloading = _download != null;
+            bool partialCommit = _download != null && _download.AnyCommitted;
+            string prefix = partialCommit
+                ? "Mod download failed after partial install (restart Sailwind before rejoining): "
+                : "Mod download failed, nothing was installed: ";
+            Plugin.Logger.LogError("[Mods] role=Client " + prefix + reason);
             DropDownload(clearStale: false);
+            InvalidateDownloadPlanCache();
             _phase = Phase.Failed;
-            _message = "Mod download failed, nothing was installed: " + reason;
+            _message = prefix + reason;
             // Stop the host's stream so a retry does not meet chunks of the abandoned file.
             if (wasDownloading)
             {
@@ -209,20 +245,145 @@ namespace SailwindCoop.Sync
             _download = null;
         }
 
-        private bool CanDownload(out int mods, out long bytes)
+        private void InvalidateDownloadPlanCache()
         {
-            mods = 0; bytes = 0;
-            foreach (ModDiff diff in _diffs)
-            {
-                if (!CanInstallMod(diff)) continue;
-                mods++; bytes += diff.Entry.TotalBytes;
-            }
-            return mods > 0 && _downloadAllowed && Plugin.Cfg.AllowModDownload.Value;
+            _planCacheValid = false;
+            _cachedPlans.Clear();
+            _cachedDiffActions = new DiffActionInfo[0];
+            _cachedMissingCount = 0;
+            _cachedUpdateCount = 0;
+            _cachedDownloadBytes = 0;
         }
 
-        private static bool CanInstallMod(ModDiff diff) => diff.Kind == ModDiffKind.Missing && diff.Entry.Complete &&
-            ModCatalog.FixedFolderProblem(diff.Entry, PluginsRoot) == null &&
-            ModCatalog.UnloadedDiskCollisionProblem(diff.Entry, PluginsRoot) == null;
+        private void EnsureDownloadPlanCache()
+        {
+            string excludeCfg = Plugin.Cfg?.ModSyncExclude?.Value ?? "";
+            if (_planCacheValid && string.Equals(_planCacheExcludeValue, excludeCfg, StringComparison.Ordinal))
+                return;
+
+            _cachedPlans = new List<ModDownloadPlan>();
+            _cachedDiffActions = new DiffActionInfo[_diffs.Count];
+            _cachedMissingCount = 0;
+            _cachedUpdateCount = 0;
+            _cachedDownloadBytes = 0;
+
+            List<LoadedPlugin> localPlugins = null;
+            List<string> excluded = null;
+            var usedTargets = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            for (int i = 0; i < _diffs.Count; i++)
+            {
+                ModDiff diff = _diffs[i];
+                if (diff == null || diff.Entry == null || diff.Kind == ModDiffKind.Same)
+                    continue;
+
+                ModEntry entry = diff.Entry;
+                if (diff.Kind == ModDiffKind.Missing)
+                {
+                    string fixedProblem = ModCatalog.FixedFolderProblem(entry, PluginsRoot);
+                    string diskProblem = fixedProblem == null
+                        ? ModCatalog.UnloadedDiskCollisionProblem(entry, PluginsRoot)
+                        : null;
+                    if (fixedProblem != null)
+                    {
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = fixedProblem };
+                        continue;
+                    }
+                    if (diskProblem != null)
+                    {
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = diskProblem };
+                        continue;
+                    }
+                    if (!entry.Complete || entry.Files == null || entry.Files.Length == 0)
+                    {
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = null };
+                        continue;
+                    }
+
+                    string target = ResolveProspectiveMissingTarget(entry, PluginsRoot);
+                    if (target == null)
+                    {
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = "target path could not be verified" };
+                        continue;
+                    }
+                    if (!usedTargets.Add(target))
+                    {
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = "conflicts with another mod's target" };
+                        continue;
+                    }
+
+                    _cachedPlans.Add(new ModDownloadPlan { Index = diff.Index, Entry = entry, IsUpdate = false });
+                    _cachedDiffActions[i] = new DiffActionInfo { Actionable = true, Problem = null };
+                    _cachedMissingCount++;
+                    _cachedDownloadBytes += entry.TotalBytes;
+                }
+                else if (diff.Kind == ModDiffKind.Different)
+                {
+                    if (localPlugins == null) localPlugins = LoadedPlugins();
+                    if (excluded == null) excluded = Excluded();
+                    if (ModUpdateResolver.TryResolveUpdateTarget(diff, PluginsRoot, localPlugins, excluded, out ModDownloadPlan updatePlan, out string problem))
+                    {
+                        string target = Path.GetFullPath(updatePlan.TargetPath);
+                        if (!usedTargets.Add(target))
+                        {
+                            _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = "conflicts with another mod's target" };
+                            continue;
+                        }
+                        _cachedPlans.Add(updatePlan);
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = true, Problem = null };
+                        _cachedUpdateCount++;
+                        _cachedDownloadBytes += entry.TotalBytes;
+                    }
+                    else
+                    {
+                        _cachedDiffActions[i] = new DiffActionInfo { Actionable = false, Problem = problem };
+                    }
+                }
+            }
+
+            _planCacheExcludeValue = excludeCfg;
+            _planCacheValid = true;
+        }
+
+        private bool GetCachedDiffAction(int index, out bool actionable, out string problem)
+        {
+            if (index >= 0 && index < _cachedDiffActions.Length)
+            {
+                actionable = _cachedDiffActions[index].Actionable;
+                problem = _cachedDiffActions[index].Problem;
+                return true;
+            }
+            actionable = false;
+            problem = null;
+            return false;
+        }
+
+        private bool CanDownload(out int missingCount, out int updateCount, out long bytes)
+        {
+            EnsureDownloadPlanCache();
+            missingCount = _cachedMissingCount;
+            updateCount = _cachedUpdateCount;
+            bytes = _cachedDownloadBytes;
+            return (missingCount + updateCount) > 0 && _downloadAllowed && Plugin.Cfg.AllowModDownload.Value;
+        }
+
+        private static string ResolveProspectiveMissingTarget(ModEntry entry, string pluginsRoot)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(entry.Folder))
+                    return ModPathRules.Resolve(pluginsRoot, entry.Files[0].Path);
+
+                string primary = ModPathRules.Resolve(pluginsRoot, entry.Folder);
+                if (!Directory.Exists(primary) && !File.Exists(primary))
+                    return primary;
+                return ModPathRules.Resolve(pluginsRoot, entry.Folder + " (coop)");
+            }
+            catch
+            {
+                return null;
+            }
+        }
 
         private void DropUploads()
         {

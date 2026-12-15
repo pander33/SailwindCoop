@@ -30,22 +30,33 @@ namespace SailwindCoop.Sync
             {
                 clonedMoorings.mooringFront = null;
                 clonedMoorings.mooringBack = null;
-                if (clonedMoorings.mooringSet != null && clonedMoorings.mooringSet.ropes != null)
+                bool hasMooringSet = clonedMoorings.mooringSet != null &&
+                    clonedMoorings.mooringSet.ropes != null &&
+                    clonedMoorings.mooringSet.ropes.Length > 0;
+                int ropeCount = hasMooringSet
+                    ? clonedMoorings.mooringSet.ropes.Length
+                    : (clonedMoorings.ropes != null ? clonedMoorings.ropes.Length : 0);
+                if (ropeCount > 0)
                 {
-                    int ropeCount = clonedMoorings.mooringSet.ropes.Length;
                     if (clonedMoorings.ropes == null || clonedMoorings.ropes.Length != ropeCount)
                         clonedMoorings.ropes = new PickupableBoatMooringRope[ropeCount];
                     for (int i = 0; i < ropeCount; i++)
                     {
-                        SaveableObject ropeSo = clonedMoorings.mooringSet.ropes[i];
-                        if (ropeSo == null) continue;
-                        int expectedIdx = cloneSceneIndex + i + 1;
-                        ropeSo.sceneIndex = expectedIdx;
-                        ropeSo.extraSetting = false;
-                        resetSaveableFlags?.Invoke(ropeSo);
-                        registeredIndices?.Add(expectedIdx);
+                        SaveableObject ropeSo = hasMooringSet
+                            ? clonedMoorings.mooringSet.ropes[i]
+                            : (clonedMoorings.ropes[i] != null ? clonedMoorings.ropes[i].GetComponent<SaveableObject>() : null);
+                        PickupableBoatMooringRope clonedRope = ropeSo != null
+                            ? ropeSo.GetComponent<PickupableBoatMooringRope>()
+                            : clonedMoorings.ropes[i];
+                        if (ropeSo != null)
+                        {
+                            int expectedIdx = cloneSceneIndex + i + 1;
+                            ropeSo.sceneIndex = expectedIdx;
+                            ropeSo.extraSetting = false;
+                            resetSaveableFlags?.Invoke(ropeSo);
+                            registeredIndices?.Add(expectedIdx);
+                        }
 
-                        PickupableBoatMooringRope clonedRope = ropeSo.GetComponent<PickupableBoatMooringRope>();
                         clonedMoorings.ropes[i] = clonedRope;
                         if (clonedRope != null)
                         {

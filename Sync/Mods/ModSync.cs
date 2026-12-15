@@ -32,8 +32,9 @@ namespace SailwindCoop.Sync
     /// once at start-up, so the new mods need a game restart.
     ///
     /// <para>Downloaded DLLs run with the player's full rights, so nothing is installed without an
-    /// explicit click, and never over an existing file. Only adapters that change both sides' shared
-    /// simulation require the matching packages. Other differences can be accepted by the guest.</para>
+    /// explicit click, and updates replace differing mods in place only when their folder or file holds
+    /// no unrelated or excluded plugins. Only adapters that change both sides' shared simulation
+    /// require the matching packages. Other differences can be accepted by the guest.</para>
     ///
     /// <para>The file transfer lives in <c>ModSync.Download.cs</c> and is not part of the Thunderstore
     /// edition: every call into it here sits under <c>#if !THUNDERSTORE</c>, and that edition only
@@ -166,6 +167,7 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
             DropUploads();
             DropDownload();
+            InvalidateDownloadPlanCache();
             _dedicatedClientActive = false;
             _dedicatedHostLabel = "";
             _dedicatedIsConnected = null;
@@ -335,6 +337,9 @@ namespace SailwindCoop.Sync
 #endif
                 List<LoadedPlugin> local = LoadedPlugins();
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
+#if !THUNDERSTORE
+                InvalidateDownloadPlanCache();
+#endif
                 var localSettings = ReadSettings("Client");
                 _clientSimulationProblem = CheckRequiredSimulation(msg, _diffs, localSettings);
                 if (_clientSimulationProblem == null)
@@ -442,6 +447,7 @@ namespace SailwindCoop.Sync
                 var rawMods = msg.Mods ?? new ModEntry[0];
                 var excludedSet = new HashSet<string>(Excluded(), StringComparer.OrdinalIgnoreCase);
                 var mods = new List<ModEntry>(rawMods.Length);
+                var rawIndices = new List<int>(rawMods.Length);
                 for (int i = 0; i < rawMods.Length; i++)
                 {
                     ModEntry entry = rawMods[i];
@@ -449,6 +455,7 @@ namespace SailwindCoop.Sync
                     if (IsOptionalExcludedEntry(entry, excludedSet, serverProblem))
                         continue;
                     mods.Add(entry);
+                    rawIndices.Add(i);
                 }
                 DropDownload();
                 _downloadAllowed = msg.FilesOffered;
@@ -463,6 +470,9 @@ namespace SailwindCoop.Sync
 
                 List<LoadedPlugin> local = LoadedPlugins();
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
+                for (int i = 0; i < _diffs.Count; i++)
+                    _diffs[i].Index = rawIndices[_diffs[i].Index];
+                InvalidateDownloadPlanCache();
                 _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, ReadSettings("Client"));
                 _simulationChecked = true;
@@ -641,8 +651,12 @@ namespace SailwindCoop.Sync
 #endif
             text.Append("Mod compatibility with ").Append(ActiveHostLabel).Append(':');
             if (_clientSimulationProblem != null) text.Append('\n').Append(_clientSimulationProblem);
-            foreach (ModDiff diff in _diffs)
+#if !THUNDERSTORE
+            EnsureDownloadPlanCache();
+#endif
+            for (int i = 0; i < _diffs.Count; i++)
             {
+                ModDiff diff = _diffs[i];
                 if (diff.Kind == ModDiffKind.Same) continue;
                 ModEntry entry = diff.Entry;
                 text.Append('\n');
@@ -651,22 +665,38 @@ namespace SailwindCoop.Sync
                     text.Append("  + ").Append(entry.DisplayName).Append(' ')
                         .Append(entry.Plugins.Length > 0 ? entry.Plugins[0].Version : "");
 #if !THUNDERSTORE
-                    string fixedFolderProblem = ModCatalog.FixedFolderProblem(entry, PluginsRoot);
-                    string diskCollision = fixedFolderProblem == null
-                        ? ModCatalog.UnloadedDiskCollisionProblem(entry, PluginsRoot)
-                        : null;
-                    if (fixedFolderProblem != null)
-                        text.Append(" (install it yourself: ").Append(fixedFolderProblem).Append(')');
-                    else if (diskCollision != null)
-                        text.Append(" (install it yourself: ").Append(diskCollision).Append(')');
-                    else if (entry.Complete)
-                        text.Append(" (").Append(Megabytes(entry.TotalBytes)).Append(" MB, ").Append(entry.Files.Length)
-                            .Append(" files, sha256 ").Append(MainHash(entry)).Append(')');
+                    if (GetCachedDiffAction(i, out bool canInstall, out string installProblem))
+                    {
+                        if (canInstall)
+                            text.Append(" (").Append(Megabytes(entry.TotalBytes)).Append(" MB, ").Append(entry.Files.Length)
+                                .Append(" files, sha256 ").Append(MainHash(entry)).Append(')');
+                        else if (!string.IsNullOrEmpty(installProblem))
+                            text.Append(" (install it yourself: ").Append(installProblem).Append(')');
+                        else
+                            text.Append(" (install it yourself)");
+                    }
                     else
 #endif
                     text.Append(" (install it yourself)");
                 }
-                else text.Append("  ~ ").Append(entry.DisplayName).Append(": ").Append(diff.Detail).Append(" (update it yourself)");
+                else
+                {
+                    text.Append("  ~ ").Append(entry.DisplayName).Append(": ").Append(diff.Detail);
+#if !THUNDERSTORE
+                    if (GetCachedDiffAction(i, out bool canUpdate, out string updateProblem))
+                    {
+                        if (canUpdate)
+                            text.Append(" (update: ").Append(Megabytes(entry.TotalBytes)).Append(" MB, ").Append(entry.Files.Length)
+                                .Append(" files, sha256 ").Append(MainHash(entry)).Append(')');
+                        else if (!string.IsNullOrEmpty(updateProblem))
+                            text.Append(" (update it yourself: ").Append(updateProblem).Append(')');
+                        else
+                            text.Append(" (update it yourself)");
+                    }
+                    else
+#endif
+                    text.Append(" (update it yourself)");
+                }
             }
             if (_localOnly.Count > 0)
                 text.Append("\nOnly you have: ").Append(string.Join(", ", _localOnly.ToArray()));
@@ -678,10 +708,14 @@ namespace SailwindCoop.Sync
             text.Append("\nInstall any missing mods, restart the game and join again.");
             if (view.CanJoinAnyway) text.Append(" \"Join anyway\" joins with the mods you have now.");
 #else
-            view.CanDownload = CanDownload(out int mods, out long bytes);
+            view.CanDownload = CanDownload(out int missingMods, out int updateMods, out long bytes);
+            int mods = missingMods + updateMods;
             if (mods > 0)
             {
-                view.DownloadLabel = "Download " + mods + " (" + Megabytes(bytes) + " MB)";
+                string verb = missingMods > 0 && updateMods > 0 ? "Sync "
+                    : updateMods > 0 ? "Update "
+                    : "Download ";
+                view.DownloadLabel = verb + mods + " (" + Megabytes(bytes) + " MB)";
                 text.Append(view.CanDownload
                     ? "\nMods run code on your PC with your rights. Download only from a host you trust.\nAfter the download you must RESTART THE GAME and join again."
                     : !_downloadAllowed ? "\nThe host does not offer downloads (ShareMods is off on the host)."

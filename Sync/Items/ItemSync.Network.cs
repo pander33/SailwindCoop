@@ -36,6 +36,7 @@ namespace SailwindCoop.Sync
 
             if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
             PrepareLocalPickupPose(pointer, item);
+            SyncHeldBoatMembership(item);
             // Taken off a hook that holds it only on the host: this copy has the host's attached flag
             // but no joint, and the game's OnPickup clears the flags only through a joint. Left set,
             // the drop below reads it as a wall attach and the item hangs in the air for everyone.
@@ -216,7 +217,7 @@ namespace SailwindCoop.Sync
                 {
                     Vector3 rbVel = RealItemVelocity(item);   // proxy body → walk-copy axes
                     if (rbVel.sqrMagnitude > 0.0001f)
-                        state.Vel = state.Frame == CoordFrame.Boat ? ProxyToBoatAxes(item, rbVel) : rbVel;
+                        state.Vel = ProxyToWireAxes(item, state.Frame, rbVel);
                     else if (throwVelocity.sqrMagnitude > 0.0001f)   // T-throw impulse hasn't hit the body yet
                         state.Vel = WorldToFrameAxes(state.Frame, state.BoatIndex, throwVelocity);
                 }
@@ -660,7 +661,29 @@ namespace SailwindCoop.Sync
             // On drop, BuildState's velocity is derived from the position history and spikes because the
             // transform just teleported to the drop point — use the client's real rigidbody velocity
             // instead, or the dropped item would be flung off the ship on every receiver.
-            if (msg.Action == ItemAction.Drop) state.Vel = msg.Vel;
+            if (msg.Action == ItemAction.Drop)
+            {
+                Vector3 dropVel = msg.Vel;
+                if (msg.Frame == CoordFrame.Boat && state.Frame == CoordFrame.World)
+                {
+                    Transform srcBoat = BoatLocator.FindByIndex(msg.BoatIndex);
+                    if (srcBoat != null) dropVel = srcBoat.TransformDirection(dropVel);
+                }
+                else if (msg.Frame == CoordFrame.World && state.Frame == CoordFrame.Boat)
+                {
+                    Transform dstBoat = BoatLocator.FindByIndex(state.BoatIndex);
+                    if (dstBoat != null) dropVel = dstBoat.InverseTransformDirection(dropVel);
+                }
+                else if (msg.Frame == CoordFrame.Boat && state.Frame == CoordFrame.Boat &&
+                         msg.BoatIndex != state.BoatIndex)
+                {
+                    Transform srcBoat = BoatLocator.FindByIndex(msg.BoatIndex);
+                    Transform dstBoat = BoatLocator.FindByIndex(state.BoatIndex);
+                    if (srcBoat != null && dstBoat != null)
+                        dropVel = dstBoat.InverseTransformDirection(srcBoat.TransformDirection(dropVel));
+                }
+                state.Vel = dropVel;
+            }
             bool reliableRelay = !(msg.Action == ItemAction.Pose && SessionGateway.CanSendUnreliable(_net));
             RecordHostSentPose(e, state, clearDeferredFar: reliableRelay);
             if (msg.Action == ItemAction.Drop) e.WasActive = false;
@@ -829,14 +852,21 @@ namespace SailwindCoop.Sync
             var latest = e.HeldSample;
             if (latest == null || e.HolderNetId != actor || latest.RequestId != msg.RequestId ||
                 msg.Tick >= latest.Tick || !e.Requests.Accept(actor, msg.RequestId, true)) return;
+            CoordFrame frame = msg.Frame;
+            ushort boatIndex = msg.BoatIndex;
+            Vector3 pos = msg.Pos;
+            Quaternion rot = msg.Rot;
+            Vector3 vel = msg.Vel;
+            if (!TrySanitizeDedicatedWirePose(ref frame, ref boatIndex, ref pos, ref rot, ref vel))
+                return;
             // Another peer may still need a sample this host has already played.
             // Local playout decides only whether to display it, not whether to relay it.
-            e.HeldPose.Push(msg.Tick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
+            e.HeldPose.Push(msg.Tick, frame, boatIndex, pos, rot, vel);
             // Preserve current semantic fields and the newest source pose. Only the outgoing
             // sample uses the historical coordinates; never temporarily overwrite HeldSample.
             var state = BuildState(e, _net.Clock.ServerTick);
-            state.PoseTick = msg.Tick; state.Frame = msg.Frame; state.BoatIndex = msg.BoatIndex;
-            state.Pos = msg.Pos; state.Rot = msg.Rot; state.Vel = msg.Vel;
+            state.PoseTick = msg.Tick; state.Frame = frame; state.BoatIndex = boatIndex;
+            state.Pos = pos; state.Rot = rot; state.Vel = vel;
             SessionGateway.Broadcast(_net, state, SessionGateway.CanSendUnreliable(_net) ? LiteNetLib.DeliveryMethod.Unreliable : LiteNetLib.DeliveryMethod.ReliableOrdered);
         }
 
@@ -1011,7 +1041,7 @@ namespace SailwindCoop.Sync
             {
                 Vector3 rbVel = RealItemVelocity(e.Item);
                 if (rbVel.sqrMagnitude > 0.0001f)
-                    vel = frame == CoordFrame.Boat ? ProxyToBoatAxes(e.Item, rbVel) : rbVel;
+                    vel = ProxyToWireAxes(e.Item, frame, rbVel);
             }
             ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
             return new ItemRequestMsg
@@ -1103,6 +1133,11 @@ namespace SailwindCoop.Sync
             if (held != null && e.HolderNetId != 0 && e.HolderNetId != SessionGateway.LocalNetId(_net))
             {
                 frame = held.Frame; boatIndex = held.BoatIndex; pos = held.Pos; rot = held.Rot; vel = held.Vel;
+                if (!TrySanitizeDedicatedWirePose(ref frame, ref boatIndex, ref pos, ref rot, ref vel))
+                {
+                    held = null;
+                    BuildPose(e.Item, tick, out frame, out boatIndex, out pos, out rot, out vel);
+                }
             }
             else
             {
@@ -1175,7 +1210,34 @@ namespace SailwindCoop.Sync
             return state;
         }
 
-        private static void PeekWirePose(ItemEntry e, ShipItem item, bool localHeld,
+        /// <summary>
+        /// WorldServer rejects ItemState/SpawnObject carrying any BoatIndex outside the active bubble's
+        /// SimulatedBoatIndices (e.g. unpurchased showroom hulls or boats during bubble transitions).
+        /// Re-express such boat-frame poses in World real-space so relay and persistence stay intact.
+        /// </summary>
+        private bool TrySanitizeDedicatedWirePose(ref CoordFrame frame, ref ushort boatIndex,
+            ref Vector3 pos, ref Quaternion rot, ref Vector3 vel)
+        {
+            if (frame != CoordFrame.Boat)
+            {
+                if (SessionGateway.IsDedicatedActive && boatIndex != BoatLocator.NoBoat)
+                    boatIndex = BoatLocator.NoBoat;
+                return true;
+            }
+            if (!SessionGateway.IsDedicatedActive || SessionGateway.IsDedicatedBubbleBoat(_net, boatIndex))
+                return true;
+            Transform boat = BoatLocator.FindByIndex(boatIndex);
+            if (boat == null || !CoordSpace.Ready)
+                return false;
+            pos = CoordSpace.LocalToReal(boat.TransformPoint(pos));
+            rot = boat.rotation * rot;
+            vel = boat.TransformDirection(vel);
+            frame = CoordFrame.World;
+            boatIndex = BoatLocator.NoBoat;
+            return true;
+        }
+
+        private void PeekWirePose(ItemEntry e, ShipItem item, bool localHeld,
             out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot)
         {
             bool forceWorld = e != null && e.ForceWorldPoseUntilDrop;
@@ -1185,6 +1247,11 @@ namespace SailwindCoop.Sync
                     ? LocalPlayerBoat()
                     : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform)));
             boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            if (boatIndex != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(_net, boatIndex))
+            {
+                boat = null;
+                boatIndex = BoatLocator.NoBoat;
+            }
             if (boatIndex != BoatLocator.NoBoat)
             {
                 frame = CoordFrame.Boat;
@@ -1218,6 +1285,11 @@ namespace SailwindCoop.Sync
             // for the ~0.2 s of the settling window (it drifts by the boat's travel, then snaps back),
             // matching what PlayerSync already does with the local avatar.
             boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+            if (boatIndex != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(_net, boatIndex))
+            {
+                boat = null;
+                boatIndex = BoatLocator.NoBoat;
+            }
             if (boatIndex != BoatLocator.NoBoat)
             {
                 frame = CoordFrame.Boat;

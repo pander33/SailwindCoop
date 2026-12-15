@@ -99,8 +99,14 @@ namespace SailwindCoop.Sync
         }
         private static AccessTools.FieldRef<BoatMass, List<ItemRigidbody>> _boatMassItems;
         private static bool _boatMassItemsMissing;
+        private static AccessTools.FieldRef<BoatMass, Rigidbody> _boatMassBody;
+        private static AccessTools.FieldRef<BoatMass, float> _boatMassSelfMass;
+        private static bool _boatMassFieldsChecked;
         private static readonly List<ItemRigidbody> _boatMassDeferred = new List<ItemRigidbody>(4);
+        private static readonly List<Vector3> _remoteCrewDeckPositions = new List<Vector3>(8);
         private const float MaxBoatLocalMassRadiusSq = 64f * 64f;
+        private const float VanillaPlayerMassKg = 160f;
+        private static readonly Quaternion BoatMassHullToBodyRot = Quaternion.Euler(0f, -90f, 0f);
 
         private static bool IsValidBoatLocal(Vector3 p)
             => !float.IsNaN(p.x) && !float.IsNaN(p.y) && !float.IsNaN(p.z) &&
@@ -188,26 +194,92 @@ namespace SailwindCoop.Sync
             catch (Exception error) { Report(error); }
         }
 
-        private static void FinalBoatMassUpdateMass(BoatMass __instance)
+        private static void FinalBoatMassUpdateMass(BoatMass __instance, Exception __exception)
         {
-            if (_boatMassDeferred.Count == 0) return;
-            try
+            if (_boatMassDeferred.Count > 0)
             {
-                if (__instance != null && _boatMassItems != null)
+                try
                 {
-                    var list = _boatMassItems(__instance);
-                    if (list != null)
+                    if (__instance != null && _boatMassItems != null)
                     {
-                        for (int i = 0; i < _boatMassDeferred.Count; i++)
+                        var list = _boatMassItems(__instance);
+                        if (list != null)
                         {
-                            var irb = _boatMassDeferred[i];
-                            if (irb != null) list.Add(irb);
+                            for (int i = 0; i < _boatMassDeferred.Count; i++)
+                            {
+                                var irb = _boatMassDeferred[i];
+                                if (irb != null) list.Add(irb);
+                            }
                         }
                     }
                 }
+                catch (Exception error) { Report(error); }
+                finally { _boatMassDeferred.Clear(); }
+            }
+
+            if (__exception != null || __instance == null) return;
+            ApplyRemoteCrewMass(__instance);
+        }
+
+        /// <summary>
+        /// Vanilla <c>BoatMass.UpdateMass()</c> only adds the local player's 160 kg (via
+        /// <c>GameState.currentBoat</c> and <c>Refs.observerMirror.localPosition</c>). Add every
+        /// remote player aboard this simulated hull using the exact same mass and lever formula so
+        /// crew weight and heeling match single-player regardless of who is BubbleLeader/Host.
+        /// </summary>
+        private static void ApplyRemoteCrewMass(BoatMass boatMass)
+        {
+            var sync = ItemSync.Instance;
+            if (sync == null || !sync.IsHostSession) return;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var players = coop != null ? coop.Players : null;
+            if (players == null || players.RemoteCount == 0) return;
+
+            try
+            {
+                if (!_boatMassFieldsChecked)
+                {
+                    _boatMassFieldsChecked = true;
+                    try { _boatMassBody = AccessTools.FieldRefAccess<BoatMass, Rigidbody>("body"); }
+                    catch (Exception e) { Report(e); }
+                    try { _boatMassSelfMass = AccessTools.FieldRefAccess<BoatMass, float>("selfMass"); }
+                    catch (Exception e) { Report(e); }
+                }
+                if (_boatMassBody == null || _boatMassSelfMass == null) return;
+
+                Rigidbody body = _boatMassBody(boatMass);
+                if (body == null || body.isKinematic) return;
+                float selfMass = _boatMassSelfMass(boatMass);
+                if (float.IsNaN(selfMass) || float.IsInfinity(selfMass) || selfMass <= 1f) return;
+
+                _remoteCrewDeckPositions.Clear();
+                players.CollectRemoteDeckPositions(boatMass.transform, _remoteCrewDeckPositions);
+                if (_remoteCrewDeckPositions.Count == 0) return;
+
+                // Never add crew mass to an unowned hull (unsynced across peers).
+                SaveableObject so = boatMass.GetComponent<SaveableObject>();
+                if (so != null && !so.extraSetting)
+                    return;
+
+                float extraMass = 0f;
+                Vector3 extraCom = Vector3.zero;
+                float ratio = VanillaPlayerMassKg / selfMass;
+                float leverage = boatMass.leverageMult;
+                for (int i = 0; i < _remoteCrewDeckPositions.Count; i++)
+                {
+                    Vector3 hullLocal = _remoteCrewDeckPositions[i];
+                    if (!IsValidBoatLocal(hullLocal)) continue;
+                    extraMass += VanillaPlayerMassKg;
+                    extraCom += BoatMassHullToBodyRot * hullLocal * ratio * leverage;
+                }
+                if (extraMass > 0f)
+                {
+                    body.mass += extraMass;
+                    body.centerOfMass += extraCom;
+                }
             }
             catch (Exception error) { Report(error); }
-            finally { _boatMassDeferred.Clear(); }
+            finally { _remoteCrewDeckPositions.Clear(); }
         }
 
         private struct Before

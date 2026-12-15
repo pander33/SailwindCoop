@@ -32,13 +32,21 @@ namespace SailwindCoop.Sync
             double captureTimeMs = _net.Clock.LocalTimeMs;
             long tick = (long)System.Math.Round(captureTimeMs + _net.Clock.OffsetMs);
             Transform pl = _localPlayer;
-            Transform boat = CurrentBoat();
+            Transform embarkedBoat = CurrentBoat();
+            Transform boat = embarkedBoat;
             ushort boatIndex = BoatLocator.NoBoat;
             if (boat != null)
             {
                 boatIndex = ResolveBoatIndex(boat);
-                if (boatIndex == BoatLocator.NoBoat)
+                if (boatIndex == BoatLocator.NoBoat ||
+                    (dedicatedPlaying && !SessionGateway.IsDedicatedKnownVessel(boatIndex)))
+                {
+                    // WorldServer drops CoordFrame.Boat poses for untracked hulls (e.g. unpurchased
+                    // showroom boats at harbors) because it has no VesselRecord to derive RealPos from.
+                    // Send CoordFrame.World instead so other peers and voice/bubble routing stay live.
+                    boatIndex = BoatLocator.NoBoat;
                     boat = null;
+                }
             }
             bool sitting = PlayerSit.Instance?.Sitting == true;
             _lastLocalCrouch = sitting ? false : IsLocalCrouching();
@@ -53,7 +61,7 @@ namespace SailwindCoop.Sync
             try { detachedCam = BoatCamera.on || FreeCamCompat.IsFreeCameraOn || FreeCamCompat.IsPhotoModeOpen; }
             catch { }
             Camera renderCamera = detachedCam ? null : PickRenderCamera();
-            Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(boat, out Quaternion sitWorldRot)
+            Quaternion bodyWorldRot = sitting && PlayerSit.Instance.TryGetBodyWorldRotation(embarkedBoat, out Quaternion sitWorldRot)
                 ? sitWorldRot
                 : pl.rotation;
             if (renderCamera != null)

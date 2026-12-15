@@ -147,8 +147,17 @@ Domain notes:
   and publishes them via `DirtState` with the same revisions used for broom strokes.
   Colors apply directly to the existing layout. A partial order carries a repair only if it reached
   the repair step, and a joining guest installs queued refits after its host world has loaded.
-  Payment and UI are not replayed; the local preview stays out of the shared world and
-  save. An exit rejected while the yard is moving the ship keeps the preview active.
+  Payment and UI run locally. A remote WorldServer client waits for the vessel assignment,
+  initial state, handover and deck cargo before admitting the hull. The camera follows the
+  boat at its berth. Both native moves are skipped and only the automatic unmooring inside
+  admission is suppressed. A control transfer closes the unpaid preview before taking or
+  applying a snapshot. A slow cargo load can keep the hull kinematic after network takeover
+  until BoatHorizon releases it. Far poses, checkpoints and vanilla prewarm applies omit
+  the hull and its settled deck items during the preview and rebuild. The local Embedded
+  owner and legacy P2P keep native movement while still requiring readiness/preview tracking
+  before admission; an unpaid preview must finish closing before a handover snapshot is taken
+  or applied. An unpurchased showroom hull is rejected with the purchase notice. Remote
+  Embedded guests use the same handshake as Dedicated clients.
 - **Dedicated sleep** (`SleepSync`, `EnvironmentSync`, `WorldServerHost`). With
   `AllowAllOnlineSleepFastForward` enabled, the server counts occupied beds immediately.
   When the server announces fast-forward, clients start sleep in those beds without waiting

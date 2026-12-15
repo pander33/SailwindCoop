@@ -117,23 +117,78 @@ namespace SailwindCoop.Sync
 
         /// <summary>
         /// Nobody pushes a boat with cargo in his arms (the game does not stop that); host and client
-        /// follow the same rule, so a small item in the hand does not stop a push. Skipping the push control's
-        /// ExtraFixedUpdate stops only the local player's push: the host applies a client's push
-        /// from its request (<see cref="ApplyForces"/>), not through this method.
+        /// follow the same rule, so a small item in the hand does not stop a push. Skipping the push
+        /// control's ExtraFixedUpdate alone would freeze GPButtonBoatPushCol's collider enabled=true
+        /// (when carrying cargo from dock onto the boat) and DockPushCol's layer on initialLayer (when
+        /// near a pier), making GoPointer target "Push" instead of dropping the cargo on deck.
+        /// Suppress raycast targeting while holding cargo; vanilla ExtraFixedUpdate self-heals
+        /// GPButtonBoatPushCol.col and DockPushCol.layer immediately once cargo is dropped, and
+        /// _suppressedSailPushCols restores GPButtonSailPusher colliders.
         /// </summary>
         private static GoPointerButton _lastBlockedPushBtn;
+        private static AccessTools.FieldRef<GPButtonBoatPushCol, Collider> _refBoatPushCol;
+        private static bool _boatPushColChecked;
+        private static readonly HashSet<Collider> _suppressedSailPushCols = new HashSet<Collider>();
+
+        private static void RestoreSuppressedSailPushers()
+        {
+            if (_suppressedSailPushCols.Count == 0) return;
+            foreach (var col in _suppressedSailPushCols)
+            {
+                if (col != null) col.enabled = true;
+            }
+            _suppressedSailPushCols.Clear();
+        }
+
+        private static void SuppressPushButtonTarget(GoPointerButton btn)
+        {
+            if (btn is GPButtonBoatPushCol boatPush)
+            {
+                if (!_boatPushColChecked)
+                {
+                    _boatPushColChecked = true;
+                    try { _refBoatPushCol = AccessTools.FieldRefAccess<GPButtonBoatPushCol, Collider>("col"); }
+                    catch { _refBoatPushCol = null; }
+                }
+                var col = _refBoatPushCol != null ? _refBoatPushCol(boatPush) : boatPush.GetComponent<Collider>();
+                if (col != null && col.enabled) col.enabled = false;
+            }
+            else if (btn is DockPushCol)
+            {
+                // Keep the stone pier collider solid for walking; layer 2 (IgnoreRaycast) matches
+                // vanilla DockPushCol ashore and prevents GoPointer from targeting it over cargo drop.
+                if (btn.gameObject.layer != 2) btn.gameObject.layer = 2;
+            }
+            else if (btn is GPButtonSailPusher)
+            {
+                var col = btn.GetComponent<Collider>();
+                if (col != null && col.enabled)
+                {
+                    col.enabled = false;
+                    _suppressedSailPushCols.Add(col);
+                }
+            }
+            if (btn.IsLookedAt() || btn.IsCliked())
+                btn.ForceUnlook();
+        }
 
         public static bool ShouldBlockPushWhileHolding(GoPointerButton btn)
         {
             var self = Instance;
-            if (self == null || btn == null) return false;
-            if (!SessionGateway.IsGameplayConnected(self._net) || !IsPushButton(btn)) return false;
+            if (self == null || btn == null || !IsPushButton(btn)) return false;
+            if (!SessionGateway.IsGameplayConnected(self._net))
+            {
+                RestoreSuppressedSailPushers();
+                return false;
+            }
             if (!(self.HeldItem() is ShipItem item) || item == null || !ItemSync.IsCargo(item))
             {
                 if (ReferenceEquals(_lastBlockedPushBtn, btn)) _lastBlockedPushBtn = null;
+                RestoreSuppressedSailPushers();
                 return false;
             }
 
+            SuppressPushButtonTarget(btn);
             if (!ReferenceEquals(btn, _lastBlockedPushBtn))
             {
                 _lastBlockedPushBtn = btn;
@@ -562,6 +617,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                var items = CoopBehaviour.Instance?.Items;
+                if (items != null) return items.LocalHeldItem;
                 var vrPointer = HelmVRCompat.HoldingPointer();
                 if (vrPointer != null) return vrPointer.GetHeldItem();
                 if (_gp == null) _gp = UnityEngine.Object.FindObjectOfType<GoPointer>();
@@ -642,6 +699,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _lastBlockedPushBtn = null;
+            RestoreSuppressedSailPushers();
             if (_fleet != null) { _forces.Clear(); _fleet.Clear(); _pendingHatches.Clear(); _hatchPreview.Clear(); return; }
             foreach (var button in _buttons)
                 if (button is GPButtonTrapdoor hatch) Instance._hatchPreview.Remove(hatch);

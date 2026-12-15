@@ -152,75 +152,19 @@ namespace SailwindCoop.Sync
                     StripOrphanedSailControllers(protoBody.transform, protectedHullAtts);
                 }
 
-                // 3. Reattach any moored ropes back onto protoBody at exact coil poses.
+                // 3. Reattach any moored ropes back onto protoBody at exact coil poses (supports both
+                // mooringSet-backed hulls and hulls like #20 Sanbuq / #40 Cog whose mooringSet is null).
                 var ropeRemap = new Dictionary<PickupableBoatMooringRope, PickupableBoatMooringRope>();
                 BoatMooringRopes protoMoorings = protoBody.GetComponent<BoatMooringRopes>();
-                if (protoMoorings != null)
-                {
-                    protoMoorings.mooringFront = null;
-                    protoMoorings.mooringBack = null;
-                    if (protoMoorings.mooringSet != null && protoMoorings.mooringSet.ropes != null)
-                    {
-                        int ropeCount = protoMoorings.mooringSet.ropes.Length;
-                        protoMoorings.ropes = new PickupableBoatMooringRope[ropeCount];
-                        for (int i = 0; i < ropeCount; i++)
-                        {
-                            SaveableObject ropeSo = protoMoorings.mooringSet.ropes[i];
-                            if (ropeSo == null) continue;
-                            PickupableBoatMooringRope srcTemplateRope = (templateRopes != null && i < templateRopes.Length) ? templateRopes[i] : null;
-                            if (!ropeSo.transform.IsChildOf(protoBody.transform))
-                            {
-                                Transform targetParent = protoMoorings.mooringSet.transform;
-                                if (srcTemplateRope != null && _ropeInitialParent != null)
-                                {
-                                    var origParent = _ropeInitialParent.GetValue(srcTemplateRope) as Transform;
-                                    if (origParent != null && bodyTransformMap.TryGetValue(origParent, out Transform mappedParent))
-                                        targetParent = mappedParent;
-                                }
-                                GameObject dupRopeObj = UnityEngine.Object.Instantiate(ropeSo.gameObject, targetParent);
-                                dupRopeObj.name = ropeSo.name;
-                                MapHierarchyRecursive(ropeSo.transform, dupRopeObj.transform, bodyTransformMap);
-                                SpringJoint dupSpring = dupRopeObj.GetComponent<SpringJoint>();
-                                if (dupSpring != null) UnityEngine.Object.DestroyImmediate(dupSpring);
-                                Rigidbody dupRb = dupRopeObj.GetComponent<Rigidbody>();
-                                if (dupRb != null)
-                                {
-                                    dupRb.velocity = Vector3.zero;
-                                    dupRb.angularVelocity = Vector3.zero;
-                                    dupRb.isKinematic = true;
-                                }
-                                ropeSo = dupRopeObj.GetComponent<SaveableObject>();
-                                protoMoorings.mooringSet.ropes[i] = ropeSo;
-                            }
-
-                            ropeSo.sceneIndex = 0;
-                            ropeSo.extraSetting = false;
-                            ResetSaveableFlags(ropeSo);
-
-                            PickupableBoatMooringRope protoRope = ropeSo.GetComponent<PickupableBoatMooringRope>();
-                            protoMoorings.ropes[i] = protoRope;
-                            if (protoRope != null)
-                            {
-                                protoRope.held = null;
-                                if (protoRope.gameObject.layer == 2) protoRope.gameObject.layer = 0;
-                                Collider ropeCol = protoRope.GetComponent<Collider>();
-                                if (ropeCol != null) ropeCol.enabled = true;
-                                if (srcTemplateRope != null)
-                                    ropeRemap[srcTemplateRope] = protoRope;
-                                if (_ropeSpring != null) _ropeSpring.SetValue(protoRope, null);
-                                if (_ropeInitialParent != null) _ropeInitialParent.SetValue(protoRope, protoRope.transform.parent);
-                                if (_ropeBoatRb != null && protoHullRb != null) _ropeBoatRb.SetValue(protoRope, protoHullRb);
-                                if (srcTemplateRope != null)
-                                {
-                                    if (_ropeInitialPos != null && _ropeInitialPos.GetValue(srcTemplateRope) is Vector3 v)
-                                        protoRope.transform.localPosition = v;
-                                    if (_ropeInitialRot != null && _ropeInitialRot.GetValue(srcTemplateRope) is Quaternion q)
-                                        protoRope.transform.localRotation = q;
-                                }
-                            }
-                        }
-                    }
-                }
+                ReattachAndResetTemplateRopes(
+                    protoBody,
+                    protoHullRb,
+                    templateMoorings,
+                    templateRopes,
+                    bodyTransformMap,
+                    ropeRemap,
+                    cloneSceneIndex: 0,
+                    registeredIndices: null);
 
                 MooringRopeLengthAdjuster[] protoAdjusters = protoBody.GetComponentsInChildren<MooringRopeLengthAdjuster>(true);
                 if (protoAdjusters != null)
@@ -403,6 +347,149 @@ namespace SailwindCoop.Sync
                 if (container != null)
                     UnityEngine.Object.Destroy(container);
             }
+        }
+
+        private static void ReattachAndResetTemplateRopes(
+            GameObject targetBody,
+            Rigidbody targetBodyRb,
+            BoatMooringRopes templateMoorings,
+            PickupableBoatMooringRope[] templateRopes,
+            Dictionary<Transform, Transform> bodyTransformMap,
+            Dictionary<PickupableBoatMooringRope, PickupableBoatMooringRope> ropeRemap,
+            int cloneSceneIndex,
+            List<int> registeredIndices)
+        {
+            BoatMooringRopes targetMoorings = targetBody != null ? targetBody.GetComponent<BoatMooringRopes>() : null;
+            if (targetMoorings == null) return;
+
+            targetMoorings.mooringFront = null;
+            targetMoorings.mooringBack = null;
+
+            bool hasMooringSet = targetMoorings.mooringSet != null &&
+                targetMoorings.mooringSet.ropes != null &&
+                targetMoorings.mooringSet.ropes.Length > 0;
+            int ropeCount = hasMooringSet
+                ? targetMoorings.mooringSet.ropes.Length
+                : (targetMoorings.ropes != null ? targetMoorings.ropes.Length : 0);
+            if (ropeCount <= 0) return;
+
+            if (targetMoorings.ropes == null || targetMoorings.ropes.Length != ropeCount)
+                targetMoorings.ropes = new PickupableBoatMooringRope[ropeCount];
+
+            for (int i = 0; i < ropeCount; i++)
+            {
+                SaveableObject ropeSo = hasMooringSet
+                    ? targetMoorings.mooringSet.ropes[i]
+                    : (targetMoorings.ropes[i] != null ? targetMoorings.ropes[i].GetComponent<SaveableObject>() : null);
+                GameObject ropeObj = ropeSo != null
+                    ? ropeSo.gameObject
+                    : (targetMoorings.ropes[i] != null ? targetMoorings.ropes[i].gameObject : null);
+                if (ropeObj == null) continue;
+
+                PickupableBoatMooringRope srcTemplateRope = ResolveTemplateRope(templateMoorings, templateRopes, i);
+                Transform mappedInitialParent = null;
+                if (srcTemplateRope != null && _ropeInitialParent != null)
+                {
+                    var origParent = _ropeInitialParent.GetValue(srcTemplateRope) as Transform;
+                    if (origParent != null && bodyTransformMap != null && bodyTransformMap.TryGetValue(origParent, out Transform mp) && mp != null)
+                        mappedInitialParent = mp;
+                }
+
+                if (!ropeObj.transform.IsChildOf(targetBody.transform))
+                {
+                    Transform targetParent = mappedInitialParent
+                        ?? (hasMooringSet ? targetMoorings.mooringSet.transform : FindSiblingRopeParent(targetMoorings, targetBody.transform))
+                        ?? targetBody.transform;
+                    GameObject dupRopeObj = UnityEngine.Object.Instantiate(ropeObj, targetParent);
+                    dupRopeObj.name = cloneSceneIndex > 0 ? (ropeObj.name + "_CoopClone_" + cloneSceneIndex) : ropeObj.name;
+                    if (bodyTransformMap != null)
+                        MapHierarchyRecursive(ropeObj.transform, dupRopeObj.transform, bodyTransformMap);
+                    StripRuntimeOnlyObjects(dupRopeObj.transform);
+                    ropeObj = dupRopeObj;
+                    ropeSo = dupRopeObj.GetComponent<SaveableObject>();
+                    if (hasMooringSet)
+                        targetMoorings.mooringSet.ropes[i] = ropeSo;
+                }
+                else if (mappedInitialParent != null && ropeObj.transform.parent != mappedInitialParent)
+                {
+                    ropeObj.transform.SetParent(mappedInitialParent, false);
+                }
+
+                SpringJoint ropeSj = ropeObj.GetComponent<SpringJoint>();
+                if (ropeSj != null) UnityEngine.Object.DestroyImmediate(ropeSj);
+                Rigidbody ropeRb = ropeObj.GetComponent<Rigidbody>();
+                if (ropeRb != null)
+                {
+                    ropeRb.velocity = Vector3.zero;
+                    ropeRb.angularVelocity = Vector3.zero;
+                    ropeRb.isKinematic = true;
+                }
+
+                if (ropeSo != null)
+                {
+                    int expectedIdx = cloneSceneIndex > 0 ? (cloneSceneIndex + i + 1) : 0;
+                    ropeSo.sceneIndex = expectedIdx;
+                    ropeSo.extraSetting = false;
+                    ResetSaveableFlags(ropeSo);
+                    if (expectedIdx > 0)
+                        registeredIndices?.Add(expectedIdx);
+                }
+
+                PickupableBoatMooringRope targetRope = ropeObj.GetComponent<PickupableBoatMooringRope>();
+                targetMoorings.ropes[i] = targetRope;
+                if (targetRope != null)
+                {
+                    targetRope.held = null;
+                    if (targetRope.gameObject.layer == 2) targetRope.gameObject.layer = 0;
+                    Collider ropeCol = targetRope.GetComponent<Collider>();
+                    if (ropeCol != null) ropeCol.enabled = true;
+                    if (srcTemplateRope != null && ropeRemap != null)
+                        ropeRemap[srcTemplateRope] = targetRope;
+                    if (_ropeSpring != null) _ropeSpring.SetValue(targetRope, null);
+                    if (_ropeInitialParent != null) _ropeInitialParent.SetValue(targetRope, targetRope.transform.parent);
+                    if (_ropeBoatRb != null && targetBodyRb != null) _ropeBoatRb.SetValue(targetRope, targetBodyRb);
+                    bool hasInitialPose = srcTemplateRope != null &&
+                        _ropeInitialParent != null &&
+                        _ropeInitialParent.GetValue(srcTemplateRope) != null;
+                    if (hasInitialPose)
+                    {
+                        if (_ropeInitialPos != null && _ropeInitialPos.GetValue(srcTemplateRope) is Vector3 v)
+                            targetRope.transform.localPosition = v;
+                        if (_ropeInitialRot != null && _ropeInitialRot.GetValue(srcTemplateRope) is Quaternion q)
+                            targetRope.transform.localRotation = q;
+                    }
+                }
+            }
+        }
+
+        private static PickupableBoatMooringRope ResolveTemplateRope(
+            BoatMooringRopes templateMoorings,
+            PickupableBoatMooringRope[] templateRopes,
+            int index)
+        {
+            if (templateRopes != null && index >= 0 && index < templateRopes.Length && templateRopes[index] != null)
+                return templateRopes[index];
+            if (templateMoorings != null && templateMoorings.mooringSet != null &&
+                templateMoorings.mooringSet.ropes != null &&
+                index >= 0 && index < templateMoorings.mooringSet.ropes.Length &&
+                templateMoorings.mooringSet.ropes[index] != null)
+            {
+                return templateMoorings.mooringSet.ropes[index].GetComponent<PickupableBoatMooringRope>();
+            }
+            return null;
+        }
+
+        private static Transform FindSiblingRopeParent(BoatMooringRopes moorings, Transform bodyRoot)
+        {
+            if (moorings == null || moorings.ropes == null || bodyRoot == null)
+                return null;
+            for (int i = 0; i < moorings.ropes.Length; i++)
+            {
+                PickupableBoatMooringRope r = moorings.ropes[i];
+                if (r != null && r.transform.parent != null && r.transform.IsChildOf(bodyRoot))
+                    return r.transform.parent;
+            }
+            return null;
         }
 
     }

@@ -27,10 +27,93 @@ namespace SailwindCoop.Sync
         private static bool SolidCargo(ShipItem item)
             => item != null && item.held == null && _solidCargo.Contains(item);
 
+        private struct ActiveBoatHullVolume
+        {
+            public Vector3 Center;
+            public Bounds Bounds;
+            public bool HasBounds;
+        }
+        private static readonly List<ActiveBoatHullVolume> _activeBoatHulls = new List<ActiveBoatHullVolume>(8);
+        private static int _activeBoatHullsFrame = -1;
+
+        private static bool IsNearUnsyncedBoatHull(CoopNet net, Vector3 worldPos)
+        {
+            try
+            {
+                int frame = Time.frameCount;
+                if (_activeBoatHullsFrame != frame)
+                {
+                    _activeBoatHullsFrame = frame;
+                    _activeBoatHulls.Clear();
+                    var boats = BoatLocator.FindAllBoats();
+                    for (int i = 0; i < boats.Count; i++)
+                    {
+                        Transform hull = boats[i];
+                        if (hull == null || !hull.gameObject.activeInHierarchy) continue;
+                        Transform body = hull.parent;
+                        if (body == null) continue;
+                        // Owned/bubble-slaved boats are kept kinematic by BoatSync on Bubble Members,
+                        // so a dockside solid cargo puppet cannot shove them. Unpurchased showroom
+                        // hulls (SaveableObject.extraSetting == false) are never slaved by BoatSync
+                        // in either Dedicated or legacy P2P and simulate dynamically locally, so they
+                        // must always stay protected (even during brief BoatHorizon kinematic windows).
+                        SaveableObject so = body.GetComponent<SaveableObject>();
+                        bool owned = so == null || so.extraSetting;
+                        ushort boatIdx = BoatLocator.IndexOf(hull);
+                        if (owned && boatIdx != BoatLocator.NoBoat && SessionGateway.DrivesRemoteBoat(net, boatIdx))
+                            continue;
+                        var col = body.GetComponent<Collider>();
+                        bool hasBounds = col != null && col.enabled;
+                        Bounds bounds = default;
+                        if (hasBounds)
+                        {
+                            bounds = col.bounds;
+                            bounds.Expand(0.75f);
+                        }
+                        _activeBoatHulls.Add(new ActiveBoatHullVolume
+                        {
+                            Center = body.position,
+                            Bounds = bounds,
+                            HasBounds = hasBounds,
+                        });
+                    }
+                }
+                for (int i = 0; i < _activeBoatHulls.Count; i++)
+                {
+                    var h = _activeBoatHulls[i];
+                    if ((worldPos - h.Center).sqrMagnitude > 35f * 35f) continue;
+                    if (h.HasBounds ? h.Bounds.Contains(worldPos) : (worldPos - h.Center).sqrMagnitude <= 16f * 16f)
+                        return true;
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
+        /// World-frame kinematic cargo puppets keep their ItemRigidbody in _shifting world (layer 2),
+        /// which collides solidly with layer 13 (BoatCapsule). On an unsynced dynamic hull such as an
+        /// unpurchased showroom boat, an immovable kinematic box inside BoatCapsule shoves the hull
+        /// underwater. Suppress PuppetSolid whenever a world-frame cargo puppet overlaps an unsynced
+        /// hull. Owned-boat cargo travels in CoordFrame.Boat (proxy on walkCol) and exits early below.
+        /// </summary>
+        private bool BlocksUnsyncedBoatHull(ItemEntry e)
+        {
+            if (e == null || e.Item == null) return false;
+            if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.Boat) return false;
+            if (IsNearUnsyncedBoatHull(_net, e.Item.transform.position)) return true;
+            if (e.RemotePose != null && e.RemotePose.Frame == CoordFrame.World && CoordSpace.Ready &&
+                IsNearUnsyncedBoatHull(_net, CoordSpace.RealToLocal(e.RemotePose.Pos)))
+                return true;
+            return false;
+        }
+
         private void UpdateSolidCargo(ItemEntry e, bool held, ItemRigidbody irb)
         {
-            if (!held && e.InventorySlot < 0 && IsCargo(e) && FreeProxy(e, irb)) _solidCargo.Add(e.Item);
-            else _solidCargo.Remove(e.Item);
+            if (!held && e.InventorySlot < 0 && IsCargo(e) && FreeProxy(e, irb) && !BlocksUnsyncedBoatHull(e))
+                _solidCargo.Add(e.Item);
+            else
+                _solidCargo.Remove(e.Item);
         }
 
         private static bool IsCargo(ItemEntry e)
@@ -537,6 +620,20 @@ namespace SailwindCoop.Sync
             catch { return v; }
         }
 
+        /// <summary>Proxy body velocity -> wire frame axes. Handles items physically embarked on a
+        /// static walkCol (e.g. an unpurchased showroom boat) while travelling in World frame.</summary>
+        private static Vector3 ProxyToWireAxes(ShipItem item, CoordFrame frame, Vector3 v)
+        {
+            if (frame == CoordFrame.Boat) return ProxyToBoatAxes(item, v);
+            try
+            {
+                var boat = item != null ? item.currentActualBoat : null;
+                if (boat != null) return boat.TransformDirection(ProxyToBoatAxes(item, v));
+            }
+            catch { }
+            return v;
+        }
+
         /// <summary>World axes -> the wire frame's axes (no-op for the World frame).</summary>
         private static Vector3 WorldToFrameAxes(CoordFrame frame, ushort boatIndex, Vector3 v)
         {
@@ -937,7 +1034,7 @@ namespace SailwindCoop.Sync
                     item.transform.localScale = Vector3.one;
                 }
 
-                if (LocalPlayerBoat(resolveNow: true) == null)
+                if (LocalPlayerBoat(resolveNow: true) == null && !IsItemInCurrentBoatEmbark(item))
                     EnsureWorldParentState(item);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
                 var irb = item.GetItemRigidbody();
@@ -1029,7 +1126,7 @@ namespace SailwindCoop.Sync
                     item.transform.rotation = rot;
                 }
 
-                if (LocalPlayerBoat(resolveNow: true) == null)
+                if (LocalPlayerBoat(resolveNow: true) == null && !IsItemInCurrentBoatEmbark(item))
                     EnsureWorldParentState(item);
                 MoveProxyToItem(item, kinematic: true, Vector3.zero);
             }
@@ -1302,6 +1399,177 @@ namespace SailwindCoop.Sync
 
         private static readonly List<BoatEmbarkCollider> _embarkColScratch = new List<BoatEmbarkCollider>(4);
 
+        private static Collider FirstEnabledRootCollider(ShipItem item)
+        {
+            if (item == null) return null;
+            RootColliders.Clear();
+            try
+            {
+                item.GetComponents(RootColliders);
+                for (int i = 0; i < RootColliders.Count; i++)
+                {
+                    var c = RootColliders[i];
+                    if (c != null && c.enabled && c.gameObject.activeInHierarchy)
+                        return c;
+                }
+            }
+            finally { RootColliders.Clear(); }
+            return null;
+        }
+
+        private static bool IsItemInEmbarkCollider(ShipItem item, Collider embarkCollider)
+        {
+            if (item == null || embarkCollider == null || !embarkCollider.enabled || !embarkCollider.gameObject.activeInHierarchy)
+                return false;
+            try
+            {
+                Vector3 pos = item.transform.position;
+                Collider itemCol = FirstEnabledRootCollider(item);
+                if (itemCol != null)
+                {
+                    if (!itemCol.bounds.Intersects(embarkCollider.bounds)) return false;
+                    if (!(itemCol is MeshCollider imc && !imc.convex) &&
+                        !(embarkCollider is MeshCollider emc && !emc.convex))
+                    {
+                        return Physics.ComputePenetration(
+                            itemCol, item.transform.position, item.transform.rotation,
+                            embarkCollider, embarkCollider.transform.position, embarkCollider.transform.rotation,
+                            out _, out _);
+                    }
+                    return true;
+                }
+                if (embarkCollider is BoxCollider box)
+                {
+                    Vector3 lp = embarkCollider.transform.InverseTransformPoint(pos) - box.center;
+                    Vector3 half = box.size * 0.5f;
+                    return Mathf.Abs(lp.x) <= half.x + 0.05f &&
+                           Mathf.Abs(lp.y) <= half.y + 0.05f &&
+                           Mathf.Abs(lp.z) <= half.z + 0.05f;
+                }
+                if (!(embarkCollider is MeshCollider mc && !mc.convex))
+                    return (embarkCollider.ClosestPoint(pos) - pos).sqrMagnitude <= 0.0025f;
+                return embarkCollider.bounds.Contains(pos);
+            }
+            catch { return false; }
+        }
+
+        private static bool IsItemInCurrentBoatEmbark(ShipItem item)
+        {
+            if (item == null || item.currentActualBoat == null) return false;
+            if (_fShipItemCurrentBoatCollider == null)
+                _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
+            var col = _fShipItemCurrentBoatCollider != null ? _fShipItemCurrentBoatCollider.GetValue(item) as Collider : null;
+            if (col != null && IsItemInEmbarkCollider(item, col)) return true;
+            return FindBoatEmbarkCollider(item.currentActualBoat, item, requireOverlap: true) != null;
+        }
+
+        private static void SyncBoatEmbarkTrigger(ShipItem item)
+        {
+            if (item == null || item.currentActualBoat == null) return;
+            try
+            {
+                if (_fShipItemCurrentBoatCollider == null)
+                    _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (_fShipItemCurrentlyStayedEmbarkCol == null)
+                    _fShipItemCurrentlyStayedEmbarkCol = typeof(ShipItem).GetField("currentlyStayedEmbarkCol", BindingFlags.NonPublic | BindingFlags.Instance);
+                if (_fShipItemCurrentlyStayedEmbarkCol == null) return;
+
+                var curCol = _fShipItemCurrentBoatCollider != null ? _fShipItemCurrentBoatCollider.GetValue(item) as Collider : null;
+                var stayed = _fShipItemCurrentlyStayedEmbarkCol.GetValue(item) as Collider;
+                if (stayed == null)
+                {
+                    if (curCol != null && IsItemInEmbarkCollider(item, curCol))
+                    {
+                        _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, curCol);
+                        item.frameCounter = 0;
+                    }
+                    else
+                    {
+                        // Ships with multiple BoatEmbarkColliders (e.g. main deck + cabin/stern):
+                        // match any embark volume on the current boat that contains the item.
+                        BoatEmbarkCollider matched = FindBoatEmbarkCollider(item.currentActualBoat, item, requireOverlap: true);
+                        Collider matchedCol = matched != null ? matched.GetComponent<Collider>() : null;
+                        if (matchedCol != null)
+                        {
+                            if (_fShipItemCurrentBoatCollider != null)
+                                _fShipItemCurrentBoatCollider.SetValue(item, matchedCol);
+                            _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, matchedCol);
+                            item.frameCounter = 0;
+                        }
+                    }
+                }
+                else if (!IsItemInEmbarkCollider(item, stayed))
+                {
+                    _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, null);
+                }
+            }
+            catch { }
+        }
+
+        /// <summary>
+        /// Ensure a client-held item's vanilla embark trigger field (<c>currentlyStayedEmbarkCol</c>)
+        /// matches its actual physical overlap with the boat's <c>BoatEmbarkCollider</c>.
+        /// Without this, an item placed on a boat via <see cref="EnsureBoatParentState"/> (where
+        /// <c>ShipItem.ExtraFixedUpdate</c> was suppressed while remote-puppeted) keeps
+        /// <c>currentlyStayedEmbarkCol == null</c>, so 2 FixedUpdates after pickup vanilla calls
+        /// <c>ExitBoat()</c>, dropping <c>currentWalkCol</c> to null and moving <see cref="HeldItemProbe"/>
+        /// out of <c>walkCol</c> into world space (no red outline / no deck/wall collision).
+        /// </summary>
+        internal static void SyncHeldBoatMembership(ShipItem item)
+        {
+            if (item == null || item.held == null) return;
+            try
+            {
+                if (item.currentActualBoat != null)
+                {
+                    SyncBoatEmbarkTrigger(item);
+                    return;
+                }
+
+                Transform playerBoat = GameState.currentBoat;
+                if (playerBoat == null) return;
+                BoatEmbarkCollider embark = FindBoatEmbarkCollider(playerBoat, item, requireOverlap: true);
+                if (embark != null && embark.walkCollider != null)
+                {
+                    ushort boatIdx = BoatLocator.IndexOf(playerBoat);
+                    if (boatIdx != BoatLocator.NoBoat)
+                        EnsureBoatParentState(item, boatIdx);
+                }
+            }
+            catch { }
+        }
+
+        private static BoatEmbarkCollider FindBoatEmbarkCollider(Transform boat, ShipItem item = null, bool requireOverlap = false)
+        {
+            if (boat == null) return null;
+            BoatEmbarkCollider fallback = null;
+            _embarkColScratch.Clear();
+            try
+            {
+                boat.GetComponentsInChildren(true, _embarkColScratch);
+                for (int i = 0; i < _embarkColScratch.Count; i++)
+                {
+                    var candidate = _embarkColScratch[i];
+                    if (candidate == null) continue;
+                    if (item != null)
+                    {
+                        var col = candidate.GetComponent<Collider>();
+                        if (col != null && IsItemInEmbarkCollider(item, col))
+                            return candidate;
+                    }
+                    if (!requireOverlap)
+                    {
+                        if (candidate.transform.parent == boat && (fallback == null || fallback.transform.parent != boat))
+                            fallback = candidate;
+                        else if (fallback == null)
+                            fallback = candidate;
+                    }
+                }
+            }
+            finally { _embarkColScratch.Clear(); }
+            return requireOverlap ? null : fallback;
+        }
+
         private static void EnsureBoatParentState(ShipItem item, ushort boatIndex)
         {
             if (item == null) return;
@@ -1310,23 +1578,7 @@ namespace SailwindCoop.Sync
                 Transform boat = BoatLocator.FindByIndex(boatIndex);
                 if (boat == null) return;
 
-                BoatEmbarkCollider embark = null;
-                _embarkColScratch.Clear();
-                try
-                {
-                    boat.GetComponentsInChildren(true, _embarkColScratch);
-                    for (int i = 0; i < _embarkColScratch.Count; i++)
-                    {
-                        var candidate = _embarkColScratch[i];
-                        if (candidate != null && candidate.transform.parent == boat)
-                        {
-                            embark = candidate;
-                            break;
-                        }
-                        if (embark == null) embark = candidate;
-                    }
-                }
-                finally { _embarkColScratch.Clear(); }
+                BoatEmbarkCollider embark = FindBoatEmbarkCollider(boat, item);
                 if (embark == null || embark.walkCollider == null) return;
 
                 Transform prevBoat = item.currentActualBoat;
@@ -1341,6 +1593,13 @@ namespace SailwindCoop.Sync
                         _fShipItemCurrentBoatCollider = typeof(ShipItem).GetField("currentBoatCollider", BindingFlags.NonPublic | BindingFlags.Instance);
                     if (_fShipItemCurrentBoatCollider != null)
                         _fShipItemCurrentBoatCollider.SetValue(item, embarkCollider);
+                    if (IsItemInEmbarkCollider(item, embarkCollider))
+                    {
+                        if (_fShipItemCurrentlyStayedEmbarkCol == null)
+                            _fShipItemCurrentlyStayedEmbarkCol = typeof(ShipItem).GetField("currentlyStayedEmbarkCol", BindingFlags.NonPublic | BindingFlags.Instance);
+                        if (_fShipItemCurrentlyStayedEmbarkCol != null)
+                            _fShipItemCurrentlyStayedEmbarkCol.SetValue(item, embarkCollider);
+                    }
                 }
                 item.frameCounter = 0;
 
@@ -1481,7 +1740,10 @@ namespace SailwindCoop.Sync
             Transform boat = item.currentActualBoat;
             if (boat == null) return BoatLocator.NoBoat;
             ushort idx = BoatLocator.IndexOf(boat);
-            return idx != 0 ? idx : BoatLocator.NoBoat;
+            if (idx == 0 || idx == BoatLocator.NoBoat) return BoatLocator.NoBoat;
+            if (SessionGateway.IsDedicatedActive && !SessionGateway.IsDedicatedBubbleBoat(_net, idx))
+                return BoatLocator.NoBoat;
+            return idx;
         }
 
         internal bool CanLocalControlItem(uint itemId)

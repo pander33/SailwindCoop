@@ -940,6 +940,20 @@ internal static partial class Program
                         "the shipyard completion hook must run after hull and water repair");
                     foreach (string name in new[] { "AdmitShip", "CancelOrder", "DischargeShip", "ConfirmOrder" })
                         Assert(types["Shipyard"].Methods.Any(m => m.Name == name && m.HasBody), "shipyard hook missing: " + name);
+                    var move = types["Shipyard"].Methods.Single(m => m.Name == "MoveShip");
+                    Assert(move.ReturnType.FullName == "System.Collections.IEnumerator" &&
+                        move.Parameters.Select(p => p.ParameterType.Name).SequenceEqual(new[] { "Transform", "Transform", "Boolean", "Boolean" }),
+                        "shipyard movement hook signature changed");
+                    foreach (string phase in new[] { "AdmitShip", "DischargeShip" })
+                    {
+                        var body = types["Shipyard"].Methods.Single(m => m.Name == phase).Body.Instructions;
+                        Assert(body.Any(i => i.Operand is MethodReference m && m.Name == "MoveShip") &&
+                            !body.Any(i => i.Operand is MethodReference m && (m.Name == "set_position" || m.Name == "set_rotation" || m.Name == "SetPositionAndRotation")),
+                            phase + " must route hull movement through MoveShip");
+                    }
+                    Assert(types["Shipyard"].Methods.Single(m => m.Name == "AdmitShip").Body.Instructions.Any(i =>
+                        i.Operand is MethodReference m && m.DeclaringType.Name == "BoatMooringRopes" && m.Name == "UnmoorAllRopes" && m.Parameters.Count == 0),
+                        "shipyard unmooring hook target changed");
                     Assert(types["Shipyard"].Fields.Any(f => f.Name == "originalData" && f.FieldType.Name == "SaveBoatCustomizationData"), "cancel data binding changed");
                     Assert(types["SaveableBoatCustomization"].Methods.Single(m => m.Name == "LoadData").Body.Instructions.Any(i => i.Operand is MethodReference method && method.Name == "LoadSail"), "native refit loader changed");
                     Assert(types["Mast"].Methods.Any(m => m.Name == "LoadSail" && m.Parameters.Count == 1 && m.Parameters[0].ParameterType.Name == "SaveSailData"), "sail loader signature changed");
@@ -1836,6 +1850,7 @@ internal static partial class Program
             Test("HostBookmarks v2 serializes IsDedicated cleanly and preserves legacy v1 default", VerifyHostBookmarksDedicatedRoundTrip);
             Test("EmbeddedHostController.HasValidWorldCheckpoint requires template.save and manifest", VerifyHasValidWorldCheckpoint);
             Test("ClientBootstrapSynthesizer neutral template is LoadGame-safe and VanillaSaveImporter round-trips NRBF SaveContainer", VerifyStarterBootstrapAndNrbfSaveImport);
+            Test("Dedicated refits keep both shipyard moves and automatic unmooring scoped to one preview", VerifyPierPreview);
             Test("SessionGateway guards ModFeatures.None and IsServerPushInDedicated safely", VerifySessionGatewayCompatGuards);
             Test("ItemStreamPolicy suppresses deck wave rocking, throttles/defers distant AOI, and offloads ocean wave bobbing to Crest", () => {
                 bool wasActive, deferredFar;
@@ -4095,7 +4110,7 @@ internal static partial class Program
         }
     }
 
-    private static void VerifySessionGatewayCompatGuards()
+    private static void WithRuntimeAssembly(Action<Assembly> check)
     {
         string pluginPath = ItemReliabilityTests.PluginPath();
         string pluginDir = Path.GetDirectoryName(pluginPath);
@@ -4116,27 +4131,137 @@ internal static partial class Program
         AppDomain.CurrentDomain.AssemblyResolve += resolver;
         try
         {
-            Assembly asm = Assembly.Load(File.ReadAllBytes(pluginPath));
-            Type gw = asm.GetType("SailwindCoop.Sync.SessionGateway", throwOnError: true);
-            MethodInfo hasRemote = gw.GetMethod("HasRemoteModFeature", BindingFlags.Public | BindingFlags.Static);
-            MethodInfo hasPeer = gw.GetMethod("HasPeerModFeature", BindingFlags.Public | BindingFlags.Static);
-            MethodInfo isPush = gw.GetMethod("IsServerPushInDedicated", BindingFlags.Public | BindingFlags.Static);
-            Assert(hasRemote != null && hasPeer != null && isPush != null, "SessionGateway methods missing");
-
-            Type modFeatEnum = hasRemote.GetParameters()[1].ParameterType;
-            object modNone = Enum.ToObject(modFeatEnum, 0UL);
-            Assert(!(bool)hasRemote.Invoke(null, new[] { null, modNone }),
-                "HasRemoteModFeature(null, ModFeatures.None) must return false");
-            Assert(!(bool)hasPeer.Invoke(null, new[] { null, null, modNone }),
-                "HasPeerModFeature(null, null, ModFeatures.None) must return false");
-            Assert(!(bool)isPush.Invoke(null, new object[] { null, null }),
-                "IsServerPushInDedicated(null, null) must return false");
+            check(Assembly.Load(File.ReadAllBytes(pluginPath)));
         }
         finally
         {
             AppDomain.CurrentDomain.AssemblyResolve -= resolver;
         }
     }
+
+    private static void VerifyPierPreview() => WithRuntimeAssembly(asm =>
+    {
+        const BindingFlags stat = BindingFlags.Static | BindingFlags.NonPublic;
+        const BindingFlags fields = BindingFlags.Instance | BindingFlags.NonPublic;
+        object Stub(Type type) => System.Runtime.Serialization.FormatterServices.GetUninitializedObject(type);
+        var sync = asm.GetType("SailwindCoop.Sync.ShipyardSync", true);
+        var cargo = asm.GetType("SailwindCoop.Sync.BoatSync", true).GetMethod("NeedsCargoHold", stat);
+        bool Hold(bool cached, bool settled, bool kinematic) =>
+            (bool)cargo.Invoke(null, new object[] { cached, settled, kinematic });
+        Assert(Hold(true, true, false) && Hold(true, false, true), "cached cargo must always block entry");
+        Assert(Hold(false, false, true) && !Hold(false, true, true), "wait for cargo to settle before editing a kinematic hull");
+        Assert(!Hold(false, false, false), "a dynamic hull cannot advance the vanilla settling counter");
+        var patches = asm.GetType("SailwindCoop.Sync.ShipyardRefitPatches", true);
+        var move = patches.GetMethod("PreMove", stat);
+        var unmoor = patches.GetMethod("PreUnmoor", stat);
+        var admitting = patches.GetField("_admittingRopes", stat);
+        var pier = sync.GetField("_pierHull", fields);
+        var editor = pier.FieldType.GetField("Editor", fields);
+        var instance = Stub(sync);
+        sync.GetProperty("Instance").GetSetMethod(true).Invoke(null, new[] { instance });
+        var hull = Stub(pier.FieldType);
+        var yard = Stub(editor.FieldType);
+        var ropes = Stub(admitting.FieldType);
+        object[] args = { yard, null };
+        Assert((bool)move.Invoke(null, args), "unmanaged yards must retain vanilla movement");
+        editor.SetValue(hull, yard);
+        pier.SetValue(instance, hull);
+        foreach (var phase in new[] { "entry", "release" })
+        {
+            args[1] = null;
+            Assert(!(bool)move.Invoke(null, args) && args[1] is System.Collections.IEnumerator idle && !idle.MoveNext(),
+                "preview must supply an empty coroutine on " + phase);
+        }
+        Assert((bool)move.Invoke(null, new[] { Stub(editor.FieldType), null }), "other yards must be unaffected");
+        admitting.SetValue(null, ropes);
+        Assert(!(bool)unmoor.Invoke(null, new[] { ropes }), "admission must keep the original moorings");
+        Assert((bool)unmoor.Invoke(null, new[] { Stub(admitting.FieldType) }), "other boats can still unmoor");
+        admitting.SetValue(null, null);
+        Assert((bool)unmoor.Invoke(null, new[] { ropes }), "manual unmooring must still work after admission");
+        pier.SetValue(instance, null);
+        Assert((bool)move.Invoke(null, args), "movement guard must end with the preview");
+
+        // 1. RemotePoseReadiness state machine: requires 2 samples + Placed >= firstTick.
+        var boatSyncType = asm.GetType("SailwindCoop.Sync.BoatSync", true);
+        var remotePoseType = boatSyncType.GetNestedType("RemotePoseReadiness", BindingFlags.NonPublic);
+        Assert(remotePoseType != null, "BoatSync.RemotePoseReadiness missing");
+        object rp = Activator.CreateInstance(remotePoseType);
+        var rpReceive = remotePoseType.GetMethod("Receive", BindingFlags.Instance | BindingFlags.NonPublic);
+        var rpPlaced = remotePoseType.GetMethod("Placed", BindingFlags.Instance | BindingFlags.NonPublic);
+        var rpReady = remotePoseType.GetProperty("Ready", BindingFlags.Instance | BindingFlags.NonPublic);
+        Assert(!(bool)rpReady.GetValue(rp, null), "RemotePoseReadiness must start false");
+        rpReceive.Invoke(rp, new object[] { 100L });
+        rpPlaced.Invoke(rp, new object[] { 100.0 });
+        Assert(!(bool)rpReady.GetValue(rp, null), "1 sample must not mark RemotePoseReadiness ready");
+        rpReceive.Invoke(rp, new object[] { 110L });
+        rpPlaced.Invoke(rp, new object[] { 99.5 });
+        Assert(!(bool)rpReady.GetValue(rp, null), "renderTick before firstTick must not mark RemotePoseReadiness ready");
+        rpPlaced.Invoke(rp, new object[] { 100.0 });
+        Assert((bool)rpReady.GetValue(rp, null), "2 samples + Placed(>= firstTick) must mark RemotePoseReadiness ready");
+
+        // 2. RegisterBootstrapVessels must leave DeckItems null (not empty array) and preserve prewarm DeckItems.
+        var ctxType = asm.GetType("SailwindCoop.Sync.CoopSessionContext", true);
+        var bubbleType = asm.GetType("SailwindCoop.Sync.BubbleClientController", true);
+        var bubbleInst = Activator.CreateInstance(bubbleType, Activator.CreateInstance(ctxType), null);
+        var jbType = asm.GetType("SailwindCoop.WorldServer.JoinBootstrapData", true);
+        var vrType = asm.GetType("SailwindCoop.WorldServer.VesselRecord", true);
+        var dtoType = asm.GetType("SailwindCoop.Net.VesselManifestDto", true);
+        var itemDtoType = asm.GetType("SailwindCoop.Net.ItemManifestDto", true);
+        Guid vid1 = Guid.NewGuid();
+        Guid vid2 = Guid.NewGuid();
+        var vr1 = Activator.CreateInstance(vrType);
+        vrType.GetField("VesselId").SetValue(vr1, vid1);
+        vrType.GetField("BoatIndex").SetValue(vr1, (ushort)20);
+        var vr2 = Activator.CreateInstance(vrType);
+        vrType.GetField("VesselId").SetValue(vr2, vid2);
+        vrType.GetField("BoatIndex").SetValue(vr2, (ushort)1030);
+        // Pre-seed vessel 1030 via RegisterPrewarmVessels with an authoritative DeckItems entry.
+        var prewarmArr = Array.CreateInstance(dtoType, 1);
+        var prewarmDto = Activator.CreateInstance(dtoType);
+        dtoType.GetField("VesselId").SetValue(prewarmDto, vid2);
+        dtoType.GetField("BoatIndex").SetValue(prewarmDto, (ushort)1030);
+        var prewarmItems = Array.CreateInstance(itemDtoType, 1);
+        var itemEntry = Activator.CreateInstance(itemDtoType);
+        itemDtoType.GetField("ItemId").SetValue(itemEntry, 777u);
+        prewarmItems.SetValue(itemEntry, 0);
+        dtoType.GetField("DeckItems").SetValue(prewarmDto, prewarmItems);
+        prewarmArr.SetValue(prewarmDto, 0);
+        bubbleType.GetMethod("RegisterPrewarmVessels").Invoke(bubbleInst, new object[] { prewarmArr });
+        // Now call RegisterBootstrapVessels for both vessels.
+        var jb = Activator.CreateInstance(jbType);
+        var vesselsList = jbType.GetField("Vessels").GetValue(jb);
+        var addMethod = vesselsList.GetType().GetMethod("Add");
+        addMethod.Invoke(vesselsList, new[] { vr1 });
+        addMethod.Invoke(vesselsList, new[] { vr2 });
+        bubbleType.GetMethod("RegisterBootstrapVessels").Invoke(bubbleInst, new object[] { jb });
+        var tryGet = bubbleType.GetMethod("TryGetKnownVesselState", BindingFlags.Instance | BindingFlags.NonPublic);
+        object[] out1 = { (ushort)20, null };
+        Assert((bool)tryGet.Invoke(bubbleInst, out1) && dtoType.GetField("DeckItems").GetValue(out1[1]) == null,
+            "RegisterBootstrapVessels must leave DeckItems null when no prewarm manifest arrived");
+        object[] out2 = { (ushort)1030, null };
+        Assert((bool)tryGet.Invoke(bubbleInst, out2), "vessel 1030 must remain known after RegisterBootstrapVessels");
+        var preservedItems = (Array)dtoType.GetField("DeckItems").GetValue(out2[1]);
+        Assert(preservedItems != null && preservedItems.Length == 1,
+            "RegisterBootstrapVessels must preserve prewarm DeckItems for the same VesselId");
+    });
+
+    private static void VerifySessionGatewayCompatGuards() => WithRuntimeAssembly(asm =>
+    {
+        Type gw = asm.GetType("SailwindCoop.Sync.SessionGateway", throwOnError: true);
+        MethodInfo hasRemote = gw.GetMethod("HasRemoteModFeature", BindingFlags.Public | BindingFlags.Static);
+        MethodInfo hasPeer = gw.GetMethod("HasPeerModFeature", BindingFlags.Public | BindingFlags.Static);
+        MethodInfo isPush = gw.GetMethod("IsServerPushInDedicated", BindingFlags.Public | BindingFlags.Static);
+        Assert(hasRemote != null && hasPeer != null && isPush != null, "SessionGateway methods missing");
+
+        Type modFeatEnum = hasRemote.GetParameters()[1].ParameterType;
+        object modNone = Enum.ToObject(modFeatEnum, 0UL);
+        Assert(!(bool)hasRemote.Invoke(null, new[] { null, modNone }),
+            "HasRemoteModFeature(null, ModFeatures.None) must return false");
+        Assert(!(bool)hasPeer.Invoke(null, new[] { null, null, modNone }),
+            "HasPeerModFeature(null, null, ModFeatures.None) must return false");
+        Assert(!(bool)isPush.Invoke(null, new object[] { null, null }),
+            "IsServerPushInDedicated(null, null) must return false");
+    });
 
     private static void VerifyBilgeWaterVisualSyncWiring()
     {
@@ -4472,6 +4597,73 @@ internal static partial class Program
             Assert(shipyardDefer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsReceivingUnreliable"),
                 "ShipyardSync.Defer must check SessionGateway.IsReceivingUnreliable for inbound unreliable coalescing");
+
+            var shipyardPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardRefitPatches");
+            Assert(AllMethods(shipyardPatches).Any(m => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.ShipyardSync" && mr.Name == "CanAdmitBoatNow")),
+                "ShipyardRefitPatches.PreAdmit must guard AdmitShip via ShipyardSync.CanAdmitBoatNow");
+
+            var admission = shipyardSync.Methods.Single(m => m.Name == "CanAdmitBoatNow");
+            foreach (string guard in new[] { "get_IsDedicatedPlaying", "IsDedicatedBubbleBoat", "IsDedicatedKnownVessel",
+                "HasAppliedRemotePose", "get_BaselineReady", "IsPendingColdWakeup", "IsHandoverAwaitingSnapshot", "WaitingForCargo" })
+                Assert(admission.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == guard),
+                    "Dedicated shipyard admission must check " + guard);
+            var boatSyncTypeDef = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BoatSync");
+            var promotion = boatSyncTypeDef.Methods.Single(m => m.Name == "PromoteToDynamicLeader");
+            Assert(promotion.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "WaitingForCargo") &&
+                !promotion.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_IsRemoteDedicatedWorld"),
+                "PromoteToDynamicLeader must preserve the cargo hold across both remote Dedicated and Embedded hosts");
+            var cloneMgrTypeDef = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.DynamicBoatCloneManager");
+            var applyVanillaManifest = cloneMgrTypeDef.Methods.Single(m => m.Name == "ApplyManifestToVanillaVesselIfLoaded");
+            Assert(applyVanillaManifest.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == shipyardSync.FullName && mr.Name == "Suspended"),
+                "ApplyManifestToVanillaVesselIfLoaded must skip boats suspended in Shipyard");
+            var waitingCargo = boatSyncTypeDef.Methods.Single(m => m.Name == "WaitingForCargo");
+            Assert(waitingCargo.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SetItemsLoaded"),
+                "BoatSync.WaitingForCargo must heal BoatLocalItems.SetItemsLoaded(true) when cache is null while unsettled");
+            var itemSyncTypeDef = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var clearEmptyCache = itemSyncTypeDef.Methods.Single(m => m.Name == "ClearEmptyBoatItemsCache");
+            Assert(clearEmptyCache.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "SetItemsLoaded"),
+                "ItemSync.ClearEmptyBoatItemsCache must call BoatLocalItems.SetItemsLoaded(true) after clearing cachedItems");
+            foreach (var m in itemSyncTypeDef.Methods.Where(m => m.HasBody && m.Name != "ClearEmptyBoatItemsCache"))
+            {
+                bool directNullSet = m.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.Name == "FieldInfo" && mr.Name == "SetValue" &&
+                    m.Body.Instructions.Any(j => j.Operand is FieldReference fr && fr.Name == "_fBoatCachedItems"));
+                Assert(!directNullSet, "ItemSync." + m.Name + " must clear cachedItems via ClearEmptyBoatItemsCache");
+            }
+            var coopTypeDef = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.CoopBehaviour");
+            Assert(AllMethods(coopTypeDef).Any(m => m.HasBody && m.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.FullName == boatSyncTypeDef.FullName && mr.Name == "ResetRemotePoseReadiness")),
+                "CoopBehaviour must reset BoatSync remote pose readiness on bubble leader change");
+
+            var bubbleCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.BubbleClientController");
+            Assert(bubbleCtrl.Methods.Single(m => m.Name == "OnBubbleAssign").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference mr && mr.DeclaringType.FullName == boatSyncTypeDef.FullName && mr.Name == "ResetRemotePoseReadiness"),
+                "BubbleClientController.OnBubbleAssign must reset BoatSync remote pose readiness for newly slaved boats");
+            var coldWake = bubbleCtrl.Methods.Single(m => m.Name == "ProcessPendingColdWakeups");
+            int removeDeadlineCalls = coldWake.Body.Instructions.Count(i =>
+                i.Operand is MethodReference mr && mr.Name == "Remove" &&
+                mr.DeclaringType.FullName.Contains("Dictionary"));
+            Assert(removeDeadlineCalls == 1,
+                "ProcessPendingColdWakeups must only remove resolved cold wake-ups (not drop un-awakened boats on timeout), found " + removeDeadlineCalls);
+            foreach (string mName in new[] { "ProcessPendingColdWakeups", "SendFarBoatStatesNow", "SendCheckpointNow" })
+            {
+                Assert(bubbleCtrl.Methods.Where(m => m.Name == mName && m.HasBody).Any(m =>
+                        m.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                            mr.DeclaringType.FullName == "SailwindCoop.Sync.ShipyardSync" && mr.Name == "Suspended")),
+                    "BubbleClientController." + mName + " must skip boats suspended in Shipyard");
+            }
+
+            var handoverCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VesselHandoverClient");
+            foreach (string mName in new[] { "OnFreeze", "Tick" })
+            {
+                var hm = handoverCtrl.Methods.Single(m => m.Name == mName && m.HasBody);
+                var calls = hm.Body.Instructions.Select(i => i.Operand as MethodReference).Where(m => m != null).ToList();
+                int close = calls.FindIndex(m => m.DeclaringType.FullName == shipyardSync.FullName && m.Name == "CloseForHandover");
+                int transfer = calls.FindIndex(m => m.Name == (mName == "OnFreeze" ? "FreezeForHandover" : "ApplyTakeover"));
+                Assert(close >= 0 && transfer > close, "VesselHandoverClient." + mName + " must close the preview before transferring physics");
+            }
 
             var spb = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SupportPoseBuffer");
             var spbPush = spb.Methods.Single(m => m.Name == "Push");

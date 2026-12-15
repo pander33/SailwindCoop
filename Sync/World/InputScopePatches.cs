@@ -113,7 +113,7 @@ namespace SailwindCoop.Sync
                 btn is MooringRopeLengthAdjuster ||
                 btn is GPButtonTrapdoor)
             {
-                return !DedicatedBoatAccess.CanUseBoat(btn);
+                return !DedicatedBoatAccess.CanUseBoat(btn, allowUnowned: btn is GPButtonTrapdoor);
             }
             return false;
         }

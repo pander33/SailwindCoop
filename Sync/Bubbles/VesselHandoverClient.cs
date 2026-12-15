@@ -45,12 +45,13 @@ namespace SailwindCoop.Sync
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
                 if (boat == null) continue;
 
+                if (!ShipyardSync.CloseForHandover(boatIndex)) continue;
                 Vector3 realPos = CoordSpace.LocalToReal(boat.position);
                 Quaternion rot = boat.rotation;
                 Vector3 linVel = Vector3.zero;
                 Vector3 angVel = Vector3.zero;
-
-                _boats?.FreezeForHandover(boatIndex, out realPos, out rot, out linVel, out angVel);
+                if (_boats != null && !_boats.FreezeForHandover(boatIndex, out realPos, out rot, out linVel, out angVel))
+                    continue;
 
                 BubbleClientController.CaptureBoatSubsystems(
                     boat,
@@ -117,6 +118,8 @@ namespace SailwindCoop.Sync
                 }
                 if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
                     continue;
+                if (!ShipyardSync.CloseForHandover(item.Snapshot.BoatIndex) || ShipyardSync.Suspended(item.Snapshot.BoatIndex))
+                    continue;
                 item.WaitElapsed += dt;
 
                 Transform boat = _boats != null
@@ -130,16 +133,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                BoatLocalItems localItems = boat.GetComponent<BoatLocalItems>();
-                if (localItems == null) localItems = boat.GetComponentInParent<BoatLocalItems>();
-                if (localItems != null && !localItems.SafeToEnableBoatPhysics())
-                {
-                    BoatHorizon horizon = boat.GetComponentInChildren<BoatHorizon>(true);
-                    if (horizon == null) horizon = boat.GetComponentInParent<BoatHorizon>();
-                    if (horizon != null) NpcBoatPatches.ClearCooldown(horizon);
-                }
-                bool ready = localItems == null || localItems.SafeToEnableBoatPhysics() || item.WaitElapsed >= MaxItemsWaitSec;
-                if (!ready) continue;
+                if (item.WaitElapsed < MaxItemsWaitSec && BoatSync.WaitingForCargo(boat)) continue;
 
                 ApplyTakeover(item.Snapshot, boat, serverTick, item.Send);
                 _pendingTakeovers.RemoveAt(i);

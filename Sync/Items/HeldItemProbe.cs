@@ -48,6 +48,7 @@ namespace SailwindCoop.Sync
                 if (held != _item) Release();
                 if (held == null || !Probes(held, out var irb, out var body)) { Release(); return; }
                 _item = held;
+                ItemSync.SyncHeldBoatMembership(held);
                 Place(held, irb.transform);
                 irb.GetComponentsInChildren(true, _colliders);
                 foreach (var col in _colliders)
@@ -70,10 +71,29 @@ namespace SailwindCoop.Sync
             }
         }
 
+        /// <summary>FixedUpdate mirror of <see cref="Place"/> so PhysX sees the latest hand pose
+        /// before every physics step, matching vanilla <c>ItemRigidbody.FixedUpdate</c>.</summary>
+        internal void SyncPose()
+        {
+            if (_failed || _item == null) return;
+            try
+            {
+                if (!Probes(_item, out var irb, out _)) return;
+                Place(_item, irb.transform);
+            }
+            catch (Exception e)
+            {
+                _failed = true;
+                Plugin.Logger.LogWarning("[HeldItemProbe] fixed sync disabled: " + e);
+                Release();
+            }
+        }
+
         /// <summary>Turns the proxy of the last probed item back into a puppet's, unless the game's
         /// own ItemRigidbody drives it again (belt slot, disconnect), which sets its colliders itself.</summary>
         internal void Release()
         {
+            if (_item == null && _madeTrigger.Count == 0) return;
             var item = _item;
             _item = null;
             _colliders.Clear();
@@ -122,6 +142,7 @@ namespace SailwindCoop.Sync
         {
             if (item.currentActualBoat != null && item.currentWalkCol != null)
             {
+                if (proxy.parent != item.currentWalkCol) proxy.parent = item.currentWalkCol;
                 Vector3 boatLocalPos = item.currentActualBoat.InverseTransformPoint(item.transform.position);
                 Quaternion boatLocalRot = Quaternion.Inverse(item.currentActualBoat.rotation) * item.transform.rotation;
                 proxy.position = item.currentWalkCol.TransformPoint(boatLocalPos);
@@ -129,6 +150,8 @@ namespace SailwindCoop.Sync
             }
             else
             {
+                Transform world = FloatingOriginManager.instance != null ? FloatingOriginManager.instance.transform : null;
+                if (world != null && proxy.parent != world) proxy.parent = world;
                 proxy.position = item.transform.position;
                 proxy.rotation = item.transform.rotation;
             }

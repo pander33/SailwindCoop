@@ -390,7 +390,7 @@ namespace SailwindCoop.Sync
                         list.RemoveAt(i);
                         removed++;
                     }
-                    if (list.Count == 0) _fBoatCachedItems.SetValue(localItems, null);
+                    if (list.Count == 0) ClearEmptyBoatItemsCache(localItems);
                 }
             }
             catch (Exception e)
@@ -1513,7 +1513,7 @@ namespace SailwindCoop.Sync
                             removed = true;
                         }
                     }
-                    if (list.Count == 0) _fBoatCachedItems.SetValue(localItems, null);
+                    if (list.Count == 0) ClearEmptyBoatItemsCache(localItems);
                 }
                 return true;
             }
@@ -1522,6 +1522,15 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[ItemSync] Failed to remove cached item id=" + instanceId + ": " + e.Message);
             }
             return false;
+        }
+
+        private static void ClearEmptyBoatItemsCache(BoatLocalItems localItems)
+        {
+            if (localItems == null || _fBoatCachedItems == null) return;
+            _fBoatCachedItems.SetValue(localItems, null);
+            // Clearing cachedItems while itemsLoaded is false stops BoatLocalItems.Update from ever
+            // setting itemsLoaded=true, which would keep SafeToEnableBoatPhysics() permanently false.
+            localItems.SetItemsLoaded(true);
         }
 
         private static uint NetIdFor(int instanceId)

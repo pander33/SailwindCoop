@@ -42,6 +42,36 @@ namespace SailwindCoop.Sync
             (SessionGateway.IsP2PHost(_net) || SessionGateway.IsDedicatedPlaying || _guestWorldLoaded());
         internal static bool Suspended(ushort id) => Instance != null && Instance._hulls.TryGetValue(id, out var hull) &&
             (hull.Editing || Time.frameCount < hull.ReadyFrame);
+
+        internal static bool CanAdmitBoatNow(GameObject ship, out ushort id, out string reason)
+        {
+            id = BoatLocator.NoBoat;
+            reason = "Wait for the world to finish syncing.";
+            var coop = CoopBehaviour.Instance;
+            if (ship == null || Instance == null || !Instance.RefitWorldReady || coop == null ||
+                !coop.IsDedicatedPlaying || coop.Dedicated == null || !coop.Dedicated.IsConnected || !CoordSpace.Ready ||
+                GameState.justStarted || GameState.loadingBoatLocalItems || GameState.loadingScenes > 0 ||
+                GameState.recovering || GameState.changingStartRegion || GameState.currentShipyard != null)
+                return false;
+
+            reason = "Wait for the boat to finish syncing.";
+            id = ResolveHull(ship.transform);
+            if (id != BoatLocator.NoBoat && BoatLocator.FindByIndex(id, out bool unowned) != null && unowned)
+            {
+                reason = "Purchase this boat before refitting it.";
+                return false;
+            }
+            if (coop.Dedicated.Bubbles == null ||
+                !SessionGateway.IsDedicatedBubbleBoat(coop.Net, id) || !SessionGateway.IsDedicatedKnownVessel(id) ||
+                (SessionGateway.DrivesRemoteBoat(coop.Net, id) && (coop.Boats == null || !coop.Boats.HasAppliedRemotePose(id))) ||
+                Suspended(id) || coop.Dedicated.Bubbles.IsPendingColdWakeup(id) ||
+                coop.Dedicated.Handovers == null || coop.Dedicated.Handovers.IsHandoverAwaitingSnapshot(id))
+                return false;
+
+            reason = "Wait for the boat's items to finish loading.";
+            return coop.Items != null && coop.Items.BaselineReady && !BoatSync.WaitingForCargo(ship.transform);
+        }
+
         private Hull Bind(ushort id)
         {
             var boat = BoatLocator.FindByIndex(id);
@@ -110,12 +140,86 @@ namespace SailwindCoop.Sync
             if (!_hulls.TryGetValue(id, out var hull) || !hull.Editing || hull.Committed == null) return;
             ShipyardExpansionRig.Restore(hull.Custom, hull.Committed.ModRig);
         }
-        internal void BeginPreview(Shipyard editor, GameObject boat)
+        private Hull _pierHull;
+        private Rigidbody _heldBody;
+        internal Shipyard PierEditor => _pierHull?.Editor;
+
+        internal bool CanConfirmPreview(Shipyard editor, GameObject boat)
         {
-            if (!RefitWorldReady || boat == null || InteractionContext.Suppressed) return;
-            var hull = Bind(ResolveHull(boat.transform)); if (hull == null) return;
-            hull.Committed = Capture(hull); hull.Editor = editor; hull.Editing = true;
-            RebuildHull?.Invoke(hull.Id); // Release transient body flags before vanilla creates preview objects.
+            var coop = CoopBehaviour.Instance;
+            if (_pierHull == null || !ReferenceEquals(editor, PierEditor) || boat == null ||
+                !RefitWorldReady || !SessionGateway.IsDedicatedPlaying || coop == null ||
+                coop.Dedicated == null || !coop.Dedicated.IsConnected || coop.Dedicated.Bubbles == null)
+                return false;
+            ushort id = _pierHull.Id;
+            return _pierHull.Boat == BoatLocator.FindByIndex(id) && _pierHull.Boat != null &&
+                _pierHull.Boat.IsChildOf(boat.transform) && SessionGateway.IsDedicatedBubbleBoat(_net, id) &&
+                (!SessionGateway.DrivesRemoteBoat(_net, id) || (coop.Boats != null && coop.Boats.HasAppliedRemotePose(id))) &&
+                !coop.Dedicated.Bubbles.IsPendingColdWakeup(id) &&
+                (coop.Dedicated.Handovers == null || !coop.Dedicated.Handovers.IsHandoverAwaitingSnapshot(id));
+        }
+
+        internal bool BeginPreview(Shipyard editor, GameObject boat, ushort id, bool atPier = false)
+        {
+            if (!RefitWorldReady || boat == null || InteractionContext.Suppressed) return false;
+            var hull = Bind(id);
+            if (hull == null || hull.Editing) return false;
+            var body = atPier ? boat.GetComponent<Rigidbody>() : null;
+            if (atPier && (_pierHull != null || body == null || hull.Boat == null || !hull.Boat.IsChildOf(boat.transform)))
+                return false;
+            var committed = Capture(hull);
+            hull.Committed = committed;
+            hull.Editor = editor;
+            hull.Editing = true;
+            try { RebuildHull?.Invoke(hull.Id); }
+            catch
+            {
+                hull.Editing = false;
+                hull.Editor = null;
+                throw;
+            }
+            if (atPier)
+            {
+                if (!body.isKinematic)
+                {
+                    body.isKinematic = true;
+                    _heldBody = body;
+                }
+                _pierHull = hull;
+            }
+            return true;
+        }
+
+        private void ReleasePier()
+        {
+            var body = _heldBody;
+            _heldBody = null;
+            _pierHull = null;
+            if (body != null && CoopBehaviour.Instance?.Boats?.DrivesBody(body) != true)
+                body.isKinematic = false;
+        }
+
+        // Cancel only the unpaid preview before BoatSync takes ownership of the rigidbody.
+        // The last paid configuration is already in hull.Committed.
+        internal static bool CloseForHandover(ushort id)
+        {
+            var sync = Instance;
+            if (sync == null) return true;
+            bool pierPreview = sync._pierHull != null && sync._pierHull.Id == id;
+            Hull editHull = pierPreview ? sync._pierHull : null;
+            if (editHull == null && sync._hulls.TryGetValue(id, out Hull hull) &&
+                hull != null && hull.Editing && hull.Editor != null)
+            {
+                editHull = hull;
+            }
+            if (editHull == null) return true;
+            PatchGuard.Run(() => {
+                var editor = editHull.Editor;
+                if (editor != null && editor.GetCurrentBoat() != null) editor.DischargeShip();
+                else sync.CloseHullPreview(editHull);
+                CoopBehaviour.Notice("Shipyard closed for boat control transfer.");
+            }, error => Report("handover", error));
+            return !editHull.Editing;
         }
         internal static ushort ResolveHull(Transform target)
         {
@@ -142,10 +246,19 @@ namespace SailwindCoop.Sync
             var boat = editor != null ? editor.GetCurrentBoat() : null; if (boat == null) return;
             if (_hulls.TryGetValue(ResolveHull(boat.transform), out var hull)) ScheduleRebuild(hull);
         }
+        private void CloseHullPreview(Hull hull)
+        {
+            if (hull == null) return;
+            if (_pierHull == hull) ReleasePier();
+            hull.Editing = false;
+            hull.Editor = null;
+            ScheduleRebuild(hull);
+        }
         internal void EndPreview(Shipyard editor)
         {
+            if (editor == null) return;
             foreach (var hull in _hulls.Values) if (hull.Editor == editor)
-            { hull.Editing = false; hull.Editor = null; ScheduleRebuild(hull); }
+                CloseHullPreview(hull);
         }
         internal void CommitLocal(Shipyard editor, bool repair, bool clean, bool fault, List<int> cleanedSurfaces)
         {
@@ -501,6 +614,12 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ClearOwnership();
+            if (_pierHull != null)
+            {
+                if (GameState.playing && !GameState.currentlyLoading && PierEditor != null)
+                    PatchGuard.Run(() => PierEditor.DischargeShip(), e => Report("close preview", e));
+                ReleasePier();
+            }
             foreach (var hull in _hulls.Values) if (hull.Editing && hull.Boat != null && GameState.playing && !GameState.currentlyLoading)
                 PatchGuard.Run(() => { hull.Custom.LoadData(Data(hull.Committed)); }, e => Report("preview cleanup", e));
             foreach (var hull in _hulls.Values) Thaw(hull);

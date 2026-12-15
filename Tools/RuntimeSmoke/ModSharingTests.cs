@@ -306,6 +306,252 @@ internal static class ModSharingTests
                 Assert(installed.SequenceEqual(new[] { "SeaLife" }), "commit after stale drain");
             }
         }));
+
+        test("mod update replaces differing folder and lone DLL mods in place, and defers locked DLLs safely", () => WithDirs((host, client, staging) => {
+            List<ModEntry> hostMods = ModCatalog.Build(host, HostFixture(host), new[] { "personal.translator" }, null);
+
+            // Seed client with older builds of both Lone.dll and SeaLife/SeaLife.dll
+            string clientSea = Path.Combine(client, "SeaLife");
+            Directory.CreateDirectory(clientSea);
+            File.WriteAllBytes(Path.Combine(clientSea, "SeaLife.dll"), Bytes(5000, 99));
+            File.WriteAllText(Path.Combine(clientSea, "stale.txt"), "old");
+            File.WriteAllBytes(Path.Combine(client, "Lone.dll"), Bytes(ModLimits.ChunkSize, 88));
+
+            var localPlugins = new List<LoadedPlugin>
+            {
+                new LoadedPlugin { Guid = "sea.a", Name = "Sea A", Version = "0.9", Location = Path.Combine(clientSea, "SeaLife.dll") },
+                new LoadedPlugin { Guid = "sea.b", Name = "Sea B", Version = "0.9", Location = Path.Combine(clientSea, "SeaLife.dll") },
+                new LoadedPlugin { Guid = "lone", Name = "Lone", Version = "0.9", Location = Path.Combine(client, "Lone.dll") },
+            };
+            List<ModDiff> diffs = ModCatalog.Compare(hostMods, client, localPlugins);
+            Assert(diffs.Count == 2 && diffs.All(d => d.Kind == ModDiffKind.Different), "expected both mods Different");
+
+            // Safety: folder shared with an unrelated loaded plugin must be refused.
+            var sharedWithOther = new List<LoadedPlugin>(localPlugins)
+            {
+                new LoadedPlugin { Guid = "unrelated.mod", Name = "Other", Version = "1.0", Location = Path.Combine(clientSea, "Other.dll") },
+            };
+            Assert(!ModUpdateResolver.TryResolveUpdateTarget(diffs[1], client, sharedWithOther, new[] { "personal.translator" }, out _, out string sharedProblem) &&
+                   sharedProblem.Contains("another plugin"),
+                "shared folder with unrelated plugin must be refused");
+
+            // Safety: excluded GUID must be refused.
+            Assert(!ModUpdateResolver.TryResolveUpdateTarget(diffs[0], client, localPlugins, new[] { "lone" }, out _, out string exclProblem) &&
+                   exclProblem.Contains("excluded"),
+                "excluded plugin must be refused");
+
+            // Safety: multi-plugin lone DLL containing an unrelated plugin must be refused.
+            var multiPluginLone = new List<LoadedPlugin>(localPlugins)
+            {
+                new LoadedPlugin { Guid = "extra.in.lone", Name = "Extra", Version = "1.0", Location = Path.Combine(client, "Lone.dll") },
+            };
+            Assert(!ModUpdateResolver.TryResolveUpdateTarget(diffs[0], client, multiPluginLone, new string[0], out _, out string multiLoneProblem) &&
+                   multiLoneProblem.Contains("another plugin"),
+                "multi-plugin lone DLL with unrelated plugin must be refused");
+
+            // Safety: ShatteredSeas update must be refused when ClipperSaveCleaner.dll is present.
+            string cleanerPath = Path.Combine(client, "ClipperSaveCleaner.dll");
+            File.WriteAllText(cleanerPath, "cleaner");
+            try
+            {
+                string ssDir = Directory.CreateDirectory(Path.Combine(client, "ShatteredSeasExpansion")).FullName;
+                File.WriteAllText(Path.Combine(ssDir, "ShatteredSeas.dll"), "ss");
+                File.WriteAllText(Path.Combine(ssDir, "Veil Piercer"), "bundle");
+                var ssEntry = new ModEntry
+                {
+                    Folder = "ShatteredSeasExpansion",
+                    Complete = true,
+                    Plugins = new[] { new ModPlugin { Guid = ModCatalog.ShatteredSeasGuid, Name = "ShatteredSeas", Version = "1.0" } },
+                    Files = new[]
+                    {
+                        new ModListFile { Path = "ShatteredSeas.dll", Size = 2, Hash = new byte[32] },
+                        new ModListFile { Path = "Veil Piercer", Size = 6, Hash = new byte[32] },
+                    },
+                };
+                var ssDiff = new ModDiff { Index = 0, Entry = ssEntry, Kind = ModDiffKind.Different, Detail = "ClipperSaveCleaner.dll" };
+                var ssLocal = new List<LoadedPlugin>
+                {
+                    new LoadedPlugin { Guid = ModCatalog.ShatteredSeasGuid, Name = "ShatteredSeas", Version = "1.0", Location = Path.Combine(ssDir, "ShatteredSeas.dll") },
+                };
+                Assert(!ModUpdateResolver.TryResolveUpdateTarget(ssDiff, client, ssLocal, new string[0], out _, out string cleanerProblem) &&
+                       cleanerProblem.Contains("ClipperSaveCleaner.dll"),
+                    "ShatteredSeas with ClipperSaveCleaner.dll must be refused");
+                Directory.Delete(ssDir, true);
+            }
+            finally
+            {
+                if (File.Exists(cleanerPath)) File.Delete(cleanerPath);
+            }
+
+            // Resolve both valid update targets.
+            var plans = new List<ModDownloadPlan>();
+            foreach (ModDiff d in diffs)
+            {
+                Assert(ModUpdateResolver.TryResolveUpdateTarget(d, client, localPlugins, new[] { "personal.translator" }, out ModDownloadPlan p, out string err),
+                    "expected valid update plan for " + d.Entry.DisplayName + ": " + err);
+                plans.Add(p);
+            }
+
+            // Immediate update when files are unlocked.
+            string pendingRoot = Path.Combine(Path.GetDirectoryName(staging), "pending-immediate");
+            using (var dl = new ModDownload(staging, client, plans))
+            {
+                Transfer(dl, host, hostMods, null);
+                List<string> immediate = dl.Commit("host", pendingRoot, out List<string> deferred);
+                Assert(immediate.Count == 2 && deferred.Count == 0, "expected 2 immediate updates, 0 deferred");
+                Assert(!ModPendingUpdates.HasPending(pendingRoot), "no pending ops should exist after immediate swap");
+            }
+            Assert(!File.Exists(Path.Combine(clientSea, "stale.txt")), "stale file should be removed by folder swap");
+            Assert(ModCatalog.Equal(ModCatalog.HashFile(Path.Combine(clientSea, "SeaLife.dll")), hostMods[1].Files[0].Hash), "SeaLife.dll hash mismatch after update");
+            Assert(ModCatalog.Equal(ModCatalog.HashFile(Path.Combine(client, "Lone.dll")), hostMods[0].Files[0].Hash), "Lone.dll hash mismatch after update");
+
+            // Deferred update when loaded DLL is exclusively locked (simulates Windows Mono Assembly.LoadFile lock).
+            File.WriteAllBytes(Path.Combine(clientSea, "SeaLife.dll"), Bytes(5000, 77));
+            string pendingLocked = Path.Combine(Path.GetDirectoryName(staging), "pending-locked");
+            try
+            {
+                using (var locked = new FileStream(Path.Combine(clientSea, "SeaLife.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                using (var dl = new ModDownload(staging, client, new[] { plans[1] }))
+                {
+                    Transfer(dl, host, hostMods, null);
+                    List<string> immediate = dl.Commit("host", pendingLocked, out List<string> deferred);
+                    Assert(immediate.Count == 0 && deferred.SequenceEqual(new[] { "SeaLife" }),
+                        "locked DLL update must be deferred, got imm=" + immediate.Count + " def=" + deferred.Count);
+                    Assert(ModPendingUpdates.HasPending(pendingLocked), "ops.tsv must exist for deferred update");
+                    Assert(File.Exists(Path.Combine(pendingLocked, ModPendingUpdates.ScriptFileName)), "apply.ps1 must exist");
+                }
+
+                // Lock is released now (simulating Sailwind.exe exit): applying pending ops completes the swap.
+                Assert(ModPendingUpdates.TryApplyPendingNow(pendingLocked, client), "TryApplyPendingNow should apply deferred update");
+                Assert(!ModPendingUpdates.HasPending(pendingLocked), "pending ops must be cleaned up after apply");
+                Assert(ModCatalog.Equal(ModCatalog.HashFile(Path.Combine(clientSea, "SeaLife.dll")), hostMods[1].Files[0].Hash),
+                    "SeaLife.dll hash mismatch after deferred apply");
+            }
+            finally
+            {
+                try { if (Directory.Exists(pendingLocked)) Directory.Delete(pendingLocked, true); } catch { }
+            }
+        }));
+
+        test("mod update preserves ScrambledSeas exports, deduplicates pending ops, and applies via PowerShell script", () => WithDirs((host, client, staging) => {
+            // 1. ScrambledSeas folder update must preserve local exported maps/backups.
+            string hostSs = Directory.CreateDirectory(Path.Combine(host, "ScrambledSeas")).FullName;
+            File.WriteAllBytes(Path.Combine(hostSs, "ScrambledSeas.dll"), Bytes(1200, 11));
+            File.WriteAllText(Path.Combine(hostSs, "regions.json"), "{\"v\":2}");
+            var hostSsMods = ModCatalog.Build(host, new[]
+            {
+                new LoadedPlugin { Guid = ModCatalog.ScrambledSeasGuid, Name = "ScrambledSeas", Version = "2.0", Location = Path.Combine(hostSs, "ScrambledSeas.dll") },
+            }, new string[0], null);
+
+            string clientSs = Directory.CreateDirectory(Path.Combine(client, "ScrambledSeas")).FullName;
+            File.WriteAllBytes(Path.Combine(clientSs, "ScrambledSeas.dll"), Bytes(1200, 22));
+            File.WriteAllText(Path.Combine(clientSs, "scramble_4.xml"), "<user-map/>");
+            File.WriteAllText(Path.Combine(clientSs, "islandCoords.json"), "{\"saved\":true}");
+            File.WriteAllText(Path.Combine(clientSs, "stale.txt"), "remove-me");
+            var localSs = new List<LoadedPlugin>
+            {
+                new LoadedPlugin { Guid = ModCatalog.ScrambledSeasGuid, Name = "ScrambledSeas", Version = "1.0", Location = Path.Combine(clientSs, "ScrambledSeas.dll") },
+            };
+            ModDiff ssDiff = ModCatalog.Compare(hostSsMods, client, localSs).Single();
+            Assert(ModUpdateResolver.TryResolveUpdateTarget(ssDiff, client, localSs, new string[0], out ModDownloadPlan ssPlan, out string ssErr),
+                "expected ScrambledSeas update plan: " + ssErr);
+            string pendingDir = Path.Combine(Path.GetDirectoryName(staging), "pending-ps");
+            try
+            {
+                using (var dl = new ModDownload(staging, client, new[] { ssPlan }))
+                {
+                    Transfer(dl, host, hostSsMods, null);
+                    List<string> imm = dl.Commit("host", pendingDir, out List<string> def);
+                    Assert(imm.Count == 1 && def.Count == 0, "expected immediate ScrambledSeas swap");
+                }
+                Assert(File.ReadAllText(Path.Combine(clientSs, "scramble_4.xml")) == "<user-map/>", "scramble_4.xml must be preserved");
+                Assert(File.ReadAllText(Path.Combine(clientSs, "islandCoords.json")) == "{\"saved\":true}", "islandCoords.json must be preserved");
+                Assert(!File.Exists(Path.Combine(clientSs, "stale.txt")), "non-export stale file should be removed");
+                Assert(ModCatalog.Equal(ModCatalog.HashFile(Path.Combine(clientSs, "ScrambledSeas.dll")), hostSsMods[0].Files[0].Hash), "ScrambledSeas.dll updated");
+
+                // 2. WritePending deduplication: newer op for the same target supersedes the older one and removes its stale staged dir.
+                string stagedA = Directory.CreateDirectory(Path.Combine(pendingDir, "staged", "old_op")).FullName;
+                File.WriteAllText(Path.Combine(stagedA, "Mod.dll"), "v1");
+                string stagedB = Directory.CreateDirectory(Path.Combine(pendingDir, "staged", "new_op")).FullName;
+                File.WriteAllText(Path.Combine(stagedB, "Mod.dll"), "v2");
+                string bracketFolder = Path.Combine(client, "BracketMod [v2]");
+                Directory.CreateDirectory(bracketFolder);
+                File.WriteAllText(Path.Combine(bracketFolder, "Mod.dll"), "v0");
+
+                ModPendingUpdates.WritePending(pendingDir, new[]
+                {
+                    new ModPendingOp { IsFolder = true, StagedPath = stagedA, TargetPath = bracketFolder, ReplacePath = bracketFolder },
+                });
+                ModPendingUpdates.WritePending(pendingDir, new[]
+                {
+                    new ModPendingOp { IsFolder = true, StagedPath = stagedB, TargetPath = bracketFolder, ReplacePath = bracketFolder },
+                });
+                string[] opsLines = File.ReadAllLines(Path.Combine(pendingDir, ModPendingUpdates.OpsFileName));
+                Assert(opsLines.Length == 1 && opsLines[0].Contains("new_op"), "WritePending must deduplicate superseded ops");
+                Assert(!Directory.Exists(stagedA), "superseded staged folder must be cleaned up");
+
+                // 3. Real PowerShell apply.ps1 execution (Windows): handles [brackets] and partial-failure pruning without infinite loop.
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    string stagedC = Directory.CreateDirectory(Path.Combine(pendingDir, "staged", "op_c")).FullName;
+                    File.WriteAllText(Path.Combine(stagedC, "Locked.dll"), "c-new");
+                    string lockedFolder = Path.Combine(client, "LockedMod");
+                    Directory.CreateDirectory(lockedFolder);
+                    File.WriteAllText(Path.Combine(lockedFolder, "Locked.dll"), "c-old");
+
+                    ModPendingUpdates.WritePending(pendingDir, new[]
+                    {
+                        new ModPendingOp { IsFolder = true, StagedPath = stagedC, TargetPath = lockedFolder, ReplacePath = lockedFolder },
+                    });
+
+                    string scriptPath = Path.Combine(pendingDir, ModPendingUpdates.ScriptFileName);
+                    string opsPath = Path.Combine(pendingDir, ModPendingUpdates.OpsFileName);
+                    string psExe = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), @"WindowsPowerShell\v1.0\powershell.exe");
+                    if (!File.Exists(psExe)) psExe = "powershell.exe";
+
+                    // First run: LockedMod is held open -> BracketMod [v2] applies, LockedMod stays in ops.tsv (pruned to 1 line).
+                    using (var hold = new FileStream(Path.Combine(lockedFolder, "Locked.dll"), FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                    {
+                        var p1 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = psExe,
+                            Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
+                                        "\" -TargetPid 0 -OpsFile \"" + opsPath + "\" -PluginsRoot \"" +
+                                        Path.GetFullPath(client).TrimEnd('\\', '/') + "\" -PendingDir \"" +
+                                        Path.GetFullPath(pendingDir).TrimEnd('\\', '/') + "\"",
+                            UseShellExecute = false,
+                            CreateNoWindow = true,
+                        });
+                        Assert(p1 != null && p1.WaitForExit(30000) && p1.ExitCode == 0, "apply.ps1 run 1 failed");
+                    }
+                    Assert(File.ReadAllText(Path.Combine(bracketFolder, "Mod.dll")) == "v2", "BracketMod [v2] should be applied by apply.ps1");
+                    Assert(ModPendingUpdates.HasPending(pendingDir), "ops.tsv must remain with the locked mod");
+                    string[] remainingAfterRun1 = File.ReadAllLines(opsPath);
+                    Assert(remainingAfterRun1.Length == 1 && remainingAfterRun1[0].Contains("op_c"),
+                        "ops.tsv must be pruned to only the failed op, got: " + string.Join("|", remainingAfterRun1));
+
+                    // Second run after lock release: finishes LockedMod and cleans up ops.tsv + staged/ + apply.log.
+                    var p2 = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = psExe,
+                        Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + scriptPath +
+                                    "\" -TargetPid 0 -OpsFile \"" + opsPath + "\" -PluginsRoot \"" +
+                                    Path.GetFullPath(client).TrimEnd('\\', '/') + "\" -PendingDir \"" +
+                                    Path.GetFullPath(pendingDir).TrimEnd('\\', '/') + "\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    });
+                    Assert(p2 != null && p2.WaitForExit(30000) && p2.ExitCode == 0, "apply.ps1 run 2 failed");
+                    Assert(File.ReadAllText(Path.Combine(lockedFolder, "Locked.dll")) == "c-new", "LockedMod should be applied on run 2");
+                    Assert(!ModPendingUpdates.HasPending(pendingDir), "ops.tsv must be deleted after all ops succeed");
+                    Assert(!Directory.Exists(Path.Combine(pendingDir, "staged")), "staged dir must be cleaned up");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(pendingDir)) Directory.Delete(pendingDir, true); } catch { }
+            }
+        }));
     }
 
     // Host fixture: a folder mod with two plugins and nested data, a lone DLL, and a personal mod.

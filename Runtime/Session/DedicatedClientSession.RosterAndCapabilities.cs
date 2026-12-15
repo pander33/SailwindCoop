@@ -286,5 +286,51 @@ namespace SailwindCoop.Runtime
                 return true;
             return owner.OwnerCrewId == roster.CrewId;
         }
+
+        internal bool CanRefitBoat(ushort boatIndex, out bool lockedToPersonalOwner, out bool waitingForOwnership)
+        {
+            lockedToPersonalOwner = false;
+            waitingForOwnership = false;
+            CrewRosterStateMsg roster = LatestCrewRoster;
+            if (roster == null)
+            {
+                waitingForOwnership = true;
+                return false;
+            }
+            if (roster.CrewMode == 1)
+                return true;
+
+            if (TryGetBoatOwner(boatIndex, out BoatCrewOwnerDto owner))
+            {
+                if (owner.OwnerCrewId == Guid.Empty)
+                    return true;
+                if (owner.OwnerCrewId != roster.CrewId)
+                    return false;
+                if (owner.PrivateControls && !owner.IsPersonalOwner)
+                {
+                    lockedToPersonalOwner = true;
+                    return false;
+                }
+                return true;
+            }
+
+            if (Bubbles != null && Bubbles.TryGetKnownVesselState(boatIndex, out VesselManifestDto known))
+            {
+                if (known.OwnerCrewId == Guid.Empty)
+                    return true;
+                if (known.OwnerCrewId != roster.CrewId)
+                    return false;
+            }
+
+            if (!BoatLocator.TryGetVesselRoot(boatIndex, out ushort rootIndex, out bool purchased) || !purchased)
+                return true;
+            if (State == DedicatedClientState.Playing && Time.unscaledTime >= _nextVesselRosterRequestAt)
+            {
+                _nextVesselRosterRequestAt = Time.unscaledTime + 1.5f;
+                SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RequestVesselRoster, TargetBoatIndex = rootIndex });
+            }
+            waitingForOwnership = true;
+            return false;
+        }
     }
 }

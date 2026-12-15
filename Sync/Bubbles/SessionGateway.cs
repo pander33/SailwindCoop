@@ -14,6 +14,18 @@ namespace SailwindCoop.Sync
     {
         public static bool IsDedicatedActive => CoopBehaviour.Instance?.IsDedicatedActive == true;
 
+        // Remote WorldServer clients share a handshake. Only a local Embedded owner can
+        // distinguish its own host, including the reconnect window before Playing.
+        internal static bool IsRemoteDedicatedWorld
+        {
+            get
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop != null && coop.IsDedicatedWorldContext && !coop.IsBubbleHosting &&
+                    coop.Dedicated?.IsLocalEmbeddedOwner != true;
+            }
+        }
+
         public static bool IsDedicatedPlaying => CoopBehaviour.Instance?.IsDedicatedPlaying == true;
 
         public static bool IsConnected(CoopNet net) =>
@@ -59,6 +71,32 @@ namespace SailwindCoop.Sync
             if (auth != null && auth.HasBubbleAssignment)
                 return IsConnected(net) && (boatId == BoatLocator.NoBoat ? !auth.IsBubbleLeader : auth.DrivesRemoteBoat(boatId));
             return !IsDedicatedActive && net != null && net.Role == Role.Client && !IsAwaitingWorldSync(net);
+        }
+
+        /// <summary>
+        /// True if <paramref name="boatId"/> is a vessel tracked by <c>WorldServer.Database</c>
+        /// (or always true outside Dedicated/Embedded sessions). Unpurchased showroom hulls and
+        /// unindexed sub-hulls return false so wire poses fall back to <see cref="CoordFrame.World"/>
+        /// instead of being dropped by <c>WorldServer</c>.
+        /// </summary>
+        public static bool IsDedicatedKnownVessel(ushort boatId)
+        {
+            if (!IsDedicatedActive) return true;
+            if (boatId == 0 || boatId == BoatLocator.NoBoat) return false;
+            var bubbles = CoopBehaviour.Instance?.Dedicated?.Bubbles;
+            return bubbles != null && bubbles.TryGetKnownVesselState(boatId, out _);
+        }
+
+        /// <summary>
+        /// True if <paramref name="boatId"/> is actively simulated or slaved in the current
+        /// Dedicated/Embedded bubble (matching <c>ActiveBubble.SimulatedBoatIndices</c> on the server),
+        /// or always true outside Dedicated/Embedded sessions.
+        /// </summary>
+        public static bool IsDedicatedBubbleBoat(CoopNet net, ushort boatId)
+        {
+            if (!IsDedicatedActive) return true;
+            if (boatId == 0 || boatId == BoatLocator.NoBoat) return false;
+            return SimulatesBoat(net, boatId) || DrivesRemoteBoat(net, boatId);
         }
 
         public static uint LocalNetId(CoopNet net)

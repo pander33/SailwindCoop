@@ -39,12 +39,20 @@ namespace SailwindCoop.Sync
             order.CleanedSurfaces.Add(surface);
             return true;
         }
+        private static bool _pierHooksReady;
+        private static BoatMooringRopes _admittingRopes;
         internal static void Apply(Harmony harmony)
         {
             var hooks = new PatchHookCatalog();
-            hooks.Install(typeof(Shipyard), "AdmitShip", new[] { typeof(GameObject) }, m => harmony.Patch(m, prefix: Hook(nameof(PreAdmit))));
+            _pierHooksReady = hooks.Install(typeof(Shipyard), "MoveShip",
+                new[] { typeof(Transform), typeof(Transform), typeof(bool), typeof(bool) },
+                m => harmony.Patch(m, prefix: Hook(nameof(PreMove))));
+            _pierHooksReady &= hooks.Install(typeof(BoatMooringRopes), "UnmoorAllRopes", Type.EmptyTypes,
+                m => harmony.Patch(m, prefix: Hook(nameof(PreUnmoor))));
+            hooks.Install(typeof(Shipyard), "AdmitShip", new[] { typeof(GameObject) },
+                m => harmony.Patch(m, prefix: Hook(nameof(PreAdmit)), finalizer: Hook(nameof(EndAdmit))));
             hooks.Install(typeof(Shipyard), "CancelOrder", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreCancel)), postfix: Hook(nameof(PostCancel))));
-            hooks.Install(typeof(Shipyard), "DischargeShip", Type.EmptyTypes, m => harmony.Patch(m, postfix: Hook(nameof(PostExit))));
+            _pierHooksReady &= hooks.Install(typeof(Shipyard), "DischargeShip", Type.EmptyTypes, m => harmony.Patch(m, postfix: Hook(nameof(PostExit))));
             hooks.Install(typeof(Shipyard), "ConfirmOrder", Type.EmptyTypes, m => harmony.Patch(m,
                 prefix: Hook(nameof(PreOrder), Priority.First), postfix: Hook(nameof(EndOrder), Priority.Last), finalizer: Hook(nameof(EndFault), Priority.Last)));
             hooks.Install(typeof(ShipyardSailInstaller), "InstallSails", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreInstall))));
@@ -57,34 +65,117 @@ namespace SailwindCoop.Sync
         private static HarmonyMethod Hook(string name, int priority = Priority.Normal)
             => new HarmonyMethod(typeof(ShipyardRefitPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)) { priority = priority };
         private static void Report(Exception error) => ShipyardSync.Report("patch", error);
-        private static bool PreAdmit(Shipyard __instance, GameObject ship)
+        private static bool PreAdmit(Shipyard __instance, GameObject ship, out bool __state)
         {
-            bool allowed = true;
+            bool admitted = false;
+            bool allowed = false;
             PatchGuard.Run(() =>
             {
-                if (!InteractionContext.Suppressed && ship != null && !DedicatedBoatAccess.CanUseBoat(ship.transform))
+                if (!SessionGateway.IsRemoteDedicatedWorld)
                 {
-                    allowed = false;
+                    var coop = CoopBehaviour.Instance;
+                    bool isConnected = SessionGateway.IsConnected(coop?.Net);
+                    if (!isConnected && !(coop != null && coop.IsDedicatedActive))
+                    {
+                        allowed = true;
+                        return;
+                    }
+                    if (InteractionContext.Suppressed) return;
+                    if (coop != null && coop.IsDedicatedActive)
+                    {
+                        if (!ShipyardSync.CanAdmitBoatNow(ship, out ushort embId, out string embReason))
+                        {
+                            DedicatedBoatAccess.ShowRefitNotice(true, embReason);
+                            return;
+                        }
+                        if (!DedicatedBoatAccess.CanRefitBoatIndex(embId)) return;
+                        if (ShipyardSync.Instance == null || !ShipyardSync.Instance.BeginPreview(__instance, ship, embId))
+                        {
+                            DedicatedBoatAccess.ShowRefitNotice(true, "Shipyard preview unavailable. Please try again later.");
+                            return;
+                        }
+                        admitted = allowed = true;
+                        return;
+                    }
+                    if (ship != null && !DedicatedBoatAccess.CanRefitBoat(ship.transform)) return;
+                    if (ship != null && (ShipyardSync.Instance == null || !ShipyardSync.Instance.BeginPreview(__instance, ship, ShipyardSync.ResolveHull(ship.transform))))
+                    {
+                        DedicatedBoatAccess.ShowRefitNotice(true, "Wait for the world to finish syncing.");
+                        return;
+                    }
+                    admitted = allowed = true;
                     return;
                 }
-                ShipyardSync.Instance?.BeginPreview(__instance, ship);
+
+                if (InteractionContext.Suppressed) return;
+                if (!ShipyardSync.CanAdmitBoatNow(ship, out ushort id, out string reason))
+                {
+                    DedicatedBoatAccess.ShowRefitNotice(true, reason);
+                    return;
+                }
+                if (!DedicatedBoatAccess.CanRefitBoatIndex(id)) return;
+                var ropes = ship.GetComponent<BoatMooringRopes>();
+                if (!_pierHooksReady || ropes == null || !ShipyardSync.Instance.BeginPreview(__instance, ship, id, true))
+                {
+                    DedicatedBoatAccess.ShowRefitNotice(true, "Shipyard preview unavailable. Please try again later.");
+                    return;
+                }
+                _admittingRopes = ropes;
+                admitted = allowed = true;
             }, Report);
+            __state = admitted;
             return allowed;
         }
+
+        private static void EndAdmit(Shipyard __instance, bool __state, Exception __exception)
+        {
+            if (!__state) return;
+            _admittingRopes = null;
+            PatchGuard.Run(() => {
+                if (__exception != null || __instance.GetCurrentBoat() == null)
+                    ShipyardSync.Instance?.EndPreview(__instance);
+            }, Report);
+        }
+
+        // Only the synchronous call inside AdmitShip is suppressed. Recovery and manual unmooring still work.
+        private static bool PreUnmoor(BoatMooringRopes __instance) => !ReferenceEquals(_admittingRopes, __instance);
+
+        // StartCoroutine requires an enumerator even when both entry and release must leave the hull in place.
+        // ShipyardUI.LateUpdate refreshes the mast buttons after the camera has bound to currentBoat.
+        private static bool PreMove(Shipyard __instance, ref System.Collections.IEnumerator __result)
+        {
+            if (!ReferenceEquals(ShipyardSync.Instance?.PierEditor, __instance)) return true;
+            __result = StayAtPier();
+            return false;
+        }
+        private static System.Collections.IEnumerator StayAtPier() { yield break; }
+
         private static void PreCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.BeforeCancel(__instance), Report);
         private static void PostCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.AfterCancel(__instance), Report);
         private static void PostExit(Shipyard __instance) => PatchGuard.Run(() => {
             if (__instance.GetCurrentBoat() == null) ShipyardSync.Instance?.EndPreview(__instance);
         }, Report);
-        private static void PreOrder(Shipyard __instance, out Order __state)
+        private static bool PreOrder(Shipyard __instance, out Order __state)
         {
             Order state = null;
+            bool allowed = false;
             PatchGuard.Run(() => {
-                if (ShipyardSync.Instance == null || InteractionContext.Suppressed) return;
+                var sync = ShipyardSync.Instance;
+                GameObject currentBoat = __instance != null ? __instance.GetCurrentBoat() : null;
+                if (SessionGateway.IsRemoteDedicatedWorld && (sync == null || !sync.CanConfirmPreview(__instance, currentBoat)))
+                {
+                    DedicatedBoatAccess.ShowRefitNotice(true, "Wait for boat control transfer to finish.");
+                    return;
+                }
+                if (sync == null || InteractionContext.Suppressed) { allowed = true; return; }
+                if (currentBoat != null && !DedicatedBoatAccess.CanRefitBoat(currentBoat.transform)) return;
                 state = new Order { Editor = __instance, Repair = __instance.IncludeRepair(), Clean = __instance.IncludeHullCleaning(),
                     Previous = _order, PreviousConfirming = ShipyardSync.Instance.Confirming };
-                state.Scope = InteractionContext.Begin(InteractionSource.LocalInput); _order = state; ShipyardSync.Instance.Confirming = true;
-            }, Report); __state = state;
+                state.Scope = InteractionContext.Begin(InteractionSource.LocalInput); _order = state; sync.Confirming = true;
+                allowed = true;
+            }, Report);
+            __state = state;
+            return allowed;
         }
         // Vanilla reaches this call only after its local payment; no affordability checks are repeated by the mod.
         private static void PreInstall() => PatchGuard.Run(() => { if (_order != null) _order.ReachedCommit = true; }, Report);

@@ -336,6 +336,34 @@ namespace SailwindCoop.Sync
             }
             return false;
         }
+
+        /// <summary>
+        /// Appends hull-local positions (same frame as vanilla <c>Refs.observerMirror.localPosition</c>)
+        /// of all placed remote players currently aboard <paramref name="boatRoot"/>.
+        /// Used by <see cref="BoatMass"/> integration so crewmates weigh the same 160 kg as the local player.
+        /// </summary>
+        internal void CollectRemoteDeckPositions(Transform boatRoot, List<Vector3> into)
+        {
+            if (boatRoot == null || into == null) return;
+            bool coordReady = CoordSpace.Ready;
+            Vector3 zeroLocal = coordReady ? CoordSpace.RealToLocal(Vector3.zero) : Vector3.zero;
+            foreach (var a in _remotes.Values)
+            {
+                var pose = a.RenderedPose;
+                if (a.Go == null || !a.Go.activeInHierarchy || pose == null ||
+                    pose.Frame != CoordFrame.Boat || a.WaitingForFirstPose || pose.Boat == null)
+                    continue;
+                if (pose.Boat.parent != boatRoot && !pose.Boat.IsChildOf(boatRoot))
+                    continue;
+                Transform hull = pose.Boat;
+                while (hull.parent != null && hull.parent != boatRoot)
+                    hull = hull.parent;
+                Vector3 pos = a.Go.transform.position;
+                if (coordReady)
+                    pos += zeroLocal - a.PlacedZeroLocal;
+                into.Add(hull.InverseTransformPoint(pos));
+            }
+        }
         public string LocalCrouchText => "local " + (_lastLocalCrouch ? "YES" : "—") +
                                          ", h " + _lastLocalCrouchHeight.ToString("0.00");
         public string NearestRemoteAnim
@@ -691,7 +719,10 @@ namespace SailwindCoop.Sync
             {
                 avatarRoot = ResolveLocalPlayerBodyNow();
                 int boatIdx = LocalBoatIndex;
-                aboardBoatIndex = boatIdx >= 0 && boatIdx <= ushort.MaxValue ? (ushort)boatIdx : BoatLocator.NoBoat;
+                aboardBoatIndex = boatIdx >= 0 && boatIdx <= ushort.MaxValue &&
+                                  SessionGateway.IsDedicatedKnownVessel((ushort)boatIdx)
+                    ? (ushort)boatIdx
+                    : BoatLocator.NoBoat;
                 renderLayer = avatarRoot != null ? avatarRoot.gameObject.layer : 0;
                 return avatarRoot != null;
             }

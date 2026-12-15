@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
@@ -50,18 +52,238 @@ namespace SailwindCoop.Sync
         public void Dispose() => _stream.Dispose();
     }
 
+    /// <summary>One mod to download: either a fresh install (<see cref="IsUpdate"/> false) or an
+    /// in-place replacement of an already-loaded differing mod (<see cref="IsUpdate"/> true).</summary>
+    public sealed class ModDownloadPlan
+    {
+        public int Index;
+        public ModEntry Entry;
+        public bool IsUpdate;
+        /// <summary>Existing file or folder inside <c>BepInEx/plugins</c> being replaced (updates only).</summary>
+        public string ReplacePath;
+        /// <summary>Final destination path inside <c>BepInEx/plugins</c> (updates only; null uses Missing rules).</summary>
+        public string TargetPath;
+    }
+
+    /// <summary>
+    /// Resolves whether a differing mod (<see cref="ModDiffKind.Different"/>) can be safely updated
+    /// in place without touching unrelated plugins or <c>SailwindCoop</c> itself.
+    /// </summary>
+    public static class ModUpdateResolver
+    {
+        public static bool TryResolveUpdateTarget(
+            ModDiff diff,
+            string pluginsRoot,
+            IList<LoadedPlugin> localPlugins,
+            ICollection<string> excludedGuids,
+            out ModDownloadPlan plan,
+            out string problem)
+        {
+            plan = null;
+            problem = null;
+
+            if (diff == null || diff.Entry == null || diff.Kind != ModDiffKind.Different)
+            {
+                problem = "not a differing mod";
+                return false;
+            }
+            ModEntry entry = diff.Entry;
+            if (!entry.Complete || entry.Files == null || entry.Files.Length == 0)
+            {
+                problem = "host does not offer complete files";
+                return false;
+            }
+            string pathProblem = ModPathRules.Validate(entry);
+            if (pathProblem != null)
+            {
+                problem = pathProblem;
+                return false;
+            }
+            string fixedShapeProblem = ModCatalog.FixedFolderProblem(entry, null);
+            if (fixedShapeProblem != null)
+            {
+                problem = fixedShapeProblem;
+                return false;
+            }
+            if (string.IsNullOrEmpty(pluginsRoot) || localPlugins == null || entry.Plugins == null || entry.Plugins.Length == 0)
+            {
+                problem = "cannot locate local installation";
+                return false;
+            }
+
+            var entryGuids = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < entry.Plugins.Length; i++)
+            {
+                string g = entry.Plugins[i]?.Guid;
+                if (string.IsNullOrEmpty(g)) continue;
+                if (ContainsGuid(excludedGuids, g))
+                {
+                    problem = "excluded plugin cannot be updated";
+                    return false;
+                }
+                if (string.Equals(g, ModCatalog.ShatteredSeasGuid, StringComparison.OrdinalIgnoreCase) &&
+                    File.Exists(Path.Combine(pluginsRoot, "ClipperSaveCleaner.dll")))
+                {
+                    problem = "remove ClipperSaveCleaner.dll first";
+                    return false;
+                }
+                entryGuids.Add(g);
+            }
+            if (entryGuids.Count == 0)
+            {
+                problem = "mod has no plugin GUIDs";
+                return false;
+            }
+
+            string localFolder = null;
+            string localRelative = null;
+            string localUnitKey = null;
+            int matchedCount = 0;
+
+            for (int i = 0; i < localPlugins.Count; i++)
+            {
+                LoadedPlugin lp = localPlugins[i];
+                if (lp == null || string.IsNullOrEmpty(lp.Guid) || !entryGuids.Contains(lp.Guid))
+                    continue;
+                if (!ModCatalog.TryUnit(pluginsRoot, lp.Location, out string folder, out string rel))
+                {
+                    problem = "installed outside BepInEx/plugins";
+                    return false;
+                }
+                string key = folder.Length > 0 ? folder + "/" : rel;
+                if (localUnitKey == null)
+                {
+                    localUnitKey = key;
+                    localFolder = folder;
+                    localRelative = rel;
+                }
+                else if (!string.Equals(localUnitKey, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    problem = "installed across multiple locations";
+                    return false;
+                }
+                matchedCount++;
+            }
+
+            if (matchedCount == 0 || localUnitKey == null)
+            {
+                problem = "could not match local plugin files";
+                return false;
+            }
+
+            bool localIsFolder = !string.IsNullOrEmpty(localFolder);
+            // Never overwrite a folder or multi-plugin DLL that also holds an unrelated or excluded loaded plugin.
+            for (int i = 0; i < localPlugins.Count; i++)
+            {
+                LoadedPlugin lp = localPlugins[i];
+                if (lp == null || string.IsNullOrEmpty(lp.Location)) continue;
+                if (!ModCatalog.TryUnit(pluginsRoot, lp.Location, out string f, out string r)) continue;
+                string k = f.Length > 0 ? f + "/" : r;
+                if (!string.Equals(k, localUnitKey, StringComparison.OrdinalIgnoreCase)) continue;
+                if (string.IsNullOrEmpty(lp.Guid) || !entryGuids.Contains(lp.Guid) || ContainsGuid(excludedGuids, lp.Guid))
+                {
+                    problem = localIsFolder
+                        ? "folder '" + localFolder + "' also contains another plugin"
+                        : "file '" + localRelative + "' also contains another plugin";
+                    return false;
+                }
+            }
+
+            string replacePath;
+            string targetPath;
+            try
+            {
+                replacePath = localIsFolder
+                    ? ModPathRules.Resolve(pluginsRoot, localFolder)
+                    : ModPathRules.Resolve(pluginsRoot, localRelative);
+
+                if (!string.IsNullOrEmpty(entry.Folder))
+                {
+                    bool requiresFixed = false;
+                    for (int i = 0; i < entry.Plugins.Length; i++)
+                    {
+                        if (ModCatalog.TryFixedFolderPackage(entry.Plugins[i].Guid, out _, out _))
+                        {
+                            requiresFixed = true;
+                            break;
+                        }
+                    }
+
+                    string preferredTarget = ModPathRules.Resolve(pluginsRoot, entry.Folder);
+                    if (requiresFixed)
+                    {
+                        targetPath = preferredTarget;
+                    }
+                    else if (localIsFolder)
+                    {
+                        targetPath = replacePath;
+                    }
+                    else
+                    {
+                        targetPath = preferredTarget;
+                    }
+                }
+                else
+                {
+                    targetPath = ModPathRules.Resolve(pluginsRoot, entry.Files[0].Path);
+                }
+            }
+            catch (Exception e)
+            {
+                problem = e.Message;
+                return false;
+            }
+
+            bool sameLocation = string.Equals(targetPath, replacePath, StringComparison.OrdinalIgnoreCase);
+            if (!sameLocation && (Directory.Exists(targetPath) || File.Exists(targetPath)))
+            {
+                problem = "destination '" + Path.GetFileName(targetPath) + "' is already occupied";
+                return false;
+            }
+
+            if (ContainsBadTsvChars(replacePath) || ContainsBadTsvChars(targetPath))
+            {
+                problem = "unsupported path characters";
+                return false;
+            }
+
+            plan = new ModDownloadPlan
+            {
+                Index = diff.Index,
+                Entry = entry,
+                IsUpdate = true,
+                ReplacePath = replacePath,
+                TargetPath = targetPath,
+            };
+            return true;
+        }
+
+        private static bool ContainsGuid(ICollection<string> list, string guid)
+        {
+            if (list == null || string.IsNullOrEmpty(guid)) return false;
+            foreach (string item in list)
+                if (string.Equals(item, guid, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
+        private static bool ContainsBadTsvChars(string s)
+            => string.IsNullOrEmpty(s) || s.IndexOf('\t') >= 0 || s.IndexOf('\r') >= 0 || s.IndexOf('\n') >= 0;
+    }
+
     /// <summary>
     /// Client side of a mod download. Files are written to a staging folder outside
     /// <c>BepInEx/plugins</c> (the loader scans that tree recursively, so a half-written DLL there
     /// would load on the next start), checked against the manifest's size and SHA-256, and only then
-    /// moved into place — never over an existing file or folder.
+    /// moved into place. For updates of already-loaded mods, an immediate atomic swap is attempted
+    /// first; if the OS holds a file lock on the loaded DLL (Windows Mono), the verified files are
+    /// moved to <c>pendingRoot</c> and swapped cleanly right after <c>Sailwind.exe</c> exits.
     /// </summary>
     public sealed class ModDownload : IDisposable
     {
         private readonly string _staging;
         private readonly string _plugins;
-        private readonly List<KeyValuePair<int, ModEntry>> _mods = new List<KeyValuePair<int, ModEntry>>();
-        private int _mod;          // position in _mods
+        private readonly List<ModDownloadPlan> _plans = new List<ModDownloadPlan>();
+        private int _mod;          // position in _plans
         private int _file = -1;    // file of the current mod being received
         private FileStream _stream;
         private SHA256 _sha;
@@ -71,25 +293,45 @@ namespace SailwindCoop.Sync
 
         public long TotalBytes { get; private set; }
         public long ReceivedBytes { get; private set; }
-        public int ModCount => _mods.Count;
+        public int ModCount => _plans.Count;
+        /// <summary>True once <see cref="Commit"/> has moved at least one mod into the plugins folder.</summary>
+        public bool AnyCommitted { get; private set; }
 
         /// <param name="staging">Emptied and recreated; must be on the same volume as the plugins.</param>
-        /// <param name="wanted">Manifest index and entry of every mod to fetch.</param>
+        /// <param name="wanted">Manifest index and entry of every missing mod to fetch.</param>
         public ModDownload(string staging, string pluginsRoot, IEnumerable<KeyValuePair<int, ModEntry>> wanted)
+            : this(staging, pluginsRoot, WrapMissing(wanted))
+        {
+        }
+
+        /// <param name="staging">Emptied and recreated; must be on the same volume as the plugins.</param>
+        /// <param name="plans">Download plans for missing and/or differing mods to install or update.</param>
+        public ModDownload(string staging, string pluginsRoot, IEnumerable<ModDownloadPlan> plans)
         {
             _staging = staging; _plugins = pluginsRoot;
-            foreach (var mod in wanted)
+            foreach (ModDownloadPlan plan in plans)
             {
-                string problem = ModPathRules.Validate(mod.Value);
-                if (problem == null && !mod.Value.Complete) problem = "not offered for download";
-                if (problem == null && mod.Value.Files.Length == 0) problem = "no files";
-                if (problem == null) problem = ModCatalog.FixedFolderProblem(mod.Value, _plugins);
-                if (problem != null) throw new InvalidDataException("mod '" + mod.Value.DisplayName + "': " + problem);
-                _mods.Add(mod);
-                TotalBytes += mod.Value.TotalBytes;
+                if (plan == null || plan.Entry == null) throw new InvalidDataException("empty mod plan");
+                ModEntry entry = plan.Entry;
+                string problem = ModPathRules.Validate(entry);
+                if (problem == null && !entry.Complete) problem = "not offered for download";
+                if (problem == null && entry.Files.Length == 0) problem = "no files";
+                if (problem == null)
+                    problem = ModCatalog.FixedFolderProblem(entry, plan.IsUpdate ? null : _plugins);
+                if (problem == null && plan.IsUpdate && (string.IsNullOrEmpty(plan.ReplacePath) || string.IsNullOrEmpty(plan.TargetPath)))
+                    problem = "missing update target";
+                if (problem != null) throw new InvalidDataException("mod '" + entry.DisplayName + "': " + problem);
+                _plans.Add(plan);
+                TotalBytes += entry.TotalBytes;
             }
             if (Directory.Exists(_staging)) Directory.Delete(_staging, true);
             Directory.CreateDirectory(_staging);
+        }
+
+        private static IEnumerable<ModDownloadPlan> WrapMissing(IEnumerable<KeyValuePair<int, ModEntry>> wanted)
+        {
+            foreach (var mod in wanted)
+                yield return new ModDownloadPlan { Index = mod.Key, Entry = mod.Value, IsUpdate = false };
         }
 
         /// <summary>Opens the next file to request. False once every file has arrived.</summary>
@@ -98,16 +340,16 @@ namespace SailwindCoop.Sync
             mod = 0; file = 0;
             CloseStream();
             _file++;
-            while (_mod < _mods.Count && _file >= _mods[_mod].Value.Files.Length) { _mod++; _file = 0; }
-            if (_mod >= _mods.Count) return false;
+            while (_mod < _plans.Count && _file >= _plans[_mod].Entry.Files.Length) { _mod++; _file = 0; }
+            if (_mod >= _plans.Count) return false;
 
-            ModEntry entry = _mods[_mod].Value;
+            ModEntry entry = _plans[_mod].Entry;
             string path = ModPathRules.Resolve(StageRoot(_mod), entry.Files[_file].Path);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             _stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             _sha = SHA256.Create();
             _received = 0; _nextChunk = 0; _ignoredStaleEnd = false;
-            mod = (ushort)_mods[_mod].Key; file = (ushort)_file;
+            mod = (ushort)_plans[_mod].Index; file = (ushort)_file;
             return true;
         }
 
@@ -131,7 +373,7 @@ namespace SailwindCoop.Sync
                 OnChunk(mod, file, index, data);
                 return true;
             }
-            if (_stream == null || _mod >= _mods.Count || _mods[_mod].Key != mod || _file != file)
+            if (_stream == null || _mod >= _plans.Count || _plans[_mod].Index != mod || _file != file)
                 return false;
             if (_nextChunk == 0 && index > 0)
                 return false;
@@ -164,9 +406,9 @@ namespace SailwindCoop.Sync
                 OnEnd(mod, file, ok);
                 return true;
             }
-            if (_stream == null || _mod >= _mods.Count || _mods[_mod].Key != mod || _file != file)
+            if (_stream == null || _mod >= _plans.Count || _plans[_mod].Index != mod || _file != file)
                 return false;
-            ModListFile expected = _mods[_mod].Value.Files[_file];
+            ModListFile expected = _plans[_mod].Entry.Files[_file];
             if (_received == 0)
             {
                 if (ok && expected.Size > 0)
@@ -184,32 +426,65 @@ namespace SailwindCoop.Sync
         /// <summary>Moves every staged mod into the plugins folder and returns what was installed
         /// (paths relative to it). Call only after <see cref="TryNext"/> returned false.</summary>
         public List<string> Commit(string source)
+            => Commit(source, pendingRoot: null, out _);
+
+        /// <summary>
+        /// Commits all staged missing and updated mods. Any update whose loaded DLL is locked by the OS
+        /// is staged into <paramref name="pendingRoot"/> and listed in <paramref name="deferredNames"/>
+        /// to be swapped right after the game process exits.
+        /// </summary>
+        public List<string> Commit(string source, string pendingRoot, out List<string> deferredNames)
         {
-            if (_mod < _mods.Count) throw new InvalidOperationException("download is not complete");
+            deferredNames = new List<string>();
+            if (_mod < _plans.Count) throw new InvalidOperationException("download is not complete");
             CloseStream();
-            // Resolve every target first: nothing moves unless all of them are free.
-            var targets = new string[_mods.Count];
-            for (int i = 0; i < _mods.Count; i++)
+
+            string pluginsFull = Path.GetFullPath(_plugins).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                                 Path.DirectorySeparatorChar;
+
+            // Resolve every target first: nothing moves unless all targets are valid and distinct.
+            var targets = new string[_plans.Count];
+            for (int i = 0; i < _plans.Count; i++)
             {
-                ModEntry entry = _mods[i].Value;
-                if (ModCatalog.FixedFolderProblem(entry, _plugins) is string problem)
-                    throw new IOException(problem);
+                ModDownloadPlan plan = _plans[i];
+                ModEntry entry = plan.Entry;
                 string name;
                 string target;
-                if (string.IsNullOrEmpty(entry.Folder))
+
+                if (plan.IsUpdate)
                 {
-                    name = entry.Files[0].Path;
-                    target = ModPathRules.Resolve(_plugins, name);
-                    if (File.Exists(target) || Directory.Exists(target))
-                        throw new IOException("'" + name + "' already exists in the plugins folder");
+                    if (ModCatalog.FixedFolderProblem(entry, null) is string shapeProblem)
+                        throw new IOException(shapeProblem);
+                    target = Path.GetFullPath(plan.TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string replaceFull = Path.GetFullPath(plan.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (target.Length <= pluginsFull.Length || !target.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase) ||
+                        replaceFull.Length <= pluginsFull.Length || !replaceFull.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
+                        throw new IOException("update target leaves the plugins folder");
+                    bool sameLoc = string.Equals(target, replaceFull, StringComparison.OrdinalIgnoreCase);
+                    if (!sameLoc && (File.Exists(target) || Directory.Exists(target)))
+                        throw new IOException("'" + Path.GetFileName(target) + "' already exists in the plugins folder");
+                    name = Path.GetFileName(target);
                 }
                 else
                 {
-                    name = entry.Folder;
-                    if (Exists(name)) name = entry.Folder + " (coop)";
-                    if (Exists(name)) throw new IOException("folder '" + entry.Folder + "' already exists in the plugins folder");
-                    target = ModPathRules.Resolve(_plugins, name);
+                    if (ModCatalog.FixedFolderProblem(entry, _plugins) is string problem)
+                        throw new IOException(problem);
+                    if (string.IsNullOrEmpty(entry.Folder))
+                    {
+                        name = entry.Files[0].Path;
+                        target = ModPathRules.Resolve(_plugins, name);
+                        if (File.Exists(target) || Directory.Exists(target))
+                            throw new IOException("'" + name + "' already exists in the plugins folder");
+                    }
+                    else
+                    {
+                        name = entry.Folder;
+                        if (Exists(name)) name = entry.Folder + " (coop)";
+                        if (Exists(name)) throw new IOException("folder '" + entry.Folder + "' already exists in the plugins folder");
+                        target = ModPathRules.Resolve(_plugins, name);
+                    }
                 }
+
                 for (int j = 0; j < i; j++)
                     if (string.Equals(targets[j], target, StringComparison.OrdinalIgnoreCase))
                         throw new IOException("two mods would install into '" + name + "'");
@@ -217,25 +492,209 @@ namespace SailwindCoop.Sync
             }
 
             var installed = new List<string>();
-            for (int i = 0; i < _mods.Count; i++)
+            var pendingOps = new List<ModPendingOp>();
+
+            // Keep temporary update backups outside _staging so a Windows-locked lone DLL backup
+            // can never poison _staging and break a subsequent download retry in the same session.
+            string backupRoot = !string.IsNullOrEmpty(pendingRoot)
+                ? Path.Combine(pendingRoot, "_trash")
+                : Path.Combine(Path.GetDirectoryName(_staging.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? _staging, "_modsync-trash");
+            TryCleanTrashDir(backupRoot);
+
+            try
             {
-                ModEntry entry = _mods[i].Value;
-                if (string.IsNullOrEmpty(entry.Folder))
-                    File.Move(ModPathRules.Resolve(StageRoot(i), entry.Files[0].Path), targets[i]);
-                else
+                for (int i = 0; i < _plans.Count; i++)
                 {
-                    File.WriteAllText(Path.Combine(StageRoot(i), ModCatalog.MarkerFile), Marker(entry, source), new UTF8Encoding(false));
-                    Directory.Move(StageRoot(i), targets[i]);
+                    ModDownloadPlan plan = _plans[i];
+                    ModEntry entry = plan.Entry;
+                    bool isFolder = !string.IsNullOrEmpty(entry.Folder);
+                    string stageSource = isFolder
+                        ? StageRoot(i)
+                        : ModPathRules.Resolve(StageRoot(i), entry.Files[0].Path);
+
+                    if (isFolder)
+                        File.WriteAllText(Path.Combine(StageRoot(i), ModCatalog.MarkerFile), Marker(entry, source), new UTF8Encoding(false));
+
+                    if (!plan.IsUpdate)
+                    {
+                        if (isFolder) Directory.Move(stageSource, targets[i]);
+                        else File.Move(stageSource, targets[i]);
+                        AnyCommitted = true;
+                        installed.Add(Path.GetFileName(targets[i]));
+                        continue;
+                    }
+
+                    string replacePath = Path.GetFullPath(plan.ReplacePath);
+                    if (isFolder)
+                        PreserveScrambledSeasExports(entry, replacePath, stageSource);
+
+                    Directory.CreateDirectory(backupRoot);
+                    string backupPath = Path.Combine(backupRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
+                    bool replacedMoved = false;
+
+                    try
+                    {
+                        if (Directory.Exists(replacePath))
+                        {
+                            Directory.Move(replacePath, backupPath);
+                            replacedMoved = true;
+                        }
+                        else if (File.Exists(replacePath))
+                        {
+                            File.Move(replacePath, backupPath);
+                            replacedMoved = true;
+                        }
+
+                        if (isFolder) Directory.Move(stageSource, targets[i]);
+                        else File.Move(stageSource, targets[i]);
+
+                        TryDeletePath(backupPath);
+                        AnyCommitted = true;
+                        installed.Add(Path.GetFileName(targets[i]));
+                    }
+                    catch (Exception ex) when ((ex is IOException || ex is UnauthorizedAccessException) && !string.IsNullOrEmpty(pendingRoot))
+                    {
+                        // Roll back backup if replace succeeded but moving new files into target failed.
+                        if (replacedMoved)
+                        {
+                            try
+                            {
+                                if (Directory.Exists(backupPath) && !Directory.Exists(replacePath))
+                                    Directory.Move(backupPath, replacePath);
+                                else if (File.Exists(backupPath) && !File.Exists(replacePath))
+                                    File.Move(backupPath, replacePath);
+                            }
+                            catch { }
+                        }
+
+                        // Defer swap until Sailwind.exe exits and releases OS locks on the loaded DLL.
+                        string pendingStagedRoot = Path.Combine(pendingRoot, "staged");
+                        Directory.CreateDirectory(pendingStagedRoot);
+                        string pendingItemDir = Path.Combine(pendingStagedRoot, i + "_" + Guid.NewGuid().ToString("N"));
+                        string pendingSource;
+                        if (isFolder)
+                        {
+                            Directory.Move(stageSource, pendingItemDir);
+                            pendingSource = pendingItemDir;
+                        }
+                        else
+                        {
+                            Directory.CreateDirectory(pendingItemDir);
+                            pendingSource = Path.Combine(pendingItemDir, Path.GetFileName(stageSource));
+                            File.Move(stageSource, pendingSource);
+                        }
+
+                        pendingOps.Add(new ModPendingOp
+                        {
+                            IsFolder = isFolder,
+                            StagedPath = pendingSource,
+                            TargetPath = targets[i],
+                            ReplacePath = replacePath,
+                        });
+                        deferredNames.Add(Path.GetFileName(targets[i]));
+                    }
+                    catch
+                    {
+                        if (replacedMoved)
+                        {
+                            try
+                            {
+                                if (Directory.Exists(backupPath) && !Directory.Exists(replacePath))
+                                    Directory.Move(backupPath, replacePath);
+                                else if (File.Exists(backupPath) && !File.Exists(replacePath))
+                                    File.Move(backupPath, replacePath);
+                            }
+                            catch { }
+                        }
+                        throw;
+                    }
                 }
-                installed.Add(Path.GetFileName(targets[i]));
+
+                if (pendingOps.Count > 0)
+                    ModPendingUpdates.WritePending(pendingRoot, pendingOps);
             }
+            catch
+            {
+                // Clean up staged pending items from this failed batch so nothing is orphaned on disk.
+                for (int p = 0; p < pendingOps.Count; p++)
+                {
+                    string staged = pendingOps[p].StagedPath;
+                    TryDeletePath(pendingOps[p].IsFolder ? staged : Path.GetDirectoryName(staged));
+                }
+                throw;
+            }
+            finally
+            {
+                TryCleanTrashDir(backupRoot);
+            }
+
             return installed;
+        }
+
+        private static void PreserveScrambledSeasExports(ModEntry entry, string replacePath, string stageSource)
+        {
+            if (entry?.Plugins == null || !Directory.Exists(replacePath) || !Directory.Exists(stageSource))
+                return;
+            bool isScrambledSeas = false;
+            for (int i = 0; i < entry.Plugins.Length; i++)
+            {
+                if (string.Equals(entry.Plugins[i]?.Guid, ModCatalog.ScrambledSeasGuid, StringComparison.OrdinalIgnoreCase))
+                {
+                    isScrambledSeas = true;
+                    break;
+                }
+            }
+            if (!isScrambledSeas) return;
+
+            try
+            {
+                string replaceFull = Path.GetFullPath(replacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                                     Path.DirectorySeparatorChar;
+                foreach (string file in Directory.GetFiles(replacePath, "*", SearchOption.AllDirectories))
+                {
+                    if (!ModCatalog.IsScrambledSeasExport(file)) continue;
+                    string full = Path.GetFullPath(file);
+                    if (!full.StartsWith(replaceFull, StringComparison.OrdinalIgnoreCase)) continue;
+                    string rel = full.Substring(replaceFull.Length).Replace(Path.DirectorySeparatorChar, '/');
+                    if (!ModPathRules.IsSafeRelativePath(rel)) continue;
+                    string dest = ModPathRules.Resolve(stageSource, rel);
+                    if (File.Exists(dest)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(dest));
+                    File.Copy(file, dest, overwrite: false);
+                }
+            }
+            catch { }
+        }
+
+        private static void TryCleanTrashDir(string trashDir)
+        {
+            if (string.IsNullOrEmpty(trashDir) || !Directory.Exists(trashDir)) return;
+            try
+            {
+                foreach (string file in Directory.GetFiles(trashDir))
+                    try { File.Delete(file); } catch { }
+                foreach (string dir in Directory.GetDirectories(trashDir))
+                    try { Directory.Delete(dir, true); } catch { }
+                if (Directory.GetFileSystemEntries(trashDir).Length == 0)
+                    Directory.Delete(trashDir, false);
+            }
+            catch { }
         }
 
         public void Dispose()
         {
             CloseStream();
             try { if (Directory.Exists(_staging)) Directory.Delete(_staging, true); } catch { }
+        }
+
+        private static void TryDeletePath(string path)
+        {
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                else if (File.Exists(path)) File.Delete(path);
+            }
+            catch { }
         }
 
         private bool Exists(string name)
@@ -248,9 +707,9 @@ namespace SailwindCoop.Sync
 
         private ModListFile Current(ushort mod, ushort file)
         {
-            if (_stream == null || _mod >= _mods.Count || _mods[_mod].Key != mod || _file != file)
+            if (_stream == null || _mod >= _plans.Count || _plans[_mod].Index != mod || _file != file)
                 throw new InvalidDataException("data for a file that was not requested (mod " + mod + ", file " + file + ")");
-            return _mods[_mod].Value.Files[_file];
+            return _plans[_mod].Entry.Files[_file];
         }
 
         private void RestartCurrentFile()
@@ -260,7 +719,7 @@ namespace SailwindCoop.Sync
             _received = 0;
             _nextChunk = 0;
             _ignoredStaleEnd = false;
-            ModEntry entry = _mods[_mod].Value;
+            ModEntry entry = _plans[_mod].Entry;
             string path = ModPathRules.Resolve(StageRoot(_mod), entry.Files[_file].Path);
             Directory.CreateDirectory(Path.GetDirectoryName(path));
             _stream = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
@@ -299,6 +758,379 @@ namespace SailwindCoop.Sync
                 else text.Append(c);
             }
             return text.ToString();
+        }
+    }
+
+    public sealed class ModPendingOp
+    {
+        public bool IsFolder;
+        public string StagedPath = "";
+        public string TargetPath = "";
+        public string ReplacePath = "";
+    }
+
+    /// <summary>
+    /// Persists verified mod updates that could not be swapped while loaded DLLs were locked by Windows,
+    /// and applies them right after <c>Sailwind.exe</c> exits via a fixed PowerShell applier reading
+    /// <c>ops.tsv</c> (no user/host strings interpolated into script code).
+    /// </summary>
+    public static class ModPendingUpdates
+    {
+        public const string OpsFileName = "ops.tsv";
+        public const string ScriptFileName = "apply.ps1";
+
+        private static int _exitApplierLaunched;
+
+        private const string ApplyScriptBody = @"param(
+    [int]$TargetPid,
+    [string]$OpsFile,
+    [string]$PluginsRoot,
+    [string]$PendingDir
+)
+$ErrorActionPreference = 'Stop'
+$logPath = Join-Path $PendingDir 'apply.log'
+function Write-Log([string]$msg) {
+    try { Add-Content -LiteralPath $logPath -Value ((Get-Date -Format 'u') + ' ' + $msg) -Encoding UTF8 } catch { }
+}
+function Remove-PathSafe([string]$p) {
+    try {
+        if ([System.IO.Directory]::Exists($p)) { [System.IO.Directory]::Delete($p, $true) }
+        elseif ([System.IO.File]::Exists($p)) { [System.IO.File]::Delete($p) }
+    } catch { }
+}
+function Move-PathExact([string]$src, [string]$dst, [bool]$isDir) {
+    if ($isDir) { [System.IO.Directory]::Move($src, $dst) }
+    else { [System.IO.File]::Move($src, $dst) }
+}
+
+if ($TargetPid -gt 0) {
+    for ($w = 0; $w -lt 180; $w++) {
+        $p = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+        if (-not $p) { break }
+        Start-Sleep -Milliseconds 250
+    }
+    Start-Sleep -Milliseconds 300
+}
+
+if (-not [System.IO.File]::Exists($OpsFile)) { exit 0 }
+$sep = [System.IO.Path]::DirectorySeparatorChar
+$pluginsFull = [System.IO.Path]::GetFullPath($PluginsRoot).TrimEnd('\', '/') + $sep
+$stagedFull = [System.IO.Path]::GetFullPath((Join-Path $PendingDir 'staged')).TrimEnd('\', '/') + $sep
+$lines = [System.IO.File]::ReadAllLines($OpsFile, [System.Text.Encoding]::UTF8)
+$remaining = New-Object System.Collections.Generic.List[string]
+$idx = 0
+
+foreach ($line in $lines) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $parts = $line.Split([char]9)
+    if ($parts.Length -lt 4) { continue }
+    $isFolder = [string]::Equals($parts[0], 'FOLDER', [System.StringComparison]::OrdinalIgnoreCase)
+    $staged = [System.IO.Path]::GetFullPath($parts[1]).TrimEnd('\', '/')
+    $target = [System.IO.Path]::GetFullPath($parts[2]).TrimEnd('\', '/')
+    $replace = [System.IO.Path]::GetFullPath($parts[3]).TrimEnd('\', '/')
+    $idx++
+
+    if ($target.Length -le $pluginsFull.Length -or -not $target.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $replace.Length -le $pluginsFull.Length -or -not $replace.StartsWith($pluginsFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Log ""Refused out-of-root target: $target""
+        continue
+    }
+    if ($staged.Length -le $stagedFull.Length -or -not $staged.StartsWith($stagedFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+        Write-Log ""Refused out-of-staging source: $staged""
+        continue
+    }
+    $stagedExists = if ($isFolder) { [System.IO.Directory]::Exists($staged) } else { [System.IO.File]::Exists($staged) }
+    if (-not $stagedExists) {
+        Write-Log ""Skipping already-applied or missing staged path: $staged""
+        continue
+    }
+
+    $backup = Join-Path $PendingDir (""_backup_"" + $idx)
+    $applied = $false
+    for ($attempt = 0; $attempt -lt 12 -and -not $applied; $attempt++) {
+        $movedOld = $false
+        $oldWasDir = $false
+        try {
+            Remove-PathSafe $backup
+            if ([System.IO.Directory]::Exists($replace)) {
+                [System.IO.Directory]::Move($replace, $backup)
+                $movedOld = $true
+                $oldWasDir = $true
+            }
+            elseif ([System.IO.File]::Exists($replace)) {
+                [System.IO.File]::Move($replace, $backup)
+                $movedOld = $true
+                $oldWasDir = $false
+            }
+            if (-not [string]::Equals($target, $replace, [System.StringComparison]::OrdinalIgnoreCase) -and
+                ([System.IO.Directory]::Exists($target) -or [System.IO.File]::Exists($target))) {
+                throw ""Target path already occupied: $target""
+            }
+            $parent = [System.IO.Path]::GetDirectoryName($target)
+            if (-not [string]::IsNullOrEmpty($parent)) {
+                [System.IO.Directory]::CreateDirectory($parent) | Out-Null
+            }
+            Move-PathExact $staged $target $isFolder
+            if ($movedOld) { Remove-PathSafe $backup }
+            $applied = $true
+        }
+        catch {
+            if ($movedOld) {
+                $backupExists = if ($oldWasDir) { [System.IO.Directory]::Exists($backup) } else { [System.IO.File]::Exists($backup) }
+                $replaceExists = [System.IO.Directory]::Exists($replace) -or [System.IO.File]::Exists($replace)
+                if ($backupExists -and -not $replaceExists) {
+                    try { Move-PathExact $backup $replace $oldWasDir } catch { }
+                }
+            }
+            Write-Log ""Attempt $($attempt + 1) failed for $target : $($_.Exception.Message)""
+            Start-Sleep -Milliseconds 350
+        }
+    }
+    if (-not $applied) { $remaining.Add($line) }
+}
+
+Remove-PathSafe (Join-Path $PendingDir '_trash')
+if ($remaining.Count -eq 0) {
+    Remove-PathSafe $OpsFile
+    Remove-PathSafe (Join-Path $PendingDir 'staged')
+    try {
+        foreach ($entry in [System.IO.Directory]::GetFileSystemEntries($PendingDir, '_backup_*')) {
+            Remove-PathSafe $entry
+        }
+    } catch { }
+    Remove-PathSafe $logPath
+}
+else {
+    try {
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllLines($OpsFile, $remaining, $utf8NoBom)
+    } catch { }
+}
+";
+
+        public static bool HasPending(string pendingRoot)
+            => !string.IsNullOrEmpty(pendingRoot) && File.Exists(Path.Combine(pendingRoot, OpsFileName));
+
+        public static void WritePending(string pendingRoot, IList<ModPendingOp> ops)
+        {
+            if (string.IsNullOrEmpty(pendingRoot) || ops == null || ops.Count == 0) return;
+            Directory.CreateDirectory(pendingRoot);
+            var utf8 = new UTF8Encoding(false);
+            string stagedRootFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+
+            var newPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < ops.Count; i++)
+            {
+                newPaths.Add(Path.GetFullPath(ops[i].TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+                newPaths.Add(Path.GetFullPath(ops[i].ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            }
+
+            var mergedLines = new List<string>();
+            string opsPath = Path.Combine(pendingRoot, OpsFileName);
+            if (File.Exists(opsPath))
+            {
+                string[] existingLines = File.ReadAllLines(opsPath, Encoding.UTF8);
+                for (int i = 0; i < existingLines.Length; i++)
+                {
+                    string line = existingLines[i];
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    string[] parts = line.Split('\t');
+                    if (parts.Length < 4) continue;
+                    string oldStaged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string oldTarget = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    string oldReplace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                    if (newPaths.Contains(oldTarget) || newPaths.Contains(oldReplace))
+                    {
+                        // Superseded by the newer pending update for the same mod path.
+                        if (oldStaged.Length > stagedRootFull.Length &&
+                            oldStaged.StartsWith(stagedRootFull, StringComparison.OrdinalIgnoreCase))
+                        {
+                            bool oldFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
+                            TryDeletePathSafe(oldFolder ? oldStaged : Path.GetDirectoryName(oldStaged));
+                        }
+                        continue;
+                    }
+                    mergedLines.Add(line);
+                }
+            }
+
+            for (int i = 0; i < ops.Count; i++)
+            {
+                ModPendingOp op = ops[i];
+                mergedLines.Add(
+                    (op.IsFolder ? "FOLDER" : "FILE") + "\t" +
+                    Path.GetFullPath(op.StagedPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
+                    Path.GetFullPath(op.TargetPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + "\t" +
+                    Path.GetFullPath(op.ReplacePath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            }
+
+            File.WriteAllText(opsPath, string.Join("\n", mergedLines.ToArray()) + "\n", utf8);
+            File.WriteAllText(Path.Combine(pendingRoot, ScriptFileName), ApplyScriptBody, utf8);
+            Interlocked.Exchange(ref _exitApplierLaunched, 0);
+        }
+
+        /// <summary>Applies pending updates synchronously when files are unlocked (also used by RuntimeSmoke).</summary>
+        public static bool TryApplyPendingNow(string pendingRoot, string pluginsRoot, Action<string> log = null)
+        {
+            if (!HasPending(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
+                return false;
+
+            string opsPath = Path.Combine(pendingRoot, OpsFileName);
+            string pluginsFull = Path.GetFullPath(pluginsRoot).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
+                                 Path.DirectorySeparatorChar;
+            string stagedFull = Path.GetFullPath(Path.Combine(pendingRoot, "staged"))
+                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+            string[] lines = File.ReadAllLines(opsPath, Encoding.UTF8);
+            var remaining = new List<string>();
+            bool appliedAny = false;
+
+            for (int i = 0; i < lines.Length; i++)
+            {
+                string line = lines[i];
+                if (string.IsNullOrWhiteSpace(line)) continue;
+                string[] parts = line.Split('\t');
+                if (parts.Length < 4) continue;
+
+                bool isFolder = string.Equals(parts[0], "FOLDER", StringComparison.OrdinalIgnoreCase);
+                string staged = Path.GetFullPath(parts[1]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string target = Path.GetFullPath(parts[2]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string replace = Path.GetFullPath(parts[3]).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+
+                if (target.Length <= pluginsFull.Length || !target.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase) ||
+                    replace.Length <= pluginsFull.Length || !replace.StartsWith(pluginsFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    log?.Invoke("refused out-of-root pending mod update: " + target);
+                    continue;
+                }
+                if (staged.Length <= stagedFull.Length || !staged.StartsWith(stagedFull, StringComparison.OrdinalIgnoreCase))
+                {
+                    log?.Invoke("refused out-of-staging pending mod source: " + staged);
+                    continue;
+                }
+                if ((isFolder && !Directory.Exists(staged)) || (!isFolder && !File.Exists(staged)))
+                    continue;
+
+                string backup = Path.Combine(pendingRoot, "_backup_" + i + "_" + Guid.NewGuid().ToString("N"));
+                bool movedOld = false;
+                bool oldWasDir = false;
+                try
+                {
+                    if (Directory.Exists(replace)) { Directory.Move(replace, backup); movedOld = true; oldWasDir = true; }
+                    else if (File.Exists(replace)) { File.Move(replace, backup); movedOld = true; oldWasDir = false; }
+
+                    if (!string.Equals(target, replace, StringComparison.OrdinalIgnoreCase) &&
+                        (File.Exists(target) || Directory.Exists(target)))
+                        throw new IOException("target occupied: " + target);
+
+                    string parent = Path.GetDirectoryName(target);
+                    if (!string.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
+
+                    if (isFolder) Directory.Move(staged, target);
+                    else File.Move(staged, target);
+
+                    TryDeletePathSafe(backup);
+                    appliedAny = true;
+                }
+                catch (Exception e)
+                {
+                    if (movedOld)
+                    {
+                        try
+                        {
+                            if (oldWasDir && Directory.Exists(backup) && !Directory.Exists(replace)) Directory.Move(backup, replace);
+                            else if (!oldWasDir && File.Exists(backup) && !File.Exists(replace)) File.Move(backup, replace);
+                        }
+                        catch { }
+                    }
+                    log?.Invoke("pending mod update deferred (" + Path.GetFileName(target) + "): " + e.Message);
+                    remaining.Add(line);
+                }
+            }
+
+            TryDeletePathSafe(Path.Combine(pendingRoot, "_trash"));
+            if (remaining.Count == 0)
+            {
+                TryDeletePathSafe(opsPath);
+                TryDeletePathSafe(Path.Combine(pendingRoot, "staged"));
+                try
+                {
+                    foreach (string entry in Directory.GetFileSystemEntries(pendingRoot, "_backup_*"))
+                        TryDeletePathSafe(entry);
+                }
+                catch { }
+            }
+            else
+            {
+                File.WriteAllLines(opsPath, remaining.ToArray(), new UTF8Encoding(false));
+            }
+
+            return appliedAny;
+        }
+
+        /// <summary>Spawns the detached exit applier once when <c>Sailwind.exe</c> is shutting down.</summary>
+        public static void LaunchOnExit(string pendingRoot, string pluginsRoot, Action<string> log = null)
+        {
+            if (!HasPending(pendingRoot) || string.IsNullOrEmpty(pluginsRoot))
+                return;
+            if (Interlocked.Exchange(ref _exitApplierLaunched, 1) != 0)
+                return;
+
+            // On non-Windows OSes or unlocked files, apply immediately in-process first.
+            if (Environment.OSVersion.Platform != PlatformID.Win32NT)
+            {
+                TryApplyPendingNow(pendingRoot, pluginsRoot, log);
+                return;
+            }
+
+            try
+            {
+                string cleanPending = Path.GetFullPath(pendingRoot).TrimEnd('\\', '/');
+                string cleanPlugins = Path.GetFullPath(pluginsRoot).TrimEnd('\\', '/');
+                string scriptPath = Path.Combine(cleanPending, ScriptFileName);
+                string opsPath = Path.Combine(cleanPending, OpsFileName);
+                if (cleanPending.IndexOf('"') >= 0 || cleanPlugins.IndexOf('"') >= 0)
+                    throw new InvalidDataException("unsupported quote character in path");
+
+                if (!File.Exists(scriptPath))
+                    File.WriteAllText(scriptPath, ApplyScriptBody, new UTF8Encoding(false));
+
+                string psExe = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.System),
+                    @"WindowsPowerShell\v1.0\powershell.exe");
+                if (!File.Exists(psExe)) psExe = "powershell.exe";
+
+                int pid = Process.GetCurrentProcess().Id;
+                var psi = new ProcessStartInfo
+                {
+                    FileName = psExe,
+                    Arguments = "-NoProfile -NonInteractive -WindowStyle Hidden -ExecutionPolicy Bypass -File \"" +
+                                scriptPath + "\" -TargetPid " + pid +
+                                " -OpsFile \"" + opsPath + "\"" +
+                                " -PluginsRoot \"" + cleanPlugins + "\"" +
+                                " -PendingDir \"" + cleanPending + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                Process.Start(psi);
+                log?.Invoke("scheduled pending mod updates to finish after Sailwind exits");
+            }
+            catch (Exception e)
+            {
+                Interlocked.Exchange(ref _exitApplierLaunched, 0);
+                log?.Invoke("failed to launch pending mod update applier: " + e.Message);
+            }
+        }
+
+        private static void TryDeletePathSafe(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            try
+            {
+                if (Directory.Exists(path)) Directory.Delete(path, true);
+                else if (File.Exists(path)) File.Delete(path);
+            }
+            catch { }
         }
     }
 }

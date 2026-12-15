@@ -72,6 +72,12 @@ namespace SailwindCoop.Sync
                 {
                     _vesselIdsByBoat[vr.BoatIndex] = vr.VesselId;
                     BoatGenerationBook.Session.Set(vr.BoatIndex, Math.Max(1u, vr.Generation));
+                    ItemManifestDto[] existingDeckItems = null;
+                    if (_knownVesselStates.TryGetValue(vr.BoatIndex, out VesselManifestDto existing) &&
+                        existing != null && existing.VesselId == vr.VesselId)
+                    {
+                        existingDeckItems = existing.DeckItems;
+                    }
                     _knownVesselStates[vr.BoatIndex] = new VesselManifestDto
                     {
                         VesselId = vr.VesselId,
@@ -82,6 +88,10 @@ namespace SailwindCoop.Sync
                         Rot = vr.Rot,
                         PartLayout = (int[])(vr.PartLayout ?? Array.Empty<int>()).Clone(),
                         HullColors = (int[])(vr.HullColors ?? Array.Empty<int>()).Clone(),
+                        // JoinBootstrap vessels do not carry an authoritative DeckItems list; leave
+                        // null until a PrewarmManifest arrives so cold wake-up does not treat an
+                        // empty default array as "no items on deck" and destroy loaded cargo.
+                        DeckItems = existingDeckItems,
                         RopeLengths = (float[])(vr.RopeLengths ?? Array.Empty<float>()).Clone(),
                         RudderInput = vr.RudderInput,
                         WheelLocked = vr.WheelLocked,
@@ -272,10 +282,13 @@ namespace SailwindCoop.Sync
             {
                 for (int i = 0; i < msg.SlavedBoatIndices.Length; i++)
                 {
-                    nextSlaved.Add(msg.SlavedBoatIndices[i]);
-                    _pendingHandoverReleaseAt.Remove(msg.SlavedBoatIndices[i]);
-                    _pendingColdWakeupDeadlines.Remove(msg.SlavedBoatIndices[i]);
-                    _freshColdWakeupBoats.Remove(msg.SlavedBoatIndices[i]);
+                    ushort slaveIdx = msg.SlavedBoatIndices[i];
+                    nextSlaved.Add(slaveIdx);
+                    if (!_slavedBoats.Contains(slaveIdx))
+                        _boats?.ResetRemotePoseReadiness(slaveIdx);
+                    _pendingHandoverReleaseAt.Remove(slaveIdx);
+                    _pendingColdWakeupDeadlines.Remove(slaveIdx);
+                    _freshColdWakeupBoats.Remove(slaveIdx);
                 }
             }
             foreach (ushort prevSlave in _slavedBoats)
@@ -458,6 +471,9 @@ namespace SailwindCoop.Sync
         private readonly HashSet<ushort> _freshColdWakeupBoats = new HashSet<ushort>();
         private readonly HashSet<ushort> _starterClaimRequested = new HashSet<ushort>();
 
+        public bool IsPendingColdWakeup(ushort boatIndex)
+            => _pendingColdWakeupDeadlines.ContainsKey(boatIndex) || _freshColdWakeupBoats.Contains(boatIndex);
+
         internal void NotifyHandoverPromoted(ushort boatIndex)
         {
             _pendingHandoverReleaseAt.Remove(boatIndex);
@@ -472,13 +488,13 @@ namespace SailwindCoop.Sync
 
             float now = SafeUnscaledTime();
             List<ushort> resolved = null;
-            List<ushort> expired = null;
+            List<ushort> deferred = null;
             foreach (var kv in _pendingColdWakeupDeadlines)
             {
                 ushort boatIdx = kv.Key;
-                if (now >= kv.Value)
+                if (ShipyardSync.Suspended(boatIdx))
                 {
-                    (expired ?? (expired = new List<ushort>())).Add(boatIdx);
+                    (deferred ?? (deferred = new List<ushort>())).Add(boatIdx);
                     continue;
                 }
                 if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto state) || state == null)
@@ -493,17 +509,11 @@ namespace SailwindCoop.Sync
                 if (boat == null)
                     continue;
 
-                // Let vanilla BoatLocalItems.Update() spawn cached save items while the boat
-                // rigidbody is still kinematic; calling PromoteToDynamicLeader early flips
-                // isKinematic=false and causes BoatLocalItems to refuse spawning cached items.
-                if (now + 1.0f < kv.Value)
-                {
-                    BoatLocalItems localItems = boat.GetComponent<BoatLocalItems>()
-                        ?? boat.GetComponentInChildren<BoatLocalItems>(true)
-                        ?? boat.GetComponentInParent<BoatLocalItems>();
-                    if (localItems != null && localItems.HasLocalItems())
-                        continue;
-                }
+                // Keep the cargo wait bounded, but never clear the pending wake-up without
+                // applying the authoritative vessel state once the boat is present. On a slow
+                // cargo load PromoteToDynamicLeader accepts the server pose while BoatHorizon
+                // still holds the body kinematic until BoatLocalItems unpacks.
+                if (now + 1f < kv.Value && BoatSync.WaitingForCargo(boat)) continue;
 
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero);
@@ -534,8 +544,13 @@ namespace SailwindCoop.Sync
             }
             if (resolved != null)
                 for (int i = 0; i < resolved.Count; i++) _pendingColdWakeupDeadlines.Remove(resolved[i]);
-            if (expired != null)
-                for (int i = 0; i < expired.Count; i++) _pendingColdWakeupDeadlines.Remove(expired[i]);
+            if (deferred != null)
+                for (int i = 0; i < deferred.Count; i++)
+                {
+                    ushort id = deferred[i];
+                    if (_pendingColdWakeupDeadlines.TryGetValue(id, out float dl))
+                        _pendingColdWakeupDeadlines[id] = Math.Max(dl, now + 5f);
+                }
         }
 
         private readonly Dictionary<ushort, float> _starterClaimCooldownUntil = new Dictionary<ushort, float>();
@@ -615,7 +630,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort idx = _simulatedBoats[i];
-                if (_pendingColdWakeupDeadlines.ContainsKey(idx)) continue;
+                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx)) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 
@@ -681,7 +696,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort idx = _simulatedBoats[i];
-                if (_pendingColdWakeupDeadlines.ContainsKey(idx)) continue;
+                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx)) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 

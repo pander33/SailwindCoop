@@ -19,6 +19,25 @@ namespace SailwindCoop.Sync
             typeof(BoatMass).GetMethod("UpdateMass", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
         private static readonly Dictionary<int, float> _lastMassUpdate = new Dictionary<int, float>();
 
+        private struct ReefRefreshWatch
+        {
+            public float StartedAt;
+            public int FramesSeen;
+            public bool Retried;
+        }
+
+        private const float StuckReefRefreshSeconds = 0.5f;
+        private const int StuckReefRefreshMinFrames = 15;
+        private static readonly FieldInfo ReefRefreshingField =
+            typeof(ReefEffectAnimUniversal).GetField("refreshing", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly FieldInfo ReefSailField =
+            typeof(ReefEffectAnimUniversal).GetField("sail", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly FieldInfo ReefAnimField =
+            typeof(ReefEffectAnimUniversal).GetField("anim", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly FieldInfo SailClothField =
+            typeof(Sail).GetField("cloth", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        private static readonly Dictionary<int, ReefRefreshWatch> _reefRefreshWatch = new Dictionary<int, ReefRefreshWatch>();
+
         public static void Apply(Harmony harmony)
         {
             int patched = 0;
@@ -40,11 +59,28 @@ namespace SailwindCoop.Sync
             var massUpdate = typeof(BoatMass).GetMethod("Update", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
             if (massUpdate != null)
             {
-                harmony.Patch(massUpdate, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostBoatMassUpdate)));
+                harmony.Patch(
+                    massUpdate,
+                    prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreBoatMassUpdate)),
+                    postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostBoatMassUpdate)));
                 patched++;
             }
 
-            PatchHealth.Report("BoatActivity", patched, 3);
+            var reefRefresh = typeof(ReefEffectAnimUniversal).GetMethod("RefreshCloth", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (reefRefresh != null)
+            {
+                harmony.Patch(reefRefresh, postfix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PostReefRefreshCloth)));
+                patched++;
+            }
+
+            var reefUpdate = typeof(ReefEffectAnimUniversal).GetMethod("Update", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+            if (reefUpdate != null)
+            {
+                harmony.Patch(reefUpdate, prefix: new HarmonyMethod(typeof(BoatActivityPatches), nameof(PreReefUpdate)));
+                patched++;
+            }
+
+            PatchHealth.Report("BoatActivity", patched, 5);
         }
 
         private static bool TryResolveBoatIndex(Transform target, out ushort boatIndex)
@@ -120,6 +156,35 @@ namespace SailwindCoop.Sync
             }
         }
 
+        /// <summary>
+        /// In multiplayer (Dedicated/Embedded and P2P), unpurchased showroom boats are not synced by
+        /// BoatSync, so running vanilla BoatMass.Update() only on the peer whose GameState.lastBoat
+        /// matches that hull adds +1100–1300 kg locally and shifts waterline depth relative to other
+        /// players. Keep stock hull mass uniform across all peers until the boat is purchased.
+        /// </summary>
+        private static bool PreBoatMassUpdate(BoatMass __instance)
+        {
+            try
+            {
+                if (!GameState.playing || __instance == null || GameState.lastBoat != __instance.transform)
+                    return true;
+                var runtime = CoopBehaviour.Instance;
+                if (runtime == null || !SessionGateway.IsConnected(runtime.Net))
+                    return true;
+                SaveableObject so = __instance.GetComponent<SaveableObject>();
+                if (so == null || so.extraSetting)
+                    return true;
+                PurchasableBoat pb = __instance.GetComponent<PurchasableBoat>();
+                if (pb != null && !pb.isHouse)
+                    return false;
+            }
+            catch (Exception e)
+            {
+                try { Plugin.Logger?.ReportError("[BoatActivity] PreBoatMassUpdate failed", e, ref _errors); } catch { }
+            }
+            return true;
+        }
+
         private static void PostBoatMassUpdate(BoatMass __instance)
         {
             try
@@ -127,11 +192,10 @@ namespace SailwindCoop.Sync
                 var runtime = CoopBehaviour.Instance;
                 if (runtime == null || __instance == null || !GameState.playing || GameState.currentlyLoading) return;
                 if (GameState.lastBoat == __instance.transform) return;
-                if (runtime.Authority == null || !runtime.Authority.HasBubbleAssignment) return;
+                bool hasBubble = runtime.Authority != null && runtime.Authority.HasBubbleAssignment;
+                bool p2pHost = !hasBubble && SessionGateway.IsP2PHost(runtime.Net);
+                if (!hasBubble && !p2pHost) return;
                 if (BoatMassUpdateMassMethod == null) return;
-
-                if (!TryResolveBoatIndex(__instance.transform, out ushort boatIndex) || !runtime.Authority.SimulatesBoat(boatIndex))
-                    return;
 
                 int id = __instance.GetInstanceID();
                 float now = Time.unscaledTime;
@@ -140,12 +204,123 @@ namespace SailwindCoop.Sync
                 if (_lastMassUpdate.Count > 64) _lastMassUpdate.Clear();
                 _lastMassUpdate[id] = now;
 
+                Rigidbody rb = __instance.GetComponent<Rigidbody>();
+                if (rb == null || rb.isKinematic)
+                    return;
+
+                if (!TryResolveBoatIndex(__instance.transform, out ushort boatIndex))
+                    return;
+                if (hasBubble)
+                {
+                    if (!runtime.Authority.SimulatesBoat(boatIndex)) return;
+                }
+                else
+                {
+                    if (BoatLocator.FindByIndex(boatIndex, out bool unowned) == null || unowned)
+                        return;
+                    SaveableObject so = __instance.GetComponent<SaveableObject>();
+                    if (so != null && !so.extraSetting)
+                        return;
+                }
+
                 BoatMassUpdateMassMethod.Invoke(__instance, null);
             }
             catch (Exception e)
             {
                 try { Plugin.Logger?.ReportError("[BoatActivity] PostBoatMassUpdate failed", e, ref _errors); } catch { }
             }
+        }
+
+        private static void PostReefRefreshCloth(ReefEffectAnimUniversal __instance)
+        {
+            try
+            {
+                if (__instance == null) return;
+                int id = __instance.GetInstanceID();
+                float now = Time.unscaledTime;
+                bool retried = _reefRefreshWatch.TryGetValue(id, out ReefRefreshWatch prev) && prev.Retried;
+                if (_reefRefreshWatch.Count >= 512)
+                    PruneStaleReefWatches(now);
+                _reefRefreshWatch[id] = new ReefRefreshWatch { StartedAt = now, FramesSeen = 0, Retried = retried };
+            }
+            catch (Exception e)
+            {
+                try { Plugin.Logger?.ReportError("[BoatActivity] PostReefRefreshCloth failed", e, ref _errors); } catch { }
+            }
+        }
+
+        private static void PruneStaleReefWatches(float now)
+        {
+            var stale = new List<int>();
+            foreach (var kv in _reefRefreshWatch)
+                if (now - kv.Value.StartedAt > 60f)
+                    stale.Add(kv.Key);
+            for (int i = 0; i < stale.Count; i++)
+                _reefRefreshWatch.Remove(stale[i]);
+            if (_reefRefreshWatch.Count >= 512)
+                _reefRefreshWatch.Clear();
+        }
+
+        /// <summary>
+        /// Recovers <see cref="ReefEffectAnimUniversal"/> when its 2-frame <c>ReenableCloth</c> coroutine
+        /// was aborted by a <c>SetActive(false)</c> toggle (horizon switch, clone init, or part refresh),
+        /// leaving <c>refreshing = true</c> permanently and freezing the sail visually unfurled even at
+        /// <c>currentUnroll == 0</c>.
+        /// </summary>
+        private static bool PreReefUpdate(ReefEffectAnimUniversal __instance)
+        {
+            try
+            {
+                // Zero reflection / zero boxing in steady state once RefreshCloth finishes.
+                if (_reefRefreshWatch.Count == 0 || __instance == null || ReefRefreshingField == null)
+                    return true;
+
+                int id = __instance.GetInstanceID();
+                if (!_reefRefreshWatch.TryGetValue(id, out ReefRefreshWatch watch))
+                    return true;
+
+                bool refreshing = (bool)ReefRefreshingField.GetValue(__instance);
+                if (!refreshing)
+                {
+                    _reefRefreshWatch.Remove(id);
+                    return true;
+                }
+
+                if (Time.timeScale <= 0.01f)
+                    return true;
+
+                float now = Time.unscaledTime;
+                watch.FramesSeen++;
+                _reefRefreshWatch[id] = watch;
+
+                // Require both real elapsed time and consecutive Update frames so loading hitches or
+                // sleep fast-forward (timeScale=9) cannot interrupt a healthy 2-frame ReenableCloth().
+                if (watch.FramesSeen < StuckReefRefreshMinFrames || now - watch.StartedAt < StuckReefRefreshSeconds)
+                    return true;
+
+                Sail sail = ReefSailField?.GetValue(__instance) as Sail;
+                Animator anim = ReefAnimField?.GetValue(__instance) as Animator;
+                if (sail == null || anim == null)
+                    return true;
+
+                Behaviour cloth = SailClothField?.GetValue(sail) as Behaviour;
+                if (cloth != null && !cloth.enabled && !watch.Retried)
+                {
+                    _reefRefreshWatch[id] = new ReefRefreshWatch { StartedAt = now, FramesSeen = 0, Retried = true };
+                    __instance.RefreshCloth();
+                    return true;
+                }
+
+                if (cloth != null && !cloth.enabled)
+                    cloth.enabled = true;
+                ReefRefreshingField.SetValue(__instance, false);
+                _reefRefreshWatch.Remove(id);
+            }
+            catch (Exception e)
+            {
+                try { Plugin.Logger?.ReportError("[BoatActivity] PreReefUpdate failed", e, ref _errors); } catch { }
+            }
+            return true;
         }
     }
 }
