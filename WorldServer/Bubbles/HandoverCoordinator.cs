@@ -250,6 +250,14 @@ namespace SailwindCoop.WorldServer
             return synthesized;
         }
 
+        // A transfer carries positions for loose items already on this deck. It does
+        // not claim shore items, change membership, or unpack a crate/carrier.
+        internal static bool IsLooseDeckItem(ItemRecord item, VesselRecord vessel)
+            => item != null && vessel != null && !vessel.IsStored && vessel.VesselId != Guid.Empty &&
+               item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId &&
+               item.ParentItemId == 0 && item.HolderPlayerId == Guid.Empty &&
+               !WorldServerHost.HasNonWorldSceneMetadata(item.SceneKey);
+
         public static VesselHandoverSnapshotMsg SynthesizeFromDatabase(PendingHandover handover, WorldDatabase db)
         {
             VesselRecord vessel = null;
@@ -260,7 +268,7 @@ namespace SailwindCoop.WorldServer
             {
                 foreach (var item in db.Items.Values)
                 {
-                    if (item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId)
+                    if (IsLooseDeckItem(item, vessel))
                     {
                         liveItems.Add(new DeckItemPoseDto
                         {

@@ -4,16 +4,17 @@ using System.Threading;
 namespace SailwindCoop.Voice
 {
     /// <summary>
-    /// Single-producer / single-consumer lock-free float ring buffer using integer wrap indices
+    /// Single-producer / single-consumer lock-free float ring buffer using absolute sample positions
     /// with explicit <see cref="Volatile"/> fencing (safe on net46/Unity Mono and FMOD audio threads).
     /// </summary>
     internal sealed class SpscFloatRing
     {
         private readonly float[] _buf;
         private readonly int _mask;
-        private int _writeIdx;
-        private int _readIdx;
-        private int _clearTarget;
+        // Only array accesses wrap. Absolute positions order concurrent clears even across a lap.
+        private long _writePosition;
+        private long _readPosition;
+        private long _clearTarget = -1;
 
         // Producer-only stateful downmix tracking (used exclusively by WriteInterleavedToMono / ClearDirect / ResetDownmix).
         private int _dmixChannels;
@@ -40,30 +41,16 @@ namespace SailwindCoop.Voice
             _mask = cap - 1;
         }
 
-        private int EffectiveReadIdx(int w)
-        {
-            int r = Volatile.Read(ref _readIdx);
-            int targetPlusOne = Volatile.Read(ref _clearTarget);
-            if (targetPlusOne > 0)
-            {
-                int target = targetPlusOne - 1;
-                int avail = (w - r) & _mask;
-                int drop = (target - r) & _mask;
-                if (drop <= avail)
-                    return target;
-            }
-            return r;
-        }
-
-        public int RawReadIndex => Volatile.Read(ref _readIdx);
+        public int RawReadIndex => (int)(Volatile.Read(ref _readPosition) & _mask);
 
         public int AvailableToRead
         {
             get
             {
-                int w = Volatile.Read(ref _writeIdx);
-                int r = EffectiveReadIdx(w);
-                return (w - r) & _mask;
+                long target = Volatile.Read(ref _clearTarget);
+                long read = Volatile.Read(ref _readPosition);
+                long write = Volatile.Read(ref _writePosition);
+                return (int)Math.Min(Capacity, write - Math.Max(read, target));
             }
         }
 
@@ -71,44 +58,39 @@ namespace SailwindCoop.Voice
         {
             get
             {
-                int w = Volatile.Read(ref _writeIdx);
-                int r = Volatile.Read(ref _readIdx);
-                return Capacity - ((w - r) & _mask);
+                long read = Volatile.Read(ref _readPosition);
+                return Capacity - (int)Math.Min(Capacity, Volatile.Read(ref _writePosition) - read);
             }
         }
 
-        /// <summary>Signals the consumer thread to drop all samples currently queued without discarding newer writes.</summary>
+        /// <summary>Drop samples queued at this call, never later writes. Multiple callers may request a clear.</summary>
         public void RequestClear()
         {
-            int w = Volatile.Read(ref _writeIdx);
-            Volatile.Write(ref _clearTarget, w + 1);
+            long target = Volatile.Read(ref _writePosition);
+            long pending = Volatile.Read(ref _clearTarget);
+            while (pending < target)
+            {
+                long observed = Interlocked.CompareExchange(ref _clearTarget, target, pending);
+                if (observed == pending) return;
+                pending = observed;
+            }
         }
 
         /// <summary>Applies any pending clear watermark; must only be called by the consumer thread.</summary>
         public bool ConsumeClearIfRequested()
         {
-            int targetPlusOne = Interlocked.Exchange(ref _clearTarget, 0);
-            if (targetPlusOne <= 0) return false;
-            int target = targetPlusOne - 1;
-            int w = Volatile.Read(ref _writeIdx);
-            int r = Volatile.Read(ref _readIdx);
-            int avail = (w - r) & _mask;
-            int drop = (target - r) & _mask;
-            if (drop <= avail)
-            {
-                if (drop > 0)
-                    Volatile.Write(ref _readIdx, target);
-                return true;
-            }
-            return false;
+            long target = Interlocked.Exchange(ref _clearTarget, -1);
+            // A publisher may have been delayed until after this consumer passed its target.
+            if (target < Volatile.Read(ref _readPosition)) return false;
+            Volatile.Write(ref _readPosition, target);
+            return true;
         }
 
         /// <summary>Clears immediately; call only while producer and consumer are idle or single-threaded.</summary>
         public void ClearDirect()
         {
-            Volatile.Write(ref _clearTarget, 0);
-            int w = Volatile.Read(ref _writeIdx);
-            Volatile.Write(ref _readIdx, w);
+            Volatile.Write(ref _clearTarget, -1L);
+            Volatile.Write(ref _readPosition, Volatile.Read(ref _writePosition));
             ResetDownmix();
         }
 
@@ -133,9 +115,9 @@ namespace SailwindCoop.Voice
         public int Write(float[] src, int offset, int count)
         {
             if (src == null || count <= 0) return 0;
-            int w = Volatile.Read(ref _writeIdx);
-            int r = Volatile.Read(ref _readIdx);
-            int free = Capacity - ((w - r) & _mask);
+            long write = Volatile.Read(ref _writePosition);
+            int w = (int)(write & _mask);
+            int free = Capacity - (int)(write - Volatile.Read(ref _readPosition));
             int toWrite = count < free ? count : free;
             if (toWrite <= 0) return 0;
 
@@ -153,7 +135,7 @@ namespace SailwindCoop.Voice
                 idx = (idx + 1) & _mask;
             }
 
-            Volatile.Write(ref _writeIdx, (w + toWrite) & _mask);
+            Volatile.Write(ref _writePosition, write + toWrite);
             return toWrite;
         }
 
@@ -163,9 +145,9 @@ namespace SailwindCoop.Voice
             if (src == null || srcFrames <= 0 || channels <= 0) return 0;
             if (channels == 1) return Write(src, 0, srcFrames);
 
-            int w = Volatile.Read(ref _writeIdx);
-            int r = Volatile.Read(ref _readIdx);
-            int free = Capacity - ((w - r) & _mask);
+            long write = Volatile.Read(ref _writePosition);
+            int w = (int)(write & _mask);
+            int free = Capacity - (int)(write - Volatile.Read(ref _readPosition));
             int toWrite = srcFrames < free ? srcFrames : free;
             if (toWrite <= 0) return 0;
 
@@ -257,7 +239,7 @@ namespace SailwindCoop.Voice
                     _buf[idx] = SanitizeFinite(s0 * _curW0 + s1 * _curW1);
                     idx = (idx + 1) & _mask;
                 }
-                Volatile.Write(ref _writeIdx, idx);
+                Volatile.Write(ref _writePosition, write + toWrite);
                 return toWrite;
             }
 
@@ -273,7 +255,7 @@ namespace SailwindCoop.Voice
                     _buf[idx] = SanitizeFinite(sum * invCh);
                     idx = (idx + 1) & _mask;
                 }
-                Volatile.Write(ref _writeIdx, idx);
+                Volatile.Write(ref _writePosition, write + toWrite);
                 return toWrite;
             }
 
@@ -401,7 +383,7 @@ namespace SailwindCoop.Voice
                 }
             }
 
-            Volatile.Write(ref _writeIdx, idx);
+            Volatile.Write(ref _writePosition, write + toWrite);
             return toWrite;
         }
 
@@ -435,9 +417,10 @@ namespace SailwindCoop.Voice
         {
             ConsumeClearIfRequested();
             if (dst == null || count <= 0) return 0;
-            int w = Volatile.Read(ref _writeIdx);
-            int r = Volatile.Read(ref _readIdx);
-            int avail = (w - r) & _mask;
+            long read = Volatile.Read(ref _readPosition);
+            long write = Volatile.Read(ref _writePosition);
+            int r = (int)(read & _mask);
+            int avail = (int)(write - read);
             int toRead = count < avail ? count : avail;
             if (toRead <= 0) return 0;
 
@@ -447,7 +430,7 @@ namespace SailwindCoop.Voice
             int second = toRead - first;
             if (second > 0) Array.Copy(_buf, 0, dst, offset + first, second);
 
-            Volatile.Write(ref _readIdx, (r + toRead) & _mask);
+            Volatile.Write(ref _readPosition, read + toRead);
             return toRead;
         }
 
@@ -456,12 +439,11 @@ namespace SailwindCoop.Voice
         {
             ConsumeClearIfRequested();
             if (keepSamples < 0) keepSamples = 0;
-            int w = Volatile.Read(ref _writeIdx);
-            int r = Volatile.Read(ref _readIdx);
-            int avail = (w - r) & _mask;
+            long read = Volatile.Read(ref _readPosition);
+            int avail = (int)(Volatile.Read(ref _writePosition) - read);
             if (avail <= keepSamples) return 0;
             int drop = avail - keepSamples;
-            Volatile.Write(ref _readIdx, (r + drop) & _mask);
+            Volatile.Write(ref _readPosition, read + drop);
             return drop;
         }
 
@@ -476,9 +458,10 @@ namespace SailwindCoop.Voice
                 fracPos = 0f;
             if (dst == null || count <= 0) return 0;
 
-            int w = Volatile.Read(ref _writeIdx);
-            int r = Volatile.Read(ref _readIdx);
-            int avail = (w - r) & _mask;
+            long read = Volatile.Read(ref _readPosition);
+            long write = Volatile.Read(ref _writePosition);
+            int r = (int)(read & _mask);
+            int avail = (int)(write - read);
             if (avail <= 0)
             {
                 fracPos = 0f;
@@ -497,7 +480,7 @@ namespace SailwindCoop.Voice
                 Array.Copy(_buf, r, dst, offset, first);
                 int second = direct - first;
                 if (second > 0) Array.Copy(_buf, 0, dst, offset + first, second);
-                Volatile.Write(ref _readIdx, (r + direct) & _mask);
+                Volatile.Write(ref _readPosition, read + direct);
                 return direct;
             }
 
@@ -534,7 +517,7 @@ namespace SailwindCoop.Voice
             }
 
             if (avail == 0) fracPos = 0f;
-            Volatile.Write(ref _readIdx, r);
+            Volatile.Write(ref _readPosition, write - avail);
             return produced;
         }
     }

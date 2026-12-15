@@ -39,6 +39,38 @@ namespace SailwindCoop.Sync
         public static void Write(string path, Action<Stream> serialize, bool preserveBackup = false)
             => WriteStaged(path, serialize, temp => Commit(temp, path, preserveBackup));
 
+        // Rotation should be more conservative than checking whether a normal save completed.
+        // Check the whole NRBF envelope without invoking BinaryFormatter on the previous slot.
+        // A matching envelope is not a full graph validation; in particular this cannot detect
+        // every interior corruption. Never replace an existing backup with an unchecked GZip.
+        internal static bool PreserveSlotBackup(string targetPath)
+        {
+            if (string.IsNullOrEmpty(targetPath)) return true;
+            try
+            {
+                using (var stream = new FileStream(targetPath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new BinaryReader(stream))
+                {
+                    if (stream.Length < 64) return true;
+                    byte first = reader.ReadByte();
+                    if (first == 0x1F && reader.ReadByte() == 0x8B)
+                    {
+                        if (File.Exists(targetPath + ".bak")) return true;
+                        // No previous backup to lose. Require the standard compression method,
+                        // zero reserved flags and room for the header/trailer before retaining it.
+                        return reader.ReadByte() != 8 || (reader.ReadByte() & 0xE0) != 0;
+                    }
+
+                    if (first != 0 || reader.ReadInt32() <= 0 || reader.ReadInt32() != -1 ||
+                        reader.ReadInt32() != 1 || reader.ReadInt32() != 0)
+                        return true;
+                    stream.Position = stream.Length - 1;
+                    return reader.ReadByte() != 11; // MessageEnd
+                }
+            }
+            catch { return true; }
+        }
+
         internal static void Commit(string stagedPath, string path, bool preserveBackup)
         {
             if (File.Exists(path))

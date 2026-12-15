@@ -418,12 +418,11 @@ namespace SailwindCoop.ModApi
             {
                 lock (Sync)
                 {
-                    PendingTransactions[msg.ClientRequestGuid] = new PendingTxEntry
+                    PendingTransactions.Register(msg.ClientRequestGuid, new PendingTxEntry
                     {
                         Mod = owner,
                         Callback = onReceipt,
-                        CreatedRealtime = SafeRealtime(),
-                    };
+                    }, SafeRealtime() + 30f);
                 }
             }
 
@@ -670,17 +669,16 @@ namespace SailwindCoop.ModApi
             if (net == null) return;
             if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer) return;
             if (msg.RoutingTarget == ModRoutingTarget.ToBubbleMembers && senderNet != 1u) return;
-            if (msg.RoutingTarget == ModRoutingTarget.ToBubbleLeader && senderNet != 1u)
-            {
-                OnReliablePacket(msg, null);
-                return;
-            }
-            if (msg.RoutingTarget == ModRoutingTarget.ToBoatSimulators && senderNet != 1u)
-            {
-                OnReliablePacket(msg, null);
-                return;
-            }
             bool requireMatch = (msg.Flags & ModPacketReliableMsg.FlagRequireSchemaMatch) != 0;
+            if (!AdmitPacket(senderNet, msg.ModId, true, msg.Payload?.Length ?? 0, out ushort senderSchema))
+                return;
+            if (senderNet != 1u && (msg.RoutingTarget == ModRoutingTarget.ToBubbleLeader ||
+                                    msg.RoutingTarget == ModRoutingTarget.ToBoatSimulators))
+            {
+                if (RecipientMatches(1u, msg.ModId, senderSchema, requireMatch))
+                    OnReliablePacket(msg, null);
+                return;
+            }
             uint targetNet = explicitTargetNet != 0u ? explicitTargetNet : msg.PeerNetId;
             msg.PeerNetId = senderNet;
 
@@ -690,10 +688,10 @@ namespace SailwindCoop.ModApi
                 uint peerNetId = readyPeers[i];
                 if (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && peerNetId != targetNet) continue;
                 if (peerNetId == senderNet) continue;
-                if (requireMatch && !IsP2PPeerModCompatible(peerNetId, msg.ModId)) continue;
+                if (!RecipientMatches(peerNetId, msg.ModId, senderSchema, requireMatch)) continue;
                 net.SendToPlayer(peerNetId, msg, DeliveryMethod.ReliableOrdered);
             }
-            if (senderNet != 1u &&
+            if (senderNet != 1u && RecipientMatches(1u, msg.ModId, senderSchema, requireMatch) &&
                 (msg.RoutingTarget == ModRoutingTarget.ToAllSessionPeers ||
                  (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && targetNet == 1u)))
             {
@@ -708,17 +706,16 @@ namespace SailwindCoop.ModApi
             if (net == null) return;
             if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer) return;
             if (msg.RoutingTarget == ModRoutingTarget.ToBubbleMembers && senderNet != 1u) return;
-            if (msg.RoutingTarget == ModRoutingTarget.ToBubbleLeader && senderNet != 1u)
-            {
-                OnUnreliablePacket(msg, null);
-                return;
-            }
-            if (msg.RoutingTarget == ModRoutingTarget.ToBoatSimulators && senderNet != 1u)
-            {
-                OnUnreliablePacket(msg, null);
-                return;
-            }
             bool requireMatch = (msg.Flags & ModPacketUnreliableMsg.FlagRequireSchemaMatch) != 0;
+            if (!AdmitPacket(senderNet, msg.ModId, false, msg.Payload?.Length ?? 0, out ushort senderSchema))
+                return;
+            if (senderNet != 1u && (msg.RoutingTarget == ModRoutingTarget.ToBubbleLeader ||
+                                    msg.RoutingTarget == ModRoutingTarget.ToBoatSimulators))
+            {
+                if (RecipientMatches(1u, msg.ModId, senderSchema, requireMatch))
+                    OnUnreliablePacket(msg, null);
+                return;
+            }
             uint targetNet = explicitTargetNet != 0u ? explicitTargetNet : msg.PeerNetId;
             msg.PeerNetId = senderNet;
 
@@ -728,15 +725,17 @@ namespace SailwindCoop.ModApi
                 uint peerNetId = readyPeers[i];
                 if (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && peerNetId != targetNet) continue;
                 if (peerNetId == senderNet) continue;
-                if (requireMatch && !IsP2PPeerModCompatible(peerNetId, msg.ModId)) continue;
+                if (!RecipientMatches(peerNetId, msg.ModId, senderSchema, requireMatch)) continue;
+                if (!WithinNearbyRange(coop, senderNet, peerNetId, msg)) continue;
                 net.SendToPlayer(peerNetId, msg, DeliveryMethod.Unreliable);
             }
-            if (senderNet != 1u &&
+            if (senderNet != 1u && RecipientMatches(1u, msg.ModId, senderSchema, requireMatch) &&
                 (msg.RoutingTarget == ModRoutingTarget.ToAllSessionPeers ||
                  msg.RoutingTarget == ModRoutingTarget.ToNearbyPeers ||
                  (msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && targetNet == 1u)))
             {
-                OnUnreliablePacket(msg, null);
+                if (WithinNearbyRange(coop, senderNet, 1u, msg))
+                    OnUnreliablePacket(msg, null);
             }
         }
 
@@ -745,7 +744,9 @@ namespace SailwindCoop.ModApi
             CoopBehaviour coop = CoopBehaviour.Instance;
             CoopNet net = coop != null ? coop.Net : null;
             if (net == null) return;
-            uint targetNet = explicitTargetNet != 0u ? explicitTargetNet : chunk.PeerNetId;
+            // A host-originated broadcast has target zero even though the wire sender is 1.
+            uint targetNet = senderNet == 1u ? explicitTargetNet : chunk.PeerNetId;
+            if (!AdmitRelayStream(chunk, senderNet, targetNet, out ushort senderSchema)) return;
             chunk.PeerNetId = senderNet;
             uint[] readyPeers = net.ReadyClientIds(ModFeatures.None);
             for (int i = 0; i < readyPeers.Length; i++)
@@ -753,10 +754,11 @@ namespace SailwindCoop.ModApi
                 uint peerNetId = readyPeers[i];
                 if (targetNet != 0u && peerNetId != targetNet) continue;
                 if (peerNetId == senderNet) continue;
-                if (!IsP2PPeerModCompatible(peerNetId, chunk.ModId)) continue;
+                if (!RecipientMatches(peerNetId, chunk.ModId, senderSchema, true)) continue;
                 net.SendToPlayer(peerNetId, chunk, DeliveryMethod.ReliableOrdered);
             }
-            if (senderNet != 1u && (targetNet == 0u || targetNet == 1u))
+            if (senderNet != 1u && (targetNet == 0u || targetNet == 1u) &&
+                RecipientMatches(1u, chunk.ModId, senderSchema, true))
                 OnStreamChunk(chunk, null);
         }
 

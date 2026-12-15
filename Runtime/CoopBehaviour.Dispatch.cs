@@ -12,6 +12,19 @@ namespace SailwindCoop.Runtime
         internal void DispatchDedicatedMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
             => OnGameMessage(type, msg, fromPeer);
 
+        private static ModFeatures RequiredP2PSenderFeature(MsgType type)
+        {
+            switch (type)
+            {
+                case MsgType.BoatColorState: return ModFeatures.BoatColors;
+                case MsgType.TarpState: return ModFeatures.TentandPlank;
+                case MsgType.KeepsakeState: return ModFeatures.SailorsKeepsakes;
+                case MsgType.PlayerHomeState: return ModFeatures.PlayerHome;
+                case MsgType.LeopardState: return ModFeatures.Leopard;
+                default: return ModFeatures.None;
+            }
+        }
+
         private void OnGameMessage(MsgType type, INetMessage msg, LiteNetLib.NetPeer fromPeer)
         {
             // Pause control stays live through other subsystems' buffering windows.
@@ -110,6 +123,12 @@ namespace SailwindCoop.Runtime
             {
                 SailwindCoop.ModApi.ModApiRuntime.OnOperationReceipt((OperationReceiptMsg)msg);
                 return;
+            }
+            if (SessionGateway.IsP2PHost(Net))
+            {
+                ModFeatures required = RequiredP2PSenderFeature(type);
+                if (required != ModFeatures.None && !SessionGateway.HasPeerModFeature(Net, fromPeer, required))
+                    return;
             }
             Items.BeforeReceive(type, msg);
             if (Shipyard.Defer(type, msg, fromPeer)) return;

@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
             internal Transform Boat;
             internal SaveableBoatCustomization Custom;
             internal RefitStateMsg Committed, Deferred;
+            internal ItemStateGate.StagedRevision DeferredRevision;
             internal Shipyard Editor;
             internal bool Editing;
             internal int ReadyFrame;
@@ -26,7 +27,17 @@ namespace SailwindCoop.Sync
         private sealed class Packet { internal MsgType Type; internal INetMessage Message; internal NetPeer Peer; internal uint EnvelopeSenderNetId; }
         private readonly Dictionary<ushort, Hull> _hulls = new Dictionary<ushort, Hull>();
         private readonly BoatGenerationQueue<Packet> _waiting = new BoatGenerationQueue<Packet>();
+        // Reliable commands must remain distinct. Only delayed state results share a retry budget.
         private readonly List<Packet> _refitWaiting = new List<Packet>();
+        private sealed class PendingRefitState
+        {
+            internal RefitStateMsg State;
+            internal NetPeer Peer;
+            internal float NextTry, Expires, Delay = 0.25f;
+        }
+        private const int MaxWaitingStates = 256;
+        private const float BindTimeoutSec = 30f;
+        private readonly List<PendingRefitState> _pendingRefitStates = new List<PendingRefitState>();
         private readonly BoatGenerationQueue<Action> _embedded = new BoatGenerationQueue<Action>();
         private readonly OperationLedger<RefitStateMsg> _refits = new OperationLedger<RefitStateMsg>();
         private uint _nextRefit;
@@ -84,8 +95,10 @@ namespace SailwindCoop.Sync
             }
             if (custom == null) return null;
             if (_hulls.TryGetValue(id, out var hull) && hull.Boat == boat) return hull;
-            hull = new Hull { Id = id, Boat = boat, Custom = custom }; _hulls[id] = hull;
-            hull.Committed = Capture(hull); return hull;
+            hull = new Hull { Id = id, Boat = boat, Custom = custom };
+            hull.Committed = Capture(hull);
+            _hulls[id] = hull;
+            return hull;
         }
         private SaveBoatCustomizationData Actual(Hull hull)
         {
@@ -230,16 +243,30 @@ namespace SailwindCoop.Sync
             { if (result != BoatLocator.NoBoat) return BoatLocator.NoBoat; result = BoatLocator.IndexOf(boat); }
             return result;
         }
-        internal void BeforeCancel(Shipyard editor)
+        internal Action BeforeCancel(Shipyard editor)
         {
-            var boat = editor != null ? editor.GetCurrentBoat() : null; if (boat == null) return;
-            if (!_hulls.TryGetValue(ResolveHull(boat.transform), out var hull)) return;
-            if (hull.Deferred != null && !hull.Gate.Pending)
+            var boat = editor != null ? editor.GetCurrentBoat() : null; if (boat == null) return null;
+            if (!_hulls.TryGetValue(ResolveHull(boat.transform), out var hull)) return null;
+            if (TryTakeDeferred(hull, out var state, out var staged))
             {
-                ApplyRepair(hull, hull.Deferred);
-                Adopt(hull, hull.Deferred);
+                try
+                {
+                    ValidateConfiguration(hull, state);
+                    ItemComponents.Set(editor, "originalData", Data(state));
+                    // Vanilla applies originalData in CancelOrder. A thrown cancel must
+                    // not acknowledge this generation; Harmony only runs the postfix on success.
+                    return () =>
+                    {
+                        if (staged.IsSuperseded(BoatGenerationBook.Session, hull.Id)) return;
+                        ApplyRepair(hull, state);
+                        Adopt(hull, state, staged);
+                    };
+                }
+                catch (Exception fault) { Report("cancel refit boat=" + hull.Id, fault); }
             }
-            ItemComponents.Set(editor, "originalData", Data(hull.Committed));
+            if (BoatGenerationBook.Session.Compare(hull.Id, hull.Committed.Generation) != GenerationOrder.Past)
+                ItemComponents.Set(editor, "originalData", Data(hull.Committed));
+            return null;
         }
         internal void AfterCancel(Shipyard editor)
         {
@@ -325,6 +352,47 @@ namespace SailwindCoop.Sync
         }
         private static void Thaw(Hull hull)
         { foreach (var pair in hull.Frozen) if (pair.Key != null) pair.Key.isKinematic = pair.Value; hull.Frozen.Clear(); }
+        private static void ValidateConfiguration(Hull hull, RefitBody message)
+        {
+            var refs = hull.Custom.GetComponent<BoatRefs>();
+            var parts = hull.Custom.GetComponent<BoatCustomParts>();
+            if (refs == null || refs.masts == null) throw new InvalidOperationException("missing boat references");
+            if (message.Parts.Length > (parts != null ? parts.availableParts.Count : 0))
+                throw new InvalidOperationException("missing boat parts");
+            for (int i = 0; i < message.Parts.Length; i++)
+            {
+                var part = parts.availableParts[i];
+                if (part == null) continue; // vanilla leaves unused slots empty
+                int option = message.Parts[i];
+                if (option < 0 || option >= part.partOptions.Count || part.partOptions[option] == null)
+                    throw new IndexOutOfRangeException("missing boat part=" + i + " option=" + option);
+            }
+            foreach (var sail in message.Sails)
+            {
+                if (sail.Mast < 0 || sail.Mast >= refs.masts.Length || refs.masts[sail.Mast] == null ||
+                    sail.Prefab < 0 || sail.Prefab >= PrefabsDirectory.instance.sails.Length || PrefabsDirectory.instance.sails[sail.Prefab] == null)
+                    throw new IndexOutOfRangeException("missing sail prefab/mast=" + sail.Prefab + "/" + sail.Mast);
+            }
+            if (message.CustomColors.Length != 0 && BoatColorsType != null && LoadBoatColors == null &&
+                hull.Custom.GetComponent(BoatColorsType) != null)
+                throw new MissingMethodException("BoatCustomColors.LoadColors");
+        }
+
+        private void ReplaceConfiguration(Hull hull, RefitBody message, RefitStateMsg previous)
+        {
+            ValidateConfiguration(hull, message);
+            RebuildHull?.Invoke(hull.Id);
+            try { ApplyConfiguration(hull, message); }
+            catch (Exception fault)
+            {
+                // A native call can still fail after detachment. Try the original layout
+                // exactly once; a rollback error must not enqueue another destructive retry.
+                try { ValidateConfiguration(hull, previous); ApplyConfiguration(hull, previous); }
+                catch (Exception rollback) { throw new AggregateException(fault, rollback); }
+                throw;
+            }
+        }
+
         private void ApplyConfiguration(Hull hull, RefitBody message)
         {
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -337,9 +405,7 @@ namespace SailwindCoop.Sync
                 if (parts != null) for (int i = 0; i < message.Parts.Length && i < parts.availableParts.Count; i++)
                 {
                     var part = parts.availableParts[i]; if (part == null) continue;
-                    int option = message.Parts[i];
-                    if (option < 0 || option >= part.partOptions.Count || part.partOptions[option] == null) throw new IndexOutOfRangeException("missing boat part=" + i + " option=" + option);
-                    part.activeOption = option;
+                    part.activeOption = message.Parts[i];
                 }
                 if (parts != null) parts.RefreshParts();
                 foreach (var sail in message.Sails)
@@ -410,7 +476,7 @@ namespace SailwindCoop.Sync
             {
                 var current = Capture(hull);
                 if (SameLayout(current, message)) ApplyInPlace(hull, current, message);
-                else { RebuildHull?.Invoke(hull.Id); ApplyConfiguration(hull, message); }
+                else ReplaceConfiguration(hull, message, current);
                 result.Repair = ApplyRepair(hull, message);
                 ApplyCleaning(hull, message);
                 result.Outcome = RefitOutcome.Applied;
@@ -432,42 +498,122 @@ namespace SailwindCoop.Sync
         public void OnRefitState(RefitStateMsg message, NetPeer peer)
         {
             if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, peer)) return;
-            if (!RefitWorldReady)
+            if (RefitWorldReady && TryApplyRefitState(message)) return;
+            foreach (var pending in _pendingRefitStates)
             {
-                _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer });
+                var old = pending.State;
+                if (old.BoatIndex != message.BoatIndex || old.Requester != message.Requester ||
+                    old.RequestId != message.RequestId || pending.Peer != peer) continue;
+                if (unchecked((int)(message.Generation - old.Generation)) > 0) pending.State = message;
                 return;
             }
+            if (_pendingRefitStates.Count >= MaxWaitingStates)
+            {
+                Report("refit queue", new InvalidOperationException("too many pending hulls"));
+                return;
+            }
+            _pendingRefitStates.Add(new PendingRefitState { State = message, Peer = peer });
+        }
+
+        private bool TryApplyRefitState(RefitStateMsg message)
+        {
             uint myNetId = SessionGateway.LocalNetId(_net);
             if (message.Outcome == RefitOutcome.MissingObject || message.Generation == 0)
             {
                 if (_hulls.TryGetValue(message.BoatIndex, out var previous)) previous.Gate.Cancel(message.Requester, message.RequestId, myNetId);
                 Plugin.Logger.LogWarning("[Shipyard] host result boat=" + message.BoatIndex + " request=" + message.RequestId + " outcome=" + message.Outcome);
-                return;
+                return true;
             }
+            if (BoatGenerationBook.Session.Compare(message.BoatIndex, message.Generation) == GenerationOrder.Past)
+                return true;
             var hull = Bind(message.BoatIndex);
-            if (hull == null) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer }); return; }
-            if (!hull.Gate.Receive(message.Generation, 0, message.Requester, message.RequestId, myNetId, out _, out _)) return;
-            if (hull.Editing) { hull.Deferred = message; return; }
-            hull.Deferred = message; // A Unity bind/apply fault keeps the full result retryable.
-            PatchGuard.Run(() => Install(hull, message), e => Report("client refit boat=" + hull.Id, e));
+            if (hull == null) return false;
+            DiscardSupersededRefit(hull);
+            var staged = hull.Gate.StageRevision(message.Generation, message.Requester, message.RequestId, myNetId,
+                hull.Deferred != null ? hull.DeferredRevision : (ItemStateGate.StagedRevision?)null);
+            if (!staged.HasValue) return true;
+            hull.DeferredRevision = staged.Value;
+            hull.Deferred = message;
+            if (!hull.Editing) InstallDeferred(hull);
+            return true;
         }
-        private void Adopt(Hull hull, RefitStateMsg message)
+
+        private void DrainRefitStates()
         {
-            hull.Committed = message; hull.Deferred = null; BoatGenerationBook.Session.Set(hull.Id, message.Generation);
+            float now = Time.unscaledTime;
+            for (int i = 0; i < _pendingRefitStates.Count;)
+            {
+                var pending = _pendingRefitStates[i];
+                if (now < pending.NextTry) { i++; continue; }
+                var state = pending.State;
+                if (pending.Expires == 0f) pending.Expires = now + BindTimeoutSec;
+                if (now >= pending.Expires)
+                {
+                    _pendingRefitStates.RemoveAt(i);
+                    Report("waiting for refit boat=" + state.BoatIndex, new TimeoutException("hull not available"));
+                    continue;
+                }
+                if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, pending.Peer))
+                {
+                    _pendingRefitStates.RemoveAt(i);
+                    continue;
+                }
+                bool done = true;
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                    PatchGuard.Run(() => done = TryApplyRefitState(state), e => Report("queued refit boat=" + state.BoatIndex, e));
+                if (done) _pendingRefitStates.RemoveAt(i);
+                else
+                {
+                    pending.NextTry = now + pending.Delay;
+                    pending.Delay = Mathf.Min(2f, pending.Delay * 2f);
+                    i++;
+                }
+            }
         }
-        private void Install(Hull hull, RefitStateMsg message)
+
+        private static void DiscardSupersededRefit(Hull hull)
+        {
+            if (hull.Deferred != null && hull.DeferredRevision.IsSuperseded(BoatGenerationBook.Session, hull.Id))
+                hull.Deferred = null;
+        }
+
+        private static bool TryTakeDeferred(Hull hull, out RefitStateMsg message, out ItemStateGate.StagedRevision staged)
+        {
+            // A manifest, lifecycle update or local refit can advance the book after receipt.
+            DiscardSupersededRefit(hull);
+            message = hull.Deferred;
+            staged = hull.DeferredRevision;
+            if (message == null || !staged.Ready(hull.Gate)) return false;
+            hull.Deferred = null;
+            return true;
+        }
+
+        private void InstallDeferred(Hull hull)
+        {
+            // Never keep a failed installation armed for Tick; an authoritative resend
+            // remains eligible until successfully installed or overtaken.
+            if (TryTakeDeferred(hull, out var message, out var staged))
+                PatchGuard.Run(() => Install(hull, message, staged), e => Report("client refit boat=" + hull.Id, e));
+        }
+        private void Adopt(Hull hull, RefitStateMsg message, ItemStateGate.StagedRevision staged)
+        {
+            if (staged.IsSuperseded(BoatGenerationBook.Session, hull.Id)) return;
+            BoatGenerationBook.Session.Set(hull.Id, message.Generation);
+            hull.Committed = message;
+            hull.Gate.Commit(staged.State);
+        }
+        private void Install(Hull hull, RefitStateMsg message, ItemStateGate.StagedRevision staged)
         {
             var current = Capture(hull);
             if (SameLayout(current, message))
             {
                 bool changedGeneration = BoatGenerationBook.Session.Get(hull.Id) != message.Generation;
                 ApplyInPlace(hull, current, message);
-                ApplyRepair(hull, message); Adopt(hull, message);
+                ApplyRepair(hull, message); Adopt(hull, message, staged);
                 if (changedGeneration) ScheduleRebuild(hull);
                 return;
             }
-            RebuildHull?.Invoke(hull.Id);
-            try { ApplyConfiguration(hull, message); ApplyRepair(hull, message); Adopt(hull, message); }
+            try { ReplaceConfiguration(hull, message, current); ApplyRepair(hull, message); Adopt(hull, message, staged); }
             finally { ScheduleRebuild(hull); }
         }
         private static void ApplyInPlace(Hull hull, RefitBody current, RefitBody message)
@@ -527,7 +673,7 @@ namespace SailwindCoop.Sync
         {
             TickOwnership(dt);
             if (!RefitWorldReady) return;
-            // A missing hull may load later. Preserve its result until the native registry is ready.
+            if (_pendingRefitStates.Count > 0) DrainRefitStates();
             if (_refitWaiting.Count > 0)
             {
                 var refits = _refitWaiting.ToArray(); _refitWaiting.Clear();
@@ -540,8 +686,7 @@ namespace SailwindCoop.Sync
                     {
                         void ApplyPacket()
                         {
-                            if (current.Message is RefitRequestMsg request) OnRefitRequest(request, current.Peer);
-                            else OnRefitState((RefitStateMsg)current.Message, current.Peer);
+                            OnRefitRequest((RefitRequestMsg)current.Message, current.Peer);
                         }
                         if (SessionGateway.IsDedicatedPlaying && current.EnvelopeSenderNetId != 0)
                             CoopBehaviour.Instance.Dedicated.Bubbles.RunWithEnvelopeSender(current.EnvelopeSenderNetId, ApplyPacket);
@@ -552,8 +697,7 @@ namespace SailwindCoop.Sync
             }
             foreach (var hull in _hulls.Values)
             {
-                if (!hull.Editing && !hull.Gate.Pending && hull.Deferred != null)
-                    PatchGuard.Run(() => Install(hull, hull.Deferred), e => Report("client refit retry boat=" + hull.Id, e));
+                if (!hull.Editing && hull.Deferred != null) InstallDeferred(hull);
                 if (!Suspended(hull.Id)) Thaw(hull);
             }
             if (_embedded.Count == 0 && _waiting.Count == 0) return;
@@ -623,7 +767,8 @@ namespace SailwindCoop.Sync
             foreach (var hull in _hulls.Values) if (hull.Editing && hull.Boat != null && GameState.playing && !GameState.currentlyLoading)
                 PatchGuard.Run(() => { hull.Custom.LoadData(Data(hull.Committed)); }, e => Report("preview cleanup", e));
             foreach (var hull in _hulls.Values) Thaw(hull);
-            _hulls.Clear(); _waiting.Clear(); _refitWaiting.Clear(); _embedded.Clear(); _refits.Clear(); _nextRefit = 0;
+            _hulls.Clear(); _waiting.Clear(); _refitWaiting.Clear(); _pendingRefitStates.Clear();
+            _embedded.Clear(); _refits.Clear(); _nextRefit = 0;
             ReadingActual = Confirming = false; BoatGenerationBook.Session.Clear();
         }
         private static int _faultWarnings;

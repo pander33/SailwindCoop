@@ -157,7 +157,7 @@ namespace SailwindCoop.Voice
                         _txRing.Write(_resampleScratch, 0, outFrames * VoiceNative.StereoChannels);
                 }
             }
-            if (_running) _wake.Set();
+            SignalWorker();
         }
 
         public void FlushHostTap(bool sendEndMarker)
@@ -172,7 +172,7 @@ namespace SailwindCoop.Voice
                 if (sendEndMarker && _tapRadioId != 0)
                     Volatile.Write(ref _pendingEndRadioId, _tapRadioId);
             }
-            if (_running) _wake.Set();
+            SignalWorker();
         }
 
         public bool TryDequeueTx(out TxPacket packet)
@@ -221,7 +221,7 @@ namespace SailwindCoop.Voice
                     Buffer.BlockCopy(payload, 0, pkt.Buffer, 0, clamped);
                 _rxInQueue.Enqueue(pkt);
             }
-            if (_running) _wake.Set();
+            SignalWorker();
         }
 
         public void ResetStreams()
@@ -246,7 +246,7 @@ namespace SailwindCoop.Voice
                     else _rxInQueue.Dequeue();
                 Volatile.Write(ref _pendingRxReset, 1);
             }
-            if (_running) _wake.Set();
+            SignalWorker();
         }
 
         internal void StepOnceForTest(double advanceMs = 0.0)
@@ -257,6 +257,13 @@ namespace SailwindCoop.Voice
                 _testClockMs += advanceMs;
             ProcessTx(_testClockMs);
             ProcessRx();
+        }
+
+        private void SignalWorker()
+        {
+            if (!_running) return;
+            try { _wake.Set(); }
+            catch (ObjectDisposedException) { } // worker may have exited after the flag check
         }
 
         private void WorkerLoop()
@@ -280,6 +287,7 @@ namespace SailwindCoop.Voice
             }
             finally
             {
+                _running = false;
                 CleanupNativeAndWake();
             }
         }

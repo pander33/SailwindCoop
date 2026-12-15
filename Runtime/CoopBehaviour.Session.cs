@@ -2169,6 +2169,7 @@ namespace SailwindCoop.Runtime
             _loadingDedicatedStagedWorld = false;
             Dedicated?.Bootstrap?.ClearStagedLoadFile();
             RestoreDedicatedSlotState();
+            SaveTransfer?.RestoreGuestSlot();
             _dedicatedSlotSaved = false;
             _fastReconnectInFlight = false;
             _fastReconnectFallbackPending = false;

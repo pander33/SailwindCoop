@@ -52,6 +52,74 @@ namespace SailwindCoop.Sync
             return RepeatPositive(leaderPhase + kx * deltaOriginX + kz * deltaOriginZ, TwoPi);
         }
 
+        internal static void FindOriginStepDeltaFromWindPhases(
+            float[] initialPhases,
+            float[] remoteWindPhases,
+            float[] wavelengths,
+            float[] angleDegs,
+            float windDirAngleDeg,
+            float baseOffX,
+            float baseOffZ,
+            float step,
+            out float deltaX,
+            out float deltaZ)
+        {
+            deltaX = 0f;
+            deltaZ = 0f;
+
+            float zeroMaxErr = MeasureWindPhaseError(initialPhases, remoteWindPhases, wavelengths, angleDegs, windDirAngleDeg, baseOffX, baseOffZ);
+            if (zeroMaxErr <= 0.05f) return;
+
+            int bestSx = 0;
+            int bestSz = 0;
+            float bestMaxErr = zeroMaxErr;
+            for (int sx = -3; sx <= 3; sx++)
+            {
+                for (int sz = -3; sz <= 3; sz++)
+                {
+                    if (sx == 0 && sz == 0) continue;
+                    float err = MeasureWindPhaseError(
+                        initialPhases, remoteWindPhases, wavelengths, angleDegs, windDirAngleDeg,
+                        baseOffX + sx * step, baseOffZ + sz * step);
+                    if (err < bestMaxErr)
+                    {
+                        bestMaxErr = err;
+                        bestSx = sx;
+                        bestSz = sz;
+                    }
+                }
+            }
+
+            if (bestMaxErr <= 0.1f && bestMaxErr < zeroMaxErr * 0.25f)
+            {
+                deltaX = bestSx * step;
+                deltaZ = bestSz * step;
+            }
+        }
+
+        private static float MeasureWindPhaseError(
+            float[] initialPhases,
+            float[] remoteWindPhases,
+            float[] wavelengths,
+            float[] angleDegs,
+            float windDirAngleDeg,
+            float offX,
+            float offZ)
+        {
+            float maxErr = 0f;
+            for (int i = 0; i < initialPhases.Length; i++)
+            {
+                // Candidate offset is host minus initial origin. Predict the remote phase
+                // from the initial sample using the inverse translation, initial minus host.
+                float predicted = ComputeOriginAdjustedTargetPhase(
+                    initialPhases[i], wavelengths[i], windDirAngleDeg, angleDegs[i], -offX, -offZ);
+                float err = Math.Abs(ShortestPhaseError(remoteWindPhases[i], predicted));
+                if (err > maxErr) maxErr = err;
+                if (maxErr > 0.5f) return maxErr;
+            }
+            return maxErr;
+        }
+
         public static float ShortestPhaseError(float targetRad, float currentRad)
         {
             float err = RepeatPositive(targetRad - currentRad + (float)Math.PI, TwoPi) - (float)Math.PI;

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
@@ -48,6 +49,35 @@ namespace SailwindCoop.Sync
                 return true;
             }
         }
+        // A layout may be queued while a local editor is open. Until installation
+        // succeeds, keep both its revision and any acknowledgement off the live gate.
+        internal readonly struct StagedRevision
+        {
+            internal readonly Snapshot State;
+            private readonly uint _pendingAtReceipt;
+            internal StagedRevision(Snapshot state, uint pending)
+            { State = state; _pendingAtReceipt = pending; }
+
+            internal bool IsSuperseded(BoatGenerationBook generations, ushort boat)
+                => generations.Compare(boat, State.Revision) == GenerationOrder.Past;
+
+            internal bool Ready(ItemStateGate gate)
+            {
+                uint pending = gate.PendingRequest;
+                return pending == 0 || pending == _pendingAtReceipt;
+            }
+        }
+
+        internal StagedRevision? StageRevision(uint revision, uint requester, uint request, uint localPlayer,
+            StagedRevision? deferred = null)
+        {
+            uint pending = PendingRequest;
+            Snapshot next = deferred.HasValue && deferred.Value.Ready(this)
+                ? deferred.Value.State : CaptureSnapshot();
+            if (!next.Receive(revision, 0, requester, request, localPlayer, out _, out _)) return null;
+            return new StagedRevision(next, pending);
+        }
+
         internal Snapshot CaptureSnapshot() => new Snapshot
         {
             Pending = _pending, PendingSince = _pendingSince, Revision = _revision, PoseTick = _poseTick, HaveState = _haveState

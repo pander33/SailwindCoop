@@ -23,13 +23,73 @@ namespace SailwindCoop.Sync
     {
         private const string NeutralTemplateMarker = "SW_NEUTRAL_TEMPLATE_V1";
 
-        private readonly List<byte[]> _templateChunks = new List<byte[]>();
-        private readonly Dictionary<int, byte[]> _bootstrapChunks = new Dictionary<int, byte[]>();
+        // Both streams are ReliableOrdered and start at chunk 0. Keep only actual
+        // bytes received. Do not allocate a full buffer from an announcement.
+        internal sealed class JoinChunkBuffer
+        {
+            private const int MinChunkBytes = 1024; // WorldServer chunk-size floor except for the tail.
+            private readonly List<byte[]> _chunks = new List<byte[]>();
+            private int _totalBytes, _chunkCount, _received;
+            internal bool Active => _totalBytes > 0;
+
+            internal static bool ValidCount(int bytes, int count) =>
+                bytes > 0 && count > 0 && count <= 1 + (bytes - 1) / MinChunkBytes &&
+                bytes <= (long)count * BubbleWire.MaxChunkBytes;
+
+            internal void Begin(int totalBytes, int chunkCount = 0)
+            {
+                Clear();
+                _totalBytes = totalBytes;
+                _chunkCount = chunkCount;
+            }
+
+            internal bool Append(int index, byte[] data)
+            {
+                if (!Active || index != _chunks.Count || (_chunkCount > 0 && index >= _chunkCount) ||
+                    data == null || data.Length == 0 || data.Length > BubbleWire.MaxChunkBytes ||
+                    data.Length > _totalBytes - _received ||
+                    (data.Length < MinChunkBytes && data.Length != _totalBytes - _received))
+                    return false;
+                _chunks.Add(data);
+                _received += data.Length;
+                return true;
+            }
+
+            internal bool Finish(out byte[] bytes)
+            {
+                bytes = null;
+                try
+                {
+                    if (!Active || _received != _totalBytes || (_chunkCount > 0 && _chunks.Count != _chunkCount))
+                        return false;
+                    bytes = new byte[_totalBytes];
+                    int offset = 0;
+                    foreach (var chunk in _chunks)
+                    {
+                        Buffer.BlockCopy(chunk, 0, bytes, offset, chunk.Length);
+                        offset += chunk.Length;
+                    }
+                    return true;
+                }
+                finally { Clear(); }
+            }
+
+            internal void Clear()
+            {
+                _chunks.Clear();
+                _totalBytes = _chunkCount = _received = 0;
+            }
+        }
+
+        // Match the P2P save ceiling, while bounding wire payloads independently.
+        internal const int MaxTemplateBytes = 128 * 1024 * 1024;
+        internal const int MaxPackedBytes = 128 * 1024 * 1024;
+        internal const int MaxRawBytes = 256 * 1024 * 1024;
+        private readonly JoinChunkBuffer _templateChunks = new JoinChunkBuffer();
+        private readonly JoinChunkBuffer _bootstrapChunks = new JoinChunkBuffer();
         private string _expectedTemplateSha = "";
         private ulong _bootstrapSessionId;
         private long _bootstrapBaselineTick;
-        private int _bootstrapTotalBytes;
-        private int _bootstrapChunkCount;
         private int _bootstrapRawBytes;
         private uint _bootstrapCrc32;
         private byte[] _cachedTemplateBytes;
@@ -122,7 +182,7 @@ namespace SailwindCoop.Sync
             {
                 if (!string.IsNullOrEmpty(target) && File.Exists(staged))
                 {
-                    AtomicSaveFile.Commit(staged, target, File.Exists(target));
+                    AtomicSaveFile.Commit(staged, target, AtomicSaveFile.PreserveSlotBackup(target));
                 }
             }
             catch (Exception e)
@@ -148,7 +208,8 @@ namespace SailwindCoop.Sync
             try
             {
                 string path = TemplatePathFor(sha256);
-                if (!File.Exists(path)) return false;
+                var file = new FileInfo(path);
+                if (!file.Exists || file.Length <= 0 || file.Length > MaxTemplateBytes) return false;
                 byte[] candidate = File.ReadAllBytes(path);
                 if (string.Equals(CheckpointWriter.ComputeSha256Hex(candidate), sha256, StringComparison.OrdinalIgnoreCase))
                 {
@@ -164,11 +225,19 @@ namespace SailwindCoop.Sync
         {
             if (ack == null || send == null) return;
             _expectedTemplateSha = ack.TemplateSha256 ?? "";
+            _bootstrapSessionId = ack.SessionId;
             _bootstrapChunks.Clear();
+            _templateChunks.Clear();
+            _cachedTemplateBytes = null;
             BootstrapReady = false;
             LastError = "";
+            if (ack.TemplateRawBytes <= 0 || ack.TemplateRawBytes > MaxTemplateBytes || string.IsNullOrEmpty(_expectedTemplateSha))
+            {
+                LastError = "Invalid world template size or checksum.";
+                return;
+            }
 
-            if (HasCachedTemplate(_expectedTemplateSha, out byte[] cached))
+            if (HasCachedTemplate(_expectedTemplateSha, out byte[] cached) && cached.Length == ack.TemplateRawBytes)
             {
                 _cachedTemplateBytes = cached;
                 Plugin.Logger?.LogInfo("[Bootstrap] Template cache hit: " + _expectedTemplateSha);
@@ -181,8 +250,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            _cachedTemplateBytes = null;
-            _templateChunks.Clear();
+            _templateChunks.Begin(ack.TemplateRawBytes);
             Plugin.Logger?.LogInfo("[Bootstrap] Requesting missing template: " + _expectedTemplateSha);
             send(new TemplateRequestMsg
             {
@@ -193,45 +261,28 @@ namespace SailwindCoop.Sync
 
         public void OnTemplateChunk(TemplateChunkMsg msg)
         {
-            if (msg == null || msg.ChunkIndex < 0 || msg.ChunkIndex >= 16384) return;
-            while (_templateChunks.Count <= msg.ChunkIndex)
-                _templateChunks.Add(null);
-            _templateChunks[msg.ChunkIndex] = msg.Data ?? Array.Empty<byte>();
+            if (msg == null || !_templateChunks.Append(msg.ChunkIndex, msg.Data))
+            {
+                _templateChunks.Clear();
+                LastError = "Invalid world template chunk.";
+            }
         }
 
         public void OnTemplateEnd(TemplateEndMsg msg)
         {
-            if (msg == null) return;
-            if (!msg.Ok)
+            if (msg == null || !msg.Ok)
             {
-                LastError = msg.Error ?? "Template stream failed";
+                _templateChunks.Clear();
+                LastError = msg?.Error ?? "Template stream failed";
                 Plugin.Logger?.LogWarning("[Bootstrap] Template transfer failed: " + LastError);
                 return;
             }
 
-            int total = 0;
-            for (int i = 0; i < _templateChunks.Count; i++)
+            if (!_templateChunks.Finish(out byte[] assembled))
             {
-                if (_templateChunks[i] == null)
-                {
-                    LastError = "Missing template chunk #" + i;
-                    return;
-                }
-                total += _templateChunks[i].Length;
+                LastError = "Incomplete world template.";
+                return;
             }
-
-            byte[] assembled = new byte[total];
-            int pos = 0;
-            for (int i = 0; i < _templateChunks.Count; i++)
-            {
-                byte[] part = _templateChunks[i];
-                if (part.Length > 0)
-                {
-                    Buffer.BlockCopy(part, 0, assembled, pos, part.Length);
-                    pos += part.Length;
-                }
-            }
-            _templateChunks.Clear();
 
             string actualSha = CheckpointWriter.ComputeSha256Hex(assembled);
             if (!string.IsNullOrEmpty(_expectedTemplateSha) &&
@@ -258,22 +309,31 @@ namespace SailwindCoop.Sync
 
         public void OnJoinBootstrapBegin(JoinBootstrapBeginMsg msg)
         {
-            if (msg == null) return;
-            _bootstrapSessionId = msg.SessionId;
+            if (msg == null || msg.SessionId != _bootstrapSessionId || !TemplateReady ||
+                BootstrapReady || _bootstrapChunks.Active ||
+                msg.TotalBytes <= 0 || msg.TotalBytes > MaxPackedBytes ||
+                msg.RawBytes < msg.TotalBytes || msg.RawBytes > MaxRawBytes ||
+                !JoinChunkBuffer.ValidCount(msg.TotalBytes, msg.ChunkCount))
+            {
+                _bootstrapChunks.Clear();
+                LastError = "Invalid world bootstrap header.";
+                return;
+            }
             _bootstrapBaselineTick = msg.BaselineTick;
-            _bootstrapTotalBytes = msg.TotalBytes;
-            _bootstrapChunkCount = msg.ChunkCount;
             _bootstrapRawBytes = msg.RawBytes;
             _bootstrapCrc32 = msg.PayloadCrc32;
-            _bootstrapChunks.Clear();
-            BootstrapReady = false;
+            _bootstrapChunks.Begin(msg.TotalBytes, msg.ChunkCount);
             LastError = "";
         }
 
         public void OnJoinBootstrapChunk(JoinBootstrapChunkMsg msg)
         {
-            if (msg == null || msg.SessionId != _bootstrapSessionId) return;
-            _bootstrapChunks[msg.ChunkIndex] = msg.Data ?? Array.Empty<byte>();
+            if (msg == null || msg.SessionId != _bootstrapSessionId ||
+                !_bootstrapChunks.Append(msg.ChunkIndex, msg.Data))
+            {
+                _bootstrapChunks.Clear();
+                LastError = "Invalid world bootstrap chunk.";
+            }
         }
 
         public bool OnJoinBootstrapEnd(JoinBootstrapEndMsg msg, int coopSlot, Action<INetMessage, DeliveryMethod> send)
@@ -281,41 +341,20 @@ namespace SailwindCoop.Sync
 
         public bool OnJoinBootstrapEnd(JoinBootstrapEndMsg msg, int coopSlot, Action<INetMessage, DeliveryMethod> send, bool skipDiskStage)
         {
-            if (msg == null || msg.SessionId != _bootstrapSessionId) return false;
-            if (!msg.Ok)
+            if (msg == null || msg.SessionId != _bootstrapSessionId || msg.BaselineTick != _bootstrapBaselineTick || !msg.Ok)
             {
-                LastError = msg.Error ?? "Join bootstrap aborted";
-                send?.Invoke(new ClientBootstrapReadyMsg
-                {
-                    SessionId = _bootstrapSessionId,
-                    AppliedBaselineTick = 0L,
-                    SceneLoadOk = false,
-                    Error = LastError,
-                }, DeliveryMethod.ReliableOrdered);
+                LastError = msg != null && !msg.Ok && !string.IsNullOrEmpty(msg.Error)
+                    ? msg.Error : "Invalid world bootstrap end.";
+                SendBootstrapFailure(send);
                 return false;
             }
 
-            if (_bootstrapChunks.Count < _bootstrapChunkCount || _bootstrapTotalBytes <= 0)
+            if (!_bootstrapChunks.Finish(out byte[] packed))
             {
                 LastError = "Incomplete bootstrap chunks";
                 SendBootstrapFailure(send);
                 return false;
             }
-
-            byte[] packed = new byte[_bootstrapTotalBytes];
-            int offset = 0;
-            for (int i = 0; i < _bootstrapChunkCount; i++)
-            {
-                if (!_bootstrapChunks.TryGetValue(i, out byte[] chunk) || offset + chunk.Length > packed.Length)
-                {
-                    LastError = "Invalid bootstrap chunk #" + i;
-                    SendBootstrapFailure(send);
-                    return false;
-                }
-                Buffer.BlockCopy(chunk, 0, packed, offset, chunk.Length);
-                offset += chunk.Length;
-            }
-            _bootstrapChunks.Clear();
 
             byte[] raw;
             try
@@ -389,12 +428,20 @@ namespace SailwindCoop.Sync
                         string rawSlotPath = SaveSlots.GetSlotSavePath(slot);
                         string instanceSlotPath = LocalInstanceSlot.FormatSlotFileName(rawSlotPath, LocalInstanceSlot.CurrentSlot);
                         ClearStagedLoadFile();
-                        string stagedPath = instanceSlotPath + ".ded-" + Guid.NewGuid().ToString("N") + ".join";
-                        AtomicSaveFile.Write(stagedPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: false);
-                        StagedLoadPath = stagedPath;
-                        StagedSlotTargetPath = instanceSlotPath;
-                        if (!SafeIsStagedLoadReady())
-                            AtomicSaveFile.Write(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length), preserveBackup: File.Exists(instanceSlotPath));
+                        if (SafeIsStagedLoadReady())
+                        {
+                            string stagedPath = instanceSlotPath + ".ded-" + Guid.NewGuid().ToString("N") + ".join";
+                            AtomicSaveFile.Write(stagedPath, s => s.Write(synthesized, 0, synthesized.Length));
+                            StagedLoadPath = stagedPath;
+                            StagedSlotTargetPath = instanceSlotPath;
+                        }
+                        else
+                        {
+                            // Without the staged read hook the game loads the target directly.
+                            // Leave no pending commit: rotating again would back up the new slot.
+                            AtomicSaveFile.Write(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length),
+                                preserveBackup: AtomicSaveFile.PreserveSlotBackup(instanceSlotPath));
+                        }
                         ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
                         ItemSync.Instance?.SeedBootstrapItemRevisions(decoded.Items);
                     }
@@ -423,6 +470,7 @@ namespace SailwindCoop.Sync
 
         private void SendBootstrapFailure(Action<INetMessage, DeliveryMethod> send)
         {
+            _bootstrapChunks.Clear();
             send?.Invoke(new ClientBootstrapReadyMsg
             {
                 SessionId = _bootstrapSessionId,
@@ -1650,8 +1698,7 @@ namespace SailwindCoop.Sync
             _expectedTemplateSha = "";
             _bootstrapSessionId = 0UL;
             _bootstrapBaselineTick = 0L;
-            _bootstrapTotalBytes = 0;
-            _bootstrapChunkCount = 0;
+            _cachedTemplateBytes = null;
             _bootstrapRawBytes = 0;
             _bootstrapCrc32 = 0u;
             BootstrapReady = false;

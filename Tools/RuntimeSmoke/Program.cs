@@ -64,6 +64,18 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            Test("Save slots rotate only a plausible previous save and retain the last backup", () => VerifySlotAudit(dir));
+            Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
+            Test("Refit adoption commits only after native installation", AuditRefitAdoption);
+            RunPendingModTransactionAuditTests();
+            RunModDataCallbackAuditTests();
+            if (args.Contains("--audit-only"))
+            {
+                // The normal suite runs this through VoiceChatTests.Run.
+                Test("Voice buffer clear watermark across wrap", () => SailwindCoop.RuntimeSmoke.VoiceChatTests.TestAuditClearWatermark(Assert));
+                Console.WriteLine("Runtime audit: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();
                 float scale = 4f;

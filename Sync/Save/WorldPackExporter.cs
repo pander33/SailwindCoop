@@ -516,7 +516,8 @@ namespace SailwindCoop.Sync
             if (!string.IsNullOrEmpty(dir))
                 Directory.CreateDirectory(dir);
 
-            AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length), preserveBackup: preserveBackup);
+            AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length),
+                preserveBackup: preserveBackup || AtomicSaveFile.PreserveSlotBackup(outputSavePath));
         }
 
         private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source)

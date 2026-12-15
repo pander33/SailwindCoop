@@ -15,13 +15,12 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        private void HandleModStateWrite(WorldClientSession session, ModStateWriteMsg msg, long logicNowMs, long wallNowMs)
+        private void HandleModStateWrite(WorldClientSession session, ModStateWriteMsg msg, long logicNowMs, long wallNowMs, int payloadBytes)
         {
             if (ModApi == null || ModRouter == null || session == null || msg == null)
                 return;
 
-            int estBytes = 64 + (msg.Ops != null ? msg.Ops.Length * 128 : 0);
-            if (!ModRouter.TryConsumeStateWriteQuota(session.SessionId, logicNowMs, estBytes))
+            if (!ModRouter.TryConsumeStateWriteQuota(session.SessionId, logicNowMs, payloadBytes))
             {
                 if (msg.ClientRequestGuid != Guid.Empty)
                 {

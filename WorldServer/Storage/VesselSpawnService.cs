@@ -551,7 +551,9 @@ namespace SailwindCoop.WorldServer
                         a.DefaultRot,
                         a.ColOffsets != null ? a.ColOffsets.Length : 4,
                         colSpacing,
-                        a.RowStep);
+                        a.RowStep,
+                        a.BaseDist,
+                        a.ColOffsets);
                     return true;
                 }
             }

@@ -147,14 +147,7 @@ namespace SailwindCoop.WorldServer
 
                 if (hasExisting)
                 {
-                    string rawJson = AtomicSaveFile.Read(savePath, s =>
-                    {
-                        using (var r = new StreamReader(s, Encoding.UTF8))
-                        {
-                            return r.ReadToEnd();
-                        }
-                    }, out _);
-                    Dictionary<string, object> map = SimpleJson.ParseObject(rawJson);
+                    var map = ServerConfig.ReadFields(savePath, out _, out bool recovered);
                     if (!string.IsNullOrEmpty(Config.WorldId))
                         map["WorldId"] = Config.WorldId;
                     if ((Config.AdminIds != null && Config.AdminIds.Count > 0) || map.ContainsKey("AdminIds"))
@@ -164,8 +157,7 @@ namespace SailwindCoop.WorldServer
                     if ((Config.BlacklistIds != null && Config.BlacklistIds.Count > 0) || map.ContainsKey("BlacklistIds"))
                         map["BlacklistIds"] = new List<string>(Config.BlacklistIds ?? new List<string>());
 
-                    byte[] patchedBytes = Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(map));
-                    AtomicSaveFile.Write(savePath, s => s.Write(patchedBytes, 0, patchedBytes.Length), preserveBackup: false);
+                    ServerConfig.WriteFields(savePath, map, recovered);
                 }
                 else
                 {

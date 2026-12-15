@@ -310,6 +310,8 @@ namespace SailwindCoop.ModApi
                 if (P2PRemotePeers.TryGetValue(netId, out P2PRemotePeerInfo info))
                     pid = info.PlayerId;
                 P2PRemotePeers.Remove(netId);
+                PruneStreamsLocked(InboundStreams, 0f, netId);
+                PruneStreamsLocked(RelayStreams, 0f, netId);
                 Endpoints.RemovePeer(netId);
                 if (pid != Guid.Empty && _p2pHostDb != null)
                     _p2pHostDb.Players.Remove(pid);
@@ -351,6 +353,7 @@ namespace SailwindCoop.ModApi
             ModHandle[] snapshot;
             bool wasStarted;
             var abortedStreams = new List<MemoryStream>();
+            var transactionCompletions = new List<QueuedCallback>();
 
             lock (Sync)
             {
@@ -362,7 +365,10 @@ namespace SailwindCoop.ModApi
 
                 EntityBridge.Clear();
                 Endpoints.Clear();
-                PendingTransactions.Clear();
+                foreach (QueuedCallback callback in QueuedCallbacks)
+                    if (callback.IsTransactionCompletion) transactionCompletions.Add(callback);
+                foreach (var tx in PendingTransactions.TakeDue(0f, drain: true))
+                    transactionCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
                 PendingBaselines.Clear();
                 ActiveSimulatedBoats.Clear();
                 PendingVesselAcquired.Clear();
@@ -370,7 +376,9 @@ namespace SailwindCoop.ModApi
                 BufferedHandoverElapsed.Clear();
                 AcquiredNotifiedBoats.Clear();
                 P2PRemotePeers.Clear();
+                RelayStreams.Clear();
                 QueuedCallbacks.Clear();
+                DataCallbackBudget.Reset();
                 _pendingJoinElapsedHours = 0.0;
                 _pendingJoinElapsedRealSec = 0.0;
                 _p2pHostDb = null;
@@ -400,6 +408,9 @@ namespace SailwindCoop.ModApi
 
             CoopModApiBridgeEntry.ClearBridgeLeases();
 
+            foreach (QueuedCallback callback in transactionCompletions)
+                callback.TargetMod.Faults.ExecuteGuarded(callback.Site, NowMs(), callback.Invoke);
+
             if (wasStarted)
             {
                 var endedCtx = new ModSessionEndedContext(reason);
@@ -425,6 +436,9 @@ namespace SailwindCoop.ModApi
                 if (_p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted && nowRt >= _p2pClientJoinBaselineDeadline)
                     EmitP2PClientSessionStartedLocked();
 
+                foreach (var tx in PendingTransactions.TakeDue(nowRt))
+                    QueuedCallbacks.Enqueue(MakeMissingReceiptCompletion(tx, "No transaction receipt before the deadline; outcome unknown."));
+
                 bool deferBootstrapCallbacks = deferDedicatedBootstrapCallbacks || (_p2pClientAwaitingInitialBaseline && !_sessionStartedEmitted);
                 snapshot = OrderedHandles.ToArray();
                 if (deferBootstrapCallbacks)
@@ -435,35 +449,11 @@ namespace SailwindCoop.ModApi
                 {
                     callbacks = QueuedCallbacks.Count > 0 ? QueuedCallbacks.ToArray() : Array.Empty<QueuedCallback>();
                     QueuedCallbacks.Clear();
+                    DataCallbackBudget.Reset();
                 }
 
-                if (PendingTransactions.Count > 0)
-                {
-                    var expired = new List<Guid>();
-                    foreach (KeyValuePair<Guid, PendingTxEntry> kv in PendingTransactions)
-                    {
-                        if (nowRt - kv.Value.CreatedRealtime > 30f)
-                            expired.Add(kv.Key);
-                    }
-                    for (int i = 0; i < expired.Count; i++)
-                        PendingTransactions.Remove(expired[i]);
-                }
-
-                if (InboundStreams.Count > 0)
-                {
-                    var timedOut = new List<ulong>();
-                    foreach (KeyValuePair<ulong, InboundStreamBuffer> kv in InboundStreams)
-                    {
-                        if (nowRt - kv.Value.LastActivityRealtime > 30f)
-                            timedOut.Add(kv.Key);
-                    }
-                    for (int i = 0; i < timedOut.Count; i++)
-                    {
-                        if (InboundStreams.TryGetValue(timedOut[i], out InboundStreamBuffer b))
-                            b.Buffer?.Dispose();
-                        InboundStreams.Remove(timedOut[i]);
-                    }
-                }
+                PruneStreamsLocked(InboundStreams, nowRt);
+                PruneStreamsLocked(RelayStreams, nowRt);
             }
 
             for (int i = 0; i < callbacks.Length; i++)

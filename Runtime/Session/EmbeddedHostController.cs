@@ -122,6 +122,11 @@ namespace SailwindCoop.Runtime
                 ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
                 _ownerPlayerId = ownerIdentity.PlayerId;
 
+                // Save and re-export both need the existing config to be readable. Do not
+                // discard checkpoints for reset/re-export until that prerequisite is checked,
+                // even when an override supplies the in-memory settings.
+                string configPath = Path.Combine(targetWorldDir, "server.config.json");
+                ServerConfig.PreflightSave(configPath);
                 bool hasCheckpoint = !resetExistingWorld && HasValidWorldCheckpoint(targetWorldDir);
                 bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
@@ -152,7 +157,7 @@ namespace SailwindCoop.Runtime
                     WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName, ownerIdentity.PlayerId);
                 }
 
-                cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
+                cfg.Save(configPath);
 
                 CheckpointWriter lockTransfer = prelocked;
                 prelocked = null;
@@ -319,7 +324,7 @@ namespace SailwindCoop.Runtime
                 resolvedTarget,
                 _host.Checkpoints?.TemplateBytes,
                 _ownerPlayerId,
-                preserveBackup: true,
+                preserveBackup: false, // Apply the exporter's slot policy at the resolved path.
                 liveOverlay: liveOverlay);
 
             string extraNote = (clonedVessels > 0 || storedVessels > 0)

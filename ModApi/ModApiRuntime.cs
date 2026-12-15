@@ -73,13 +73,13 @@ namespace SailwindCoop.ModApi
             public ModHandle TargetMod;
             public string Site;
             public Action Invoke;
+            public bool IsTransactionCompletion;
         }
 
         private sealed class PendingTxEntry
         {
             public ModHandle Mod;
             public Action<ModTransactionResult> Callback;
-            public float CreatedRealtime;
         }
 
         private sealed class BaselineAssembly
@@ -99,6 +99,8 @@ namespace SailwindCoop.ModApi
             public uint ModId;
             public uint StreamId;
             public uint SenderNetId;
+            public uint TargetNetId;
+            public uint ReceivedBytes;
             public ModMediaKind MediaKind;
             public uint TotalBytes;
             public ushort ExpectedNextChunk;
@@ -120,6 +122,11 @@ namespace SailwindCoop.ModApi
             public uint NetId;
             public Guid PlayerId;
             public ModRegistrationRecord[] Mods = Array.Empty<ModRegistrationRecord>();
+            public readonly ModApiRouter.TokenBucket Reliable = new ModApiRouter.TokenBucket();
+            public readonly ModApiRouter.TokenBucket Unreliable = new ModApiRouter.TokenBucket();
+            public readonly ModApiRouter.TokenBucket StateWrites = new ModApiRouter.TokenBucket();
+            public readonly ModApiRouter.TokenBucket StateWriteRejections = new ModApiRouter.TokenBucket();
+            public readonly ModApiRouter.TokenBucket StreamFrames = new ModApiRouter.TokenBucket();
         }
 
         internal sealed class ModHandle : ICoopModHandle
@@ -545,7 +552,8 @@ namespace SailwindCoop.ModApi
         {
             lock (Sync) return Endpoints.TryIdentifyServerBerth(pos, out berth);
         }
-        private static readonly Dictionary<Guid, PendingTxEntry> PendingTransactions = new Dictionary<Guid, PendingTxEntry>();
+        private static readonly PendingModTransactions<PendingTxEntry> PendingTransactions =
+            new PendingModTransactions<PendingTxEntry>();
         private static readonly Dictionary<uint, BaselineAssembly> PendingBaselines = new Dictionary<uint, BaselineAssembly>();
         private static readonly Dictionary<ulong, InboundStreamBuffer> InboundStreams = new Dictionary<ulong, InboundStreamBuffer>();
         private static readonly Dictionary<uint, OutboundStreamRecord> OutboundStreams = new Dictionary<uint, OutboundStreamRecord>();

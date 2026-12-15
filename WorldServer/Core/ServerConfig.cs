@@ -580,10 +580,12 @@ namespace SailwindCoop.WorldServer
                 : Path.GetFullPath(Path.Combine(baseDir, raw));
         }
 
-        public string ToJson()
+        public string ToJson() => SimpleJson.SerializeObject(ToFields());
+
+        private Dictionary<string, object> ToFields()
         {
             var defaults = new ServerConfig();
-            var dict = new Dictionary<string, object>(StringComparer.Ordinal)
+            var dict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase)
             {
                 { "WorldName", WorldName ?? "" },
                 { "WorldDirectory", string.IsNullOrWhiteSpace(WorldDirectory) ? "world" : WorldDirectory.Trim() },
@@ -647,12 +649,13 @@ namespace SailwindCoop.WorldServer
             if (ModApiMaxBytesPerMod != defaults.ModApiMaxBytesPerMod) dict["ModApiMaxBytesPerMod"] = ModApiMaxBytesPerMod;
             if (ModApiMaxTotalBytes != defaults.ModApiMaxTotalBytes) dict["ModApiMaxTotalBytes"] = ModApiMaxTotalBytes;
 
-            return SimpleJson.SerializeObject(dict);
+            return dict;
         }
 
-        public static ServerConfig FromJson(string json)
+        public static ServerConfig FromJson(string json) => FromFields(SimpleJson.ParseObject(json));
+
+        private static ServerConfig FromFields(Dictionary<string, object> map)
         {
-            var map = SimpleJson.ParseObject(json);
             var cfg = new ServerConfig();
             cfg.WorldId = SimpleJson.GetString(map, "WorldId", cfg.WorldId);
             cfg.WorldName = SimpleJson.GetString(map, "WorldName", cfg.WorldName);
@@ -777,6 +780,8 @@ namespace SailwindCoop.WorldServer
             if (!hasPrimary && !hasBak)
                 return false;
 
+            // Explicit offline maintenance must fail closed on a broken primary. A backup
+            // may point at a different world; only running-server recovery can repair it.
             string pathToRead = hasPrimary ? fullPath : bakPath;
             try
             {
@@ -813,19 +818,14 @@ namespace SailwindCoop.WorldServer
 
             if (File.Exists(fullPath) || File.Exists(fullPath + ".bak"))
             {
-                ServerConfig loaded = AtomicSaveFile.Read(fullPath, s =>
-                {
-                    using (var r = new StreamReader(s, Encoding.UTF8))
-                    {
-                        return FromJson(r.ReadToEnd());
-                    }
-                }, out _);
+                var fields = ReadFields(fullPath, out ServerConfig loaded, out bool recovered);
                 loaded.UseRealStarterWorld = true;
                 loaded.ConfigFilePath = fullPath;
-                if (IsPlaceholderOrEmptyWorldId(loaded.WorldId))
+                if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(fields, "WorldId", "")))
                 {
                     loaded.WorldId = Guid.NewGuid().ToString("N");
-                    loaded.Save(fullPath);
+                    fields["WorldId"] = loaded.WorldId;
+                    WriteFields(fullPath, fields, recovered);
                 }
                 createdNew = false;
                 return loaded;
@@ -881,10 +881,61 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Parse inside Read so both JSON syntax and config conversion participate in recovery.
+        internal static Dictionary<string, object> ReadFields(string path, out ServerConfig config, out bool recovered)
+        {
+            ServerConfig loaded = null;
+            var fields = AtomicSaveFile.Read(path, stream =>
+            {
+                using (var reader = new StreamReader(stream, Encoding.UTF8))
+                {
+                    var map = SimpleJson.ParseObject(reader.ReadToEnd());
+                    loaded = FromFields(map);
+                    return map;
+                }
+            }, out recovered);
+            config = loaded;
+            return fields;
+        }
+
+        internal static void WriteFields(string path, Dictionary<string, object> fields, bool recovered)
+        {
+            byte[] bytes = Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(fields));
+            AtomicSaveFile.Write(path, s => s.Write(bytes, 0, bytes.Length), preserveBackup: recovered);
+        }
+
+        internal static void PreflightSave(string path)
+        {
+            ReadExistingFields(path, out _, out _);
+        }
+
+        private static Dictionary<string, object> ReadExistingFields(string path, out ServerConfig config, out bool recovered)
+        {
+            config = null;
+            recovered = false;
+            return File.Exists(path) || File.Exists(path + ".bak")
+                ? ReadFields(path, out config, out recovered)
+                : null;
+        }
+
         public void Save(string path)
         {
-            byte[] bytes = Encoding.UTF8.GetBytes(ToJson());
-            AtomicSaveFile.Write(path, s => s.Write(bytes, 0, bytes.Length), preserveBackup: false);
+            var fields = ToFields();
+            // Embedded and export can save after recovery or with an override config.
+            // Inspect the actual target rather than trusting state from a different path.
+            var original = ReadExistingFields(path, out ServerConfig previous, out bool recovered);
+            if (original != null)
+            {
+                var previousFields = previous.ToFields();
+                foreach (var kv in original)
+                {
+                    // Carry extension data through full writes, but don't restore a known
+                    // optional setting that was explicitly changed back to its default.
+                    if (!previousFields.ContainsKey(kv.Key) && !fields.ContainsKey(kv.Key))
+                        fields[kv.Key] = kv.Value;
+                }
+            }
+            WriteFields(path, fields, recovered);
         }
     }
 }

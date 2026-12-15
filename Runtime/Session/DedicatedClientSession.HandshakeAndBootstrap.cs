@@ -194,7 +194,8 @@ namespace SailwindCoop.Runtime
             switch (msg)
             {
                 case HelloExtAckMsg ack:
-                    HandleHelloExtAck(ack);
+                    if (State == DedicatedClientState.Handshaking || State == DedicatedClientState.CheckingMods)
+                        HandleHelloExtAck(ack);
                     break;
 
 #if !THUNDERSTORE
@@ -220,7 +221,10 @@ namespace SailwindCoop.Runtime
 #endif
 
                 case TemplateChunkMsg tChunk:
+                    if (State != DedicatedClientState.FetchingTemplate)
+                        break;
                     Bootstrap.OnTemplateChunk(tChunk);
+                    StopOnTransferError();
                     break;
 
                 case TemplateEndMsg tEnd:
@@ -270,24 +274,22 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case JoinBootstrapBeginMsg jbBegin:
-                    if (!Bootstrap.TemplateReady)
-                    {
-                        LastError = "Dedicated server sent world bootstrap before template was ready.";
-                        Stop("bootstrap-without-template", failed: true);
-                        OnDisconnected?.Invoke(LastError);
+                    if (State != DedicatedClientState.LoadingBootstrap || jbBegin.SessionId != SessionId)
                         break;
-                    }
-                    State = DedicatedClientState.LoadingBootstrap;
                     Bootstrap.OnJoinBootstrapBegin(jbBegin);
+                    StopOnTransferError();
                     break;
 
                 case JoinBootstrapChunkMsg jbChunk:
-                    if (Bootstrap.TemplateReady)
-                        Bootstrap.OnJoinBootstrapChunk(jbChunk);
+                    if (State != DedicatedClientState.LoadingBootstrap || jbChunk.SessionId != SessionId)
+                        break;
+                    Bootstrap.OnJoinBootstrapChunk(jbChunk);
+                    StopOnTransferError();
                     break;
 
                 case JoinBootstrapEndMsg jbEnd:
-                    HandleJoinBootstrapEnd(jbEnd);
+                    if (State == DedicatedClientState.LoadingBootstrap && jbEnd.SessionId == SessionId)
+                        HandleJoinBootstrapEnd(jbEnd);
                     break;
 
                 case CatchUpBarrierMsg barrier:
@@ -347,6 +349,15 @@ namespace SailwindCoop.Runtime
                     HandleGameplayOrCatchUpFallback(type, msg, peer);
                     break;
             }
+        }
+
+        private bool StopOnTransferError()
+        {
+            if (string.IsNullOrEmpty(Bootstrap.LastError)) return false;
+            LastError = Bootstrap.LastError;
+            Stop("invalid-world-transfer", failed: true);
+            OnDisconnected?.Invoke(LastError);
+            return true;
         }
 
         private void HandleHelloExtAck(HelloExtAckMsg ack)
@@ -437,6 +448,7 @@ namespace SailwindCoop.Runtime
             catch { }
 
             Bootstrap.OnHelloExtAck(ack, Send, _sentCachedSha);
+            if (StopOnTransferError()) return;
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedHandshakeAck(ack.EffectiveModApis, AssignedNetId, PlayerId);
             State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
 

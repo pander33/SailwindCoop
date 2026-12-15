@@ -246,7 +246,7 @@ namespace SailwindCoop.Sync
                 if (isMid && sinceLastUnreliableSec < MidSendIntervalSec)
                 {
                     // Keep WasActive armed so if the item stops before the next 3 Hz slot, ReliableOrdered settle still fires.
-                    nextWasActive = wasActive || true;
+                    nextWasActive = true;
                     nextDeferredFar = false;
                     return HostItemStreamAction.None;
                 }

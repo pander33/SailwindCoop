@@ -213,7 +213,8 @@ namespace SailwindCoop.Sync
             if (_provider == null || _lastClockAdvanceFrame == Time.frameCount) return;
             _lastClockAdvanceFrame = Time.frameCount;
             float step = Time.deltaTime * _hostTimeScale;
-            if (step < 0f) step = 0f;
+            if (!Finite(step) || step < 0f) step = 0f;
+            if (!Finite(_slewError)) _slewError = 0f;
             float slew = Mathf.Clamp(_slewError, -SlewFraction * step, SlewFraction * step);
             _provider._time += step + slew;
             _slewError -= slew;
@@ -246,7 +247,8 @@ namespace SailwindCoop.Sync
             if (_lastClockAdvanceFrame == Time.frameCount) return;
             _lastClockAdvanceFrame = Time.frameCount;
 
-            float step = Mathf.Max(0f, dt);
+            float step = Finite(dt) ? Mathf.Max(0f, dt) : 0f;
+            if (!Finite(_provider._time)) _provider._time = targetTime;
             float err = targetTime - _provider._time;
             float slew = Mathf.Clamp(err, -SlewFraction * step, 0.5f * step);
             _provider._time += step + slew;
@@ -359,20 +361,20 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal void SetHostTimeScale(float scale) => _hostTimeScale = scale;
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        internal void SetHostTimeScale(float scale)
+        {
+            if (Finite(scale) && scale >= 0f) _hostTimeScale = scale;
+        }
 
         /// <summary>Клиент: принять снапшот.</summary>
         public void ApplyRemote(Net.CoopNet net, Net.EnvStateMsg msg)
         {
+            if (msg == null || !Finite(msg.HostTimeScale) || msg.HostTimeScale < 0f) return;
             _net = net;
-            _hostTimeScale = msg.HostTimeScale;
-            if (!msg.HasCrest) return;
-            _haveHostTime = true;
-            _autonomousTime = false;
-            _lastPrewarmSlewFrame = -1;
-            _hostDistanceToLand = msg.CrestDistanceToLand;
-            _hostEyesClosed = msg.CrestEyesClosed;
-            _haveHostInputs = true;
+            if (!msg.HasCrest) { _hostTimeScale = msg.HostTimeScale; return; }
+            if (!msg.CrestInputsFinite()) return;
 
             // Часы. CrestOceanTime снят хостом в момент ОТПРАВКИ, а доехал он за полпути RTT и
             // пролежит до следующего снапшота (4 Гц). Догонять голое значение — значит сойтись к
@@ -384,11 +386,19 @@ namespace SailwindCoop.Sync
             float age = (_net != null ? (float)((_net.Clock.ServerTimeMs - msg.Tick) * 0.001) : 0f);
             if (age < 0f) age = 0f;
             if (age > 1f) age = 1f;   // разрыв связи не должен разгонять воду
+            float targetTime = msg.CrestOceanTime + age * msg.HostTimeScale;
+            if (!Finite(targetTime)) return;
+            _hostTimeScale = msg.HostTimeScale;
+            _haveHostTime = true;
+            _autonomousTime = false;
+            _lastPrewarmSlewFrame = -1;
+            _hostDistanceToLand = msg.CrestDistanceToLand;
+            _hostEyesClosed = msg.CrestEyesClosed;
+            _haveHostInputs = true;
             if (_installed && _provider != null)
             {
-                float targetTime = msg.CrestOceanTime + age * _hostTimeScale;
                 float err = targetTime - _provider._time;
-                if (err > SnapSec)
+                if (!Finite(err) || !Finite(_slewError) || err > SnapSec)
                 {
                     _provider._time = targetTime;
                     _slewError = 0f;
@@ -564,12 +574,14 @@ namespace SailwindCoop.Sync
                              sets[0]._wavelengths.Length >= msg.Sets[0].Length &&
                              sets[0]._angleDegs.Length >= msg.Sets[0].Length)
                     {
-                        FindOriginStepDeltaFromWindPhases(
+                        CrestPhaseMath.FindOriginStepDeltaFromWindPhases(
+                            _windInitPhases,
                             msg.Sets[0],
                             sets[0]._wavelengths,
                             sets[0]._angleDegs,
                             sets[0]._windDirectionAngle,
-                            fom.outCurrentOffset,
+                            fom.outCurrentOffset.x - _windInitOriginOffset.x,
+                            fom.outCurrentOffset.z - _windInitOriginOffset.z,
                             step,
                             out deltaX,
                             out deltaZ);
@@ -609,70 +621,6 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void FindOriginStepDeltaFromWindPhases(
-            float[] remoteWindPhases,
-            float[] wavelengths,
-            float[] angleDegs,
-            float windDirAngleDeg,
-            Vector3 localOriginOffset,
-            float step,
-            out float deltaX,
-            out float deltaZ)
-        {
-            deltaX = 0f;
-            deltaZ = 0f;
-            float baseOffX = localOriginOffset.x - _windInitOriginOffset.x;
-            float baseOffZ = localOriginOffset.z - _windInitOriginOffset.z;
-
-            float zeroMaxErr = MeasureWindPhaseError(remoteWindPhases, wavelengths, angleDegs, windDirAngleDeg, baseOffX, baseOffZ);
-            if (zeroMaxErr <= 0.05f) return;
-
-            int bestSx = 0;
-            int bestSz = 0;
-            float bestMaxErr = zeroMaxErr;
-            for (int sx = -3; sx <= 3; sx++)
-            {
-                for (int sz = -3; sz <= 3; sz++)
-                {
-                    if (sx == 0 && sz == 0) continue;
-                    float err = MeasureWindPhaseError(
-                        remoteWindPhases, wavelengths, angleDegs, windDirAngleDeg,
-                        baseOffX + sx * step, baseOffZ + sz * step);
-                    if (err < bestMaxErr)
-                    {
-                        bestMaxErr = err;
-                        bestSx = sx;
-                        bestSz = sz;
-                    }
-                }
-            }
-
-            if (bestMaxErr <= 0.1f && bestMaxErr < zeroMaxErr * 0.25f)
-            {
-                deltaX = bestSx * step;
-                deltaZ = bestSz * step;
-            }
-        }
-
-        private float MeasureWindPhaseError(
-            float[] remoteWindPhases,
-            float[] wavelengths,
-            float[] angleDegs,
-            float windDirAngleDeg,
-            float offX,
-            float offZ)
-        {
-            float maxErr = 0f;
-            for (int i = 0; i < _windInitPhases.Length; i++)
-            {
-                float predicted = CrestPhaseMath.ComputeOriginAdjustedTargetPhase(
-                    _windInitPhases[i], wavelengths[i], windDirAngleDeg, angleDegs[i], offX, offZ);
-                float err = Mathf.Abs(CrestPhaseMath.ShortestPhaseError(remoteWindPhases[i], predicted));
-                if (err > maxErr) maxErr = err;
-                if (maxErr > 0.5f) return maxErr;
-            }
-            return maxErr;
-        }
 
         /// <summary>Через сколько после своего большого сдвига хост отправляет фазы.</summary>
         private const float JumpResendSec = 1.0f;

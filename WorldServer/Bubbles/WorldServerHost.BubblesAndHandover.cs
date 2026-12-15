@@ -179,28 +179,35 @@ namespace SailwindCoop.WorldServer
                 if (TryExtractCargoInventorySlot(ir.SceneKey, out int existingInvSlot) && existingInvSlot >= 100)
                     continue;
 
-                ir.Placement = ItemPlacementKind.VesselDeck;
-                ir.VesselId = effectiveVesselId;
-                ir.ParentItemId = 0u;
-                ir.SceneKey = "";
-                ir.LastConfirmedKind = SupportAnchorKind.Vessel;
-                ir.LastConfirmedVesselId = effectiveVesselId;
-                ir.LastConfirmedSceneKey = "";
-                ir.LastConfirmedPos = si.LocalPos;
-                ir.LastConfirmedRot = si.LocalRot;
-                ir.LocalPos = si.LocalPos;
-                ir.LocalRot = si.LocalRot;
+                ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, si.ItemRevision);
                 ir.Nailed = si.Nailed;
-                ir.ItemRevision = Math.Max(ir.ItemRevision, si.ItemRevision);
                 ir.Health = si.Health;
                 ir.Amount = si.Amount;
             }
         }
 
+        private static void ApplyDeckPose(ItemRecord item, Guid vesselId, Vector3 pos, Quaternion rot, uint revision)
+        {
+            item.Placement = ItemPlacementKind.VesselDeck;
+            item.ParentItemId = 0u;
+            item.HolderPlayerId = Guid.Empty;
+            item.SlotKey = 0;
+            item.LastConfirmedKind = SupportAnchorKind.Vessel;
+            item.VesselId = item.LastConfirmedVesselId = vesselId;
+            item.SceneKey = item.LastConfirmedSceneKey = "";
+            item.LocalPos = item.LastConfirmedPos = pos;
+            item.LocalRot = item.LastConfirmedRot = rot;
+            item.ItemRevision = Math.Max(item.ItemRevision, revision);
+        }
+
         private void ApplyHandoverSnapshotToDb(VesselHandoverSnapshotMsg snap)
         {
-            if (snap == null ||
-                !IsReasonablePos(snap.RealPos) ||
+            if (snap == null) return;
+            // OnSnapshotReceived forwards this same object. Only publish accepted
+            // poses, including when a stale vessel snapshot short-circuits below.
+            DeckItemPoseDto[] incoming = snap.LiveItems;
+            snap.LiveItems = Array.Empty<DeckItemPoseDto>();
+            if (!IsReasonablePos(snap.RealPos) ||
                 !IsFinite(snap.Rot) ||
                 !IsFinite(snap.LinearVel) ||
                 !IsFinite(snap.AngularVel) ||
@@ -242,31 +249,25 @@ namespace SailwindCoop.WorldServer
                 vr.NeedsInitialDockMooring = false;
             }
 
-            if (snap.LiveItems != null)
+            if (incoming == null || incoming.Length == 0 ||
+                !Clusterer.CurrentBubbles.TryGetValue(vr.AssignedBubbleId, out ActiveBubble bubble) ||
+                !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
+                return;
+
+            var accepted = new List<DeckItemPoseDto>(incoming.Length);
+            foreach (DeckItemPoseDto live in incoming)
             {
-                for (int i = 0; i < snap.LiveItems.Length; i++)
-                {
-                    DeckItemPoseDto live = snap.LiveItems[i];
-                    if (!IsFinite(live.LocalPos) || !IsFinite(live.LocalRot))
-                        continue;
-                    if (Database.Items.TryGetValue(live.ItemId, out ItemRecord ir) &&
-                        ir.Placement != ItemPlacementKind.Tombstone &&
-                        ir.Placement != ItemPlacementKind.PlayerBelt &&
-                        ir.Placement != ItemPlacementKind.PlayerHand &&
-                        live.ItemRevision >= ir.ItemRevision)
-                    {
-                        if (ir.Placement == ItemPlacementKind.VesselDeck && ir.VesselId != Guid.Empty && ir.VesselId != vr.VesselId)
-                            continue;
-                        ir.Placement = ItemPlacementKind.VesselDeck;
-                        ir.VesselId = vr.VesselId;
-                        ir.LocalPos = live.LocalPos;
-                        ir.LocalRot = live.LocalRot;
-                        ir.SceneKey = "";
-                        ir.LastConfirmedSceneKey = "";
-                        ir.ItemRevision = live.ItemRevision;
-                    }
-                }
+                if (live == null || !IsFinite(live.LocalPos) || !IsFinite(live.LocalRot) ||
+                    !IsFinite(live.LinearVel) || !IsFinite(live.AngularVel) ||
+                    !Database.Items.TryGetValue(live.ItemId, out ItemRecord ir) ||
+                    !HandoverCoordinator.IsLooseDeckItem(ir, vr) || ir.PrefabIndex != live.PrefabIndex ||
+                    live.ItemRevision < ir.ItemRevision || !IsItemInBubbleScope(ir, bubble))
+                    continue;
+
+                ApplyDeckPose(ir, vr.VesselId, live.LocalPos, live.LocalRot, live.ItemRevision);
+                accepted.Add(live);
             }
+            snap.LiveItems = accepted.ToArray();
         }
 
         private void UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)

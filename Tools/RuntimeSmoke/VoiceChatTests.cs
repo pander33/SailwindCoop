@@ -9,8 +9,46 @@ namespace SailwindCoop.RuntimeSmoke
 {
     internal static class VoiceChatTests
     {
+        public static void TestAuditClearWatermark(Action<bool, string> assert)
+        {
+            var ring = new SpscFloatRing(255);
+            var samples = new float[256];
+            var output = new float[256];
+            // Cross the physical end of the array between requests, then preserve new samples.
+            ring.Write(samples, 0, 230);
+            ring.TrimTo(0);
+            ring.Write(samples, 0, 20);
+            ring.RequestClear();
+            ring.Write(samples, 0, 30);
+            ring.RequestClear();
+            samples[0] = 0.75f;
+            ring.Write(samples, 0, 1);
+            assert(ring.AvailableToRead == 1 && ring.Read(output, 0, 256) == 1 && output[0] == 0.75f,
+                "Wrapped clear keeps only samples after the latest watermark");
+
+            // Two publishers, one writer, no writes after the final request until both are done.
+            var other = new Thread(() =>
+            {
+                for (int i = 0; i < 2048; i++) ring.RequestClear();
+            });
+            other.Start();
+            for (int i = 0; i < 1024; i++)
+            {
+                ring.Write(samples, 0, 32);
+                ring.RequestClear();
+                ring.ConsumeClearIfRequested();
+            }
+            assert(other.Join(5000), "Concurrent clear publisher must finish");
+            ring.Write(samples, 0, 1);
+            assert(ring.Read(output, 0, output.Length) == 1 && output[0] == 0.75f,
+                "A delayed clear never rewinds the reader or drops a later sample");
+            ring.RequestClear();
+            assert(ring.ConsumeClearIfRequested() && !ring.ConsumeClearIfRequested(), "An empty-ring clear is consumed once");
+        }
+
         public static void Run(Action<string, Action> test, Action<bool, string> assert, string tempDir)
         {
+            test("Audio: concurrent clear across a wrapped sample boundary", () => TestAuditClearWatermark(assert));
             test("VoiceNative: loads native Opus + RNNoise win-x64 DLLs and runs codec + denoise frames", () =>
             {
                 VoiceNative.EnsureLoaded();

@@ -157,6 +157,7 @@ namespace SailwindCoop.Net
         {
             if (!ts.IsReply)
             {
+                if (Role != Role.Host) return;
                 // Responder: echo with our clock.
                 _outboundTimeSyncReply.ClientSendTick = ts.ClientSendTick;
                 _outboundTimeSyncReply.ServerTick = Clock.ServerTick;
@@ -164,16 +165,17 @@ namespace SailwindCoop.Net
             }
             else
             {
-                // Originator: complete the round trip.
+                if (!IsHostPeer(peer) || State != LinkState.Connected || ts.ClientSendTick <= 0) return;
+                // Accept each outstanding probe once, and only from this connection's host.
                 for (int i = 0; i < _pingProbeTicks.Length; i++)
                 {
                     if (_pingProbeTicks[i] == ts.ClientSendTick && !_pingProbeAcked[i])
                     {
                         _pingProbeAcked[i] = true;
-                        break;
+                        Clock.OnReply(ts.ClientSendTick, ts.ServerTick);
+                        return;
                     }
                 }
-                Clock.OnReply(ts.ClientSendTick, ts.ServerTick);
             }
         }
 

@@ -561,20 +561,62 @@ namespace SailwindCoop.WorldServer
                 if (item.Placement != ItemPlacementKind.PlayerHand || item.HolderPlayerId != playerId)
                     continue;
 
-                item.HolderPlayerId = Guid.Empty;
-                bool onValidVessel = item.LastConfirmedKind == SupportAnchorKind.Vessel &&
-                                     IsActiveWorldVessel(item.LastConfirmedVesselId);
-                item.Placement = onValidVessel
-                    ? ItemPlacementKind.VesselDeck
-                    : ItemPlacementKind.WorldShore;
-                item.VesselId = onValidVessel ? item.LastConfirmedVesselId : Guid.Empty;
-                item.SceneKey = item.LastConfirmedSceneKey ?? "";
-                item.LocalPos = item.LastConfirmedPos;
-                item.LocalRot = item.LastConfirmedRot;
+                RestoreHandPlacement(item);
                 item.ItemRevision++;
                 released.Add(item);
             }
             return released;
+        }
+
+        // A stored hull is absent from the exported world. Its canonical body-local pose
+        // is still useful for restoring the item, but must never become a shore position as-is.
+        private void RestoreHandPlacement(ItemRecord item)
+        {
+            Guid vesselId = Guid.Empty;
+            Vector3 pos = item.LastConfirmedPos;
+            Quaternion rot = WorldPortCatalog.NormalizeOrIdentity(item.LastConfirmedRot);
+            string scene = item.LastConfirmedSceneKey ?? "";
+            bool valid = WorldServerHost.IsReasonablePos(pos);
+            if (item.LastConfirmedKind == SupportAnchorKind.Vessel)
+            {
+                if (item.LastConfirmedVesselId == Guid.Empty ||
+                    !Vessels.TryGetValue(item.LastConfirmedVesselId, out var vessel) || vessel == null)
+                    valid = false;
+                else if (vessel.IsStored)
+                {
+                    Quaternion bodyRot = WorldPortCatalog.NormalizeOrIdentity(vessel.Rot);
+                    pos = vessel.RealPos + bodyRot * pos;
+                    rot = WorldPortCatalog.NormalizeOrIdentity(bodyRot * rot);
+                    scene = "";
+                    valid = valid && WorldServerHost.IsFinite(vessel.Rot) && WorldServerHost.IsReasonablePos(pos);
+                }
+                else if (valid)
+                    vesselId = vessel.VesselId;
+            }
+
+            if (!valid)
+            {
+                // A zero coordinate is a valid location; use the support kind, never a zero sentinel.
+                pos = DefaultSpawnPos;
+                rot = WorldPortCatalog.NormalizeOrIdentity(DefaultSpawnRot);
+                scene = "";
+                if (Players.TryGetValue(item.HolderPlayerId, out var player) && player != null &&
+                    player.SupportKind == SupportAnchorKind.Shore && WorldServerHost.IsReasonablePos(player.SupportPos))
+                {
+                    pos = player.SupportPos;
+                    rot = WorldPortCatalog.NormalizeOrIdentity(player.SupportRot);
+                }
+            }
+
+            item.HolderPlayerId = Guid.Empty;
+            item.SlotKey = 0;
+            item.ParentItemId = 0u;
+            item.Placement = vesselId == Guid.Empty ? ItemPlacementKind.WorldShore : ItemPlacementKind.VesselDeck;
+            item.VesselId = item.LastConfirmedVesselId = vesselId;
+            item.LastConfirmedKind = vesselId == Guid.Empty ? SupportAnchorKind.Shore : SupportAnchorKind.Vessel;
+            item.SceneKey = item.LastConfirmedSceneKey = scene;
+            item.LocalPos = item.LastConfirmedPos = pos;
+            item.LocalRot = item.LastConfirmedRot = rot;
         }
 
         public bool IsItemAttachedToVessel(ItemRecord item, Guid vesselId)
@@ -711,24 +753,16 @@ namespace SailwindCoop.WorldServer
                 if (IsItemAnchoredToStoredVessel(item)) continue;
                 if (item.Placement == ItemPlacementKind.PlayerHand)
                 {
-                    if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
+                    // Export names an owner for player metadata, but never resumes a live hand.
+                    if (fullWorldExport)
+                    {
+                        ItemRecord restored = item.Clone();
+                        RestoreHandPlacement(restored);
+                        localItems.Add(restored);
+                    }
+                    else if (playerId != Guid.Empty && item.HolderPlayerId == playerId)
                     {
                         localItems.Add(item);
-                    }
-                    else if (fullWorldExport)
-                    {
-                        bool onLastVessel = item.LastConfirmedKind == SupportAnchorKind.Vessel &&
-                                            IsActiveWorldVessel(item.LastConfirmedVesselId);
-                        ItemRecord restored = item.Clone();
-                        restored.Placement = onLastVessel ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore;
-                        restored.VesselId = onLastVessel ? item.LastConfirmedVesselId : Guid.Empty;
-                        restored.ParentItemId = 0u;
-                        restored.HolderPlayerId = Guid.Empty;
-                        restored.SlotKey = 0;
-                        restored.SceneKey = item.LastConfirmedSceneKey ?? "";
-                        restored.LocalPos = item.LastConfirmedPos;
-                        restored.LocalRot = item.LastConfirmedRot;
-                        localItems.Add(restored);
                     }
                     continue;
                 }

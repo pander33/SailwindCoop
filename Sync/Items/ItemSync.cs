@@ -104,7 +104,6 @@ namespace SailwindCoop.Sync
             public float HostMovingUntil; // host: keeps knockdown watch alive across ThrowItemAfterDelay / release
             public int InventorySlot = -1;
             public bool DropWithoutProxyVelocity;
-            public bool ForceWorldPoseUntilDrop;
             public bool PendingDrop;
             public CoordFrame PendingDropFrame;
             public ushort PendingDropBoatIndex;

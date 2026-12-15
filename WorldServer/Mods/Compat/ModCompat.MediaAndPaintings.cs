@@ -32,6 +32,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (_paintings.Count >= MaxEntriesPerMap && !_paintings.ContainsKey(msg.InstanceId))
                     return false;
+                RemovePendingPainting(msg.InstanceId);
                 _paintings[msg.InstanceId] = ClonePaintingState(msg);
                 SavePaintings();
                 Broadcast(transport, peers, sender.NetId, ModFeatures.CustomPaintings, msg);
@@ -47,31 +48,132 @@ namespace SailwindCoop.WorldServer
                 TouchPaintingImageLru(hex);
                 if (_paintings.Count >= MaxEntriesPerMap && !_paintings.ContainsKey(msg.InstanceId))
                     return false;
+                RemovePendingPainting(msg.InstanceId);
                 _paintings[msg.InstanceId] = ClonePaintingState(msg);
                 SavePaintings();
                 Broadcast(transport, peers, sender.NetId, ModFeatures.CustomPaintings, msg);
                 return true;
             }
 
-            if (!_pendingPaintingsByHash.TryGetValue(hex, out Dictionary<int, PendingPaintingEntry> pendingMap))
-            {
-                if (_pendingPaintingsByHash.Count >= MaxEntriesPerMap)
-                    return false;
-                pendingMap = new Dictionary<int, PendingPaintingEntry>();
-                _pendingPaintingsByHash[hex] = pendingMap;
-            }
-            pendingMap[msg.InstanceId] = new PendingPaintingEntry
+            SweepPendingPaintings(transport);
+            bool alreadyPending = _pendingPaintingHashById.TryGetValue(msg.InstanceId, out string previousHash);
+            if (!alreadyPending && _pendingPaintingHashById.Count >= MaxEntriesPerMap)
+                return false;
+            _pendingPaintingsByHash.TryGetValue(hex, out PendingPaintingGroup group);
+            if (group != null && group.Entries.Count >= MaxPendingPaintingsPerHash && !group.Entries.ContainsKey(msg.InstanceId))
+                return false;
+
+            // One pending state per object. A delayed image must not undo newer changes.
+            if (alreadyPending && previousHash != hex) RemovePendingPainting(msg.InstanceId);
+            if (group == null)
+                _pendingPaintingsByHash[hex] = group = new PendingPaintingGroup();
+            long now = _paintingClockSeconds();
+            // Repeated snapshots must not keep an exhausted request alive indefinitely.
+            long expiresAt = group.Entries.TryGetValue(msg.InstanceId, out PendingPaintingEntry previous)
+                ? previous.ExpiresAt : now + PendingPaintingLifetimeSeconds;
+            group.Entries[msg.InstanceId] = new PendingPaintingEntry
             {
                 State = ClonePaintingState(msg),
                 SourceNetId = sender.NetId,
+                SourceSessionId = sender.SessionId,
+                ExpiresAt = expiresAt,
             };
-
-            if (!_inboundPaintingTransfers.ContainsKey(hex) && transport != null && sender.SessionId != 0u)
-            {
-                transport.SendToPeer(sender.SessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered,
-                    new PaintingImageRequestMsg { ImageHash = (byte[])msg.ImageHash.Clone() });
-            }
+            _pendingPaintingHashById[msg.InstanceId] = hex;
+            RequestPendingImage(group, transport, now);
             return true;
+        }
+
+        private static long MonotonicPaintingClockSeconds()
+            => System.Diagnostics.Stopwatch.GetTimestamp() / System.Diagnostics.Stopwatch.Frequency;
+
+        private void StopPendingImage(string hex, PendingPaintingGroup group)
+        {
+            _inboundPaintingTransfers.Remove(hex);
+            if (group.RequestedFromSessionId == 0u) return;
+            group.RequestedFromNetId = 0u;
+            group.RequestedFromSessionId = 0u;
+            _activePaintingRequests--;
+        }
+
+        private void RemovePendingPainting(int instanceId)
+        {
+            if (!_pendingPaintingHashById.TryGetValue(instanceId, out string hex)) return;
+            _pendingPaintingHashById.Remove(instanceId);
+            var group = _pendingPaintingsByHash[hex];
+            group.Entries.Remove(instanceId);
+            if (group.Entries.Count != 0) return;
+            _pendingPaintingsByHash.Remove(hex);
+            StopPendingImage(hex, group);
+        }
+
+        private void RequestPendingImage(PendingPaintingGroup group, IWorldServerTransport transport, long now)
+        {
+            if (transport == null || group.RequestedFromSessionId != 0u || group.RetryAfter > now ||
+                group.Requests >= MaxPaintingRequestsPerGroup || _activePaintingRequests >= MaxConcurrentInboundPaintings)
+                return;
+
+            // Prefer a source not tried yet; after that, rotate to the least-tried live source.
+            PendingPaintingEntry source = null;
+            int attempts = MaxPaintingRequestsPerSource;
+            foreach (var entry in group.Entries.Values)
+            {
+                if (entry.ExpiresAt <= now || entry.SourceSessionId == 0u) continue;
+                group.AttemptsBySession.TryGetValue(entry.SourceSessionId, out int tried);
+                if (tried >= attempts) continue;
+                source = entry;
+                attempts = tried;
+                if (attempts == 0) break;
+            }
+            if (source == null) return;
+
+            group.AttemptsBySession[source.SourceSessionId] = attempts + 1;
+            group.RequestedFromNetId = source.SourceNetId;
+            group.RequestedFromSessionId = source.SourceSessionId;
+            group.RetryAfter = now + PaintingRequestTimeoutSeconds;
+            group.Requests++;
+            _activePaintingRequests++;
+            transport.SendToPeer(source.SourceSessionId, PeerExt.FileTransferChannel, DeliveryMethod.ReliableOrdered,
+                new PaintingImageRequestMsg { ImageHash = (byte[])source.State.ImageHash.Clone() });
+        }
+
+        private void SweepPendingPaintings(IWorldServerTransport transport, uint disconnected = 0)
+        {
+            if (_pendingPaintingsByHash.Count == 0) return;
+            long now = _paintingClockSeconds();
+            if (disconnected == 0 && now < _nextPaintingSweep) return;
+            _nextPaintingSweep = now + 1;
+            List<int> expired = null;
+            foreach (var group in _pendingPaintingsByHash.Values)
+                foreach (var item in group.Entries)
+                    if (item.Value.ExpiresAt <= now || (disconnected != 0 && item.Value.SourceNetId == disconnected))
+                    {
+                        if (expired == null) expired = new List<int>();
+                        expired.Add(item.Key);
+                    }
+            if (expired != null)
+                foreach (int id in expired) RemovePendingPainting(id);
+
+            foreach (var pair in _pendingPaintingsByHash)
+            {
+                var group = pair.Value;
+                if (group.RequestedFromSessionId == 0u) continue;
+                bool sourceLeft = disconnected != 0 && group.RequestedFromNetId == disconnected;
+                if (!sourceLeft && group.RetryAfter > now) continue;
+                StopPendingImage(pair.Key, group);
+                if (sourceLeft) group.RetryAfter = now;
+            }
+
+            // Give waiting images a first opportunity before retrying previously requested images.
+            if (transport == null) return;
+            for (int pass = 0; pass < 2 && _activePaintingRequests < MaxConcurrentInboundPaintings; pass++)
+            {
+                foreach (var group in _pendingPaintingsByHash.Values)
+                {
+                    if ((group.Requests == 0) != (pass == 0)) continue;
+                    RequestPendingImage(group, transport, now);
+                    if (_activePaintingRequests >= MaxConcurrentInboundPaintings) break;
+                }
+            }
         }
 
         private bool HandlePaintingImageRequest(PaintingImageRequestMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport)
@@ -127,40 +229,42 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
 
+            long now = _paintingClockSeconds();
+            if (!_pendingPaintingsByHash.TryGetValue(hex, out PendingPaintingGroup pending) ||
+                pending.RequestedFromSessionId == 0u || pending.RequestedFromSessionId != sender.SessionId ||
+                pending.RequestedFromNetId != sender.NetId || pending.RetryAfter <= now)
+                return false;
+
             if (!_inboundPaintingTransfers.TryGetValue(hex, out InboundPaintingTransfer transfer))
             {
-                if (_inboundPaintingTransfers.Count >= MaxConcurrentInboundPaintings)
-                    EvictOldestInboundPaintingTransfer();
                 transfer = new InboundPaintingTransfer
                 {
-                    Hex = hex,
                     Format = msg.Format,
                     TotalBytes = msg.TotalBytes,
                     ChunkCount = msg.ChunkCount,
                     Buffer = new byte[msg.TotalBytes],
                     Received = new bool[msg.ChunkCount],
-                    Sequence = ++_paintingTransferSeq,
                 };
                 _inboundPaintingTransfers[hex] = transfer;
             }
             else if (transfer.TotalBytes != msg.TotalBytes || transfer.ChunkCount != msg.ChunkCount || transfer.Format != msg.Format)
             {
-                _inboundPaintingTransfers.Remove(hex);
+                StopPendingImage(hex, pending);
                 return false;
             }
 
-            transfer.Sequence = ++_paintingTransferSeq;
             if (!transfer.Received[msg.ChunkIndex])
             {
                 transfer.Received[msg.ChunkIndex] = true;
                 Buffer.BlockCopy(msg.Data, 0, transfer.Buffer, offset, expectedLen);
                 transfer.ReceivedCount++;
+                pending.RetryAfter = now + PaintingRequestTimeoutSeconds;
             }
 
             if (transfer.ReceivedCount < transfer.ChunkCount)
                 return true;
 
-            _inboundPaintingTransfers.Remove(hex);
+            StopPendingImage(hex, pending);
             byte[] actualHash = ComputeSha256(transfer.Buffer);
             if (!HashesEqual(actualHash, msg.ImageHash))
                 return false;
@@ -178,12 +282,16 @@ namespace SailwindCoop.WorldServer
 
         private void PromotePendingPaintings(string hex, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!_pendingPaintingsByHash.TryGetValue(hex, out Dictionary<int, PendingPaintingEntry> pendingMap))
+            if (!_pendingPaintingsByHash.TryGetValue(hex, out PendingPaintingGroup group))
                 return;
             _pendingPaintingsByHash.Remove(hex);
+            StopPendingImage(hex, group);
             bool any = false;
-            foreach (var kv in pendingMap)
+            long now = _paintingClockSeconds();
+            foreach (var kv in group.Entries)
             {
+                _pendingPaintingHashById.Remove(kv.Key);
+                if (kv.Value.ExpiresAt <= now) continue;
                 if (_paintings.Count >= MaxEntriesPerMap && !_paintings.ContainsKey(kv.Key))
                     continue;
                 _paintings[kv.Key] = kv.Value.State;
@@ -238,20 +346,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void EvictOldestInboundPaintingTransfer()
-        {
-            string oldestKey = null;
-            long oldestSeq = long.MaxValue;
-            foreach (var kv in _inboundPaintingTransfers)
-            {
-                if (kv.Value.Sequence < oldestSeq)
-                {
-                    oldestSeq = kv.Value.Sequence;
-                    oldestKey = kv.Key;
-                }
-            }
-            if (oldestKey != null) _inboundPaintingTransfers.Remove(oldestKey);
-        }
+
 
         private static byte[] ComputeSha256(byte[] data)
         {

@@ -150,8 +150,17 @@ namespace SailwindCoop.Sync
         }
         private static System.Collections.IEnumerator StayAtPier() { yield break; }
 
-        private static void PreCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.BeforeCancel(__instance), Report);
-        private static void PostCancel(Shipyard __instance) => PatchGuard.Run(() => ShipyardSync.Instance?.AfterCancel(__instance), Report);
+        private static void PreCancel(Shipyard __instance, out Action __state)
+        {
+            Action complete = null;
+            PatchGuard.Run(() => complete = ShipyardSync.Instance?.BeforeCancel(__instance), Report);
+            __state = complete;
+        }
+        private static void PostCancel(Shipyard __instance, Action __state)
+        {
+            if (__state != null) PatchGuard.Run(__state, Report);
+            PatchGuard.Run(() => ShipyardSync.Instance?.AfterCancel(__instance), Report);
+        }
         private static void PostExit(Shipyard __instance) => PatchGuard.Run(() => {
             if (__instance.GetCurrentBoat() == null) ShipyardSync.Instance?.EndPreview(__instance);
         }, Report);

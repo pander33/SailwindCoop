@@ -48,47 +48,47 @@ namespace SailwindCoop.ModApi
             if (receipt == null || receipt.ClientRequestGuid == Guid.Empty)
                 return false;
 
-            PendingTxEntry pending;
             lock (Sync)
             {
-                if (!PendingTransactions.TryGetValue(receipt.ClientRequestGuid, out pending))
+                if (!PendingTransactions.TryTake(receipt.ClientRequestGuid, out PendingTxEntry pending))
                     return false;
-                PendingTransactions.Remove(receipt.ClientRequestGuid);
-            }
 
-            if (pending.Callback == null)
-                return true;
-
-            var status = Enum.IsDefined(typeof(OperationReceiptStatus), receipt.Status)
-                ? (OperationReceiptStatus)receipt.Status
-                : OperationReceiptStatus.Rejected;
-            uint[] revs = Array.Empty<uint>();
-            string err = "";
-            if (status == OperationReceiptStatus.Applied ||
-                status == OperationReceiptStatus.DuplicateCached ||
-                status == OperationReceiptStatus.Conflict)
-            {
-                revs = ModStateStore.DecodeTransactionResultPayload(receipt.ResultPayload);
-                if (status == OperationReceiptStatus.Conflict)
-                    err = "CAS revision conflict.";
-            }
-            else if (receipt.ResultPayload != null && receipt.ResultPayload.Length > 0)
-            {
-                err = Encoding.UTF8.GetString(receipt.ResultPayload);
-            }
-
-            var res = new ModTransactionResult(receipt.ClientRequestGuid, receipt.OperationId, status, revs, err);
-            lock (Sync)
-            {
-                QueuedCallbacks.Enqueue(new QueuedCallback
+                var status = Enum.IsDefined(typeof(OperationReceiptStatus), receipt.Status)
+                    ? (OperationReceiptStatus)receipt.Status
+                    : OperationReceiptStatus.Rejected;
+                uint[] revs = Array.Empty<uint>();
+                string err = "";
+                if (status == OperationReceiptStatus.Applied ||
+                    status == OperationReceiptStatus.DuplicateCached ||
+                    status == OperationReceiptStatus.Conflict)
                 {
-                    TargetMod = pending.Mod,
-                    Site = "TransactionReceipt",
-                    Invoke = () => pending.Callback(res),
-                });
+                    revs = ModStateStore.DecodeTransactionResultPayload(receipt.ResultPayload);
+                    if (status == OperationReceiptStatus.Conflict)
+                        err = "CAS revision conflict.";
+                }
+                else if (receipt.ResultPayload != null && receipt.ResultPayload.Length > 0)
+                {
+                    err = Encoding.UTF8.GetString(receipt.ResultPayload);
+                }
+
+                QueuedCallbacks.Enqueue(MakeTransactionCompletion(pending,
+                    new ModTransactionResult(receipt.ClientRequestGuid, receipt.OperationId, status, revs, err)));
+                return true;
             }
-            return true;
         }
+
+        private static QueuedCallback MakeTransactionCompletion(PendingTxEntry pending, ModTransactionResult result)
+            => new QueuedCallback
+            {
+                TargetMod = pending.Mod,
+                Site = "TransactionReceipt",
+                IsTransactionCompletion = true,
+                Invoke = () => pending.Callback(result),
+            };
+
+        private static QueuedCallback MakeMissingReceiptCompletion(KeyValuePair<Guid, PendingTxEntry> entry, string error)
+            => MakeTransactionCompletion(entry.Value,
+                new ModTransactionResult(entry.Key, 0UL, OperationReceiptStatus.Rejected, Array.Empty<uint>(), error));
 
         private static void OnReliablePacket(ModPacketReliableMsg msg, NetPeer fromPeer)
         {
@@ -98,7 +98,8 @@ namespace SailwindCoop.ModApi
             if (coop != null && coop.Net != null && coop.Net.Role == Role.Host && (coop.Dedicated == null || !coop.Dedicated.IsActive))
             {
                 uint senderNet = fromPeer != null ? coop.Net.PlayerNetIdForPeer(fromPeer) : 1u;
-                if (senderNet != 0u && senderNet != 1u)
+                if (fromPeer != null && (senderNet == 0u || senderNet == 1u)) return;
+                if (senderNet != 1u)
                 {
                     uint explicitTarget = msg.PeerNetId;
                     msg.PeerNetId = senderNet;
@@ -123,9 +124,10 @@ namespace SailwindCoop.ModApi
                 reliable: true,
                 auth != null && auth.HasBubbleAssignment ? auth.ActiveBubbleId : 0u,
                 msg.BubbleEpoch);
-            byte[] copy = (byte[])(msg.Payload ?? Array.Empty<byte>()).Clone();
             lock (Sync)
             {
+                if (!DataCallbackBudget.TryReserve(msg.Payload?.Length ?? 0)) return;
+                byte[] copy = (byte[])(msg.Payload ?? Array.Empty<byte>()).Clone();
                 QueuedCallbacks.Enqueue(new QueuedCallback
                 {
                     TargetMod = handle,
@@ -143,7 +145,8 @@ namespace SailwindCoop.ModApi
             if (coop != null && coop.Net != null && coop.Net.Role == Role.Host && (coop.Dedicated == null || !coop.Dedicated.IsActive))
             {
                 uint senderNet = fromPeer != null ? coop.Net.PlayerNetIdForPeer(fromPeer) : 1u;
-                if (senderNet != 0u && senderNet != 1u)
+                if (fromPeer != null && (senderNet == 0u || senderNet == 1u)) return;
+                if (senderNet != 1u)
                 {
                     uint explicitTarget = msg.PeerNetId;
                     msg.PeerNetId = senderNet;
@@ -168,9 +171,10 @@ namespace SailwindCoop.ModApi
                 reliable: false,
                 auth != null && auth.HasBubbleAssignment ? auth.ActiveBubbleId : 0u,
                 auth != null && auth.HasBubbleAssignment ? auth.ActiveBubbleEpoch : 0u);
-            byte[] copy = (byte[])(msg.Payload ?? Array.Empty<byte>()).Clone();
             lock (Sync)
             {
+                if (!DataCallbackBudget.TryReserve(msg.Payload?.Length ?? 0)) return;
+                byte[] copy = (byte[])(msg.Payload ?? Array.Empty<byte>()).Clone();
                 QueuedCallbacks.Enqueue(new QueuedCallback
                 {
                     TargetMod = handle,
@@ -187,19 +191,44 @@ namespace SailwindCoop.ModApi
                 return;
 
             uint senderNet = coop.Net.PlayerNetIdForPeer(fromPeer);
-            if (senderNet == 0u) return;
+            if (senderNet == 0u || msg == null) return;
 
             ModStateStore store;
             Guid playerId;
             ModRegistrationRecord[] senderMods;
+            bool admitted;
+            bool sendRejection;
             lock (Sync)
             {
                 store = _p2pHostStore;
-                if (store == null || !P2PRemotePeers.TryGetValue(senderNet, out P2PRemotePeerInfo info))
+                if (store == null || !P2PRemotePeers.TryGetValue(senderNet, out P2PRemotePeerInfo info) ||
+                    P2PSchemaLocked(senderNet, msg.ModId) == 0)
                     return;
+                long now = FallbackClock.ElapsedMilliseconds;
+                admitted = AdmitStateWriteLocked(info, msg, now);
+                // At most one extra receipt per second per peer. Immediate writes have no
+                // request callback; further rejections complete by the client's deadline.
+                sendRejection = !admitted && info.PlayerId != Guid.Empty &&
+                    msg.WriteMode == ModStateWriteMode.DurableWalTransaction &&
+                    msg.ClientRequestGuid != Guid.Empty &&
+                    info.StateWriteRejections.TryConsume(now, 1, 1, 1, 1);
                 playerId = info.PlayerId;
                 senderMods = info.Mods;
-                EnsureP2PHostVesselsLocked();
+                if (admitted) EnsureP2PHostVesselsLocked();
+            }
+
+            if (!admitted)
+            {
+                if (sendRejection && fromPeer != null)
+                {
+                    fromPeer.Send(new OperationReceiptMsg
+                    {
+                        ClientRequestGuid = msg.ClientRequestGuid,
+                        Status = (byte)OperationReceiptStatus.Rejected,
+                        ResultPayload = Encoding.UTF8.GetBytes("ModStateWrite rate limit exceeded."),
+                    }, DeliveryMethod.ReliableOrdered);
+                }
+                return;
             }
 
             bool ok = store.ApplyClientWrite(
@@ -345,7 +374,8 @@ namespace SailwindCoop.ModApi
             if (coop != null && coop.Net != null && coop.Net.Role == Role.Host && (coop.Dedicated == null || !coop.Dedicated.IsActive))
             {
                 uint senderNet = fromPeer != null ? coop.Net.PlayerNetIdForPeer(fromPeer) : 1u;
-                if (senderNet != 0u && senderNet != 1u)
+                if (fromPeer != null && (senderNet == 0u || senderNet == 1u)) return;
+                if (senderNet != 1u)
                 {
                     RelayP2PStreamChunk(chunk, senderNet);
                     return;
@@ -361,12 +391,10 @@ namespace SailwindCoop.ModApi
             {
                 lock (Sync)
                 {
-                    if (InboundStreams.TryGetValue(key, out InboundStreamBuffer ab))
-                    {
-                        ab.Buffer?.Dispose();
-                        InboundStreams.Remove(key);
-                    }
-                    if (OutboundStreams.TryGetValue(chunk.StreamId, out OutboundStreamRecord ob))
+                    if (InboundStreams.TryGetValue(key, out InboundStreamBuffer ab) && ab.ModId == chunk.ModId)
+                        DropStreamLocked(InboundStreams, key);
+                    if (OutboundStreams.TryGetValue(chunk.StreamId, out OutboundStreamRecord ob) &&
+                        ob.ModId == chunk.ModId && (ob.TargetNetId == chunk.PeerNetId || chunk.PeerNetId == 1u))
                         ob.Aborted = true;
                 }
                 return;
@@ -374,20 +402,17 @@ namespace SailwindCoop.ModApi
 
             if (chunk.Stage == ModStreamStage.Begin)
             {
-                if (!ModStreamInspector.ValidateBeginPayload(chunk.MediaKind, chunk.Data, chunk.TotalBytes, chunk.HeaderSha256, out _))
-                    return;
-
-                var ms = new MemoryStream((int)Math.Min(chunk.TotalBytes, ModStreamInspector.MaxStreamTotalBytes));
-                if (chunk.Data != null && chunk.Data.Length > 0)
-                    ms.Write(chunk.Data, 0, chunk.Data.Length);
-
                 lock (Sync)
                 {
-                    if (InboundStreams.ContainsKey(key))
-                    {
-                        ms.Dispose();
+                    if (InboundStreams.ContainsKey(key) ||
+                        !HandlesById.TryGetValue(chunk.ModId, out ModHandle owner) ||
+                        !owner.StreamHandlers.ContainsKey(chunk.MediaKind) ||
+                        !CanOpenStreamLocked(chunk.PeerNetId, chunk.TotalBytes, InboundStreams) ||
+                        !ModStreamInspector.ValidateBeginPayload(chunk.MediaKind, chunk.Data, chunk.TotalBytes, chunk.HeaderSha256, out _))
                         return;
-                    }
+
+                    var ms = new MemoryStream(chunk.Data.Length);
+                    ms.Write(chunk.Data, 0, chunk.Data.Length);
                     InboundStreams[key] = new InboundStreamBuffer
                     {
                         ModId = chunk.ModId,
@@ -442,7 +467,8 @@ namespace SailwindCoop.ModApi
                 lock (Sync)
                 {
                     InboundStreams.Remove(key);
-                    if (chunk.ModId == existing.ModId && existing.Buffer != null && existing.Buffer.Length == existing.TotalBytes)
+                    if (chunk.ModId == existing.ModId && existing.Buffer != null && existing.Buffer.Length == existing.TotalBytes &&
+                        DataCallbackBudget.CanReserve(existing.TotalBytes))
                     {
                         fullData = existing.Buffer.ToArray();
                     }
@@ -468,6 +494,7 @@ namespace SailwindCoop.ModApi
                 var ctx = new ModStreamReceivedContext(senderNetId, streamId, kind, fullData);
                 lock (Sync)
                 {
+                    if (!DataCallbackBudget.TryReserve(fullData.Length)) return;
                     QueuedCallbacks.Enqueue(new QueuedCallback
                     {
                         TargetMod = targetHandle,

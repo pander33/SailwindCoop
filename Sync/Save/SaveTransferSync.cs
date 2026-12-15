@@ -903,7 +903,7 @@ namespace SailwindCoop.Sync
                     {
                         try
                         {
-                            AtomicSaveFile.Commit(stagedPath, path, PreserveSlotBackup(path));
+                            AtomicSaveFile.Commit(stagedPath, path, AtomicSaveFile.PreserveSlotBackup(path));
                             Plugin.Logger.LogInfo("[SaveTransfer] Verified host world written to slot " + slot + ": " + path);
                         }
                         catch (Exception e)
@@ -925,14 +925,8 @@ namespace SailwindCoop.Sync
                     _hostLoadSlot = -1;
                     _loadPending = false;
                     _stagedLoadPath = null;
-                    _savedSlotTarget = -1;
-                    _savedSlotHadFlag = false;
                     if (DiscardLoadedWorld || (!GameState.currentlyLoading && !GameState.playing))
-                    {
-                        SaveSlots.currentSlot = previousSlot;
-                        if (hadSlotFlag && SaveSlots.slotsActive != null && slot >= 0 && slot < SaveSlots.slotsActive.Length)
-                            SaveSlots.slotsActive[slot] = previousSlotActive;
-                    }
+                        RestoreGuestSlot();
                 }
             }
 
@@ -960,10 +954,16 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static bool PreserveSlotBackup(string path)
+        // A transport reset can be followed by an in-place reconnect. Keep the guest
+        // slot selected until the copy is discarded or the game leaves that world.
+        internal void RestoreGuestSlot()
         {
-            if (!File.Exists(path)) return false;
-            return !AtomicSaveFile.LooksLikeValidSaveFile(path);
+            if (_savedSlotTarget < 0) return;
+            SaveSlots.currentSlot = _savedSlot;
+            if (_savedSlotHadFlag && SaveSlots.slotsActive != null && _savedSlotTarget < SaveSlots.slotsActive.Length)
+                SaveSlots.slotsActive[_savedSlotTarget] = _savedSlotWasActive;
+            _savedSlotTarget = -1;
+            _savedSlotHadFlag = false;
         }
 
         private static void RemoveStagedWorld(string path)
@@ -998,17 +998,8 @@ namespace SailwindCoop.Sync
             if (!GameState.currentlyLoading)
             {
                 _routineGen++;
-                if (_savedSlotTarget >= 0)
-                {
-                    if (!GameState.playing)
-                    {
-                        SaveSlots.currentSlot = _savedSlot;
-                        if (_savedSlotHadFlag && SaveSlots.slotsActive != null && _savedSlotTarget < SaveSlots.slotsActive.Length)
-                            SaveSlots.slotsActive[_savedSlotTarget] = _savedSlotWasActive;
-                    }
-                    _savedSlotTarget = -1;
-                    _savedSlotHadFlag = false;
-                }
+                if (!GameState.playing)
+                    RestoreGuestSlot();
                 TerraIncognitaCompat.EndGuestLoad();
                 _hostLoadSlot = -1;
                 _loadPending = false;

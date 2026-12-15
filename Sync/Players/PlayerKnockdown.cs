@@ -44,6 +44,7 @@ namespace SailwindCoop.Sync
         private readonly HashSet<GoPointer> _releasedPointers = new HashSet<GoPointer>();
 
         private GameObject _body;
+        private PhysicMaterial _bodyMaterial;
         private Quaternion _bodyRot0;
         private Vector3 _startLocal, _placedLocal;
 
@@ -62,6 +63,7 @@ namespace SailwindCoop.Sync
         {
             PutBack(_movedCamera);   // a camera that was culled and never drawn
             if (_body != null) { TickDown(); return; }
+            if (_bodyMaterial != null) ReleaseBodyMaterial(); // body disappeared with its parent
             var coop = CoopBehaviour.Instance;
             Transform player = coop?.Players?.LocalPlayer;
             if (!Enabled || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing ||
@@ -175,6 +177,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             if (_body != null) GetUp(place: true);
+            else ReleaseBodyMaterial();
             _tracks.Clear(); _held = null; _released = null;
             _suppressedItem = null; _suppressedUntil = 0f; _suppressedFrame = -1;
             PutBack(_movedCamera);
@@ -250,11 +253,12 @@ namespace SailwindCoop.Sync
                 body.localScale = ctrl.localScale;
                 var capsule = _body.AddComponent<CapsuleCollider>();
                 capsule.center = cc.center; capsule.height = cc.height; capsule.radius = cc.radius; capsule.direction = 1;
-                capsule.material = new PhysicMaterial("CoopKnockedBody")
+                _bodyMaterial = new PhysicMaterial("CoopKnockedBody")
                 {
                     dynamicFriction = .6f, staticFriction = .7f, bounciness = 0f,
                     frictionCombine = PhysicMaterialCombine.Average, bounceCombine = PhysicMaterialCombine.Minimum,
                 };
+                capsule.sharedMaterial = _bodyMaterial;
                 // Unity refuses (and logs) an ignore pair with a switched-off collider; the controller itself is off.
                 foreach (var own in ctrl.GetComponentsInChildren<Collider>())
                     if (own.enabled) Physics.IgnoreCollision(capsule, own);
@@ -344,6 +348,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.ReportError("[Knockdown] could not stand the player up", e.Message, ref _report); }
             if (_body != null) UnityEngine.Object.Destroy(_body);
             _body = null;
+            ReleaseBodyMaterial();
             _immuneUntil = Time.time + ImmuneSeconds;
             _releasedPointers.Clear();
             try
@@ -355,6 +360,12 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Knockdown] could not give control back", e.Message, ref _report); }
             Plugin.Logger.LogInfo("[Knockdown] up");
+        }
+
+        private void ReleaseBodyMaterial()
+        {
+            if (_bodyMaterial != null) UnityEngine.Object.Destroy(_bodyMaterial);
+            _bodyMaterial = null;
         }
 
         /// <summary>Something of the game or the session holds the player's control: a bed, a sleep, a

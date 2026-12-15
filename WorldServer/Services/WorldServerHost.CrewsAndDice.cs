@@ -249,7 +249,8 @@ namespace SailwindCoop.WorldServer
 
         private void EnqueueEconomyReceiptToLoadingPeers(uint excludeSessionId, OperationReceiptMsg receipt)
         {
-            foreach (var s in _sessionsById.Values)
+            // EnqueueCatchUp may disconnect a loading peer and mutate _sessionsById on Mono.
+            foreach (var s in new List<WorldClientSession>(_sessionsById.Values))
             {
                 if (s.SessionId != excludeSessionId && s.Stage == PeerJoinStage.LoadingBootstrap)
                     EnqueueCatchUp(s, PeerExt.MarketChannel, receipt);

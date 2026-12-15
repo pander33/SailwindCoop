@@ -54,10 +54,13 @@ namespace SailwindCoop.WorldServer
             public uint Revision;
             public bool StakesPaid;
             public long AnchorClockMs;
+            public long? OwnerLeftUtcMs;
             public readonly string ClockEpoch = Guid.NewGuid().ToString("N");
             public readonly DiceGame Game = new DiceGame();
         }
 
+        // Keep a disconnected owner's table briefly for reconnect, then reclaim idle tables.
+        private const long OwnerReconnectGraceMs = 60000;
         private readonly object _diceLock = new object();
         internal bool HasTableOn(ushort boat)
         {
@@ -172,15 +175,25 @@ namespace SailwindCoop.WorldServer
                 TableSession table;
                 if (req.Action == DiceAction.Place)
                 {
+                    // Decide admission before changing the old table or refunding its stakes.
+                    // Even all bubbles merged must fit into the single wire baseline.
+                    uint tid = req.TableId;
+                    if (tid != 0 && (_tables.ContainsKey(tid) || _removedTableIds.Contains(tid)))
+                        return false;
                     TableSession oldOwned = null;
+                    int inBubble = 0, active = 0;
                     foreach (var existing in _tables.Values)
                     {
                         if (existing.OwnerPlayerId == playerId)
-                        {
                             oldOwned = existing;
-                            break;
+                        else if (existing.Game.Phase != DicePhase.Removed)
+                        {
+                            active++;
+                            if (existing.BubbleId == bubbleId) inBubble++;
                         }
                     }
+                    if (active >= byte.MaxValue || inBubble >= DiceTablePlace.MaxTables)
+                        return false;
                     if (oldOwned != null)
                     {
                         if (DiceGame.InProgress(oldOwned.Game.Phase))
@@ -198,7 +211,6 @@ namespace SailwindCoop.WorldServer
                         _removedTableIds.Add(oldOwned.TableId);
                     }
 
-                    uint tid = req.TableId;
                     if (tid == 0)
                     {
                         do
@@ -207,10 +219,6 @@ namespace SailwindCoop.WorldServer
                             if (_nextTableId == 0) _nextTableId = 1;
                         }
                         while (tid == 0 || _tables.ContainsKey(tid) || _removedTableIds.Contains(tid));
-                    }
-                    else
-                    {
-                        _removedTableIds.Remove(tid);
                     }
 
                     table = new TableSession
@@ -237,25 +245,7 @@ namespace SailwindCoop.WorldServer
                 if (req.TableId == 0)
                     return false;
 
-                if (!_tables.TryGetValue(req.TableId, out table))
-                {
-                    if (req.Action != DiceAction.Join || _removedTableIds.Contains(req.TableId))
-                        return false;
-
-                    table = new TableSession
-                    {
-                        TableId = req.TableId,
-                        BubbleId = bubbleId,
-                        BoatIndex = req.BoatIndex,
-                        OwnerPlayerId = playerId,
-                        OwnerNetId = playerNetId,
-                        AnchorClockMs = clockMs,
-                    };
-                    table.Game.Phase = DicePhase.Lobby;
-                    table.Game.PresentationAtMs = 0L;
-                    _tables[req.TableId] = table;
-                }
-                else if (table.BubbleId != bubbleId)
+                if (!_tables.TryGetValue(req.TableId, out table) || table.BubbleId != bubbleId)
                 {
                     return false;
                 }
@@ -477,6 +467,17 @@ namespace SailwindCoop.WorldServer
                 {
                     DiceGame g = table.Game;
                     if (g.Phase == DicePhase.Removed) continue;
+                    if (table.OwnerLeftUtcMs.HasValue && nowUtcMs - table.OwnerLeftUtcMs.Value >= OwnerReconnectGraceMs &&
+                        !table.StakesPaid && (g.Phase == DicePhase.Lobby || g.Phase == DicePhase.Completed || g.Phase == DicePhase.Cancelled) &&
+                        !g.Seats.Exists(seat => seat.Connected))
+                    {
+                        g.Phase = DicePhase.Removed;
+                        _removedTableIds.Add(table.TableId);
+                        BumpRevision(table);
+                        if (advanced == null) advanced = new List<AdvancedDiceTable>();
+                        advanced.Add(new AdvancedDiceTable(table.TableId, table.BubbleId, false, true));
+                        continue;
+                    }
                     DicePhase active = g.Phase == DicePhase.Paused ? g.ResumePhase : g.Phase;
                     if (active != DicePhase.RollingInitial &&
                         active != DicePhase.RollingReroll &&
@@ -645,6 +646,7 @@ namespace SailwindCoop.WorldServer
                     bool matches = (ownerPlayerId != Guid.Empty && table.OwnerPlayerId == ownerPlayerId) ||
                                    (ownerNetId != 0u && table.OwnerNetId == ownerNetId);
                     if (!matches) continue;
+                    table.OwnerLeftUtcMs = null;
                     if (table.BoatIndex == ushort.MaxValue || boatToBubbleId == null || !boatToBubbleId.ContainsKey(table.BoatIndex))
                         table.BubbleId = newBubbleId;
                     if (ownerNetId != 0u && table.OwnerNetId != ownerNetId)
@@ -669,6 +671,8 @@ namespace SailwindCoop.WorldServer
                 {
                     int idx = FindSeat(table.Game, playerId);
                     if (idx < 0 && table.OwnerPlayerId != playerId) continue;
+                    if (table.OwnerPlayerId == playerId && !table.OwnerLeftUtcMs.HasValue)
+                        table.OwnerLeftUtcMs = nowUtcMs;
                     bool changed = false;
                     if (idx >= 0)
                     {
@@ -676,6 +680,12 @@ namespace SailwindCoop.WorldServer
                         {
                             table.Game.Leave(idx);
                             changed = true;
+                        }
+                        else if (table.Game.Phase == DicePhase.Completed || table.Game.Phase == DicePhase.Cancelled)
+                        {
+                            // Preserve the result and settlement; Rematch drops disconnected seats.
+                            changed = table.Game.Seats[idx].Connected;
+                            table.Game.Seats[idx].Connected = false;
                         }
                         else if (DiceGame.InProgress(table.Game.Phase) || table.Game.Phase == DicePhase.Paused)
                         {

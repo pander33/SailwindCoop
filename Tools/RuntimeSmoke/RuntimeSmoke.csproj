@@ -95,6 +95,8 @@
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
     <Compile Include="..\..\Avatar\NpcAppearance.cs" Link="Avatar\NpcAppearance.cs" />
     <Compile Include="..\..\Avatar\AvatarOutfitStore.cs" Link="Avatar\AvatarOutfitStore.cs" />
+    <Compile Include="..\..\ModApi\InboundDataCallbackBudget.cs" Link="ModApi\InboundDataCallbackBudget.cs" />
+    <Compile Include="..\..\ModApi\PendingModTransactions.cs" Link="ModApi\PendingModTransactions.cs" />
     <Compile Include="..\..\ModApi\ModFaultTracker.cs" Link="ModApi\ModFaultTracker.cs" />
     <Compile Include="..\..\Sync\Boats\Clones\BoatClonePolicy.cs" Link="Sync\Boats\Clones\BoatClonePolicy.cs" />
     <Compile Include="..\..\Sync\Items\ClientItemLedger.cs" Link="Sync\Items\ClientItemLedger.cs" />

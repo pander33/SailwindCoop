@@ -324,7 +324,7 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.ModPacketUnreliable, (in PacketDispatchContext ctx) =>
                 HandleModPacketUnreliable(ctx.Session, (ModPacketUnreliableMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.ModStateWrite, (in PacketDispatchContext ctx) =>
-                _host.HandleModStateWriteExternal(ctx.Session, (ModStateWriteMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
+                _host.HandleModStateWriteExternal(ctx.Session, (ModStateWriteMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs, ctx.RawPayload.Count));
             dispatcher.RegisterDecoded(MsgType.ModStreamChunk, (in PacketDispatchContext ctx) =>
                 HandleModStreamChunk(ctx.Session, (ModStreamChunkMsg)ctx.Message, ctx.LogicNowMs));
         }

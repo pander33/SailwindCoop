@@ -239,7 +239,16 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<string, StoredPaintingImage> _paintingImages = new Dictionary<string, StoredPaintingImage>(StringComparer.OrdinalIgnoreCase);
         private readonly List<string> _paintingImageLru = new List<string>();
         private long _paintingImageTotalBytes;
-        private readonly Dictionary<string, Dictionary<int, PendingPaintingEntry>> _pendingPaintingsByHash = new Dictionary<string, Dictionary<int, PendingPaintingEntry>>(StringComparer.OrdinalIgnoreCase);
+        private const int MaxPendingPaintingsPerHash = 128;
+        private const int PaintingRequestTimeoutSeconds = 15;
+        private const int MaxPaintingRequestsPerSource = 3;
+        private const int MaxPaintingRequestsPerGroup = 6;
+        private const int PendingPaintingLifetimeSeconds = 90;
+        private readonly Dictionary<string, PendingPaintingGroup> _pendingPaintingsByHash = new Dictionary<string, PendingPaintingGroup>(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<int, string> _pendingPaintingHashById = new Dictionary<int, string>();
+        private long _nextPaintingSweep;
+        private int _activePaintingRequests;
+        private readonly Func<long> _paintingClockSeconds;
         private readonly Dictionary<string, InboundPaintingTransfer> _inboundPaintingTransfers = new Dictionary<string, InboundPaintingTransfer>(StringComparer.OrdinalIgnoreCase);
         private uint _primaryEconomyNetId;
 
@@ -251,25 +260,33 @@ namespace SailwindCoop.WorldServer
             public byte[] Bytes = Array.Empty<byte>();
         }
 
+        private sealed class PendingPaintingGroup
+        {
+            public readonly Dictionary<int, PendingPaintingEntry> Entries = new Dictionary<int, PendingPaintingEntry>();
+            public readonly Dictionary<uint, int> AttemptsBySession = new Dictionary<uint, int>();
+            public long RetryAfter;
+            public uint RequestedFromNetId;
+            public uint RequestedFromSessionId;
+            public int Requests;
+        }
+
         private sealed class PendingPaintingEntry
         {
             public PaintingStateMsg State;
             public uint SourceNetId;
+            public uint SourceSessionId;
+            public long ExpiresAt;
         }
 
         private sealed class InboundPaintingTransfer
         {
-            public string Hex = "";
             public PaintingImageFormat Format;
             public int TotalBytes;
             public ushort ChunkCount;
             public byte[] Buffer = Array.Empty<byte>();
             public bool[] Received = Array.Empty<bool>();
             public int ReceivedCount;
-            public long Sequence;
         }
-
-        private long _paintingTransferSeq;
 
         private sealed class LeopardBubbleState
         {
@@ -362,7 +379,11 @@ namespace SailwindCoop.WorldServer
         }
 
         public ServerModCompatCoordinator(WorldDatabase database, ServerConfig config)
+            : this(database, config, null) { }
+
+        internal ServerModCompatCoordinator(WorldDatabase database, ServerConfig config, Func<long> paintingClockSeconds)
         {
+            _paintingClockSeconds = paintingClockSeconds ?? MonotonicPaintingClockSeconds;
             BindDatabase(database, config);
         }
 
@@ -631,6 +652,7 @@ namespace SailwindCoop.WorldServer
             IReadOnlyList<ModCompatSenderContext> activePeers,
             IReadOnlyDictionary<uint, uint> prevBubbleByNetId = null)
         {
+            SweepPendingPaintings(transport);
             PruneBubbleScopedMap(_clotheslineByBubble, _latestClotheslineBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_leopardByBubble, _latestLeopardBubbleId, activeBubbleIds);
             PruneBubbleScopedMap(_petWorldByBubble, _latestPetBubbleId, activeBubbleIds);
@@ -744,6 +766,7 @@ namespace SailwindCoop.WorldServer
         public void OnPeerDisconnected(uint netId, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers)
         {
             if (netId == 0u) return;
+            SweepPendingPaintings(transport, netId);
             NotifyRegisteredModulesPeerDisconnected(netId, transport, activePeers);
             var ownedSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
             foreach (var kv in _seaLife)
@@ -1156,8 +1179,10 @@ namespace SailwindCoop.WorldServer
             _paintingImageLru.Clear();
             _paintingImageTotalBytes = 0L;
             _pendingPaintingsByHash.Clear();
+            _pendingPaintingHashById.Clear();
+            _nextPaintingSweep = 0;
             _inboundPaintingTransfers.Clear();
-            _paintingTransferSeq = 0L;
+            _activePaintingRequests = 0;
             _throwingHookLeases.Clear();
             _sailRepairTargets.Clear();
             _lastSailRepairAckNetByBubble.Clear();

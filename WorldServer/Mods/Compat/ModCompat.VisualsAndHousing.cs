@@ -142,11 +142,11 @@ namespace SailwindCoop.WorldServer
                 case KeepsakeKind.TreasureTaken:
                 {
                     string tKey = $"{msg.ItemInstanceId}:{Math.Round(msg.X, 1)}:{Math.Round(msg.Y, 1)}:{Math.Round(msg.Z, 1)}";
-                    if (_keepsakeTreasureKeys.Add(tKey) && _keepsakeTreasures.Count < MaxEntriesPerMap)
-                    {
-                        _keepsakeTreasures.Add(new KeepsakeTreasureEntry { Prefab = msg.ItemInstanceId, X = msg.X, Y = msg.Y, Z = msg.Z });
-                        SaveKeepsakes();
-                    }
+                    if (_keepsakeTreasureKeys.Contains(tKey)) return true;
+                    if (_keepsakeTreasures.Count >= MaxEntriesPerMap) return false;
+                    _keepsakeTreasureKeys.Add(tKey);
+                    _keepsakeTreasures.Add(new KeepsakeTreasureEntry { Prefab = msg.ItemInstanceId, X = msg.X, Y = msg.Y, Z = msg.Z });
+                    SaveKeepsakes();
                     Broadcast(transport, peers, sender.NetId, ModFeatures.SailorsKeepsakes, msg);
                     return true;
                 }

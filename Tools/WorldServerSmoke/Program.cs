@@ -80,12 +80,26 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
-        Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
-        if (args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
+        bool auditOnly = args.Contains("--audit-only");
+        if (!auditOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (!auditOnly && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (auditOnly || !args.Contains("--vessel-admin-only"))
+            {
+                Test("Dice tables, disconnect, rematch and owner reconnect", TestAuditDiceLifecycle);
+                Test("Keepsake deduplication and pending painting lifecycle", TestAuditModStorage);
+                Test("Server config restores backup without losing fields or changing strict reads", () => VerifySaveAudit(tempRoot));
+                Test("Item recovery, handover membership and survey geometry", AuditWorldRecovery);
+                RunNetworkAuditTests();
+                if (auditOnly)
+                {
+                    Console.WriteLine("WorldServer audit: " + _passed + " passed, " + _failed + " failed");
+                    return _failed == 0 ? 0 : 1;
+                }
+            }
             Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
             Test("Vessel inspector, quarantine WAL, stale preview and offline restore", () => TestVesselAdmin(tempRoot));
             Test("Vessel quarantine: personal containers, stale moorings and fallback WAL", () => TestAdminFallback(tempRoot));
@@ -2018,7 +2032,9 @@ internal static partial class Program
             wDice.OpenAndScan(0UL, out _);
             var econ = new EconomyEngine(dbDice, wDice, new ReceiptCache());
             var dice = new ServerDiceEngine(econ, seed: 42);
-            dice.HandleRequest(dp1, 2, "D1", 1, new DiceRequestMsg { TableId = 1, BoatIndex = 1, Action = DiceAction.Join }, 100);
+            Assert(dice.HandleRequest(dp1, 2, "D1", 1, new DiceRequestMsg { BoatIndex = 1, Action = DiceAction.Place }, 99, out uint firstId)
+                && firstId == 1, "Place allocates the first table");
+            Assert(dice.HandleRequest(dp1, 2, "D1", 1, new DiceRequestMsg { TableId = firstId, BoatIndex = 1, Action = DiceAction.Join }, 100), "Seat owner before checking turn rules");
             Assert(!dice.HandleRequest(dp3, 9, "Outsider", 1, new DiceRequestMsg { TableId = 1, BoatIndex = 1, Action = DiceAction.SetStake, Stake = 50 }, 101),
                 "Non-seated outsider must not mutate dice table");
             Assert(!dice.HandleRequest(dp2, 3, "D2", 1, new DiceRequestMsg { TableId = 1, BoatIndex = 1, Action = DiceAction.Roll }, 102),
@@ -2181,6 +2197,16 @@ internal static partial class Program
             Assert((DicePhase)endState.Phase == DicePhase.Completed, "Expected Dice game to complete after Round 3 rerolls");
             int sumAfter = dbDice.Players[dp1].Currencies[0] + dbDice.Players[dp2].Currencies[0];
             Assert(sumAfter == 400, "Round-3 roll completion must settle stakes (expected sum 400, got " + sumAfter + ")");
+            Assert(dice.HandlePlayerDisconnected(dp2, ++t, out var refunds).Count == 1 && refunds.Count == 0,
+                "Completed table updates one seat without refunding settled stakes");
+            Assert(dice.HandlePlayerDisconnected(dp2, ++t).Count == 0, "Disconnect is idempotent");
+            Assert(dice.HandleRequest(dp1, 2, "Owner", 1, new DiceRequestMsg { TableId = 9, Action = DiceAction.Rematch }, ++t)
+                && dice.BuildStateForViewer(9, dp1).Players.Length == 1, "Rematch excludes the disconnected guest");
+            dice.HandlePlayerDisconnected(dp1, ++t);
+            Assert(dice.AdvanceTables(t, t + 500) == null, "Keep idle table during owner reconnect");
+            var expired = dice.AdvanceTables(t, t + 120000);
+            Assert(expired != null && expired.Count == 1 && expired[0].Removed && dice.GetBubbleTableIds(1).Length == 0,
+                "Reclaim abandoned table after owner reconnect grace");
         }
 
         // 4. BubbleClusterer >2000m jump preserves 10s SplitHoldMs hysteresis

@@ -125,8 +125,6 @@ namespace SailwindCoop.Sync
             _localHeld.Remove(item);
             e.InventorySlot = -1;
             if (item is ShipItemOar dropOar) RecordRemoteOarAmount(dropOar, -1f);
-            if (surfacePlaced)
-                e.DropWithoutProxyVelocity = true;
 
             if (isMember)
             {
@@ -154,20 +152,19 @@ namespace SailwindCoop.Sync
                 {
                     msg.Vel = Vector3.zero;   // BuildPose saw the hand→wall teleport as a velocity spike
                 }
-                else if (e.DropWithoutProxyVelocity)
-                {
-                    msg.Vel = Vector3.zero;
-                    msg.CargoIndex = -2; // sentinel: drop immediately after inventory/cargo withdraw
-                }
-                else if (throwVelocity.sqrMagnitude > 0.0001f)
+                else if (!surfacePlaced && throwVelocity.sqrMagnitude > 0.0001f)
                 {
                     // T-throw: the item was a kinematic puppet while held, so vanilla's deferred
                     // ThrowItemAfterDelay impulse never lands on the body (RealItemVelocity is ~0 here).
                     // Send the throw velocity we computed from the pointer (world axes) in the wire frame.
                     msg.Vel = WorldToFrameAxes(msg.Frame, msg.BoatIndex, throwVelocity);
                 }
+                else if (surfacePlaced || e.DropWithoutProxyVelocity)
+                {
+                    msg.Vel = Vector3.zero;
+                    msg.CargoIndex = -2; // settle without leaking a stale proxy velocity
+                }
                 e.DropWithoutProxyVelocity = false;
-                e.ForceWorldPoseUntilDrop = false;
             SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             SetHolder(e, SessionGateway.LocalNetId(_net));  // keep ApplyRemote off until the host sends the free state
             ResetItemPose(e);
@@ -1048,7 +1045,11 @@ namespace SailwindCoop.Sync
                 e.Gate.Begin(_nextRequest);
                 if (LocalHand(e.Item)) LocalPlayerBoat(resolveNow: true);
             }
-            BuildPose(e.Item, tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel);
+            // Withdraw and Drop may run outside the LocalHand window. Sample the player's
+            // current support instead of keeping the frame observed at the cargo carrier.
+            bool usePlayerFrame = e.DropWithoutProxyVelocity &&
+                (action == ItemAction.Drop || action == ItemAction.Cargo);
+            BuildPose(e.Item, tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel, usePlayerFrame);
             // On drop/throw the meaningful velocity is the impulse Sailwind just applied to the
             // item's physics proxy, not the smoothed hand motion — read it straight off the body
             // so the host launches the throw authoritatively. The proxy simulates in the boat's
@@ -1256,12 +1257,9 @@ namespace SailwindCoop.Sync
         private void PeekWirePose(ItemEntry e, ShipItem item, bool localHeld,
             out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot)
         {
-            bool forceWorld = e != null && e.ForceWorldPoseUntilDrop;
-            Transform boat = forceWorld
-                ? null
-                : (localHeld
-                    ? LocalPlayerBoat()
-                    : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform)));
+            Transform boat = localHeld
+                ? LocalPlayerBoat()
+                : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform));
             boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
             if (boatIndex != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(_net, boatIndex))
             {
@@ -1282,15 +1280,12 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void BuildPose(ShipItem item, long tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel)
+        private void BuildPose(ShipItem item, long tick, out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot, out Vector3 vel, bool usePlayerFrame = false)
         {
             _byItem.TryGetValue(item, out var e);
-            bool forceWorld = e != null && e.ForceWorldPoseUntilDrop;
-            Transform boat = forceWorld
-                ? null
-                : (LocalHand(item)
-                    ? LocalPlayerBoat()
-                    : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform)));
+            Transform boat = usePlayerFrame || LocalHand(item)
+                ? LocalPlayerBoat(resolveNow: usePlayerFrame)
+                : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform));
             // The frame follows the INDEX, not the transform. A boat whose index is not currently
             // resolvable (BoatLocator withholds them while the boat set is still moving) cannot be used
             // as a frame at all: the receiver addresses the frame by index, so a Boat-frame pose carrying

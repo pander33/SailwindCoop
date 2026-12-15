@@ -443,6 +443,14 @@ namespace SailwindCoop.Sync
             if (coop != null) _afterPhysicsRoutine = coop.StartCoroutine(AfterPhysicsLoop());
         }
 
+        private static bool PauseRemoteMotion()
+        {
+            var pause = Runtime.CoopBehaviour.Instance?.HostPause;
+            // Pure Settling still allows hull convergence, as for player boats.
+            return Time.timeScale <= 0.0001f || (pause?.Frozen == true &&
+                (!pause.HasState || (pause.Reasons & ~WorldPauseReason.Settling) != WorldPauseReason.None));
+        }
+
         private System.Collections.IEnumerator AfterPhysicsLoop()
         {
             var wait = new WaitForFixedUpdate();
@@ -450,11 +458,12 @@ namespace SailwindCoop.Sync
             {
                 yield return wait;
                 if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net) || _client.Count == 0) break;
-                bool paused = Runtime.CoopBehaviour.Instance?.HostPause?.Frozen == true || Time.timeScale <= 0.0001f;
+                bool paused = PauseRemoteMotion();
                 foreach (var cb in _client.Values)
                 {
                     if (!cb.Engaged || cb.Rb == null || !cb.Rb.isKinematic) continue;
                     cb.Rb.velocity = paused ? Vector3.zero : cb.Velocity;
+                    if (paused) cb.Rb.angularVelocity = Vector3.zero;
                 }
             }
             _afterPhysicsRoutine = null;
@@ -524,7 +533,19 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_client.Count == 0) return;
-            if (!InWorld() || !CoordSpace.Ready || Time.timeScale <= 0.0001f) return;
+            if (!InWorld() || !CoordSpace.Ready) return;
+            if (PauseRemoteMotion())
+            {
+                foreach (var cb in _client.Values)
+                {
+                    if (!cb.Engaged) continue;
+                    cb.Velocity = Vector3.zero;
+                    if (cb.Rb == null || !cb.Rb.isKinematic) continue;
+                    cb.Rb.velocity = Vector3.zero;
+                    cb.Rb.angularVelocity = Vector3.zero;
+                }
+                return;
+            }
 
             EnsureAfterPhysicsCoroutine();
             double localNow = _net.Clock.LocalTimeMs;

@@ -548,10 +548,10 @@ namespace SailwindCoop.WorldServer
         internal void HandleAdminEnvelopeExternal(WorldClientSession session, WorldAdminEnvelopeMsg adminReq)
             => HandleAdminEnvelope(session, adminReq);
 
-        internal void HandleModStateWriteExternal(WorldClientSession session, ModStateWriteMsg modWrite, long logicNowMs, long wallNowMs)
+        internal void HandleModStateWriteExternal(WorldClientSession session, ModStateWriteMsg modWrite, long logicNowMs, long wallNowMs, int payloadBytes)
         {
             if (session.Stage == PeerJoinStage.Playing)
-                HandleModStateWrite(session, modWrite, logicNowMs, wallNowMs);
+                HandleModStateWrite(session, modWrite, logicNowMs, wallNowMs, payloadBytes);
         }
 
         internal void HandleOnsenSleepRequestExternal(WorldClientSession session, SleepRequestMsg sleepReq)

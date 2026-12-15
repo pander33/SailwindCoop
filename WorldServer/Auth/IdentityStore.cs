@@ -747,7 +747,7 @@ namespace SailwindCoop.WorldServer
                 string supplied = hello.SteamTicketOpt != null && hello.SteamTicketOpt.Length > 0
                     ? Encoding.UTF8.GetString(hello.SteamTicketOpt)
                     : "";
-                if (!string.Equals(supplied, _passcode, StringComparison.Ordinal))
+                if (!FixedTimeEqualsUtf8(supplied, _passcode))
                 {
                     rejectReason = RejectReason.SessionLocked;
                     detail = "Invalid server passcode.";

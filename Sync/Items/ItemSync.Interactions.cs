@@ -498,6 +498,7 @@ namespace SailwindCoop.Sync
             if (port >= 0)
             {
                 _localHeld.Remove(item);
+                e.DropWithoutProxyVelocity = false;
                 RestoreHiddenVisualsOnly(item);
             }
             if (isMember && port < 0)
@@ -506,7 +507,6 @@ namespace SailwindCoop.Sync
                 SyncHeldBoatMembership(item);
                 if (item.held != null) SetPuppet(item, true);
                 e.DropWithoutProxyVelocity = true;
-                e.ForceWorldPoseUntilDrop = LocalPlayerBoat(resolveNow: true) == null;
             }
             else if (SessionGateway.IsBubbleLeader(_net) && port < 0)
             {

@@ -112,7 +112,12 @@ namespace SailwindCoop.Net
                 !IsFinite(HostTimeScale) || HostTimeScale < 0f ||
                 (HasSun && (!IsFinite(InitialTimescale) || InitialTimescale < 0f)))
                 throw new System.IO.InvalidDataException("Invalid environment time values");
+            if (HasCrest && !CrestInputsFinite())
+                throw new System.IO.InvalidDataException("Invalid Crest values");
         }
+
+        internal bool CrestInputsFinite() => IsFinite(CrestOceanTime) && IsFinite(CrestCurrentMult) &&
+            IsFinite(CrestTargetInertiaAngle) && IsFinite(CrestWindWavesWeight) && IsFinite(CrestDistanceToLand);
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
     }

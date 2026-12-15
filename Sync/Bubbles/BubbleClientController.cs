@@ -197,6 +197,7 @@ namespace SailwindCoop.Sync
             _pendingColdWakeupDeadlines.Remove(boatIndex);
             _freshColdWakeupBoats.Remove(boatIndex);
             _starterClaimRequested.Remove(boatIndex);
+            _starterClaimCooldownUntil.Remove(boatIndex);
         }
 
         internal bool TryGetKnownVesselState(ushort boatIndex, out VesselManifestDto state)
@@ -1115,6 +1116,7 @@ namespace SailwindCoop.Sync
             _pendingColdWakeupDeadlines.Clear();
             _freshColdWakeupBoats.Clear();
             _starterClaimRequested.Clear();
+            _starterClaimCooldownUntil.Clear();
             _vesselIdsByBoat.Clear();
             _knownVesselStates.Clear();
             _currentMembers.Clear();

@@ -63,15 +63,15 @@ namespace SailwindCoop.WorldServer
         public const int MaxLeasesPerPeer = 16;
         public const long StreamIdleTimeoutMs = 30000L;
 
-        private sealed class TokenBucket
+        internal sealed class TokenBucket
         {
             public double Pkts;
             public double Bytes;
-            public long LastRefillMs;
+            public long LastRefillMs = -1;
 
             public bool TryConsume(long nowMs, double maxPktsPerSec, double maxBytesPerSec, double burstScale, int bytes)
             {
-                if (LastRefillMs == 0)
+                if (LastRefillMs < 0)
                 {
                     LastRefillMs = nowMs;
                     Pkts = maxPktsPerSec * burstScale;

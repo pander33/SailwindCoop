@@ -127,10 +127,12 @@ namespace SailwindCoop.ModApi
             return IsPeerSchemaMatch(peerNetId, modId, schemaVersion);
         }
 
-        public bool IsPeerSchemaMatch(uint netId, uint modId, ushort schemaVersion)
+        public ushort PeerSchema(uint netId, uint modId)
             => _peerModSchemasByNetId.TryGetValue(netId, out Dictionary<uint, ushort> map) &&
-               map.TryGetValue(modId, out ushort s) &&
-               s == schemaVersion;
+               map.TryGetValue(modId, out ushort s) ? s : (ushort)0;
+
+        public bool IsPeerSchemaMatch(uint netId, uint modId, ushort schemaVersion)
+            => schemaVersion != 0 && PeerSchema(netId, modId) == schemaVersion;
 
         public void SetPeerPlayerId(uint netId, Guid playerId)
         {

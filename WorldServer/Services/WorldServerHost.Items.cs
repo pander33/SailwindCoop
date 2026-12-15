@@ -434,6 +434,13 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = storedPos;
                 rec.LastConfirmedRot = storedRot;
             }
+            else if (existing == null)
+            {
+                // A belt or crate pose is not a world anchor. Seed a known real position
+                // until the first hand state provides a pose in the actual support frame.
+                Vector3 support = (holderSess ?? leaderSess).Routing.RealPos;
+                rec.LastConfirmedPos = IsReasonablePos(support) ? support : Database.DefaultSpawnPos;
+            }
             if (sp.Extras != null && sp.Extras.Length > 0 && AreFloatsFinite(sp.Extras))
             {
                 for (int i = 0; i < 5 && i < sp.Extras.Length; i++)
@@ -529,6 +536,18 @@ namespace SailwindCoop.WorldServer
 
             if (holderSess != null)
             {
+                if (rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.Container)
+                {
+                    // Preserve ordinary deck/shore pickup history. A withdrawal instead
+                    // starts with no usable loose pose; pin the first hand sample only.
+                    rec.LastConfirmedKind = vr != null ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
+                    rec.LastConfirmedVesselId = vr != null ? vr.VesselId : Guid.Empty;
+                    rec.LastConfirmedSceneKey = "";
+                    rec.LastConfirmedPos = vr != null ? boatBodyPos :
+                        st.Frame == CoordFrame.World ? st.Pos : holderSess.Routing.RealPos;
+                    rec.LastConfirmedRot = vr != null ? boatBodyRot :
+                        st.Frame == CoordFrame.World ? WorldPortCatalog.NormalizeOrIdentity(st.Rot) : Quaternion.identity;
+                }
                 rec.Placement = ItemPlacementKind.PlayerHand;
                 rec.HolderPlayerId = holderSess.PlayerId;
                 rec.VesselId = vr != null ? vr.VesselId : Guid.Empty;
@@ -621,7 +640,7 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool HasNonWorldSceneMetadata(string sceneKey)
+        internal static bool HasNonWorldSceneMetadata(string sceneKey)
         {
             if (string.IsNullOrEmpty(sceneKey))
                 return false;
