@@ -504,6 +504,7 @@ namespace SailwindCoop.Runtime
             if (Bootstrap.LastBootstrap != null)
             {
                 ItemDedicatedBridge.SeedFromBootstrap(ItemLedger, Bootstrap.LastBootstrap);
+                CoopBehaviour.Instance?.Items?.SeedServerBeltIds(Bootstrap.LastBootstrap.Items, PlayerId);
             }
             if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
             {

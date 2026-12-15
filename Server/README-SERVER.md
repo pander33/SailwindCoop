@@ -22,13 +22,13 @@ On startup, a boat assigned to a deleted crew returns to the current crew of its
 
 Set `ItemOwnershipPolicy` in `server.config.json` before startup.
 
-| Value | Picking up another player's cargo | Selling it |
+| Value | Picking up, using, or carrying another player's cargo | Selling it |
 | --- | --- | --- |
 | `CoopProtected` (default) | Allowed | Blocked |
-| `StrictPersonal` | Blocked | Blocked |
+| `StrictPersonal` (compatibility alias) | Allowed | Blocked |
 | `Open` | Allowed | Allowed |
 
-Mission goods stay reserved for delivery. Existing goods without ownership metadata load as public. New purchases follow the paying wallet.
+Normal item interactions require the item to be available, not in somebody else's hand or belt. Putting a tracked item into a free slot of your belt does not change its market owner. The delivery contract and reward-recipient rules for mission goods are unchanged. Existing goods without ownership metadata load as public. New purchases follow the paying wallet.
 
 ## Quick Start
 

@@ -55,9 +55,9 @@ namespace SailwindCoop.Sync
             // Cargo load/unload uses each player's OWN wallet (local money) → vanilla runs locally; we only
             // mirror the resulting membership (like crates). Postfix on insert; withdraw captures the item
             // in a prefix (it isn't an argument) and forwards it in the postfix.
-            TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, prefixName: nameof(PreCargoInsert), postfixName: nameof(PostCargoInsert));
+            TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCargoInsert));
             TryPatch(harmony, hooks, typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefixName: nameof(PreCargoWithdraw), postfixName: nameof(PostCargoWithdraw));
-            TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "InsertItem", new[] { typeof(ShipItem) }, prefixName: nameof(PreInventoryInsert), postfixName: nameof(PostInventoryInsert));
+            TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostInventoryInsert));
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "WithdrawItem", Type.EmptyTypes, prefixName: nameof(PreInventoryWithdraw), postfixName: nameof(PostInventoryWithdraw));
             TryPatch(harmony, hooks, typeof(IslandMarket), "SpawnGood", new[] { typeof(GameObject) },
                 prefixName: nameof(PreMarketSpawnGood), postfixName: nameof(PostMarketSpawnGood));
@@ -164,9 +164,9 @@ namespace SailwindCoop.Sync
             try
             {
                 var items = ItemSync.Instance;
-                if (!ItemOwnership.Allowed(item, pickup: true)) return false;
                 if (item is ShipItem shipItem &&
-                    (items?.IsPendingChopOutput(shipItem) == true || items?.IsPendingConversionTarget(shipItem) == true))
+                    (items?.HeldByRemotePlayer(shipItem) == true || items?.IsPendingChopOutput(shipItem) == true ||
+                     items?.IsPendingConversionTarget(shipItem) == true))
                     return false;
                 MooringPatches.ForgetPickup(item as PickupableBoatMooringRope);
             }
@@ -666,8 +666,7 @@ namespace SailwindCoop.Sync
             if (!__runOriginal) return false;
             try
             {
-                if (!ItemOwnership.CanUseLocal(__instance, "This crate belongs to another player."))
-                    return false;
+
                 var sync = ItemSync.Instance;
                 if (sync == null) return true;
                 return !sync.ForwardUnseal(__instance);   // forwarded → skip vanilla; else run it
@@ -717,16 +716,6 @@ namespace SailwindCoop.Sync
 
         // Cargo load/unload runs locally (own wallet); we only mirror the resulting membership.
         // After InsertItem the item's CargoPort is the carrier's port — forward it.
-        private static bool PreCargoInsert(ShipItem __0)
-        {
-            try
-            {
-                if (!ItemSync.ApplyingCargo && !ItemOwnership.CanUseLocal(__0, "This cargo belongs to another player."))
-                    return false;
-            }
-            catch (Exception e) { WarnPatch("[ItemPatches] PreCargoInsert: " + e.Message); }
-            return true;
-        }
 
         private static void PostCargoInsert(ShipItem __0, bool __runOriginal)
         {
@@ -753,16 +742,6 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] PostCargoWithdraw: " + e.Message); }
         }
 
-        private static bool PreInventoryInsert(ShipItem __0)
-        {
-            try
-            {
-                if (!ItemOwnership.CanUseLocal(__0, "This item belongs to another player."))
-                    return false;
-            }
-            catch (Exception e) { WarnPatch("[ItemPatches] PreInventoryInsert: " + e.Message); }
-            return true;
-        }
 
         private static void PostInventoryInsert(ShipItem __0, bool __runOriginal)
         {

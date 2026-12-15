@@ -122,20 +122,29 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
                 {
-                    if (type == MsgType.ItemRequest && !session.Routing.IsBubbleLeader &&
-                        Config.ItemOwnershipPolicy != ItemOwnershipPolicy.Open)
+                    // Ownership applies to market/contract settlement below, not physical use.
+                    // Keep scope and live custody checks separate from the item's economic owner.
+                    if (type == MsgType.ItemRequest && !session.Routing.IsBubbleLeader)
                     {
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
-                            !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord sender)) return;
-                        if (Database.Items.TryGetValue((uint)action.InstanceId, out ItemRecord item) &&
-                            (action.Action == ItemAction.Consume ||
-                             action.Action == ItemAction.Unseal ||
-                             (action.Action == ItemAction.Inventory && action.InventorySlot >= 0) ||
-                             (action.Action == ItemAction.Cargo && action.CargoPort >= 0) ||
-                             (action.Action == ItemAction.Pickup &&
-                              Config.ItemOwnershipPolicy == ItemOwnershipPolicy.StrictPersonal)) && !Economy.CanUse(sender, item))
-                            return;
+                            !Database.Players.ContainsKey(session.PlayerId)) return;
+                        if (action.InstanceId > 0 && Database.Items.TryGetValue((uint)action.InstanceId, out var item))
+                        {
+                            if (!IsItemInBubbleScope(item, dualBubble) || item.PrefabIndex != action.PrefabIndex ||
+                                (item.HolderPlayerId != Guid.Empty && item.HolderPlayerId != session.PlayerId &&
+                                 (item.Placement == ItemPlacementKind.PlayerHand || item.Placement == ItemPlacementKind.PlayerBelt)))
+                                return;
+                            // A holder-generated use is distinct from the legacy one-way removal
+                            // used by fallback sales and belt claims. The simulator checks its actual type.
+                            if (action.Action == ItemAction.Consume && !action.IsPhysicalConsumption &&
+                                Config.ItemOwnershipPolicy != ItemOwnershipPolicy.Open &&
+                                !Economy.CanUse(Database.Players[session.PlayerId], item))
+                                return;
+                            if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
+                                item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
+                                RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
+                        }
                     }
                     if (session.Routing.IsBubbleLeader)
                         Router.RelayBubbleBroadcast(session.Routing, dualBubble, _routingByNetId, type, payload, method);

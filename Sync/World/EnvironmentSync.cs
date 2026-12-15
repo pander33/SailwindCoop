@@ -356,11 +356,9 @@ namespace SailwindCoop.Sync
 
                 // Server drives warp multiplier via initialTimescale; keep vanilla timeskip flag off to prevent double 9x.
                 global::Sleep.timeskipSleep = false;
-                // During sleep, needs and Sun must advance at the same rate as the
-                // authoritative clock between snapshots, even on a longer local day.
-                float scaledInitial = msg.WarpActive
-                    ? msg.TimeScale / WorldClockStateMsg.SecondsPerGameHour
-                    : _localInitialTimescale * Mathf.Max(0.01f, msg.TimeScale);
+                // Both normal play and sleep follow the authoritative vanilla-rate clock.
+                // Keep the local rate only to restore it when leaving the session.
+                float scaledInitial = msg.TimeScale / WorldClockStateMsg.SecondsPerGameHour;
                 _appliedInitialTimescale = sun.initialTimescale = scaledInitial;
                 sun.timescale = scaledInitial;
 

@@ -868,7 +868,7 @@ namespace SailwindCoop.Sync
                 _net.Registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                 if (isNew)
                 {
-                    if (isLeader && _baselineReady) newlyAdded.Add(e);
+                    if (isLeader && _baselineReady && !InPersonalInventory(item)) newlyAdded.Add(e);
                     if (isMember) _nextPendingStateRetry = 0f;
                 }
             }
@@ -884,7 +884,13 @@ namespace SailwindCoop.Sync
 
         private ItemEntry NewItemEntry(ShipItem item, int instanceId, int prefabIndex)
         {
-            var entry = new ItemEntry { InstanceId = instanceId, PrefabIndex = prefabIndex, NetId = NetIdFor(instanceId) };
+            var entry = new ItemEntry
+            {
+                InstanceId = instanceId,
+                PrefabIndex = prefabIndex,
+                NetId = NetIdFor(instanceId),
+                Revision = SessionGateway.IsDedicatedActive ? GetTrackedRevision(instanceId) : 0u,
+            };
             if (_localHeld.TryGetValue(item, out var holder)) SetHolder(entry, holder);
             return entry;
         }
@@ -1015,6 +1021,17 @@ namespace SailwindCoop.Sync
                     _droppedBeforeBind.Remove(pending);
                     RemapLocalItem(pending, instanceId);
                     _pendingClientItems.Bind(authorRequestId, instanceId);
+                    if (IsServerBeltIdentity(instanceId))
+                    {
+                        RecordHostSharedId(instanceId);
+                        var boundBelt = BindClientSpawn(pending, instanceId, prefabIndex);
+                        if (boundBelt != null)
+                        {
+                            SendRequest(boundBelt, ItemAction.Pickup, reliable: true);
+                            ClaimItemToBelt(pending, PersonalInventorySlotOf(pending));
+                        }
+                        return boundBelt;
+                    }
                     _hostIds.Remove(instanceId);
                     _lastKnownSharedIds.Remove(instanceId);
                     _localClaimed.Add(instanceId);
@@ -1262,7 +1279,7 @@ namespace SailwindCoop.Sync
             int n = 0;
             foreach (var e in _items)
             {
-                if (e.Item == null || !ShouldReplicate(e.Item)) continue;
+                if (e.Item == null || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
                 BroadcastSpawn(e, peer, snapshot: true);
                 n++;
             }
@@ -1310,11 +1327,10 @@ namespace SailwindCoop.Sync
 
         private static bool HasStableIdentity(ShipItem item, SaveablePrefab saveable)
         {
-            // Personal belt items (slots 0..4) are PLAYER-LOCAL: each player owns its own belt, persisted via
-            // CoopProfile. They are excluded from the shared/host-authoritative item set so they never leak
-            // across peers. The host's RefreshItems diff turns the belt-in/out transitions into despawn/spawn.
+            // Legacy belts are player-local; a server-backed item keeps its durable identity.
+            // Manifests still omit the private belt copy.
             return saveable != null && saveable.instanceId > 0 && saveable.prefabIndex > 0 && item.sold
-                   && !InPersonalInventory(item);
+                   && (!InPersonalInventory(item) || IsServerBeltIdentity(saveable.instanceId));
         }
 
         private static int CompareOrdered(OrderedItem a, OrderedItem b)

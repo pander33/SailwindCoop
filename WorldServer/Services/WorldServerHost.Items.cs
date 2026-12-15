@@ -305,7 +305,8 @@ namespace SailwindCoop.WorldServer
                 return true;
             if (!CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
             if (Database.Items.TryGetValue((uint)sp.InstanceId, out var existing) &&
-                (Math.Max(1u, sp.Revision) < existing.ItemRevision || Database.IsItemAnchoredToStoredVessel(existing)))
+                (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
+                 existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
             if (sp.IsSnapshot) return true;
             if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))
@@ -466,6 +467,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (!IsItemInBubbleScope(rec, stateBubble))
                     return false;
+                if (rec.Placement == ItemPlacementKind.PlayerBelt)
+                    return false; // Belt identity belongs to the durable holder, not the current leader's scene.
                 rec.Placement = ItemPlacementKind.Tombstone;
                 rec.TombstoneReason = "BubbleDespawn";
                 rec.LifecycleRevision++;
@@ -504,6 +507,26 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (!st.Sold)
                 return true;
+            if (rec.PrefabIndex != st.PrefabIndex)
+                return false;
+
+            if (st.InventorySlot >= 0)
+            {
+                Guid beltHolderId = holderSess?.PlayerId ?? rec.HolderPlayerId;
+                if (beltHolderId == Guid.Empty && stateBubble.MemberNetIds.Count == 1)
+                    beltHolderId = leaderSess.PlayerId;
+                if (st.CrateId != 0 || st.CargoPort >= 0 ||
+                    !TrySetBeltPlacement(Database, rec, beltHolderId, st.InventorySlot,
+                        allowLooseLeader: beltHolderId == leaderSess.PlayerId ||
+                            (st.RequestId != 0 && st.Requester != 0 && holderSess?.NetId == st.Requester)))
+                    return false;
+            }
+            else if (rec.Placement == ItemPlacementKind.PlayerBelt &&
+                !CanWithdrawBelt(rec, holderSess?.PlayerId ?? Guid.Empty, st.Revision))
+            {
+                // In-flight pre-belt loose-state samples must not undo the committed stash.
+                return false;
+            }
 
             VesselRecord vr = null;
             if (st.Frame == CoordFrame.Boat && hasBoatIndex)
@@ -534,8 +557,17 @@ namespace SailwindCoop.WorldServer
 
             string cargoSceneKey = st.CargoPort >= 0 ? VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + st.CargoPort) : "";
 
-            if (holderSess != null)
+            if (st.InventorySlot >= 0)
             {
+                // Belt placement (with the economic owner unchanged) was validated above.
+                rec.LocalPos = st.Pos;
+                rec.LocalRot = st.Rot;
+            }
+            else if (holderSess != null)
+            {
+
+                if (rec.Placement == ItemPlacementKind.PlayerBelt)
+                    ClearBeltSlot(Database, rec);
                 if (rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.Container)
                 {
                     // Preserve ordinary deck/shore pickup history. A withdrawal instead
@@ -555,45 +587,7 @@ namespace SailwindCoop.WorldServer
                 rec.SlotKey = 0;
                 rec.SceneKey = "";
             }
-            else if (st.InventorySlot >= 0 && st.InventorySlot < 5)
-            {
-                Guid beltHolderId = (rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.PlayerHand)
-                    ? rec.HolderPlayerId
-                    : Guid.Empty;
-                if (beltHolderId == Guid.Empty && stateBubble.MemberNetIds.Count == 1)
-                    beltHolderId = leaderSess.PlayerId;
-                if (beltHolderId != Guid.Empty &&
-                    _onlineSessionByPlayerId.TryGetValue(beltHolderId, out uint bsId) &&
-                    _sessionsById.TryGetValue(bsId, out WorldClientSession bs) &&
-                    bs.Stage == PeerJoinStage.Playing &&
-                    bs.Routing.BubbleId == stateBubble.BubbleId)
-                {
-                    rec.Placement = ItemPlacementKind.PlayerBelt;
-                    rec.HolderPlayerId = beltHolderId;
-                    rec.SlotKey = (byte)st.InventorySlot;
-                    rec.ParentItemId = 0u;
-                    rec.VesselId = Guid.Empty;
-                    rec.SceneKey = "";
-                    rec.LocalPos = st.Pos;
-                    rec.LocalRot = st.Rot;
-                }
-                else if (vr != null)
-                {
-                    rec.Placement = ItemPlacementKind.VesselDeck;
-                    rec.VesselId = vr.VesselId;
-                    rec.ParentItemId = 0u;
-                    rec.HolderPlayerId = Guid.Empty;
-                    rec.SlotKey = 0;
-                    rec.SceneKey = cargoSceneKey;
-                    rec.LocalPos = boatBodyPos;
-                    rec.LocalRot = boatBodyRot;
-                    rec.LastConfirmedKind = SupportAnchorKind.Vessel;
-                    rec.LastConfirmedVesselId = vr.VesselId;
-                    rec.LastConfirmedSceneKey = cargoSceneKey;
-                    rec.LastConfirmedPos = boatBodyPos;
-                    rec.LastConfirmedRot = boatBodyRot;
-                }
-            }
+
             else if (st.CrateId > 0)
             {
                 rec.Placement = ItemPlacementKind.Container;
@@ -638,6 +632,64 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedRot = st.Rot;
             }
             return true;
+        }
+
+        internal static bool TrySetBeltPlacement(WorldDatabase db, ItemRecord item, Guid holder, int slot,
+            bool allowLooseLeader)
+        {
+            if (db == null || item == null || item.ItemId == 0 || slot < 0 || slot >= 5 ||
+                holder == Guid.Empty || !db.Players.TryGetValue(holder, out var player) ||
+                player?.BeltItemIds == null || slot >= player.BeltItemIds.Length ||
+                item.Placement == ItemPlacementKind.Tombstone ||
+                (item.Placement == ItemPlacementKind.PlayerHand || item.Placement == ItemPlacementKind.PlayerBelt
+                    ? item.HolderPlayerId != holder
+                    : !allowLooseLeader || item.HolderPlayerId != Guid.Empty ||
+                      (item.Placement != ItemPlacementKind.WorldShore && item.Placement != ItemPlacementKind.VesselDeck)))
+                return false;
+            uint occupied = player.BeltItemIds[slot];
+            if (item.Placement == ItemPlacementKind.PlayerBelt && item.SlotKey == slot && occupied == item.ItemId)
+                return true; // Ordinary repeated state is already reflected in both records.
+            if (occupied != 0u && occupied != item.ItemId &&
+                db.Items.TryGetValue(occupied, out var incumbent) && incumbent != null && incumbent.Placement == ItemPlacementKind.PlayerBelt)
+                return false;
+            foreach (var other in db.Items.Values)
+                if (other != null && other.ItemId != item.ItemId && other.Placement == ItemPlacementKind.PlayerBelt &&
+                    other.HolderPlayerId == holder && other.SlotKey == slot)
+                    return false;
+
+            ClearBeltSlot(db, item);
+            player.BeltItemIds[slot] = item.ItemId;
+            item.Placement = ItemPlacementKind.PlayerBelt;
+            item.HolderPlayerId = holder;
+            item.SlotKey = (byte)slot;
+            item.ParentItemId = 0u;
+            item.VesselId = Guid.Empty;
+            item.SceneKey = "";
+            return true;
+        }
+
+        internal static bool CanWithdrawBelt(ItemRecord item, Guid holder, uint revision)
+            => item != null && item.Placement == ItemPlacementKind.PlayerBelt &&
+               holder != Guid.Empty && item.HolderPlayerId == holder && revision > item.ItemRevision;
+
+        private void RestoreBeltReplicaForWithdrawal(ActiveBubble bubble, WorldClientSession holder, ItemRecord item)
+        {
+            if (!_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || leader.Stage != PeerJoinStage.Playing)
+                return;
+            // A re-elected leader may never have seen the held belt item's previous world copy.
+            var spawn = BuildDirectItemSpawnMsg(item, null);
+            spawn.Pos = holder.Routing.RealPos;
+            spawn.Rot = Quaternion.identity;
+            SendItemMessageToPeer(leader, spawn, BuildOwnershipMessage(item));
+        }
+
+        private static void ClearBeltSlot(WorldDatabase db, ItemRecord item)
+        {
+            if (item.Placement != ItemPlacementKind.PlayerBelt ||
+                !db.Players.TryGetValue(item.HolderPlayerId, out var p) || p?.BeltItemIds == null)
+                return;
+            for (int i = 0; i < p.BeltItemIds.Length; i++)
+                if (p.BeltItemIds[i] == item.ItemId) p.BeltItemIds[i] = 0u;
         }
 
         internal static bool HasNonWorldSceneMetadata(string sceneKey)

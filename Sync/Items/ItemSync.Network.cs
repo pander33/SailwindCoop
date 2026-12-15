@@ -269,6 +269,17 @@ namespace SailwindCoop.Sync
 
             bool pose = msg.Action == ItemAction.Pose;
             bool consume = msg.Action == ItemAction.Consume;
+            bool physicalConsume = SessionGateway.IsDedicatedPlaying && msg.IsPhysicalConsumption;
+            if (msg.Action == ItemAction.Inventory && msg.InventorySlot < 0 && _restoringItems.ContainsKey(msg.InstanceId))
+            {
+                if (IsCurrentItemEntry(HostLookup(msg.InstanceId, msg.PrefabIndex)))
+                    _restoringItems.Remove(msg.InstanceId);
+                else
+                {
+                    _nextRestoreCheck = 0f;
+                    FlushRestoredItems();
+                }
+            }
             var e = pose || consume ? HostLookup(msg.InstanceId, msg.PrefabIndex) : null;
             if (consume && e != null && _destroyingItems.Contains(e.Item)) return;
             if (!IsCurrentItemEntry(e))
@@ -282,6 +293,15 @@ namespace SailwindCoop.Sync
                 Remember("reject req id=" + msg.InstanceId + " prefab=" + msg.PrefabIndex);
                 return;
             }
+
+            // Access ownership and physical possession are independent. Never move or consume
+            // another player's currently held copy (including the local leader's pointer).
+            if ((e.HolderNetId != 0 && e.HolderNetId != actor) || LocalHand(e.Item) ||
+                (physicalConsume && (!(e.Item is ShipItemFood || e.Item is ShipItemFishingHook) || e.HolderNetId != actor)) ||
+                (e.InventorySlot >= 0 && msg.Action != ItemAction.Inventory) ||
+                (msg.Action == ItemAction.Inventory && (msg.InventorySlot < -1 || msg.InventorySlot >= 5 ||
+                    (msg.InventorySlot >= 0 && e.HolderNetId != actor))))
+                return;
 
             bool continuous = pose || msg.Action == ItemAction.AltHeld;
             if (pose ? !e.Requests.AcceptPose(actor, msg.RequestId, msg.Tick) :
@@ -459,7 +479,15 @@ namespace SailwindCoop.Sync
                 var ie = HostLookup(msg.InstanceId, msg.PrefabIndex);
                 if (ie != null && ie.Item != null)
                 {
+                    if (msg.InventorySlot >= 0)
+                    {
+                        foreach (var other in _items)
+                            if (other != ie && other.HolderNetId == actor && other.InventorySlot == msg.InventorySlot)
+                                return;
+                    }
                     ie.InventorySlot = msg.InventorySlot;
+                    if (SessionGateway.IsDedicatedPlaying)
+                        ie.Revision = Math.Max(ie.Revision, GetTrackedRevision(ie.InstanceId));
                     if (msg.InventorySlot >= 0)
                     {
                         SetHolder(ie, actor);
@@ -485,6 +513,8 @@ namespace SailwindCoop.Sync
                     RecordHostSentPose(ie, invState, clearDeferredFar: true);
                     ie.WasActive = false;
                     SessionGateway.Send(_net, invState, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    if (msg.InventorySlot < 0 && SessionGateway.IsDedicatedPlaying)
+                        BroadcastSpawn(ie, snapshot: true);
                     Remember("in inventory #" + ie.Index + " slot=" + msg.InventorySlot + " actor=" + actor);
                 }
                 else Remember("reject inventory id=" + msg.InstanceId);
@@ -727,7 +757,8 @@ namespace SailwindCoop.Sync
                     e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
                 return ItemApplyStatus.Applied;
             }
-            bool locallyHeld = msg.HolderNetId == myNetId && HeldItem() == e.Item;
+            bool locallyBelted = msg.HolderNetId == myNetId && msg.InventorySlot >= 0 && InPersonalInventory(e.Item);
+            bool locallyHeld = msg.HolderNetId == myNetId && (HeldItem() == e.Item || locallyBelted);
             if (!operationResult && !semantic && !locallyHeld && msg.HolderNetId != myNetId &&
                 e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
@@ -777,7 +808,8 @@ namespace SailwindCoop.Sync
             }
             if (ItemComponents.HasPendingBinding(e.Item)) return WaitForItemState(msg, "binding apply");
             // The call below switches the root collider back on, which a log in a stove must not have.
-            if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
+            if (locallyBelted) RestoreLocalInventoryVisual(e.Item, inInventory: true);
+            else if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
             if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
@@ -939,6 +971,18 @@ namespace SailwindCoop.Sync
 
                 CancelPendingDynamic(e.Item);
                 SetHolder(e, 0);
+                if (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)
+                {
+                    // A player's disconnect/departure releases their hand, not their durable belt.
+                    // Park a non-interactive replica until the holder withdraws with a new net ID.
+                    ClearClientHeldPose(e);
+                    ResetItemPose(e);
+                    _localHeld.Remove(e.Item);
+                    e.WasActive = false;
+                    e.SemanticActive = false;
+                    EnterRemoteInventoryHidden(e.Item, "parked belt #" + e.Index);
+                    continue;
+                }
                 e.InventorySlot = -1;
                 if (SessionGateway.IsBubbleLeader(_net)) ClearClientHeldPose(e);
                 _localHeld.Remove(e.Item);
@@ -1210,7 +1254,8 @@ namespace SailwindCoop.Sync
             state.Sold = e.Item.sold;
             state.Nailed = e.Item.nailed;
             state.CrateId = CrateIdOf(e);
-            state.CargoPort = cargoPort;
+            state.CargoPort = inventorySlot >= 0 ? -1 : cargoPort;
+            if (inventorySlot >= 0) state.CrateId = 0;
             state.InventorySlot = inventorySlot;
             state.Attached = IsProxyAttached(e.Item);
             // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning

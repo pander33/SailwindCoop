@@ -222,19 +222,6 @@ namespace SailwindCoop.Sync
 
         internal static bool HasRecord(int id) => id > 0 && Records.ContainsKey((uint)id);
 
-        internal static bool CanUseLocal(Component item, string denyMessage = null)
-        {
-            if (InteractionContext.Suppressed || !SessionGateway.IsDedicatedActive || item == null || IsFood(item)) return true;
-            var save = item.GetComponent<SaveablePrefab>();
-            if (save == null || !Records.TryGetValue((uint)save.instanceId, out var ownership)) return true;
-            var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
-            bool ok = roster != null &&
-                (roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open || ownership.Mode == 0 ||
-                 ownership.Owner == (ownership.Mode == (byte)ItemAccessMode.Crew ? roster.CrewId : roster.LocalPlayerId));
-            if (!ok && !string.IsNullOrEmpty(denyMessage))
-                NotificationUi.instance?.ShowNotification(denyMessage);
-            return ok;
-        }
 
         internal static void Apply(ItemOwnershipMsg update, bool refresh = true)
         {
@@ -261,10 +248,10 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal static bool Allowed(Component item, bool pickup = false, bool delivery = false)
+        internal static bool Allowed(Component item, bool delivery = false)
         {
-            if (!AllowedSingle(item, pickup, delivery)) return false;
-            if (!SessionGateway.IsDedicatedActive || pickup || delivery || item == null) return true;
+            if (!AllowedSingle(item, delivery)) return false;
+            if (!SessionGateway.IsDedicatedActive || delivery || item == null) return true;
             var inventory = item.GetComponent<CrateInventory>();
             if (inventory == null) return true;
             return CanSellContents(inventory, new HashSet<CrateInventory>());
@@ -277,14 +264,14 @@ namespace SailwindCoop.Sync
             foreach (var child in inventory.containedItems)
             {
                 if (child == null) continue;
-                if (!AllowedSingle(child, false, false)) return false;
+                if (!AllowedSingle(child, false)) return false;
                 var nested = child.GetComponent<CrateInventory>();
                 if (nested != null && !CanSellContents(nested, seen)) return false;
             }
             return true;
         }
 
-        private static bool AllowedSingle(Component item, bool pickup, bool delivery)
+        private static bool AllowedSingle(Component item, bool delivery)
         {
             if (!SessionGateway.IsDedicatedActive || item == null) return true;
             if (!delivery && IsFood(item)) return true;
@@ -292,8 +279,7 @@ namespace SailwindCoop.Sync
             if (save == null || !Records.TryGetValue((uint)save.instanceId, out var ownership)) return true;
             var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
             if (roster == null) return false;
-            if (pickup && roster.OwnershipPolicy != (byte)ItemOwnershipPolicy.StrictPersonal) return true;
-            if (!pickup && !delivery && ownership.MissionIndex >= 0) return false;
+            if (!delivery && ownership.MissionIndex >= 0) return false;
             if (!delivery && roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open) return true;
             return ownership.Mode == 0 || ownership.Owner ==
                 (ownership.Mode == (byte)ItemAccessMode.Crew ? roster.CrewId : roster.LocalPlayerId);

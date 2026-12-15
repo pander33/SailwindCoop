@@ -386,8 +386,16 @@ namespace SailwindCoop.Sync
                     int hookId = InstanceIdOf(consumedHook);
                     int hookPrefab = PrefabIndexOf(consumedHook);
                     if (hookId > 0 && hookPrefab > 0 && _hostIds.Contains(hookId))
-                        SessionGateway.Send(_net, new ItemRequestMsg { Action = ItemAction.Consume, InstanceId = hookId, PrefabIndex = hookPrefab },
-                                       LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    {
+                        bool sharedWorld = SessionGateway.IsDedicatedPlaying;
+                        uint useRequest = sharedWorld ? ++_nextRequest : 0u;
+                        if (sharedWorld && useRequest == 0) useRequest = ++_nextRequest;
+                        SessionGateway.Send(_net, new ItemRequestMsg
+                        {
+                            Action = ItemAction.Consume, InstanceId = hookId, PrefabIndex = hookPrefab,
+                            IsInteraction = sharedWorld, RequestId = useRequest,
+                        }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    }
                 }
                 SessionGateway.Send(_net, BuildRequest(e, ItemAction.RodHook, tick), LiteNetLib.DeliveryMethod.ReliableOrdered);
                 Remember("out rod-hook #" + e.Index + "=" + (attached ? 1 : 0));
@@ -545,6 +553,13 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession || item == null) return;
             int slot = PersonalInventorySlotOf(item);
 
+            if (IsServerBeltIdentity(InstanceIdOf(item)))
+            {
+                if (slot >= 0) ClaimItemToBelt(item, slot);
+                else SyncServerBeltTransition(item, -1);
+                return;
+            }
+
             if (SessionGateway.IsBubbleLeader(_net))
             {
                 // Host belt items are player-local too; the RefreshItems diff broadcasts despawn (in) / spawn (out).
@@ -589,6 +604,8 @@ namespace SailwindCoop.Sync
             if (_pendingHeldItem == item) _pendingHeldItem = null;
             _pendingBeltWithdrawals.Remove(item);
             _droppedBeforeBind.Remove(item);
+            if (SyncServerBeltTransition(item, slot))
+                return;
             RefreshItems(force: true);
 
             if (SessionGateway.IsBubbleLeader(_net))
@@ -613,6 +630,57 @@ namespace SailwindCoop.Sync
             }
             _localHeld.Remove(item);
             RestoreLocalInventoryVisual(item, inInventory: true);
+        }
+
+        // A server-tracked belt item is a placement change, not destruction and re-authorship.
+        // Classic P2P and locally-only belts retain their save-profile flow.
+        private bool SyncServerBeltTransition(ShipItem item, int slot)
+        {
+            int id = InstanceIdOf(item);
+            if (!SessionGateway.IsDedicatedPlaying || !IsServerBeltIdentity(id))
+                return false;
+            if (slot < -1 || slot >= 5)
+                return true;
+            if (slot >= 0)
+            {
+                var slots = GPButtonInventorySlot.inventorySlots;
+                if (slots == null || slot >= slots.Length || slots[slot] == null || slots[slot].currentItem != item)
+                    return true;
+                _serverBeltIds.Add(id);
+            }
+
+            RefreshItems(force: true);
+            if (!_byItem.TryGetValue(item, out var e) || e.InstanceId != id)
+                return true;
+            if (slot < 0 && e.InventorySlot < 0 && !_serverBeltIds.Contains(id))
+                return true;
+            uint actor = SessionGateway.LocalNetId(_net);
+            if (actor == 0 || (e.HolderNetId != 0 && e.HolderNetId != actor))
+                return true;
+
+            if (slot >= 0 && e.InventorySlot == slot && e.HolderNetId == actor)
+                return true; // InsertItem and the vanilla drop callback describe the same transition.
+            e.InventorySlot = slot;
+            SetHolder(e, actor);
+            if (slot >= 0) _localHeld.Remove(item);
+            else _localHeld[item] = actor;
+            RestoreLocalInventoryVisual(item, inInventory: slot >= 0);
+            if (SessionGateway.IsBubbleLeader(_net))
+            {
+                e.Revision = Math.Max(e.Revision, GetTrackedRevision(id));
+                var state = BuildState(e, _net.Clock.ServerTick);
+                RecordHostSentPose(e, state, clearDeferredFar: true);
+                SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                if (slot < 0)
+                    BroadcastSpawn(e, snapshot: true);
+            }
+            else
+            {
+                RecordHostSharedId(id);
+                SendRequest(e, ItemAction.Inventory, reliable: true);
+            }
+            if (slot < 0) _serverBeltIds.Remove(id);
+            return true;
         }
 
         /// <summary>Client: a held item received a discrete OnAltActivate(GoPointer).</summary>

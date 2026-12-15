@@ -161,9 +161,16 @@ Domain notes:
 - **Dedicated sleep** (`SleepSync`, `EnvironmentSync`, `WorldServerHost`). With
   `AllowAllOnlineSleepFastForward` enabled, the server counts occupied beds immediately.
   When the server announces fast-forward, clients start sleep in those beds without waiting
-  for the native 3–6 second delay. The server advances 9 game minutes per second at sea
-  or 18 when all participants permit a time skip. Clients use this rate for the Sun and
-  recovery between snapshots. At sea a fully rested group cannot start a warp. During
+  for the native 3–6 second delay. The Dedicated and Embedded world clock uses the
+  vanilla rate: 125 real seconds per game hour (50 real minutes per game day) at 1×.
+  This is the rate at the intended tick cadence (default 20 TPS); the loop can run
+  slower under load, and the current whole-millisecond scheduler rounds some other
+  TPS settings (e.g. 60 TPS uses 16 ms ticks).
+  Shared sleep keeps its 9× at sea or 18× when everyone permits a time skip (4.32 or
+  8.64 game minutes per real second). Clients use the same rate for Sun and recovery
+  between snapshots. The clock packet is unchanged, so update the Dedicated server
+  and clients together: mixed versions can predict different rates. At sea a fully
+  rested group cannot start a warp. During
   warp each sleeper reports rest at 99.99. At sea the server wakes a rested group
   after at least two game hours, with a 4.5 hour limit. `SleepEnded` wakes the group.
   Players entering a bed during an active warp join immediately. The first three

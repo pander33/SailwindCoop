@@ -93,6 +93,8 @@ internal static partial class Program
                 Test("Keepsake deduplication and pending painting lifecycle", TestAuditModStorage);
                 Test("Server config restores backup without losing fields or changing strict reads", () => VerifySaveAudit(tempRoot));
                 Test("Item recovery, handover membership and survey geometry", AuditWorldRecovery);
+                Test("World clock matches vanilla speed with pause, sleep and midnight", () => TestVanillaWorldClockRate(tempRoot));
+                Test("Shared item custody retains economic ownership and private belt storage", AuditSaleOnlyItemOwnership);
                 RunNetworkAuditTests();
                 if (auditOnly)
                 {
@@ -8293,16 +8295,33 @@ internal static partial class Program
         charlie.Send(new SleepPresenceMsg { Flags = sleeping });
         float start = host.Database.TimeOfDay;
         PumpAllClients(host, clients, 4 * cfg.TicksPerSecond);
-        Assert(Math.Abs((host.Database.TimeOfDay - start + 24f) % 24f - 0.6f) < 0.001f,
-            "The third sleeper should still be resting after 36 game minutes");
+        float expectedHours = 4f * 9f / WorldClockStateMsg.SecondsPerGameHour;
+        Assert(Math.Abs((host.Database.TimeOfDay - start + 24f) % 24f - expectedHours) < 0.001f,
+            "An unfinished sleeper must keep the whole crew at 9x after four seconds of ticks");
         Assert(clients.All(c => c.ReceivedWorldClocks.Last().WarpActive), "An early sleeper stopped the warp");
         charlie.Send(new SleepPresenceMsg { Flags = rested });
         PumpAllClients(host, clients, 7 * cfg.TicksPerSecond);
         Assert(clients.All(c => c.ReceivedWorldClocks.Last().WarpActive),
             "A rested crew woke before the two-hour minimum at sea");
-        PumpUntilAll(() => clients.All(c => !c.ReceivedWorldClocks.Last().WarpActive &&
+        // The slow vanilla day requires more ticks than the old wall timeout allowed.
+        // Refresh ordinary presence as real clients do while waiting past the old bound.
+        var refresh = Stopwatch.StartNew();
+        int maxWakeTicks = (int)Math.Ceiling(2.1 * cfg.TicksPerSecond * WorldClockStateMsg.SecondsPerGameHour / 9);
+        bool CrewWoke() => clients.All(c => !c.ReceivedWorldClocks.Last().WarpActive &&
             c.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded &&
-                n.Detail == "crew rested")), 5000, host, clients);
+                n.Detail == "crew rested"));
+        for (int tick = 0; tick < maxWakeTicks && !CrewWoke(); tick++)
+        {
+            if (refresh.ElapsedMilliseconds >= 2000 &&
+                clients.Any(c => c.ReceivedWorldClocks.Last().WarpActive))
+            {
+                foreach (var client in clients)
+                    client.Send(new SleepPresenceMsg { Flags = rested });
+                refresh.Restart();
+            }
+            PumpAllClients(host, clients, 1);
+        }
+        Assert(CrewWoke(), "The rested crew must wake after the two-hour minimum");
         float hours = (alice.ReceivedWorldClocks.Last().GlobalTimeOfDay - warpStart + 24f) % 24f;
         Assert(hours >= 1.999f && hours < 2.05f, "Unexpected rested crew sleep duration: " + hours);
     }
@@ -8393,7 +8412,8 @@ internal static partial class Program
                     float startHour = host.Database.TimeOfDay;
                     PumpAllClients(host, new[] { cA, cB }, cfg.TicksPerSecond);
                     float elapsedHours = (host.Database.TimeOfDay - startHour + 24f) % 24f;
-                    Assert(Math.Abs(elapsedHours - 0.3f) < 0.001f, "18x sleep must advance 18 game minutes per second of ticks");
+                    Assert(Math.Abs(elapsedHours - 18f / WorldClockStateMsg.SecondsPerGameHour) < 0.001f,
+                        "18x sleep must advance 18 times the vanilla rate per second of ticks");
                     cB.Send(new SleepPresenceMsg { Flags = 0 });
                     PumpUntilAll(() => BothSeeClock(1, 1f), 5000, host, cA, cB);
 
@@ -10421,25 +10441,21 @@ internal static partial class Program
                 cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip | SleepPresenceMsg.Tavern });
                 PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 2), 5000, host, cA, cB);
 
-                // Advance simulated time monotonically: at TicksPerSecond=20 and 18x warp each Tick adds 0.015h.
-                // 350 ticks = 5.25h (> 4.5h boat cutoff), verifying upgraded tavern mode stays active; total ~700 ticks reaches ~07:15 solar morning.
+                // Server ticks advance game time. Step the separate presence/timeout clock
+                // only 2ms per simulated tick so even the long tavern case stays below its TTL.
+                int WarpTicks(double hours) =>
+                    (int)Math.Ceiling(hours * cfg.TicksPerSecond * WorldClockStateMsg.SecondsPerGameHour / 18d);
                 long simMs = host.ClockMs + 100L;
-                for (int step = 0; step < 350; step++)
-                {
-                    simMs += 5L;
-                    host.Tick(simMs);
-                }
-                // 350 ticks * 0.015h = 5.25h (> 4.5h boat cutoff), total logicNowMs delta = 1.85s (< 12s SleepPresence TTL).
-                // Without _warpTavern upgrade, warp would have ended at tick 300 with "slept long enough".
+                void TickWarpClock() => host.Tick(simMs += 2L);
+                // Beyond the 4.5h boat cutoff, the upgraded tavern mode should still be active.
+                for (int step = 0; step < WarpTicks(5.25); step++)
+                    TickWarpClock();
                 PumpAllClients(host, new[] { cA, cB }, 2);
                 Assert(!cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
                     "Tavern-upgraded warp must not terminate early at 4.5 game hours");
 
-                for (int step = 0; step < 600; step++)
-                {
-                    simMs += 5L;
-                    host.Tick(simMs);
-                }
+                for (int step = 0; step < WarpTicks(9); step++)
+                    TickWarpClock();
                 PumpUntilAll(() => cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
                     5000, host, cA, cB);
                 var notice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
@@ -10465,11 +10481,8 @@ internal static partial class Program
                     5000, host, cA, cB);
                 host.Database.TimeOfDay = 3.75f;
 
-                for (int step = 0; step < 240; step++)
-                {
-                    simMs += 4L;
-                    host.Tick(simMs);
-                }
+                for (int step = 0; step < WarpTicks(3.6); step++)
+                    TickWarpClock();
 
                 cA.ReceivedAll.Clear();
                 cB.ReceivedAll.Clear();
@@ -10479,19 +10492,16 @@ internal static partial class Program
                 cB.Send(new SleepPresenceMsg { Flags = SleepPresenceMsg.InBed | SleepPresenceMsg.Wants | SleepPresenceMsg.Timeskip | SleepPresenceMsg.Tavern });
                 PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 2), 5000, host, cA, cB);
 
-                for (int step = 0; step < 20; step++)
-                {
-                    simMs += 4L;
-                    host.Tick(simMs);
-                }
+                for (int step = 0; step < WarpTicks(0.3); step++)
+                    TickWarpClock();
                 PumpAllClients(host, new[] { cA, cB }, 2);
                 Assert(!cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
                     "Morning-band upgrade to tavern sleep must not exit before 3.3 tavern game hours");
 
-                for (int step = 0; step < 1700; step++)
+                // If the current morning is too early, allow the full tavern ceiling.
+                for (int step = 0; step < WarpTicks(23); step++)
                 {
-                    simMs += 4L;
-                    host.Tick(simMs);
+                    TickWarpClock();
                     if (step % 50 == 0)
                     {
                         cA.Net.PollEvents();
@@ -10504,7 +10514,7 @@ internal static partial class Program
                     5000, host, cA, cB);
                 var tavernUpgradeNotice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
                 Assert(string.Equals(tavernUpgradeNotice.Detail ?? "", "morning", StringComparison.Ordinal),
-                    "Upgraded morning-band tavern sleep must eventually finish at next morning, got reason=" + (tavernUpgradeNotice.Detail ?? ""));
+                    "Upgraded morning-band tavern sleep must finish under the tavern rules, got reason=" + (tavernUpgradeNotice.Detail ?? ""));
 
                 cA.ReceivedWorldClocks.Clear();
                 cB.ReceivedWorldClocks.Clear();
@@ -10525,11 +10535,8 @@ internal static partial class Program
                     5000, host, cA, cB);
                 host.Database.TimeOfDay = 21.0f;
 
-                for (int step = 0; step < 240; step++)
-                {
-                    simMs += 4L;
-                    host.Tick(simMs);
-                }
+                for (int step = 0; step < WarpTicks(3.6); step++)
+                    TickWarpClock();
 
                 cA.ReceivedAll.Clear();
                 cB.ReceivedAll.Clear();
@@ -10540,10 +10547,10 @@ internal static partial class Program
                 PumpUntilAll(() => cA.ReceivedWorldClocks.Any(w => w.WarpActive && w.SleepingCount == 2), 5000, host, cA, cB);
 
                 int nightSteps = 0;
-                for (; nightSteps < 800; nightSteps++)
+                int dawnTickBudget = WarpTicks(11);
+                for (; nightSteps < dawnTickBudget; nightSteps++)
                 {
-                    simMs += 4L;
-                    host.Tick(simMs);
+                    TickWarpClock();
                     if (nightSteps % 25 == 0)
                     {
                         Thread.Sleep(1);
@@ -10556,11 +10563,11 @@ internal static partial class Program
                 PumpUntilAll(() => cA.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Kind == GameplayNoticeKind.SleepEnded),
                     5000, host, cA, cB);
                 var dawnNotice = cA.ReceivedAll.OfType<GameplayNoticeMsg>().Last(n => n.Kind == GameplayNoticeKind.SleepEnded);
-                Assert(nightSteps < 800 &&
+                Assert(nightSteps < dawnTickBudget &&
                        host.Database.TimeOfDay >= 6.5f &&
                        host.Database.TimeOfDay <= 10.0f &&
                        string.Equals(dawnNotice.Detail ?? "", "morning", StringComparison.Ordinal),
-                    "Night-to-tavern mid-warp upgrade must wake on actual solar morning (<800 ticks), steps=" + nightSteps + ", timeOfDay=" + host.Database.TimeOfDay.ToString("F2") + ", reason=" + (dawnNotice.Detail ?? ""));
+                    "Night-to-tavern mid-warp upgrade must wake on actual solar morning, steps=" + nightSteps + ", timeOfDay=" + host.Database.TimeOfDay.ToString("F2") + ", reason=" + (dawnNotice.Detail ?? ""));
 
                 cA.ReceivedWorldClocks.Clear();
                 cB.ReceivedWorldClocks.Clear();

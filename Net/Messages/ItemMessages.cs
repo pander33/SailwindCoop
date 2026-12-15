@@ -67,6 +67,7 @@ namespace SailwindCoop.Net
         Inventory = 11,   // client moved an item in/out of a personal belt slot
         RodHook = 12,     // крючок удочки появился/пропал (attach через OnItemClick / DetachHook при сходе рыбы) — хост ставит rod.health из Health и рассылает ItemState
         LampHook = 13,    // client hung a ShipItemHangable on a ShipItemLampHook; CrateId/CargoIndex carry hook id/prefab
+
     }
 
     public sealed class ItemStateMsg : INetMessage
@@ -187,6 +188,7 @@ namespace SailwindCoop.Net
         public int CargoPort = -1; // Cargo action: target carrier portIndex
         public int CargoIndex = -1; // Cargo withdraw: index into the carrier's cargo list
         public int InventorySlot = -1; // Inventory action: personal belt slot 0..4 (-1 = withdraw)
+        public bool IsPhysicalConsumption => Action == ItemAction.Consume && IsInteraction && RequestId != 0;
         public bool Attached;      // Drop: предмет "положен"/повешен через F-place (ItemRigidbody.attached), Vel игнорируется
 
         public uint RequestId;
