@@ -35,7 +35,7 @@ internal static partial class Program
         const HelloExtClientFeatures flags = HelloExtClientFeatures.AuthoritativeCargoCarrierFees |
             HelloExtClientFeatures.CargoStorageAge;
         var transport = new ModApiSmokeTransport();
-        CarrierCommitMsg paidStore, paidWithdraw;
+        CarrierCommitMsg paidStore, paidWithdraw, paidRestow;
         uint storedRevision, removedRevision;
         T Reply<T>(uint sid, Guid request) where T : class, INetMessage => transport.Sent
             .Where(s => s.SessionId == sid).Select(s => s.Msg).OfType<T>().Last(r =>
@@ -227,6 +227,52 @@ internal static partial class Program
                 "matching durable receipt reprojects the canonical hand after checkpoint restart");
             Assert(host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _)[0] == 88,
                 "post-checkpoint recovery does not repeat the debit");
+
+            host.OnPeerDisconnected(75, "carrier fixture disconnect");
+            Assert(recovered.ItemRevision > removedRevision && recovered.Placement == ItemPlacementKind.WorldShore &&
+                recovered.HolderPlayerId == Guid.Empty, "graceful disconnect releases cargo from the payer's hand");
+            actor = AuthenticateModClient(host, transport, 76, first, "Returned after release", null, out rejected,
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
+            Assert(!rejected, "payer can reconnect after hand release");
+            SendModWireMsg(host, 76, new PlayerStateMsg { NetId = actor, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            transport.Sent.Clear();
+            SendModWireMsg(host, 76, new CarrierStatusMsg { RequestId = paidWithdraw.RequestId, WorldEpoch = paidWithdraw.WorldEpoch });
+            Assert(Reply<CarrierReceiptMsg>(76, paidWithdraw.RequestId).Code == CargoTxCode.Ok &&
+                !transport.Sent.Any(s => s.SessionId == 76 && s.Msg is CarrierPlacementMsg),
+                "historical success after ordinary disconnect cannot put released cargo back in hand");
+
+            var restow = QuoteInput(host, recovered, withdraw: false);
+            SendModWireMsg(host, 76, restow);
+            var restowQuote = Reply<CarrierQuoteMsg>(76, restow.RequestId);
+            Assert(restowQuote.Code == CargoTxCode.Ok && restowQuote.Fee == 2, "released item can be stored again");
+            paidRestow = Confirm(restowQuote, restow);
+            SendModWireMsg(host, 76, paidRestow);
+            var receipt = Reply<CarrierReceiptMsg>(76, paidRestow.RequestId);
+            Assert(receipt.Code == CargoTxCode.Ok, "restow yields a fresh success receipt");
+            storedRevision = receipt.ItemRevision;
+            host.WriteEmbeddedCheckpoint();
+            host.SimulateCrashDispose();
+        }
+        transport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(world, transport, config))
+        {
+            var stored = host.Database.Items[itemId];
+            Assert(stored.ItemRevision == storedRevision && stored.CargoStorageStayRevision == 0 &&
+                WorldServerHost.CargoCarrierIndex(stored) == port, "cart storage also survives a checkpoint with no runtime stay revision");
+            uint actor = AuthenticateModClient(host, transport, 77, first, "Returned for stored receipt", null, out bool rejected,
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
+            Assert(!rejected, "payer can reconnect after restow");
+            SendModWireMsg(host, 77, new PlayerStateMsg { NetId = actor, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            transport.Sent.Clear();
+            SendModWireMsg(host, 77, new CarrierStatusMsg { RequestId = paidRestow.RequestId, WorldEpoch = paidRestow.WorldEpoch });
+            Assert(Reply<CarrierReceiptMsg>(77, paidRestow.RequestId).Code == CargoTxCode.Ok &&
+                transport.Sent.Any(s => s.SessionId == 77 && s.Msg is CarrierPlacementMsg p &&
+                    p.Item.InstanceId == itemId && p.Item.CargoPort == port && p.Item.HolderNetId == 0 &&
+                    p.Item.Revision == storedRevision) &&
+                host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _)[0] == 86,
+                "unchanged deposit receipt reprojects cart after checkpoint without a second debit");
         }
     }
 }
