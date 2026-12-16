@@ -32,6 +32,56 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 function Fail([string]$message) { throw "pack-server: $message" }
 
+# NTFS does not supply Unix execute bits to bsdtar. Use the same staged
+# content, but write the Linux mode explicitly when packing on Windows.
+function Write-WindowsLinuxTarGz([string]$source, [string]$target) {
+    try { Add-Type -AssemblyName System.Formats.Tar }
+    catch { Fail 'Packaging a Linux tarball on Windows requires PowerShell 7.4 or newer (pwsh).' }
+    $execute = @('SailwindCoop.Server', 'start-server.sh', 'createdump')
+    $temp = $target + '.partial-' + [Guid]::NewGuid().ToString('N')
+    try {
+        $fs = [IO.File]::Open($temp, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+        try {
+            $gzip = [IO.Compression.GZipStream]::new($fs, [IO.Compression.CompressionLevel]::Optimal, $true)
+            try {
+                $writer = [System.Formats.Tar.TarWriter]::new($gzip, [System.Formats.Tar.TarEntryFormat]::Pax, $true)
+                try {
+                    $entries = @(Get-ChildItem -LiteralPath $source -Force -Recurse)
+                    [string[]]$names = $entries.ForEach({
+                        [IO.Path]::GetRelativePath($source, $_.FullName).Replace([char]92, [char]47)
+                    })
+                    [Array]::Sort($names, [StringComparer]::Ordinal)
+                    foreach ($name in $names) {
+                        $item = Get-Item -LiteralPath (Join-Path $source $name) -Force
+                        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+                            Fail "Cannot package a symbolic link or junction: $name"
+                        }
+                        if ($item.PSIsContainer) {
+                            $entry = [System.Formats.Tar.PaxTarEntry]::new([System.Formats.Tar.TarEntryType]::Directory, $name + '/')
+                            $entry.Mode = [IO.UnixFileMode]493 # 0755
+                        } else {
+                            $entry = [System.Formats.Tar.PaxTarEntry]::new([System.Formats.Tar.TarEntryType]::RegularFile, $name)
+                            $entry.Mode = [IO.UnixFileMode]$(if ($execute -ccontains $name) { 493 } else { 420 }) # 0755 / 0644
+                        }
+                        $entry.ModificationTime = [DateTimeOffset]$item.LastWriteTimeUtc
+                        if ($item.PSIsContainer) { $writer.WriteEntry($entry) }
+                        else {
+                            $data = [IO.File]::OpenRead($item.FullName)
+                            try {
+                                $entry.DataStream = $data
+                                $writer.WriteEntry($entry)
+                            } finally { $data.Dispose() }
+                        }
+                    }
+                } finally { $writer.Dispose() }
+            } finally { $gzip.Dispose() }
+        } finally { $fs.Dispose() }
+        [IO.File]::Move($temp, $target)
+    } finally {
+        if ([IO.File]::Exists($temp)) { [IO.File]::Delete($temp) }
+    }
+}
+
 $repo = Split-Path -Parent $PSScriptRoot
 $serverProj = Join-Path (Join-Path $repo 'Server') 'SailwindCoop.Server.csproj'
 $worldMapPluginProj = Join-Path (Join-Path (Join-Path $repo 'ServerPlugins') 'WorldMap') 'SailwindWorldMap.ServerPlugin.csproj'
@@ -195,7 +245,11 @@ else {
     $archivePath = Join-Path $outDir $archiveName
     if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
 
-    if ($Format -eq 'TarGz') {
+    if ($Format -eq 'TarGz' -and $runtimeLabel.StartsWith('linux-', [StringComparison]::OrdinalIgnoreCase) -and
+        [System.Runtime.InteropServices.RuntimeInformation]::IsOSPlatform([System.Runtime.InteropServices.OSPlatform]::Windows)) {
+        Write-WindowsLinuxTarGz $stageDir $archivePath
+    }
+    elseif ($Format -eq 'TarGz') {
         if (-not (Get-Command tar -ErrorAction SilentlyContinue)) {
             Fail "tar executable not found in PATH; cannot create $archiveName"
         }
