@@ -520,6 +520,13 @@ public static class BridgeSmokeProgram
                 out fixtureBubble, out fixtureEpoch, out fixtureGeneration) || fixtureVessel != Guid.Empty ||
                 fixtureWorld != 0 || fixtureBubble != 0 || fixtureEpoch != 0 || fixtureGeneration != 0)
             throw new Exception(""Solo must not supply a Dedicated vessel fixture scope"");
+        Guid classicTicket;
+        uint classicRevision;
+        bool classicNailed;
+        if (bridge.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }) ||
+            bridge.TryOpenClassicItemFixture(1, 12, out classicTicket, out classicRevision, out classicNailed) ||
+            classicTicket != Guid.Empty || classicRevision != 0 || classicNailed)
+            throw new Exception(""Solo must not enable Classic fixture mechanics"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Solo SimulatesBoat(1) must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Solo CanControlItem(55) must return true"");
 
@@ -643,6 +650,37 @@ public static class BridgeSmokeProgram
         uint fixtureBubble, fixtureEpoch, fixtureGeneration;
         if (lanterns.TryGetVesselItemIntentScope(1, out fixtureVessel, out fixtureWorld, out fixtureBubble, out fixtureEpoch, out fixtureGeneration))
             throw new Exception(""WorldCritical declaration without a live baseline and endpoint cannot send fixture intents"");
+        var classicFixture = new CoopModBridge(""examples.sailwind.classicfixture"", ""Classic Fixture"", ""1.0.0"",
+            1, CoopModBridge.PolicyWorldCritical, 0x474f4c44u);
+        Guid classicTicket;
+        uint classicRevision;
+        bool classicNailed;
+        if (bridge.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }) ||
+            classicFixture.DeclareClassicItemFixtures(0x4445434bu, new[] { 24560 }) ||
+            !classicFixture.DeclareClassicItemFixtures(0x4445434bu, new[] { 811 }))
+            throw new Exception(""Only an explicit WorldCritical provider declares Classic fixtures"");
+        Type fixtureRuntime = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"");
+        var fixtureRecords = (Array)fixtureRuntime.GetMethod(""BuildHandshakeRecords"", BindingFlags.Public | BindingFlags.Static)
+            .Invoke(null, null);
+        object declaredFixture = null;
+        foreach (object row in fixtureRecords)
+        {
+            uint id = (uint)row.GetType().GetField(""ModId"").GetValue(row);
+            if (id == classicFixture.ModId) declaredFixture = row;
+        }
+        if (declaredFixture == null) throw new Exception(""Classic declaration missing from handshake"");
+        var fixtureFlags = declaredFixture.GetType().GetField(""Flags"");
+        if (((uint)fixtureFlags.GetValue(declaredFixture) & 0x100u) == 0)
+            throw new Exception(""Classic registration capability marker missing"");
+        MethodInfo matchFixtures = fixtureRuntime.GetMethod(""ClassicFixtureRowsMatch"", BindingFlags.NonPublic | BindingFlags.Static);
+        object oldFixture = declaredFixture.GetType().GetMethod(""Clone"").Invoke(declaredFixture, null);
+        fixtureFlags.SetValue(oldFixture, 0u);
+        if (!(bool)matchFixtures.Invoke(null, new object[] { declaredFixture, declaredFixture }) ||
+            (bool)matchFixtures.Invoke(null, new object[] { declaredFixture, oldFixture }))
+            throw new Exception(""Classic handshake must agree on fixture support"");
+        if (classicFixture.TryOpenClassicItemFixture(1, 12, out classicTicket, out classicRevision, out classicNailed) ||
+            classicFixture.TryApplyClassicItemFixture(1, Guid.NewGuid(), true, out classicRevision))
+            throw new Exception(""Classic fixture API must not operate before host baseline"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
         if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");

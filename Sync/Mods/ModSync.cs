@@ -1216,6 +1216,9 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
+                if (!ModApiRuntime.ClassicFixtureRowsMatch(l, r))
+                    return "Classic fixture capability or release version differs for " + ModApiLabel(r) + ".";
+
                 bool lRequired = l.Requirement == ModRequirementPolicy.WorldCritical ||
                                  l.Requirement == ModRequirementPolicy.SessionSymmetric;
                 if (rRequired || lRequired)

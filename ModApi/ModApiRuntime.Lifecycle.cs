@@ -183,6 +183,7 @@ namespace SailwindCoop.ModApi
                 _sessionActiveFlag = true;
                 _p2pHostDb = new WorldDatabase();
                 _p2pHostStore = new ModStateStore(_p2pHostDb);
+                ResetClassicItemFixtures();
                 P2PRemotePeers.Clear();
                 Guid hostPid = CurrentLocalPlayerId();
                 if (hostPid != Guid.Empty)
@@ -322,6 +323,7 @@ namespace SailwindCoop.ModApi
 
                 CoopBehaviour coop = CoopBehaviour.Instance;
                 isHost = coop != null && coop.Net != null && coop.Net.Role == Role.Host && coop.Net.State == LinkState.Connected;
+                if (isHost) coop.Items?.ForgetClassicFixtureActor(netId);
             }
             if (isHost)
             {
@@ -410,6 +412,7 @@ namespace SailwindCoop.ModApi
             for (int i = 0; i < abortedStreams.Count; i++)
                 try { abortedStreams[i].Dispose(); } catch { }
 
+            ResetClassicItemFixtures();
             ClearConsumableSession();
             CoopModApiBridgeEntry.ClearBridgeLeases();
 

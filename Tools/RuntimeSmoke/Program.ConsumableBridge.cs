@@ -8,6 +8,36 @@ internal static partial class Program
 {
     private static void RunConsumableBridgeTests()
     {
+        Test("Classic deck fixture: two participants, single-use revision tickets, disconnect and reload", () =>
+        {
+            var tickets = new SailwindCoop.ModApi.ClassicFixtureTickets<object>();
+            var deckItem = new object();
+            bool opened = tickets.TryIssue(100, 2, deckItem, 40, 4, 17, 1, 0, out Guid read);
+            Assert(tickets.TryIssue(100, 3, deckItem, 40, 4, 17, 1, 0, out Guid observer) && opened,
+                "two peers may observe one shared item");
+            Assert(!tickets.TryTake(100, 3, read, 1, out _) &&
+                !tickets.TryTake(101, 2, read, 1, out _),
+                "a ticket belongs to the ready sender and declaring mod");
+            Assert(tickets.TryTake(100, 2, read, 1, out var first) && first.Matches(deckItem, 4, 17, 1) &&
+                !tickets.TryTake(100, 2, read, 1, out _),
+                "first write wins and its ticket cannot be retried");
+            Assert(tickets.TryTake(100, 3, observer, 1, out var second) &&
+                !second.Matches(deckItem, 5, 17, 1) &&
+                !second.Matches(new object(), 4, 17, 1) &&
+                !second.Matches(deckItem, 4, 18, 1) &&
+                !second.Matches(deckItem, 4, 17, 2),
+                "stale revision, recycled object, new boat or new layout reject");
+            Assert(tickets.TryIssue(100, 2, deckItem, 40, 5, 17, 1, 3, out read) &&
+                !tickets.TryTake(100, 2, read, 13, out _), "expired read cannot mutate");
+            Assert(tickets.TryIssue(100, 2, deckItem, 40, 5, 17, 1, 14, out read),
+                "query again to receive authoritative revision");
+            tickets.ForgetActor(2);
+            Assert(!tickets.TryTake(100, 2, read, 15, out _), "disconnect revokes ticket");
+            Assert(tickets.TryIssue(100, 3, deckItem, 40, 5, 17, 1, 16, out read),
+                "new read after another player's disconnect");
+            tickets.Reset();
+            Assert(!tickets.TryTake(100, 3, read, 17, out _), "world reload clears all tickets");
+        });
         Test("Classic supply: guest payment survives disconnect and reconciles exactly once", () =>
         {
             var journal = new ConsumableEscrow();
@@ -94,6 +124,11 @@ internal static partial class Program
                        Calls(route, "HandleConsumablePacket", "ModConsumable", "TryReadWorldContent") &&
                        Calls("ItemSync", "IsConsumableItem", route, "IsWorldContentItem"),
                     "world content needs an authorized layout, per-mod negotiation and a real item projection");
+                Assert(Calls("ModSync", "ValidateP2PModApis", route, "ClassicFixtureRowsMatch") &&
+                       Calls(route, "TryOpenClassicItemFixture", route, "TryClassicFixtureHost") &&
+                       Calls(route, "TryApplyClassicItemFixture", route, "TryClassicFixtureHost") &&
+                       Calls("ItemSync", "TryApplyClassicFixture", "SessionGateway", "Send"),
+                    "Classic fixture must use negotiated host readiness and native item replication");
                 Assert(Calls(route, "TryRequestConsumable", "ConsumableEscrow", "Reserve") &&
                        Calls(route, "ExecuteClassicSupply", "ItemSync", "TryApplyHostedConsumable") &&
                        Calls(route, "FinishConsumable", "ItemSync", "ApplyConsumableReceipt") &&
