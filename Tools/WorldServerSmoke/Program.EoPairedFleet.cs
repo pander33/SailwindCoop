@@ -131,6 +131,43 @@ internal static partial class Program
                 seed.Lease != oldLease && seed.Data.SequenceEqual(view.Data) &&
                 !host.ModCompat.HandleModMessage(Pair(oldLease, 3, 1, 21), old, transport, peers),
                 "CAS rejection orders revoke, stock/FX, pressure and matching routes; old lease cannot continue");
+            // Stage the exact market half of checkout; real payment remains disabled.
+            var challenge = host.ModCompat.CaptureNativeMarketQuoteBasis(1, 0, 1, 2);
+            var stock = host.ModCompat.PrepareNativeMarketStock(challenge, old);
+            var marketKey = ServerModCompatCoordinator.SidecarMarket;
+            byte[] basis = (byte[])host.Database.Sidecars[marketKey].Clone();
+            Assert(stock != null && host.ModCompat.CaptureNativeMarketQuoteBasis(0, 0, 1, 2) == null &&
+                host.ModCompat.CaptureNativeMarketQuoteBasis(1, 0, 1, 13) == null &&
+                host.ModCompat.PrepareNativeMarketStock(challenge, next) == null,
+                "stock preparation checks quote revision, available stock and certified issuer");
+            host.Database.GameDay++;
+            Assert(host.ModCompat.PrepareNativeMarketStock(challenge, old) == null, "pending terms expire on the server's new day");
+            host.Database.GameDay--;
+            old.EoMarketSettings = new string('b', 64);
+            Assert(host.ModCompat.PrepareNativeMarketStock(challenge, old) == null, "pending terms reject changed settings");
+            old.EoMarketSettings = digest;
+            var facts = ServerModCompatCoordinator.NativeMarketStockFacts.Decode(stock.Encode());
+            var replay = new WorldDatabase { WorldEpoch = host.Database.WorldEpoch };
+            replay.Sidecars[marketKey] = (byte[])basis.Clone();
+            Assert(facts.TryStage(replay, out var replacement) && replay.Sidecars[marketKey].SequenceEqual(basis) &&
+                Read(host, native).Ports[0].Supply[1] == 12.5f, "preparation and replay validation do not mutate stock");
+            replay.WorldEpoch++;
+            Assert(!facts.TryStage(replay, out _), "stock facts cannot cross world epochs");
+            replay.WorldEpoch--;
+            replay.Sidecars[marketKey][basis.Length - 1] ^= 1;
+            Assert(!facts.TryStage(replay, out _), "same revision with different paired data cannot be spent");
+            replay.Sidecars[marketKey] = replacement;
+            Assert(!facts.TryStage(replay, out _), "an operation cannot subtract its stock twice");
+            var after = new ServerModCompatCoordinator(replay, cfg).BuildBaselineMessages(native).Select(x => x.Message).ToArray();
+            var newMarket = after.OfType<EconomyStateMsg>().Single();
+            Assert(newMarket.MarketRevision == 2 && newMarket.Ports[0].Supply[1] == 10.5f &&
+                newMarket.NativeContinuation.SettingsSha256 == digest && newMarket.NativeContinuation.NpcPressure[1] == 20.125d &&
+                after.OfType<EoTraderFleetMsg>().Single().Data.SequenceEqual(view.Data),
+                "recovery sees the reduced stock without changing native FX queues, clock settings or the fleet");
+            host.ModCompat.SetPrimaryEconomyLeader(next.NetId);
+            host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
+            Assert(host.ModCompat.PrepareNativeMarketStock(challenge, old) == null,
+                "even the same returning issuer cannot use quotes from a previous lease");
             host.WriteEmbeddedCheckpoint();
             host.SimulateCrashDispose();
         }
