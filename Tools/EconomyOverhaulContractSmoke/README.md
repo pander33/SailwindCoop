@@ -42,9 +42,12 @@ Add `-EconomyOverhaulDll` if EO lives outside its default plugin directory. The
 script builds Full into a fresh ignored checkout-local output and points client
 smoke at that exact DLL, never the active BepInEx plugin. It uses temporary fixture
 worlds and checks both nearby Dedicated recipients, out-of-area exclusion, native
-cart age and reboot continuity. It does not launch Unity or alter real profiles,
-saves, or installed files. Compiled wiring and stub-based behavior are not a
-claim that native Harmony or live billing succeeded.
+cart age and reboot continuity. Add `-FullRuntime -EoAdapters` to run the full
+client suite, three additional real-assembly metadata checks and the EO adapter
+fixtures. It does not launch Unity or alter real profiles, saves, or installed
+files. Compiled wiring and stub-based behavior do not establish native Harmony
+or live billing. See the [isolated live acceptance matrix](../README-economy-overhaul-acceptance.md)
+for release scenarios and isolation requirements.
 
 ## What still needs behavioral checks
 

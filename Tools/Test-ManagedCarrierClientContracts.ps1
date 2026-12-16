@@ -1,11 +1,12 @@
 # Read-only metadata check. Does not load the game or either managed mod.
 [CmdletBinding()]
-param([string]$GameDir = 'D:/SteamLibrary/steamapps/common/Sailwind')
+param([string]$GameDir = 'D:/SteamLibrary/steamapps/common/Sailwind', [string]$EconomyOverhaulDll)
 
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath $GameDir).FullName
 $vanilla = Join-Path $root 'Sailwind_Data/Managed/Assembly-CSharp.dll'
-$eo = Join-Path $root 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll'
+$eo = if ($EconomyOverhaulDll) { (Resolve-Path -LiteralPath $EconomyOverhaulDll).ProviderPath }
+    else { Join-Path $root 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll' }
 Add-Type -LiteralPath (Join-Path $root 'BepInEx/core/Mono.Cecil.dll')
 
 function Need($condition, [string]$detail) {

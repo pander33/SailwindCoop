@@ -1,9 +1,10 @@
-param([Parameter(Mandatory)][string]$GameDir)
+param([Parameter(Mandatory)][string]$GameDir, [string]$EconomyOverhaulDll)
 $ErrorActionPreference = 'Stop'
 # Inspect the installed DLL as metadata; never run it or touch either game profile.
 $base = (Resolve-Path -LiteralPath $GameDir).ProviderPath
 Add-Type -Path (Join-Path $base 'BepInEx/core/Mono.Cecil.dll')
-$path = Join-Path $base 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll'
+$path = if ($EconomyOverhaulDll) { (Resolve-Path -LiteralPath $EconomyOverhaulDll).ProviderPath }
+    else { Join-Path $base 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll' }
 $asm = [Mono.Cecil.AssemblyDefinition]::ReadAssembly($path)
 try {
     if ($asm.Name.Version -ne [version]'1.2.4.0') { throw 'Expected EO assembly version 1.2.4.0.' }

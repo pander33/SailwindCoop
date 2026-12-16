@@ -1,11 +1,12 @@
 [CmdletBinding()]
-param([string]$GameDir = 'D:/SteamLibrary/steamapps/common/Sailwind')
+param([string]$GameDir = 'D:/SteamLibrary/steamapps/common/Sailwind', [string]$EconomyOverhaulDll)
 
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath $GameDir).FullName
 $vanilla = Join-Path $root 'Sailwind_Data/Managed/Assembly-CSharp.dll'
 $core = Join-Path $root 'Sailwind_Data/Managed/UnityEngine.CoreModule.dll'
-$eo = Join-Path $root 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll'
+$eo = if ($EconomyOverhaulDll) { (Resolve-Path -LiteralPath $EconomyOverhaulDll).ProviderPath }
+    else { Join-Path $root 'BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll' }
 $c = Join-Path $root 'BepInEx/core/Mono.Cecil.dll'
 Add-Type -LiteralPath $c
 
