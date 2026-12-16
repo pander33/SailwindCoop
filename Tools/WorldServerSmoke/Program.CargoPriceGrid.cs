@@ -58,6 +58,23 @@ internal static partial class Program
 
         var config = new ServerConfig { WorldId = "cargo-grid", Port = 0, ShareMods = false,
             AuthoritativeCargoTrade = true, UseRealStarterWorld = false };
+
+        // This is a valid, otherwise pinnable catalog in a fresh directory.
+        // The rejected startup must not create even a staging checkpoint, WAL,
+        // lock or template, or alter the two existing test fixtures.
+        byte[] beforeRejectedBoot = File.ReadAllBytes(file);
+        string[] initialEntries = Directory.GetFileSystemEntries(world).OrderBy(x => x).ToArray();
+        config.OwnerBoundFinancedCargo = true;
+        bool refusedMixedModes = false;
+        try { using var conflicts = new WorldServerHost(world, new NullTransport(), config); }
+        catch (InvalidDataException e) { refusedMixedModes = e.Message == ServerConfig.IncompatibleCargoModes; }
+        Assert(refusedMixedModes, "Mixed owner-bound loans/server checkout must report their native incompatibility");
+        Assert(initialEntries.SequenceEqual(Directory.GetFileSystemEntries(world).OrderBy(x => x)) &&
+            beforeRejectedBoot.SequenceEqual(File.ReadAllBytes(file)),
+            "Rejected mixed modes must not write a catalog pin, checkpoint, WAL, lock or template");
+        // Correcting the config should still activate the valid catalog as a
+        // fresh pilot in the same directory; no orphan pin or migration needed.
+        config.OwnerBoundFinancedCargo = false;
         var client = IdentityCrypto.GenerateIdentity();
         var observer = IdentityCrypto.GenerateIdentity();
         var capabilities = new[] { new ModCapabilityEntry { Guid = CargoPriceGridProvider.EconomyOverhaulGuid,

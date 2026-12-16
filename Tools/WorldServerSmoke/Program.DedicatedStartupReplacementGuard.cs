@@ -59,5 +59,15 @@ internal static partial class Program
         Blocked(new ServerCliOptions { BaseDir = root, ConfigArg = existingConfig });
         Assert(File.ReadAllText(existingConfig) == brokenJson && File.ReadAllText(configBackup) == missingWorldIdJson,
             "a resolved world from startup config recovery must be checked before repairing any files");
+
+        const string mixedModes = "{\"WorldDirectory\":\"mixed\",\"WorldId\":\"\",\"AuthoritativeCargoTrade\":true,\"OwnerBoundFinancedCargo\":true}";
+        string mixedConfig = Path.Combine(root, "mixed.json");
+        File.WriteAllText(mixedConfig, mixedModes);
+        bool refusedModes = false;
+        try { DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { BaseDir = root, ConfigArg = mixedConfig }, out _, out _, out _, out _); }
+        catch (InvalidDataException e) { refusedModes = e.Message == ServerConfig.IncompatibleCargoModes; }
+        Assert(refusedModes && File.ReadAllText(mixedConfig) == mixedModes && !File.Exists(mixedConfig + ".bak") &&
+            !Directory.Exists(Path.Combine(root, "mixed")),
+            "mixed cargo modes fail during startup reading, before rewriting config or creating a world");
     }
 }

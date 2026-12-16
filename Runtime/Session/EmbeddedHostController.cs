@@ -643,7 +643,8 @@ namespace SailwindCoop.Runtime
             }
             else if (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak"))
             {
-                cfg = ServerConfig.LoadOrCreate(worldDir);
+                cfg = ServerConfig.LoadOrCreateGuarded(cfgPath, out _, defaultWorldDirectory: ".",
+                    beforeWrite: candidate => candidate.ValidateCargoTradeModes());
             }
             else
             {
@@ -654,6 +655,10 @@ namespace SailwindCoop.Runtime
                     ConfigFilePath = cfgPath,
                 };
             }
+
+            // The caller can install a replacement checkpoint before it creates
+            // WorldServerHost, so reject mixed cargo modes here as well.
+            cfg.ValidateCargoTradeModes();
 
             if (resetExistingWorld)
             {

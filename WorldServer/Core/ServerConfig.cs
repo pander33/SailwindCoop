@@ -512,6 +512,14 @@ namespace SailwindCoop.WorldServer
         public bool AuthoritativeCargoTrade;
         public bool AllowCargoMarketReseed;
         public bool OwnerBoundFinancedCargo;
+
+        internal const string IncompatibleCargoModes = "Owner-bound cargo cannot use legacy collateral or server checkout.";
+
+        internal void ValidateCargoTradeModes()
+        {
+            if (OwnerBoundFinancedCargo && AuthoritativeCargoTrade)
+                throw new InvalidDataException(IncompatibleCargoModes);
+        }
 #if !THUNDERSTORE
         public bool ShareMods = true;
         public string ClientModsDirectory = "";

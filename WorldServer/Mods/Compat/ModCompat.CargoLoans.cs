@@ -125,8 +125,9 @@ namespace SailwindCoop.WorldServer
                 if (exists) throw new InvalidDataException("Restore OwnerBoundFinancedCargo for this world.");
                 return;
             }
-            if (_config.AuthoritativeCargoTrade || _db.Sidecars.ContainsKey(SidecarFinancedCargo))
-                throw new InvalidDataException("Owner-bound cargo cannot use legacy collateral or server checkout.");
+            _config.ValidateCargoTradeModes();
+            if (_db.Sidecars.ContainsKey(SidecarFinancedCargo))
+                throw new InvalidDataException(ServerConfig.IncompatibleCargoModes);
             if (!exists)
             {
                 if (!_db.IsNewWorld || _db.Players.Count != 0 || _db.LastOperationId != 0)

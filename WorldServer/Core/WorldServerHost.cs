@@ -146,7 +146,11 @@ namespace SailwindCoop.WorldServer
 
                 if (prelockedCheckpoints == null)
                     CheckpointWriter.RequireNoPendingReplacement(_worldDir);
-                Config = overrideConfig ?? ServerConfig.LoadOrCreate(_worldDir);
+                Config = overrideConfig ?? ServerConfig.LoadOrCreateGuarded(Path.Combine(_worldDir, "server.config.json"),
+                    out _, defaultWorldDirectory: ".", beforeWrite: candidate => candidate.ValidateCargoTradeModes());
+                // Reject conflicting ownership modes before opening storage or
+                // letting PrepareCargoTradeCatalog persist a provider pin.
+                Config.ValidateCargoTradeModes();
                 if (!offlineMaintenanceMode && Config.RequireVerifiedSteamIdentity && steamResolver == null)
                     throw new InvalidOperationException("Verified Steam identity is required but no trusted verification provider is configured.");
                 if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))

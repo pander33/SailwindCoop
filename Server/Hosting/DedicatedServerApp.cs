@@ -37,6 +37,7 @@ namespace SailwindCoop.Server
                 {
                     if (string.IsNullOrWhiteSpace(explicitWorld)) resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
                     CheckpointWriter.RequireNoPendingReplacement(resolvedWorld);
+                    candidate.ValidateCargoTradeModes();
                 });
             config.SecondarySaveSearchDir = worldOnly ? "" : configDir;
             worldDir = resolvedWorld;
