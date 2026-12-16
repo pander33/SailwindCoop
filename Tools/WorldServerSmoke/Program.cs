@@ -132,7 +132,8 @@ internal static partial class Program
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
-        if (!auditOnly && !parityOnly && !networkPerf) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
+        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -142,6 +143,16 @@ internal static partial class Program
             {
                 RunNetworkPerf(tempRoot);
                 return 0;
+            }
+            if (economyOverhaulOnly)
+            {
+                Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
+                Test("Dedicated opt-in cargo price grid, strict admission, quote and settlement", () => TestCargoPriceGrid(tempRoot));
+                Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
+                Test("Dedicated Economy Overhaul adapter admission and market continuity", () => TestDedicatedEconomyOverhaulContinuity(tempRoot));
+                Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
+                Console.WriteLine("Economy Overhaul server smoke: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
             }
             if (parityOnly)
             {
