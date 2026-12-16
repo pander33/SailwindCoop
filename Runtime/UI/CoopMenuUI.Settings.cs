@@ -951,7 +951,7 @@ namespace SailwindCoop.Runtime
                         ? boat.VesselName
                         : WorldServer.WorldServerHost.DescribeBoatSceneIndex(boat.PrefabIndex);
                     GUILayout.Label(boatTitle + " (#" + boat.BoatIndex + ")", _text, GUILayout.ExpandWidth(true));
-                    if (roster.AllowCrewVesselTeleport &&
+                    if (roster.AllowCrewVesselTeleport && (isSingleMode || !boat.PrivateControls || boat.IsPersonalOwner) &&
                         GUILayout.Button("Join", _smallButton, GUILayout.Width(44f), GUILayout.Height(22f)))
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
@@ -959,7 +959,7 @@ namespace SailwindCoop.Runtime
                             Action = CrewActionKind.TeleportToCrewVessel,
                             TargetVesselId = boat.VesselId,
                         });
-                        _status = "Jumping to vessel #" + boat.BoatIndex;
+                        _status = "Requested join to vessel #" + boat.BoatIndex;
                     }
                     if (canManageFleet &&
                         GUILayout.Button("Rename", _smallButton, GUILayout.Width(58f), GUILayout.Height(22f)))

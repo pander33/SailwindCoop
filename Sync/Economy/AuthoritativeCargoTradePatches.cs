@@ -58,7 +58,7 @@ namespace SailwindCoop.Sync
                 Notify("Waiting for the server trading session to sync.");
                 return false;
             }
-            if (!RequiresAuthoritativeCargo) return EconomyOverhaulCompat.AllowLiveMarketTrade(ui);
+            if (!RequiresAuthoritativeCargo) return AllowFallbackTrade(ui);
             bool eo = EconomyOverhaulCompat.Present;
             if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
             {
@@ -72,6 +72,17 @@ namespace SailwindCoop.Sync
                 Notify("This cargo selection is not available for server trading.");
             }
             return false;
+        }
+
+        private static bool AllowFallbackTrade(EconomyUI ui)
+        {
+            if (MarketSync.UsesVanillaWarehouseStockFence &&
+                MarketSync.Instance?.HasPaintedVanillaWarehouseStock(ReadSelectedMarket(ui), ui?.currentSelectedGood ?? -1) != true)
+            {
+                Notify("Wait for this warehouse's shared stock to load before trading.");
+                return false;
+            }
+            return EconomyOverhaulCompat.AllowLiveMarketTrade(ui);
         }
 
         internal static int ReadCurrency(EconomyUI ui) => Convert.ToInt32(_currency.GetValue(ui));

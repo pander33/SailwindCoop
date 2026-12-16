@@ -60,6 +60,26 @@ internal static partial class Program
         };
         foreach (var ir in new[] { deck, nested, outside, held }) host.Database.Items[ir.ItemId] = ir;
 
+        // WST7 has no support type for wall mounts. Model the passive gate's
+        // omission, not a fictional Fixture parent or a saved attached flag.
+        var wallPosition = new Vector3(1, 1.5f, 0.25f);
+        var freePosition = new Vector3(2, 0.1f, 1);
+        Guid hookOwner = prior == a ? id1.PlayerId : id2.PlayerId;
+        ItemRecord Hook(uint id, Vector3 pos) => new ItemRecord
+        {
+            ItemId = id, PrefabIndex = 79, Placement = ItemPlacementKind.VesselDeck,
+            VesselId = vessel.VesselId, LocalPos = pos, LocalRot = Quaternion.identity, ItemRevision = 1,
+            LastConfirmedKind = SupportAnchorKind.Vessel, LastConfirmedVesselId = vessel.VesselId,
+            LastConfirmedPos = pos, LastConfirmedRot = Quaternion.identity,
+            AccessMode = ItemAccessMode.Personal, OwnerPlayerId = hookOwner,
+        };
+        var wall = Hook(1005, wallPosition);
+        var free = Hook(1006, freePosition);
+        var supported = Hook(1007, wallPosition + Vector3.one);
+        host.Database.Items[supported.ItemId] = supported;
+        host.Database.Items[wall.ItemId] = wall;
+        host.Database.Items[free.ItemId] = free;
+
         var basePos = vessel.RealPos;
         var deckPos = deck.LocalPos;
         var movedPos = new Vector3(125, 25, 115);
@@ -120,12 +140,15 @@ internal static partial class Program
             HandoverId = transfer.HandoverId, NewEpoch = transfer.NewEpoch, BoatIndex = transfer.BoatIndices[0],
             Generation = vessel.Generation, Tick = cp.Tick, RealPos = basePos + Vector3.one, Rot = Quaternion.identity,
             LiveItems = new[] { new DeckItemPoseDto { ItemId = deck.ItemId, PrefabIndex = deck.PrefabIndex,
-                ItemRevision = 2, LocalPos = deckPos + Vector3.one, LocalRot = Quaternion.identity } }
+                ItemRevision = 2, LocalPos = deckPos + Vector3.one, LocalRot = Quaternion.identity },
+                new DeckItemPoseDto { ItemId = free.ItemId, PrefabIndex = free.PrefabIndex,
+                    ItemRevision = 2, LocalPos = freePosition + Vector3.one, LocalRot = Quaternion.identity } }
         };
         transport.Sent.Clear();
         SendModWireMsg(host, priorSession, snapshot);
         var offer = transport.Sent.Single(s => s.SessionId == leaderSession && s.Msg is VesselHandoverSnapshotMsg);
-        Assert(((VesselHandoverSnapshotMsg)offer.Msg).LiveItems.Single().ItemId == deck.ItemId &&
+        Assert(((VesselHandoverSnapshotMsg)offer.Msg).LiveItems.Select(i => i.ItemId)
+                .OrderBy(id => id).SequenceEqual(new[] { deck.ItemId, free.ItemId }) &&
             host.BuildVesselManifestExternal(vessel).DeckItems.Single(x => x.ItemId == deck.ItemId).LocalPos == deckPos &&
             vessel.RealPos == basePos && deck.LocalPos == deckPos, "staged transfer leaked into canonical manifest");
         var retry = host.Handovers.PollTimeouts(host.ClockMs + 4000, 1500, host.Database).Single();
@@ -137,6 +160,34 @@ internal static partial class Program
                 ack.HandoverId == transfer.HandoverId) &&
             vessel.RealPos == snapshot.RealPos && deck.LocalPos == deckPos + Vector3.one && deck.ItemRevision == 2,
             "commit did not atomically release and promote the staged pose, or did not echo to new leader");
+        var newFree = freePosition + new Vector3(2, 0, 0);
+        var newSupported = wallPosition + new Vector3(0, 0, 0.75f);
+        Assert(free.LocalPos == freePosition + Vector3.one && wall.LocalPos == wallPosition,
+            "sparse handover dropped a free hook or moved the omitted wall hook");
+        SendModWireMsg(host, leaderSession, new BubbleCheckpointMsg
+        {
+            BubbleId = bubble.BubbleId, BubbleEpoch = bubble.BubbleEpoch, Tick = cp.Tick + 1,
+            SettledItems = new[] { new SettledItemPoseDto { ItemId = free.ItemId, ItemRevision = 3,
+                VesselId = vessel.VesselId, LocalPos = newFree, LocalRot = Quaternion.identity },
+                new SettledItemPoseDto { ItemId = supported.ItemId, ItemRevision = 3,
+                    VesselId = vessel.VesselId, LocalPos = newSupported, LocalRot = Quaternion.identity } }
+        });
+        var manifest = host.BuildVesselManifestExternal(vessel);
+        var reload = new WorldDatabase();
+        reload.LoadWorldState(host.Database.SerializeWorldState());
+        foreach (var hook in new[] { wall, free, supported })
+        {
+            var restored = reload.Items[hook.ItemId];
+            var expected = hook == wall ? wallPosition : hook == free ? newFree : newSupported;
+            Assert(restored.LocalPos == expected && restored.LastConfirmedPos == expected &&
+                restored.ItemRevision == (hook == wall ? 1u : 3u) &&
+                restored.OwnerPlayerId == hookOwner && !restored.Nailed &&
+                restored.ParentItemId == 0 && restored.Placement == ItemPlacementKind.VesselDeck &&
+                manifest.DeckItems.Single(x => x.ItemId == hook.ItemId).LocalPos == expected,
+                $"hook {hook.ItemId}: expected={expected}, local={restored.LocalPos}, last={restored.LastConfirmedPos}, " +
+                $"revision={restored.ItemRevision}, owner={restored.OwnerPlayerId == hookOwner}, " +
+                $"anchor={restored.Placement}/{restored.ParentItemId}, manifest={manifest.DeckItems.Single(x => x.ItemId == hook.ItemId).LocalPos}");
+        }
         SendModWireMsg(host, leaderSession, State(deck));
         Assert(deck.Placement == ItemPlacementKind.WorldShore && deck.LocalPos == movedPos,
             "ordinary updates are still fenced after commit");

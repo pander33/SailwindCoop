@@ -9,6 +9,7 @@ namespace SailwindCoop.Sync
     {
         internal const string Guid = "DogEggz.BetterTradeBook";
         internal static bool Ready { get; private set; }
+        internal static bool Present => Chainloader.PluginInfos.ContainsKey(Guid);
 
         internal static void Install(Harmony harmony)
         {

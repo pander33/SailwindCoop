@@ -27,8 +27,16 @@ namespace SailwindCoop.Sync
         private const float CheckSeconds = 0.25f;
         private float _checkTimer;
         private bool _suppressLocalPatch;
-        private int _lastDeliveredSlot = -1;
-        private int _lastDeliveredPortIndex = -1;
+        private sealed class PendingDelivery
+        {
+            public uint Request;
+            public Guid Crew;
+            public MissionEntry Journal;
+            public float Until;
+        }
+        private readonly List<PendingDelivery> _pendingDeliveries = new List<PendingDelivery>();
+        private int _forwardedSlot = -1;
+        private bool _forwardedReward;
         private sealed class CrossCrewCargoEntry
         {
             internal uint RequesterNetId;
@@ -204,6 +212,12 @@ namespace SailwindCoop.Sync
                 }
             }
 
+            bool absoluteRep = msg.ReputationGeneration != 0;
+            bool appliedAbsoluteRep = absoluteRep && ded != null &&
+                ded.ApplyPreparedMissionReputation(msg.ReputationGeneration, msg.AbsoluteReputation);
+            if (appliedAbsoluteRep)
+                ded.FlushCharacterState(force: true);
+
             ApplyJournal(msg.Missions ?? Array.Empty<MissionEntry>());
             bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul);
             ItemOwnership.RefreshMissionBindings();
@@ -214,7 +228,11 @@ namespace SailwindCoop.Sync
 
             if (msg.HasRewardNotice)
             {
-                if (msg.RepAmount != 0)
+                if (absoluteRep && appliedAbsoluteRep && msg.RepAmount != 0)
+                {
+                    try { ReputationNotifUI.instance?.ShowNotif(); } catch { }
+                }
+                else if (!absoluteRep && msg.RepAmount != 0)
                 {
                     try
                     {
@@ -475,6 +493,7 @@ namespace SailwindCoop.Sync
 
         private int _lastDeliverId;
         private float _lastDeliverAt;
+        private float _nextHandInSyncHintAt;
 
         public bool IsConnectedClient => SessionGateway.IsBubbleMember(_net) && SessionGateway.IsGameplayConnected(_net);
 
@@ -492,7 +511,10 @@ namespace SailwindCoop.Sync
                                 : items.TryGetLocallyHeldKey(item, out id, out prefab))) return false;
             // The trigger fires repeatedly for the same crate.
             if (id == _lastDeliverId && Time.realtimeSinceStartup - _lastDeliverAt < 1f) return false;
-            if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader() && !postalDropOff)
+            bool proposedSameCrew = !postalDropOff && !stagedCargo && CrewPreparedDeliveryAvailable &&
+                IsDedicatedSameCrewAsLeader() && !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>());
+            if (SessionGateway.IsDedicatedPlaying && !postalDropOff &&
+                (!IsDedicatedSameCrewAsLeader() || proposedSameCrew))
             {
                 Good localGood = item.CompareTag("Good") ? item.GetComponent<Good>() : null;
                 Mission localMission = localGood != null ? localGood.GetAssignedMission() : null;
@@ -509,13 +531,11 @@ namespace SailwindCoop.Sync
                     }
                     return true;
                 }
-                _lastDeliveredSlot = localGood.GetMissionIndex();
-                _lastDeliveredPortIndex = portIndex;
-            }
-            else
-            {
-                _lastDeliveredSlot = -1;
-                _lastDeliveredPortIndex = portIndex;
+                if (!TryArmDelivery(localGood, prefab, portIndex, out requestId, requireCurrentJournal: proposedSameCrew))
+                {
+                    if (proposedSameCrew) ShowHandInSyncHint();
+                    return false;
+                }
             }
             _lastDeliverId = id;
             _lastDeliverAt = Time.realtimeSinceStartup;
@@ -523,6 +543,82 @@ namespace SailwindCoop.Sync
                            PostalDropOff = postalDropOff, RequestId = requestId, StagedCargo = stagedCargo },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out deliver item=" + id + " port=" + portIndex);
+            return true;
+        }
+
+        private static bool CrewPreparedDeliveryAvailable =>
+            SessionGateway.IsDedicatedPlaying && !SessionGateway.AtomicCargoCredit && !EconomyOverhaulCompat.Present &&
+            !MissionReworkCompat.Ready && !MissionReworkCompat.HostUsesStaging &&
+            Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsCrewPreparedMissionDelivery == true;
+
+        private bool TryArmDelivery(Good good, int prefab, int port, out uint request, bool requireCurrentJournal = false)
+        {
+            request = 0;
+            int slot = good.GetMissionIndex();
+            int index = Array.FindIndex(_serverBase, m => m.MissionIndex == slot);
+            if (index < 0 || _journalCrew == Guid.Empty || _serverBase[index].GoodPrefabIndex != prefab ||
+                _serverBase[index].DestinationPort != port) return false;
+            if (requireCurrentJournal)
+            {
+                var journal = _serverBase[index];
+                var native = good.GetAssignedMission()?.PrepareSaveData();
+                if (native == null || native.originPort != journal.OriginPort || native.destinationPort != port ||
+                    native.goodPrefabIndex != prefab || native.goodCount != journal.GoodCount ||
+                    native.deliveredGoods != journal.DeliveredGoods || native.totalPrice != journal.TotalPrice ||
+                    native.dueDay != journal.DueDay)
+                    return false;
+            }
+            float now = SafeRealtimeSinceStartup();
+            _pendingDeliveries.RemoveAll(p => p.Until <= now);
+            if (_pendingDeliveries.Count >= 32) return false;
+            uint token;
+            do { token = BitConverter.ToUInt32(Guid.NewGuid().ToByteArray(), 0) | 0x80000000u; }
+            while (_pendingDeliveries.Exists(p => p.Request == token));
+            _pendingDeliveries.Add(new PendingDelivery
+            {
+                Request = token, Crew = _journalCrew, Journal = _serverBase[index], Until = now + 35f,
+            });
+            request = token;
+            return true;
+        }
+
+        private void ShowHandInSyncHint()
+        {
+            float now = SafeRealtimeSinceStartup();
+            if (now < _nextHandInSyncHintAt) return;
+            _nextHandInSyncHintAt = now + 4f;
+            NotificationUi.instance?.ShowNotification("Cargo delivery is syncing. Move the cargo out and try again.");
+        }
+
+        // Called only for a native PortDude collider entry on the bubble leader.
+        // Match the native destination before intercepting: it owns the other
+        // notifications (e.g. wrong port), but not a negotiated hand-in payout.
+        internal bool RequestLeaderDelivery(Port port, Good good)
+        {
+            if (!CrewPreparedDeliveryAvailable || !SessionGateway.IsBubbleLeader(_net) || port == null || good == null ||
+                good.GetAssignedMission()?.destinationPort != port ||
+                PostalExpansionCompat.IsLetter(good.GetComponent<SaveablePrefab>()) ||
+                !SailwindCoop.WorldServer.WorldPortCatalog.TryGetPort(port.portIndex, out _)) return false;
+            var item = good.GetComponent<ShipItem>();
+            var items = ItemSync.Instance;
+            bool remoteHolder = false;
+            if (items == null || !items.TryDedicatedLeaderHandInIdentity(item, out int id, out int prefab, out remoteHolder))
+            {
+                if (!remoteHolder) ShowHandInSyncHint();
+                return true;
+            }
+            if (ItemOwnership.IsExplicitPublicMissionCargo(id)) return false;
+            float now = SafeRealtimeSinceStartup();
+            if (id == _lastDeliverId && now - _lastDeliverAt < 1f) return true;
+            _lastDeliverId = id;
+            _lastDeliverAt = now;
+            if (!TryArmDelivery(good, prefab, port.portIndex, out uint request, requireCurrentJournal: true))
+            {
+                ShowHandInSyncHint();
+                return true;
+            }
+            SessionGateway.Send(_net, new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab,
+                PortIndex = port.portIndex, RequestId = request }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             return true;
         }
 
@@ -551,16 +647,23 @@ namespace SailwindCoop.Sync
                             return;
                         }
                         goodSlot = cargoInfo.Slot;
-                        _crossCrewCargo.Remove(msg.InstanceId);
+                        if (!msg.PrepareOnly) _crossCrewCargo.Remove(msg.InstanceId);
                     }
                     else if (ItemOwnership.TryMissionSlot(msg.InstanceId, out int savedSlot, out bool local) && !local)
                     {
                         // WorldServer already checked the persisted owner, slot, prefab and destination.
                         goodSlot = savedSlot;
                     }
-                    else if (good.GetAssignedMission() != null)
+                    if (goodSlot < 0 || goodSlot >= Slots || msg.PostalDropOff)
                     {
-                        ReplyDelivery(fromPeer, msg, false, "You cannot deliver another crew's contract cargo.");
+                        ReplyDelivery(fromPeer, msg, false, "This cargo has no matching delivery record.");
+                        return;
+                    }
+                    if (msg.PrepareOnly)
+                    {
+                        // This scene confirms the physical item only. Even a disconnect
+                        // before settlement must leave the crate usable on the next try.
+                        ReplyDelivery(fromPeer, msg, true, "SOLO_DELIVER:" + goodSlot + ":" + msg.PortIndex);
                         return;
                     }
                     good.gameObject.tag = "Untagged";
@@ -571,6 +674,18 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 Mission mission = good != null ? good.GetAssignedMission() : null;
+                if (SessionGateway.IsDedicatedPlaying && msg.PrepareOnly)
+                {
+                    bool allowed = CrewPreparedDeliveryAvailable && !msg.PostalDropOff && !msg.StagedCargo &&
+                        port != null && mission != null && mission.destinationPort == port &&
+                        mission.GetDeliveredCount() < mission.goodCount &&
+                        !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>());
+                    if (allowed)
+                        ReplyDelivery(fromPeer, msg, true, "PREPARED_DELIVER:" + good.GetMissionIndex() + ":" + port.portIndex);
+                    else
+                        ReplyDelivery(fromPeer, msg, false, "Cargo delivery is not available here.");
+                    return;
+                }
                 if (port == null || mission == null)
                 {
                     // Duplicate request or not a mission good.
@@ -617,63 +732,47 @@ namespace SailwindCoop.Sync
 
         public void OnMissionDeliverResult(MissionDeliverResultMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleMember(_net) || SessionGateway.AtomicCargoCredit) return;
+            bool directLeader = SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader(_net) &&
+                SessionGateway.IsServerPushInDedicated(_net, fromPeer);
+            if ((!SessionGateway.IsBubbleMember(_net) && !directLeader) || SessionGateway.AtomicCargoCredit) return;
             try
             {
-                if (msg.RequestId != 0 && !PostalExpansionCompat.CompleteLetterDelivery(msg.RequestId, msg.Delivered)) return;
-                if (msg.Delivered && msg.Text != null && msg.Text.StartsWith("SOLO_DELIVER:", StringComparison.Ordinal))
+                var pending = _pendingDeliveries.Find(p => p.Request == msg.RequestId);
+                if (pending != null) _pendingDeliveries.Remove(pending);
+                if (directLeader && (pending == null || pending.Crew != _journalCrew || pending.Until <= SafeRealtimeSinceStartup() ||
+                    msg.Text?.StartsWith("SOLO_DELIVER:", StringComparison.Ordinal) == true)) return;
+                if (msg.Text != null && msg.Text.StartsWith("SOLO_DELIVER:", StringComparison.Ordinal))
                 {
-                    int slot = _lastDeliveredSlot;
-                    string[] parts = msg.Text.Split(':');
-                    if (parts.Length >= 2 && int.TryParse(parts[1], out int parsedSlot) && parsedSlot >= 0 && parsedSlot < Slots)
-                        slot = parsedSlot;
-                    Mission localM = PlayerMissions.missions != null && slot >= 0 && slot < PlayerMissions.missions.Length
-                        ? PlayerMissions.missions[slot]
-                        : null;
-                    if (localM != null)
-                    {
-                        string goodTitle = localM.goodPrefab != null && localM.goodPrefab.GetComponent<ShipItem>() != null
-                            ? localM.goodPrefab.GetComponent<ShipItem>().name
-                            : "Cargo";
-                        int prevDelivered = localM.GetDeliveredCount();
-                        int totalCount = localM.goodCount;
-                        bool completed = prevDelivered + 1 >= totalCount;
-                        int destRegion = localM.destinationPort != null ? (int)localM.destinationPort.region : 0;
-                        int goldBefore = (PlayerGold.currency != null && destRegion >= 0 && destRegion < PlayerGold.currency.Length)
-                            ? PlayerGold.currency[destRegion]
-                            : 0;
-                        int repBefore = 0;
-                        try { repBefore = PlayerReputation.GetRep(destRegion); }
-                        catch { }
+                    if (!msg.Delivered || !SessionGateway.IsDedicatedPlaying || pending == null ||
+                        pending.Crew != _journalCrew || pending.Until <= SafeRealtimeSinceStartup() ||
+                        Runtime.CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.CrewId != pending.Crew) return;
+                    MissionEntry expected = pending.Journal;
+                    int slot = expected.MissionIndex;
+                    if (msg.Text != "SOLO_DELIVER:" + slot + ":" + expected.DestinationPort ||
+                        PlayerMissions.missions == null || slot >= PlayerMissions.missions.Length) return;
+                    var local = PlayerMissions.missions[slot];
+                    if (local == null || local.GetDeliveredCount() >= local.goodCount) return;
+                    var data = local.PrepareSaveData();
+                    if (data.missionIndex != slot || data.originPort != expected.OriginPort ||
+                        data.destinationPort != expected.DestinationPort || data.goodPrefabIndex != expected.GoodPrefabIndex ||
+                        data.goodCount != expected.GoodCount || data.dueDay != expected.DueDay ||
+                        data.totalPrice != expected.TotalPrice) return;
 
-                        localM.DeliverGood();
-
-                        int rewardDelta = (PlayerGold.currency != null && destRegion >= 0 && destRegion < PlayerGold.currency.Length)
-                            ? Math.Max(0, PlayerGold.currency[destRegion] - goldBefore)
-                            : 0;
-                        int repDelta = 0;
-                        try { repDelta = Math.Max(0, PlayerReputation.GetRep(destRegion) - repBefore); }
-                        catch { }
-
-                        string notif = "Delivered " + goodTitle + "\n( " + Math.Min(totalCount, prevDelivered + 1) + " / " + totalCount + " )";
-                        NotificationUi nuiDeliv = NotificationUi.instance;
-                        if (nuiDeliv != null)
-                            nuiDeliv.ShowNotification(notif);
-                        UISoundPlayer snd = UISoundPlayer.instance;
-                        if (snd != null)
-                            snd.PlayGoldSound();
-                        SendCrewMissionSnapshot(
-                            CrewMissionOp.DeliverCargo,
-                            slot: (byte)slot,
-                            deliveredInc: 1,
-                            rewardAmount: rewardDelta,
-                            currencyRegion: (byte)Math.Max(0, destRegion),
-                            repRegion: (byte)Math.Max(0, destRegion),
-                            repAmount: repDelta,
-                            completed: completed);
-                    }
+                    int count = local.GetDeliveredCount() + 1;
+                    int total = local.goodCount;
+                    // The native postfix measures the actual reward. Run the same server
+                    // split as a leader, only during this particular confirmed delivery.
+                    _forwardedSlot = slot;
+                    _forwardedReward = false;
+                    try { local.DeliverGood(); }
+                    finally { _forwardedSlot = -1; }
+                    if (!_forwardedReward)
+                        SendCrewMissionSnapshot(CrewMissionOp.DeliverCargo, slot: (byte)slot,
+                            deliveredInc: 1, completed: count >= total);
                     return;
                 }
+                if (pending == null && msg.RequestId != 0 &&
+                    !PostalExpansionCompat.CompleteLetterDelivery(msg.RequestId, msg.Delivered)) return;
                 if (!string.IsNullOrEmpty(msg.Text))
                 {
                     NotificationUi nuiText = NotificationUi.instance;
@@ -698,9 +797,12 @@ namespace SailwindCoop.Sync
             if (reward == null || (reward.Amount <= 0 && !reward.PostalLetter) || reward.Region < 0) return;
             if (SessionGateway.IsDedicatedPlaying)
             {
-                if (!SessionGateway.IsBubbleLeader(_net)) return;
+                if (!SessionGateway.IsBubbleLeader(_net) && _forwardedSlot < 0) return;
+                if (_forwardedSlot >= 0) _forwardedReward = true;
                 SendCrewMissionSnapshot(
                     CrewMissionOp.DeliverCargo,
+                    slot: (byte)Math.Max(0, _forwardedSlot),
+                    deliveredInc: _forwardedSlot >= 0 ? 1 : 0,
                     rewardAmount: reward.Amount,
                     currencyRegion: (byte)Math.Max(0, reward.Region),
                     repRegion: (byte)Math.Max(0, reward.DestinationRegion >= 0 ? reward.DestinationRegion : reward.Region),
@@ -761,6 +863,11 @@ namespace SailwindCoop.Sync
             if (dedicated ? !SessionGateway.IsServerPushInDedicated(_net, fromPeer) : !SessionGateway.IsBubbleMember(_net)) return;
             try
             {
+                if (dedicated && msg.Amount == 0 && msg.IsPreparedActorLog)
+                {
+                    RecordDeliveryLogs(msg);
+                    return;
+                }
                 if (PlayerGold.currency != null && msg.Region >= 0 && msg.Region < PlayerGold.currency.Length &&
                     (msg.Amount > 0 || msg.PostalLetter))
                 {
@@ -797,23 +904,7 @@ namespace SailwindCoop.Sync
                         }
                         catch { }
                     }
-                    if (msg.GoodPrefabIndex > 0)
-                    {
-                        try
-                        {
-                            MissionLog mLog = MissionLog.instance;
-                            if (mLog != null) mLog.AddToLog(msg.GoodPrefabIndex, msg.DestinationName ?? "", msg.Amount, msg.RepAmount, msg.Region);
-                        }
-                        catch { }
-                    }
-                    try
-                    {
-                        if (DayLogs.instance != null && DayLogs.instance.dayLogs != null &&
-                            msg.Region >= 0 && msg.Region < DayLogs.instance.dayLogs.Length &&
-                            DayLogs.instance.dayLogs[msg.Region] != null)
-                            DayLogs.instance.dayLogs[msg.Region].LogMissionDelivery(msg.ExpectedReward, msg.Amount);
-                    }
-                    catch { }
+                    RecordDeliveryLogs(msg);
                     if (msg.Amount > 0)
                     {
                         try
@@ -828,6 +919,26 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] OnMissionReward: " + ex.Message); }
+        }
+
+        private static void RecordDeliveryLogs(MissionRewardMsg msg)
+        {
+            if (msg.GoodPrefabIndex > 0)
+            {
+                try
+                {
+                    MissionLog.instance?.AddToLog(msg.GoodPrefabIndex, msg.DestinationName ?? "",
+                        msg.Amount, msg.RepAmount, msg.Region);
+                }
+                catch { }
+            }
+            try
+            {
+                var logs = DayLogs.instance?.dayLogs;
+                if (logs != null && msg.Region >= 0 && msg.Region < logs.Length)
+                    logs[msg.Region]?.LogMissionDelivery(msg.ExpectedReward, msg.Amount);
+            }
+            catch { }
         }
 
         public void SaveGuestProfileNow(string reason)
@@ -851,8 +962,9 @@ namespace SailwindCoop.Sync
             _checkTimer = 0f;
             _lastDeliverId = 0;
             _suppressLocalPatch = false;
-            _lastDeliveredSlot = -1;
-            _lastDeliveredPortIndex = -1;
+            _pendingDeliveries.Clear();
+            _forwardedSlot = -1;
+            _forwardedReward = false;
             _crossCrewCargo.Clear();
             _expectedForeignCargoSpawns.Clear();
             _foreignAcceptedCargoIds.Clear();
@@ -1133,7 +1245,21 @@ namespace SailwindCoop.Sync
             if (SessionGateway.AtomicCargoCredit && other != null && other.CompareTag("Good") &&
                 other.GetComponent<Good>()?.GetAssignedMission() != null && RefuseNativeCreditMission()) return false;
             if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
-            if (s == null || !s.IsConnectedClient) return true;
+            if (s == null) return true;
+            if (!s.IsConnectedClient)
+            {
+                if (!SessionGateway.IsDedicatedPlaying || other == null || !other.CompareTag("Good")) return true;
+                try
+                {
+                    var port = _fPortDudePort?.GetValue(__instance) as Port;
+                    return !s.RequestLeaderDelivery(port, other.GetComponent<Good>());
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[MissionPatches] Leader hand-in: " + e.Message);
+                    return false; // Never fall through to native destruction after a failed intent.
+                }
+            }
             try
             {
                 if (other != null && !other.CompareTag("Player") && other.CompareTag("Good"))

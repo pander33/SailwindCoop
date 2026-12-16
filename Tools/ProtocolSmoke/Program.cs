@@ -342,6 +342,19 @@ namespace ProtocolSmoke
                 !NpcBoatRouting.ProducerChanged(7, 42, 8, 42) ||
                 NpcBoatRouting.ProducerChanged(7, 42, 7, 42))
                 failures.Add("NPC mirror must retire on source change, not ordinary same-source traffic.");
+            float lease = NpcBoatRouting.SlotLeaseSeconds(32, 8, 5f);
+            float silent = 0f;
+            for (int i = 0; i < 200; i++)
+                if (NpcBoatRouting.AdvanceLease(ref silent, 0.25f, true, lease))
+                    failures.Add("Paused NPC slot lost its authority lease.");
+            if (silent != 0f || NpcBoatRouting.AdvanceLease(ref silent, 60f, false, lease) || silent > 0.25f)
+                failures.Add("A single stall retired a valid NPC slot.");
+            for (int i = 1; i < 47; i++)
+                if (NpcBoatRouting.AdvanceLease(ref silent, 0.25f, false, lease))
+                    failures.Add("NPC mirror expired too early.");
+            if (!NpcBoatRouting.AdvanceLease(ref silent, 0.25f, false, lease) ||
+                NpcBoatRouting.SlotLeaseSeconds(1024, 8, 5f) < 100f)
+                failures.Add("NPC mirror failed to expire or ignored the dormant sweep budget.");
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
             TestVoiceProtocol(failures);
@@ -1983,6 +1996,18 @@ namespace ProtocolSmoke
             if (!ReferenceEquals(ep1, ep2) || !Protocol.IsPooledScratch(ep2) || ep2.HasSun || ep2.InitialTimescale != 0f ||
                 ep2.HasWaves || ep2.HasCrest || ep2.Day != 8 || ep2.Tick != 600)
                 failures.Add("EnvStateMsg: ReadBodyPooled reuse or optional field reset failed");
+
+            env1.Tick++;
+            env1.ResetCrestSample();
+            var absent = RoundTripPooled(env1) as EnvStateMsg;
+            if (absent == null || absent.HasCrest || absent.CrestOceanTime != 0f || absent.HostTimeScale != 1f || absent.Tick != 501)
+                failures.Add("Missing renderer leaked a previous Crest sample or cleared the independent host clock.");
+            env1.Tick++;
+            env1.CrestOceanTime = 72f;
+            env1.HasCrest = env1.CrestInputsFinite();
+            var restored = RoundTripPooled(env1) as EnvStateMsg;
+            if (restored == null || !restored.HasCrest || restored.CrestOceanTime != 72f || restored.Tick != 502)
+                failures.Add("Crest could not recover after an absent sample.");
 
             // TimeSyncMsg: request then reply reuse
             var ts1 = new TimeSyncMsg { ClientSendTick = 111, ServerTick = 0, IsReply = false };

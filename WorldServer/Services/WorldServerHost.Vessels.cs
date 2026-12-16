@@ -182,6 +182,7 @@ namespace SailwindCoop.WorldServer
             pr.LastVisitedPort = (short)port.PortIndex;
             session.AboardBoatIndex = 0;
             session.Routing.RealPos = portShorePos;
+            session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGuardUntilMs = logicNowMs + 2500L;
             session.PendingTeleportTargetPos = portShorePos;
             session.PendingTeleportTargetBoatIndex = 0;

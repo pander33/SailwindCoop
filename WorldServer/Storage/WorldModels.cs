@@ -60,6 +60,7 @@ namespace SailwindCoop.WorldServer
         EconomyOfficeWages = 26,
         EconomyRental = 27,
         PairedEconomyMarket = 28,
+        VanillaExchange = 29,
     }
 
     public sealed class VesselRecord
@@ -215,6 +216,8 @@ namespace SailwindCoop.WorldServer
         {
             public uint BubbleId, Epoch, Leader, Revision;
             public long SampleTick;
+            public Vector3 Vel;
+            public bool Attached;
 
             public bool Matches(uint bubbleId, uint epoch, uint leader, uint revision) =>
                 BubbleId == bubbleId && Epoch == epoch && Leader == leader && Revision == revision;

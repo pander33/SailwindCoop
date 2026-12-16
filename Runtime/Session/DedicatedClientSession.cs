@@ -70,6 +70,7 @@ namespace SailwindCoop.Runtime
         }
         private readonly List<PendingModBaseline> _pendingModBaselines = new List<PendingModBaseline>();
         private bool _economyAuthorityReceived;
+        private bool _characterOnDisconnect;
 
         public ClientBootstrapSynthesizer Bootstrap { get; }
         public BubbleClientController Bubbles { get; }
@@ -111,12 +112,20 @@ namespace SailwindCoop.Runtime
         public uint AssignedNetId { get; private set; }
         public Guid PlayerId { get; private set; }
         public long ServerTick { get; private set; }
+        // ServerTick is the last handshake/time-sync observation. Pose samples,
+        // handovers and checkpoints must share the advancing NetClock timeline.
+        internal long CurrentStreamTick => _clock != null ? _clock.ServerTick : ServerTick;
         public bool SupportsTradeBookQuotes { get; private set; }
         public bool SupportsCrestVisual { get; private set; }
         internal bool SupportsCargoStorageAge { get; private set; }
         internal bool SupportsAuthoritativeCargoCarrierFees { get; private set; }
         internal bool SupportsStampedNpcBoats { get; private set; }
         internal bool SupportsDeckHandoverFence { get; private set; }
+        internal bool SupportsBubbleModProducers { get; private set; }
+        internal bool SupportsCrewPreparedMissionDelivery { get; private set; }
+        internal bool SupportsPreparedMissionReputationFence { get; private set; }
+        private ulong _appliedMissionReputationGeneration;
+        internal bool SupportsVanillaWarehouseStockFence { get; private set; }
         internal bool SupportsAuthoritativeCargoTrade { get; private set; }
         internal bool SupportsCargoPriceGrid { get; private set; }
         internal bool SupportsAtomicCargoCredit { get; private set; }
@@ -346,7 +355,12 @@ namespace SailwindCoop.Runtime
             ServerTick = 0L;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
-            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = false;
+            SupportsPreparedMissionReputationFence = false;
+            _appliedMissionReputationGeneration = 0;
+            SupportsCrewPreparedMissionDelivery = false;
+            SupportsVanillaWarehouseStockFence = false;
+            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+            _pendingExchange = null;
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
             AllowSteamFriendJoin = false;
@@ -501,6 +515,44 @@ namespace SailwindCoop.Runtime
 
         private PlayerCharacterStateMsg SendCharacterStateAndReturn(bool force)
         {
+            var msg = CaptureCharacterState(force);
+            try
+            {
+                if (msg != null) Send(msg, DeliveryMethod.ReliableOrdered);
+                return msg;
+            }
+            catch { return null; }
+        }
+
+        internal bool ApplyPreparedMissionReputation(ulong generation, int[] regions)
+        {
+            if (!SupportsPreparedMissionReputationFence || generation <= _appliedMissionReputationGeneration ||
+                regions == null || regions.Length != CrewMissionStateMsg.NativeReputationRegions)
+                return false;
+            try
+            {
+                // Sailwind 1.0.2 PlayerReputation.Init allocates exactly four native
+                // slots. Do not copy the wider eight-slot character wire vector.
+                var local = PlayerReputation.GetSaveData();
+                if (local == null || local.Length != regions.Length) return false;
+                for (int i = 0; i < regions.Length; i++)
+                {
+                    if (local[i] == regions[i]) continue;
+                    PlayerReputation.LoadReputation((int[])regions.Clone());
+                    break;
+                }
+                _appliedMissionReputationGeneration = generation;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger?.LogWarning("[Dedicated] Prepared mission reputation projection: " + ex.Message);
+                return false;
+            }
+        }
+
+        private PlayerCharacterStateMsg CaptureCharacterState(bool force)
+        {
             if (!IsConnected || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
                 return null;
             if (!force && GameState.recovering)
@@ -529,8 +581,9 @@ namespace SailwindCoop.Runtime
                 {
                     for (int i = 0; i < rep.Length && i < PlayerCharacterStateMsg.ReputationSlotCount; i++)
                         msg.Reputation[i] = rep[i];
+                    if (SupportsPreparedMissionReputationFence && rep.Length == CrewMissionStateMsg.NativeReputationRegions)
+                        msg.ReputationGeneration = _appliedMissionReputationGeneration;
                 }
-                Send(msg, DeliveryMethod.ReliableOrdered);
                 return msg;
             }
             catch { return null; }
@@ -543,10 +596,12 @@ namespace SailwindCoop.Runtime
             PeerExt.Send(_serverPeer, msg, method);
         }
 
-        internal bool SendOfficeWages(WorldAdminEnvelopeMsg msg)
+        internal bool SendOfficeWages(WorldAdminEnvelopeMsg msg) => SendMarketEnvelope(msg);
+
+        internal bool SendMarketEnvelope(WorldAdminEnvelopeMsg msg)
         {
             if (msg == null || _serverPeer?.ConnectionState != ConnectionState.Connected) return false;
-            // OfficeState, native proposal and authority grants share a reliable ordered lane.
+            // Market observations, wallet deltas and their requests use one reliable ordered lane.
             _serverPeer.Send(Protocol.WriteShared(msg), PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered);
             NetTrafficStats.RecordSend(msg.Type, msg.Payload.Length + 7);
             return true;
@@ -584,25 +639,50 @@ namespace SailwindCoop.Runtime
                 ReleaseSteamInvite();
                 SupportsTradeBookQuotes = false;
                 SupportsAuthoritativeCargoTrade = false;
-                SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = false;
+                SupportsPreparedMissionReputationFence = false;
+                _appliedMissionReputationGeneration = 0;
+                SupportsCrewPreparedMissionDelivery = false;
+                SupportsVanillaWarehouseStockFence = false;
+                SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+                _pendingExchange = null;
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
                 AllowSteamFriendJoin = false;
 
                 if (_net != null)
                 {
+                    bool terminalSent = false;
                     try
                     {
                         if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
                         {
-                            FlushCharacterState(force: true);
-                            Send(new DisconnectMsg { Reason = reason ?? "disconnect" }, DeliveryMethod.ReliableOrdered);
+                            var terminal = !failed && _characterOnDisconnect ? CaptureCharacterState(force: true) : null;
+                            if (terminal != null)
+                            {
+                                // LiteNetLib sends its disconnect packet immediately. A
+                                // queued application message can vanish when Stop closes.
+                                _serverPeer.Disconnect(CharacterDepartureWire.Write(terminal));
+                                terminalSent = true;
+                            }
                         }
                     }
                     catch { }
-                    if (_net.IsRunning) _net.Stop();
+                    if (!terminalSent)
+                    {
+                        try
+                        {
+                            if (IsConnected)
+                            {
+                                FlushCharacterState(force: true);
+                                Send(new DisconnectMsg { Reason = reason ?? "disconnect" }, DeliveryMethod.ReliableOrdered);
+                            }
+                        }
+                        catch { }
+                    }
+                    if (_net.IsRunning) _net.Stop(sendDisconnectMessages: !terminalSent);
                     _net = null;
                 }
+                _characterOnDisconnect = false;
                 _serverPeer = null;
                 _passcode = "";
 

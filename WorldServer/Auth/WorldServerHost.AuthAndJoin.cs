@@ -246,11 +246,14 @@ namespace SailwindCoop.WorldServer
             if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
             if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
             flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm |
-                HelloExtServerFlags.StampedNpcBoats | HelloExtServerFlags.DeckHandoverFence);
+                HelloExtServerFlags.StampedNpcBoats | HelloExtServerFlags.DeckHandoverFence | HelloExtServerFlags.PreparedMissionDelivery);
 
             if (hello.RequestedMode == 0)
             {
                 flags |= (uint)HelloExtServerFlags.CargoStorageAge;
+                flags |= (uint)HelloExtServerFlags.BubbleModProducers;
+                flags |= (uint)(HelloExtServerFlags.VanillaExchange | HelloExtServerFlags.CrewPreparedMissionDelivery |
+                    HelloExtServerFlags.PreparedMissionReputationFence);
                 if (!string.IsNullOrEmpty(hello.WorldId) &&
                     !string.IsNullOrEmpty(Config.WorldId) &&
                     !string.Equals(hello.WorldId, Config.WorldId, StringComparison.Ordinal))
@@ -592,6 +595,14 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        private bool HasJoinedSharedMarketPeer()
+        {
+            foreach (var active in _sessionsByNetId.Values)
+                if ((active.ModFeatures & ModFeatures.SharedMarkets) != 0)
+                    return true;
+            return false;
+        }
+
         private void CompleteAuthenticatedJoin(WorldClientSession session, HelloExtMsg hello, Guid playerId, long logicNowMs, long wallNowMs)
         {
             if (_draining)
@@ -779,14 +790,33 @@ namespace SailwindCoop.WorldServer
             session.SupportsHorizonVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagHorizonVisual) != 0;
             if (session.SupportsHorizonVisual) _horizonVisualPeerCount++;
             session.SupportsCrestVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0;
+            // The fence is optional and uses the existing real-stock seed path. Never make
+            // an EO provider or the separate authoritative checkout satisfy this contract.
+            if (!CargoTradeActive && ModCompat?.SupportsVanillaWarehouseStockFence == true &&
+                (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.SharedMarkets)) == 0 &&
+                !HasJoinedSharedMarketPeer())
+                flags |= (uint)HelloExtServerFlags.VanillaWarehouseStockFence;
+            session.SupportsVanillaExchange = (hello.CoreFeatures & HelloExtClientFeatures.VanillaExchange) != 0;
+            if (session.SupportsVanillaExchange) flags |= (uint)HelloExtServerFlags.VanillaExchange;
             session.SupportsCargoStorageAge = (hello.CoreFeatures & HelloExtClientFeatures.CargoStorageAge) != 0;
             session.SupportsAuthoritativeCargoCarrierFees = _carrierFeeCatalog?.MatchesClient(hello) == true;
             if (session.SupportsAuthoritativeCargoCarrierFees) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
             if (session.SupportsCargoStorageAge) flags |= (uint)HelloExtServerFlags.CargoStorageAge;
             if (session.SupportsCrestVisual) flags |= (uint)HelloExtServerFlags.CrestVisualPrewarm;
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
+            if (_transport is LiteNetLibWorldTransport) flags |= (uint)HelloExtServerFlags.CharacterOnDisconnect;
+            session.SupportsPreparedMissionDelivery = (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionDelivery) != 0;
+            session.SurveyedMissionScene102 = string.Equals(hello.GameBuild, "1.0.2", StringComparison.Ordinal);
+            session.SupportsCrewPreparedMissionDelivery = session.SupportsPreparedMissionDelivery && session.SurveyedMissionScene102 &&
+                (hello.CoreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0;
+            if (session.SupportsCrewPreparedMissionDelivery) flags |= (uint)HelloExtServerFlags.CrewPreparedMissionDelivery;
+            session.SupportsPreparedMissionReputationFence = session.SurveyedMissionScene102 &&
+                (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0;
+            if (session.SupportsPreparedMissionReputationFence) flags |= (uint)HelloExtServerFlags.PreparedMissionReputationFence;
             session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
+            session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
+            if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
             if (session.SupportsStampedNpcBoats) flags |= (uint)HelloExtServerFlags.StampedNpcBoats;
             session.Stage = PeerJoinStage.Handshaked;
@@ -1379,7 +1409,9 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(session.SessionId, queued.Key, DeliveryMethod.ReliableOrdered, queued.Value);
             }
 
-            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId, session.PlayerId);
+            // Hook changes fan out only to Playing peers. Send their snapshot at catch-up ACK instead
+            // so no attach/detach between the bootstrap and ACK can fall through that gap.
+            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures & ~ModFeatures.HooksHangMore, session.Routing.BubbleId, session.PlayerId);
             if (_cargoTradeCatalog?.Credit != null) SendCargoReply(session, CargoCreditView());
             SendCargoAgeBaseline(session);
             if (ModApi != null)

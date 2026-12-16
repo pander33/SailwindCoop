@@ -99,6 +99,7 @@ namespace SailwindCoop.Runtime
         private string _viewEmoteKeyLabel = "";
         private string _viewMenuKeyLabel = "F8";
         private bool _viewConfirmWorldJoin;
+        internal bool ViewHostedSlotChoice { get; private set; }
         private bool _viewInWorld;
         private bool _viewAdvanced;
         private bool _viewLeavesHostCopy;
@@ -747,6 +748,7 @@ namespace SailwindCoop.Runtime
                 : dedicatedPlaying ? "Connected to dedicated WorldServer."
                 : "Waiting for crew state...";
             _viewConfirmWorldJoin = ConfirmWorldJoin;
+            ViewHostedSlotChoice = ConfirmWorldJoin && _coop.HasHostedSlotChoice;
             _viewLeavesHostCopy = _coop.PendingJoinLeavesHostCopy;
             _viewReplacesOwnSave = _coop.PendingJoinReplacesOwnSave;
             _viewJoinFailure = _coop.JoinFailure ?? "";
@@ -1303,7 +1305,7 @@ namespace SailwindCoop.Runtime
                 _coop.StartEmbeddedBubbleHostSession(port, enableSteam: useSteam);
                 _status = _coop.IsBubbleHosting
                     ? "Multi-ship world hosted"
-                    : (string.IsNullOrEmpty(_coop.JoinFailure) ? "Starting multi-ship world..." : "");
+                    : (!_coop.HasHostedSlotChoice && string.IsNullOrEmpty(_coop.JoinFailure) ? "Starting multi-ship world..." : "");
                 return;
             }
             _coop.StartHostSession(port, useSteam);
@@ -1428,6 +1430,15 @@ namespace SailwindCoop.Runtime
 
         private void DrawWorldJoinConfirmation()
         {
+            if (ViewHostedSlotChoice)
+            {
+                GUILayout.Label("HOSTED WORLD FOUND", _caption);
+                GUILayout.Label(CoopBehaviour.HostedSlotChoiceText, _text);
+                if (GUILayout.Button("Resume hosted world", _primaryButton, GUILayout.Height(ButtonHeight))) ConfirmJoin();
+                if (GUILayout.Button("Replace from current slot", _button, GUILayout.Height(ButtonHeight))) _coop.ReplaceHostedSlot();
+                if (GUILayout.Button("Cancel", _button, GUILayout.Height(ButtonHeight))) _coop.CancelWorldJoin();
+                return;
+            }
             // Three different things are left behind, and the text says which: a host's world (not
             // saved, it is the host's), an own world (saved), or an own world sitting in the very
             // slot the join writes into (saved, then replaced).

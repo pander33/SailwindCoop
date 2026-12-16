@@ -96,6 +96,7 @@ namespace SailwindCoop.Sync
         private static bool _hostFogClearing;
         private static bool _hostBonanzaActive;
         private static byte _hostStormPhase;
+        private static bool _sendFullEffects;
 
         // Client applied state
         private static GameObject _clientSeagulls;
@@ -225,13 +226,19 @@ namespace SailwindCoop.Sync
             _hostBonanzaActive = false;
             _hostStormPhase = 0;
 
+            _sendFullEffects = false;
             RestoreClientOverrides();
-            try
+            ClearWreckage();
+        }
+
+        private static void ClearWreckage()
+        {
+            foreach (var wreck in _clientWreckage)
             {
-                for (int i = 0; i < _clientWreckage.Count; i++)
-                    if (_clientWreckage[i] != null) UnityEngine.Object.Destroy(_clientWreckage[i]);
+                if (wreck == null) continue;
+                wreck.SetActive(false); // Destroy is deferred, but the replacement can arrive this frame.
+                UnityEngine.Object.Destroy(wreck);
             }
-            catch { }
             _clientWreckage.Clear();
         }
 
@@ -255,10 +262,12 @@ namespace SailwindCoop.Sync
             if (CoopBehaviour.Instance?.PlayingCoop != true || !SessionGateway.IsConnected(Net) || GameState.currentlyLoading)
             {
                 Reset();
+                _sendFullEffects = true;
                 return;
             }
             // Restore client fog/bonanza/storm overrides on role change while keeping live wreckage in the world.
             RestoreClientOverrides();
+            _sendFullEffects = true; // a neutral replacement leader must retire the previous leader's effects
             _nextHostPoll = 0f;
             _hostFogActive = false;
             _hostFogClearing = false;
@@ -266,6 +275,9 @@ namespace SailwindCoop.Sync
             _hostStormPhase = 0;
         }
 
+        // Native Generate can start fishing, loot and weather logic, not only
+        // visuals. A missing remote producer must not turn a follower into a
+        // second owner of mutable encounters.
         private static bool PreClientSkip() => !ClientInSession;
         private static bool PreClientLoadEncounter() => !ClientInSession;
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
@@ -279,6 +291,7 @@ namespace SailwindCoop.Sync
         // (which is absent from PrefabsDirectory and would confuse ItemSync) and relay it explicitly.
         private static bool PreFlotsamSpawnItem(Vector3 __0, GameObject __1, float __2, bool __3)
         {
+            if (ClientInSession) return false;
             if (!__3 || !Active || !Host || __1 == null) return true;
             try
             {
@@ -378,7 +391,7 @@ namespace SailwindCoop.Sync
                 bool fogCleared = _fFogCleared == null || (bool)_fFogCleared.GetValue(null);
                 bool fogClearing = _fClearFog != null && (bool)_fClearFog.GetValue(null);
                 bool fogActive = !fogCleared;
-                if (fogActive != _hostFogActive || (fogActive && fogClearing != _hostFogClearing))
+                if (_sendFullEffects || fogActive != _hostFogActive || (fogActive && fogClearing != _hostFogClearing))
                 {
                     _hostFogActive = fogActive;
                     _hostFogClearing = fogClearing;
@@ -395,7 +408,7 @@ namespace SailwindCoop.Sync
                 // 2. Fishing Bonanza
                 var bonanza = GetEncounter("Fishing Bonanza");
                 bool bonanzaActive = bonanza != null && (bool)_pIsActive.GetValue(bonanza, null);
-                if (bonanzaActive != _hostBonanzaActive)
+                if (_sendFullEffects || bonanzaActive != _hostBonanzaActive)
                 {
                     _hostBonanzaActive = bonanzaActive;
                     float rem = bonanza != null && _pTimeRemaining != null ? (float)_pTimeRemaining.GetValue(bonanza, null) : 0f;
@@ -409,7 +422,7 @@ namespace SailwindCoop.Sync
 
                 // 3. Intense Storm
                 byte stormPhase = ReadHostStormPhase();
-                if (stormPhase != _hostStormPhase)
+                if (_sendFullEffects || stormPhase != _hostStormPhase)
                 {
                     _hostStormPhase = stormPhase;
                     SessionGateway.SendMod(Net, new EncounterStateMsg
@@ -418,6 +431,7 @@ namespace SailwindCoop.Sync
                         Index = stormPhase,
                     }, ModFeatures.RandomEncounters, DeliveryMethod.ReliableOrdered);
                 }
+                _sendFullEffects = false;
             }
             catch (Exception e)
             {
@@ -457,6 +471,10 @@ namespace SailwindCoop.Sync
             if ((!ClientActive && !serverPush) || msg == null) return;
             try
             {
+                // Only Dedicated sends complete replacement wreckage lists. Classic's resync
+                // includes effects and whales, but no wreckage, so preserve existing visuals there.
+                if (serverPush && msg.Kind == EncounterSyncKind.ClearAll) ClearWreckage();
+                if (serverPush && Host && msg.Kind != EncounterSyncKind.WreckageSpawn) return;
                 switch (msg.Kind)
                 {
                     case EncounterSyncKind.ClearAll:

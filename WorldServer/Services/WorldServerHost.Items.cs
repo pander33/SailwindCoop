@@ -475,6 +475,15 @@ namespace SailwindCoop.WorldServer
                 holderId = holderSess.PlayerId;
                 slotKey = (byte)sp.InventorySlot;
             }
+            else if (holderSess != null && sp.CrateId == 0 && sp.CargoPort < 0)
+            {
+                // A first spawn or a re-authored belt withdrawal can arrive before
+                // its ItemState. A hand pose is never a confirmed loose placement.
+                placement = ItemPlacementKind.PlayerHand;
+                holderId = holderSess.PlayerId;
+                if (sp.Frame == CoordFrame.Boat && Database.TryGetVesselByBoatIndex(sp.BoatIndex, out boundVessel))
+                    vesselId = boundVessel.VesselId;
+            }
             else if (sp.CrateId > 0)
             {
                 placement = ItemPlacementKind.Container;
@@ -520,6 +529,11 @@ namespace SailwindCoop.WorldServer
                     return false;
                 ClearBeltSlot(Database, rec);
             }
+
+            if (placement == ItemPlacementKind.PlayerHand &&
+                (isNew || previousCarrier >= 0 || rec.Placement == ItemPlacementKind.PlayerBelt ||
+                 rec.Placement == ItemPlacementKind.Container))
+                RememberWithdrawalSupport(rec, holderSess, !isNew && previousCarrier < 0);
 
             if (isNew)
             {
@@ -580,10 +594,10 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = storedPos;
                 rec.LastConfirmedRot = storedRot;
             }
-            else if (existing == null)
+            else if (existing == null && placement != ItemPlacementKind.PlayerHand)
             {
-                // A belt or crate pose is not a world anchor. Seed a known real position
-                // until the first hand state provides a pose in the actual support frame.
+                // A belt or crate pose is not a world anchor. Use a known real position
+                // until withdrawal can resolve the actual holder's support.
                 Vector3 support = (holderSess ?? leaderSess).Routing.RealPos;
                 rec.LastConfirmedPos = IsReasonablePos(support) ? support : Database.DefaultSpawnPos;
             }
@@ -722,8 +736,43 @@ namespace SailwindCoop.WorldServer
                 sample > 0 && (st.Frame == CoordFrame.World || st.Frame == CoordFrame.Boat);
             bool sameLooseStream = loosePose && rec.LastLoosePose.Matches(
                 stateBubble.BubbleId, stateBubble.BubbleEpoch, leaderSess.NetId, revision);
-            if (delivery == DeliveryMethod.Unreliable && sameLooseStream && sample < rec.LastLoosePose.SampleTick)
+            if (sameLooseStream && sample < rec.LastLoosePose.SampleTick)
+            {
+                // ReliableOrdered is ordered only against its own channel. A delayed
+                // settle must not undo newer motion, even on a different support.
+                // Keep a correlated reply private to the requester and use the
+                // accepted pose: pending input may have hidden the newer motion.
+                if (delivery == DeliveryMethod.ReliableOrdered && st.RequestId != 0 && st.Requester != 0 &&
+                    st.Requester != leaderSess.NetId && stateBubble.MemberNetIds.Contains(st.Requester) &&
+                    _sessionsByNetId.TryGetValue(st.Requester, out var requester) &&
+                    requester.Stage == PeerJoinStage.Playing && requester.Routing.BubbleId == stateBubble.BubbleId &&
+                    (rec.Placement == ItemPlacementKind.WorldShore || rec.Placement == ItemPlacementKind.VesselDeck) &&
+                    !HasNonWorldSceneMetadata(rec.SceneKey))
+                {
+                    st.Frame = CoordFrame.World;
+                    st.BoatIndex = ushort.MaxValue;
+                    st.Pos = rec.LocalPos;
+                    st.Rot = rec.LocalRot;
+                    if (rec.Placement == ItemPlacementKind.VesselDeck)
+                    {
+                        if (!Database.Vessels.TryGetValue(rec.VesselId, out var deck) || deck.IsStored ||
+                            !stateBubble.SimulatedBoatIndices.Contains(deck.BoatIndex)) return false;
+                        st.Frame = CoordFrame.Boat;
+                        st.BoatIndex = deck.BoatIndex;
+                        WorldPortCatalog.ConvertBodyLocalToHullLocal(deck.PrefabIndex, rec.LocalPos, rec.LocalRot,
+                            out st.Pos, out st.Rot);
+                    }
+                    st.Tick = rec.LastLoosePose.SampleTick;
+                    st.PoseTick = long.MinValue;
+                    st.Vel = rec.LastLoosePose.Vel;
+                    st.Amount = rec.Amount;
+                    st.Health = rec.Health;
+                    st.Nailed = rec.Nailed;
+                    st.Attached = rec.LastLoosePose.Attached;
+                    _transport.SendToPeer(requester.SessionId, PeerExt.ChannelFor(st.Type), delivery, st);
+                }
                 return false;
+            }
 
             int previousCarrier = CargoCarrierIndex(rec);
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
@@ -790,18 +839,9 @@ namespace SailwindCoop.WorldServer
 
                 if (rec.Placement == ItemPlacementKind.PlayerBelt)
                     ClearBeltSlot(Database, rec);
-                if (sceneStored || rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.Container)
-                {
-                    // Preserve ordinary deck/shore pickup history. A withdrawal instead
-                    // starts with no usable loose pose; pin the first hand sample only.
-                    rec.LastConfirmedKind = vr != null ? SupportAnchorKind.Vessel : SupportAnchorKind.Shore;
-                    rec.LastConfirmedVesselId = vr != null ? vr.VesselId : Guid.Empty;
-                    rec.LastConfirmedSceneKey = "";
-                    rec.LastConfirmedPos = vr != null ? boatBodyPos :
-                        st.Frame == CoordFrame.World ? st.Pos : holderSess.Routing.RealPos;
-                    rec.LastConfirmedRot = vr != null ? boatBodyRot :
-                        st.Frame == CoordFrame.World ? WorldPortCatalog.NormalizeOrIdentity(st.Rot) : Quaternion.identity;
-                }
+                if (sceneStored || previousCarrier >= 0 || rec.Placement == ItemPlacementKind.PlayerBelt ||
+                    rec.Placement == ItemPlacementKind.Container)
+                    RememberWithdrawalSupport(rec, holderSess, !sceneStored && previousCarrier < 0);
                 rec.Placement = ItemPlacementKind.PlayerHand;
                 rec.HolderPlayerId = holderSess.PlayerId;
                 rec.VesselId = vr != null ? vr.VesselId : Guid.Empty;
@@ -856,8 +896,42 @@ namespace SailwindCoop.WorldServer
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
             if (loosePose && (!sameLooseStream || sample > rec.LastLoosePose.SampleTick))
                 rec.LastLoosePose = new ItemRecord.LoosePoseClock { BubbleId = stateBubble.BubbleId,
-                    Epoch = stateBubble.BubbleEpoch, Leader = leaderSess.NetId, Revision = revision, SampleTick = sample };
+                    Epoch = stateBubble.BubbleEpoch, Leader = leaderSess.NetId, Revision = revision, SampleTick = sample,
+                    Vel = st.Vel, Attached = st.Attached };
             return true;
+        }
+
+        // Preserve a nearby loose anchor on the same support. A belt can cross an
+        // ocean, so an arbitrary historical anchor (or a crate/cart-relative pose)
+        // is not a safe fallback. The headless server has no collision world:
+        // use the holder's last accepted support at withdrawal, never their hand.
+        private void RememberWithdrawalSupport(ItemRecord item, WorldClientSession holder, bool allowPrior)
+        {
+            Guid vesselId = Guid.Empty;
+            Vector3 support = holder.Routing.RealPos;
+            if (Database.Players.TryGetValue(holder.PlayerId, out var player) &&
+                player.SupportKind == SupportAnchorKind.Vessel &&
+                Database.Vessels.TryGetValue(player.SupportVesselId, out var vessel) && !vessel.IsStored &&
+                player.SupportBoatIndex == vessel.BoatIndex && IsReasonablePos(player.SupportPos))
+            {
+                vesselId = vessel.VesselId;
+                WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex, player.SupportPos, Quaternion.identity,
+                    out support, out _);
+            }
+            if (!IsReasonablePos(support))
+            {
+                vesselId = Guid.Empty;
+                support = Database.DefaultSpawnPos;
+            }
+            var kind = vesselId == Guid.Empty ? SupportAnchorKind.Shore : SupportAnchorKind.Vessel;
+            if (allowPrior && item.LastConfirmedKind == kind && item.LastConfirmedVesselId == vesselId &&
+                string.IsNullOrEmpty(item.LastConfirmedSceneKey) && IsReasonablePos(item.LastConfirmedPos) &&
+                (item.LastConfirmedPos - support).sqrMagnitude <= 3f * 3f) return;
+            item.LastConfirmedKind = kind;
+            item.LastConfirmedVesselId = vesselId;
+            item.LastConfirmedSceneKey = "";
+            item.LastConfirmedPos = support;
+            item.LastConfirmedRot = Quaternion.identity;
         }
 
         internal static bool TrySetBeltPlacement(WorldDatabase db, ItemRecord item, Guid holder, int slot,
@@ -991,7 +1065,7 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private void RecordRecentShopTaken(ShopTakenMsg msg, long logicNowMs)
+        private int RecordRecentShopTaken(ShopTakenMsg msg, long logicNowMs, bool preserveDeadline)
         {
             PruneRecentShopTaken(logicNowMs);
             for (int i = 0; i < _recentShopTaken.Count; i++)
@@ -999,9 +1073,12 @@ namespace SailwindCoop.WorldServer
                 RecentShopTakenEntry existing = _recentShopTaken[i];
                 if (existing.PrefabIndex == msg.PrefabIndex && (existing.Pos - msg.Pos).sqrMagnitude < 0.01f)
                 {
-                    existing.ExpiresAtLogicMs = logicNowMs + ShopTakenMsg.RespawnMs;
-                    _recentShopTaken[i] = existing;
-                    return;
+                    if (!preserveDeadline)
+                    {
+                        existing.ExpiresAtLogicMs = logicNowMs + ShopTakenMsg.RespawnMs;
+                        _recentShopTaken[i] = existing;
+                    }
+                    return (int)(existing.ExpiresAtLogicMs - logicNowMs);
                 }
             }
             if (_recentShopTaken.Count >= 256)
@@ -1012,6 +1089,7 @@ namespace SailwindCoop.WorldServer
                 PrefabIndex = msg.PrefabIndex,
                 Pos = msg.Pos,
             });
+            return ShopTakenMsg.RespawnMs;
         }
 
         private void PruneRecentShopTaken(long logicNowMs)

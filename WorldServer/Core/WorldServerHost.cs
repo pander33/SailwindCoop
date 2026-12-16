@@ -61,6 +61,11 @@ namespace SailwindCoop.WorldServer
         private bool _warpTavern;
         private double _warpTavernStartGameHours = -1.0;
         private double _warpSleptGameHours;
+        // Keep fractional tick precision between float wire/save projections. A change
+        // by admin commands, import or a sleep override starts a new accumulation.
+        private double _clockRemainder;
+        private float _clockProjection;
+        private int _clockProjectionDay;
         private float _clockWarpMultiplier = 1f;
         private byte _clockSleepingCount;
         private byte _clockEligibleCount;
@@ -151,6 +156,9 @@ namespace SailwindCoop.WorldServer
                 // Reject conflicting ownership modes before opening storage or
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
+                string accessPath = Config.ResolveSavePath(_worldDir);
+                _hasAccessConfig = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
+                    || File.Exists(accessPath) || File.Exists(accessPath + ".bak");
                 if (!offlineMaintenanceMode && Config.AuthoritativeCargoCarrierFees)
                     _carrierFeeCatalog = CargoCarrierFeeCatalog.Read(Path.Combine(_worldDir, CargoCarrierFeeCatalog.FileName));
                 if (!offlineMaintenanceMode && Config.RequireVerifiedSteamIdentity && steamResolver == null)
@@ -180,7 +188,7 @@ namespace SailwindCoop.WorldServer
                     needsCheckpointUpgrade = loadedManifest.VerifiedWorldStateVersion < WorldDatabase.CurrentSchemaVersion;
                     if (needsCheckpointUpgrade)
                         WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
-                    Checkpoints.EnsureTemplate();
+                    Checkpoints.LoadCheckpointTemplate(loadedManifest);
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
@@ -192,6 +200,8 @@ namespace SailwindCoop.WorldServer
                         vessel.SimState = VesselSimState.Parked;
                     }
                     checkpointOpId = loadedManifest.LastOperationId;
+                    if (Database.LastOperationId != checkpointOpId)
+                        throw new InvalidDataException("Checkpoint operation watermark does not match world state.");
                     for (int i = 0; i < checkpointReceipts.Count; i++)
                         Receipts.Add(checkpointReceipts[i]);
                     if (!string.IsNullOrEmpty(Database.WorldId) && Database.WorldId != Config.WorldId)
@@ -293,6 +303,8 @@ namespace SailwindCoop.WorldServer
                     });
                 }
                 ReplayedWalRecords = WalTx.ReplayAll(replayRecords);
+                if (ReplayedWalRecords != replayRecords.Count || Database.LastOperationId != Wal.LastOperationId)
+                    throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
                 foreach (var item in Database.Items.Values)
@@ -301,6 +313,11 @@ namespace SailwindCoop.WorldServer
                 LoadEphemeralWorldSidecar();
                 if (!offlineMaintenanceMode)
                 {
+                    // A hot backup or crash may contain hands from the previous process.
+                    // Replay first; only now are all previous holders known to be offline.
+                    int releasedHands = Database.ReleaseAllOfflineHands();
+                    if (releasedHands > 0)
+                        EmitLog("Released " + releasedHands + " offline hand item(s) during recovery.");
                     ValidateCargoCarrierFees();
                     PrepareCargoTradeCatalog();
                     PrepareCargoCarrierFees();
@@ -354,6 +371,7 @@ namespace SailwindCoop.WorldServer
                 {
                     liteNet.PeerConnected += OnPeerConnected;
                     liteNet.PeerDisconnected += OnPeerDisconnected;
+                    liteNet.PeerDepartingWithCharacter += OnPeerDepartingWithCharacter;
                     liteNet.PacketReceived += OnPacketReceived;
                     liteNet.PeerLinkSampled += OnPeerLinkSampled;
                 }
@@ -401,16 +419,24 @@ namespace SailwindCoop.WorldServer
             {
                 Database.ServerTick++;
                 int tps = Math.Max(1, Math.Min(60, Config.TicksPerSecond));
-                float deltaHours = timeScaleMult / (tps * WorldClockStateMsg.SecondsPerGameHour);
+                double deltaHours = timeScaleMult / (tps * (double)WorldClockStateMsg.SecondsPerGameHour);
                 float prevTimeOfDay = Database.TimeOfDay;
-                Database.TimeOfDay += deltaHours;
+                if (prevTimeOfDay != _clockProjection || Database.GameDay != _clockProjectionDay)
+                    _clockRemainder = 0d;
+                double nextHour = prevTimeOfDay + _clockRemainder + deltaHours;
+                Database.TimeOfDay = _clockProjection = (float)nextHour;
+                _clockRemainder = nextHour - _clockProjection;
+                _clockProjectionDay = Database.GameDay;
                 if (_serverSleepWarpActive)
                     _warpSleptGameHours += deltaHours;
                 while (Database.TimeOfDay >= 24f)
                 {
                     int prevDay = Database.GameDay;
-                    Database.TimeOfDay -= 24f;
+                    nextHour = Math.Max(0d, nextHour - 24d);
+                    Database.TimeOfDay = _clockProjection = (float)nextHour;
+                    _clockRemainder = nextHour - _clockProjection;
                     Database.GameDay++;
+                    _clockProjectionDay = Database.GameDay;
                     AdvanceCargoStorageAge(prevDay);
                     double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
                     var expiredSpots = new List<int>();
@@ -623,6 +649,7 @@ namespace SailwindCoop.WorldServer
             {
                 liteNet.PeerConnected -= OnPeerConnected;
                 liteNet.PeerDisconnected -= OnPeerDisconnected;
+                liteNet.PeerDepartingWithCharacter -= OnPeerDepartingWithCharacter;
                 liteNet.PacketReceived -= OnPacketReceived;
                 liteNet.PeerLinkSampled -= OnPeerLinkSampled;
             }

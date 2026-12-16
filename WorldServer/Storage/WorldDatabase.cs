@@ -554,12 +554,16 @@ namespace SailwindCoop.WorldServer
             return VesselByBoatIndex.TryGetValue(boatIndex, out Guid id) && Vessels.TryGetValue(id, out vessel);
         }
 
-        public List<ItemRecord> ReleaseDisconnectedPlayerHands(Guid playerId)
+        public List<ItemRecord> ReleaseDisconnectedPlayerHands(Guid playerId) => ReleaseHands(playerId);
+
+        internal int ReleaseAllOfflineHands() => ReleaseHands(null).Count;
+
+        private List<ItemRecord> ReleaseHands(Guid? playerId)
         {
             var released = new List<ItemRecord>();
             foreach (var item in Items.Values)
             {
-                if (item.Placement != ItemPlacementKind.PlayerHand || item.HolderPlayerId != playerId)
+                if (item.Placement != ItemPlacementKind.PlayerHand || (playerId.HasValue && item.HolderPlayerId != playerId.Value))
                     continue;
 
                 RestoreHandPlacement(item);

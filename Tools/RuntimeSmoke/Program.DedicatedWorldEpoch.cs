@@ -60,7 +60,55 @@ internal static partial class Program
                 return (ulong)epoch.GetValue(args[1]);
             }
 
-            Checkpoint(world, 9);
+            // Exercise the same lock-time choice verification used by the loaded-slot UI.
+            var controller = asm.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+            string Preview() => (string)controller.GetMethod("ReadSlotCheckpoint", stat).Invoke(null, new object[] { world });
+            bool Accepted(string preview)
+            {
+                try { controller.GetMethod("VerifySlotChoice", stat).Invoke(null, new object[] { world, preview }); return true; }
+                catch (TargetInvocationException e) when (e.InnerException is InvalidDataException) { return false; }
+            }
+            Assert(Preview() == null && Accepted(null), "first host should accept an empty directory");
+            var guestId = Guid.NewGuid();
+            var shipId = Guid.NewGuid();
+            var vesselType = asm.GetType("SailwindCoop.WorldServer.VesselRecord", true);
+            var cargoType = asm.GetType("SailwindCoop.WorldServer.ItemRecord", true);
+            System.Collections.IDictionary Records(object state, string table)
+                => (System.Collections.IDictionary)dbType.GetField(table).GetValue(state);
+            object hosted = dbType.GetMethod("CreateDefault").Invoke(null, new object[] { "world-epoch-fixture" });
+            epoch.SetValue(hosted, 9UL);
+            object guest = dbType.GetMethod("GetOrCreatePlayer").Invoke(hosted, new object[] { guestId, "Guest", "", false });
+            var wallet = guest.GetType().GetField("Currencies");
+            ((int[])wallet.GetValue(guest))[0] = 123;
+            object ship = Activator.CreateInstance(vesselType);
+            vesselType.GetField("VesselId").SetValue(ship, shipId);
+            vesselType.GetField("BoatIndex").SetValue(ship, (ushort)1000);
+            vesselType.GetField("OwnerCrewId").SetValue(ship, guest.GetType().GetField("CrewId").GetValue(guest));
+            Records(hosted, "Vessels").Add(shipId, ship);
+            object cargo = Activator.CreateInstance(cargoType);
+            cargoType.GetField("ItemId").SetValue(cargo, 900u);
+            cargoType.GetField("VesselId").SetValue(cargo, shipId);
+            var placement = cargoType.GetField("Placement");
+            placement.SetValue(cargo, Enum.Parse(placement.FieldType, "VesselDeck"));
+            Records(hosted, "Items").Add(900u, cargo);
+            string choice = null;
+            for (int cycle = 0; cycle < 2; cycle++)
+            {
+                using var writer = (IDisposable)Activator.CreateInstance(writerType, world);
+                writerType.GetMethod("AcquireWorldLock").Invoke(writer, null);
+                Assert(Accepted(choice), "unchanged slot choice rejected under lock");
+                writerType.GetMethod("WriteCheckpoint").Invoke(writer, new[] { hosted, Array.CreateInstance(receiptType, 0) });
+                Assert(!Accepted(choice), "stale slot preview allowed replacement");
+                choice = Preview();
+                Assert(choice != null && Accepted(choice), "valid resume rejected");
+                var load = new object[] { world, null, null, null };
+                Assert((bool)writerType.GetMethod("TryLoadLatestValidReadOnly").Invoke(null, load), "resume lost checkpoint");
+                hosted = load[1];
+                Assert((ulong)epoch.GetValue(hosted) == 9UL && Records(hosted, "Vessels").Contains(shipId) &&
+                    (Guid)cargoType.GetField("VesselId").GetValue(Records(hosted, "Items")[900u]) == shipId &&
+                    ((int[])wallet.GetValue(Records(hosted, "Players")[guestId]))[0] == 123,
+                    "resume lost guest wallet, cloned ship or attached cargo");
+            }
             const string markerName = ".embedded-replacement.pending";
             string marker = Path.Combine(world, markerName);
             File.WriteAllText(marker, "simulated-interrupted-switch");

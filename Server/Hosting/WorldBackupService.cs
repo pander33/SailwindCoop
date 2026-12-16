@@ -86,6 +86,19 @@ namespace SailwindCoop.Server
                 Capture(prefix + "markets.bin", manifest.MarketsSha256);
                 Capture(prefix + "sidecars/sidecars.pack", manifest.SidecarsSha256);
 
+                // Only whitelisted catalogs pinned by this checkpoint belong in the ZIP.
+                // Recheck the archived bytes against the original pin, not the current disk hash.
+                void CaptureCatalog(string key, string file, bool binaryPin = false)
+                {
+                    if (!_host.Database.Sidecars.TryGetValue(key, out byte[] pin)) return;
+                    if (pin == null || pin.Length != (binaryPin ? 32 : 64))
+                        throw new InvalidDataException("Invalid checkpoint catalog pin: " + file);
+                    Capture(file, binaryPin ? Convert.ToHexString(pin) : Encoding.ASCII.GetString(pin));
+                }
+                CaptureCatalog(WorldContentCatalog.PinKey, WorldContentCatalog.FileName, binaryPin: true);
+                CaptureCatalog(CargoTradeCatalog.PinKey, CargoTradeCatalog.FileName);
+                CaptureCatalog(CargoCarrierFeeCatalog.PinKey, CargoCarrierFeeCatalog.FileName);
+
                 int keep = Math.Max(1, _host.Config.BackupKeepCount);
                 string owner = "SailwindCoop.Server:backup:v1:" +
                     Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.WorldId))) + ":";

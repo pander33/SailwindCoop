@@ -254,6 +254,7 @@ namespace SailwindCoop.WorldServer
 
         public event Action<uint, string> PeerConnected;
         public event Action<uint, string> PeerDisconnected;
+        internal event Action<uint, PlayerCharacterStateMsg> PeerDepartingWithCharacter;
         public event Action<uint, byte, DeliveryMethod, MsgType, ArraySegment<byte>> PacketReceived;
         public event Action<uint, int> PeerLatencyUpdated;
         internal event Action<uint, int, int, long, long> PeerLinkSampled;
@@ -538,12 +539,30 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
-            _pendingAcceptTicks.Remove(peer.Id);
-            if (_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
+            var data = disconnectInfo.AdditionalData;
+            bool hasPacket = data != null && !data.IsNull;
+            try
             {
+                _pendingAcceptTicks.Remove(peer.Id);
+                if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint id)) return;
                 _peerIdsByLiteId.Remove(peer.Id);
                 _peersById.Remove(id);
-                PeerDisconnected?.Invoke(id, disconnectInfo.Reason.ToString());
+                try
+                {
+                    if (disconnectInfo.Reason == DisconnectReason.RemoteConnectionClose &&
+                        CharacterDepartureWire.TryRead(data, out var finalState))
+                        PeerDepartingWithCharacter?.Invoke(id, finalState);
+                }
+                finally
+                {
+                    PeerDisconnected?.Invoke(id, disconnectInfo.Reason.ToString());
+                }
+            }
+            finally
+            {
+                // With AutoRecycle off, a packet-backed event is ours, even if its payload is empty.
+                // Events without a packet are recycled by LiteNetLib itself.
+                if (hasPacket) data.Recycle();
             }
         }
 

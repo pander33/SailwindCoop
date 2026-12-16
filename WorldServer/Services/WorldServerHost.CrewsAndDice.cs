@@ -217,19 +217,6 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static Guid BuildDeterministicWalletGuid(Guid playerId, uint subId, uint seq, int currencyIdx)
-        {
-            byte[] bytes = playerId.ToByteArray();
-            bytes[0] ^= (byte)(subId & 0xFF);
-            bytes[1] ^= (byte)((subId >> 8) & 0xFF);
-            bytes[2] ^= (byte)(seq & 0xFF);
-            bytes[3] ^= (byte)((seq >> 8) & 0xFF);
-            bytes[4] ^= (byte)((seq >> 16) & 0xFF);
-            bytes[5] ^= (byte)((seq >> 24) & 0xFF);
-            bytes[6] ^= (byte)(currencyIdx & 0xFF);
-            return new Guid(bytes);
-        }
-
         private void EnqueueEconomyReceiptToLoadingPeers(uint excludeSessionId, OperationReceiptMsg receipt)
         {
             // EnqueueCatchUp may disconnect a loading peer and mutate _sessionsById on Mono.
@@ -544,17 +531,34 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
 
+                case CrewActionKind.CancelVesselTeleport:
+                    if (session.PendingTeleportVesselId != Guid.Empty && req.TargetVesselId == session.PendingTeleportVesselId)
+                    {
+                        AbortVesselJoin(session);
+                        StepClustering(logicNowMs, forceRun: true);
+                    }
+                    return;
+
                 case CrewActionKind.TeleportToCrewVessel:
                 {
                     if (!Config.AllowCrewVesselTeleport)
                     {
-                        EmitLog("[Crew] Vessel teleport disabled by server config.");
+                        SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, "Vessel joins are disabled on this server.");
                         return;
                     }
-                    if (!Database.Vessels.TryGetValue(req.TargetVesselId, out VesselRecord vr) || vr == null || vr.IsStored)
+                    if (session.PendingTeleportVesselId != Guid.Empty)
+                    {
+                        SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, "A vessel join is already in progress.");
                         return;
-                    if (!Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId)))
+                    }
+                    if (!Database.Vessels.TryGetValue(req.TargetVesselId, out VesselRecord vr) || vr == null || vr.IsStored ||
+                        vr.BoatIndex == 0 || vr.BoatIndex == ushort.MaxValue ||
+                        (!Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId))))
+                    {
+                        SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, "That vessel is unavailable or private.");
+                        SendCrewRosterToSession(session);
                         return;
+                    }
 
                     if (vr.BoatIndex >= WorldDatabase.FirstClonedBoatIndex)
                     {
@@ -568,12 +572,15 @@ namespace SailwindCoop.WorldServer
                             PhasesWindAndInertia = Array.Empty<float>(),
                         });
                     }
-                    Economy.SetPlayerVesselSupport(session.PlayerId, vr, wallNowMs);
-                    session.AboardBoatIndex = vr.BoatIndex;
+                    // Route the incoming crew member into the target bubble for prewarming.
+                    // Keep the durable anchor untouched until an actual deck frame arrives.
+                    session.PendingTeleportSourcePos = session.Routing.RealPos;
+                    session.PendingTeleportVesselId = vr.VesselId;
+                    session.AboardBoatIndex = 0;
                     session.Routing.RealPos = vr.RealPos;
                     session.PendingTeleportTargetPos = vr.RealPos;
                     session.PendingTeleportTargetBoatIndex = vr.BoatIndex;
-                    session.PendingTeleportGuardUntilMs = logicNowMs + 3000L;
+                    session.PendingTeleportGuardUntilMs = logicNowMs + 20000L; // Client waits up to 15 s, plus network grace.
                     Clusterer.ResetPlayerBubbleAffinity(session.NetId);
                     StepClustering(logicNowMs, forceRun: true);
 
@@ -901,6 +908,12 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            CreditAndNotifyMissionReward(session, actor, crew, reward, wallNowMs, null);
+        }
+
+        private bool CreditAndNotifyMissionReward(WorldClientSession session, PlayerRecord actor, CrewRecord crew,
+            MissionRewardMsg reward, long wallNowMs, EconomyEngine.PreparedDelivery delivery)
+        {
             var crewIds = new List<Guid>();
             var recipients = new List<WorldClientSession>();
             foreach (Guid playerId in crew.MemberPlayerIds)
@@ -916,30 +929,51 @@ namespace SailwindCoop.WorldServer
 
             int total = reward.Amount;
             if (!Economy.CreditCrewMissionReward(actor.PlayerId, reward.Region, total, crewIds, wallNowMs,
-                out int each, out int actorAmount, out bool shared))
-                return;
+                out int each, out int actorAmount, out bool shared, delivery))
+                return false;
 
+            // Split the actual payment and the late fee separately. Splitting
+            // nominal and actual totals independently can assign the submitter
+            // less expected cash than they received when the remainders differ.
+            int withholding = delivery == null ? 0 : Math.Max(0, reward.ExpectedReward - total);
+            int splitCount = shared ? 1 : recipients.Count + 1;
+            // A teammate with no payout does not display a delivery line.
+            // Keep the entire fee in the actor's visible line in that case.
+            int teammateWithholding = each == 0 ? 0 : WalletShare.Each(withholding, splitCount);
+            int actorWithholding = withholding - teammateWithholding * (splitCount - 1);
             SendPersonalWalletSnapshot(session);
+            if (delivery != null)
+            {
+                // Commit succeeded. Project the actor's native mission/day log
+                // even for a shared treasury or a valid zero payout. This is
+                // not a wallet or reputation mutation; those were committed above.
+                _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                    new MissionRewardMsg { Region = reward.Region, Amount = actorAmount, RepAmount = reward.RepAmount,
+                        GoodPrefabIndex = reward.GoodPrefabIndex, DestinationName = reward.DestinationName,
+                        ExpectedReward = actorAmount + actorWithholding });
+            }
             if (shared)
             {
                 foreach (var teammate in recipients)
                     SendPersonalWalletSnapshot(teammate);
-                return;
+                return true;
             }
-            if (actorAmount != total)
+            if (delivery == null && actorAmount != total)
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
                     new MissionRewardMsg { Region = reward.Region, Amount = actorAmount, LocalDelivery = true });
             }
 
             reward.Amount = each;
-            reward.ExpectedReward = WalletShare.Each(reward.ExpectedReward, recipients.Count + 1);
+            reward.ExpectedReward = delivery == null ? WalletShare.Each(reward.ExpectedReward, splitCount) :
+                each + teammateWithholding;
             reward.LocalDelivery = false;
             foreach (var teammate in recipients)
             {
                 SendPersonalWalletSnapshot(teammate);
                 _transport.SendToPeer(teammate.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reward);
             }
+            return true;
         }
 
         // Each bubble sees a different point in time. Only apply slots that this sender
@@ -989,6 +1023,37 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Legacy journal messages carry a single region. For regular freight
+        // recover the second region from the accepted *prior* journal entry.
+        // Never infer a route from a replacement slot or a postal/custom reward.
+        private int DeliveredOriginRegion(CrewRecord crew, MissionEntry[] merged, int destination)
+        {
+            int region = -1;
+            foreach (var before in crew.SavedMissions)
+            {
+                if (before.PostalKind != 0 || before.DeliveredGoods >= before.GoodCount) continue;
+                int index = Array.FindIndex(merged, m => m.MissionIndex == before.MissionIndex);
+                if (index < 0)
+                {
+                    if (before.DeliveredGoods + 1 != before.GoodCount) continue;
+                }
+                else
+                {
+                    var after = merged[index];
+                    if (after.DeliveredGoods != before.DeliveredGoods + 1 || after.PostalKind != 0 ||
+                        after.OriginPort != before.OriginPort || after.DestinationPort != before.DestinationPort ||
+                        after.GoodPrefabIndex != before.GoodPrefabIndex || after.GoodCount != before.GoodCount ||
+                        after.DueDay != before.DueDay || after.TotalPrice != before.TotalPrice) continue;
+                }
+                if (!Ports.TryGetPort(before.DestinationPort, out var end) || end.Region != destination ||
+                    !Ports.TryGetPort(before.OriginPort, out var start) || start.Region == destination ||
+                    start.Region < 0 || start.Region >= 3) continue;
+                if (region != -1) return -1;
+                region = start.Region;
+            }
+            return region;
+        }
+
         private void HandleCrewMissionRequest(WorldClientSession session, CrewMissionRequestMsg req, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing || req == null)
@@ -1036,12 +1101,22 @@ namespace SailwindCoop.WorldServer
 
             if (req.Op == CrewMissionOp.DeliverCargo)
             {
+                int origin = !journalUnchanged && req.RepAmount > 0 && req.RepRegion < 3
+                    ? DeliveredOriginRegion(crew, merged, req.RepRegion) : -1;
                 if (!journalUnchanged)
                     Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
 
                 if (!HasCanonicalCargoCredit && req.RepAmount != 0)
                 {
                     Economy.ApplyCrewMissionReputation(session.PlayerId, crew.CrewId, safeRepRegion, req.RepAmount, wallNowMs);
+                    if (origin >= 0)
+                    {
+                        Economy.ApplyCrewMissionReputation(session.PlayerId, crew.CrewId, (byte)origin, req.RepAmount, wallNowMs);
+                        // A second reputation-only notice keeps old clients in sync without
+                        // a duplicate payout or completion. The actor already got both.
+                        BroadcastCrewMissions(crew.CrewId, session.SessionId, true, 0,
+                            safeCurrencyRegion, (byte)origin, req.RepAmount, false);
+                    }
                     for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
                     {
                         if (_onlineSessionByPlayerId.TryGetValue(crew.MemberPlayerIds[i], out uint rSessId) &&
@@ -1087,18 +1162,37 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void SendCrewMissionsToSession(WorldClientSession session)
+        private void SendCrewMissionsToSession(WorldClientSession session, bool projectReputation = false, bool retryReputation = false)
         {
             if (session == null || !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
                 return;
             if (!Database.Crews.TryGetValue(pr.CrewId, out CrewRecord crew))
                 return;
-            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new CrewMissionStateMsg
+            var state = new CrewMissionStateMsg
             {
                 CrewId = crew.CrewId,
                 Revision = (uint)(Database.DomainRevision & 0xFFFFFFFFUL),
                 Missions = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>(),
-            });
+            };
+            if (projectReputation && session.SupportsPreparedMissionReputationFence && !HasCanonicalCargoCredit)
+                StampPreparedReputation(session, pr, state, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), retryReputation);
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, state);
+        }
+
+        // Scope this counter to an authenticated subscription. The native projection
+        // is private to the player, never a crew member's profile broadcast.
+        private static void StampPreparedReputation(WorldClientSession session, PlayerRecord pr,
+            CrewMissionStateMsg state, long now, bool retry = false)
+        {
+            if (session.RequiredReputationGeneration == 0)
+                session.RequiredReputationGeneration = ((ulong)session.SubscriptionId << 32) | 1UL;
+            else if (!retry) session.RequiredReputationGeneration++;
+            state.ReputationGeneration = session.RequiredReputationGeneration;
+            state.AbsoluteReputation = new int[CrewMissionStateMsg.NativeReputationRegions];
+            for (int i = 0; i < state.AbsoluteReputation.Length; i++)
+                if (pr.Reputation != null && i < pr.Reputation.Length)
+                    state.AbsoluteReputation[i] = Math.Max(0, Math.Min(999999, pr.Reputation[i]));
+            session.NextReputationProjectionWallMs = now + 2000L;
         }
 
         private void BroadcastCrewMissions(

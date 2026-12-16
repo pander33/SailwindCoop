@@ -13,7 +13,7 @@ namespace SailwindCoop.WorldServer
         internal static EconomyStateMsg ReadVanillaMarketForExport(WorldDatabase db)
         {
             if (!db.Sidecars.TryGetValue(SidecarMarket, out byte[] bytes) ||
-                bytes == null || bytes.Length < 8 || bytes.Length > 2 * 1024 * 1024 + 8 + 8 * sizeof(double))
+                bytes == null || bytes.Length < 8 || bytes.Length > 2 * 1024 * 1024 + 8 + 8 * sizeof(double) + sizeof(uint) + sizeof(ulong))
                 return null;
             try
             {

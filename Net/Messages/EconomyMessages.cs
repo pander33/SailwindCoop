@@ -187,6 +187,14 @@ namespace SailwindCoop.Net
         public int PostalOriginRep, PostalDestinationRep;
         public bool LocalDelivery;
 
+        // A prepared settlement includes only the display region in the
+        // submitter's projection. Crew notices and legacy rewards retain
+        // separate origin/destination regions; neither this nor a zero amount
+        // warrants an extra reward. No additional bytes on the wire.
+        internal bool IsPreparedActorLog => Region >= 0 && Region < 4 && Amount >= 0 &&
+            GoodPrefabIndex > 0 && ExpectedReward >= Amount && !LocalDelivery && !PostalLetter &&
+            OriginRegion == -1 && DestinationRegion == -1;
+
         public MsgType Type => MsgType.MissionReward;
 
         public void Serialize(NetDataWriter w)
@@ -455,11 +463,12 @@ namespace SailwindCoop.Net
         public bool PostalDropOff;
         public uint RequestId;
         public bool StagedCargo;
+        public bool PrepareOnly;
 
         public MsgType Type => MsgType.MissionDeliver;
 
-        public void Serialize(NetDataWriter w) { w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); w.Put(StagedCargo); }
-        public void Deserialize(NetDataReader r) { InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool(); RequestId = r.GetUInt(); StagedCargo = r.GetBool(); }
+        public void Serialize(NetDataWriter w) { w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); w.Put(StagedCargo); if (PrepareOnly) w.Put(true); }
+        public void Deserialize(NetDataReader r) { InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool(); RequestId = r.GetUInt(); StagedCargo = r.GetBool(); PrepareOnly = r.AvailableBytes > 0 && r.GetBool(); }
     }
 
     /// <summary>Host -> client: notification text for that delivery.</summary>

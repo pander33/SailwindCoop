@@ -1357,8 +1357,10 @@ namespace SailwindCoop.WorldServer
                     ApplyRestoreStoredVessel(vid, vPos, vRot, aSet, aLen, needsMoor);
                     break;
                 }
+                case CrewMutationSubOp.PreparedMissionDelivery:
                 case CrewMutationSubOp.CreditMissionReward:
                 {
+                    var handIn = subOp == CrewMutationSubOp.PreparedMissionDelivery ? PreparedDelivery.Read(br) : null;
                     Guid actorId = new Guid(br.ReadBytes(16));
                     Guid treasuryId = new Guid(br.ReadBytes(16));
                     int currency = br.ReadInt32();
@@ -1369,6 +1371,7 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("Invalid CreditMissionReward WAL record.");
                     var recipients = new Guid[count];
                     for (int i = 0; i < count; i++) recipients[i] = new Guid(br.ReadBytes(16));
+                    if (handIn != null) ApplyPreparedDelivery(handIn);
                     ApplyMissionReward(actorId, treasuryId, currency, actorAmount, each, recipients);
                     break;
                 }

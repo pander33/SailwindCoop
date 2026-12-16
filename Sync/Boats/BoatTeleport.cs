@@ -42,6 +42,9 @@ namespace SailwindCoop.Sync
         private Vector3 _targetRealPos;
         private float _targetDeadline;
         private bool _targetDisembarked;
+        private Guid _crewJoinVessel;
+        internal bool JoiningCrewVessel => _targetPending && _crewJoinVessel != Guid.Empty;
+        internal bool WakingForJoin(ushort index) => JoiningCrewVessel && index == _targetBoatIndex;
 
         /// <summary>Called once per request: success flag and a line for the menu.</summary>
         public Action<bool, string> Done;
@@ -58,8 +61,10 @@ namespace SailwindCoop.Sync
         /// swimming flags in LateUpdate, and they must see the new position before the next physics
         /// step — a player still flagged as swimming is put off the boat again.</summary>
         public void Request() { _pending = true; }
-        public void RequestTargetBoat(ushort boatIndex, Vector3 realPos)
+        public void RequestTargetBoat(ushort boatIndex, Vector3 realPos, Guid crewJoinVessel = default)
         {
+            if (_targetPending) Clear();
+            _crewJoinVessel = crewJoinVessel;
             _targetBoatIndex = boatIndex;
             _targetRealPos = realPos;
             _targetDeadline = Time.unscaledTime + 15f;
@@ -69,7 +74,14 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
-            if (_targetPending || _targetDisembarked)
+            Guid cancelled = _crewJoinVessel;
+            _crewJoinVessel = Guid.Empty;
+            if (cancelled != Guid.Empty)
+                CoopBehaviour.Instance?.Dedicated?.SendCrewAction(new CrewActionRequestMsg
+                {
+                    Action = CrewActionKind.CancelVesselTeleport, TargetVesselId = cancelled,
+                });
+            if (_targetDisembarked)
             {
                 CharacterController cc = Refs.charController;
                 if (cc != null && !cc.enabled)
@@ -224,7 +236,15 @@ namespace SailwindCoop.Sync
             if (emb == null || cc == null || emb.playerObserver == null || !CoordSpace.Ready)
                 return;
 
-            if (!_targetDisembarked)
+            // Unlike initial spawn, a mid-session join has a valid source. Wait there
+            // until the destination deck is usable, without unparenting or freezing.
+            if (JoiningCrewVessel && GameState.recovering)
+            {
+                Clear();
+                Done?.Invoke(false, "Vessel join cancelled during recovery");
+                return;
+            }
+            if (!JoiningCrewVessel && !_targetDisembarked)
             {
                 ReleaseHands();
                 Reflect();
@@ -263,9 +283,19 @@ namespace SailwindCoop.Sync
                 IsFarGhostProxy(coop, hull) ||
                 !nearTargetPos)
             {
+                if (JoiningCrewVessel) return;
                 cc.enabled = false;
                 cc.transform.position = localTargetHold;
                 emb.playerObserver.position = localTargetHold;
+                return;
+            }
+
+            if (JoiningCrewVessel)
+            {
+                if (!cc.enabled || !Reflect() || _mDisembark == null ||
+                    !PickSpot(hull, walk, cc, out Vector3 deck, out string landing))
+                    return;
+                JoinReadyDeck(emb, cc, hull, walk, deck, landing);
                 return;
             }
 
@@ -296,6 +326,54 @@ namespace SailwindCoop.Sync
             _targetPending = false;
             _targetDisembarked = false;
             Done?.Invoke(true, "Joined vessel #" + _targetBoatIndex + " (" + spot + ")");
+        }
+
+        private void JoinReadyDeck(PlayerEmbarkerNew emb, CharacterController cc, Transform hull,
+            Transform walk, Vector3 deck, string landing)
+        {
+            LocalEmbark.TryGetFrame(out Transform oldHull, out Transform oldWalk);
+            Vector3 oldLocal = cc.transform.localPosition;
+            Vector3 oldWorld = emb.playerObserver.position;
+            ReleaseHands();
+            cc.enabled = false;
+            bool arrived = false;
+            try
+            {
+                if (oldHull != null) _mDisembark.Invoke(emb, null);
+                emb.playerObserver.position = hull.TransformPoint(deck);
+                _fCurrentBoat.SetValue(emb, new EmbarkBoat(hull, walk));
+                _mToWalkCol.Invoke(emb, null);
+                _mEmbark.Invoke(emb, null);
+                arrived = LocalEmbark.Hull() == hull;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[BoatTeleport] boarding failed: " + e.Message); }
+            finally
+            {
+                try
+                {
+                    if (!arrived)
+                    {
+                        if (GameState.currentBoat != null) _mDisembark.Invoke(emb, null);
+                        emb.playerObserver.position = oldWorld;
+                        cc.transform.position = oldWorld;
+                        if (oldHull != null && oldWalk != null)
+                        {
+                            emb.playerObserver.position = oldHull.TransformPoint(oldLocal);
+                            _fCurrentBoat.SetValue(emb, new EmbarkBoat(oldHull, oldWalk));
+                            _mToWalkCol.Invoke(emb, null);
+                            _mEmbark.Invoke(emb, null);
+                        }
+                    }
+                }
+                finally
+                {
+                    cc.enabled = true;
+                    if (arrived) _crewJoinVessel = Guid.Empty;
+                    Clear();
+                    Physics.SyncTransforms();
+                }
+            }
+            Done?.Invoke(arrived, arrived ? "Joined vessel #" + _targetBoatIndex + " (" + landing + ")" : "Could not board the vessel");
         }
 
         /// <summary>The deck the player last stood on, else the host/assigned/bubble boat, else the last owned one.

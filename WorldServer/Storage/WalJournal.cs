@@ -128,14 +128,33 @@ namespace SailwindCoop.WorldServer
                 return allValid;
             }
 
-            bool sawIncompletePreviousSegment = false;
+            ulong previous = 0, through = checkpointLastOpId;
+            void Validate(WalRecord record)
+            {
+                if (record.OperationId == 0 || record.OperationId <= previous)
+                    throw new InvalidDataException("Operation journal records are duplicated or unordered.");
+                previous = record.OperationId;
+                if (previous <= checkpointLastOpId) return;
+                if (through == ulong.MaxValue || previous != through + 1)
+                    throw new InvalidDataException("An operation is missing after the current checkpoint.");
+                // Plugin transactions may have custom operation kinds and empty facts.
+                // The replay router owns semantics; only transfer requires a built-in kind.
+                through = previous;
+            }
+
             for (int s = 0; s < segments.Count; s++)
             {
                 int segIdx = segments[s].Key;
                 string path = segments[s].Value;
                 bool isLast = s == segments.Count - 1;
                 int beforeCount = allValid.Count;
-                bool clean = ScanSegment(path, isLast, allValid);
+                // Older pruning could remove an empty segment between retained files.
+                // Validate replay continuity by operation ID, not consecutive file names.
+                if (s > 0 && segIdx == segments[s - 1].Key)
+                    throw new InvalidDataException("Operation journal segment index is duplicated.");
+                if (!ScanSegmentCore(path, isLast, allValid, out long truncatedBytes, Validate) && !isLast)
+                    throw new InvalidDataException("Incomplete operation before the last journal segment.");
+                TruncatedTailBytes += truncatedBytes;
                 ulong segMax = 0UL;
                 for (int i = beforeCount; i < allValid.Count; i++)
                 {
@@ -143,8 +162,6 @@ namespace SailwindCoop.WorldServer
                         segMax = allValid[i].OperationId;
                 }
                 _segmentMaxOpId[segIdx] = segMax;
-                if (!clean && !isLast)
-                    sawIncompletePreviousSegment = true;
             }
 
             for (int i = 0; i < allValid.Count; i++)
@@ -155,10 +172,6 @@ namespace SailwindCoop.WorldServer
             }
 
             _currentSegmentIndex = segments[segments.Count - 1].Key;
-            if (sawIncompletePreviousSegment)
-            {
-                _currentSegmentIndex++;
-            }
             OpenSegment(_currentSegmentIndex);
             if (_stream.Length >= _rotateBytes)
             {
@@ -240,7 +253,7 @@ namespace SailwindCoop.WorldServer
                     _segmentMaxOpId.Remove(segIdx);
                     deleted++;
                 }
-                catch { }
+                catch { break; } // Never leave a gap if the oldest retained file is still in use.
             }
             return deleted;
         }
@@ -338,14 +351,8 @@ namespace SailwindCoop.WorldServer
             return list;
         }
 
-        private bool ScanSegment(string path, bool truncateOnBadTail, List<WalRecord> output)
-        {
-            bool clean = ScanSegmentCore(path, truncateOnBadTail, output, out long truncatedBytes);
-            TruncatedTailBytes += truncatedBytes;
-            return clean;
-        }
-
-        private static bool ScanSegmentCore(string path, bool truncateOnBadTail, List<WalRecord> output, out long truncatedBytes)
+        private static bool ScanSegmentCore(string path, bool truncateOnBadTail, List<WalRecord> output,
+            out long truncatedBytes, Action<WalRecord> validate = null)
         {
             truncatedBytes = 0L;
             FileAccess access = truncateOnBadTail ? FileAccess.ReadWrite : FileAccess.Read;
@@ -356,25 +363,41 @@ namespace SailwindCoop.WorldServer
                 long fileLen = fs.Length;
                 byte[] header = new byte[HeaderBytes];
 
-                while (validEnd + HeaderBytes <= fileLen)
+                while (validEnd < fileLen)
                 {
                     fs.Position = validEnd;
-                    if (!ReadExact(fs, header, HeaderBytes)) break;
-
-                    uint magic = ReadUInt32LE(header, 0);
+                    int headerLength = (int)Math.Min(HeaderBytes, fileLen - validEnd);
+                    if (!ReadExact(fs, header, headerLength)) throw new EndOfStreamException();
+                    for (int i = 0; i < Math.Min(4, headerLength); i++)
+                        if (header[i] != (byte)((Magic >> (8 * i)) & 0xff))
+                            throw new InvalidDataException("Invalid operation journal magic at " + validEnd);
+                    if (headerLength < 8) break;
                     uint payloadLen = ReadUInt32LE(header, 4);
+                    if (payloadLen < MinBodyBytes || payloadLen > MaxRecordBytes)
+                        throw new InvalidDataException("Invalid operation journal length at " + validEnd);
+                    if (headerLength < HeaderBytes) break;
                     uint expectedCrc = ReadUInt32LE(header, 8);
-
-                    if (magic != Magic || payloadLen < MinBodyBytes || payloadLen > MaxRecordBytes)
+                    int available = (int)Math.Min(payloadLen, fileLen - fs.Position);
+                    byte[] body = new byte[available];
+                    if (!ReadExact(fs, body, available)) throw new EndOfStreamException();
+                    if (available < payloadLen)
+                    {
+                        // A flipped outer length must not swallow a complete frame and subsequent commits.
+                        // Once the inner lengths are available they must agree even in a torn final write.
+                        const int factsOffset = MinBodyBytes - 4;
+                        if (available >= factsOffset)
+                        {
+                            uint factsLength = ReadUInt32LE(body, factsOffset - 4);
+                            if (factsLength > payloadLen - MinBodyBytes ||
+                                (available >= MinBodyBytes + factsLength &&
+                                 ReadUInt32LE(body, factsOffset + (int)factsLength) != payloadLen - MinBodyBytes - factsLength))
+                                throw new InvalidDataException("Inconsistent operation journal length at " + validEnd);
+                        }
                         break;
-                    if (validEnd + HeaderBytes + payloadLen > fileLen)
-                        break;
-
-                    byte[] body = new byte[payloadLen];
-                    if (!ReadExact(fs, body, (int)payloadLen)) break;
-                    if (Crc32.Compute(body) != expectedCrc) break;
-                    if (!TryDecodeBody(body, out WalRecord record)) break;
-
+                    }
+                    if (Crc32.Compute(body) != expectedCrc || !TryDecodeBody(body, out WalRecord record))
+                        throw new InvalidDataException("Corrupt operation journal frame at " + validEnd);
+                    validate?.Invoke(record);
                     output.Add(record);
                     validEnd += HeaderBytes + payloadLen;
                 }

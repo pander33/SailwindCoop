@@ -53,6 +53,18 @@ namespace SailwindCoop.Net
         private static bool Within(Vector3 value, float limit) =>
             Math.Abs(value.x) <= limit && Math.Abs(value.y) <= limit && Math.Abs(value.z) <= limit;
 
+        // A missing producer slot has no final pose. Bound the mirror's lease using
+        // four full dormant sweeps, with a floor above Dedicated's 5s baseline age.
+        internal static float SlotLeaseSeconds(int slots, int perTick, float hz) =>
+            Math.Max(12f, 4f * (1f + (float)Math.Ceiling(slots / (double)Math.Max(1, perTick)) / Math.Max(1f, hz)));
+
+        internal static bool AdvanceLease(ref float silence, float dt, bool paused, float limit)
+        {
+            if (paused) return false;
+            if (dt > 0) silence += Math.Min(0.25f, dt);
+            return silence >= limit;
+        }
+
         internal static int NextSlot(ref int cursor, int slots)
         {
             if (slots <= 0) { cursor = 0; return -1; }

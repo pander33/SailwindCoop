@@ -27,6 +27,9 @@ namespace SailwindCoop.Sync
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
                 _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return;
+            // An unloaded island can remain absent for hours. Don't requeue the
+            // entire manifest every frame because one placement is unresolved.
+            if (PlacementPending(e)) return;
             if (DeckAuthorityHeld(e))
             {
                 QueueDeferredManifest(peer);
@@ -73,7 +76,7 @@ namespace SailwindCoop.Sync
 
         private void BroadcastDespawn(ItemEntry e)
         {
-            if (e == null) return;
+            if (e == null || PlacementPending(e)) return;
             _tombstones.Add(e.InstanceId);
             ForgetRetiredCargoAge(e.InstanceId);
             if (e.InstanceId > 0)
@@ -944,7 +947,7 @@ namespace SailwindCoop.Sync
             {
                 if (e.Item != null && e.HolderNetId == 0 && !LocalHand(e.Item) && e.Item.currentActualBoat == null)
                     e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.75f);
-                BroadcastSpawn(e);
+                if (CanPublishPassiveSpawn(e)) BroadcastSpawn(e);
             }
         }
 
@@ -983,6 +986,20 @@ namespace SailwindCoop.Sync
             var e = HostLookup(instanceId, prefabIndex);
             return e != null ? e.Item : null;
         }
+        internal bool TryDedicatedLeaderHandInIdentity(ShipItem item, out int id, out int prefab, out bool remoteHolder)
+        {
+            id = prefab = 0;
+            remoteHolder = false;
+            if (item == null || !SessionGateway.IsDedicatedPlaying || !SessionGateway.IsBubbleLeader(_net)) return false;
+            RefreshItems(force: false);
+            if (!_byItem.TryGetValue(item, out var entry) || entry.InstanceId <= 0) return false;
+            remoteHolder = entry.HolderNetId != 0 && entry.HolderNetId != SessionGateway.LocalNetId(_net);
+            if (remoteHolder) return false;
+            id = entry.InstanceId;
+            prefab = entry.PrefabIndex;
+            return true;
+        }
+
         internal bool TrySharedIdentity(ShipItem item, out int id, out int prefab)
         {
             id = prefab = 0;
@@ -1354,6 +1371,7 @@ namespace SailwindCoop.Sync
             foreach (var e in _items)
             {
                 if (e.Item == null || e.InventorySlot >= 0 || InPersonalInventory(e.Item) || !ShouldReplicate(e.Item)) continue;
+                if (!CanPublishPassiveSpawn(e)) continue;
                 BroadcastSpawn(e, peer, snapshot: true);
                 n++;
             }

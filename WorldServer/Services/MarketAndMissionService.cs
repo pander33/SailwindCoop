@@ -71,9 +71,13 @@ namespace SailwindCoop.WorldServer
         {
             if (session.Stage != PeerJoinStage.Playing || !WorldServerHost.IsFiniteInternal(shopTaken.Pos)) return;
             if (_host.IsManagedConsumablePrefab(session, shopTaken.PrefabIndex)) return;
-            shopTaken.RemainingMs = ShopTakenMsg.RespawnMs;
-            _host.RecordRecentShopTakenExternal(shopTaken, logicNowMs);
+            bool vanilla = (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook)) == 0;
+            shopTaken.RemainingMs = _host.RecordRecentShopTakenExternal(shopTaken, logicNowMs, preserveDeadline: vanilla);
             _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
+            // The buyer should hold the very same shelf to the same real-time deadline.
+            // This notice is not a purchase receipt: native payment already happened independently.
+            if (vanilla)
+                _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);
         }
 
         private void HandleMoneyOffer(WorldClientSession session, MoneyOfferMsg offer)
@@ -107,8 +111,10 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
             }
+            // A transfer notice must never be treated as a second wallet mutation.
             xfer.Returned = true;
             _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, xfer);
+            _host.NotifyWalletChangedExternal(session.PlayerId);
         }
 
         private void HandleWalletDelta(WorldClientSession session, WalletDeltaMsg wDelta, long wallNowMs)
@@ -117,30 +123,34 @@ namespace SailwindCoop.WorldServer
                 return;
             bool deltaShared = (wDelta.Seq & 0x80000000u) != 0u;
             uint rawSeq = wDelta.Seq & 0x7FFFFFFFu;
-            if (rawSeq == 0u || rawSeq <= session.LastWalletDeltaSeq)
+            if (rawSeq == 0u) return;
+            if (rawSeq <= session.LastWalletDeltaSeq)
+            {
+                _host.SendWalletSnapshotExternal(session);
                 return;
+            }
             session.LastWalletDeltaSeq = rawSeq;
-            bool anyRejected = false, rejectedUnverifiedCredit = false;
+            bool rejectedUnverifiedCredit = false;
             int deltaCount = Math.Min(4, wDelta.Delta.Length);
             for (int c = 0; c < deltaCount; c++)
             {
                 if (wDelta.Delta[c] == 0) continue;
                 if (_host.HasCanonicalCargoCredit && wDelta.Delta[c] > 0)
                 {
-                    anyRejected = rejectedUnverifiedCredit = true; // only verified server operations credit wallets
+                    rejectedUnverifiedCredit = true; // only verified server operations credit wallets
                     continue;
                 }
-                Guid reqGuid = WorldServerHost.BuildDeterministicWalletGuidExternal(session.PlayerId, session.SubscriptionId, rawSeq, c);
-                OperationReceiptMsg rec = _host.Economy.ApplyWalletDeltaExplicit(session.PlayerId, reqGuid, c, wDelta.Delta[c], deltaShared, wallNowMs);
-                if (rec.Status == (byte)OperationReceiptStatus.Rejected)
-                    anyRejected = true;
+                // Sequence idempotence is session-local, but receipts outlive both
+                // subscription IDs and server restarts. Mint only after admission.
+                _host.Economy.ApplyWalletDeltaExplicit(session.PlayerId, Guid.NewGuid(), c, wDelta.Delta[c], deltaShared, wallNowMs);
             }
             if (rejectedUnverifiedCredit)
                 _host.SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
                     "This deposit was not recorded. This cargo-credit world accepts earnings only from server-authorized transactions.");
             bool activeShared = _host.Economy.IsPlayerUsingSharedWallet(session.PlayerId);
-            bool modeMismatch = deltaShared != activeShared;
-            _host.BroadcastWalletStateToCrewExternal(session.PlayerId, excludeSessionId: (anyRejected || modeMismatch) ? 0u : session.SessionId);
+            // Acknowledge successful changes too: the actor can retire optimistic
+            // deltas even when no one else changes a personal or shared wallet.
+            _host.BroadcastWalletStateToCrewExternal(session.PlayerId, excludeSessionId: 0u);
             if (activeShared && !deltaShared) _host.SendCrewRosterToSessionExternal(session);
         }
 

@@ -280,10 +280,21 @@ namespace SailwindCoop.WorldServer
                         if (request is MissionDeliverMsg delivery && !delivery.PostalDropOff && !delivery.StagedCargo)
                         {
                             if (!Database.Items.TryGetValue((uint)delivery.InstanceId, out var cargo) ||
-                                !Economy.CanDeliverCargo(sender, cargo, delivery.PrefabIndex, delivery.PortIndex)) return;
+                                !Economy.CanDeliverCargo(sender, cargo, delivery.PrefabIndex, delivery.PortIndex))
+                            {
+                                if (session.SupportsCrewPreparedMissionDelivery && delivery.RequestId != 0)
+                                    SendMissionDeliveryResult(session, delivery.RequestId, false,
+                                        "Cargo has no active delivery record at this port.");
+                                return;
+                            }
                         }
                         else if (request is MissionDeliverMsg other && Database.Items.TryGetValue((uint)other.InstanceId, out var special) &&
                             !Economy.CanUse(sender, special)) return;
+                        if (request is MissionDeliverMsg missionRequest)
+                        {
+                            ForwardMissionDelivery(session, sender, reqBubble, missionRequest);
+                            return;
+                        }
                         if (request is TradePurchaseMsg batch)
                         {
                             if (!TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, batch.World)) return;
@@ -329,6 +340,20 @@ namespace SailwindCoop.WorldServer
                     }
                     return;
                 }
+            }
+
+            // Delivery replies are request-scoped, never bubble-wide state.
+            if (type == MsgType.MissionDeliverResult)
+            {
+                if (session.Stage == PeerJoinStage.Playing && session.Routing.IsBubbleLeader &&
+                    Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble current) &&
+                    current.LeaderNetId == session.NetId)
+                {
+                    var deliveryReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                    if (Protocol.ReadBody(type, deliveryReader) is MissionDeliverResultMsg result)
+                        ReturnMissionDelivery(session, current, result);
+                }
+                return;
             }
 
             bool isPersonalBroadcast =
@@ -671,10 +696,13 @@ namespace SailwindCoop.WorldServer
                 ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
             SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
             SendNpcReadyBaseline(session, logicNowMs);
+            if ((session.ModFeatures & ModFeatures.HooksHangMore) != 0)
+                ModCompat?.SendHookBaseline(_transport, session.SessionId);
             SendEconomyAuthorityToSession(session);
             SendPersonalWalletSnapshot(session);
             SendCrewRosterToSession(session);
-            SendCrewMissionsToSession(session);
+            // The profile may have changed between bootstrap capture and Playing.
+            SendCrewMissionsToSession(session, projectReputation: true);
             ReplayBubbleWorldState(session, logicNowMs);
             ReplayUnlockedOnsenToSession(session);
             UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out _);
@@ -706,11 +734,11 @@ namespace SailwindCoop.WorldServer
         internal VesselRecord ClaimPurchasedBoatIfTrackedExternal(Guid playerId, ushort boatIndex, long nowWallMs)
             => ClaimPurchasedBoatIfTracked(playerId, boatIndex, nowWallMs);
 
-        internal void RecordRecentShopTakenExternal(ShopTakenMsg shopTaken, long logicNowMs)
-            => RecordRecentShopTaken(shopTaken, logicNowMs);
+        internal int RecordRecentShopTakenExternal(ShopTakenMsg shopTaken, long logicNowMs, bool preserveDeadline = true)
+            => RecordRecentShopTaken(shopTaken, logicNowMs, preserveDeadline);
 
-        internal static Guid BuildDeterministicWalletGuidExternal(Guid playerId, uint subscriptionId, uint seq, int currency)
-            => BuildDeterministicWalletGuid(playerId, subscriptionId, seq, currency);
+        internal void SendWalletSnapshotExternal(WorldClientSession session)
+            => SendPersonalWalletSnapshot(session);
 
         internal void BroadcastWalletStateToCrewExternal(Guid playerId, uint excludeSessionId)
             => BroadcastWalletStateToCrew(playerId, excludeSessionId);

@@ -235,6 +235,13 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // Native-save import can know the slot but not who originally took it.
+        // Leave only this confirmed legacy case on the vanilla leader trigger;
+        // a missing registry row is not evidence that the crate is public.
+        internal static bool IsExplicitPublicMissionCargo(int id) =>
+            SessionGateway.IsDedicatedPlaying && id > 0 && Records.TryGetValue((uint)id, out var item) &&
+            item.MissionIndex >= 0 && item.Mode == (byte)ItemAccessMode.Public;
+
         internal static bool TryMissionSlot(int id, out int slot, out bool local)
         {
             slot = -1;

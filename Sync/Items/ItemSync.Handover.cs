@@ -197,7 +197,10 @@ namespace SailwindCoop.Sync
 
         internal bool DeckAuthorityHeld(ShipItem item)
         {
-            if (item == null || !HandoverManifestHeld()) return false;
+            if (item == null) return false;
+            if (_pendingDedicatedBootstrapSpawns.Count != 0 && _byItem.TryGetValue(item, out var entry) &&
+                PlacementPending(entry)) return true;
+            if (!HandoverManifestHeld()) return false;
             var hull = item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform);
             return hull != null && DeckAuthorityHeld(BoatLocator.IndexOf(hull));
         }

@@ -138,6 +138,85 @@ namespace SailwindCoop.WorldServer
             return sb.ToString().Trim();
         }
 
+        private bool _hasAccessConfig;
+
+        private static bool UpdateAccessList(List<string> list, string id, bool add)
+        {
+            if (!add) return IdentityStore.RemoveMatchingIdentifier(list, id) > 0;
+            if (IdentityStore.ContainsMatchingIdentifier(list, id)) return false;
+            list.Add(id);
+            return true;
+        }
+
+        // All moderation runs on the server thread. Write only the requested identifier
+        // into the current disk config, not CLI overrides or stale copies of other lists.
+        // Do not publish even a transient permission change before the atomic replacement.
+        private bool TryCommitAccessChange(string field, string id, bool add, out bool changed, out string note)
+        {
+            List<string> Select(ServerConfig cfg) => field switch
+            {
+                nameof(ServerConfig.AdminIds) => cfg.AdminIds,
+                nameof(ServerConfig.BlacklistIds) => cfg.BlacklistIds,
+                nameof(ServerConfig.WhitelistIds) => cfg.WhitelistIds,
+                _ => throw new ArgumentOutOfRangeException(nameof(field))
+            };
+
+            changed = false;
+            note = "";
+            var next = new List<string>(Select(Config) ?? new List<string>());
+            bool runtimeChanged = UpdateAccessList(next, id, add);
+            try
+            {
+                string path = Config.ResolveSavePath(_worldDir);
+                if (!_hasAccessConfig && string.IsNullOrWhiteSpace(Config.ConfigFilePath)
+                    && !File.Exists(path) && !File.Exists(path + ".bak"))
+                {
+                    // In-memory hosts must never materialize temporary credentials on disk.
+                    note = " (session only: no persistent configuration)";
+                }
+                else
+                {
+                    _hasAccessConfig = true;
+                    var map = ServerConfig.ReadFields(path, out var disk, out bool recovered);
+                    var ids = Select(disk) ?? new List<string>();
+                    bool diskChanged = UpdateAccessList(ids, id, add);
+                    if (diskChanged || recovered)
+                    {
+                        map[field] = ids;
+                        ServerConfig.WriteFields(path, map, recovered);
+                    }
+                    changed = diskChanged;
+                }
+            }
+            catch (Exception ex)
+            {
+                note = "Failed to save server.config.json; access unchanged.";
+                EmitLog(note + " " + SanitizeForLog(ex.Message, 120));
+                return false;
+            }
+
+            changed |= runtimeChanged;
+            switch (field)
+            {
+                case nameof(ServerConfig.AdminIds):
+                    Config.AdminIds = next;
+                    if (add) Identity.GrantAdmin(id);
+                    else changed |= Identity.RevokeAdmin(id);
+                    break;
+                case nameof(ServerConfig.BlacklistIds):
+                    Config.BlacklistIds = next;
+                    if (add) Identity.Ban(id);
+                    else changed |= Identity.Unban(id);
+                    break;
+                case nameof(ServerConfig.WhitelistIds):
+                    Config.WhitelistIds = next;
+                    if (add) Identity.AddWhitelist(id);
+                    else changed |= Identity.RemoveWhitelist(id);
+                    break;
+            }
+            return true;
+        }
+
         private void SaveConfigSafe()
         {
             try

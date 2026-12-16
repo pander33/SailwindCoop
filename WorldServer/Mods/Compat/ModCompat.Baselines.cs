@@ -102,22 +102,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if ((peerFeatures & ModFeatures.HooksHangMore) != 0)
-            {
-                AddBaseline(list, new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll });
-                foreach (var hook in _hooks.Values)
-                {
-                    AddBaseline(list, new HookAttachmentMsg
-                    {
-                        Kind = hook.Kind,
-                        Attached = hook.Attached,
-                        BoatIndex = hook.BoatIndex,
-                        HookId = hook.HookId,
-                        HookPrefab = hook.HookPrefab,
-                        ItemId = hook.ItemId,
-                        ItemPrefab = hook.ItemPrefab,
-                    });
-                }
-            }
+                AppendHookBaseline(list);
 
             if ((peerFeatures & ModFeatures.SailDamage) != 0)
             {
@@ -269,9 +254,9 @@ namespace SailwindCoop.WorldServer
             if ((peerFeatures & ModFeatures.RandomEncounters) != 0)
             {
                 AddBaseline(list, new EncounterStateMsg { Kind = EncounterSyncKind.ClearAll });
-                if (HasEncountersForBubble(bubbleId))
+                if (bubbleId != 0u)
                 {
-                    if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc))
+                    if (_encountersByBubble.TryGetValue(bubbleId, out EncounterBubbleState enc))
                     {
                         if (enc.Fog != null) AddBaseline(list, CloneEncounter(enc.Fog));
                         if (enc.Bonanza != null) AddBaseline(list, CloneEncounter(enc.Bonanza));
@@ -280,7 +265,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < _encounterSpawns.Count; i++)
                     {
                         var s = _encounterSpawns[i];
-                        if (bubbleId == 0u || s.BubbleId == 0u || s.BubbleId == bubbleId)
+                        if (s.BubbleId == bubbleId)
                             AddBaseline(list, CloneEncounter(s.Msg));
                     }
                 }
@@ -353,6 +338,20 @@ namespace SailwindCoop.WorldServer
         {
             if (transport == null || sessionId == 0u) return 0;
             return SendItems(transport, sessionId, BuildBubbleScopedMessages(peerFeatures, bubbleId));
+        }
+
+        private void AppendHookBaseline(List<ModCompatBaselineItem> list)
+        {
+            AddBaseline(list, new HookAttachmentMsg { Kind = HookAttachmentKind.ClearAll });
+            foreach (var hook in _hooks.Values)
+                AddBaseline(list, hook.CopyBond(true));
+        }
+
+        internal void SendHookBaseline(IWorldServerTransport transport, uint sessionId)
+        {
+            var list = new List<ModCompatBaselineItem>(_hooks.Count + 1);
+            AppendHookBaseline(list);
+            SendItems(transport, sessionId, list);
         }
 
         private static int SendItems(IWorldServerTransport transport, uint sessionId, IReadOnlyList<ModCompatBaselineItem> items)

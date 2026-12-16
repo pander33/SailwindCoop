@@ -552,11 +552,18 @@ namespace SailwindCoop.Runtime
                 LeopardCompat.OnAuthorityChanged();
                 VirtualCrewCompat.OnAuthorityChanged();
             };
+            Dedicated.Bubbles.OnFollowerProducersLost = lost =>
+            {
+                if ((lost & ModFeatures.SeaLife) != 0) SeaLifeCompat.Reset();
+                if ((lost & ModFeatures.RandomEncounters) != 0) RandomEncountersCompat.Reset();
+                // BetterNpcBoats releases its bodies in OnLeaderNetIdChanged below.
+            };
             Dedicated.Bubbles.OnLeaderNetIdChanged = _ =>
             {
                 OriginCatchUp.ForgetHostOffset();
                 Boats?.ResetRemotePoseReadiness();
                 NpcBoats?.OnDedicatedAuthorityRouteChanged();
+                BetterNpcBoatsCompat.Reset();
                 if (!Authority.IsBubbleLeader)
                 {
                     Storms?.ResetClientResync();

@@ -199,7 +199,12 @@ namespace SailwindCoop.Server
                                     " gen=" + host.Checkpoints.CurrentGeneration);
 
                                 if (!string.IsNullOrWhiteSpace(cfg.PublicEndpoint) && actualPort > 0)
-                                    logger.Info("Join link: " + SteamJoinLink.FormatServer(cfg.PublicEndpoint, actualPort));
+                                {
+                                    if (SteamJoinLink.TryFormatServer(cfg.PublicEndpoint, actualPort, out string link, out _))
+                                        logger.Info("Join link: " + link);
+                                    else
+                                        logger.Warn("Invalid PublicEndpoint. Set a hostname, IPv4 or [IPv6] with an optional UDP port.");
+                                }
                                 else if (cfg.AllowSteamFriendJoin && string.IsNullOrWhiteSpace(cfg.PublicEndpoint))
                                     logger.Warn("AllowSteamFriendJoin=true but PublicEndpoint is empty. Internet Steam Friend Join cannot advertise this server. Set PublicEndpoint and check UDP forwarding/firewall, or disable AllowSteamFriendJoin for LAN only.");
 

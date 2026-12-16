@@ -1,0 +1,391 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        // RequestId was originally a postal UI id (ordinary deliveries: zero).
+        // Substitute a one-shot routing token only for the leader round trip.
+        private sealed class DeliveryRoute
+        {
+            public uint Session, Subscription, LeaderSubscription, Bubble, Epoch, ClientRequest;
+            public Guid Crew;
+            public int Item;
+            public long Expires;
+            public MissionEntry? BoundJournal;
+            public bool ForeignCrew;
+            public bool PrepareOnly, SurveyedAtRequest, DeferredLeaderPose, Vanilla102Ports;
+            public uint Lifecycle;
+        }
+
+        private readonly Dictionary<uint, DeliveryRoute> _deliveries = new Dictionary<uint, DeliveryRoute>();
+        private uint _deliveryToken;
+
+        private void ForwardMissionDelivery(WorldClientSession source, PlayerRecord actor, ActiveBubble bubble, MissionDeliverMsg request)
+        {
+            if (!_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
+                !Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) ||
+                !Database.Crews.TryGetValue(actor.CrewId, out var crew)) return;
+
+            bool foreignCrew = hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode;
+            if (foreignCrew && request.PostalDropOff)
+            {
+                SendMissionDeliveryResult(source, request.RequestId, false,
+                    "A member of your own crew needs to lead this area for postal deliveries.");
+                return;
+            }
+
+            MissionEntry? journal = null;
+            ItemRecord cargo = null;
+            if (!request.PostalDropOff && (!request.StagedCargo || foreignCrew) &&
+                Database.Items.TryGetValue((uint)request.InstanceId, out cargo) && cargo.MissionIndex >= 0 &&
+                Economy.CanDeliverCargo(actor, cargo, request.PrefabIndex, request.PortIndex))
+            {
+                foreach (var mission in crew.SavedMissions)
+                    if (mission.MissionIndex == cargo.MissionIndex) journal = mission;
+            }
+            if (foreignCrew && !journal.HasValue) return;
+
+            // Both the requester and the leader must understand non-destructive
+            // preparation in this crew relationship; the cross-crew-only builds
+            // must never see a PrepareOnly packet for a member of their own crew.
+            bool peersReady = foreignCrew
+                ? source.SupportsPreparedMissionDelivery && leader.SupportsPreparedMissionDelivery
+                : source.SupportsCrewPreparedMissionDelivery && leader.SupportsCrewPreparedMissionDelivery;
+            bool vanilla102Ports = source.SurveyedMissionScene102 && leader.SurveyedMissionScene102 &&
+                ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0;
+            request.PrepareOnly = journal.HasValue && journal.Value.PostalKind == 0 &&
+                !request.StagedCargo && peersReady && request.RequestId != 0 && !HasCanonicalCargoCredit &&
+                journal.Value.ModFlags == 0 && (foreignCrew || cargo.AccessMode != ItemAccessMode.Public) &&
+                ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0 &&
+                PreparedMissionPorts.TryResolve(Ports, journal.Value.OriginPort, vanilla102Ports, out _) &&
+                PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, vanilla102Ports, out _);
+            bool self = source.SessionId == leader.SessionId;
+            if (self && !request.PrepareOnly)
+            {
+                if (source.SupportsCrewPreparedMissionDelivery && request.RequestId != 0)
+                    SendMissionDeliveryResult(source, request.RequestId, false, "Cargo delivery is not available here.");
+                return; // A legacy leader runs the vanilla trigger locally, never a self relay.
+            }
+            bool surveyed = request.PrepareOnly && request.PortIndex == 0 &&
+                source.SurveyedMissionScene102 && leader.SurveyedMissionScene102 && !Ports.HasPortOverride(0) &&
+                ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0;
+            long now = CurrentLogicMs();
+            int queued = 0;
+            bool blocked = false;
+            string blockedText = null;
+            List<uint> retired = null;
+            foreach (var pair in _deliveries)
+            {
+                var old = pair.Value;
+                bool stillRoutable = TryResolveMissionDeliveryRoute(old, out _, out _, out _, out _, out _);
+                if (!stillRoutable || old.Expires <= now)
+                {
+                    // A still-current scheduled self hand-in owns its final timeout notice.
+                    // An invalidated authority route can never commit or keep a slot reserved.
+                    if (!stillRoutable || !old.DeferredLeaderPose)
+                    {
+                        if (retired == null) retired = new List<uint>();
+                        retired.Add(pair.Key);
+                    }
+                    continue;
+                }
+                if (!blocked && old.Item == request.InstanceId && old.Bubble == bubble.BubbleId && old.Epoch == bubble.BubbleEpoch)
+                {
+                    blocked = true;
+                    if (old.PrepareOnly || request.PrepareOnly)
+                        blockedText = "Cargo delivery is already being checked.";
+                }
+                if (!blocked && journal.HasValue && old.Crew == actor.CrewId && old.BoundJournal.HasValue &&
+                    old.BoundJournal.Value.MissionIndex == journal.Value.MissionIndex &&
+                    (old.PrepareOnly || request.PrepareOnly))
+                {
+                    blocked = true;
+                    blockedText = "A delivery for this mission is pending. Please try again.";
+                }
+                if (old.Session == source.SessionId && old.Subscription == source.SubscriptionId) queued++;
+            }
+            if (retired != null) foreach (var key in retired) _deliveries.Remove(key);
+            if (blocked)
+            {
+                if (blockedText != null)
+                    SendMissionDeliveryResult(source, request.RequestId, false, blockedText);
+                return;
+            }
+            if (queued >= 32 || _deliveries.Count >= 4096) return;
+            var route = new DeliveryRoute
+            {
+                Session = source.SessionId, Subscription = source.SubscriptionId, Crew = actor.CrewId,
+                LeaderSubscription = leader.SubscriptionId, Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
+                PrepareOnly = request.PrepareOnly, ForeignCrew = foreignCrew, Vanilla102Ports = vanilla102Ports,
+                Lifecycle = request.PrepareOnly ? cargo.LifecycleRevision : 0,
+                SurveyedAtRequest = surveyed && TryMissionCargoWorldPos(cargo, out var requestPos) &&
+                    (requestPos - GoldRockHandInCenter).sqrMagnitude <= 6.5f * 6.5f,
+                ClientRequest = request.RequestId, Item = request.InstanceId, Expires = now + 30000L, BoundJournal = journal,
+            };
+            if (self)
+            {
+                // A leader observing its PortDude trigger is already the physical
+                // authority. If its last periodic sample is far from the surveyed
+                // trigger, give it one bounded opportunity to arrive (the intent
+                // travels on a different stream). Never invoke native destruction.
+                if (surveyed && TryMissionCargoWorldPos(cargo, out var pos) && !NearGoldRockHandIn(pos))
+                {
+                    if (Scheduler == null)
+                    {
+                        FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed: false);
+                        return;
+                    }
+                    route.DeferredLeaderPose = true;
+                    route.Expires = now + 2000L;
+                    uint waiting = QueueDeliveryRoute(route);
+                    Scheduler.RunAfter(650L, () => CheckDeferredLeaderHandIn(waiting));
+                    return;
+                }
+                FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed: true);
+                return;
+            }
+            uint token = QueueDeliveryRoute(route);
+            request.RequestId = token;
+            var writer = new NetDataWriter();
+            request.Serialize(writer);
+            if (!Router.ForwardToBubbleLeader(source.Routing, bubble, _routingByNetId, request.Type,
+                    new ArraySegment<byte>(writer.CopyData()), DeliveryMethod.ReliableOrdered))
+                _deliveries.Remove(token);
+        }
+
+        private uint QueueDeliveryRoute(DeliveryRoute route)
+        {
+            uint token;
+            do { token = unchecked(++_deliveryToken); } while (token == 0 || _deliveries.ContainsKey(token));
+            _deliveries.Add(token, route);
+            return token;
+        }
+
+        private void FinishOwnMissionDelivery(WorldClientSession source, PlayerRecord actor, CrewRecord crew,
+            ActiveBubble bubble, DeliveryRoute route, bool positionConfirmed)
+        {
+            bool delivered = positionConfirmed && TryCommitPreparedDelivery(source, actor, crew, bubble, route);
+            SendMissionDeliveryResult(source, route.ClientRequest, delivered,
+                delivered ? PreparedMissionSuccess(route.BoundJournal.Value) : "Delivery not confirmed. Move the cargo out and try again.");
+        }
+
+        // Reuse the reply fence when deciding which pending routes may still
+        // reserve a crate or journal slot, including delayed self hand-ins.
+        private bool TryResolveMissionDeliveryRoute(DeliveryRoute route, out WorldClientSession target,
+            out WorldClientSession leader, out PlayerRecord actor, out CrewRecord crew, out ActiveBubble bubble)
+        {
+            leader = null;
+            actor = null;
+            crew = null;
+            bubble = null;
+            return _sessionsById.TryGetValue(route.Session, out target) && target.Stage == PeerJoinStage.Playing &&
+                target.SubscriptionId == route.Subscription && target.Routing.BubbleId == route.Bubble &&
+                Clusterer.CurrentBubbles.TryGetValue(route.Bubble, out bubble) && bubble.BubbleEpoch == route.Epoch &&
+                bubble.MemberNetIds.Contains(target.NetId) &&
+                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out leader) && leader.Stage == PeerJoinStage.Playing &&
+                leader.SubscriptionId == route.LeaderSubscription && leader.Routing.BubbleId == route.Bubble &&
+                (!route.DeferredLeaderPose || leader.SessionId == target.SessionId) &&
+                Database.Players.TryGetValue(target.PlayerId, out actor) && actor.CrewId == route.Crew &&
+                Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) &&
+                route.ForeignCrew == (hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode) &&
+                Database.Crews.TryGetValue(route.Crew, out crew);
+        }
+
+        private void CheckDeferredLeaderHandIn(uint token)
+        {
+            if (!_deliveries.TryGetValue(token, out var route) || !route.DeferredLeaderPose) return;
+            _deliveries.Remove(token);
+            if (!TryResolveMissionDeliveryRoute(route, out var source, out _, out var actor, out var crew, out var bubble))
+                return;
+            bool positionConfirmed = CurrentLogicMs() < route.Expires &&
+                Database.Items.TryGetValue((uint)route.Item, out var cargo) && TryMissionCargoWorldPos(cargo, out var pos) &&
+                NearGoldRockHandIn(pos);
+            FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed);
+        }
+
+        private void ReturnMissionDelivery(WorldClientSession leader, ActiveBubble bubble, MissionDeliverResultMsg result)
+        {
+            if (!_deliveries.TryGetValue(result.RequestId, out var pending) || pending.DeferredLeaderPose) return;
+            if (CurrentLogicMs() >= pending.Expires ||
+                !TryResolveMissionDeliveryRoute(pending, out var target, out var currentLeader, out var actor, out var crew, out var currentBubble))
+            {
+                _deliveries.Remove(result.RequestId);
+                return;
+            }
+            if (!ReferenceEquals(currentLeader, leader) || !ReferenceEquals(currentBubble, bubble)) return;
+            _deliveries.Remove(result.RequestId);
+
+            if (pending.PrepareOnly && result.Delivered)
+            {
+                var journal = pending.BoundJournal.Value;
+                string prefix = pending.ForeignCrew ? "SOLO_DELIVER:" : "PREPARED_DELIVER:";
+                string expected = prefix + journal.MissionIndex + ":" + journal.DestinationPort;
+                bool committed = result.Text == expected && TryCommitPreparedDelivery(target, actor, crew, bubble, pending);
+                SendMissionDeliveryResult(target, pending.ClientRequest, committed,
+                    committed ? PreparedMissionSuccess(journal) : "Delivery not confirmed. Move the cargo out and try again.");
+                return;
+            }
+            if (result.Delivered && pending.ForeignCrew && pending.BoundJournal.HasValue)
+            {
+                var journal = pending.BoundJournal.Value;
+                string expected = "SOLO_DELIVER:" + journal.MissionIndex + ":" + journal.DestinationPort;
+                if (result.Text != expected) return;
+                bool active = false;
+                foreach (var current in crew.SavedMissions)
+                {
+                    if (current.MissionIndex != journal.MissionIndex || current.DeliveredGoods >= current.GoodCount) continue;
+                    journal.DeliveredGoods = current.DeliveredGoods;
+                    active = current.Equals(journal);
+                }
+                if (!active) return;
+            }
+            else if (result.Text?.StartsWith("SOLO_DELIVER:", StringComparison.Ordinal) == true ||
+                result.Text?.StartsWith("PREPARED_DELIVER:", StringComparison.Ordinal) == true) return;
+
+            result.RequestId = pending.ClientRequest;
+            _transport.SendToPeer(target.SessionId, PeerExt.ChannelFor(result.Type), DeliveryMethod.ReliableOrdered, result);
+        }
+
+        private static string PreparedMissionSuccess(MissionEntry journal)
+        {
+            int delivered = journal.DeliveredGoods + 1;
+            return "Cargo delivered (" + delivered + " / " + journal.GoodCount + ")." +
+                (delivered == journal.GoodCount ? " Mission complete." : "");
+        }
+
+        private void SendMissionDeliveryResult(WorldClientSession session, uint requestId, bool delivered, string text)
+        {
+            _transport.SendToPeer(session.SessionId, PeerExt.ChannelFor(MsgType.MissionDeliverResult),
+                DeliveryMethod.ReliableOrdered, new MissionDeliverResultMsg { RequestId = requestId, Delivered = delivered, Text = text });
+        }
+
+        // Sailwind 1.0.2 level24: Gold Rock City PortDude object 9858 -> active
+        // SphereCollider, transformed through the island and _shifting world.
+        // This is the mission trigger, not a berth or a consumable merchant.
+        internal static readonly Vector3 GoldRockHandInCenter = new Vector3(-43632.662f, 2.515f, -44079.317f);
+
+        private static bool NearGoldRockHandIn(Vector3 position) =>
+            (position - GoldRockHandInCenter).sqrMagnitude <= 9.5f * 9.5f;
+
+        private bool TryMissionCargoWorldPos(ItemRecord cargo, out Vector3 realPos)
+        {
+            realPos = Vector3.zero;
+            if (cargo.Placement == ItemPlacementKind.PlayerHand &&
+                _onlineSessionByPlayerId.TryGetValue(cargo.HolderPlayerId, out var sid) &&
+                _sessionsById.TryGetValue(sid, out var holder) && holder.Stage == PeerJoinStage.Playing &&
+                holder.PendingTeleportVesselId == Guid.Empty)
+                realPos = holder.Routing.RealPos; // current holder, not the crate's last world anchor
+            else if (cargo.Placement == ItemPlacementKind.WorldShore && string.IsNullOrEmpty(cargo.SceneKey))
+                realPos = cargo.LocalPos;
+            else if (cargo.Placement == ItemPlacementKind.VesselDeck && string.IsNullOrEmpty(cargo.SceneKey) &&
+                Database.Vessels.TryGetValue(cargo.VesselId, out var vessel) && !vessel.IsStored)
+                realPos = vessel.RealPos + WorldPortCatalog.NormalizeOrIdentity(vessel.Rot) * cargo.LocalPos;
+            else return false;
+            return realPos != Vector3.zero && IsReasonablePos(realPos);
+        }
+
+        private void BroadcastPreparedMissionCommit(CrewRecord crew, MissionEntry[] journal,
+            long now, byte destination, int amount, int origin, int rep, bool complete)
+        {
+            CrewMissionStateMsg NewState(int wallet, byte region, int gain, bool finished)
+                => new CrewMissionStateMsg
+                {
+                    CrewId = crew.CrewId, Revision = (uint)Database.DomainRevision, Missions = journal,
+                    HasRewardNotice = true, RewardAmount = wallet, CurrencyRegion = destination,
+                    RepRegion = region, RepAmount = gain, MissionCompleted = finished,
+                };
+            var legacyOrigin = rep > 0 && origin >= 0 ? NewState(0, (byte)origin, rep, false) : null;
+            var legacyDestination = NewState(amount, destination, rep, complete);
+            foreach (Guid id in crew.MemberPlayerIds)
+            {
+                if (!_onlineSessionByPlayerId.TryGetValue(id, out var sid) || !_sessionsById.TryGetValue(sid, out var member) ||
+                    member.Stage != PeerJoinStage.Playing) continue;
+                if (member.SupportsPreparedMissionReputationFence)
+                {
+                    if (rep == 0 || !Database.Players.TryGetValue(id, out var pr))
+                    {
+                        _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, legacyDestination);
+                        continue;
+                    }
+                    var absolute = NewState(amount, destination, rep, complete);
+                    StampPreparedReputation(member, pr, absolute, now);
+                    _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, absolute);
+                    continue;
+                }
+                // Compatibility: old observers still understand the original two
+                // relative notices, not an absolute per-player generation.
+                member.SkipRepOverwriteUntilWallMs = now + 5000L;
+                if (legacyOrigin != null)
+                    _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, legacyOrigin);
+                _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, legacyDestination);
+            }
+        }
+
+        private bool TryCommitPreparedDelivery(WorldClientSession session, PlayerRecord actor, CrewRecord crew,
+            ActiveBubble bubble, DeliveryRoute route)
+        {
+            var prior = route.BoundJournal.Value;
+            if (HasCanonicalCargoCredit || !Database.Items.TryGetValue((uint)route.Item, out var cargo) ||
+                !IsItemInBubbleScope(cargo, bubble) || IsDeckAuthorityPending(itemId: cargo.ItemId) ||
+                cargo.Placement == ItemPlacementKind.PlayerBelt || IsManagedCarrierItem(route.Item) ||
+                !PreparedMissionPorts.TryResolve(Ports, prior.OriginPort, route.Vanilla102Ports, out var start) ||
+                !PreparedMissionPorts.TryResolve(Ports, prior.DestinationPort, route.Vanilla102Ports, out var end) ||
+                prior.TotalPrice < 0 || !IsFinite(prior.Distance) || prior.Distance < 0 || prior.GoodCount <= 0 ||
+                prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
+
+            if (!route.ForeignCrew && !(cargo.Placement == ItemPlacementKind.WorldShore ||
+                cargo.Placement == ItemPlacementKind.VesselDeck ||
+                cargo.Placement == ItemPlacementKind.PlayerHand && cargo.HolderPlayerId == actor.PlayerId))
+                return false;
+
+            // Veto a definite departure after a known-near request. The 1.5m
+            // trigger radius plus an 8m outer margin accounts for holder pivot,
+            // crate extent, movement and the server's different sampling time.
+            // Missing/unsupported positions deliberately do not infer overlap.
+            if (route.SurveyedAtRequest && TryMissionCargoWorldPos(cargo, out var replyPos) &&
+                !NearGoldRockHandIn(replyPos)) return false;
+
+            // Vanilla Mission.DeliverGood: integer division before the fee, single-
+            // precision arithmetic and Mathf.RoundToInt (ties to even). No Unity
+            // preview: EndMission charges nothing when the final crate is delivered.
+            int daysLate = (int)Math.Max(0L, Math.Min(10L, (long)Database.GameDay - prior.DueDay));
+            int price = prior.TotalPrice / prior.GoodCount;
+            float baseRep = prior.Distance / prior.GoodCount * 3f;
+            if (!IsFinite(baseRep) || baseRep >= int.MaxValue || (float)price >= int.MaxValue) return false;
+            int amount = (int)Math.Round(price - price * Math.Min(0.5f, daysLate * 0.05f));
+            int rep = (int)Math.Round(baseRep - baseRep * Math.Min(1f, daysLate * 0.2f));
+            var next = prior;
+            next.DeliveredGoods++;
+            var merged = new List<MissionEntry>(crew.SavedMissions);
+            int index = merged.IndexOf(prior);
+            if (index < 0) return false;
+            bool complete = next.DeliveredGoods == next.GoodCount;
+            if (complete) merged.RemoveAt(index);
+            else merged[index] = next;
+            int origin = start.Region != end.Region ? start.Region : -1;
+            var delivery = new EconomyEngine.PreparedDelivery
+            {
+                Item = cargo.ItemId, Lifecycle = route.Lifecycle, Crew = crew.CrewId, Before = prior,
+                Journal = merged.ToArray(), Origin = origin, Destination = end.Region, Reputation = rep,
+            };
+            var reward = new MissionRewardMsg
+            {
+                Region = end.Region, Amount = amount, RepAmount = rep, DestinationName = end.Name,
+                OriginRegion = start.Region, DestinationRegion = end.Region, GoodPrefabIndex = prior.GoodPrefabIndex,
+                ExpectedReward = price,
+            };
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (!CreditAndNotifyMissionReward(session, actor, crew, reward, now, delivery)) return false;
+            _liveMissionCargoItemIds.Remove(cargo.ItemId);
+            PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = route.Item });
+            BroadcastPreparedMissionCommit(crew, delivery.Journal, now, (byte)end.Region, amount, origin, rep, complete);
+            return true;
+        }
+    }
+}

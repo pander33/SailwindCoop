@@ -1,13 +1,54 @@
 using System;
 using System.IO;
 using System.Linq;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
 using Mono.Cecil;
 using SailwindCoop.Sync;
 
 internal static partial class Program
 {
+    private static void VerifyNativeCargoBuyIl() => WithRuntimeAssembly(plugin =>
+    {
+        var native = Assembly.LoadFrom(Path.Combine(ResolveGameRootDir(FindRepoRoot()), "Sailwind_Data", "Managed", "Assembly-CSharp.dll"));
+        var hooks = plugin.GetType("SailwindCoop.Sync.NativeCargoBuy", throwOnError: true);
+        const BindingFlags hidden = BindingFlags.Static | BindingFlags.NonPublic;
+        int Found(IList<CodeInstruction> code, string name) =>
+            Enumerable.Range(0, code.Count).Single(i => code[i].operand is MethodInfo m && m.Name == name);
+
+        var spawn = native.GetType("IslandMarket", true).GetMethod("SpawnGood");
+        var spawnCode = PatchProcessor.GetOriginalInstructions(spawn);
+        var rewrittenSpawn = ((IEnumerable<CodeInstruction>)hooks.GetMethod("RewriteSpawn", hidden)
+            .Invoke(null, new object[] { spawnCode })).ToList();
+        Assert(rewrittenSpawn.Count == spawnCode.Count + 2 && Found(rewrittenSpawn, "RegisterGood") == rewrittenSpawn.Count - 2,
+            "capture the actual spawned Good at native missionless finalization");
+
+        var buy = native.GetType("EconomyUI", true).GetMethod("BuyGood");
+        var buyCode = PatchProcessor.GetOriginalInstructions(buy, out var gen);
+        var rewrite = hooks.GetMethod("RewriteBuy", hidden);
+        var rewrittenBuy = ((IEnumerable<CodeInstruction>)rewrite.Invoke(null, new object[] { buyCode, gen })).ToList();
+        int publish = Found(rewrittenBuy, "PublishPurchase"), call = Found(rewrittenBuy, "SpawnDuringPurchase");
+        Assert(rewrittenBuy.Count == buyCode.Count + 3 && publish > call &&
+            rewrittenBuy[publish - 2].opcode == OpCodes.Stind_I4 && rewrittenBuy[publish - 1].opcode == OpCodes.Ldloc &&
+            rewrittenBuy[call + 1].opcode == OpCodes.Stloc && Equals(rewrittenBuy[call + 1].operand, rewrittenBuy[publish - 1].operand),
+            "load the same exact cargo result after the native wallet write and never recompute the displayed price");
+        buyCode[Found(buyCode, "SpawnGood") + 9] = new CodeInstruction(OpCodes.Nop);
+        Assert(((IEnumerable<CodeInstruction>)rewrite.Invoke(null, new object[] { buyCode, gen })).SequenceEqual(buyCode),
+            "unrecognized debit leaves every original instruction unchanged");
+
+        using var metadata = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var oldPrefix = metadata.MainModule.Types.Single(t => t.Name == "ItemPatches").Methods
+            .Single(m => m.Name == "PreMarketSpawnGood").Body.Instructions;
+        Assert(oldPrefix.Any(i => i.Operand is MethodReference m && m.Name == "IsScopedSpawn"),
+            "the legacy prefab scan must leave captured vanilla purchases alone");
+    });
+
     private static void RunAuthoritativeCargoTests(string dir)
     {
+        Test("Vanilla cargo buy binds the actual installed spawn and debit IL", VerifyNativeCargoBuyIl);
+        Test("Vanilla cargo buy publishes once after its native debit through the patched action", VerifyNativeCargoBuyEntry);
         Test("Authoritative cargo: durable confirmation stays in its world, player and slot", () =>
         {
             Guid world = Guid.NewGuid(), player = Guid.NewGuid(), otherWorld = Guid.NewGuid(), otherPlayer = Guid.NewGuid();

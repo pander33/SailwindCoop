@@ -81,36 +81,9 @@ namespace SailwindCoop.Runtime
         internal static bool TryFormatPublicConnect(string endpoint, int defaultPort, int protocol, out string connect)
         {
             connect = "";
-            if (string.IsNullOrWhiteSpace(endpoint)) return false;
-            string host = endpoint.Trim(' ');
-            foreach (char c in host)
-            {
-                if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '"' || c == '\'') return false;
-            }
-            // The documented setting is a hostname/IP without a port, but allow an exact port
-            // override if an operator uses one. Reject malformed ports rather than guessing.
-            string raw;
-            if (host.StartsWith("[", StringComparison.Ordinal))
-            {
-                int end = host.IndexOf(']');
-                if (end < 0 || !IPAddress.TryParse(host.Substring(1, end - 1), out IPAddress bracketed) ||
-                    bracketed.AddressFamily != AddressFamily.InterNetworkV6)
-                    return false;
-                raw = end == host.Length - 1 ? host + ":" + defaultPort : host;
-            }
-            else if (host.IndexOf(':') != host.LastIndexOf(':'))
-            {
-                raw = "[" + host + "]:" + defaultPort;
-            }
-            else
-            {
-                raw = host.IndexOf(':') < 0 ? host + ":" + defaultPort : host;
-            }
-            if (!SteamJoinLink.TryParseTarget(SteamJoinLink.Token + " srv:" + raw, out JoinLinkTarget parsed) ||
-                parsed.Kind != JoinLinkTargetKind.DedicatedServer || !IsPublicHost(parsed.Host))
+            if (!SteamJoinLink.TryFormatServer(endpoint, defaultPort, out string canonical, out JoinLinkTarget parsed) ||
+                parsed.Host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) || !IsPublicHost(parsed.Host))
                 return false;
-
-            string canonical = SteamJoinLink.FormatServer(parsed.Host, parsed.Port);
             // The dedicated marker carries the same address for older friend-list readers.
             if (Encoding.UTF8.GetByteCount(protocol + "|srv:" + canonical) >= SteamStringBytes)
                 return false;

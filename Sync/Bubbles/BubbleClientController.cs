@@ -40,6 +40,8 @@ namespace SailwindCoop.Sync
         public Action<uint> OnMemberDeparted;
         public Action<bool> OnLeaderChanged;
         public Action<uint> OnLeaderNetIdChanged;
+        internal Action<ModFeatures> OnFollowerProducersLost;
+        internal ModFeatures? ProducerFeatures { get; private set; }
         public uint CurrentEnvelopeSenderNetId { get; private set; }
         public long CheckpointsSent { get; private set; }
         public long FarBoatsSent { get; private set; }
@@ -250,6 +252,8 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
+            ModFeatures lostProducers = ProducerFeatures.GetValueOrDefault() & ~msg.ProducerFeatures.GetValueOrDefault();
+            ProducerFeatures = msg.ProducerFeatures;
             var prevSimulated = _simulatedBoats.Count > 0 ? new List<ushort>(_simulatedBoats) : null;
             _simulatedBoats.Clear();
             var nextSimulated = new HashSet<ushort>();
@@ -354,6 +358,9 @@ namespace SailwindCoop.Sync
                 OnLeaderChanged?.Invoke(isLeader);
             if (leaderTargetChanged)
                 OnLeaderNetIdChanged?.Invoke(msg.LeaderNetId);
+            // A follower can lose its stream without ever changing its own role.
+            if (!isLeader && !roleChanged && lostProducers != ModFeatures.None)
+                OnFollowerProducersLost?.Invoke(lostProducers);
 
             Plugin.Logger?.LogInfo("[Bubble] Assign BubbleId=" + msg.BubbleId +
                 " Epoch=" + msg.BubbleEpoch +
@@ -539,6 +546,10 @@ namespace SailwindCoop.Sync
                 // cargo load PromoteToDynamicLeader accepts the server pose while BoatHorizon
                 // still holds the body kinematic until BoatLocalItems unpacks.
                 if (now + 1f < kv.Value && BoatSync.WaitingForCargo(boat)) continue;
+                // Spawning absent manifest IDs is forbidden until the native save
+                // baseline is indexed. Keep this wake pending, even after timeout.
+                if (state.DeckItems != null && state.DeckItems.Length > 0 &&
+                    Runtime.CoopBehaviour.Instance?.Items?.BaselineReady != true) continue;
 
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero);
@@ -857,10 +868,8 @@ namespace SailwindCoop.Sync
             BoatMooringRopes mooring = boat.GetComponentInChildren<BoatMooringRopes>(true);
             if (mooring == null) mooring = boat.GetComponentInParent<BoatMooringRopes>();
             PickupableBoatMooringRope[] ropes = mooring != null ? mooring.ropes : null;
-            if (ropes == null || ropes.Length == 0) return Array.Empty<MooringLinkDto>();
-
             List<MooringLinkDto> result = null;
-            int count = Math.Min(ropes.Length, byte.MaxValue);
+            int count = ropes == null ? 0 : Math.Min(ropes.Length, byte.MaxValue);
             for (int i = 0; i < count; i++)
             {
                 PickupableBoatMooringRope rope = ropes[i];
@@ -922,22 +931,8 @@ namespace SailwindCoop.Sync
 
             if (MooringSync.Instance != null)
             {
-                var pending = new List<MooringLinkDto>();
-                MooringSync.Instance.CollectPendingHandoverMoorings(boatIndex, pending);
-                for (int p = 0; p < pending.Count; p++)
-                {
-                    MooringLinkDto link = pending[p];
-                    bool alreadyIncluded = false;
-                    if (result != null)
-                    {
-                        for (int r = 0; r < result.Count; r++)
-                        {
-                            if (result[r].MooringIndex == link.MooringIndex) { alreadyIncluded = true; break; }
-                        }
-                    }
-                    if (!alreadyIncluded)
-                        (result ?? (result = new List<MooringLinkDto>())).Add(link);
-                }
+                if (result == null) result = new List<MooringLinkDto>();
+                MooringSync.Instance.CollectPendingHandoverMoorings(boatIndex, result);
             }
 
             return result != null && result.Count > 0 ? result.ToArray() : Array.Empty<MooringLinkDto>();
@@ -1109,7 +1104,7 @@ namespace SailwindCoop.Sync
                 if (sp == null || !sp.gameObject.activeInHierarchy) continue;
                 ShipItem item = sp.GetComponent<ShipItem>();
                 if (item != null && item.held != null) continue;
-                if (!ItemSync.IsSharedSaveableItem(item, sp)) continue;
+                if (!ItemSync.IsSharedSaveableItem(item, sp, boat)) continue;
                 SavePrefabData data = sp.PrepareSaveData();
                 if (data == null || data.instanceId <= 0 || data.inventorySlot >= 0 || data.crateId > 0 || data.itemParentObject <= 0)
                     continue;
@@ -1151,6 +1146,7 @@ namespace SailwindCoop.Sync
             _currentMembers.Clear();
             _checkpointTimer = 0f;
             _farBoatTimer = 0f;
+            ProducerFeatures = null;
             _hadLeaderState = false;
             _lastIsLeader = false;
             _lastLeaderNetId = 0u;

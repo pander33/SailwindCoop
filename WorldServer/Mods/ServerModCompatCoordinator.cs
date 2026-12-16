@@ -228,7 +228,6 @@ namespace SailwindCoop.WorldServer
         private ulong _compatEconomyRevision = 1UL;
         private ulong _marketRevision;
         private readonly Dictionary<uint, EncounterBubbleState> _encountersByBubble = new Dictionary<uint, EncounterBubbleState>();
-        private uint _latestEncounterBubbleId;
         private readonly List<EncounterStoredEntry> _encounterSpawns = new List<EncounterStoredEntry>();
         private FishingBoatStateMsg _fishingBoats;
         private uint _fishingBoatsBubbleId;
@@ -1081,7 +1080,6 @@ namespace SailwindCoop.WorldServer
 
         private EncounterBubbleState GetOrCreateEncounterState(uint bubbleId)
         {
-            _encountersByBubble.Remove(0u);
             if (!_encountersByBubble.TryGetValue(bubbleId, out EncounterBubbleState state))
             {
                 state = new EncounterBubbleState();
@@ -1126,7 +1124,9 @@ namespace SailwindCoop.WorldServer
             LoadLeopard();
             LoadClimate();
             LoadEconomicEvents();
-            LoadEncounters();
+            // Legacy encounter snapshots lost their bubble and elapsed lifetime. These transient
+            // visuals must not respawn in every crew's waters after a restart.
+            _db.Sidecars.Remove(SidecarEncounters);
             LoadFishingBoats();
             LoadPet();
             LoadPaintings();
@@ -1190,7 +1190,6 @@ namespace SailwindCoop.WorldServer
             _economicEvents.Clear();
             _compatEconomyRevision++;
             _encountersByBubble.Clear();
-            _latestEncounterBubbleId = 0u;
             _encounterSpawns.Clear();
             _fishingBoats = null;
             _fishingBoatsBubbleId = 0u;
@@ -1274,21 +1273,6 @@ namespace SailwindCoop.WorldServer
                 Rz = cutter != null ? cutter.Rz : 0f,
                 Rw = cutter != null ? cutter.Rw : 1f,
             };
-        }
-
-        private bool HasEncountersForBubble(uint bubbleId)
-        {
-            if (TryGetBubbleOrFallback(_encountersByBubble, bubbleId, out EncounterBubbleState enc) &&
-                (enc.Fog != null || enc.Bonanza != null || enc.Storm != null))
-            {
-                return true;
-            }
-            for (int i = 0; i < _encounterSpawns.Count; i++)
-            {
-                uint b = _encounterSpawns[i].BubbleId;
-                if (bubbleId == 0u || b == 0u || b == bubbleId) return true;
-            }
-            return false;
         }
 
         private static int ReadBoundedCount(BinaryReader r, int maxCount)

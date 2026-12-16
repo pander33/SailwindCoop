@@ -99,6 +99,13 @@ internal static partial class Program
             crate.OwnerPlayerId == players[81u].PlayerId && crate.HolderPlayerId == players[leader].PlayerId &&
             Recipients(withdraw).SequenceEqual(expectedPeers),
             "withdraw from Gold Rock cart reaches both nearby observers and preserves the economic owner");
+        var snapshot = new WorldDatabase();
+        snapshot.LoadWorldState(host.Database.SerializeWorldState());
+        var released = snapshot.ReleaseDisconnectedPlayerHands(players[leader].PlayerId).Single(x => x.ItemId == crate.ItemId);
+        Assert(released.Placement == ItemPlacementKind.WorldShore && released.SceneKey == "" &&
+            released.LocalPos == sessions.Single(x => x.Sid == leader).Position &&
+            released.OwnerPlayerId == players[81u].PlayerId,
+            "withdrawal recovery cannot reinsert the crate into a cart or freeze it in the hand");
         var drop = State(crate, 4u, cart + new Vector3(0f, 0f, 6f));
         transport.Sent.Clear();
         SendModWireMsg(host, leader, drop);

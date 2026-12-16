@@ -175,18 +175,17 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
-            try
+            foreach (var cb in _clientBoats.Values)
             {
-                foreach (var cb in _clientBoats.Values)
+                // A destroyed replica must not prevent release of the remaining fleet.
+                try
                 {
-                    if (cb.Body != null)
-                    {
-                        cb.Body.isKinematic = cb.PrevKinematic;
-                        cb.Body.interpolation = cb.PrevInterp;
-                    }
+                    if (cb.Body == null) continue;
+                    cb.Body.isKinematic = cb.PrevKinematic;
+                    cb.Body.interpolation = cb.PrevInterp;
                 }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[BetterNpcBoatsCompat] Release: " + e.Message); }
             }
-            catch { }
             _clientBoats.Clear();
             _slavedBodies.Clear();
             _hostSent.Clear();
@@ -304,9 +303,8 @@ namespace SailwindCoop.Sync
 
         public static void OnRemote(FishingBoatStateMsg msg)
         {
-            bool serverPush = SessionGateway.IsServerPushInDedicated(Net);
-            if ((!ClientActive && !(serverPush && SyncEnabled && SessionGateway.HasRemoteModFeature(Net, ModFeatures.BetterNpcBoats))) ||
-                msg == null || msg.Boats == null || !GameState.playing || GameState.currentlyLoading) return;
+            // A late Dedicated baseline must never turn a newly promoted producer back into a replica.
+            if (!ClientActive || msg == null || msg.Boats == null || !GameState.playing || GameState.currentlyLoading) return;
             try
             {
                 double localNow = Net.Clock.LocalTimeMs;

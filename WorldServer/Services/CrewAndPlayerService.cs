@@ -51,7 +51,14 @@ namespace SailwindCoop.WorldServer
                 (!_host.Database.TryGetVesselByBoatIndex(pState.BoatIndex, out var support) || support.IsStored))
                 return;
             pState.NetId = session.NetId;
+            bool joining = session.PendingTeleportVesselId != Guid.Empty;
+            ushort destination = session.PendingTeleportTargetBoatIndex;
             _host.UpdatePlayerPoseFromStateExternal(session, pState);
+            // Do not show origin or staging frames to the destination bubble.
+            if (joining && (session.PendingTeleportVesselId != Guid.Empty ||
+                pState.Frame != CoordFrame.Boat || pState.BoatIndex != destination ||
+                session.AboardBoatIndex != destination))
+                return;
             _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, pState);
         }
 

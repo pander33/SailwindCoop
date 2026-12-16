@@ -124,6 +124,8 @@ namespace SailwindCoop.Runtime
                     }
                 }
             }
+            if (!wasInPlace)
+                coop?.Items?.QueueColdBootstrapBeltRepair(this);
         }
 
         private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)
@@ -304,20 +306,19 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case SpawnGrantMsg spawnGrant:
-                    PendingSpawnGrant = spawnGrant;
                     if (State == DedicatedClientState.Playing)
                     {
-                        if (GameState.playing &&
-                            !GameState.currentlyLoading &&
-                            spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel &&
-                            spawnGrant.BoatIndex > 0)
+                        if (spawnGrant.SupportKind == (byte)SupportAnchorKind.Vessel && spawnGrant.BoatIndex > 0)
                         {
                             CoopBehaviour coop = CoopBehaviour.Instance;
-                            if (coop != null && coop.Teleport != null)
-                                coop.Teleport.RequestTargetBoat(spawnGrant.BoatIndex, spawnGrant.PosePos);
+                            if (GameState.playing && !GameState.currentlyLoading && coop != null && coop.Teleport != null)
+                                coop.Teleport.RequestTargetBoat(spawnGrant.BoatIndex, spawnGrant.PosePos, spawnGrant.VesselId);
+                            else
+                                SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.CancelVesselTeleport, TargetVesselId = spawnGrant.VesselId });
                         }
                         break;
                     }
+                    PendingSpawnGrant = spawnGrant;
                     if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading)
                         NotifyWorldSceneLoaded();
                     else
@@ -427,11 +428,26 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                if (MarketPatches.ExchangeReady && !EconomyOverhaulCompat.Present &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0)
+                    coreFeatures |= HelloExtClientFeatures.VanillaExchange;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionDelivery) != 0 && MissionPatches.CreditMissionFenceReady)
+                {
+                    coreFeatures |= HelloExtClientFeatures.PreparedMissionDelivery;
+                    if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0 &&
+                        string.Equals(Application.version, "1.0.2", StringComparison.Ordinal))
+                        coreFeatures |= HelloExtClientFeatures.CrewPreparedMissionDelivery;
+                }
                 if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0)
                     coreFeatures |= HelloExtClientFeatures.DeckHandoverFence;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0)
+                    coreFeatures |= HelloExtClientFeatures.BubbleModProducers;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0 && MissionPatches.CreditMissionFenceReady)
                     coreFeatures |= HelloExtClientFeatures.CreditNativeMissionFence;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0 &&
+                    string.Equals(Application.version, "1.0.2", StringComparison.Ordinal))
+                    coreFeatures |= HelloExtClientFeatures.PreparedMissionReputationFence;
                 string marketSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) != 0 &&
                     EconomyOverhaulCompat.TryBindMarketSettings(out marketSettings))
@@ -494,8 +510,14 @@ namespace SailwindCoop.Runtime
             }
             _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
+            SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
+            SupportsCrewPreparedMissionDelivery = (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
+            SupportsPreparedMissionReputationFence = (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
+            SupportsVanillaWarehouseStockFence = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseStockFence) != 0;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
             SupportsDeckHandoverFence = (ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0;
+            _characterOnDisconnect = (ack.ServerFlags & (uint)HelloExtServerFlags.CharacterOnDisconnect) != 0;
+            SupportsBubbleModProducers = (ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0;
             SupportsStampedNpcBoats = (ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0;
             SupportsCrestVisual = Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;
@@ -615,6 +637,11 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.VanillaExchangeResult)
+            {
+                ReceiveExchangeResult(adminReply.Payload);
+                return;
+            }
             if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyOfficeWagesOrder ||
                 (WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyOfficeWagesResult)
             {

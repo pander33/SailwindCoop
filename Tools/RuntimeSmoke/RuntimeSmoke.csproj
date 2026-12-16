@@ -37,6 +37,7 @@
     <Compile Include="..\..\Sync\World\InteractionContext.cs" Link="InteractionContext.cs" />
     <Compile Include="..\..\Sync\Core\DeferredToggle.cs" Link="DeferredToggle.cs" />
     <Compile Include="..\..\Sync\Boats\PendingMooringState.cs" Link="PendingMooringState.cs" />
+    <Compile Include="..\..\Sync\Items\NativeCargoBuy.cs" Link="NativeCargoBuy.cs" />
     <Compile Include="..\..\Sync\Items\OperationLedger.cs" Link="OperationLedger.cs" />
     <Compile Include="..\..\Sync\Items\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
     <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="ItemResultProgress.cs" />

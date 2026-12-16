@@ -141,6 +141,27 @@ namespace SailwindCoop.WorldServer
             _templateSha256 = ComputeSha256Hex(_templateBytes);
         }
 
+        internal void LoadCheckpointTemplate(GenerationManifest manifest)
+        {
+            _templateBytes = ReadCheckpointTemplate(_worldDir, manifest, out _templateSha256);
+        }
+
+        internal static byte[] ReadCheckpointTemplate(string worldDir, GenerationManifest manifest, out string hash)
+        {
+            // Validate and serve the same bytes. In particular, never turn a missing scene
+            // baseline into a neutral save during a restart, a rollback, or a migration.
+            string path = Path.Combine(worldDir, "template.save");
+            if (!File.Exists(path))
+                throw new InvalidDataException("Checkpoint template.save is missing. Restore the matching world backup.");
+            byte[] template = ReadAllBytesShared(path, 128 * 1024 * 1024);
+            hash = ComputeSha256Hex(template);
+            bool unpinnedLegacy = manifest.VerifiedWorldStateVersion < 7 && string.IsNullOrEmpty(manifest.TemplateSha256);
+            if (template.Length == 0 || (!unpinnedLegacy &&
+                !string.Equals(hash, manifest.TemplateSha256, StringComparison.OrdinalIgnoreCase)))
+                throw new InvalidDataException("Checkpoint template.save is empty or has a checksum mismatch. Restore the matching world backup.");
+            return template;
+        }
+
         internal GenerationManifest WriteAdminBaseline(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
         {
             // Normal saves tolerate a failed rotation of previous.manifest. An admin WAL

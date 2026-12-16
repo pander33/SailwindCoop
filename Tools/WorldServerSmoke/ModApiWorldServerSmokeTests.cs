@@ -89,7 +89,7 @@ internal static partial class Program
         out bool rejected,
         ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "",
         string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None,
-        string carrierGame = "", string carrierEo = "", string carrierSettings = "")
+        string carrierGame = "", string carrierEo = "", string carrierSettings = "", Action beforeCatchUpAck = null)
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -137,6 +137,7 @@ internal static partial class Program
         SendModWireMsg(host, sid, new ClientBootstrapReadyMsg { SessionId = sid, AppliedBaselineTick = 0, SceneLoadOk = true });
         var barrier = transport.Sent.LastOrDefault(p => p.SessionId == sid && p.Msg is CatchUpBarrierMsg).Msg as CatchUpBarrierMsg;
         Assert(barrier != null, "Expected CatchUpBarrier for " + name);
+        beforeCatchUpAck?.Invoke();
         SendModWireMsg(host, sid, new CatchUpAckMsg { SubscriptionId = barrier.SubscriptionId, LastSeq = barrier.Seq });
         return ack1.AssignedNetId;
     }

@@ -78,5 +78,17 @@ internal static partial class Program
         SendAdmin("debug tp 5 " + vessel.BoatIndex);
         Assert(admin.LastVisitedPort == 5 && vessel.Generation > generationBefore,
             "non-leader admin debug tp must move the vessel even without crew ownership");
+
+        transport.Sent.Clear();
+        SendAdmin("debug tp-confirm 0 65534 2147483649");
+        Assert(admin.LastVisitedPort == 5 && transport.Sent.Any(p => p.SessionId == 91 &&
+            p.Msg is VesselLifecycleStateMsg result && !result.Succeeded && result.RequestId == 2147483649u),
+            "unknown admin vessel must yield a correlated denial without moving the player");
+        transport.Sent.Clear();
+        SendAdmin("debug tp-confirm 0 " + vessel.BoatIndex + " 2147483650");
+        Assert(admin.LastVisitedPort == 0 && transport.Sent.Any(p => p.SessionId == 91 &&
+            p.Msg is VesselLifecycleStateMsg result && result.Succeeded && result.RequestId == 2147483650u) &&
+            transport.Sent.Any(p => p.SessionId == 90 && p.Msg is VesselLifecycleStateMsg shared && shared.RequestId == 0u),
+            "admin confirmation is personal; other clients receive only world projection");
     }
 }

@@ -24,7 +24,8 @@ namespace SailwindCoop.Sync
         private AnchorStateGate _gate = new AnchorStateGate();
         private static readonly FieldInfo SetField = typeof(Anchor).GetField("set", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo GroundedField = typeof(Anchor).GetField("groundedCols", BindingFlags.Instance | BindingFlags.NonPublic);
-        private uint _holder, _nextRequest, _revision;
+        private uint _holder, _revision;
+        private static uint _nextRequest; // Do not reuse a pending id after a hull rebind.
         private float _sendTimer;
         private float _carryStart;
         private bool _slaved, _previousKinematic, _previousTrigger;
@@ -135,7 +136,13 @@ namespace SailwindCoop.Sync
                 _sentState = state;
                 SessionGateway.Send(_net, state, mode == StreamSend.Reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
             }
-            else if (LocalHeld) SendRequest(true, false);
+            else
+            {
+                bool held = LocalHeld;
+                bool remote = SessionGateway.DrivesRemoteBoat(_net, _boatId);
+                bool reattach = _gate.NeedsPickup(held, remote && SessionGateway.IsDedicatedPlaying);
+                if (held && remote) SendRequest(true, reattach);
+            }
         }
 
         internal bool CanPickUp(Anchor anchor)
@@ -431,6 +438,7 @@ namespace SailwindCoop.Sync
             {
                 request = unchecked(++_nextRequest);
                 if (request == 0) request = unchecked(++_nextRequest);
+                _gate.ObserveHolder(0, 0);
                 _gate.Begin(request);
             }
             long tick = _net.Clock.ServerTick;
@@ -695,6 +703,7 @@ namespace SailwindCoop.Sync
             bool rejectedPickup = LocalHeld &&
                 _gate.IsPickupDenied(msg.RequesterNetId, msg.RequestId, myNetId, msg.HolderNetId);
             if (!_gate.Receive(msg.Revision, msg.RequesterNetId, msg.RequestId, myNetId)) return;
+            _gate.ObserveHolder(myNetId, msg.HolderNetId);
             if (LocalHeld)
             {
                 // A mere snapshot cannot take a locally held anchor. Only the matching

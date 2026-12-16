@@ -10,16 +10,26 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 using UnityEngine;
 namespace UnityEngine {
- public static class Time { public static float unscaledTime; }
- public struct Vector3 { public float x,y,z; public float sqrMagnitude => x*x+y*y+z*z; public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3 { x=a.x-b.x, y=a.y-b.y, z=a.z-b.z }; }
+ public static class Time { public static float unscaledTime, time, realtimeSinceStartup; }
+ public static class Object {
+  public static ShopArea[] Areas=Array.Empty<ShopArea>();
+  public static T[] FindObjectsOfType<T>()=>Areas.OfType<T>().ToArray();
+  public static void Destroy(object item) { ((ShipItem)item).Destroyed=true; }
+ }
+ public struct Vector3 { public float x,y,z; public static Vector3 zero=>default; public static float Distance(Vector3 a,Vector3 b)=>(float)Math.Sqrt((a-b).sqrMagnitude); public float sqrMagnitude => x*x+y*y+z*z; public static Vector3 operator -(Vector3 a, Vector3 b) => new Vector3 { x=a.x-b.x, y=a.y-b.y, z=a.z-b.z }; }
  public struct Quaternion { public static float Angle(Quaternion a, Quaternion b) => 0f; }
  public class Collider { public ShipItem Item; public T GetComponent<T>() where T:class=>Item as T; }
- public class Transform { public PurchasableBoat Purchase; public T GetComponentInParent<T>() where T:class=>Purchase as T; public bool IsChildOf(Transform root)=>ReferenceEquals(this,root); }
+ public class Transform {
+  public Transform parent; public Vector3 position; public ShopItemSpawner Spawner;
+  public T GetComponent<T>() where T:class=>Spawner as T;
+  public Vector3 TransformPoint(Vector3 p)=>p;
+  public PurchasableBoat Purchase; public T GetComponentInParent<T>() where T:class=>Purchase as T; public bool IsChildOf(Transform root)=>ReferenceEquals(this,root); }
 }
 public class PurchasableBoat { public SaveableObject Save; public T GetComponent<T>() where T:class=>Save as T; }
 public class SaveableObject { public bool extraSetting; }
@@ -33,19 +43,44 @@ public class IslandMarket {
  public bool HasGood(int i)=>currentSupply[i]>0;
  public int GetBuyPrice(int i)=>10;
  public int GetSellPrice(int i)=>8; public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public int PriceUpdates; public void UpdateSelfPriceReportForPlayer() { PriceUpdates++; if(knownPrices!=null && knownPrices.Length>0 && knownPrices[0]!=null){ knownPrices[0].day=GameState.day; knownPrices[0].approved=true; } } }
-public class EconomyUI { public static EconomyUI instance; public IslandMarket SelectedMarket; public int Refreshes; public void RefreshPage() { Refreshes++; } }
+public class EconomyUI { public static EconomyUI instance; public IslandMarket SelectedMarket; public int Refreshes,currentSelectedGood; public void RefreshPage() { Refreshes++; } }
 public class CurrencyMarket {
  public int GetBuyPriceInCurrency(Currency c,int value,bool fee)=>value;
  public int GetSellPriceInCurrency(Currency c,int value,bool fee)=>value; public static CurrencyMarket instance; public float[] currentPrices; }
 public class CurrencyExchangeUI { public static CurrencyExchangeUI instance; public int Refreshes; public void RefreshUI() { Refreshes++; } }
 public class PriceReport { public bool approved; public int day; }
 public class DebugMarketTracker { public static DebugMarketTracker instance=new DebugMarketTracker(); public static float goodsAmountSoftCap=100; public float positivePriceMult=1,negativePriceMult=1; }
-public class ShipItem { public SaveablePrefab Save; public T GetComponent<T>() where T:class => Save as T; }
+public class ShopArea { public Transform transform=new Transform(); public List<ShipItem> itemsForSale=new List<ShipItem>(); }
+public class ShopItemSpawner {
+ private ShipItem item; private bool itemAvailableAtShop; private float respawnTimer;
+ public Transform transform=new Transform(); public ShipItem itemPrefab;
+ public void Stock(ShipItem i) { item=i; itemAvailableAtShop=true; transform.Spawner=this; item.transform.parent=transform; }
+ public bool Empty => item==null && !itemAvailableAtShop;
+ public float Timer => respawnTimer;
+ public bool VanillaCanRestock(float delta) {
+  if (respawnTimer>0 && !itemAvailableAtShop) respawnTimer-=delta;
+  return !itemAvailableAtShop && respawnTimer<=0;
+ }
+}
+public class BuyItemUI { public static BuyItemUI instance; public ShipItem activeItem; public static implicit operator bool(BuyItemUI ui)=>ui!=null; public void DeactivateUI(){} }
+public class ShipItem {
+ private Vector3 shopPos; private ShopArea shopArea;
+ public void Display(ShopArea a,Vector3 pos){shopArea=a;shopPos=pos;a.itemsForSale.Add(this);}
+ public bool sold,Destroyed; public string name; public Transform transform=new Transform(); public object gameObject=>this;
+ public ShipItem held; public void DropItem(){}
+ public bool SkipDestroy, ThrowAfterDestroy;
+ public void DestroyItem() {
+  if (SkipDestroy) { ItemPatches.CompleteWarehouseFixture(this,false); return; }
+  Destroyed=true; Save.instanceId=0;
+  ItemPatches.CompleteWarehouseFixture(this,true);
+  if (ThrowAfterDestroy) throw new InvalidOperationException("fixture UI failed after native destruction");
+ }
+ public SaveablePrefab Save; public T GetComponent<T>() where T:class => Save as T; }
 public class ShipItemCrate : ShipItem {}
 public class Good { public ShipItem Item; public T GetComponent<T>() where T:class => Item as T; }
 public static class ShipItemRegistry { public static IEnumerable<ShipItem> Active()=>new ShipItem[0]; }
-public class SaveablePrefab { public int instanceId; }
-public static class GameState { public static bool playing=true, currentlyLoading; public static int day=5; }
+public class SaveablePrefab { public int instanceId,prefabIndex; }
+public static class GameState { public static object modData; public static bool playing=true, currentlyLoading; public static int day=5; }
 namespace LiteNetLib {
  public enum DeliveryMethod { ReliableOrdered }
  public class NetPeer { public List<object> Sent=new List<object>(); public void Send(object m,DeliveryMethod d){Sent.Add(m);} }
@@ -66,6 +101,7 @@ namespace SailwindCoop.Net {
  public uint[] ReadyClientIds(ModFeatures required)=>(PeerFeatures&required)==required ? new uint[]{1} : new uint[0];
  public uint PlayerNetIdForPeer(NetPeer p)=>1;
  public ModFeatures FeaturesOf(NetPeer p)=>PeerFeatures;
+ public void RelayExcept(object m,NetPeer except,DeliveryMethod d){Sent.Add(m);}
  public void SendToPlayer(uint id,object m,DeliveryMethod d){Sent.Add(m);} public void Broadcast(object m,DeliveryMethod d){Sent.Add(m);}
  public void SendMod(object m,ModFeatures required,DeliveryMethod d){Sent.Add(m);}
  }
@@ -95,8 +131,23 @@ namespace SailwindCoop.Sync {
   private void ClearWagePreview() {}
   private void ClearWageReceipts() {}
  }
+ internal static class CoordSpace { internal static bool Ready=true; public static Vector3 LocalToReal(Vector3 p)=>p; }
+ internal static class ModConsumable { public const int FirstBox=300,FirstUnit=304,RestockMs=120000; }
+ internal static class ModApi { internal static class ModApiRuntime {
+  public static bool TryGetClassicShelf(int port,int prefab,out long ms,out Vector3 pos){ms=0;pos=default;return false;}
+  public static int WorldContentBoxCapacity(int prefab)=>prefab==310?8:0;
+ }}
+ public partial class ItemSync {
+  public static bool HasConsumableTemplate(int prefab)=>prefab==ModConsumable.FirstBox||prefab==310;
+  public bool IsClientSession;
+  public readonly List<int> Sold=new List<int>();
+  public void NotifyClientAuthored(ShipItem item){}
+  public void NotifySold(ShipItem item,int id,int prefab){Sold.Add(id);}
+ }
  public static class SessionGateway {
-  public static bool SupportsTradeBookQuotes, IsDedicatedPlaying, AtomicCargoCredit;
+  public static bool IsDedicatedActive=>IsDedicatedPlaying;
+  public static bool IsGameplayConnected(CoopNet net)=>IsConnected(net)||IsDedicatedPlaying;
+  public static bool SupportsTradeBookQuotes, SupportsVanillaWarehouseStockFence, IsDedicatedPlaying, AtomicCargoCredit;
   public static bool DedicatedEconomyAuthority;
   public static bool IsDedicatedCatchingUp => false;
   public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
@@ -126,9 +177,15 @@ namespace SailwindCoop.Sync {
  private void RestoreClientBoat(ClientBoat c){}
  }
  public class TradePurchaseMsg { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; public int[] PersonalWallet=new int[0],SharedWallet=new int[0]; }
- internal static class BetterTradeBookCompat { internal static bool Ready; }
+ internal static class BetterTradeBookCompat { internal static bool Ready,Present; }
  // Native Classic and legacy-market fixtures do not negotiate the Dedicated cargo pilot.
- internal static class AuthoritativeCargoTradePatches { internal static bool RequiresAuthoritativeCargo; internal static IslandMarket ReadSelectedMarket(EconomyUI ui)=>ui?.SelectedMarket; }
+ internal static partial class AuthoritativeCargoTradePatches {
+  internal static bool RequiresAuthoritativeCargo;
+  internal static string LastNotice;
+  private static void Notify(string message)=>LastNotice=message;
+  internal static IslandMarket ReadSelectedMarket(EconomyUI ui)=>ui?.SelectedMarket;
+  internal static bool TryFallbackTrade(EconomyUI ui)=>AllowFallbackTrade(ui);
+ }
  internal static class InteractionContext { internal static bool Suppressed; }
  internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
  internal sealed class CoopBehaviour {
@@ -472,6 +529,53 @@ public static class CompatChecks {
      Ports=new[]{new MarketPort{Port=0,Supply=new[]{8f}},new MarketPort{Port=1,Supply=new[]{19f}}}});
  Check(EconomyUI.instance.Refreshes==1 && Port.ports[0].Market.currentSupply[0]==8f && Port.ports[1].Market.currentSupply[0]==19f,
        "multi-port vanilla snapshot refreshes EconomyUI once per packet");
+ // Cold Dedicated native stock: using the trade UI is not required for initial seed or retries.
+ SessionGateway.SupportsVanillaWarehouseStockFence=true;
+ SessionGateway.DedicatedEconomyAuthority=true;
+ net=new CoopNet{Role=Role.Client,State=LinkState.Connected,HostModFeatures=ModFeatures.None};
+ var warehouseSync=new MarketSync(net);
+ var warehouseMarket=new IslandMarket{currentSupply=new[]{8f,9f},knownPrices=new[]{new PriceReport()}};
+ Port.ports=new[]{new Port{Market=warehouseMarket}};
+ var warehouseUi=new EconomyUI{SelectedMarket=warehouseMarket,currentSelectedGood=1};
+ warehouseSync.OnEconomyAuthorityChanged(true);
+ Check(!AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi) &&
+       !string.IsNullOrEmpty(AuthoritativeCargoTradePatches.LastNotice) && net.Sent.Count==0 && warehouseMarket.currentSupply[1]==9f,
+    "negotiated vanilla sale and purchase wait without mutating an unseeded market");
+ Time.unscaledTime+=2; warehouseSync.Tick();
+ Check(net.Sent.OfType<EconomyStateMsg>().Single().Ports.Single().Supply[1]==9f &&
+       !AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"first elected authority offers stock before any trade; a send is not an ACK");
+ warehouseSync.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=1,AckSeq=7});
+ Time.unscaledTime+=2; warehouseSync.Tick();
+ Check(net.Sent.OfType<EconomyStateMsg>().Count()==2 &&
+       net.Sent.OfType<EconomyStateMsg>().Last().MarketRevision==1 &&
+       !AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"empty acknowledgement rebases but does not stop the missing seed retry");
+ warehouseSync.OnEconomyState(new EconomyStateMsg{VanillaStock=true,MarketRevision=2,
+    Ports=new[]{new MarketPort{Port=0,Supply=new[]{3f,4f}}}});
+ Check(AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi) && warehouseMarket.currentSupply[1]==4f,
+    "accepted stock painted into the selected array opens the vanilla trade");
+ warehouseUi.currentSelectedGood=2;
+ Check(!AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"out-of-range product never passes the painted stock fence");
+ warehouseUi.currentSelectedGood=1;
+ warehouseMarket.currentSupply=new[]{80f,90f};
+ Check(!AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"replacement market array must not spend against defaults");
+ Time.unscaledTime+=2; warehouseSync.Tick();
+ Check(AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi) && warehouseMarket.currentSupply[1]==4f,
+    "normal retry repaints the replacement and re-opens trade without a user order");
+ warehouseSync.Clear();
+ Check(!AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"session clear drops old stock evidence");
+ SessionGateway.SupportsVanillaWarehouseStockFence=false;
+ Check(AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"dedicated servers without the capability preserve fallback trading");
+ SessionGateway.SupportsVanillaWarehouseStockFence=true;
+ SessionGateway.IsDedicatedPlaying=false;
+ Check(AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"Classic fallback never uses the Dedicated readiness fence");
+ SessionGateway.IsDedicatedPlaying=true;
+ BetterTradeBookCompat.Present=true;
+ Check(AuthoritativeCargoTradePatches.TryFallbackTrade(warehouseUi),"BetterTradeBook keeps its previous trade path");
+ BetterTradeBookCompat.Present=false;
+ EconomyOverhaulCompat.Present=true;
+ Check(!MarketSync.UsesVanillaWarehouseStockFence,"Economy Overhaul keeps its existing separate stock policy");
+ EconomyOverhaulCompat.Present=false;
+ SessionGateway.SupportsVanillaWarehouseStockFence=false;
  // Stale unacknowledged pending trade on dedicated authority times out instead of deadlocking TickHost forever.
  SessionGateway.DedicatedEconomyAuthority=true;
  var vTimeoutNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.None,PeerFeatures=ModFeatures.None};
@@ -662,6 +766,111 @@ public static class CompatChecks {
  Check(shelfReplay.RemainingSeconds(4,shelfPos,40f)==0f &&
        shelfReplay.RemainingSeconds(3,new Vector3{x=12.3f,y=2,z=20},40f)==0f,"replay only holds the matching shelf");
  Check(shelfReplay.RemainingSeconds(3,shelfPos,55f)==0f,"an expired shelf purchase permits restock");
+ SessionGateway.IsDedicatedPlaying=false;
+ var shopHostNet=new CoopNet{Role=Role.Host,State=LinkState.Connected};
+ var shopHost=new ShopSync(shopHostNet);
+ var shopClient=new ShopSync(new CoopNet{Role=Role.Client,State=LinkState.Connected});
+ var shopPeer=new NetPeer();
+ var spawner=new ShopItemSpawner{itemPrefab=new ShipItem{Save=new SaveablePrefab{prefabIndex=3}}};
+ spawner.transform.position=shelfPos;
+ int shopDay=GameState.day;
+ Time.time=50; Time.realtimeSinceStartup=100;
+ shopHost.OnShelfBought(3,shelfPos);
+ var bought=new ShipItem{sold=true}; spawner.Stock(bought);
+ Check(!shopHost.BeforeShelfUpdate(spawner) && !bought.Destroyed && spawner.Empty && spawner.Timer==120,
+    "Classic buyer keeps the purchased object and holds the shelf without waiting for a relay");
+ Time.time=140; Time.realtimeSinceStartup=300; GameState.day++;
+ shopHost.SendBaseline(shopPeer);
+ var saleAt90=shopPeer.Sent.Cast<ShopTakenMsg>().Single();
+ Check(saleAt90.RemainingMs==30000 && ((ShopTakenMsg)shopHostNet.Sent.Single()).RemainingMs==120000,
+    "Classic join after 90 scaled seconds across midnight has 30 seconds left without changing the sale");
+ Time.time=2; CoordSpace.Ready=false;
+ shopClient.OnShopTaken(saleAt90,shopPeer);
+ Time.time=12; CoordSpace.Ready=true;
+ var displayed=new ShipItem{Save=spawner.itemPrefab.Save}; var shopArea=new ShopArea();
+ displayed.Display(shopArea,shelfPos); spawner.Stock(displayed);
+ Check(!shopClient.BeforeShelfUpdate(spawner) && displayed.Destroyed && shopArea.itemsForSale.Count==0 && spawner.Empty && spawner.Timer==20,
+    "Classic unloaded shelf removes a display created before the origin was ready");
+ Time.realtimeSinceStartup+=400; Time.time=31.75f;
+ Check(!shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==0.25f,"Classic shelf still held after pause with 250 ms left");
+ Time.time=32;
+ Check(shopClient.BeforeShelfUpdate(spawner) && spawner.Empty && spawner.Timer==0,"Classic retry does not restart the native timer");
+ Time.time=50;
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},shopPeer);
+ Check(!shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==30,"Classic holds an empty spawner");
+ Time.time=81;
+ var anotherShelf=new ShopItemSpawner{itemPrefab=spawner.itemPrefab};
+ anotherShelf.transform.position=shelfPos;
+ Check(shopClient.BeforeShelfUpdate(anotherShelf) && shopClient.BeforeShelfUpdate(spawner) && spawner.Timer==0,
+    "a dormant Classic spawner will not restart the timer after another shelf prunes the expired replay");
+ Time.time=180; shopPeer.Sent.Clear(); shopHost.SendBaseline(shopPeer);
+ Check(shopPeer.Sent.Count==0 && shopHost.BeforeShelfUpdate(spawner),"Classic join at 130 seconds cannot replay an expired sale");
+ shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=1},shopPeer);
+ Time.time=190; shopHost.SendBaseline(shopPeer);
+ Check(shopPeer.Sent.Cast<ShopTakenMsg>().Single().RemainingMs==110000,"guest reports a new purchase, not the host deadline");
+ // A duplicate during the same cooldown cannot extend the host deadline or its relay.
+ shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos},shopPeer);
+ Check(((ShopTakenMsg)shopHostNet.Sent.Last()).RemainingMs==110000,"a duplicate Classic report does not restart the host deadline");
+ displayed=new ShipItem{Save=spawner.itemPrefab.Save}; shopArea=new ShopArea();
+ displayed.Display(shopArea,shelfPos); spawner.Stock(displayed);
+ UnityEngine.Object.Areas=new[]{shopArea};
+ Time.time=200;
+ shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos},shopPeer);
+ UnityEngine.Object.Areas=Array.Empty<ShopArea>();
+ Check(displayed.Destroyed && spawner.Empty && spawner.Timer==100,"the immediate loaded removal sets the native remainder before any spawner tick");
+ Time.time=260;
+ Check(!shopHost.BeforeShelfUpdate(spawner) && spawner.Timer==40,"the empty spawner mirrors the current Classic remaining time");
+ shopHost.Clear(); shopPeer.Sent.Clear(); shopHost.SendBaseline(shopPeer);
+ Check(shopPeer.Sent.Count==0 && shopHost.BeforeShelfUpdate(spawner),"Classic shelf replay is scoped to the session");
+ Check(spawner.Timer==40 && !spawner.VanillaCanRestock(39) && spawner.VanillaCanRestock(1),
+    "Classic host to Solo keeps the native remainder, not immediate stock or 120 extra seconds");
+ spawner.itemPrefab.Save.prefabIndex=ModConsumable.FirstBox;
+ shopHost.OnShopTaken(new ShopTakenMsg{PrefabIndex=ModConsumable.FirstBox,Pos=shelfPos,RemainingMs=2000},null);
+ shopHost.SendBaseline(shopPeer);
+ Check(!shopHost.BeforeShelfUpdate(spawner) && shopPeer.Sent.Count==0 && spawner.Timer==0,"managed stock does not enter the ordinary Classic baseline or native timer");
+ Time.realtimeSinceStartup+=3;
+ Check(shopHost.BeforeShelfUpdate(spawner),"managed stock still expires in real time during a Classic pause");
+ GameState.day=shopDay;
+ EconomyOverhaulCompat.Present=false;
+ BetterTradeBookCompat.Ready=false;
+ var tradeSync=ItemSync.Instance;
+ tradeSync.IsClientSession=true;
+ tradeSync.Sold.Clear();
+ var rejectedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=125,prefabIndex=12}};
+ var selectedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=126,prefabIndex=12},ThrowAfterDestroy=true};
+ try{ItemPatches.DestroyWarehouseFixture(selectedGoods);}catch(InvalidOperationException){}
+ Check(!rejectedGoods.Destroyed && selectedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}),
+    "vanilla sale publishes only the native-selected crate even if a later call throws");
+ var skippedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=127,prefabIndex=12},SkipDestroy=true};
+ ItemPatches.DestroyWarehouseFixture(skippedGoods);
+ Check(!skippedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}),
+    "vanilla sale never publishes a skipped native destruction");
+ EconomyOverhaulCompat.Present=true;
+ var modGoods=new ShipItem{Save=new SaveablePrefab{instanceId=129,prefabIndex=12},sold=true};
+ ItemPatches.DestroyWarehouseFixture(modGoods);
+ Check(modGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}),"new warehouse hooks do not replace mod transaction capture");
+ EconomyOverhaulCompat.Present=false;
+ tradeSync.IsClientSession=false;
+ SessionGateway.IsDedicatedPlaying=true;
+ shopClient.Clear();
+ spawner.itemPrefab.Save.prefabIndex=3;
+ Time.realtimeSinceStartup=100;
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ Time.realtimeSinceStartup=127;
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=5000},null);
+ Time.realtimeSinceStartup=130;
+ Check(shopClient.BeforeShelfUpdate(spawner),"delayed ordinary Dedicated replay never extends an active cooldown");
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ Check(!shopClient.BeforeShelfUpdate(spawner),"a subsequent Dedicated sale after expiry starts a new cooldown");
+ spawner.itemPrefab.Save.prefabIndex=310;
+ Time.realtimeSinceStartup=200;
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=30000},null);
+ Time.realtimeSinceStartup=227;
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=5000},null);
+ Time.realtimeSinceStartup=230;
+ Check(!shopClient.BeforeShelfUpdate(spawner),"managed world-content stock retains its own replay policy");
+ shopClient.Clear();
+ SessionGateway.IsDedicatedPlaying=false;
  SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  net=new CoopNet{Role=Role.Client};sync=new MarketSync(net);
  var missing=new Port();
@@ -789,6 +998,8 @@ function Get-ProductionMethod([string]$source, [string]$signature) {
     }
     $source.Substring($start, $end - $start)
 }
+$shop = Get-Content (Join-Path $repo 'Sync/Economy/ShopSync.cs') -Raw
+$sources += 'namespace SailwindCoop.Sync {' + (Get-ProductionMethod $shop 'public sealed class ShopSync') + '}'
 $guards = foreach ($signature in @('private static bool RefuseFinancedUnseal(', 'private static bool RefuseFinancedSacrifice(', 'private static void RefuseFinancedSale(', 'private static bool RefuseFinancedUse(', 'private static bool TradeBegin(', 'internal static void OnGuestWorldLoaded(', 'internal static void ClearSettledLoans(')) {
     Get-ProductionMethod $compat $signature
 }
@@ -802,6 +1013,9 @@ foreach ($signature in @('private static bool AllowLoanDebit(', 'private static 
 $guards += Get-ProductionMethod $batch 'internal static bool TryClassicFeeLevel('
 $pilotCompat = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.CargoPilot.cs') -Raw
 $guards += Get-ProductionMethod $pilotCompat 'internal static bool AllowLiveMarketTrade('
+$tradePatches = Get-Content (Join-Path $repo 'Sync/Economy/AuthoritativeCargoTradePatches.cs') -Raw
+$sources += 'namespace SailwindCoop.Sync { internal static partial class AuthoritativeCargoTradePatches {' +
+    (Get-ProductionMethod $tradePatches 'private static bool AllowFallbackTrade(') + '}}'
 $cargoQueue = Get-Content (Join-Path $repo 'Sync/Items/ItemSync.CargoTrades.cs') -Raw
 $cargoQueueSource = 'namespace SailwindCoop.Sync { public partial class ItemSync {' +
     (Get-ProductionMethod $cargoQueue 'internal static bool CanDispatchCargoTrade(') + '}}'
@@ -809,6 +1023,14 @@ $guardSource = 'namespace SailwindCoop.Sync { internal static partial class Econ
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'
 $items = Get-Content (Join-Path $repo 'Sync/Items/ItemPatches.cs') -Raw
-$itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPatches {' + (Get-ProductionMethod $items 'private static bool PreUnseal(') + '}}'
+$warehouseStart = $items.IndexOf('        private static bool UsesModWarehouseHooks')
+$warehouseEnd = $items.IndexOf('        private sealed class MarketSpawnState', $warehouseStart)
+$warehouse = $items.Substring($warehouseStart, $warehouseEnd - $warehouseStart)
+$itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPatches {' +
+    (Get-ProductionMethod $items 'private static bool PreUnseal(') + $warehouse + @'
+    public static void DestroyWarehouseFixture(ShipItem item)=>DestroyWarehouseSale(item);
+    public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran);
+    }}
+'@
 Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $cargoQueueSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue
 [CompatChecks]::Run()

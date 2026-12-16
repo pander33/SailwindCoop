@@ -19,7 +19,7 @@ internal static partial class Program
             string absent = Path.Combine(temp, "embedded-missing-forced-source");
             bool beforeStartCalled = false;
             Action beforeStart = () => beforeStartCalled = true;
-            object[] args = { 0, false, "local-fixture", null, absent, true, true, false, false, beforeStart };
+            object[] args = { 0, false, "local-fixture", null, absent, true, true, false, false, beforeStart, null };
             bool started = (bool)controller.GetMethod("StartNewOrFromCurrentSaveCore", internalInstance).Invoke(embedded, args);
             Assert(!started && !beforeStartCalled && !Directory.Exists(absent) &&
                 ((string)controller.GetProperty("LastError").GetValue(embedded)).Contains("single-player save"),
@@ -74,6 +74,9 @@ internal static partial class Program
                 Array.FindIndex(start, c => c.Name == "PreflightSave") > validate &&
                 Array.FindIndex(start, c => c.Name == "ExportSaveContainerToWorldDirectoryAtEpoch") > validate,
                 "forced export must decode its pinned bytes before teardown/config, then reuse the same typed payload");
+            Assert(Array.FindIndex(start, c => c.Name == "VerifySlotChoice") > Array.FindIndex(start, c => c.Name == "AcquireWorldLock") &&
+                Array.FindIndex(start, c => c.Name == "VerifySlotChoice") < Array.FindIndex(start, c => c.Name == "Install"),
+                "hosted slot choice must be rechecked under lock before replacing world artifacts");
             string[] flush = Calls(Find(embeddedType, "FlushNetworkAndWriteCheckpoint")).Select(c => c.Name).ToArray();
             Assert(flush.Contains("WriteEmbeddedCheckpoint") && !flush.Contains("WriteCheckpoint"),
                 "manual embedded checkpoint must not bypass sidecars");

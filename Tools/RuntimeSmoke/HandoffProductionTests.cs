@@ -55,6 +55,26 @@ internal static class HandoffProductionTests
                 field.Name == "PendingHandoverBoatIndices") && Calls(Find(bubbles, "Tick"), "get_SupportsDeckHandoverFence"),
                 "legacy timeout could release a negotiated pending vessel");
         });
+        test("Bubble producer negotiation gates live adapter suppression and guest loot", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            MethodDefinition Find(string type, string name) =>
+                plugin.MainModule.Types.Single(t => t.Name == type).Methods.Single(m => m.Name == name);
+            var resolver = Find("DedicatedClientSession", "ResolveLiveRuntimeFeatureFlags");
+            foreach (string adapter in new[] { "SeaLifeCompat", "BetterNpcBoatsCompat", "RandomEncountersCompat" })
+                assert(resolver.Body.Instructions.Any(i => i.Operand is MethodReference call && call.DeclaringType.Name == adapter &&
+                    (call.Name == "get_Enabled" || call.Name == "get_SyncEnabled")), adapter + " advertised by GUID alone");
+            var remote = Find("SessionGateway", "HasRemoteModFeature");
+            assert(Calls(remote, "FilterRemoteFeatures") && Calls(remote, "get_ProducerFeatures") &&
+                Calls(remote, "get_HostModFeatures") && Calls(Find("SeaLifeCompat", "get_IsGuest"), "HasRemoteModFeature") &&
+                Calls(Find("BetterNpcBoatsCompat", "get_ClientActive"), "HasRemoteModFeature") &&
+                Calls(Find("RandomEncountersCompat", "get_ClientActive"), "HasRemoteModFeature"),
+                "native suppression is disconnected from the host or assignment's adapter mask");
+            assert(Calls(Find("RandomEncountersCompat", "PreClientSkip"), "get_ClientInSession") &&
+                Calls(Find("RandomEncountersCompat", "PreClientLoadEncounter"), "get_ClientInSession") &&
+                Calls(Find("RandomEncountersCompat", "PreFlotsamSpawnItem"), "get_ClientInSession"),
+                "followers can start mutable native encounters, import guest data or mint loot");
+        });
         test("Dedicated vanilla NPC source change releases the old puppets before accepting the next producer", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -334,6 +354,40 @@ internal static class HandoffProductionTests
                 !ClassicCarrierAccess.SavedPlacement(24, 4, true, 24, -1, 0, 0, true, false, 1f, -1, 122f),
                 "reject wrong prefab, slot or withdrawal support in native save data");
         });
+        test("Dedicated anchor carrier reclaims once after authority handoff; denial and timeout remain fenced", () =>
+        {
+            var clock = AnchorStateGate.Clock;
+            long now = 100;
+            AnchorStateGate.Clock = () => now;
+            try
+            {
+                const uint carrier = 3, promoted = 2;
+                var gate = new AnchorStateGate();
+                gate.ObserveHolder(carrier, carrier);
+                assert(!gate.NeedsPickup(true, true), "old host confirmed this hand");
+                gate = new AnchorStateGate(); // ResetClientResync on leader change
+                assert(!gate.NeedsPickup(true, false), "cannot send before route assignment");
+                assert(gate.NeedsPickup(true, true), "first follower tick must send a reliable pickup");
+                gate.Begin(71);
+                assert(!gate.NeedsPickup(true, true) && !gate.Receive(1, 0, 0, carrier), "cannot repeat or consume an unsolicited pose");
+                now += AnchorStateGate.PendingTimeoutMs;
+                assert(gate.NeedsPickup(true, true), "recover a request lost before commit");
+                gate.Begin(72);
+                assert(!gate.Receive(2, carrier, 71, carrier), "old acknowledgement unblocked the retry");
+                assert(AnchorStateGate.MayChangeHolder(carrier, 0) && gate.Receive(3, carrier, 72, carrier), "new authority cannot confirm");
+                gate.ObserveHolder(carrier, carrier);
+                assert(!gate.NeedsPickup(true, true), "confirmed hand must use poses only");
+                assert(gate.Receive(4, 0, 0, carrier), "lost authoritative holder snapshot");
+                gate.ObserveHolder(carrier, 0);
+                assert(gate.NeedsPickup(true, true), "late promotion reset requires re-assertion");
+                gate.Begin(73);
+                assert(!AnchorStateGate.MayChangeHolder(carrier, promoted) && gate.IsPickupDenied(carrier, 73, carrier, promoted) &&
+                    gate.Receive(5, carrier, 73, carrier), "promoted leader's own hand was overridden");
+                assert(!gate.NeedsPickup(false, true), "denied hand cannot reattach");
+            }
+            finally { AnchorStateGate.Clock = clock; }
+        });
+
         test("AnchorStateGate pending request expires after timeout so host updates resume", () =>
         {
             var prevClock = AnchorStateGate.Clock;

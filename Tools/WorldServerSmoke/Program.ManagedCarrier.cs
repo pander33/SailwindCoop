@@ -7,6 +7,23 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void WriteCarrierBackupFixture(string world)
+    {
+        // Synthetic fixture for the authoritative route; it is not deployed
+        // pricing evidence. The parser still verifies the actual native math.
+        File.WriteAllText(Path.Combine(world, CargoCarrierFeeCatalog.FileName), @"{
+            ""Format"":1,""GameVersion"":""1.0.2"",""GameBuild"":""27229928"",
+            ""GameAssemblySha256"":""" + CargoPriceGridProvider.GameAssemblyDigest + @""",
+            ""FxMode"":""Vanilla"",""FxDay"":1,""Rates"":[1,1,1,1],""MaximumDays"":30,
+            ""Carriers"":[{""CarrierId"":5,""Currency"":0,""X"":-43635,""Y"":3,""Z"":-44085,
+            ""Reach"":15,""TransportMultiplier"":1,""StorageMultiplier"":1,""Items"":[
+            {""Prefab"":53,""Mass"":4,""Value"":100,""Amount"":1,""Health"":100,""ExactNativeCrate"":false,""ObservedStoreFee"":2,
+             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}},
+            {""Prefab"":54,""Mass"":4,""Value"":100,""Amount"":0,""Health"":100,""ExactNativeCrate"":true,""ObservedStoreFee"":2,
+             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}}]}]
+        }");
+    }
+
     private static void TestManagedCarrierCheckout(string tempRoot)
     {
         foreach (var policy in new[] { ItemOwnershipPolicy.CoopProtected, ItemOwnershipPolicy.StrictPersonal })
@@ -21,19 +38,7 @@ internal static partial class Program
         string world = Path.Combine(tempRoot, worldId);
         Directory.CreateDirectory(world);
         var anchor = new Vector3(-43635, 3, -44085);
-        // Synthetic fixture for the authoritative route; it is not deployed
-        // pricing evidence. The parser still verifies the actual native math.
-        File.WriteAllText(Path.Combine(world, CargoCarrierFeeCatalog.FileName), @"{
-            ""Format"":1,""GameVersion"":""1.0.2"",""GameBuild"":""27229928"",
-            ""GameAssemblySha256"":""" + CargoPriceGridProvider.GameAssemblyDigest + @""",
-            ""FxMode"":""Vanilla"",""FxDay"":1,""Rates"":[1,1,1,1],""MaximumDays"":30,
-            ""Carriers"":[{""CarrierId"":5,""Currency"":0,""X"":-43635,""Y"":3,""Z"":-44085,
-            ""Reach"":15,""TransportMultiplier"":1,""StorageMultiplier"":1,""Items"":[
-            {""Prefab"":53,""Mass"":4,""Value"":100,""Amount"":1,""Health"":100,""ExactNativeCrate"":false,""ObservedStoreFee"":2,
-             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}},
-            {""Prefab"":54,""Mass"":4,""Value"":100,""Amount"":0,""Health"":100,""ExactNativeCrate"":true,""ObservedStoreFee"":2,
-             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}}]}]
-        }");
+        WriteCarrierBackupFixture(world);
         var config = new ServerConfig { UseRealStarterWorld = false, WorldId = worldId,
             ShareMods = false, Port = 0, AuthoritativeCargoCarrierFees = true, ItemOwnershipPolicy = policy };
         var first = IdentityCrypto.GenerateIdentity();
@@ -229,10 +234,10 @@ internal static partial class Program
         {
             var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
             var recovered = host.Database.Items[itemId];
-            Assert(wallet[0] == 88 && recovered.ItemRevision == removedRevision &&
-                recovered.HolderPlayerId == first.PlayerId && recovered.OwnerPlayerId == other.PlayerId &&
-                recovered.CargoStorageStayRevision == removedRevision,
-                "crash replays both debit and exact placement, including storage phase");
+            Assert(wallet[0] == 88 && recovered.ItemRevision == removedRevision + 1 &&
+                recovered.HolderPlayerId == Guid.Empty && recovered.OwnerPlayerId == other.PlayerId &&
+                recovered.Placement == ItemPlacementKind.WorldShore && recovered.CargoStorageStayRevision == removedRevision,
+                "crash replays the debit and storage phase, then releases the disconnected hand once");
             uint actor = AuthenticateModClient(host, transport, 72, first, "Returned", null, out bool rejected,
                 gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected && actor != 0, "payer can reconnect");
@@ -251,8 +256,8 @@ internal static partial class Program
         using (var host = new WorldServerHost(world, transport, config))
         {
             var recovered = host.Database.Items[itemId];
-            Assert(recovered.ItemRevision == removedRevision && recovered.CargoStorageStayRevision == 0,
-                "normal checkpoint persists the exact item revision without the ephemeral stay tag");
+            Assert(recovered.ItemRevision == removedRevision + 1 && recovered.CargoStorageStayRevision == 0,
+                "normal checkpoint persists the release revision without the ephemeral stay tag");
             uint actor = AuthenticateModClient(host, transport, 75, first, "Returned after checkpoint", null, out bool rejected,
                 gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected, "payer can reconnect after checkpoint");
@@ -261,16 +266,15 @@ internal static partial class Program
             transport.Sent.Clear();
             SendModWireMsg(host, 75, new CarrierStatusMsg { RequestId = paidWithdraw.RequestId, WorldEpoch = paidWithdraw.WorldEpoch });
             Assert(Reply<CarrierReceiptMsg>(75, paidWithdraw.RequestId).Code == CargoTxCode.Ok &&
-                transport.Sent.Any(s => s.SessionId == 75 && s.Msg is CarrierPlacementMsg p &&
-                    p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
-                    p.Item.Revision == removedRevision),
-                "matching durable receipt reprojects the canonical hand after checkpoint restart");
+                !transport.Sent.Any(s => s.SessionId == 75 && s.Msg is CarrierPlacementMsg) &&
+                recovered.HolderPlayerId == Guid.Empty && recovered.Placement == ItemPlacementKind.WorldShore,
+                "a durable withdrawal receipt cannot restore a hand released by crash recovery");
             Assert(host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _)[0] == 88,
                 "post-checkpoint recovery does not repeat the debit");
 
             host.OnPeerDisconnected(75, "carrier fixture disconnect");
-            Assert(recovered.ItemRevision > removedRevision && recovered.Placement == ItemPlacementKind.WorldShore &&
-                recovered.HolderPlayerId == Guid.Empty, "graceful disconnect releases cargo from the payer's hand");
+            Assert(recovered.ItemRevision == removedRevision + 1 && recovered.Placement == ItemPlacementKind.WorldShore &&
+                recovered.HolderPlayerId == Guid.Empty, "graceful disconnect does not release cargo twice");
             actor = AuthenticateModClient(host, transport, 76, first, "Returned after release", null, out rejected,
                 gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected, "payer can reconnect after hand release");

@@ -39,8 +39,61 @@ internal static partial class Program
         try { action(); _passed++; Console.WriteLine("PASS " + name); }
         catch (Exception e) { _failed++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
     }
+    private static void VerifyPreparedCrewMissionTrigger()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            MethodDefinition Find(string name, string method) => plugin.MainModule.Types
+                .Single(t => t.Name == name).Methods.Single(m => m.Name == method);
+            bool Calls(MethodDefinition m, string name) =>
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+
+            var portEnter = Find("MissionPatches", "PrePortDudeTrigger");
+            var leader = Find("MissionSync", "RequestLeaderDelivery");
+            var result = Find("MissionSync", "OnMissionDeliverResult");
+            Assert(Calls(portEnter, "RequestLeaderDelivery") && Calls(portEnter, "RequestDeliver"),
+                "native PortDude retains the follower route and can intercept a leader hand-in");
+            Assert(Calls(leader, "get_CrewPreparedDeliveryAvailable") && Calls(leader, "TryDedicatedLeaderHandInIdentity") &&
+                Calls(leader, "TryArmDelivery") && Calls(leader, "Send") && Calls(leader, "ShowHandInSyncHint") &&
+                Calls(leader, "IsExplicitPublicMissionCargo") &&
+                !Calls(leader, "Deliver") && !Calls(leader, "DeliverGood") && !Calls(leader, "DestroyItem"),
+                "leader emits an intent but does not mutate native cargo or payout even on retry");
+            Assert(Calls(result, "IsServerPushInDedicated"), "leader result only uses a direct Dedicated server push");
+            var crewState = Find("MissionSync", "OnCrewMissionState");
+            var applyRep = Find("DedicatedClientSession", "ApplyPreparedMissionReputation");
+            Assert(Calls(crewState, "ApplyPreparedMissionReputation") && Calls(crewState, "FlushCharacterState") &&
+                Calls(applyRep, "GetSaveData") && Calls(applyRep, "LoadReputation"),
+                "Playing applies the private four-region projection and then acknowledges through CharacterState");
+        }
+    }
+
+    private static void VerifyPreparedZeroPayoutLog()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var sync = plugin.MainModule.Types.Single(t => t.Name == "MissionSync");
+            var reward = sync.Methods.Single(m => m.Name == "OnMissionReward").Body.Instructions.ToList();
+            int firstLog = reward.FindIndex(i => i.Operand is MethodReference call && call.Name == "RecordDeliveryLogs");
+            int guard = reward.FindIndex(i => i.Operand is MethodReference call && call.Name == "get_IsPreparedActorLog");
+            int serverCheck = reward.FindIndex(i => i.Operand is MethodReference call && call.Name == "IsServerPushInDedicated");
+            int gold = reward.FindIndex(i => i.Operand is FieldReference field && field.DeclaringType.Name == "PlayerGold");
+            Assert(serverCheck >= 0 && serverCheck < guard && guard < firstLog && firstLog < gold &&
+                reward.Skip(firstLog + 1).Take(gold - firstLog - 1).Any(i =>
+                    (i.OpCode.Code == Mono.Cecil.Cil.Code.Leave || i.OpCode.Code == Mono.Cecil.Cil.Code.Leave_S) &&
+                    i.Operand is Mono.Cecil.Cil.Instruction target && reward.IndexOf(target) > gold),
+                "zero reward must log and return instead of entering the money or reputation path");
+            var calls = sync.Methods.Single(m => m.Name == "RecordDeliveryLogs").Body.Instructions
+                .Select(i => i.Operand as MethodReference).Where(m => m != null).Select(m => m.Name).ToArray();
+            Assert(calls.SequenceEqual(new[] { "AddToLog", "LogMissionDelivery" }),
+                "the prepared projection must update both logs and do no other work");
+        }
+    }
+
     private static void RunDedicatedParityTests(string dir)
     {
+        Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
+        Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
+        Test("Dedicated cold join reconciles only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
         Test("Vanilla save round trip preserves private mod data and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));

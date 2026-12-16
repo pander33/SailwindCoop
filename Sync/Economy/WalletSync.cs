@@ -63,9 +63,10 @@ namespace SailwindCoop.Sync
                 {
                     FromNetId = myNetId, ToNetId = toNetId, Currency = (byte)currency, Amount = amount,
                 };
-                PlayerGold.currency[currency] -= amount;
-                if (SessionGateway.IsDedicatedPlaying && _dedicatedBaseline != null && currency < _dedicatedBaseline.Length)
-                    _dedicatedBaseline[currency] -= amount;
+                // Only Classic transfers mutate local money. Dedicated settles both
+                // sides via wallet snapshots, including a rejected shared-wallet offer.
+                if (SessionGateway.IsDedicatedPlaying) FlushDedicatedDelta();
+                else PlayerGold.currency[currency] -= amount;
                 if (SessionGateway.IsP2PHost(_net))
                 {
                     if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
@@ -131,7 +132,8 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (Credit(msg, false)) return;
-            // No wallet here yet: hand it back through the host as a gift to the giver.
+            if (SessionGateway.IsDedicatedPlaying) return; // the balance snapshot can arrive before Ready
+            // No Classic wallet here yet: hand it back through the host as a gift to the giver.
             SessionGateway.Send(_net, new MoneyTransferMsg
             {
                 FromNetId = SessionGateway.LocalNetId(_net), ToNetId = msg.FromNetId, Currency = msg.Currency, Amount = msg.Amount,
@@ -144,9 +146,7 @@ namespace SailwindCoop.Sync
         {
             int currency = msg.Currency;
             if (!Ready || currency >= CurrencyCount) return false;
-            PlayerGold.currency[currency] += msg.Amount;
-            if (SessionGateway.IsDedicatedPlaying && _dedicatedBaseline != null && currency < _dedicatedBaseline.Length)
-                _dedicatedBaseline[currency] += msg.Amount;
+            if (!SessionGateway.IsDedicatedPlaying) PlayerGold.currency[currency] += msg.Amount;
             string unit = PlayerGold.GetCurrencyName(currency);
             string text = returned
                 ? SessionGateway.GetPlayerName(_net, msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."

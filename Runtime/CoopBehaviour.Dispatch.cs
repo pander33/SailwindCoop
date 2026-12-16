@@ -827,13 +827,16 @@ namespace SailwindCoop.Runtime
         private void HandleVesselLifecycleState(VesselLifecycleStateMsg msg)
         {
             if (msg == null) return;
+            if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport && msg.RequestId >= 0x80000000u)
+                _debugPanel?.CompleteAdminTeleport(msg);
             if (!msg.Succeeded)
             {
                 if (msg.RequestId != 0u)
                 {
-                    Shipyard?.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
                     if (msg.Kind == VesselLifecycleStateMsg.KindRecoveredVesselTeleport)
                         RecoveryPatches.NotifyDedicatedRecoveryResolved(msg.RequestId);
+                    else if (msg.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone)
+                        Shipyard?.ConsumePendingDedicatedPurchaseRequest(msg.RequestId);
                 }
                 if (!string.IsNullOrEmpty(msg.ErrorReason))
                     ShowToast(msg.ErrorReason, 5f);

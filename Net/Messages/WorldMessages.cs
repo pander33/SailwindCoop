@@ -116,6 +116,17 @@ namespace SailwindCoop.Net
                 throw new System.IO.InvalidDataException("Invalid Crest values");
         }
 
+        // The sender reuses this DTO and the wire always carries these fields, even
+        // without a renderer. Never label an old water sample with a fresh tick.
+        internal void ResetCrestSample()
+        {
+            HasCrest = false;
+            CrestOceanTime = CrestCurrentMult = CrestTargetInertiaAngle = 0f;
+            CrestWindWavesWeight = CrestDistanceToLand = 0f;
+            CrestWavesUp = 0;
+            CrestEyesClosed = false;
+        }
+
         internal bool CrestInputsFinite() => IsFinite(CrestOceanTime) && IsFinite(CrestCurrentMult) &&
             IsFinite(CrestTargetInertiaAngle) && IsFinite(CrestWindWavesWeight) && IsFinite(CrestDistanceToLand);
 

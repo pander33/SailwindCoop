@@ -130,7 +130,14 @@ namespace SailwindCoop.Net
         CargoStorageAge = 1u << 16,
         AuthoritativeCargoCarrierFees = 1u << 17,
         EoMarketSettings = 1u << 18,
+        VanillaExchange = 1u << 21,
         DeckHandoverFence = 1u << 19,
+        CharacterOnDisconnect = 1u << 20,
+        BubbleModProducers = 1u << 22,
+        PreparedMissionDelivery = 1u << 23,
+        CrewPreparedMissionDelivery = 1u << 24,
+        PreparedMissionReputationFence = 1u << 25,
+        VanillaWarehouseStockFence = 1u << 26,
     }
 
     [Flags]
@@ -141,7 +148,12 @@ namespace SailwindCoop.Net
         AuthoritativeCargoCarrierFees = 1u << 1,
         EoMarketSettings = 1u << 2,
         DeckHandoverFence = 1u << 3,
+        VanillaExchange = 1u << 6,
         CreditNativeMissionFence = 1u << 4,
+        BubbleModProducers = 1u << 5,
+        PreparedMissionDelivery = 1u << 7,
+        CrewPreparedMissionDelivery = 1u << 8,
+        PreparedMissionReputationFence = 1u << 9,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -644,6 +656,19 @@ namespace SailwindCoop.Net
         public ushort[] PendingHandoverBoatIndices;
         private const byte DeckFenceTag = 0xD6;
 
+        // Null preserves the legacy handshake. An explicit zero means the leader
+        // cannot produce any of these streams, regardless of the follower's mods.
+        public const ModFeatures ProducerMask = ModFeatures.SeaLife | ModFeatures.RandomEncounters | ModFeatures.BetterNpcBoats;
+        public ModFeatures? ProducerFeatures;
+        private const byte ProducerTag = 0xD7;
+
+        public static ModFeatures FilterRemoteFeatures(ModFeatures effective, bool negotiated, ModFeatures? producers)
+        {
+            // While waiting for the first assignment there is no remote producer yet.
+            if (!negotiated) return effective;
+            return effective & (~ProducerMask | producers.GetValueOrDefault());
+        }
+
         public MsgType Type => MsgType.BubbleAssign;
 
         public void Serialize(NetDataWriter w)
@@ -671,6 +696,13 @@ namespace SailwindCoop.Net
                 w.Put(DeckFenceTag);
                 w.Put((ushort)PendingHandoverBoatIndices.Length);
                 foreach (ushort boat in PendingHandoverBoatIndices) w.Put(boat);
+            }
+            if (ProducerFeatures.HasValue)
+            {
+                if ((ProducerFeatures.Value & ~ProducerMask) != 0)
+                    throw new InvalidDataException("Invalid bubble mod producers.");
+                w.Put(ProducerTag);
+                w.Put((ulong)ProducerFeatures.Value);
             }
         }
 
@@ -702,14 +734,23 @@ namespace SailwindCoop.Net
             SlavedBoatIndices = slavedCount == 0 ? Array.Empty<ushort>() : new ushort[slavedCount];
             for (int i = 0; i < slavedCount; i++) SlavedBoatIndices[i] = r.GetUShort();
             PendingHandoverBoatIndices = null;
+            ProducerFeatures = null;
             if (r.AvailableBytes == 0) return;
-            if (r.GetByte() != DeckFenceTag) throw new InvalidDataException("Unknown BubbleAssign extension.");
-            int pending = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
-            if (r.AvailableBytes != pending * sizeof(ushort))
-                throw new InvalidDataException("Invalid deck handover length.");
-            PendingHandoverBoatIndices = new ushort[pending];
-            for (int i = 0; i < pending; i++) PendingHandoverBoatIndices[i] = r.GetUShort();
-            ValidateDeckFences(SimulatedBoatIndices, PendingHandoverBoatIndices);
+            byte tag = r.GetByte();
+            if (tag == DeckFenceTag)
+            {
+                int pending = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
+                PendingHandoverBoatIndices = new ushort[pending];
+                for (int i = 0; i < pending; i++) PendingHandoverBoatIndices[i] = r.GetUShort();
+                ValidateDeckFences(SimulatedBoatIndices, PendingHandoverBoatIndices);
+                if (r.AvailableBytes == 0) return;
+                tag = r.GetByte();
+            }
+            if (tag != ProducerTag || r.AvailableBytes != sizeof(ulong))
+                throw new InvalidDataException("Invalid BubbleAssign extension.");
+            ModFeatures producers = (ModFeatures)r.GetULong();
+            if ((producers & ~ProducerMask) != 0) throw new InvalidDataException("Invalid bubble mod producers.");
+            ProducerFeatures = producers;
         }
     }
 
@@ -1744,6 +1785,8 @@ namespace SailwindCoop.Net
         EconomyOfficeWagesResult = 154,
         ClassicNativeRental = 157,
         ClassicLanCarrier = 161,
+        VanillaExchange = 162,
+        VanillaExchangeResult = 163,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage
@@ -2265,6 +2308,7 @@ namespace SailwindCoop.Net
         SetVesselAccess = 22,
         RequestVesselRoster = 23,
         RefreshOnlineRoster = 24,
+        CancelVesselTeleport = 25,
     }
 
     public sealed class CrewActionRequestMsg : INetMessage
@@ -2450,6 +2494,10 @@ namespace SailwindCoop.Net
         public int RepAmount;
         public bool MissionCompleted;
 
+        public const int NativeReputationRegions = 4;
+        public ulong ReputationGeneration;
+        public int[] AbsoluteReputation;
+
         public MsgType Type => MsgType.CrewMissionState;
 
         public void Serialize(NetDataWriter w)
@@ -2468,6 +2516,13 @@ namespace SailwindCoop.Net
             w.Put(RepRegion);
             w.Put(RepAmount);
             w.Put(MissionCompleted);
+            if (ReputationGeneration != 0)
+            {
+                if (AbsoluteReputation == null || AbsoluteReputation.Length != NativeReputationRegions)
+                    throw new InvalidDataException("Invalid prepared mission reputation profile.");
+                w.Put(ReputationGeneration);
+                for (int i = 0; i < NativeReputationRegions; i++) w.Put(AbsoluteReputation[i]);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -2486,6 +2541,20 @@ namespace SailwindCoop.Net
             RepRegion = r.GetByte();
             RepAmount = r.GetInt();
             MissionCompleted = r.GetBool();
+            ReputationGeneration = 0;
+            AbsoluteReputation = null;
+            if (r.AvailableBytes == 0) return;
+            if (r.AvailableBytes != sizeof(ulong) + NativeReputationRegions * sizeof(int))
+                throw new InvalidDataException("Invalid prepared mission reputation profile size.");
+            ReputationGeneration = r.GetULong();
+            if (ReputationGeneration == 0) throw new InvalidDataException("Missing reputation generation.");
+            AbsoluteReputation = new int[NativeReputationRegions];
+            for (int i = 0; i < NativeReputationRegions; i++)
+            {
+                int rep = r.GetInt();
+                if (rep < 0 || rep > 999999) throw new InvalidDataException("Invalid native reputation value.");
+                AbsoluteReputation[i] = rep;
+            }
         }
     }
 }

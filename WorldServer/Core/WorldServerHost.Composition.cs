@@ -187,12 +187,8 @@ namespace SailwindCoop.WorldServer
         {
             if (playerId == Guid.Empty) return;
             string safeId = playerId.ToString("N");
-            Identity.Ban(safeId);
-            if (!IdentityStore.ContainsMatchingIdentifier(Config.BlacklistIds, safeId))
-            {
-                Config.BlacklistIds.Add(safeId);
-                SaveConfigSafe();
-            }
+            if (!TryCommitAccessChange(nameof(ServerConfig.BlacklistIds), safeId, true, out _, out string note))
+                throw new System.IO.IOException(note);
             var toKick = new List<uint>();
             foreach (WorldClientSession sess in _sessionsById.Values)
             {

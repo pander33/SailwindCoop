@@ -108,6 +108,7 @@ namespace SailwindCoop.Sync
             public Quaternion LastRot;
             public bool HasLastSample;
             public float LastRecvUnscaled = float.NegativeInfinity;
+            public float SilentSeconds;
             public readonly NetTransform Net = new NetTransform { SmoothUnderruns = true };
             public PlayerPlaybackClock Playback;
             public long LatestTick = long.MinValue;
@@ -117,6 +118,7 @@ namespace SailwindCoop.Sync
 
         private readonly Dictionary<int, ClientBoat> _client = new Dictionary<int, ClientBoat>();
         private readonly List<int> _staleSlots = new List<int>();
+        private readonly Dictionary<int, long> _expiredTicks = new Dictionary<int, long>();
         private Coroutine _afterPhysicsRoutine;
         private int _engagedLogged = -1;
         private Runtime.CoopLog.Repeat _hostReport;
@@ -287,6 +289,7 @@ namespace SailwindCoop.Sync
             // observer deliberately receives no unstamped legacy samples, so
             // retaining those replicas here would suppress native AI forever.
             ReleaseSlavedBoats();
+            _expiredTicks.Clear();
             _sent.Clear();
             _dedicatedBaselineCursor = -1;
         }
@@ -463,6 +466,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < msg.Boats.Length; i++)
                 {
                     var e = msg.Boats[i];
+                    if (_expiredTicks.TryGetValue(e.Index, out long expiredTick) && msg.Tick <= expiredTick) continue;
                     var cb = Engage(boats, e.Index);
                     if (cb == null) continue;
 
@@ -480,6 +484,8 @@ namespace SailwindCoop.Sync
                     cb.LastPos = e.RealPos;
                     cb.LastRot = e.Rot;
                     cb.HasLastSample = true;
+                    _expiredTicks.Remove(e.Index);
+                    cb.SilentSeconds = 0f;
                     cb.LastRecvUnscaled = Time.unscaledTime;
                     cb.LatestTick = msg.Tick;
                     if (keepalive) cb.Playback.ObserveIdle(msg.Tick, serverNow, localNow);
@@ -660,10 +666,20 @@ namespace SailwindCoop.Sync
                 ReleaseSlavedBoats();
                 return;
             }
+            bool paused = !CoordSpace.Ready || PauseRemoteMotion();
+            float lease = NpcBoatRouting.SlotLeaseSeconds(boats.Length, MaxKeepalivePerTick, SendHz);
             _staleSlots.Clear();
             foreach (var binding in _client)
-                if (!NpcBoatLocator.OwnsSlot(boats, binding.Key, binding.Value.Controller))
+            {
+                var cb = binding.Value;
+                if (!NpcBoatLocator.OwnsSlot(boats, binding.Key, cb.Controller))
                     _staleSlots.Add(binding.Key);
+                else if (NpcBoatRouting.AdvanceLease(ref cb.SilentSeconds, Time.unscaledDeltaTime, paused, lease))
+                {
+                    _expiredTicks[binding.Key] = cb.LatestTick;
+                    _staleSlots.Add(binding.Key);
+                }
+            }
             foreach (int index in _staleSlots)
             {
                 ReleaseSlavedBoat(_client[index], inheritVelocity: false);
@@ -671,7 +687,7 @@ namespace SailwindCoop.Sync
             }
             _staleSlots.Clear();
             if (_client.Count == 0 || !CoordSpace.Ready) return;
-            if (PauseRemoteMotion())
+            if (paused)
             {
                 foreach (var cb in _client.Values)
                 {
@@ -752,6 +768,7 @@ namespace SailwindCoop.Sync
         {
             ReleaseSlavedBoats();
             _staleSlots.Clear();
+            _expiredTicks.Clear();
             _sent.Clear();
             _batch.Clear();
             _urgentBatch.Clear();

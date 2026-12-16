@@ -327,7 +327,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleEncounter(EncounterStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!sender.IsBubbleLeader || (sender.ModFeatures & ModFeatures.RandomEncounters) == 0)
+            if (!sender.IsBubbleLeader || sender.BubbleId == 0u || (sender.ModFeatures & ModFeatures.RandomEncounters) == 0)
                 return false;
             if (!IsFinite(msg.FloatArg) || !IsFinite(msg.X) || !IsFinite(msg.Y) || !IsFinite(msg.Z) ||
                 !IsFinite(msg.Rx) || !IsFinite(msg.Ry) || !IsFinite(msg.Rz) || !IsFinite(msg.Rw))
@@ -337,23 +337,20 @@ namespace SailwindCoop.WorldServer
             {
                 case EncounterSyncKind.ClearAll:
                 {
-                    if (sender.BubbleId == 0u) _encountersByBubble.Clear();
-                    else { _encountersByBubble.Remove(sender.BubbleId); _encountersByBubble.Remove(0u); }
-                    _encounterSpawns.RemoveAll(e => sender.BubbleId == 0u || e.BubbleId == 0u || e.BubbleId == sender.BubbleId);
+                    _encountersByBubble.Remove(sender.BubbleId);
+                    _encounterSpawns.RemoveAll(e => e.BubbleId == sender.BubbleId);
                     break;
                 }
                 case EncounterSyncKind.DenseFog:
                 {
                     EncounterBubbleState enc = GetOrCreateEncounterState(sender.BubbleId);
                     enc.Fog = msg.Flag ? CloneEncounter(msg) : null;
-                    _latestEncounterBubbleId = sender.BubbleId;
                     break;
                 }
                 case EncounterSyncKind.FishingBonanza:
                 {
                     EncounterBubbleState enc = GetOrCreateEncounterState(sender.BubbleId);
                     enc.Bonanza = msg.Flag ? CloneEncounter(msg) : null;
-                    _latestEncounterBubbleId = sender.BubbleId;
                     break;
                 }
                 case EncounterSyncKind.IntenseStorm:
@@ -361,11 +358,28 @@ namespace SailwindCoop.WorldServer
                     if (msg.Index > 2) return false;
                     EncounterBubbleState enc = GetOrCreateEncounterState(sender.BubbleId);
                     enc.Storm = msg.Index > 0 ? CloneEncounter(msg) : null;
-                    _latestEncounterBubbleId = sender.BubbleId;
                     break;
                 }
                 case EncounterSyncKind.WreckageSpawn:
                 case EncounterSyncKind.WhaleSpawn:
+                    // The whale entrance sound is an edge, not part of a late join snapshot.
+                    if (msg.Kind == EncounterSyncKind.WhaleSpawn && msg.Flag && msg.Index == 255) break;
+                    // Whale slots are reused. Asset wreckage has no native ItemId: an exact replay of
+                    // the same real-space spawn and rotation represents the same visual, not new loot.
+                    for (int i = 0; i < _encounterSpawns.Count; i++)
+                    {
+                        var entry = _encounterSpawns[i];
+                        if (entry.BubbleId != sender.BubbleId || entry.Msg.Kind != msg.Kind) continue;
+                        if (msg.Kind == EncounterSyncKind.WreckageSpawn)
+                        {
+                            if (entry.Msg.SameWreckage(msg)) return true;
+                        }
+                        else if (entry.Msg.Index == msg.Index)
+                        {
+                            _encounterSpawns.RemoveAt(i);
+                            break;
+                        }
+                    }
                     if (_encounterSpawns.Count >= MaxActiveEntities) _encounterSpawns.RemoveAt(0);
                     _encounterSpawns.Add(new EncounterStoredEntry { BubbleId = sender.BubbleId, Msg = CloneEncounter(msg) });
                     break;
@@ -373,7 +387,6 @@ namespace SailwindCoop.WorldServer
                     return false;
             }
 
-            SaveEncounters();
             BroadcastInBubble(transport, peers, sender, ModFeatures.RandomEncounters, msg);
             return true;
         }
@@ -614,59 +627,6 @@ namespace SailwindCoop.WorldServer
             _climateState = msg;
         });
 
-
-        private void SaveEncounters() => WriteSidecar(SidecarEncounters, w =>
-        {
-            var list = new List<EncounterStateMsg>(3 + _encounterSpawns.Count);
-            if (TryGetBubbleOrFallback(_encountersByBubble, _latestEncounterBubbleId, out EncounterBubbleState enc))
-            {
-                if (enc.Fog != null) list.Add(enc.Fog);
-                if (enc.Bonanza != null) list.Add(enc.Bonanza);
-                if (enc.Storm != null) list.Add(enc.Storm);
-            }
-            for (int i = 0; i < _encounterSpawns.Count; i++) list.Add(_encounterSpawns[i].Msg);
-
-            w.Write(list.Count);
-            var writer = new NetDataWriter();
-            for (int i = 0; i < list.Count; i++)
-            {
-                writer.Reset();
-                list[i].Serialize(writer);
-                w.Write(writer.Length);
-                w.Write(writer.Data, 0, writer.Length);
-            }
-        });
-
-        private void LoadEncounters() => ReadSidecar(SidecarEncounters, r =>
-        {
-            int count = ReadBoundedCount(r, MaxActiveEntities + 8);
-            EncounterBubbleState fallback = null;
-            for (int i = 0; i < count; i++)
-            {
-                int len = ReadBoundedCount(r, 4096);
-                byte[] bytes = r.ReadBytes(len);
-                var msg = new EncounterStateMsg();
-                msg.Deserialize(new NetDataReader(bytes));
-                switch (msg.Kind)
-                {
-                    case EncounterSyncKind.DenseFog:
-                        (fallback ?? (fallback = new EncounterBubbleState())).Fog = msg;
-                        break;
-                    case EncounterSyncKind.FishingBonanza:
-                        (fallback ?? (fallback = new EncounterBubbleState())).Bonanza = msg;
-                        break;
-                    case EncounterSyncKind.IntenseStorm:
-                        if (msg.Index > 0 && msg.Index <= 2)
-                            (fallback ?? (fallback = new EncounterBubbleState())).Storm = msg;
-                        break;
-                    case EncounterSyncKind.WreckageSpawn:
-                    case EncounterSyncKind.WhaleSpawn:
-                        _encounterSpawns.Add(new EncounterStoredEntry { BubbleId = 0u, Msg = msg });
-                        break;
-                }
-            }
-            if (fallback != null) _encountersByBubble[0u] = fallback;
-        });
 
         private void SaveFishingBoats() => WriteSidecar(SidecarFishingBoats, w =>
         {

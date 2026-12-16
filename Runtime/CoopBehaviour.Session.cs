@@ -193,6 +193,7 @@ namespace SailwindCoop.Runtime
             {
                 System.Action join = _pendingWorldJoin;
                 _pendingWorldJoin = null;
+                _pendingSlotReplacement = null;
                 _pendingJoinTarget = null;
                 _menuUI.JoinConfirmationAccepted = false;
                 BeginWorldJoin(join);
@@ -1491,7 +1492,28 @@ namespace SailwindCoop.Runtime
                     Notice("Leave bed or shipyard and wait for any active save to finish before starting bubble host.");
                     return;
                 }
-                StartCoroutine(SaveAndStartEmbeddedBubbleHost(port, enableSteam));
+                if (HasPendingWorldJoin || IsBubbleHosting) return;
+                string slotWorld = ResolveEmbeddedWorldName();
+                string checkpoint;
+                try { checkpoint = EmbeddedHostController.PreviewSlotCheckpoint(slotWorld); }
+                catch (System.Exception ex)
+                {
+                    Notice("Cannot open hosted world: " + ex.Message);
+                    return;
+                }
+                if (checkpoint != null)
+                {
+                    // Resume through the normal save-and-leave flow. Reusing the loaded
+                    // vanilla scene would bypass bootstrap and omit hosted-only objects.
+                    System.Action resume = () => StartEmbeddedBubbleHostCore(port, enableSteam,
+                        resumeWorld: slotWorld, expectedCheckpoint: checkpoint);
+                    var target = new JoinTarget(JoinTransport.Lan, "127.0.0.1", port, Net.PlayerName,
+                        "Hosted " + slotWorld, isDedicated: true);
+                    if (RequestWorldJoin(resume, target) && _pendingWorldJoin == resume)
+                        _pendingSlotReplacement = () => StartSlotExport(port, enableSteam, slotWorld, checkpoint);
+                    return;
+                }
+                StartSlotExport(port, enableSteam, slotWorld, null);
                 return;
             }
 
@@ -1530,7 +1552,38 @@ namespace SailwindCoop.Runtime
             StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: true, resetExistingWorld: resetExistingWorld);
         }
 
-        private IEnumerator SaveAndStartEmbeddedBubbleHost(int port, bool enableSteam)
+        private System.Action _pendingSlotReplacement;
+        internal bool HasHostedSlotChoice => _pendingSlotReplacement != null;
+        internal const string HostedSlotChoiceText =
+            "Resume saves and closes this slot, then loads the hosted world separately.\n" +
+            "Replace archives that world. Guest profiles, extra ships and cargo outside this slot will no longer be active.";
+
+        internal void ReplaceHostedSlot()
+        {
+            var replace = _pendingSlotReplacement;
+            if (replace == null || _pendingWorldJoin == null || _menuUI == null || !_menuUI.ConfirmWorldJoin) return;
+            _pendingSlotReplacement = null;
+            _pendingWorldJoin = null;
+            _pendingJoinTarget = null;
+            _menuUI.ConfirmWorldJoin = false;
+            _menuUI.JoinConfirmationAccepted = false;
+            replace();
+        }
+
+        private void StartSlotExport(int port, bool enableSteam, string slotWorld, string expectedCheckpoint)
+        {
+            if (!GameState.playing || GameState.currentlyLoading || GameState.recovering || _inHostWorldCopy ||
+                _leavingWorld || _waitingForOwnSave || IsBubbleHosting || ResolveEmbeddedWorldName() != slotWorld ||
+                GameState.inBed != null || GameState.currentShipyard != null || SaveLoadManager.instance == null ||
+                !SaveLoadManager.readyToSave || SaveTransferSync.HostSaveBusy())
+            {
+                Notice("The loaded world changed or is busy. Choose the world again.");
+                return;
+            }
+            StartCoroutine(SaveAndStartEmbeddedBubbleHost(port, enableSteam, slotWorld, expectedCheckpoint));
+        }
+
+        private IEnumerator SaveAndStartEmbeddedBubbleHost(int port, bool enableSteam, string slotWorld, string expectedCheckpoint)
         {
             string path;
             System.DateTime before;
@@ -1596,10 +1649,16 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
-            StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: false, resetExistingWorld: false);
+            if (!GameState.playing || GameState.currentlyLoading || _inHostWorldCopy || ResolveEmbeddedWorldName() != slotWorld)
+            {
+                Notice("The loaded slot changed during save. Choose the world again.");
+                yield break;
+            }
+            StartEmbeddedBubbleHostCore(port, enableSteam, expectedCheckpoint: expectedCheckpoint);
         }
 
-        private void StartEmbeddedBubbleHostCore(int port, bool enableSteam, bool standaloneNewWorld = false, bool resetExistingWorld = false)
+        private void StartEmbeddedBubbleHostCore(int port, bool enableSteam, bool standaloneNewWorld = false,
+            bool resetExistingWorld = false, string resumeWorld = null, string expectedCheckpoint = null)
         {
             if (EmbeddedHost == null || Dedicated == null)
             {
@@ -1607,8 +1666,9 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
-            bool stayInOwnWorld = !standaloneNewWorld && GameState.playing && !GameState.currentlyLoading && !_inHostWorldCopy;
-            string worldName = standaloneNewWorld ? EmbeddedHostController.StandaloneNewWorldName : ResolveEmbeddedWorldName();
+            bool stayInOwnWorld = resumeWorld == null && !standaloneNewWorld && GameState.playing &&
+                !GameState.currentlyLoading && !_inHostWorldCopy;
+            string worldName = resumeWorld ?? (standaloneNewWorld ? EmbeddedHostController.StandaloneNewWorldName : ResolveEmbeddedWorldName());
 
             bool startupReached = false;
             void PrepareStart()
@@ -1638,7 +1698,8 @@ namespace SailwindCoop.Runtime
                 forceExportFromSave: stayInOwnWorld,
                 allowVanillaSaveImport: stayInOwnWorld,
                 resetExistingWorld: resetExistingWorld,
-                beforeStart: PrepareStart))
+                beforeStart: PrepareStart,
+                expectedCheckpoint: expectedCheckpoint))
             {
                 if (startupReached) _bubbleStayInOwnWorld = false;
                 JoinFailure = EmbeddedHost.LastError ?? "Could not start embedded bubble host.";
@@ -1993,6 +2054,7 @@ namespace SailwindCoop.Runtime
         public void CancelWorldJoin()
         {
             _pendingWorldJoin = null;
+            _pendingSlotReplacement = null;
             _pendingJoinTarget = null;
             _steamJoinHost = 0UL;
             if (_menuUI != null) _menuUI.ConfirmWorldJoin = false;

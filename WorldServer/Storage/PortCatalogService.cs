@@ -82,6 +82,8 @@ namespace SailwindCoop.WorldServer
 
         public IReadOnlyList<PortCatalogEntry> GetVanillaPorts() => WorldPortCatalog.Ports;
 
+        internal bool HasPortOverride(int portIndex) => _customPorts.ContainsKey(portIndex);
+
         public bool TryGetPort(int portIndex, out PortCatalogEntry entry)
         {
             if (_customPorts.TryGetValue(portIndex, out CustomPortRegistration custom))

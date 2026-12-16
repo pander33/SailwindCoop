@@ -28,6 +28,54 @@ internal static partial class Program
             142, 143, out _, out dedicated, out _) && dedicated,
             "a Dedicated tag must not fall through to Classic when its endpoint is malformed");
 
+        WithRuntimeAssembly(asm =>
+        {
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            // Exercise the real transport-independent gate, without opening Steam or LAN sockets.
+            var netType = asm.GetType("SailwindCoop.Net.CoopNet", true);
+            var gateway = asm.GetType("SailwindCoop.Sync.SessionGateway", true);
+            var tunnel = netType.GetField("_tunnel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            foreach (bool steam in new[] { false, true })
+            {
+                var net = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(netType);
+                if (steam) tunnel.SetValue(net, System.Runtime.Serialization.FormatterServices.GetUninitializedObject(tunnel.FieldType));
+                void Set(string property, string value)
+                {
+                    var p = netType.GetProperty(property);
+                    p.SetValue(net, System.Enum.Parse(p.PropertyType, value));
+                }
+                bool Gate(string name) => (bool)gateway.GetMethod(name).Invoke(null, new[] { net });
+                Assert((bool)netType.GetProperty("OverSteam").GetValue(net) == steam, "wrong simulated transport");
+                Set("State", "Connected");
+                Set("Role", "Host");
+                Assert(Gate("IsP2PHost") && !Gate("IsP2PClientOrDedicated"), "Classic host must retain native boat recovery");
+                Set("Role", "Client");
+                Assert(!Gate("IsP2PHost") && Gate("IsP2PClientOrDedicated"), "Classic guest must not recover host vessel locally");
+                Set("State", "Handshaking");
+                Assert(!Gate("IsGameplayConnected") && !Gate("IsP2PClientOrDedicated"), "Classic reconnect must wait for gameplay");
+            }
+            var recovery = asm.GetType("SailwindCoop.Sync.RecoveryPatches", true);
+            var pending = recovery.GetField("_pendingDedicatedRequestId", Hidden);
+            var resolved = recovery.GetField("_dedicatedBoatResolved", Hidden);
+            var notify = recovery.GetMethod("NotifyDedicatedRecoveryResolved", Hidden);
+            pending.SetValue(null, 37u);
+            foreach (uint other in new[] { 0u, 36u, 0x80000025u })
+                notify.Invoke(null, new object[] { other });
+            Assert(!(bool)resolved.GetValue(null) && (uint)pending.GetValue(null) == 37u,
+                "broadcast, unrelated or admin receipt completed a pending player recovery");
+            notify.Invoke(null, new object[] { 37u });
+            Assert((bool)resolved.GetValue(null) && (uint)pending.GetValue(null) == 0u,
+                "only our receipt should consume the outstanding recovery");
+            var sessionType = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+            var session = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(sessionType);
+            var rosterProperty = sessionType.GetProperty("LatestCrewRoster");
+            var roster = System.Activator.CreateInstance(rosterProperty.PropertyType);
+            roster.GetType().GetField("CrewBoatIndices").SetValue(roster, new ushort[] { 10, 1000 });
+            rosterProperty.SetValue(session, roster);
+            Assert((ushort)recovery.GetMethod("ResolveCandidateRecoveryBoatIndex", Hidden)
+                .Invoke(null, new[] { session }) == 0, "missing incident hull must not move either of two registered vessels");
+        });
+
         var history = new DedicatedAdminReplyHistory();
         Assert(history.TryBeginCommand(2f, pause: true) && history.CommandPending &&
             history.CommandStatus(3f, true).StartsWith("Waiting"), "accepted pause requires a pending reply");
@@ -53,6 +101,15 @@ internal static partial class Program
             bool Calls(MethodDefinition m, string type, string name) =>
                 m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.DeclaringType.Name == type && r.Name == name);
 
+            Assert(Calls(Find("RecoveryPatches", "get_Client"), "SessionGateway", "IsP2PClientOrDedicated") &&
+                Calls(Find("RecoveryPatches", "get_HostWithCrew"), "SessionGateway", "IsP2PHost") &&
+                Calls(Find("RecoveryPatches", "get_InSession"), "SessionGateway", "IsGameplayConnected") &&
+                Calls(Find("BoatTeleport", "TickTargetBoat"), "BoatTeleport", "JoinReadyDeck") &&
+                Calls(Find("PlayerSync", "SendLocalPose"), "BoatTeleport", "get_JoiningCrewVessel") &&
+                Calls(Find("DebugPanel", "RequestAdminTeleport"), "LocalEmbark", "Hull") &&
+                !Calls(Find("DebugPanel", "RequestAdminTeleport"), "RecoveryPatches", "DebugPrepareTeleport") &&
+                Calls(Find("DebugPanel", "CompleteAdminTeleport"), "RecoveryPatches", "DebugPrepareTeleport"),
+                "Classic host/guest recovery separation and confirmed-only Dedicated join/teleport wiring");
             Assert(Calls(Find("CoopMenuUI", "JoinFriend"), "CoopMenuUI", "TryResolveSteamFriend") &&
                 Calls(Find("CoopMenuUI", "TryResolveSteamFriend"), "SteamJoinLink", "TryResolveFriend"),
                 "the shared action must check compatibility, not just the rendered button");

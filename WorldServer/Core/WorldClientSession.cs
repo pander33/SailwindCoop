@@ -39,6 +39,7 @@ namespace SailwindCoop.WorldServer
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
         public uint LastWalletDeltaSeq;
+        internal bool SupportsVanillaExchange;
         internal ushort RequestedRosterBoat;
         internal long NextVesselRosterRequestMs;
         public uint LastOnsenRequestId;
@@ -61,8 +62,14 @@ namespace SailwindCoop.WorldServer
         public string EoMarketSettings = "";
         public bool SupportsStampedNpcBoats;
         public bool SupportsDeckHandoverFence;
+        public bool SupportsBubbleModProducers;
+        public bool SupportsPreparedMissionDelivery;
+        internal bool SupportsCrewPreparedMissionDelivery;
+        internal bool SurveyedMissionScene102;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
+        public Guid PendingTeleportVesselId;
+        public Vector3 PendingTeleportSourcePos;
         public ushort PendingTeleportTargetBoatIndex;
         public long PendingTeleportGuardUntilMs;
         public bool DegradedHost;
@@ -72,6 +79,9 @@ namespace SailwindCoop.WorldServer
         public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
         public bool InitialModBaselinesSent;
         public long SkipRepOverwriteUntilWallMs;
+        internal bool SupportsPreparedMissionReputationFence;
+        internal ulong RequiredReputationGeneration;
+        internal long NextReputationProjectionWallMs;
         public long LastCharStateLogicMs = -60000L;
         public long LastRepSyncLogicMs = -60000L;
         public byte SleepPresenceFlags;

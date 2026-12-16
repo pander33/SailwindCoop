@@ -210,6 +210,7 @@ namespace SailwindCoop.Sync
             _scaledSinceSend = _realSinceSend = 0f;
 
             if (Crest != null) Crest.Capture(msg);
+            else msg.ResetCrestSample();
 
             var ded = coopInst != null ? coopInst.Dedicated : null;
             if (IsDedicatedLeader() && ded != null && ded.IsConnected)

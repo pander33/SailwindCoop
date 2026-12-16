@@ -442,9 +442,9 @@ namespace SailwindCoop.Net
 
         public static void PublishDedicated(string host, int port, bool open)
         {
-            string connect = open && !string.IsNullOrWhiteSpace(host) && port > 0 && port <= 65535
-                ? SteamJoinLink.FormatServer(host, port)
-                : "";
+            string connect = "";
+            if (open && port > 0 && port <= 65535)
+                SteamJoinLink.TryFormatServer(host, port, out connect, out _);
             _dedicatedPresence.Invalidate();
             SetDedicatedPresence(connect);
         }

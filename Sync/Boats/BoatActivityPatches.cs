@@ -116,7 +116,7 @@ namespace SailwindCoop.Sync
                 Transform root = horizon.transform.parent != null ? horizon.transform.parent : horizon.transform;
                 if (TryResolveBoatIndex(root, out ushort boatIndex))
                 {
-                    if (hasBubble && runtime.Authority.SimulatesBoat(boatIndex))
+                    if (hasBubble && (runtime.Authority.SimulatesBoat(boatIndex) || runtime.Teleport?.WakingForJoin(boatIndex) == true))
                     {
                         newState = true;
                         return;
@@ -147,7 +147,7 @@ namespace SailwindCoop.Sync
                 }
 
                 Transform root = __instance.transform.parent != null ? __instance.transform.parent : __instance.transform;
-                if (TryResolveBoatIndex(root, out ushort boatIndex) && runtime.Authority.SimulatesBoat(boatIndex))
+                if (TryResolveBoatIndex(root, out ushort boatIndex) && (runtime.Authority.SimulatesBoat(boatIndex) || runtime.Teleport?.WakingForJoin(boatIndex) == true))
                     __instance.closeToPlayer = true;
             }
             catch (Exception e)

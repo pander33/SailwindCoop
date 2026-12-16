@@ -4,12 +4,35 @@ namespace SailwindCoop.Sync
 {
     internal static class DedicatedItemPolicy
     {
+        // Allow network rounding, but not a nearby parallel plane or a reversed
+        // normal. Absolute quaternion dot accepts equivalent q and -q.
+        internal static bool WallProxyAligned(float distanceSq, float rotationDot)
+            => distanceSq >= 0f && distanceSq <= 0.035f * 0.035f &&
+               System.Math.Abs(rotationDot) >= 0.999f && System.Math.Abs(rotationDot) <= 1.001f;
+
+        internal static bool WallContactMatches(float distanceSq, float normalDot)
+            => distanceSq >= 0f && distanceSq <= 0.035f * 0.035f &&
+               normalDot >= 0.985f && normalDot <= 1.001f;
+
         internal static bool CanControlUnassigned(bool dedicated, bool legacyControl)
             => !dedicated && legacyControl;
 
         internal static bool Superseded(ClientItemLedger ledger, uint id, uint revision, uint tracked)
             => (ledger != null && ledger.TryGet(id, out var state) &&
                 (state.IsTombstone || state.Revision > revision)) || tracked > System.Math.Max(1u, revision);
+
+        // A live object is not proof that its authoritative spatial parent has
+        // loaded. Retry only the exact frozen instance, never an id reused by a
+        // replacement, an accepted live state or an intervening local pickup.
+        internal static bool MayRetryPlacement(object expected, object current, int prefab, int currentPrefab,
+            bool claimed, bool acceptedState)
+            => expected != null && ReferenceEquals(expected, current) && prefab == currentPrefab &&
+               !claimed && !acceptedState;
+
+        // BoatLocalItems owns only the rows actually present in its native cache.
+        // Reserve an absent id once for this manifest (including duplicate rows).
+        internal static bool ReserveColdDeckSpawn(HashSet<int> represented, int id, bool live, bool unavailable)
+            => id > 0 && !live && !unavailable && represented.Add(id);
 
         // Dedicated WalletState is not correlated with the trade GUID. Even an optimistic
         // same-session balance may already have been replaced by the server snapshot.

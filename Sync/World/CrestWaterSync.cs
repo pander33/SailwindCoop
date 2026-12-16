@@ -338,13 +338,13 @@ namespace SailwindCoop.Sync
         /// <summary>Хост: снять время океана и состояние волнового цикла в снапшот.</summary>
         public void Capture(Net.EnvStateMsg msg)
         {
+            msg.ResetCrestSample();
             try
             {
                 var ocean = OceanRenderer.Instance;
                 var updater = Updater();
                 if (ocean == null || updater == null) return;
 
-                msg.HasCrest = true;
                 msg.CrestOceanTime = ocean.CurrentTime;
                 msg.CrestCurrentMult = GetCurrentMult(updater);
                 msg.CrestWavesUp = (byte)Mathf.Clamp(GetWavesUp(updater), 0, 1);
@@ -353,10 +353,12 @@ namespace SailwindCoop.Sync
                 msg.CrestWindWavesWeight = windWaves != null ? windWaves._weight : 0f;
                 msg.CrestDistanceToLand = GameState.distanceToLand;
                 msg.CrestEyesClosed = GameState.eyesFullyClosed;
+                if (msg.CrestInputsFinite()) msg.HasCrest = true;
+                else msg.ResetCrestSample();
             }
             catch (Exception e)
             {
-                msg.HasCrest = false;
+                msg.ResetCrestSample();
                 Plugin.Logger.ReportError("[CrestWaterSync] Could not capture Crest state",
                                           e.Message, ref _wavesReport);
             }

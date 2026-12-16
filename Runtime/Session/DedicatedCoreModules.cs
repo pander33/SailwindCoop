@@ -79,7 +79,7 @@ namespace SailwindCoop.Runtime
             {
                 var freeze = (VesselHandoverFreezeMsg)msg;
                 SailwindCoop.ModApi.ModApiRuntime.OnBeforeHandoverFreeze(freeze.BoatIndices);
-                _session.Handovers.OnFreeze(freeze, _session.ServerTick, _session.Send);
+                _session.Handovers.OnFreeze(freeze, _session.CurrentStreamTick, _session.Send);
             });
             router.Register(MsgType.VesselHandoverSnapshot, (msg, _) =>
                 _session.Handovers.OnSnapshot((VesselHandoverSnapshotMsg)msg, _session.Send));
@@ -88,7 +88,7 @@ namespace SailwindCoop.Runtime
         }
 
         public override void OnFrameTick(float dt)
-            => _session.Handovers.Tick(dt, _session.ServerTick);
+            => _session.Handovers.Tick(dt, _session.CurrentStreamTick);
 
         public override void OnTeardown()
             => _session.Handovers.Clear();
@@ -106,7 +106,8 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.BubbleAssign, (msg, _) =>
             {
                 var assign = (BubbleAssignMsg)msg;
-                if (_session.SupportsDeckHandoverFence != (assign.PendingHandoverBoatIndices != null)) return;
+                if (_session.SupportsDeckHandoverFence != (assign.PendingHandoverBoatIndices != null) ||
+                    _session.SupportsBubbleModProducers != assign.ProducerFeatures.HasValue) return;
                 var authority = _session.AuthorityInternal;
                 uint oldBubble = authority.ActiveBubbleId, oldEpoch = authority.ActiveBubbleEpoch, oldLeader = authority.LeaderNetId;
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
@@ -163,7 +164,7 @@ namespace SailwindCoop.Runtime
         public override void OnFrameTick(float dt)
         {
             if (_session.State == DedicatedClientState.Playing)
-                _session.Bubbles.Tick(dt, _session.ServerTick, _session.Send);
+                _session.Bubbles.Tick(dt, _session.CurrentStreamTick, _session.Send);
         }
 
         public override void OnTeardown()

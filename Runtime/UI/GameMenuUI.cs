@@ -1344,7 +1344,14 @@ namespace SailwindCoop.Runtime
             }
             else
 #endif
-            if (_window.ViewConfirmWorldJoin)
+            if (_window.ViewHostedSlotChoice)
+            {
+                body = CoopBehaviour.HostedSlotChoiceText;
+                rows.Add(new Entry("Replace from current slot", _coop.ReplaceHostedSlot));
+                rows.Add(new Entry("Cancel", _coop.CancelWorldJoin));
+                primary = new Entry("Resume hosted world", ConfirmWorldJoin);
+            }
+            else if (_window.ViewConfirmWorldJoin)
             {
                 body = (_window.ViewLeavesHostCopy ? "Leave this host's world and join " : "Save this world and join ") +
                        _coop.JoinDestination + "?" +
@@ -1762,13 +1769,13 @@ namespace SailwindCoop.Runtime
                     ? boat.VesselName
                     : WorldServer.WorldServerHost.DescribeBoatSceneIndex(boat.PrefabIndex);
                 BoatCrewOwnerDto b = boat;
-                if (roster.AllowCrewVesselTeleport)
+                if (roster.AllowCrewVesselTeleport && (isSingleMode || !b.PrivateControls || b.IsPersonalOwner))
                 {
                     string hintSuffix = !string.IsNullOrEmpty(b.LocationHint) ? " (" + b.LocationHint + ")" : "";
                     allEntries.Add(new Entry("Join #" + b.BoatIndex + " " + disp + hintSuffix, () =>
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = b.VesselId });
-                        _window.Status = "Jumping to vessel #" + b.BoatIndex;
+                        _window.Status = "Requested join to vessel #" + b.BoatIndex;
                         ClosePage();
                         Invoke("SettingsToGame");
                     }));

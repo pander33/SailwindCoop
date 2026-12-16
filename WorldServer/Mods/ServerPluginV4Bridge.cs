@@ -1139,7 +1139,7 @@ namespace SailwindCoop.WorldServer
             {
                 _ctx.Require(PluginPermission.Moderation, nameof(UnbanPlayer));
                 reply = _host.ModerationService.ExecuteModerationCommand("unban " + (identifier ?? "").Trim());
-                return reply != null && !reply.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase) && !reply.StartsWith("Missing", StringComparison.OrdinalIgnoreCase);
+                return reply != null && reply.StartsWith("Unbanned identifier ", StringComparison.Ordinal);
             }
 
             public bool SetWhitelisted(string identifier, bool whitelisted, out string reply)
@@ -1147,7 +1147,7 @@ namespace SailwindCoop.WorldServer
                 _ctx.Require(PluginPermission.Moderation, nameof(SetWhitelisted));
                 string cmd = (whitelisted ? "whitelist add " : "whitelist remove ") + (identifier ?? "").Trim();
                 reply = _host.ModerationService.ExecuteModerationCommand(cmd);
-                return reply != null && !reply.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase) && !reply.StartsWith("Missing", StringComparison.OrdinalIgnoreCase);
+                return reply != null && reply.StartsWith(whitelisted ? "Added to whitelist: " : "Removed from whitelist: ", StringComparison.Ordinal);
             }
 
             public bool SetAdmin(string identifier, bool isAdmin, out string reply)
@@ -1155,7 +1155,7 @@ namespace SailwindCoop.WorldServer
                 _ctx.Require(PluginPermission.Moderation, nameof(SetAdmin));
                 string cmd = (isAdmin ? "op " : "deop ") + (identifier ?? "").Trim();
                 reply = _host.ModerationService.ExecuteModerationCommand(cmd);
-                return reply != null && !reply.StartsWith("Unknown", StringComparison.OrdinalIgnoreCase) && !reply.StartsWith("Missing", StringComparison.OrdinalIgnoreCase);
+                return reply != null && reply.StartsWith(isAdmin ? "Granted admin to " : "Revoked admin from ", StringComparison.Ordinal);
             }
 
             public string ExecuteAdminCommand(string commandLine)

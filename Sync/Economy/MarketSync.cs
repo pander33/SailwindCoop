@@ -161,6 +161,7 @@ namespace SailwindCoop.Sync
         private const float PendingTimeoutSecs = 10f;
         private readonly PeerView _dedicatedView = new PeerView();
         private ulong _dedicatedMarketRevision;
+        internal ulong ExchangeRevision => _dedicatedMarketRevision;
         private float _pendingSince = -1f;
 
         private readonly Dictionary<short, MarketQuotesMsg>[] _sentQuotes = {
@@ -315,13 +316,15 @@ namespace SailwindCoop.Sync
                         _livePorts.Add(new MarketPort { Port = (short)port, Bonus = vanilla ? float.NaN : EconomyOverhaulCompat.MarketBonus(port), Supply = m.currentSupply });
                 }
                 _portBuffer.Clear();
+                bool retryVanillaSeed = vanilla && UsesVanillaWarehouseStockFence;
                 foreach (var port in _livePorts)
                 {
-                    // An offered snapshot is not a receipt. A pre-midnight rejection
-                    // must not suppress the remaining stock on the next attempt.
-                    if (!vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)
+                    // The initial vanilla seed cannot depend on a trade. A sent
+                    // offer is not an ACK: retry missing ports on each scan.
+                    if ((retryVanillaSeed && !_hostPorts.ContainsKey(port.Port)) ||
+                        (!vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)
                             ? !MatchesAcknowledgedPort(port)
-                            : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus))
+                            : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus)))
                         _portBuffer.Add(port);
                 }
                 // EO will not roll back a settled day. Let that newer day reach the server
@@ -560,6 +563,17 @@ namespace SailwindCoop.Sync
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)) return true;
             if (market == null || market.currentSupply == null) return false;
             return IsLiveStock(market.GetPortIndex(), market);
+        }
+
+        internal static bool UsesVanillaWarehouseStockFence => SessionGateway.IsDedicatedPlaying &&
+            SessionGateway.SupportsVanillaWarehouseStockFence && !EconomyOverhaulCompat.Present && !BetterTradeBookCompat.Present;
+
+        internal bool HasPaintedVanillaWarehouseStock(IslandMarket market, int good)
+        {
+            if (market == null || good < 0) return false;
+            int port = market.GetPortIndex();
+            return _hostPorts.TryGetValue(port, out var saved) && IsLiveStock(port, market) &&
+                good < saved.Supply.Length && !float.IsNaN(saved.Supply[good]) && !float.IsInfinity(saved.Supply[good]);
         }
 
         // Ordinary EO purchases still use Unity's native book. Do not let it

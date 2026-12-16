@@ -1,6 +1,7 @@
 using System;
 using System.Reflection;
 using HarmonyLib;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
@@ -12,6 +13,8 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class MarketPatches
     {
+        internal static bool ExchangeReady { get; private set; }
+
         public static void Apply(Harmony harmony)
         {
             int ok = 0, total = 0;
@@ -23,6 +26,10 @@ namespace SailwindCoop.Sync
 
             total++; if (TryTradeWrap(harmony, typeof(EconomyUI), "BuyGood", Type.EmptyTypes)) ok++;
             total++; if (TryTradeWrap(harmony, typeof(EconomyUI), "SellGood", Type.EmptyTypes)) ok++;
+            total++;
+            ExchangeReady = TryPrefix(harmony, typeof(CurrencyExchangeUI), "ConfirmExchange", Type.EmptyTypes, nameof(ConfirmVanillaExchange));
+            if (ExchangeReady) ok++;
+            else TryPrefix(harmony, typeof(CurrencyExchangeUI), "ConfirmExchange", Type.EmptyTypes, nameof(BlockUnsupportedExchange));
             total++; if (TryTradeWrap(harmony, typeof(CurrencyExchangeUI), "ConfirmExchange", Type.EmptyTypes)) ok++;
             total++; if (TryTradeWrap(harmony, typeof(Shopkeeper), "TryToSellItem", new[] { typeof(ShipItem) })) ok++;
             total++; if (TryPrefix(harmony, typeof(Shopkeeper), "TryToBuyItem", new[] { typeof(ShipItem) }, nameof(AllowItemSale))) ok++;
@@ -73,6 +80,71 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[MarketPatches] " + type.Name + "." + methodName + ": " + e.Message);
                 return false;
             }
+        }
+
+        // A game update may rename one of the private fields injected below.
+        // Never allow that to silently fall back to two independent wallet deltas.
+        private static bool BlockUnsupportedExchange()
+        {
+            if (Runtime.CoopBehaviour.Instance?.IsDedicatedWorldContext != true || EconomyOverhaulCompat.Present)
+                return true;
+            NotificationUi.instance?.ShowNotification("Currency exchange is unavailable for this game build.");
+            return false;
+        }
+
+        private static bool ConfirmVanillaExchange(CurrencyExchangeUI __instance,
+            int ___transactionLimit, int ___currentSellCurrency, int ___currentBuyCurrency,
+            ref int ___currentSellAmount, ref int ___currentBuyAmount, float ___currentExchangeRate)
+        {
+            var coop = Runtime.CoopBehaviour.Instance;
+            if (coop == null || !coop.IsDedicatedWorldContext) return true;
+            try
+            {
+                // EO replaces ConfirmExchange with its own FxBooth. Never submit its quotes as vanilla.
+                if (EconomyOverhaulCompat.Present) return true;
+                if (InteractionContext.Suppressed || !__instance.uiActive || __instance != CurrencyExchangeUI.instance ||
+                    ___currentSellCurrency == ___currentBuyCurrency) return false;
+                var session = coop.Dedicated;
+                if (!coop.IsDedicatedPlaying || !session.SupportsVanillaExchange)
+                {
+                    NotificationUi.instance?.ShowNotification("Currency exchange needs an updated, connected server.");
+                    return false;
+                }
+                var wallet = WalletSync.Instance;
+                var markets = MarketSync.Instance;
+                var fx = CurrencyMarket.instance;
+                if (wallet == null || markets == null || fx == null || ___transactionLimit != VanillaExchange.Limit ||
+                    fx.changeFactor != VanillaExchange.ChangeFactor || fx.GetExchangeFee() != VanillaExchange.Fee ||
+                    ___currentSellCurrency < 0 || ___currentSellCurrency > 3 || ___currentBuyCurrency < 0 ||
+                    ___currentBuyCurrency > 3 || wallet.Shared && (session.LatestCrewRoster?.CrewId ?? Guid.Empty) == Guid.Empty)
+                {
+                    NotificationUi.instance?.ShowNotification("Currency exchange waiting for a matching wallet and market.");
+                    return false;
+                }
+                var trade = new VanillaExchange
+                {
+                    Id = Guid.NewGuid(), Treasury = wallet.Shared ? session.LatestCrewRoster.CrewId : Guid.Empty,
+                    Revision = markets.ExchangeRevision, Rate = ___currentExchangeRate,
+                    Sell = (byte)___currentSellCurrency, Buy = (byte)___currentBuyCurrency,
+                    Cost = ___currentSellAmount, Amount = ___currentBuyAmount
+                };
+                if (!trade.Valid || trade.Rate != fx.GetExchangeRate(trade.Sell, trade.Buy, true))
+                {
+                    NotificationUi.instance?.ShowNotification("Select positive amounts at the current exchange rate.");
+                    return false;
+                }
+                if (session.SubmitExchange(trade))
+                {
+                    ___currentSellAmount = ___currentBuyAmount = 0;
+                    __instance.RefreshUI();
+                }
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger.LogWarning("[Exchange] Confirmation: " + ex.Message);
+                NotificationUi.instance?.ShowNotification("Currency exchange unavailable. Check your balance.");
+            }
+            return false;
         }
 
         private static bool AllowItemSale(ShipItem __0)

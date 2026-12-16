@@ -567,8 +567,11 @@ internal static class FastReconnectTests
                 "DebugPanel.SpawnItem must allow dedicated admins regardless of bubble leader and notify ItemSync");
             Assert(Calls(Method(debugPanel, "AdvanceTime"), "SendAdminDebug") &&
                 Calls(Method(debugPanel, "ForceStorm"), "SendAdminDebug") &&
-                Calls(Method(debugPanel, "TeleportNearestPort"), "SendAdminDebug") &&
-                Calls(Method(debugPanel, "TeleportToIsland"), "SendAdminDebug") &&
+                Calls(Method(debugPanel, "TeleportNearestPort"), "RequestAdminTeleport") &&
+                Calls(Method(debugPanel, "TeleportToIsland"), "RequestAdminTeleport") &&
+                Calls(Method(debugPanel, "TeleportPlayerToPort"), "RequestAdminTeleport") &&
+                Calls(Method(debugPanel, "RequestAdminTeleport"), "SendAdminDebug") &&
+                Calls(Method(coop, "HandleVesselLifecycleState"), "CompleteAdminTeleport") &&
                 Calls(Method(debugPanel, "SendAdminDebug"), "TrySendDedicatedAdminCommand") &&
                 Calls(Method(dedicated, "HandleWorldAdminReply"), "ForceStormAtRealPosition"),
                 "DebugPanel world admin operations must run through the dedicated server admin channel");

@@ -14,6 +14,23 @@ namespace SailwindCoop.Sync
     /// </summary>
     internal static partial class EconomyOverhaulCompat
     {
+        // HarmonyX can run EO's Shopkeeper prefix even after another prefix
+        // cancels vanilla. Guard the actual transaction before EO pays or destroys.
+        // EO 1.2.4: Trade(Shopkeeper, ShipItem item, bool playerBuy).
+        private static bool AllowShopTrade(ShipItem __1, bool __2)
+        {
+            if (!AllowOutsideCargoPilot()) return false;
+            if (__2 || __1 == null) return true;
+            if (FinancedCargoSync.Instance?.Blocks(__1) == true)
+            {
+                Notify(FinancedText);
+                return false;
+            }
+            if (ItemOwnership.Allowed(__1)) return true;
+            Notify("This cargo belongs to another player.");
+            return false;
+        }
+
         private static FieldInfo _worldMarkets, _bonus, _eventsField;
         private static MethodInfo _marketData, _refresh, _award, _demandCheck, _fxEnsure, _fxSync;
         private static PropertyInfo _demandState;
@@ -88,7 +105,7 @@ namespace SailwindCoop.Sync
 
             // A client's trades. The trade book is measured in TradeBegin/TradeEnd.
             total++; if (members && Patch(harmony, "FxBooth", "Confirm", prefix: nameof(MarketFxBegin), finalizer: nameof(MarketFxEnd))) ok++;
-            total++; if (members && Patch(harmony, "FxShops", "Trade", prefix: nameof(AllowOutsideCargoPilot))) ok++;
+            total++; if (Patch(harmony, "FxShops", "Trade", prefix: nameof(AllowShopTrade))) ok++;
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToSellItem")) ok++;
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToBuyItem")) ok++;
 

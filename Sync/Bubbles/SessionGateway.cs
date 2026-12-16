@@ -258,13 +258,15 @@ namespace SailwindCoop.Sync
             IsP2PClientOrDedicated(net) || IsDedicatedCatchingUp;
 
         public static bool SupportsTradeBookQuotes => CoopBehaviour.Instance?.Dedicated?.SupportsTradeBookQuotes == true;
+        internal static bool SupportsVanillaWarehouseStockFence => CoopBehaviour.Instance?.Dedicated?.SupportsVanillaWarehouseStockFence == true;
 
         public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature)
         {
             if (feature == ModFeatures.None) return false;
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (ded != null && ded.IsActive)
-                return (ded.EffectiveModFeatures & feature) == feature;
+                return (BubbleAssignMsg.FilterRemoteFeatures(ded.EffectiveModFeatures,
+                    ded.SupportsBubbleModProducers, ded.Bubbles.ProducerFeatures) & feature) == feature;
             return net != null && net.State == LinkState.Connected && (net.HostModFeatures & feature) == feature;
         }
 

@@ -14,6 +14,7 @@ namespace SailwindCoop.Sync
             internal CoordFrame Frame;
             internal ushort Boat;
             internal int SpatialParent;
+            internal ShipItem Live;
         }
 
         private readonly DeferredBootstrapSpawns<DeferredBootstrapItem> _pendingDedicatedBootstrapSpawns =
@@ -91,21 +92,42 @@ namespace SailwindCoop.Sync
             return slot >= 100 ? slot - 100 : -1;
         }
 
-        private void DeferBootstrapSpawn(ItemRecord record, CoordFrame frame, ushort boat, int spatialParent)
+        private bool DeferBootstrapSpawn(ItemRecord record, CoordFrame frame, ushort boat, int spatialParent,
+            ShipItem live = null)
         {
             // Save resolved ancestry, not the whole bootstrap: the retry may contain
             // only a nested item, with neither its parent nor the vessel manifest.
             if (_pendingDedicatedBootstrapSpawns.Enqueue((int)record.ItemId, new DeferredBootstrapItem
-                { Record = record, Frame = frame, Boat = boat, SpatialParent = spatialParent }) ||
-                _bootstrapOverflowReported) return;
+                { Record = record, Frame = frame, Boat = boat, SpatialParent = spatialParent, Live = live })) return true;
+            if (!_bootstrapOverflowReported)
+                Plugin.Logger.LogWarning("[ItemSync] Deferred bootstrap queue full; additional items need a fresh manifest.");
             _bootstrapOverflowReported = true;
-            Plugin.Logger.LogWarning("[ItemSync] Deferred bootstrap queue full; additional items need a fresh manifest.");
+            return false;
+        }
+
+        private bool PlacementPending(ItemEntry entry)
+        {
+            return entry != null && _pendingDedicatedBootstrapSpawns.Count != 0 &&
+                _pendingDedicatedBootstrapSpawns.TryGet(entry.InstanceId, out var pending) &&
+                !ReferenceEquals(pending.Live, null) && ReferenceEquals(pending.Live, entry.Item);
+        }
+
+        private void CancelDeferredPlacement(int id, DeferredBootstrapItem pending)
+        {
+            _pendingDedicatedBootstrapSpawns.Remove(id);
+            if (pending.Live == null || !_byInstanceId.TryGetValue(id, out var entry) ||
+                !ReferenceEquals(entry.Item, pending.Live) || _pendingBootstrapMemberships.TryGet(id, out _) ||
+                !_hiddenVisuals.ContainsKey(pending.Live)) return;
+            if (LocalHand(entry.Item) || entry.Item.held != null || InPersonalInventory(entry.Item))
+                RestoreHiddenVisualsOnly(entry.Item, restoreScale: false);
+            else if (!_tombstones.Contains(id) && !_serverBeltIds.Contains(id))
+                FinishBootstrapMembershipVisual(entry.Item, CrateIdOf(entry), CargoPortOf(entry.Item));
         }
 
         private ItemEntry TryMaterializeDeferredState(ItemStateMsg msg)
         {
             if (!_pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var pending) ||
-                pending.Record.PrefabIndex != msg.PrefabIndex || msg.Revision < pending.Record.ItemRevision ||
+                !ReferenceEquals(pending.Live, null) || pending.Record.PrefabIndex != msg.PrefabIndex || msg.Revision < pending.Record.ItemRevision ||
                 !CanReceiveSharedPrefab(msg.PrefabIndex) || !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId) ||
                 !BootstrapSpatialReady(msg.Frame, msg.BoatIndex, 0, out _)) return null;
             var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
@@ -131,11 +153,19 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool SupersededBootstrapSpawn(int id, ItemRecord record)
+        private bool SupersededBootstrapSpawn(int id, DeferredBootstrapItem deferred)
         {
-            if (_tombstones.Contains(id) || _localClaimed.Contains(id) || _serverBeltIds.Contains(id) ||
-                (_byInstanceId.TryGetValue(id, out var live) && live?.Item != null))
-                return true;
+            var record = deferred.Record;
+            if (_tombstones.Contains(id) || _localClaimed.Contains(id) || _serverBeltIds.Contains(id)) return true;
+            _byInstanceId.TryGetValue(id, out var live);
+            if (ReferenceEquals(deferred.Live, null))
+            {
+                if (live?.Item != null) return true;
+            }
+            else if (live?.Item == null ||
+                !DedicatedItemPolicy.MayRetryPlacement(deferred.Live, live.Item, record.PrefabIndex, live.PrefabIndex,
+                    LocalHand(live.Item) || live.Item.held != null || InPersonalInventory(live.Item) ||
+                    live.Gate.Pending, live.Gate.HasState)) return true;
             var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
             return DedicatedItemPolicy.Superseded(ledger, record.ItemId, record.ItemRevision, GetTrackedRevision(id));
         }
@@ -158,9 +188,9 @@ namespace SailwindCoop.Sync
                 if ((_restoringItems.TryGetValue(id, out var restoring) && restoring.Revision >= record.ItemRevision) ||
                     (_pendingSpawns.TryGetValue(id, out var spawning) && spawning.Revision >= record.ItemRevision) ||
                     (_pendingStates.TryGetValue(id, out var state) && state.Revision > record.ItemRevision)) continue;
-                if (SupersededBootstrapSpawn(id, record))
+                if (SupersededBootstrapSpawn(id, deferred))
                 {
-                    queue.Remove(id);
+                    CancelDeferredPlacement(id, deferred);
                     continue;
                 }
                 // Restore the container first, even when it and its contents were

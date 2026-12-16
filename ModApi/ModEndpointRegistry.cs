@@ -22,13 +22,12 @@ namespace SailwindCoop.ModApi
         private readonly Dictionary<uint, Guid> _peerPlayerIdByNetId = new Dictionary<uint, Guid>();
         private readonly Dictionary<uint, string> _peerNameByNetId = new Dictionary<uint, string>();
         private bool _hasServerEndpointsAdvertisement;
+        private bool _dedicatedSession;
 
         public void ResetForDedicatedHandshake(NegotiatedModApiEntry[] effectiveModApis, uint localNetId, Guid localPlayerId)
         {
-            _negotiatedServerEndpoints.Clear();
-            _advertisedServerEndpoints.Clear();
-            _hasServerEndpointsAdvertisement = false;
-            _serverBerths.Clear();
+            Clear();
+            _dedicatedSession = true;
 
             if (effectiveModApis != null)
             {
@@ -131,7 +130,8 @@ namespace SailwindCoop.ModApi
         public bool IsPeerCompatible(uint modId, ushort schemaVersion, uint peerNetId)
         {
             if (peerNetId == 0u) return false;
-            if (peerNetId == 1u)
+            // Classic's host is an ordinary mod peer; Dedicated/Embedded reserve 1 for the server.
+            if (peerNetId == 1u && _dedicatedSession)
             {
                 if (_hasServerEndpointsAdvertisement)
                     return _advertisedServerEndpoints.TryGetValue(modId, out ushort advSchema) && advSchema == schemaVersion;
@@ -206,6 +206,7 @@ namespace SailwindCoop.ModApi
 
         public void Clear()
         {
+            _dedicatedSession = false;
             _peerModSchemasByNetId.Clear();
             _negotiatedServerEndpoints.Clear();
             _advertisedServerEndpoints.Clear();

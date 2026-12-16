@@ -30,6 +30,11 @@ namespace SailwindCoop.Sync
         public bool TryGet(uint itemId, out ClientItemLedgerEntry entry)
             => _entries.TryGetValue(itemId, out entry);
 
+        internal bool IsUnchangedColdBeltBaseline(uint itemId, uint revision)
+            => revision != 0u && _entries.TryGetValue(itemId, out var entry) &&
+               entry.IsBaseline && !entry.IsTombstone && entry.Revision == revision &&
+               entry.BoatIndex == 0 && entry.ParentItemId == 0;
+
         public bool IsTombstoned(uint itemId)
             => _entries.TryGetValue(itemId, out ClientItemLedgerEntry e) && e.IsTombstone;
 

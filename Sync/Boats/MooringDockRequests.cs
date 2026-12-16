@@ -10,11 +10,6 @@ namespace SailwindCoop.Sync
     public sealed partial class MooringSync
     {
         private sealed class DeferredDock { internal MooringRequestMsg Request; internal uint Actor; }
-        private sealed class PendingHandoverMooring
-        {
-            internal MooringLinkDto Link;
-            internal int RetriesRemaining;
-        }
         private sealed class PendingThrow
         {
             internal PickupableBoatMooringRope Rope;
@@ -26,10 +21,17 @@ namespace SailwindCoop.Sync
             internal bool DeferredDrop;
         }
         private const float DockRetrySeconds = 1f, ThrowVisualSeconds = 0.85f;
-        private const int MaxHandoverDockRetries = 20;
         private readonly Dictionary<ushort, DeferredDock> _dockRequests = new Dictionary<ushort, DeferredDock>();
         private readonly List<KeyValuePair<ushort, DeferredDock>> _dockRetryScratch = new List<KeyValuePair<ushort, DeferredDock>>();
-        private readonly Dictionary<ushort, PendingHandoverMooring> _pendingHandoverMoorings = new Dictionary<ushort, PendingHandoverMooring>();
+        private readonly Dictionary<ushort, MooringRecovery> _recoveries = new Dictionary<ushort, MooringRecovery>();
+        private readonly MooringRecovery _pendingHandoverMoorings;
+
+        private MooringRecovery RecoveryFor(ushort boat)
+        {
+            if (!_recoveries.TryGetValue(boat, out var recovery))
+                _recoveries.Add(boat, recovery = new MooringRecovery());
+            return recovery;
+        }
         private readonly List<ushort> _handoverRetryScratch = new List<ushort>();
         private readonly Dictionary<ushort, PendingThrow> _pendingThrows = new Dictionary<ushort, PendingThrow>();
         private readonly List<ushort> _pendingThrowDone = new List<ushort>();
@@ -117,6 +119,7 @@ namespace SailwindCoop.Sync
                 if (FindDock(msg.DockId, msg.DockReal) == null) continue;
                 if (!Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in deferred request", applyMoorLength: false, dockId: msg.DockId)) continue;
                 _dockRequests.Remove(pair.Key);
+                CancelHandoverRetry(msg.Index);
                 SendRopeState(msg.Index, pair.Value.Actor, msg.RequestId);
             }
             _dockRetryScratch.Clear();
@@ -233,18 +236,8 @@ namespace SailwindCoop.Sync
 
         internal void CollectPendingHandoverMoorings(ushort boatIndex, List<MooringLinkDto> dest)
         {
-            if (dest == null) return;
-            if (_fleet != null)
-            {
-                var c = _fleet.Get(boatIndex);
-                if (c != null) c.CollectPendingHandoverMoorings(boatIndex, dest);
-                return;
-            }
-            if (boatIndex != _boatId || _pendingHandoverMoorings.Count == 0) return;
-            foreach (var kv in _pendingHandoverMoorings)
-            {
-                if (kv.Value?.Link != null) dest.Add(kv.Value.Link);
-            }
+            if (dest != null && _recoveries.TryGetValue(boatIndex, out var ledger))
+                ledger.MergeInto(dest);
         }
 
         internal bool HasPendingInitialOrHandoverMooring(ushort boatIndex)
@@ -275,6 +268,7 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (boatIndex != _boatId || !SessionGateway.SimulatesBoat(_net, boatIndex)) return;
+            _kinematicHoldDeadline = 0f;
             _pendingBerthPose = berthPose;
             if (TryAttachStarterDockMoorings(boat != null ? boat : _boundBoat))
             {
@@ -450,10 +444,13 @@ namespace SailwindCoop.Sync
                 return;
             }
             float now = Time.unscaledTime;
-            if (_kinematicHoldDeadline <= 0f) _kinematicHoldDeadline = now + 4.5f;
+            // Never re-freeze a boat every 4.5 seconds while a distant target streams in.
+            if (_kinematicHoldDeadline < 0f) return;
+            if (_kinematicHoldDeadline == 0f) _kinematicHoldDeadline = now + 4.5f;
             if (now >= _kinematicHoldDeadline)
             {
                 ReleaseMooringKinematicHold();
+                if (!_heldKinematicForMooring) _kinematicHoldDeadline = -1f;
                 return;
             }
             Rigidbody rb = BoatSync.FindBody(_boundBoat);
@@ -509,12 +506,13 @@ namespace SailwindCoop.Sync
                     c = _fleet.Get(boatIndex);
                 }
                 if (c != null) c.ApplyHandoverMoorings(boatIndex, moorings);
-                else Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings skipped: no context for boat=" + boatIndex);
+                else RecoveryFor(boatIndex).Replace(moorings);
                 return;
             }
             if (boatIndex != _boatId) return;
-            _pendingHandoverMoorings.Clear();
-            _nextHandoverRetry = 0f;
+            _pendingHandoverMoorings.Replace(moorings);
+            _kinematicHoldDeadline = 0f;
+            _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
             _dockRequests.Clear();
             _missingApplyDock.Clear();
             _remoteTargetLengthSq.Clear();
@@ -545,25 +543,12 @@ namespace SailwindCoop.Sync
                     if (rope == null) continue;
                     if (rope.held != null || HasPendingThrow(index))
                     {
-                        active[index] = true;
+                        CancelHandoverRetry(index);
                         continue;
                     }
 
                     GPButtonDockMooring dock = FindHandoverDock(entry, ref sceneDocks, rope, _boundBoat);
-                    if (dock != null)
-                    {
-                        ApplyHandoverLink(index, entry, rope, dock);
-                    }
-                    else
-                    {
-                        _pendingHandoverMoorings[index] = new PendingHandoverMooring
-                        {
-                            Link = entry,
-                            RetriesRemaining = MaxHandoverDockRetries,
-                        };
-                        if (_pendingHandoverMoorings.Count == 1)
-                            _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
-                    }
+                    if (dock != null) ApplyHandoverLink(index, entry, rope, dock);
                 }
             }
 
@@ -594,43 +579,42 @@ namespace SailwindCoop.Sync
         private void RetryHandoverMoorings()
         {
             if (_pendingHandoverMoorings.Count == 0 || !SessionGateway.IsConnected(_net)) return;
-            if (!SessionGateway.SimulatesBoat(_net, _boatId)) { _pendingHandoverMoorings.Clear(); return; }
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             if (Time.unscaledTime < _nextHandoverRetry) return;
-            _nextHandoverRetry = Time.unscaledTime + DockRetrySeconds;
+            // Back off expensive scene scans, not the saved link itself.
+            _nextHandoverRetry = Time.unscaledTime + _pendingHandoverMoorings.NextRetryDelay();
 
             var ropes = _bm != null ? _bm.ropes : null;
             if (ropes == null) { RefetchBoat(); ropes = _bm != null ? _bm.ropes : null; }
             if (ropes == null) return;
+            PopulateRopesFromMooringSet(_bm);
 
             _handoverRetryScratch.Clear();
-            foreach (var pair in _pendingHandoverMoorings) _handoverRetryScratch.Add(pair.Key);
+            _handoverRetryScratch.AddRange(_pendingHandoverMoorings.Keys);
             GPButtonDockMooring[] sceneDocks = null;
             for (int i = 0; i < _handoverRetryScratch.Count; i++)
             {
                 ushort idx = _handoverRetryScratch[i];
                 if (!_pendingHandoverMoorings.TryGetValue(idx, out var pending)) continue;
-                if (idx >= ropes.Length || ropes[idx] == null) { _pendingHandoverMoorings.Remove(idx); continue; }
+                if (idx >= ropes.Length || ropes[idx] == null) continue;
                 var rope = ropes[idx];
                 bool carryHeld = _carries.TryGetValue(idx * 2, out var carry) &&
                     (carry.Holder != 0 || (carry.Item != null && carry.Item.held != null));
-                if (rope.held != null || carryHeld || HasPendingThrow(idx) || rope.IsMoored())
+                if (rope.held != null || carryHeld || HasPendingThrow(idx))
                 {
                     _pendingHandoverMoorings.Remove(idx);
                     continue;
                 }
-                GPButtonDockMooring dock = FindHandoverDock(pending.Link, ref sceneDocks, rope, _boundBoat);
-                if (dock != null)
+                GPButtonDockMooring dock = FindHandoverDock(pending, ref sceneDocks, rope, _boundBoat);
+                if (dock == null) continue;
+                // The boat may have sailed away while waiting. Never yank it back
+                // with a short spring to a dock that streamed in much later.
+                if (TryGetRopeAnchorPos(rope, _boundBoat, out Vector3 anchor, out bool exact))
                 {
-                    _pendingHandoverMoorings.Remove(idx);
-                    ApplyHandoverLink(idx, pending.Link, rope, dock);
-                    continue;
+                    float reach = Mathf.Max(0f, pending.SpringLength) + (exact ? 6f : 22f);
+                    if ((dock.transform.position - anchor).sqrMagnitude > reach * reach) continue;
                 }
-                if (--pending.RetriesRemaining <= 0)
-                {
-                    _pendingHandoverMoorings.Remove(idx);
-                    Plugin.Logger.LogWarning("[MooringSync] ApplyHandoverMoorings timed out waiting for dock boat=" + _boatId +
-                        " rope #" + idx + " dockId=" + pending.Link.TargetDockId + " vessel=" + pending.Link.IsVesselTarget);
-                }
+                ApplyHandoverLink(idx, pending, rope, dock);
             }
             _handoverRetryScratch.Clear();
         }
@@ -680,6 +664,8 @@ namespace SailwindCoop.Sync
                 return;
             }
             finally { _applying = false; }
+            if (!rope.IsMoored() || DockFor(rope) != dock) return;
+            CancelHandoverRetry(index);
             Remember("handover Moor #" + index);
             SendRopeState(index);
         }
@@ -729,11 +715,6 @@ namespace SailwindCoop.Sync
                 if (hashMatch == null) hashMatch = d;
             }
             if (hashMatch != null) return hashMatch;
-            if (entry.TargetRealPos != Vector3.zero)
-            {
-                GPButtonDockMooring nearMatch = FindDockNear(entry.TargetRealPos, sceneDocks);
-                if (nearMatch != null) return nearMatch;
-            }
 
             bool hasAnchor = TryGetRopeAnchorPos(rope, boat, out Vector3 anchorPos, out bool exactAnchor);
             float maxSearchDist = hasAnchor
@@ -768,6 +749,9 @@ namespace SailwindCoop.Sync
                 if (quantMatch == null) quantMatch = d;
             }
             if (quantMatch != null) return quantMatch;
+            // Do not substitute a neighbouring bollard for a modern identified dock
+            // that may still be loading. Older saves have no recorded position.
+            if (entry.TargetRealPos != Vector3.zero) return null;
 
             if (!hasAnchor) return null;
             float tolerance = exactAnchor ? 5f : 20f;

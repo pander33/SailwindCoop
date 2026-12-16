@@ -17,6 +17,20 @@ namespace SailwindCoop.Net
         public int HookId, HookPrefab, ItemId, ItemPrefab;
         public MsgType Type => MsgType.HookAttachment;
 
+        // A tool has a global instance ID. BoatIndex identifies only anchors, not a tool's current deck.
+        internal bool SameTarget(HookAttachmentMsg other) => Kind == other.Kind &&
+            (Kind == HookAttachmentKind.Anchor ? BoatIndex == other.BoatIndex : ItemId == other.ItemId);
+
+        internal bool SameBond(HookAttachmentMsg other) => HookId == other.HookId &&
+            HookPrefab == other.HookPrefab && SameTarget(other) &&
+            (Kind == HookAttachmentKind.Anchor || ItemPrefab == other.ItemPrefab);
+
+        internal HookAttachmentMsg CopyBond(bool attached) => new HookAttachmentMsg
+        {
+            Kind = Kind, Attached = attached, BoatIndex = BoatIndex,
+            HookId = HookId, HookPrefab = HookPrefab, ItemId = ItemId, ItemPrefab = ItemPrefab,
+        };
+
         public void Serialize(NetDataWriter w)
         {
             w.Put((byte)Kind); w.Put(Attached); w.Put(BoatIndex);
@@ -896,6 +910,10 @@ namespace SailwindCoop.Net
         public float Rx, Ry, Rz, Rw = 1f;
 
         public MsgType Type => MsgType.EncounterState;
+
+        internal bool SameWreckage(EncounterStateMsg other) => Kind == EncounterSyncKind.WreckageSpawn &&
+            other.Kind == Kind && Flag == other.Flag && X == other.X && Y == other.Y && Z == other.Z &&
+            Rx == other.Rx && Ry == other.Ry && Rz == other.Rz && Rw == other.Rw;
 
         public void Serialize(NetDataWriter w)
         {

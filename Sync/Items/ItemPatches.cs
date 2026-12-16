@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Net;
 using UnityEngine;
@@ -12,6 +13,7 @@ namespace SailwindCoop.Sync
         internal static bool ClassicCarrierFenceReady { get; private set; }
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
         private static bool _authoritativeCarrierBaseReady;
+        private static bool _warehouseDestroyObserverReady, _nativeWarehouseSaleBound;
         internal static bool AuthoritativeCargoCarrierReady => _authoritativeCarrierBaseReady &&
             (!EconomyOverhaulCompat.Present || EconomyOverhaulCompat.ManagedCarrierTradeGuardReady);
         private static FieldInfo _fHeldItem;
@@ -55,7 +57,8 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(CrateInventory), "WithdrawItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateWithdraw));
             bool unsealFence = TryPatch(harmony, hooks, typeof(ShipItemCrate), "UnsealCrate", Type.EmptyTypes, prefixName: nameof(PreUnseal));
             bool destroyFence = TryPatch(harmony, hooks, typeof(ShipItem), "DestroyItem", Type.EmptyTypes,
-                prefixName: nameof(PreDestroy));
+                prefixName: nameof(PreDestroy), postfixName: nameof(PostWarehouseDestroy));
+            _warehouseDestroyObserverReady = destroyFence;
             ClassicCarrierFenceReady = pickupFence && nailFence && unsealFence && destroyFence;
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "ShowInventory", new[] { typeof(CrateInventory) }, prefixName: nameof(PreShowInventory));
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "RefreshButtons", Type.EmptyTypes,
@@ -74,11 +77,12 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "WithdrawItem", Type.EmptyTypes, prefixName: nameof(PreInventoryWithdraw), postfixName: nameof(PostInventoryWithdraw));
             TryPatch(harmony, hooks, typeof(IslandMarket), "SpawnGood", new[] { typeof(GameObject) },
                 prefixName: nameof(PreMarketSpawnGood), postfixName: nameof(PostMarketSpawnGood));
+            NativeCargoBuy.Install(harmony);
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "IsGoodValid", new[] { typeof(Good) }, postfixName: nameof(CheckWarehouseOwner));
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "OnTriggerEnter", new[] { typeof(Collider) }, postfixName: nameof(TrackWarehouseEnter));
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "OnTriggerExit", new[] { typeof(Collider) }, postfixName: nameof(TrackWarehouseExit));
             TryPatch(harmony, hooks, typeof(IslandMarketWarehouseArea), "SellGood", new[] { typeof(int) },
-                prefixName: nameof(PreWarehouseSellGood));
+                prefixName: nameof(PreWarehouseSellGood), transpilerName: nameof(BindNativeWarehouseSale));
             TryPatch(harmony, hooks, typeof(LookUI), "ShowLookText", new[] { typeof(GoPointerButton) }, postfixName: nameof(PostShowLookText));
             TryPatch(harmony, hooks, typeof(LookUI), "ShowHoldText", new[] { typeof(PickupableItem) }, postfixName: nameof(PostShowHoldText));
 
@@ -94,12 +98,15 @@ namespace SailwindCoop.Sync
         }
 
         private static bool TryPatch(Harmony harmony, SailwindCoop.Runtime.PatchHookCatalog hooks,
-            Type type, string method, Type[] args, string prefixName = null, string postfixName = null)
+            Type type, string method, Type[] args, string prefixName = null, string postfixName = null,
+            string transpilerName = null)
         {
             bool ok = hooks.Install(type, method, args, target => {
                 HarmonyMethod prefix = prefixName == null ? null : Callback(prefixName);
                 HarmonyMethod postfix = postfixName == null ? null : Callback(postfixName);
-                harmony.Patch(target, prefix: prefix, postfix: postfix);
+                if (postfixName == nameof(PostWarehouseDestroy)) postfix.priority = Priority.First;
+                HarmonyMethod transpiler = transpilerName == null ? null : Callback(transpilerName);
+                harmony.Patch(target, prefix: prefix, postfix: postfix, transpiler: transpiler);
             });
             if (!ok) WarnPatch("[ItemPatches] role=initializing required hook " +
                 SailwindCoop.Runtime.PatchHookCatalog.Signature(type.Name, method, args) +
@@ -548,6 +555,78 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] PostCollectFish: " + e.Message); }
         }
 
+        // Bind to the object the native validation actually selects, not a second scan.
+        // Leave the native eligibility checks, stock and money handling in place.
+        private static IEnumerable<CodeInstruction> BindNativeWarehouseSale(IEnumerable<CodeInstruction> instructions)
+        {
+            _nativeWarehouseSaleBound = false;
+            var target = AccessTools.DeclaredMethod(typeof(ShipItem), "DestroyItem", Type.EmptyTypes);
+            var wrapper = AccessTools.DeclaredMethod(typeof(ItemPatches), nameof(DestroyWarehouseSale));
+            var code = new List<CodeInstruction>(instructions);
+            int call = -1;
+            if (target != null)
+                for (int i = 0; i < code.Count; i++)
+                {
+                    if (!code[i].Calls(target)) continue;
+                    if (call >= 0) { call = -1; break; }
+                    call = i;
+                }
+            if (call < 0 || wrapper == null)
+            {
+                WarnPatch("[ItemPatches] Could not bind the exact vanilla warehouse destruction call; guest sales disabled");
+                return code;
+            }
+            // Mutate the existing instruction so labels and exception boundaries stay attached.
+            code[call].opcode = OpCodes.Call;
+            code[call].operand = wrapper;
+            _nativeWarehouseSaleBound = true;
+            return code;
+        }
+
+        private static bool UsesModWarehouseHooks => EconomyOverhaulCompat.Present || BetterTradeBookCompat.Ready;
+
+        private sealed class WarehouseSale
+        {
+            public ShipItem Item;
+            public int Instance, Prefab;
+            public bool Destroyed;
+        }
+
+        [ThreadStatic] private static WarehouseSale _warehouseSale;
+
+        private static void DestroyWarehouseSale(ShipItem item)
+        {
+            WarehouseSale sale = null;
+            try
+            {
+                if (!UsesModWarehouseHooks && ItemSync.Instance?.IsClientSession == true && item != null)
+                {
+                    var save = item.GetComponent<SaveablePrefab>();
+                    if (save != null)
+                        sale = new WarehouseSale { Item = item, Instance = save.instanceId, Prefab = save.prefabIndex };
+                }
+            }
+            catch (Exception e) { WarnPatch("[ItemPatches] Capture warehouse sale: " + e.Message); }
+            var previous = _warehouseSale;
+            _warehouseSale = sale;
+            try { item.DestroyItem(); }
+            finally
+            {
+                _warehouseSale = previous;
+                // The native DestroyItem could be skipped by an item-operation or save fence.
+                // Conversely, a finished DestroyItem can be followed by a throwing UI postfix.
+                if (sale?.Destroyed == true)
+                    try { ItemSync.Instance?.NotifySold(sale.Item, sale.Instance, sale.Prefab); }
+                    catch (Exception e) { WarnPatch("[ItemPatches] Complete warehouse sale: " + e.Message); }
+            }
+        }
+
+        private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal)
+        {
+            if (__runOriginal && _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item))
+                _warehouseSale.Destroyed = true;
+        }
+
         private sealed class MarketSpawnState
         {
             public int PrefabIndex;
@@ -560,6 +639,7 @@ namespace SailwindCoop.Sync
             __state = null;
             try
             {
+                if (NativeCargoBuy.IsScopedSpawn(__instance, goodPrefab)) return;
                 __state = new MarketSpawnState
                 {
                     PrefabIndex = PatchPrefabIndex(goodPrefab),
@@ -612,18 +692,28 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fWarehouseGoodsInArea;
         private static MethodInfo _mWarehouseIsGoodValid;
 
-        private static void PreWarehouseSellGood(IslandMarketWarehouseArea __instance, int goodIndex)
+        private static bool PreWarehouseSellGood(IslandMarketWarehouseArea __instance, int goodIndex)
         {
+            if (!UsesModWarehouseHooks)
+            {
+                if (ItemSync.Instance?.IsClientSession != true || (_nativeWarehouseSaleBound && _warehouseDestroyObserverReady))
+                    return true;
+                NotificationUi.instance?.ShowNotification("Warehouse sales are unavailable for this client build.");
+                return false;
+            }
             try
             {
                 var good = FindWarehouseGood(__instance, goodIndex);
-                if (good == null) return;
-                var item = good.GetComponent<ShipItem>();
-                var sv = good.GetComponent<SaveablePrefab>();
-                if (item != null && sv != null)
-                    ItemSync.Instance?.NotifySold(item, sv.instanceId, sv.prefabIndex);
+                if (good != null)
+                {
+                    var item = good.GetComponent<ShipItem>();
+                    var sv = good.GetComponent<SaveablePrefab>();
+                    if (item != null && sv != null)
+                        ItemSync.Instance?.NotifySold(item, sv.instanceId, sv.prefabIndex);
+                }
             }
             catch (Exception e) { WarnPatch("[ItemPatches] PreWarehouseSellGood: " + e.Message); }
+            return true;
         }
 
         private static Good FindWarehouseGood(IslandMarketWarehouseArea area, int goodIndex)

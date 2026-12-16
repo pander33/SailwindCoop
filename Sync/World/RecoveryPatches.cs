@@ -26,6 +26,8 @@ namespace SailwindCoop.Sync
         private static int _generation;
         private static uint _nextDedicatedRequestId = 1u;
         private static uint _pendingDedicatedRequestId;
+        private static ushort _incidentBoat;
+        private static Guid _incidentVessel;
         private static bool _dedicatedBoatResolved;
         private static bool _sentDedicatedRequest;
         private static float _dedicatedWaitDeadline;
@@ -137,7 +139,12 @@ namespace SailwindCoop.Sync
             _sentDedicatedRequest = false;
             _dedicatedWaitDeadline = 0f;
             _dedicatedStepsPastReset = 0;
+            _incidentBoat = 0;
+            _incidentVessel = Guid.Empty;
             PatchGuard.Run(() => { if (Client) _share = Recovery.GetRecoveryPercentageCost() * 0.01f; }, Report);
+            // Capture before vanilla recovery or our own disembark clears the occupied hull.
+            if (SessionGateway.IsDedicatedActive)
+                PatchGuard.Run(CaptureIncidentVessel, Report);
         }
 
         // The recovery waits for its boat step at the end. On P2P client has no boat step; on Dedicated
@@ -151,8 +158,9 @@ namespace SailwindCoop.Sync
 
         internal static void NotifyDedicatedRecoveryResolved(uint requestId)
         {
-            if (requestId == 0u || requestId == _pendingDedicatedRequestId)
+            if (requestId != 0u && requestId == _pendingDedicatedRequestId)
             {
+                _pendingDedicatedRequestId = 0u;
                 _dedicatedBoatResolved = true;
                 try { _boatRecovered?.SetValue(null, true); } catch { }
             }
@@ -292,7 +300,7 @@ namespace SailwindCoop.Sync
                 placeRot: port != null ? (Quaternion?)port.transform.rotation : null);
         }
 
-        /// <summary>Dedicated admin debug teleport: prepare the local player at the port before
+        /// <summary>Dedicated admin debug teleport: place the local player only after
         /// the server moves the vessel (or confirms the on-foot position).</summary>
         internal static void DebugPrepareTeleport(RecoveryPort port)
         {
@@ -333,9 +341,9 @@ namespace SailwindCoop.Sync
                     destPortIndex = (ushort)Math.Max(0, nearest.PortIndex);
             }
 
-            if (_nextDedicatedRequestId == 0u) _nextDedicatedRequestId = 1u;
+            if (_nextDedicatedRequestId == 0u || _nextDedicatedRequestId >= 0x80000000u) _nextDedicatedRequestId = 1u;
             uint reqId = _nextDedicatedRequestId++;
-            if (_nextDedicatedRequestId == 0u) _nextDedicatedRequestId = 1u;
+            if (_nextDedicatedRequestId == 0u || _nextDedicatedRequestId >= 0x80000000u) _nextDedicatedRequestId = 1u;
             _pendingDedicatedRequestId = reqId;
             _dedicatedBoatResolved = false;
             _dedicatedWaitDeadline = Time.realtimeSinceStartup + 4f;
@@ -349,33 +357,40 @@ namespace SailwindCoop.Sync
             }, DeliveryMethod.ReliableOrdered);
         }
 
+        private static void CaptureIncidentVessel()
+        {
+            var ded = CoopBehaviour.Instance?.Dedicated;
+            if (ded == null || !ded.IsActive) return;
+            Transform aboard = LocalEmbark.Hull();
+            Transform candidate = aboard != null ? aboard : GameState.lastOwnedBoat;
+            if (candidate == null) return;
+            // Last-owned can be a root rather than the embark hull. Never substitute
+            // another registered boat, and don't drag a distant ship to a stranded sailor.
+            if (aboard == null && (Refs.ovrController == null ||
+                (candidate.position - Refs.ovrController.transform.position).sqrMagnitude > 250f * 250f))
+                return;
+            ushort index = BoatLocator.IndexOf(candidate);
+            if (index == BoatLocator.NoBoat)
+            {
+                SaveableObject root = candidate.GetComponentInParent<SaveableObject>();
+                if (root == null || root.sceneIndex <= 0 || root.sceneIndex >= BoatLocator.NoBoat) return;
+                index = (ushort)root.sceneIndex;
+            }
+            if (!ded.TryGetBoatOwner(index, out BoatCrewOwnerDto owner) || owner.VesselId == Guid.Empty) return;
+            _incidentBoat = owner.BoatIndex;
+            _incidentVessel = owner.VesselId;
+        }
+
         private static ushort ResolveCandidateRecoveryBoatIndex(DedicatedClientSession ded)
         {
-            if (GameState.lastOwnedBoat != null)
-            {
-                int idx = BoatLocator.IndexOf(GameState.lastOwnedBoat);
-                if (idx > 0 && idx != BoatLocator.NoBoat && ded.CanInteractWithBoat((ushort)idx))
-                {
-                    if (!ded.TryGetBoatOwner((ushort)idx, out BoatCrewOwnerDto owner) ||
-                        ded.LatestCrewRoster == null ||
-                        owner.OwnerCrewId == Guid.Empty ||
-                        owner.OwnerCrewId == ded.LatestCrewRoster.CrewId ||
-                        ded.LatestCrewRoster.CrewMode == 1)
-                    {
-                        return (ushort)idx;
-                    }
-                }
-            }
-            CrewRosterStateMsg roster = ded.LatestCrewRoster;
-            if (roster?.CrewBoatIndices != null && roster.CrewBoatIndices.Length > 0)
-            {
-                for (int i = 0; i < roster.CrewBoatIndices.Length; i++)
-                {
-                    if (roster.CrewBoatIndices[i] > 0)
-                        return roster.CrewBoatIndices[i];
-                }
-            }
-            return 0;
+            var roster = ded.LatestCrewRoster;
+            if (_incidentBoat == 0 || roster == null ||
+                !ded.TryGetBoatOwner(_incidentBoat, out BoatCrewOwnerDto owner) ||
+                owner.VesselId != _incidentVessel || owner.BoatIndex != _incidentBoat ||
+                !ded.CanInteractWithBoat(_incidentBoat) ||
+                (roster.CrewMode != 1 && (owner.OwnerCrewId == Guid.Empty || owner.OwnerCrewId != roster.CrewId)))
+                return 0;
+            return _incidentBoat;
         }
 
         /// <summary>Host, after its boat was put somewhere else in one move (the game's recovery,

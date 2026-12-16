@@ -28,6 +28,8 @@ namespace SailwindCoop.WorldServer
         internal PairedMarketWal PairedMarketJournal { private get; set; }
         private bool _pairedMarketJournalFailed;
         internal bool HasNativeMarketContinuation => _marketContinuation != null && !CargoPriceGridActive;
+        internal bool SupportsVanillaWarehouseStockFence => !CargoPriceGridActive && !RequiresEconomyOverhaulAdapter(_config) &&
+            (!_hasMarket || _marketVanillaStock) && !HasNativeMarketContinuation && !HasPairedFleet;
         internal bool CanLeadNativeMarkets(WorldClientSession session) =>
             session != null && !CargoPriceGridActive &&
             (session.ModFeatures & ModFeatures.EoMarketContinuation124) != 0 &&

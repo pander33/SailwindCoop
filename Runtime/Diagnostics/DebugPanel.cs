@@ -467,6 +467,79 @@ namespace SailwindCoop.Runtime
             return coop.TrySendDedicatedAdminCommand(WorldAdminSubType.None, command, token);
         }
 
+        private uint _nextTeleportId = 0x80000000u;
+        private uint _pendingTeleportId;
+        private ushort _pendingTeleportBoat;
+        private float _pendingTeleportDeadline;
+        private RecoveryPort _pendingRecoveryPort;
+        private Port _pendingFootPort;
+
+        private void RequestAdminTeleport(CoopBehaviour coop, RecoveryPort recovery, Port footPort)
+        {
+            Port port = recovery != null ? recovery.parentPort : footPort;
+            if (port == null || port.portIndex < 0 || port.portIndex > ushort.MaxValue)
+            {
+                _status = "teleport: missing port";
+                return;
+            }
+            Transform hull = Sync.LocalEmbark.Hull();
+            ushort boat = 0;
+            if (hull != null)
+            {
+                if (recovery == null || !Sync.BoatLocator.TryGetVesselRoot(Sync.BoatLocator.IndexOf(hull), out boat, out _))
+                {
+                    _status = "teleport: cannot resolve the occupied vessel";
+                    return;
+                }
+            }
+            else if (IsEmbarked())
+            {
+                _status = "teleport: cannot resolve the occupied vessel";
+                return;
+            }
+            if (GameState.recovering || coop.Teleport?.JoiningCrewVessel == true)
+            {
+                _status = "teleport: wait for the current transfer";
+                return;
+            }
+            uint id = _nextTeleportId++;
+            if (_nextTeleportId == 0u) _nextTeleportId = 0x80000000u;
+            if (!SendAdminDebug(coop, "debug tp-confirm " + port.portIndex + " " + boat + " " + id))
+            {
+                _status = "teleport: admin command pending";
+                return;
+            }
+            _pendingTeleportId = id;
+            _pendingTeleportBoat = boat;
+            _pendingTeleportDeadline = Time.realtimeSinceStartup + 15f;
+            _pendingRecoveryPort = recovery;
+            _pendingFootPort = footPort;
+            _status = "teleport requested for port #" + port.portIndex;
+        }
+
+        internal void CompleteAdminTeleport(VesselLifecycleStateMsg result)
+        {
+            if (_pendingTeleportId == 0u || result.RequestId != _pendingTeleportId) return;
+            _pendingTeleportId = 0u;
+            if (!result.Succeeded || _pendingTeleportBoat != result.BoatIndex ||
+                Time.realtimeSinceStartup > _pendingTeleportDeadline || GameState.recovering ||
+                !GameState.playing || GameState.currentlyLoading)
+            {
+                _status = "teleport: denied or expired";
+                return;
+            }
+            if (_pendingRecoveryPort != null)
+                Sync.RecoveryPatches.DebugPrepareTeleport(_pendingRecoveryPort);
+            else if (_pendingFootPort != null)
+                MovePlayerTo(_pendingFootPort.transform, turn: false);
+            else
+            {
+                _status = "teleport: port no longer loaded";
+                return;
+            }
+            _status = "teleport confirmed";
+        }
+
         private void AdvanceTime(float hours)
         {
             if (HostGateFail()) return;
@@ -550,9 +623,7 @@ namespace SailwindCoop.Runtime
                     RefreshRecoveryPorts();
                 }
                 var dedEmb = Embarker();
-                Transform dedHull = Sync.LocalEmbark.Hull();
-                if (dedHull == null) dedHull = dedEmb != null ? dedEmb.debugOutCurrentBoat : null;
-                Transform dedBoat = BoatRoot(dedHull);
+
                 Vector3 dedPlayer = Camera.main != null ? Camera.main.transform.position
                                     : (dedEmb != null && dedEmb.playerObserver != null ? dedEmb.playerObserver.position : Vector3.zero);
                 RecoveryPort nearestRecovery = null;
@@ -568,19 +639,7 @@ namespace SailwindCoop.Runtime
                     }
                 }
                 if (nearestRecovery == null) { _status = "port not found (far ports not loaded)"; return; }
-                ushort dedBoatIdx = dedBoat != null ? ResolveBoatIndexUnderRoot(dedBoat) : Sync.BoatLocator.NoBoat;
-                ushort dedBoatArg = dedBoatIdx != Sync.BoatLocator.NoBoat ? dedBoatIdx : (ushort)0;
-                ushort dedPortIdx = nearestRecovery.parentPort != null
-                    ? (ushort)Math.Max(0, nearestRecovery.parentPort.portIndex) : (ushort)0;
-                if (!SendAdminDebug(coop, "debug tp " + dedPortIdx + " " + dedBoatArg))
-                {
-                    _status = "teleport: admin command pending";
-                    return;
-                }
-                Sync.RecoveryPatches.DebugPrepareTeleport(nearestRecovery);
-                _status = "teleport -> " + RecoveryPortName(nearestRecovery) + (dedBoatArg > 0 ? " (on boat)" : " (on foot)");
-                Plugin.Logger.LogInfo("[DebugPanel] admin teleport -> " + RecoveryPortName(nearestRecovery) +
-                    " boat=" + dedBoatArg);
+                RequestAdminTeleport(coop, nearestRecovery, null);
                 return;
             }
             try
@@ -786,12 +845,8 @@ namespace SailwindCoop.Runtime
                 var coop = CoopBehaviour.Instance;
                 if (coop != null && coop.IsDedicatedPlaying)
                 {
-                    ushort portIdx = (ushort)Math.Max(0, port.portIndex);
-                    if (!SendAdminDebug(coop, "debug tp " + portIdx + " 0"))
-                    {
-                        _status = "teleport: admin command pending";
-                        return;
-                    }
+                    RequestAdminTeleport(coop, null, port);
+                    return;
                 }
                 MovePlayerTo(port.transform, turn: false);
                 _status = "teleport -> " + SafePortName(port) + " (on foot)";
@@ -841,7 +896,7 @@ namespace SailwindCoop.Runtime
                 }
 
                 // lastOwnedBoat is the boat root already, currentBoat is the hull under it.
-                Transform boat = hostAuthority || dedicatedAdmin
+                Transform boat = hostAuthority && !dedicatedAdmin
                     ? BoatRoot(GameState.lastOwnedBoat != null ? GameState.lastOwnedBoat : GameState.currentBoat)
                     : null;
                 if (dedicatedAdmin)
@@ -851,19 +906,7 @@ namespace SailwindCoop.Runtime
                         _status = "teleport: a recovery or a teleport is still going on";
                         return;
                     }
-                    ushort dedBoatIdx = boat != null ? ResolveBoatIndexUnderRoot(boat) : Sync.BoatLocator.NoBoat;
-                    ushort dedBoatArg = dedBoatIdx != Sync.BoatLocator.NoBoat ? dedBoatIdx : (ushort)0;
-                    ushort dedPortIdx = rp.parentPort != null
-                        ? (ushort)Math.Max(0, rp.parentPort.portIndex) : (ushort)0;
-                    if (!SendAdminDebug(coop, "debug tp " + dedPortIdx + " " + dedBoatArg))
-                    {
-                        _status = "teleport: admin command pending";
-                        return;
-                    }
-                    Sync.RecoveryPatches.DebugPrepareTeleport(rp);
-                    _status = "teleport -> " + RecoveryPortName(rp) + (dedBoatArg > 0 ? " (on boat)" : " (on foot)");
-                    Plugin.Logger.LogInfo("[DebugPanel] admin teleport -> " + RecoveryPortName(rp) +
-                        " boat=" + dedBoatArg);
+                    RequestAdminTeleport(coop, rp, null);
                     return;
                 }
                 if (boat != null && connected && coop?.Authority?.HasBubbleAssignment == true)

@@ -73,12 +73,13 @@ namespace SailwindCoop.Sync
         {
             _net = net;
             Instance = this;
-            _fleet = new BoatContexts<MooringSync>((boat, id) => new MooringSync(net, boat, id), c => c.Clear(),
+            _fleet = new BoatContexts<MooringSync>((boat, id) => new MooringSync(net, boat, id, RecoveryFor(id)), c => c.Clear(),
                 boat => BoatLayout.Stamp(MooringNodes(boat)));
         }
 
-        private MooringSync(CoopNet net, Transform boat, ushort id)
+        private MooringSync(CoopNet net, Transform boat, ushort id, MooringRecovery recovery)
         {
+            _pendingHandoverMoorings = recovery;
             _net = net; _boundBoat = boat; _boatId = id;
             _applyClientMsg = msg => Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in", recordInteraction: msg.IsInteraction, dockId: msg.DockId);
             Tick(0f);
@@ -220,6 +221,7 @@ namespace SailwindCoop.Sync
         {
             if (_fleet != null)
             {
+                if (_recoveries.TryGetValue(boatIndex, out var saved)) saved.Replace(null);
                 MooringSync match = null;
                 foreach (var c in _fleet.Values)
                 {
@@ -443,6 +445,7 @@ namespace SailwindCoop.Sync
             var state = ClientState(msg.Index);
             if (!state.Receive(msg.RequesterNetId, msg.RequestId, SessionGateway.LocalNetId(_net), msg.StateAvailable ? msg : null,
                 waitingTarget: msg.Outcome == MooringOutcome.WaitingForDock)) return;
+            if (msg.StateAvailable && msg.Kind == MooringKind.Unmoor) CancelHandoverRetry(msg.Index);
             if (msg.StateAvailable && msg.Kind != MooringKind.Moor) _missingApplyDock.Remove(msg.Index);
             ApplyClientState(msg.Index, state);
         }
@@ -466,7 +469,11 @@ namespace SailwindCoop.Sync
             var ropes = _bm != null ? _bm.ropes : null;
             if (ropes == null || msg.Index >= ropes.Length || ropes[msg.Index] == null)
             { SendMissingObject(msg, actor); return; }
-            CancelHandoverRetry(msg.Index);
+            if (msg.Kind == MooringKind.Length && _pendingHandoverMoorings.ContainsKey(msg.Index))
+            {
+                SendMissingObject(msg, actor);
+                return;
+            }
             _dockRequests.Remove(msg.Index);
             if (!Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in request", applyMoorLength: false, dockId: msg.DockId))
             {
@@ -475,6 +482,8 @@ namespace SailwindCoop.Sync
                 SendWaitingDock(msg, actor);
                 return;
             }
+            if (msg.Kind == MooringKind.Moor || msg.Kind == MooringKind.Unmoor)
+                CancelHandoverRetry(msg.Index);
             SendRopeState(msg.Index, actor, msg.RequestId);
             // The acknowledgement and snapshots share ReliableOrdered, including to the requester.
         }
@@ -489,8 +498,8 @@ namespace SailwindCoop.Sync
             if (_dockRequests.TryGetValue(index, out var waiting)) { if (!periodic) SendWaitingDock(waiting.Request, waiting.Actor); return; }
             var dock = DockFor(rope);
             bool moored = rope.IsMoored();
-            if (!moored && (_pendingHandoverMoorings.ContainsKey(index) ||
-                            (_pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline)))
+            if (_pendingHandoverMoorings.ContainsKey(index) ||
+                (!moored && _pendingInitialMooringDeadline > 0f && Time.unscaledTime < _pendingInitialMooringDeadline))
                 return;
             if (moored && dock == null && CoordSpace.Ready) dock = FindDockNear(CoordSpace.LocalToReal(rope.transform.position));
             bool available = !moored || (dock != null && CoordSpace.Ready);
@@ -789,7 +798,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
-            if (_fleet != null) { _dockBySpring.Clear(); MooringPatches.ClearIntents(); _fleet.Clear(); return; }
+            if (_fleet != null) { _dockBySpring.Clear(); MooringPatches.ClearIntents(); _fleet.Clear(); _recoveries.Clear(); return; }
             _cachedBoat = null;
             _bm = null;
             _nextRopeSearch = 0f;
@@ -813,7 +822,7 @@ namespace SailwindCoop.Sync
             _lengthFlushScratch.Clear();
             _remoteTargetLengthSq.Clear();
             ClearPendingThrows();
-            ClearCarry(); _dockRequests.Clear(); _pendingHandoverMoorings.Clear(); _handoverRetryScratch.Clear();
+            ClearCarry(); _dockRequests.Clear(); _handoverRetryScratch.Clear();
             _pendingInitialMooringDeadline = 0f;
             _nextInitialMooringRetry = 0f;
             ReleaseMooringKinematicHold();

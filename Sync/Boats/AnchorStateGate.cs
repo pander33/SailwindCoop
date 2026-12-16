@@ -11,6 +11,21 @@ namespace SailwindCoop.Sync
         private long _pendingSince;
         private uint _lastRevision;
         private bool _haveRevision;
+        private bool _handConfirmed;
+
+        // A new leader has no remote holder in its physics snapshot. Re-establish the
+        // existing hand through the normal authenticated pickup/denial exchange.
+        internal bool NeedsPickup(bool held, bool follows)
+        {
+            if (!held || !follows) _handConfirmed = false;
+            return held && follows && !_handConfirmed && !HasPending;
+        }
+
+        internal void ObserveHolder(uint local, uint holder)
+        {
+            _handConfirmed = local != 0 && holder == local;
+        }
+
         public bool HasPending { get { Expire(); return _pending != 0; } }
 
         public void Begin(uint request)

@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
@@ -12,7 +11,7 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>
-    /// Synchronizes the holder dictionary in bryon82's HooksHangMore 2.2.3. Lamp hooks can hold ordinary tools
+    /// Synchronizes the holder dictionary in bryon82's HooksHangMore 2.2.3 / 2.3.1. Lamp hooks can hold ordinary tools
     /// that bypass the game's HangableItem events. Items using HangableItem already send ItemHung.
     /// </summary>
     public static class HooksHangMoreCompat
@@ -21,7 +20,6 @@ namespace SailwindCoop.Sync
         private const string AssemblyName = "HooksHangMore";
 
         private const float PendingPollInterval = 0.25f;
-        private const float PendingTimeout = 15f;
 
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Host => SessionGateway.IsP2PHost(Net);
@@ -42,16 +40,9 @@ namespace SailwindCoop.Sync
         // Suppress outgoing hook events during remote playback.
         private static bool _applying;
 
-        // Queue the attachment until the item exists and its drop has been applied.
-        private class PendingAttach
-        {
-            public HookAttachmentMsg Packet;
-            public NetPeer Sender;
-            public float Time;
-        }
-
-        private static readonly Dictionary<string, PendingAttach> _pending = new Dictionary<string, PendingAttach>();
-        private static readonly List<string> _pendingScratch = new List<string>();
+        private static readonly HookBondTracker _bonds = new HookBondTracker();
+        private static readonly HookBondTracker _classicRequests = new HookBondTracker();
+        private static PropertyInfo _positionOffset, _rotationOffset;
         private static float _nextPendingPoll;
 
         public static void Init()
@@ -79,6 +70,8 @@ namespace SailwindCoop.Sync
                 _detachItem = _holderType != null ? AccessTools.Method(_holderType, "DetachItem") : null;
                 _attachedItem = _holderType != null ? AccessTools.Property(_holderType, "AttachedItem") : null;
                 _holder = _attachableType != null ? AccessTools.Property(_attachableType, "Holder") : null;
+                _positionOffset = _attachableType != null ? AccessTools.Property(_attachableType, "PositionOffset") : null;
+                _rotationOffset = _attachableType != null ? AccessTools.Property(_attachableType, "RotationOffset") : null;
                 _attachedItems = pluginType != null ? AccessTools.Property(pluginType, "AttachedItems") : null;
 
                 SyncEnabled = _attachItem != null && _detachItem != null && _attachedItem != null && _holder != null && _attachedItems != null;
@@ -102,6 +95,11 @@ namespace SailwindCoop.Sync
             {
                 harmony.Patch(_attachItem, postfix: new HarmonyMethod(typeof(HooksHangMoreCompat), nameof(AttachPostfix)));
                 harmony.Patch(_detachItem, prefix: new HarmonyMethod(typeof(HooksHangMoreCompat), nameof(DetachPrefix)));
+                // HHM 2.3.1 infers attachments from temporary load-time overlaps. Only a Classic host
+                // loading its own world should infer these; replicas must wait for an explicit bond.
+                var trigger = AccessTools.Method(_attachableType, "OnTriggerEnter", new[] { typeof(Collider) });
+                if (trigger != null)
+                    harmony.Patch(trigger, prefix: new HarmonyMethod(typeof(HooksHangMoreCompat), nameof(AllowLoadTrigger)));
             }
             catch (Exception e)
             {
@@ -112,8 +110,17 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
-            _pending.Clear();
+            _bonds.Clear();
+            _classicRequests.Clear();
+            _nextPendingPoll = 0f;
             _applying = false;
+        }
+
+        private static bool AllowLoadTrigger(Component __instance)
+        {
+            if (!Active || Host || __instance == null) return true;
+            var tool = __instance.GetComponent<ShipItem>();
+            return tool == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(tool, out _, out _);
         }
 
         // Local hook events
@@ -152,8 +159,8 @@ namespace SailwindCoop.Sync
         private static void Send(Component holder, PickupableItem item, bool attached)
         {
             if (!TryDescribe(holder, item, attached, out var packet)) return;
-            SupersedePending(packet);
-
+            _classicRequests.CancelPending(packet);
+            _bonds.Observe(packet, null, false, Time.unscaledTime);
             Send(packet);
         }
 
@@ -174,8 +181,29 @@ namespace SailwindCoop.Sync
             return item is ShipItem shipItem && items.TrySharedIdentity(shipItem, out packet.ItemId, out packet.ItemPrefab);
         }
 
-        private static void Send(HookAttachmentMsg packet, NetPeer except = null)
-            => SessionGateway.SendMod(Net, packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered, except);
+        private static void Send(HookAttachmentMsg packet)
+            => SessionGateway.SendMod(Net, packet, ModFeatures.HooksHangMore, DeliveryMethod.ReliableOrdered);
+
+        // A pickup can happen before the local HHM dictionary is ready (no native DetachItem callback).
+        internal static void OnLocalPickup(ShipItem item)
+        {
+            if (SyncEnabled) PatchGuard.Run(() => OnLocalPickupCore(item), Report);
+        }
+
+        private static void OnLocalPickupCore(ShipItem item)
+        {
+            if (_applying || !Active || item == null || ItemSync.Instance == null ||
+                !ItemSync.Instance.TrySharedIdentity(item, out var id, out var prefab)) return;
+            if (_bonds.TryGetTool(id, out var packet) && packet.ItemPrefab == prefab)
+            {
+                var proxy = item.GetItemRigidbody();
+                if (proxy != null) proxy.attached = false;
+            }
+            else if (!_bonds.TryGetHook(id, out packet) || packet.HookPrefab != prefab) return;
+            var detach = packet.CopyBond(false);
+            _bonds.Observe(detach, Release, false, Time.unscaledTime);
+            Send(detach);
+        }
 
         /// <summary>Include existing hook attachments when a peer joins. The world snapshot omits anchor attachments.</summary>
         public static void ResyncTo(NetPeer peer)
@@ -200,110 +228,146 @@ namespace SailwindCoop.Sync
             if (packet.Kind == HookAttachmentKind.ClearAll)
             {
                 if (Host) return;
-                _pending.Clear();
+                Reset();
                 DetachEverything();
                 return;
             }
 
-            string key = PendingKey(packet);
-            SupersedePending(packet);
-            if (!packet.Attached)
+            if (Host)
             {
-                var item = Resolve(packet);
-                var hook = ItemSync.Instance?.FindSharedItem(packet.HookId, packet.HookPrefab);
-                var holder = hook != null ? hook.GetComponent(_holderType) : null;
-                var dictionary = AttachedDictionary();
-                if (item != null && holder != null && dictionary != null && ReferenceEquals(dictionary[item], holder))
-                    DetachLocally(item);
-                if (Host) Send(packet, sender);
+                // Both Classic transports: relay immediately when ready. An unresolved guest
+                // proposal must not evict an existing confirmed bond on the host.
+                _classicRequests.CancelPending(packet);
+                if (packet.Attached && !TryApply(packet))
+                {
+                    _classicRequests.Observe(packet, null, true, Time.unscaledTime);
+                    return;
+                }
+                AcceptClassic(packet);
                 return;
             }
+            _bonds.Observe(packet, Release, false, Time.unscaledTime);
+            if (packet.Attached) TryApply(packet);
+        }
 
-            if (TryApply(packet))
-            {
-                if (Host) Send(packet, sender);
-            }
-            else _pending[key] = new PendingAttach { Packet = packet, Sender = sender, Time = Time.unscaledTime };
+        private static void AcceptClassic(HookAttachmentMsg packet)
+        {
+            _bonds.Observe(packet, Release, false, Time.unscaledTime);
+            Send(packet); // include the sender in the host's ordered decisions
         }
 
         public static void Tick()
         {
-            if (!Active) return;
-            if (_pending.Count == 0 || Time.unscaledTime < _nextPendingPoll) return;
+            if (!Active || Time.unscaledTime < _nextPendingPoll) return;
             _nextPendingPoll = Time.unscaledTime + PendingPollInterval;
+            if (Host) _classicRequests.Poll(Time.unscaledTime, TryApply, AcceptClassic);
+            _bonds.Poll(Time.unscaledTime, TryApply, null);
+        }
 
-            _pendingScratch.Clear();
-            foreach (var kvp in _pending)
-            {
-                if (Time.unscaledTime - kvp.Value.Time > PendingTimeout)
-                {
-                    Plugin.Logger.LogWarning($"[HHMCompat] Gave up hanging {kvp.Key} on hook {kvp.Value.Packet.HookId}");
-                    _pendingScratch.Add(kvp.Key);
-                }
-                else if (TryApply(kvp.Value.Packet))
-                {
-                    if (Host) Send(kvp.Value.Packet, kvp.Value.Sender);
-                    _pendingScratch.Add(kvp.Key);
-                }
-            }
-            foreach (var key in _pendingScratch) _pending.Remove(key);
-            _pendingScratch.Clear();
+        private static void Release(HookAttachmentMsg packet)
+        {
+            var item = Resolve(packet);
+            var hook = ItemSync.Instance?.FindSharedItem(packet.HookId, packet.HookPrefab);
+            var holder = hook != null ? hook.GetComponent(_holderType) : null;
+            var dictionary = AttachedDictionary();
+            if (item != null && holder != null && dictionary != null && ReferenceEquals(dictionary[item], holder))
+                DetachLocally(item);
         }
 
         private static bool TryApply(HookAttachmentMsg packet)
         {
-            var item = Resolve(packet);
-            if (item == null) return false;
-
-            // Wait for the pending drop before applying the attachment.
-            if (item is Anchor anchor)
-            {
-                if (AnchorSync.Instance.IsCarried(anchor)) return false;
-            }
-            else if (item is ShipItem shipItem && ItemSync.Instance?.HeldByRemotePlayer(shipItem) == true)
-            {
-                return false;
-            }
-            if (item.held != null) return false;
-
-            var hook = ItemSync.Instance?.FindSharedItem(packet.HookId, packet.HookPrefab);
-            var holder = hook != null ? hook.GetComponent(_holderType) : null;
-            var attachable = item.GetComponent(_attachableType);
-            if (holder == null || attachable == null) return false;
-
-            var dictionary = AttachedDictionary();
-            if (dictionary == null) return false;
-            if (ReferenceEquals(dictionary[item], holder)) return true;
-
-            _applying = true;
             try
             {
-                // Clear any existing occupant before inserting into the holder dictionary.
-                DetachLocally(item);
+                var item = Resolve(packet);
+                var items = ItemSync.Instance;
+                if (item == null || items == null || item.held != null) return false;
+                var hook = items.FindSharedItem(packet.HookId, packet.HookPrefab);
+                if (!items.HookEndpointReady(hook)) return false;
+                if (item is Anchor anchor && AnchorSync.Instance.IsCarried(anchor)) return false;
+                if (item is ShipItem tool && (!items.HookEndpointReady(tool) ||
+                    tool.currentActualBoat != hook.currentActualBoat || tool.currentWalkCol != hook.currentWalkCol))
+                    return false;
+
+                var holder = hook.GetComponent(_holderType);
+                var attachable = item.GetComponent(_attachableType);
+                var dictionary = AttachedDictionary();
+                if (holder == null || attachable == null || dictionary == null) return false;
+
                 var occupant = _attachedItem.GetValue(holder, null) as PickupableItem;
-                if (occupant != null) DetachLocally(occupant);
-
-                _attachItem.Invoke(holder, new object[] { item });
-                _holder.SetValue(attachable, holder, null);
-
+                if (!ReferenceEquals(dictionary[item], holder) || occupant != item)
+                {
+                    _applying = true;
+                    try
+                    {
+                        DetachLocally(item);
+                        // A half-restored old holder must not detach the occupant from its newer hook.
+                        if (occupant != null && occupant != item && ReferenceEquals(dictionary[occupant], holder))
+                            DetachLocally(occupant);
+                        _attachItem.Invoke(holder, new object[] { item });
+                    }
+                    finally { _applying = false; }
+                }
+                if (!ReferenceEquals(dictionary[item], holder) || _attachedItem.GetValue(holder, null) as PickupableItem != item)
+                    return false;
+                if (!ReferenceEquals(_holder.GetValue(attachable, null), holder))
+                    _holder.SetValue(attachable, holder, null);
+                if (item is ShipItem bound && Project(bound, hook, attachable))
+                    ItemSync.AlignHookProxy(bound);
+                return true;
             }
             catch (Exception e)
             {
-                Plugin.Logger.LogWarning($"[HHMCompat] Could not hang {item.name} on hook {packet.HookId}: {e.Message}");
+                Report(e);
                 return false;
             }
-            finally
+        }
+
+        // HHM AttachItem positions only the physics proxy, once. A puppet has that driver disabled
+        // and can receive an older loose pose after the hook. Keep its visual in the hook's frame.
+        internal static bool ProjectReplica(int id, ShipItem item)
+        {
+            if (!SyncEnabled || !_bonds.TryGetTool(id, out var packet) || !Active) return false;
+            try
             {
-                _applying = false;
+                var items = ItemSync.Instance;
+                if (items == null || items.FindSharedItem(id, packet.ItemPrefab) != item ||
+                    !items.HookEndpointReady(item)) return false;
+                var hook = items.FindSharedItem(packet.HookId, packet.HookPrefab);
+                if (!items.HookEndpointReady(hook) || hook.currentActualBoat != item.currentActualBoat ||
+                    hook.currentWalkCol != item.currentWalkCol) return false;
+                var holder = hook.GetComponent(_holderType);
+                if (holder == null || !ReferenceEquals(AttachedDictionary()?[item], holder) ||
+                    _attachedItem.GetValue(holder, null) as PickupableItem != item) return false;
+                return Project(item, hook, item.GetComponent(_attachableType));
             }
+            catch (Exception e) { Report(e); return false; }
+        }
+
+        private static bool Project(ShipItem item, ShipItem hook, Component attachable)
+        {
+            if (attachable == null || _positionOffset == null || _rotationOffset == null) return false;
+            Vector3 offset = (Vector3)_positionOffset.GetValue(attachable, null);
+            Quaternion rotation = Quaternion.Euler((Vector3)_rotationOffset.GetValue(attachable, null));
+            item.transform.SetPositionAndRotation(hook.transform.TransformPoint(offset), hook.transform.rotation * rotation);
             return true;
         }
 
         private static void DetachLocally(PickupableItem item)
         {
             var dictionary = AttachedDictionary();
-            var holder = dictionary != null ? dictionary[item] : null;
-            if (holder == null) return;
+            if (dictionary == null || !dictionary.Contains(item)) return;
+            var holder = dictionary[item] as Component;
+            if (holder == null || _attachedItem.GetValue(holder, null) as PickupableItem != item)
+            {
+                // A destroyed/rebuilt hook can leave just the dictionary entry behind. Calling
+                // DetachItem on a different occupant would detach the wrong tool, while doing
+                // nothing makes HHM's next AttachedItems.Add fail with a duplicate key.
+                dictionary.Remove(item);
+                var attachable = item.GetComponent(_attachableType);
+                if (attachable != null && ReferenceEquals(_holder.GetValue(attachable, null), holder))
+                    _holder.SetValue(attachable, null, null);
+                return;
+            }
 
             bool wasApplying = _applying;
             _applying = true;
@@ -346,25 +410,5 @@ namespace SailwindCoop.Sync
             return (IDictionary)_attachedItems.GetValue(null, null);
         }
 
-        private static string PendingKey(HookAttachmentMsg packet)
-        {
-            return packet.Kind == HookAttachmentKind.Anchor ? "anchor of " + packet.BoatIndex : "item " + packet.ItemId;
-        }
-
-        private static void SupersedePending(HookAttachmentMsg packet)
-        {
-            string key = PendingKey(packet);
-            if (packet.Attached)
-            {
-                _pending.Remove(key);
-                foreach (var other in _pending.Where(entry => SameHook(entry.Value.Packet, packet)).Select(entry => entry.Key).ToArray())
-                    _pending.Remove(other);
-            }
-            else if (_pending.TryGetValue(key, out var pending) && SameHook(pending.Packet, packet))
-                _pending.Remove(key);
-        }
-
-        private static bool SameHook(HookAttachmentMsg a, HookAttachmentMsg b)
-            => a.HookId == b.HookId && a.HookPrefab == b.HookPrefab;
     }
 }

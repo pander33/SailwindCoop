@@ -67,11 +67,7 @@ namespace SailwindCoop.Net
             if (!hosting || !compatible) return false;
             if (dedicated)
             {
-                string host = address?.Trim();
-                if (string.IsNullOrEmpty(host) || port < 1 || port > 65535) return false;
-                string endpoint = host.IndexOf(':') >= 0 && !host.StartsWith("[", StringComparison.Ordinal)
-                    ? "[" + host + "]" : host;
-                return TryParseServerEndpoint(endpoint + ":" + port.ToString(CultureInfo.InvariantCulture), out target);
+                return port > 0 && port <= 65535 && TryFormatServer(address, port, out _, out target);
             }
             if (friendId == 0UL) return false;
             target = new JoinLinkTarget { Kind = JoinLinkTargetKind.SteamPeer, HostSteamId = friendId };
@@ -90,18 +86,45 @@ namespace SailwindCoop.Net
             if (port < 1 || port > 65535)
                 throw new ArgumentOutOfRangeException(nameof(port), "Port must be between 1 and 65535.");
 
-            string trimmed = host.Trim();
-            for (int i = 0; i < trimmed.Length; i++)
+            if (!TryFormatServer(host, port, out string link, out _))
+                throw new ArgumentException("Invalid server endpoint.", nameof(host));
+            return link;
+        }
+
+        // PublicEndpoint may already contain the externally forwarded UDP port. A bare
+        // IPv6 literal never carries a port override; only [address]:port does.
+        public static bool TryFormatServer(string endpoint, int defaultPort, out string link, out JoinLinkTarget target)
+        {
+            link = "";
+            target = default;
+            if (string.IsNullOrWhiteSpace(endpoint)) return false;
+            string host = endpoint.Trim(' ');
+            foreach (char c in host)
+                if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '"' || c == '\'') return false;
+
+            string fallback = ":" + defaultPort.ToString(CultureInfo.InvariantCulture);
+            string raw;
+            if (host[0] == '[')
             {
-                if (char.IsWhiteSpace(trimmed[i]))
-                    throw new ArgumentException("Host must not contain whitespace.", nameof(host));
+                int end = host.IndexOf(']');
+                if (end <= 1 || host.IndexOf('[', 1) >= 0) return false;
+                string inside = host.Substring(1, end - 1);
+                if (!inside.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) &&
+                    (!IPAddress.TryParse(inside, out IPAddress bracketed) || bracketed.AddressFamily != AddressFamily.InterNetworkV6))
+                    return false;
+                raw = end == host.Length - 1 ? host + fallback : host;
             }
+            else if (host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
+                raw = host.IndexOf(':') == host.LastIndexOf(':') ? host + fallback : host;
+            else if (host.IndexOf(':') != host.LastIndexOf(':'))
+                raw = "[" + host + "]" + fallback;
+            else
+                raw = host.IndexOf(':') < 0 ? host + fallback : host;
 
-            string endpoint = trimmed.IndexOf(':') >= 0 && !trimmed.StartsWith("[", StringComparison.Ordinal)
-                ? "[" + trimmed + "]"
-                : trimmed;
-
-            return Token + " " + ServerPrefix + endpoint + ":" + port.ToString(CultureInfo.InvariantCulture);
+            if (!TryParseServerEndpoint(raw, out target)) return false;
+            string canonical = target.Host.IndexOf(':') < 0 ? target.Host : "[" + target.Host + "]";
+            link = Token + " " + ServerPrefix + canonical + ":" + target.Port.ToString(CultureInfo.InvariantCulture);
+            return true;
         }
 
         /// <summary>The host's SteamID64 from a connect string, or 0 when it is not a Steam P2P target.</summary>

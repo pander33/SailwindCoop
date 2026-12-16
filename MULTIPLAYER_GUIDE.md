@@ -443,7 +443,11 @@ Sailwind Co-op supports two multi-ship **WorldServer + Bubble Authority** workfl
 2. Set **Bubble port** (defaults to `Port`) and toggle **Steam relay: ON / off** if needed, then click **Host Bubble World (Multi-Ship)** to launch the in-process `WorldServer` alongside your game client.
 3. Unlike classic single-bubble hosting, **Bubble Authority** groups nearby crews into independent physics bubbles and tracks empty ships as `Parked` on the server: crews can sail to different archipelagos without the 1 km limit while keeping economy, markets, missions, shipyard refits, and world time synchronized.
 4. As two vessels approach each other across open sea, horizon silhouettes appear (~6500 m), wave phases prewarm (~2400 m), and bubbles merge smoothly (~900 m) with physics handover (`VesselHandover`); when vessels separate past ~1350 m, they split back into independent bubbles.
-5. Press **Sync World to Save** to flush the authoritative server state back into your game save slot, or **Stop Bubble Host** to end the server.
+5. When hosting from your loaded save, **Sync World to Save** exports only what a single-player slot supports. Extra or stored ships and their cargo stay in the hosted checkpoint. **Stop Bubble Host** ends the server.
+
+When hosting the same slot again, choose **Resume hosted world** to keep your guests' profiles, extra ships and cargo. Your current single-player game is saved and closed first. The hosted world then loads separately. Use **Save Checkpoint** to keep its progress; this does not merge any newer single-player progress into the hosted world.
+
+Choose **Replace from current slot** only to start over from the loaded single-player save. The old hosted world moves to a `.prior-world-*` recovery directory. Guest profiles and anything missing from the single-player slot will no longer be active. Choose **Cancel** to leave both worlds as they are.
 
 ### Connecting To A Dedicated WorldServer Or Bubble Host
 

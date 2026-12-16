@@ -74,6 +74,83 @@ internal static class DedicatedItemTests
             Check(DedicatedItemPolicy.Superseded(ledger, 1, 3, 3), "tombstoned item could respawn");
         });
 
+        test("Restored wall support requires matching walk pose and contact, not merely a nearby wall", () =>
+        {
+            Check(DedicatedItemPolicy.WallProxyAligned(0.0001f, -1f) &&
+                  DedicatedItemPolicy.WallContactMatches(0.0001f, 0.999f),
+                  "equivalent quaternion or rounded support rejected");
+            Check(!DedicatedItemPolicy.WallProxyAligned(0.01f, 1f) &&
+                  !DedicatedItemPolicy.WallProxyAligned(0f, 0.9f) &&
+                  !DedicatedItemPolicy.WallContactMatches(0.01f, 1f) &&
+                  !DedicatedItemPolicy.WallContactMatches(0f, -1f) &&
+                  !DedicatedItemPolicy.WallContactMatches(0f, 0.8f) &&
+                  !DedicatedItemPolicy.WallContactMatches(float.NaN, 1f) &&
+                  !DedicatedItemPolicy.WallProxyAligned(0f, float.PositiveInfinity),
+                  "stale, invalid or wrong-facing support accepted");
+        });
+
+        test("Wall checks precede passive writes but do not move, release or classify an old holder", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            string[] Calls(string method) => items.Methods.Single(m => m.Name == method)
+                .Body.Instructions.Select(i => i.Operand as MethodReference).Where(m => m != null)
+                .Select(m => m.Name).ToArray();
+            const string gate = "CanPublishRestoredWallPose";
+            bool Before(string method, string target)
+            {
+                var calls = Calls(method);
+                return Array.IndexOf(calls, gate) >= 0 && Array.IndexOf(calls, gate) < Array.IndexOf(calls, target);
+            }
+            Check(Calls("IsSharedSaveableItem").Contains(gate) && Calls("CanPublishPassiveSpawn").Contains(gate) &&
+                Calls("CanPublishPassiveSpawn").Contains("IsAuthoritativeLiveItem") &&
+                Calls("SendManifest").Contains("CanPublishPassiveSpawn") &&
+                items.Methods.Any(m => m.Name == "RefreshItems" && m.Body.Instructions.Any(i =>
+                    i.Operand is MethodReference call && call.Name == "CanPublishPassiveSpawn")) &&
+                !Calls("BroadcastSpawn").Contains(gate) &&
+                Before("Tick", "BuildStateReusable") && Before("SendExtraState", "BuildSemanticProbe"),
+                "unverified wall pose can be re-authored after bootstrap or takeover");
+            var body = Calls(gate);
+            Check(body.Contains("get_IsDedicatedActive") && body.Contains("IsAttached") &&
+                body.Contains("IsHanging") && body.Contains("CrateIdOf") && body.Contains("CargoPortOf") &&
+                body.Contains("ParentBoat") && body.Contains("IsDedicatedBubbleBoat") &&
+                !body.Contains("GetItemRigidbody") &&
+                body.Contains("ComputeProxyPoseForItem") && body.Contains("RaycastNonAlloc") &&
+                body.Contains("WallProxyAligned") && body.Contains("WallContactMatches") &&
+                !body.Any(n => n.StartsWith("set_") || n == "SetProxyAttached" || n == "MoveProxyToItem" ||
+                    n == "MoveItemToProxy" || n == "SetPositionAndRotation"),
+                "geometry missing, non-wall attachment conflated or old pose changed");
+            Check(!Calls("NotifyDrop").Contains(gate) && !Calls("NotifyPickup").Contains(gate) &&
+                Calls("IsLooseHandoverItem").Contains("CanEnterPendingDynamic"),
+                "the guard must not block explicit player actions or add mounted hooks to loose handover");
+        });
+
+        test("Cold wake merges partial native cargo with absent deck IDs exactly once", () =>
+        {
+            var represented = new HashSet<int> { 11 };
+            var spawned = new List<int>();
+            foreach (int id in new[] { 11, 12, 12, 13, 14 })
+                if (DedicatedItemPolicy.ReserveColdDeckSpawn(represented, id, id == 13, id == 14))
+                    spawned.Add(id);
+            Check(spawned.SequenceEqual(new[] { 12 }) && represented.SetEquals(new[] { 11, 12 }),
+                "cached A must not suppress missing B or respawn live C or an unavailable item");
+            Check(!DedicatedItemPolicy.ReserveColdDeckSpawn(new HashSet<int>(), 11, true, false),
+                "after native unpack a second wake must keep the original A");
+        });
+
+        test("In-place rejoin retries a delayed hull or house only on the unclaimed original item", () =>
+        {
+            var original = new object();
+            var replacement = new object();
+            Check(DedicatedItemPolicy.MayRetryPlacement(original, original, 79, 79, false, false),
+                "live identity was mistaken for a completed placement");
+            Check(!DedicatedItemPolicy.MayRetryPlacement(original, replacement, 79, 79, false, false) &&
+                  !DedicatedItemPolicy.MayRetryPlacement(original, original, 79, 81, false, false) &&
+                  !DedicatedItemPolicy.MayRetryPlacement(original, original, 79, 79, true, false) &&
+                  !DedicatedItemPolicy.MayRetryPlacement(original, original, 79, 79, false, true),
+                "delayed parent replaced a newer attachment, claim or different prefab");
+        });
+
         test("D4-1 Embedded uses the Steam callback policy before relay admission", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -145,6 +222,17 @@ internal static class DedicatedItemTests
                   Calls("Tick", "RetryDeferredBootstrapSpawns") &&
                   Calls("RetryDeferredBootstrapSpawns", "ReconcileDedicatedBootstrapItemsInPlace") &&
                   Calls("RetryDeferredBootstrapSpawns", "BootstrapAttachmentReady") &&
+                  Calls("ReconcileColdWakeupDeckItems", "ReserveColdDeckSpawn") &&
+                  items.Methods.Single(m => m.Name == "ReconcileColdWakeupDeckItems").Body.Instructions.Count(
+                      i => i.Operand is Mono.Cecil.MethodReference called && called.Name == "ColdDeckProjectionSuperseded") == 2 &&
+                  Calls("ColdDeckProjectionSuperseded", "ConfirmedHandoverRevision") &&
+                  Calls("ColdDeckProjectionSuperseded", "Superseded") &&
+                  Calls("SupersededBootstrapSpawn", "MayRetryPlacement") &&
+                  Calls("TryApplyItemState", "PlacementPending") &&
+                  Calls("BroadcastSpawn", "PlacementPending") &&
+                  Calls("BroadcastDespawn", "PlacementPending") &&
+                  Calls("IsSharedSaveableItem", "TryGet") &&
+                  Calls("ReconcileDedicatedBootstrapItemsInPlace", "FreezePendingStoredReplica") &&
                   Calls("ReconcileDedicatedBootstrapItemsInPlace", "BootstrapAttachmentReady") &&
                   Calls("ReconcileBootstrapMembership", "FreezePendingStoredReplica") &&
                   Calls("RetryPendingBootstrapMemberships", "Rotate") &&

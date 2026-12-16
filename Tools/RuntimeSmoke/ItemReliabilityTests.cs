@@ -689,10 +689,27 @@ internal static class ItemReliabilityTests
             Assert(Calls(notifyDrop, "PreparePendingBeforeBindDrop"),
                 "NotifyDrop missing before-bind F-place preparation");
 
-            var warehouseSell = Method(patches, "PreWarehouseSellGood");
-            Assert(warehouseSell.Body.Instructions.Any(ins => ins.Operand is MethodReference m &&
-                m.Name == "NotifySold" && m.Parameters.Count == 4),
-                "PreWarehouseSellGood must pass ShipItem to NotifySold");
+            var warehouseSell = Method(patches, "DestroyWarehouseSale");
+            var saleCalls = warehouseSell.Body.Instructions
+                .Where(ins => ins.Operand is MethodReference).Select(ins => ((MethodReference)ins.Operand).Name).ToList();
+            Assert(saleCalls.Contains("DestroyItem") && saleCalls.IndexOf("NotifySold") > saleCalls.IndexOf("DestroyItem") &&
+                Method(patches, "BindNativeWarehouseSale").Body.Instructions.Any(i => i.Operand as string == "DestroyWarehouseSale") &&
+                Method(patches, "PostWarehouseDestroy").Parameters.Any(p => p.Name == "__runOriginal"),
+                "Vanilla warehouse must observe native destruction of the actual item, not predict the selected cargo");
+            var modSale = Method(patches, "PreWarehouseSellGood");
+            Assert(Calls(modSale, "get_UsesModWarehouseHooks") && Calls(modSale, "NotifySold") &&
+                Calls(modSale, "ShowNotification") && modSale.Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                    f.Name == "_nativeWarehouseSaleBound"),
+                "Keep mod capture separate and block unsupported vanilla guest sales before changing inventory");
+
+            string game = typeof(ItemReliabilityTests).Assembly.GetCustomAttributes<AssemblyMetadataAttribute>()
+                .First(x => x.Key == "GameDir").Value;
+            using (var vanilla = AssemblyDefinition.ReadAssembly(Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll")))
+            {
+                var sell = Method(vanilla.MainModule.Types.Single(t => t.Name == "IslandMarketWarehouseArea"), "SellGood");
+                Assert(sell.Body.Instructions.Count(i => i.Operand is MethodReference m && m.Name == "DestroyItem" && m.DeclaringType.Name == "ShipItem") == 1,
+                    "Installed native warehouse IL must have exactly one destruction call to replace");
+            }
 
             var simPatches = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSimulationPatches");
             var irbStart = Method(patches, "PostItemRigidbodyStart");

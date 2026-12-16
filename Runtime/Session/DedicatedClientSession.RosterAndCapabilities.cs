@@ -36,6 +36,20 @@ namespace SailwindCoop.Runtime
 
         private static ulong ResolveLiveRuntimeFeatureFlags(string guid, ulong baseFlags)
         {
+            // Installed is not the same as a successfully patched live adapter.
+            if ((baseFlags & (ulong)BubbleAssignMsg.ProducerMask) != 0)
+            {
+                try
+                {
+                    if (string.Equals(guid, SeaLifeCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                        return SeaLifeCompat.Enabled ? (ulong)ModFeatures.SeaLife : 0UL;
+                    if (string.Equals(guid, BetterNpcBoatsCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                        return BetterNpcBoatsCompat.SyncEnabled ? (ulong)ModFeatures.BetterNpcBoats : 0UL;
+                    if (string.Equals(guid, RandomEncountersCompat.Guid, StringComparison.OrdinalIgnoreCase))
+                        return RandomEncountersCompat.SyncEnabled ? (ulong)ModFeatures.RandomEncounters : 0UL;
+                }
+                catch { return 0UL; }
+            }
             try
             {
                 if (string.Equals(guid, EconomyOverhaulCompat.Guid, StringComparison.OrdinalIgnoreCase))

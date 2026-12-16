@@ -206,11 +206,8 @@ namespace SailwindCoop.WorldServer
             List<object> loadedServerPlugins)
         {
             string joinLink = "";
-            if (!string.IsNullOrWhiteSpace(config.PublicEndpoint) && actualPort > 0)
-            {
-                try { joinLink = SteamJoinLink.FormatServer(config.PublicEndpoint, actualPort); }
-                catch { joinLink = ""; }
-            }
+            if (actualPort > 0)
+                SteamJoinLink.TryFormatServer(config.PublicEndpoint, actualPort, out joinLink, out _);
 
             if (pinnedMods == null)
                 pinnedMods = new List<object>();

@@ -80,14 +80,35 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
+        Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
+        Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
+        Test("Dedicated mission hand-in targets one journal and never a neighboring crew", () => TestMissionDeliveryRoute(tempRoot));
+        Test("Vanilla freight uses native Lagoon currency and reputation regions", () => TestPreparedMissionNativeRegions(tempRoot));
+        Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));
+        Test("Prepared mission logs only the treasury submitter and retains legitimate zero payouts", () =>
+        {
+            TestPreparedMissionLog(tempRoot, shared: true, zero: false);
+            TestPreparedMissionLog(tempRoot, shared: false, zero: true);
+        });
+        Test("Prepared freight logs split the late fee separately across three personal wallets", () =>
+        {
+            TestPreparedMissionLog(tempRoot, shared: false, zero: false, threeWayPrice: 3);
+            TestPreparedMissionLog(tempRoot, shared: false, zero: false, threeWayPrice: 5);
+        });
         Test("Dedicated pause and resume by token without AdminIds", () => TestDedicatedAdminTokenPause(tempRoot));
+        Test("Access changes commit before permissions, roster and disconnects", () => TestAccessConfigTransaction(tempRoot));
         Test("Dedicated treasury export and retired routes", () => TestDedicatedTreasuryAndRetiredRoutes(tempRoot));
         Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
+        Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
+        Test("Checkpoint templates require exact baseline on restart", () => TestTemplateRecovery(tempRoot));
+        Test("WAL rejects complete corruption and gaps without truncation", () => TestJournalCorruption(tempRoot));
         Test("Leader choice uses live network and checkpoint measurements", TestLeaderLinkTelemetry);
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
+        RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
@@ -111,6 +132,7 @@ internal static partial class Program
         Test("Dedicated non-leader admin F8 debug spawn", () => TestNonLeaderAdminDebugSpawn(tempRoot));
         Test("Dedicated non-leader admin debug commands", () => TestNonLeaderAdminDebugCommands(tempRoot));
         Test("Dedicated disconnected player needs stay frozen", () => TestDisconnectedPlayerNeedsFrozen(tempRoot));
+        Test("Dedicated clean disconnect applies the last needs on real UDP", () => TestCharacterDepartureSnapshot(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated vessel item fixture, authoritative scope and restart", () => TestVesselItemFixture(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
@@ -152,12 +174,30 @@ internal static partial class Program
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only")) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--mod-bonds-only"))
+            {
+                RunModBondTests(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--vessel-clock-only"))
+            {
+                TestVesselClockRegressions(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--session-join-only"))
+            {
+                Test("Dedicated endpoint round trip", TestZeroUnityAndPrimitives);
+                Test("Dedicated F8 confirmation", () => TestNonLeaderAdminDebugCommands(tempRoot));
+                Test("Cross-bubble join", () => TestCycle1ReviewServerRegressions(tempRoot));
+                Test("Short-range join", () => TestCycle2ReviewServerRegressions(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--deck-handover-only"))
             {
                 Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
@@ -285,6 +325,7 @@ internal static partial class Program
             Test("SingleCrew shared treasury once-only seed and CrewVessel join option", () => TestSingleCrewModeSharedTreasuryAndCrewVesselSpawn(tempRoot));
             Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
             Test("Deleted crew vessel recovery, WAL replay and capped roster priority", () => TestCrewVesselRecoveryAndRoster(tempRoot));
+            TestVesselClockRegressions(tempRoot);
             Test("Cold wake-up mooring TargetRealPos/NeedsInitialDockMooring manifest and 5s SettlingAfterJoin leader penalty", () => TestColdWakeupMooringManifestAndJoinSettlePenalty(tempRoot));
             Test("Cycle 1 review regressions: mode-switch preservation, pre-Playing gates, teleport manifest & pose guard, WalletDelta Shared flag, DeliverCargo empty clear, and CLI", () => TestCycle1ReviewServerRegressions(tempRoot));
             Test("Cycle 2 review regressions: WAL PlayerCreate CrewId determinism, Leave/Join mission cancellation, imported SpawnSelect preservation, and short-range teleport guard", () => TestCycle2ReviewServerRegressions(tempRoot));
@@ -346,6 +387,19 @@ internal static partial class Program
 
         uint crc = Crc32.Compute(Encoding.ASCII.GetBytes("123456789"));
         Assert(crc == 0xCBF43926u, "Crc32 standard vector mismatch: " + crc.ToString("X8"));
+
+        foreach (var e in new[] {
+            ("play.example", "play.example", 7777), ("play.example:8800", "play.example", 8800),
+            ("1.2.3.4:7777", "1.2.3.4", 7777), ("1.2.3.4:9900", "1.2.3.4", 9900),
+            ("2001:db8::1", "2001:db8::1", 7777), ("[2001:db8::1]", "2001:db8::1", 7777),
+            ("[2001:db8::1]:8000", "2001:db8::1", 8000), ("steam:76561198012345678", "steam:76561198012345678", 7777) })
+        {
+            string link = SteamJoinLink.FormatServer(e.Item1, 7777);
+            Assert(SteamJoinLink.TryParseTarget(link, out var parsed) && parsed.Host == e.Item2 && parsed.Port == e.Item3,
+                "Invalid public join link: " + link);
+        }
+        foreach (string invalid in new[] { "play.example:0", "[play.example]:8080", "1.2.3.4:7777:7777", "1.2.3.4:88888", "bad host", "play.example:1234\n" })
+            Assert(!SteamJoinLink.TryFormatServer(invalid, 7777, out var rejected, out _) && rejected == "", "Bad endpoint " + invalid);
 
         string srv = SteamJoinLink.FormatServer("127.0.0.1", 7777);
         Assert(SteamJoinLink.TryParseTarget(srv, out JoinLinkTarget t) && t.Kind == JoinLinkTargetKind.DedicatedServer && t.Host == "127.0.0.1" && t.Port == 7777,
@@ -2888,6 +2942,9 @@ internal static partial class Program
 
             Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is HouseDoorMsg hd && hd.Door == 42 && hd.Open), "Expected leader to receive HouseDoorMsg");
             Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ShopTakenMsg st && st.PrefabIndex == 7), "Expected leader to receive ShopTakenMsg");
+            Assert(cap.Sent.Any(p => p.SessionId == memberSid && p.Msg is ShopTakenMsg st &&
+                st.PrefabIndex == 7 && st.RemainingMs == ShopTakenMsg.RespawnMs),
+                "Expected the ordinary shelf buyer to receive the same cooldown, not rely on the local scaled timer");
             Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is ForageTakenMsg ft && ft.Spawner == 3 && Math.Abs(ft.Cooldown - 12f) < 0.001f), "Expected leader to receive ForageTakenMsg");
             Assert(cap.Sent.Any(p => p.SessionId == leaderSid && p.Msg is AvatarChangeMsg ac && ac.NetId == memberNetId && ac.BundleFile == "sailor_a"),
                 "Expected leader to receive AvatarChangeMsg with stamped NetId");
@@ -7115,13 +7172,17 @@ internal static partial class Program
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.AcceptInvite, InviteId = invId });
                 PumpUntilAll(() => host.Database.Players[c1.Identity.PlayerId].CrewId == host.Database.Players[c2.Identity.PlayerId].CrewId, 5000, host, c1, c2);
 
+                var joinSource = host.Database.Players[c1.Identity.PlayerId];
+                var beforeJoinBoat = joinSource.SupportBoatIndex;
+                var beforeJoinPos = joinSource.SupportPos;
                 int grantsBefore = c1.SpawnGrants;
                 c1.ReceivedPrewarms.Clear();
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = clone1000.VesselId });
                 // Fire stale old-island PlayerStateMsg right after teleport request!
                 c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.World, Pos = Vector3.zero, Rot = Quaternion.identity });
                 PumpUntilAll(() => c1.SpawnGrants > grantsBefore && c1.ReceivedPrewarms.Any(pw => pw.IncomingVessels.Any(v => v.BoatIndex == 1000)), 5000, host, c1, c2);
-                Assert(host.Database.Players[c1.Identity.PlayerId].SupportBoatIndex == 1000, "Teleported player must stay anchored on #1000 despite stale pose");
+                Assert(joinSource.SupportBoatIndex == beforeJoinBoat && joinSource.SupportPos == beforeJoinPos,
+                    "Prewarming a far vessel must not alter the durable source anchor");
                 ActiveBubble postTeleportBubble = host.Clusterer.CurrentBubbles.Values.SingleOrDefault();
                 VesselRecord dock10 = host.Database.Vessels.Values.First(v => v.BoatIndex == 10);
                 Assert(postTeleportBubble != null &&
@@ -7131,6 +7192,24 @@ internal static partial class Program
                        !postTeleportBubble.SimulatedBoatIndices.Contains(10) &&
                        dock10.SimState == VesselSimState.Parked,
                     "Teleporting player must move immediately into #1000 bubble and leave distant #10 parked without 10s hysteresis");
+                Assert(host.Sessions.TryGetByNetId(c1.AssignedNetId, out var transfer) &&
+                    transfer.PendingTeleportVesselId == clone1000.VesselId, "missing pending join");
+
+                host.StepClustering(transfer.PendingTeleportGuardUntilMs + 1L, forceRun: true);
+                Assert(transfer.PendingTeleportVesselId == Guid.Empty && transfer.Routing.RealPos != clone1000.RealPos &&
+                    joinSource.SupportBoatIndex == beforeJoinBoat && joinSource.SupportPos == beforeJoinPos,
+                    "Timeout without pose traffic must restore original routing and keep original support");
+
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = clone1000.VesselId });
+                PumpUntilAll(() => transfer.PendingTeleportVesselId == clone1000.VesselId, 3000, host, c1, c2);
+                c1.Peer.Disconnect();
+                PumpUntilAll(() => host.PlayingCount == 1, 3000, host, c1, c2);
+                using var returning = new TestUdpClient(c1.Identity);
+                JoinReturningClient(host, port, tpCfg, returning, "Skip1", c2);
+                PumpUntilAll(() => host.PlayingCount == 2, 3000, host, returning, c2);
+                Assert(joinSource.SupportBoatIndex == beforeJoinBoat && joinSource.SupportPos == beforeJoinPos &&
+                    returning.ReceivedAll.OfType<SpawnGrantMsg>().All(g => g.VesselId != clone1000.VesselId),
+                    "Reconnect during transfer must not grant an unconfirmed target vessel");
             }
         }
     }
@@ -7354,7 +7433,30 @@ internal static partial class Program
                        founderCargo.AccessMode == ItemAccessMode.Crew && founderCargo.OwnerCrewId == founderCrew.CrewId,
                     "Accepting the first invitation creates the team and preserves the founder's mission and cargo");
 
+                var c1Pr = hostNear.Database.Players[c1.Identity.PlayerId];
+                var sourceBoat = c1Pr.SupportBoatIndex;
+                var sourcePos = c1Pr.SupportPos;
                 int gBefore = c1.SpawnGrants;
+                void RejectJoin(Guid id)
+                {
+                    int notices = c1.ReceivedAll.OfType<GameplayNoticeMsg>().Count(n => n.Kind == GameplayNoticeKind.ActionUnavailable);
+                    c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = id });
+                    PumpUntilAll(() => c1.ReceivedAll.OfType<GameplayNoticeMsg>().Count(n => n.Kind == GameplayNoticeKind.ActionUnavailable) > notices, 3000, hostNear, c1, c2);
+                    Assert(c1.SpawnGrants == gBefore, "invalid join must report failure without a grant");
+                }
+                RejectJoin(Guid.NewGuid());
+                var oldOwner = v1000.OriginalOwnerPlayerId;
+                v1000.OriginalOwnerPlayerId = founder.PlayerId;
+                v1000.PrivateControls = true;
+                RejectJoin(v1000.VesselId);
+                v1000.PrivateControls = false;
+                v1000.OriginalOwnerPlayerId = oldOwner;
+                v1000.IsStored = true;
+                RejectJoin(v1000.VesselId);
+                v1000.IsStored = false;
+                hostNear.Config.AllowCrewVesselTeleport = false;
+                RejectJoin(v1000.VesselId);
+                hostNear.Config.AllowCrewVesselTeleport = true;
                 c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = v1000.VesselId });
                 // Send stale <=400m CoordFrame.Boat packet referencing #10, and intermediate TickTargetBoat World hold at v1000.RealPos
                 c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.Boat, BoatIndex = 10, Pos = Vector3.zero, Rot = Quaternion.identity });
@@ -7362,13 +7464,19 @@ internal static partial class Program
                 PumpUntilAll(() => c1.SpawnGrants > gBefore, 5000, hostNear, c1, c2);
                 PumpAllClients(hostNear, new[] { c1, c2 }, 5);
 
-                PlayerRecord c1Pr = hostNear.Database.Players[c1.Identity.PlayerId];
-                Assert(c1Pr.SupportKind == SupportAnchorKind.Vessel && c1Pr.SupportBoatIndex == 1000,
-                    "Short-range teleport guard must reject stale #10 Boat pose and retain #1000 support during World-frame wait");
+                Assert(c1Pr.SupportBoatIndex == sourceBoat && c1Pr.SupportPos == sourcePos,
+                    "Short-range teleport guard must reject stale or interim pose and retain source");
+                Assert(hostNear.Sessions.TryGetByNetId(c1.AssignedNetId, out var transfer) &&
+                    transfer.PendingTeleportGuardUntilMs > hostNear.ClockMs + 15000L, "guard shorter than client wait");
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.CancelVesselTeleport, TargetVesselId = v1000.VesselId });
+                PumpUntilAll(() => transfer.PendingTeleportVesselId == Guid.Empty, 3000, hostNear, c1, c2);
+                Assert(c1Pr.SupportBoatIndex == sourceBoat && c1Pr.SupportPos == sourcePos, "cancel lost original support");
+                c1.Send(new CrewActionRequestMsg { Action = CrewActionKind.TeleportToCrewVessel, TargetVesselId = v1000.VesselId });
+                PumpUntilAll(() => c1.SpawnGrants > gBefore + 1, 3000, hostNear, c1, c2);
 
                 // Confirming arrival on target boat #1000 releases the guard cleanly
                 c1.Send(new PlayerStateMsg { NetId = c1.AssignedNetId, Frame = CoordFrame.Boat, BoatIndex = 1000, Pos = new Vector3(0.5f, 1.5f, 0f), Rot = Quaternion.identity });
-                PumpUntilAll(() => Math.Abs(hostNear.Database.Players[c1.Identity.PlayerId].SupportPos.x - 0.5f) < 0.05f, 3000, hostNear, c1, c2);
+                PumpUntilAll(() => c1Pr.SupportBoatIndex == 1000 && transfer.PendingTeleportVesselId == Guid.Empty && Math.Abs(c1Pr.SupportPos.x - 0.5f) < 0.05f, 3000, hostNear, c1, c2);
             }
         }
     }

@@ -161,40 +161,50 @@ namespace SailwindCoop.WorldServer
         {
             if ((sender.ModFeatures & ModFeatures.HooksHangMore) == 0) return false;
 
-            if (msg.Kind == HookAttachmentKind.ClearAll)
+            // ClearAll is a baseline marker, not a client request to delete every bubble's hooks.
+            if (!ValidBond(msg)) return false;
+            var displaced = new List<HookAttachmentMsg>(2);
+            if (!ApplyHookBond(msg, displaced)) return false;
+            SaveHooks();
+
+            // One ReliableOrdered stream is the revision order. Include the actor, whose optimistic
+            // local attachment may have been displaced by an intervening operation from another peer.
+            foreach (var old in displaced)
+                Broadcast(transport, peers, 0u, ModFeatures.HooksHangMore, old.CopyBond(false));
+            Broadcast(transport, peers, 0u, ModFeatures.HooksHangMore, msg);
+            return true;
+        }
+
+        private static bool ValidBond(HookAttachmentMsg msg) => msg.HookId != 0 &&
+            (msg.Kind == HookAttachmentKind.Anchor || (msg.Kind == HookAttachmentKind.Item &&
+                msg.ItemId != 0 && msg.ItemId != msg.HookId));
+
+        private bool ApplyHookBond(HookAttachmentMsg msg, List<HookAttachmentMsg> displaced)
+        {
+            string key = msg.HookId.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            _hooks.TryGetValue(key, out var occupant);
+            if (!msg.Attached)
             {
-                if (!sender.IsBubbleLeader) return false;
-                _hooks.Clear();
-                SaveHooks();
-                Broadcast(transport, peers, sender.NetId, ModFeatures.HooksHangMore, msg);
+                // A delayed detach for the old occupant cannot cancel a later attachment.
+                if (occupant != null && msg.SameBond(occupant)) _hooks.Remove(key);
                 return true;
             }
 
-            if (msg.Kind != HookAttachmentKind.Item && msg.Kind != HookAttachmentKind.Anchor) return false;
-            if (msg.HookId == 0) return false;
-            if (msg.Kind == HookAttachmentKind.Item && msg.ItemId == 0) return false;
-
-            string key = $"{(byte)msg.Kind}:{msg.BoatIndex}:{msg.HookId}:{msg.ItemId}";
-            if (!msg.Attached)
-            {
-                _hooks.Remove(key);
-            }
-            else
-            {
-                if (!_hooks.ContainsKey(key) && _hooks.Count >= MaxEntriesPerMap) return false;
-                _hooks[key] = new HookAttachmentMsg
+            string previousKey = null;
+            foreach (var kv in _hooks)
+                if (kv.Key != key && msg.SameTarget(kv.Value))
                 {
-                    Kind = msg.Kind,
-                    Attached = true,
-                    BoatIndex = msg.BoatIndex,
-                    HookId = msg.HookId,
-                    HookPrefab = msg.HookPrefab,
-                    ItemId = msg.ItemId,
-                    ItemPrefab = msg.ItemPrefab,
-                };
+                    previousKey = kv.Key;
+                    break;
+                }
+            if (occupant == null && previousKey == null && _hooks.Count >= MaxEntriesPerMap) return false;
+            if (previousKey != null)
+            {
+                displaced?.Add(_hooks[previousKey]);
+                _hooks.Remove(previousKey);
             }
-            SaveHooks();
-            Broadcast(transport, peers, sender.NetId, ModFeatures.HooksHangMore, msg);
+            if (occupant != null && !msg.SameBond(occupant)) displaced?.Add(occupant);
+            _hooks[key] = msg.CopyBond(true);
             return true;
         }
 
@@ -573,9 +583,10 @@ namespace SailwindCoop.WorldServer
                     ItemId = r.ReadInt32(),
                     ItemPrefab = r.ReadInt32(),
                 };
-                string key = $"{(byte)h.Kind}:{h.BoatIndex}:{h.HookId}:{h.ItemId}";
-                _hooks[key] = h;
+                // Old sidecars may contain both directions of a conflict. Last serialized bond wins.
+                if (ValidBond(h)) ApplyHookBond(h, null);
             }
+            if (_hooks.Count != count) SaveHooks();
         });
 
         private void SaveBetterPorts() => WriteSidecar(SidecarBetterPorts, w =>

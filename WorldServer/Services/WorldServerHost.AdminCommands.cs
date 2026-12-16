@@ -63,6 +63,12 @@ namespace SailwindCoop.WorldServer
 
         private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
         {
+            if (msg.SubType == (ushort)WorldAdminSubType.VanillaExchange)
+            {
+                HandleVanillaExchange(session, msg);
+                return;
+            }
+            if (msg.SubType == (ushort)WorldAdminSubType.VanillaExchangeResult) return;
             if (msg.SubType == (ushort)WorldAdminSubType.EconomyOfficePayWages)
             {
                 RouteOfficeWages(session, msg);
@@ -159,18 +165,12 @@ namespace SailwindCoop.WorldServer
                         break;
                     }
                     string pid = session.PlayerId != Guid.Empty ? session.PlayerId.ToString("N") : "";
-                    if (!string.IsNullOrEmpty(pid))
-                    {
-                        Identity.GrantAdmin(pid);
-                        if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, pid))
-                        {
-                            Config.AdminIds.Add(pid);
-                            SaveConfigSafe();
-                        }
-                    }
-                    replyText = !string.IsNullOrEmpty(pid)
-                        ? "Owner identity registered: " + pid
-                        : "Owner identity unavailable.";
+                    if (string.IsNullOrEmpty(pid))
+                        replyText = "Owner identity unavailable.";
+                    else
+                        replyText = TryCommitAccessChange(nameof(ServerConfig.AdminIds), pid, true, out _, out string note)
+                            ? "Owner identity registered: " + pid + note
+                            : note;
                     break;
                 }
                 case WorldAdminSubType.PauseToggle:
@@ -251,27 +251,34 @@ namespace SailwindCoop.WorldServer
                     });
                 return "Storm requested at the admin's position.";
             }
-            if (action == "tp")
+            if (action == "tp" || action == "tp-confirm")
             {
                 if (!callerSessionId.HasValue ||
                     !_sessionsById.TryGetValue(callerSessionId.Value, out WorldClientSession adminSess) ||
                     adminSess == null || adminSess.Stage != PeerJoinStage.Playing)
                     return "Usage: debug tp <portIndex> <boatIndex> (in-game admin only).";
                 if (parts.Length < 2 || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int portIndex) ||
-                    !WorldPortCatalog.TryGetPort(portIndex, out _) ||
+                    !(Ports != null ? Ports.TryGetPort(portIndex, out _) : WorldPortCatalog.TryGetPort(portIndex, out _)) ||
                     (parts.Length >= 3 && (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int boatArg) || boatArg < 0 || boatArg > ushort.MaxValue)))
                     return "Usage: debug tp <portIndex> <boatIndex>";
                 int boatIndex = parts.Length >= 3
                     ? int.Parse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture)
                     : 0;
+                // New clients wait for a personal lifecycle response, never a request-id-zero
+                // broadcast for someone else. Older servers reject tp-confirm without moving.
+                uint requestId = 0u;
+                if (action == "tp-confirm" && (parts.Length != 4 ||
+                    !uint.TryParse(parts[3], NumberStyles.None, CultureInfo.InvariantCulture, out requestId) ||
+                    requestId < 0x80000000u))
+                    return "Invalid teleport request id.";
                 HandleRecoverVesselRequest(adminSess, new RecoverVesselRequestMsg
                 {
                     Mode = boatIndex > 0 ? RecoverVesselRequestMsg.ModePlayerAndVessel : RecoverVesselRequestMsg.ModePlayerOnly,
                     BoatIndex = (ushort)Math.Max(0, boatIndex),
                     DestinationPortIndex = (ushort)portIndex,
-                    ClientRequestId = 0u,
+                    ClientRequestId = requestId,
                 }, CurrentLogicMs(), adminOverride: true);
-                EmitLog("[Admin] Debug teleport of \"" + SanitizeForLog(adminSess.PlayerName, 40) + "\" to port #" + portIndex +
+                EmitLog("[Admin] Debug teleport requested by \"" + SanitizeForLog(adminSess.PlayerName, 40) + "\" to port #" + portIndex +
                     (boatIndex > 0 ? " with vessel #" + boatIndex : " on foot") + ".");
                 return "Teleport requested to port #" + portIndex + ".";
             }
@@ -722,12 +729,8 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!TryResolveTargetIdentifier(arg, out string banId, out string err))
                         return string.IsNullOrWhiteSpace(arg) ? "Usage: ban <netId|playerId|pubKeyHex>" : err;
-                    Identity.Ban(banId);
-                    if (!IdentityStore.ContainsMatchingIdentifier(Config.BlacklistIds, banId))
-                    {
-                        Config.BlacklistIds.Add(banId);
-                        SaveConfigSafe();
-                    }
+                    if (!TryCommitAccessChange(nameof(ServerConfig.BlacklistIds), banId, true, out _, out string note))
+                        return note;
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
                     {
@@ -739,7 +742,7 @@ namespace SailwindCoop.WorldServer
                         _transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, "Banned by operator.");
                         OnPeerDisconnected(toKick[i], "admin-ban");
                     }
-                    return "Banned identifier " + banId;
+                    return "Banned identifier " + banId + note;
                 }
 
                 case "unban":
@@ -753,11 +756,10 @@ namespace SailwindCoop.WorldServer
                                     TryResolveTargetIdentifier(lookup, out norm, out err);
                     if (!resolved)
                         norm = lookup;
-                    bool memRemoved = Identity.Unban(norm);
-                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.BlacklistIds, norm);
-                    if (cfgRemoved > 0) SaveConfigSafe();
-                    if (memRemoved || cfgRemoved > 0)
-                        return "Unbanned identifier " + SanitizeForLog(norm, 80);
+                    if (!TryCommitAccessChange(nameof(ServerConfig.BlacklistIds), norm, false, out bool changed, out string note))
+                        return note;
+                    if (changed)
+                        return "Unbanned identifier " + SanitizeForLog(norm, 80) + note;
                     return resolved
                         ? ("Identifier not found in ban list: " + norm)
                         : err;
@@ -773,14 +775,10 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!TryResolveTargetIdentifier(arg, out string opId, out string err))
                         return string.IsNullOrWhiteSpace(arg) ? "Usage: op <netId|playerId|pubKeyHex>" : err;
-                    Identity.GrantAdmin(opId);
-                    if (!IdentityStore.ContainsMatchingIdentifier(Config.AdminIds, opId))
-                    {
-                        Config.AdminIds.Add(opId);
-                        SaveConfigSafe();
-                    }
+                    if (!TryCommitAccessChange(nameof(ServerConfig.AdminIds), opId, true, out _, out string note))
+                        return note;
                     BroadcastCrewRosterToAllPlaying();
-                    return "Granted admin to " + opId;
+                    return "Granted admin to " + opId + note;
                 }
 
                 case "deop":
@@ -791,13 +789,12 @@ namespace SailwindCoop.WorldServer
                     bool resolved = TryResolveTargetIdentifier(lookup, out string deopId, out string err);
                     if (!resolved)
                         deopId = lookup;
-                    bool memRemoved = Identity.RevokeAdmin(deopId);
-                    int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.AdminIds, deopId);
-                    if (cfgRemoved > 0) SaveConfigSafe();
-                    if (memRemoved || cfgRemoved > 0)
+                    if (!TryCommitAccessChange(nameof(ServerConfig.AdminIds), deopId, false, out bool changed, out string note))
+                        return note;
+                    if (changed)
                     {
                         BroadcastCrewRosterToAllPlaying();
-                        return "Revoked admin from " + SanitizeForLog(deopId, 80);
+                        return "Revoked admin from " + SanitizeForLog(deopId, 80) + note;
                     }
                     return resolved
                         ? ("Admin not found: " + deopId)
@@ -827,14 +824,10 @@ namespace SailwindCoop.WorldServer
                     {
                         if (!TryResolveTargetIdentifier(target, out string wlId, out string err))
                             return string.IsNullOrWhiteSpace(target) ? "Usage: whitelist add <netId|playerId|pubKeyHex>" : err;
-                        Identity.AddWhitelist(wlId);
-                        if (!IdentityStore.ContainsMatchingIdentifier(Config.WhitelistIds, wlId))
-                        {
-                            Config.WhitelistIds.Add(wlId);
-                            SaveConfigSafe();
-                        }
+                        if (!TryCommitAccessChange(nameof(ServerConfig.WhitelistIds), wlId, true, out _, out string note))
+                            return note;
                         DisconnectNonWhitelistedPeers();
-                        return "Added to whitelist: " + wlId;
+                        return "Added to whitelist: " + wlId + note;
                     }
                     if (action == "remove")
                     {
@@ -844,12 +837,13 @@ namespace SailwindCoop.WorldServer
                         bool resolved = TryResolveTargetIdentifier(removeTarget, out string wlRemoveId, out string err);
                         if (!resolved)
                             wlRemoveId = removeTarget;
-                        bool memRemoved = Identity.RemoveWhitelist(wlRemoveId);
-                        int cfgRemoved = IdentityStore.RemoveMatchingIdentifier(Config.WhitelistIds, wlRemoveId);
-                        if (cfgRemoved > 0) SaveConfigSafe();
-                        DisconnectNonWhitelistedPeers();
-                        if (memRemoved || cfgRemoved > 0)
-                            return "Removed from whitelist: " + SanitizeForLog(wlRemoveId, 80);
+                        if (!TryCommitAccessChange(nameof(ServerConfig.WhitelistIds), wlRemoveId, false, out bool changed, out string note))
+                            return note;
+                        if (changed)
+                        {
+                            DisconnectNonWhitelistedPeers();
+                            return "Removed from whitelist: " + SanitizeForLog(wlRemoveId, 80) + note;
+                        }
                         return resolved
                             ? ("Not in whitelist: " + wlRemoveId)
                             : err;

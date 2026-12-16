@@ -492,6 +492,7 @@ namespace SailwindCoop.WorldServer
             AdminVesselTransfer = 47,
             AdminReceipt = 48,
             ClaimPendingVanillaOwnerImport = 49,
+            PreparedMissionDelivery = 50,
         }
 
         private void AdvanceOp(ulong opId)

@@ -15,6 +15,8 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
             if (item == null || PaidCartNativeHooks.InProgress(item)) return;
+            if (pointer != null && pointer.GetHeldItem() == item)
+                HooksHangMoreCompat.OnLocalPickup(item);
             if (item is ShipItemOar pickupOar) RecordRemoteOarAmount(pickupOar, -1f);
             if (item is ShipItemCompass pickupCompass) ItemComponents.ClearRemoteCompassState(pickupCompass);
             if (item is ShipItemTotem pickupTotem) { pickupTotem.amount = 0f; ItemComponents.ApplyRemoteTotemCharge(pickupTotem, 0f); }
@@ -761,6 +763,12 @@ namespace SailwindCoop.Sync
                 e = TryMaterializeDeferredState(msg);
             if (e == null || e.Item == null) return WaitForItemState(msg, "item identity");
             if (e.PrefabIndex != msg.PrefabIndex) return WaitForItemState(msg, "prefab mismatch");
+            if (PlacementPending(e))
+            {
+                if (msg.Revision < e.Revision) return ItemApplyStatus.Applied;
+                if (!BootstrapSpatialReady(msg.Frame, msg.BoatIndex, 0, out _))
+                    return WaitForItemState(msg, "spatial parent");
+            }
             uint myNetId = SessionGateway.LocalNetId(_net);
             var accepted = e.Gate.CaptureSnapshot();
             long gateTick = e.RemotePose != null && SameHeldAttachment(e.RemotePose, msg)
@@ -868,6 +876,7 @@ namespace SailwindCoop.Sync
                 if (!locallyHeld && (pose || wasContained)) PushRemoteItemPose(e, msg);
             }
             EconomyOverhaulCompat.ReceiveCondition(e.InstanceId, e.PrefabIndex, msg.Extras, e.Item);
+            if (PlacementPending(e)) _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);

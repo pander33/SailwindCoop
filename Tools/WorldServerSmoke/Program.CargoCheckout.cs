@@ -7,11 +7,8 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestCargoCheckoutRoute(string temp)
+    private static void WriteTradeBackupFixture(string catalogFile)
     {
-        string world = Path.Combine(temp, "cargo-checkout");
-        Directory.CreateDirectory(world);
-        string catalogFile = Path.Combine(world, CargoTradeCatalog.FileName);
         // Synthetic fixture for transactions only. Production requires the
         // separately exported installed-game catalog and pinned version.
         File.WriteAllText(catalogFile, @"{""Format"":1,""GameBuild"":""fixture"",""GameVersion"":""fixture1"",
@@ -27,6 +24,14 @@ internal static partial class Program
             ""Amount"":8,""Health"":1,""MinAmount"":8,""MinHealth"":0,""Buyable"":true},
             {""Good"":11,""Prefab"":11,""Production"":15,""PurchaseLimit"":0,""BasePrice"":300,""Variation"":1,
             ""Amount"":8,""Health"":1,""MinAmount"":8,""MinHealth"":0,""Buyable"":true}]}]}");
+    }
+
+    private static void TestCargoCheckoutRoute(string temp)
+    {
+        string world = Path.Combine(temp, "cargo-checkout");
+        Directory.CreateDirectory(world);
+        string catalogFile = Path.Combine(world, CargoTradeCatalog.FileName);
+        WriteTradeBackupFixture(catalogFile);
         var config = new ServerConfig { WorldId = "cargo-smoke", Port = 0, ShareMods = false,
             AuthoritativeCargoTrade = true, UseRealStarterWorld = false };
         string restored = Path.Combine(temp, "cargo-existing-world");

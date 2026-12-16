@@ -20,7 +20,8 @@ namespace SailwindCoop.WorldServer
             PlayerCharacterStateMsg charState,
             long logicNowMs,
             long wallNowMs,
-            bool ignoreThrottle)
+            bool ignoreThrottle,
+            bool skipReputation = false)
         {
             if (session == null || charState == null ||
                 session.Stage != PeerJoinStage.Playing ||
@@ -46,14 +47,37 @@ namespace SailwindCoop.WorldServer
             charPr.TobaccoBrown = ClampFiniteNeed(charState.TobaccoBrown, 0f, 200f, charPr.TobaccoBrown);
             if (charState.LastVisitedPort >= -1 && charState.LastVisitedPort <= 63)
                 charPr.LastVisitedPort = charState.LastVisitedPort;
-            if (!HasCanonicalCargoCredit && wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
+            if (!skipReputation && !HasCanonicalCargoCredit && wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
                 (ignoreThrottle || logicNowMs - session.LastRepSyncLogicMs >= 2000L))
             {
-                session.LastRepSyncLogicMs = logicNowMs;
-                Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
+                if (!session.SupportsPreparedMissionReputationFence || session.RequiredReputationGeneration == 0 ||
+                    charState.ReputationGeneration == session.RequiredReputationGeneration)
+                {
+                    session.LastRepSyncLogicMs = logicNowMs;
+                    Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
+                }
+                else if (wallNowMs >= session.NextReputationProjectionWallMs)
+                {
+                    // Neither age nor a newer needs sample permits old reputation
+                    // to overwrite a committed payout. Resend using the CURRENT
+                    // crew and the same generation (e.g. following a crew change).
+                    SendCrewMissionsToSession(session, projectReputation: true, retryReputation: true);
+                }
             }
             session.CharStatesApplied++;
             return true;
+        }
+
+        private void OnPeerDepartingWithCharacter(uint sessionId, PlayerCharacterStateMsg snapshot)
+        {
+            if (_disposed || !_sessionsById.TryGetValue(sessionId, out var session) ||
+                !_onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint boundSession) ||
+                boundSession != sessionId)
+                return;
+            // A terminal health/needs snapshot can bypass the periodic rate limit
+            // once, but must not bypass normal reputation reconciliation.
+            ApplyPlayerCharacterState(session, snapshot, CurrentLogicMs(),
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ignoreThrottle: true, skipReputation: true);
         }
 
         internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint, PlayerCharacterStateMsg charState)
@@ -183,7 +207,19 @@ namespace SailwindCoop.WorldServer
                 if (TryExtractCargoInventorySlot(ir.SceneKey, out int existingInvSlot) && existingInvSlot >= 100)
                     continue;
 
+                // SettledItems is another producer of loose poses. Its reliable
+                // checkpoint may overtake motion or arrive after newer motion.
+                uint revision = Math.Max(1u, si.ItemRevision);
+                bool sameStream = ir.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, session.NetId, revision);
+                if (sameStream && cp.Tick < ir.LastLoosePose.SampleTick) continue;
                 ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, si.ItemRevision);
+                if (cp.Tick > 0 && (!sameStream || cp.Tick > ir.LastLoosePose.SampleTick))
+                    ir.LastLoosePose = new ItemRecord.LoosePoseClock
+                    {
+                        BubbleId = cp.BubbleId, Epoch = cp.BubbleEpoch, Leader = session.NetId,
+                        Revision = revision, SampleTick = cp.Tick,
+                        Attached = sameStream && ir.LastLoosePose.Attached
+                    };
                 ir.Nailed = si.Nailed;
                 ir.Health = si.Health;
                 if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
@@ -280,6 +316,23 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private void AbortVesselJoin(WorldClientSession session)
+        {
+            session.PendingTeleportVesselId = Guid.Empty;
+            session.PendingTeleportGuardUntilMs = 0L;
+            session.PendingTeleportTargetBoatIndex = 0;
+            session.AboardBoatIndex = 0;
+            session.Routing.RealPos = session.PendingTeleportSourcePos;
+            if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord source) &&
+                source.SupportKind == SupportAnchorKind.Vessel &&
+                Database.Vessels.TryGetValue(source.SupportVesselId, out VesselRecord vessel) && !vessel.IsStored)
+            {
+                session.AboardBoatIndex = vessel.BoatIndex;
+                session.Routing.RealPos = vessel.RealPos + vessel.Rot * source.SupportPos;
+            }
+            Clusterer.ResetPlayerBubbleAffinity(session.NetId);
+        }
+
         private void UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
         {
             bool allowBoatAttach = false;
@@ -301,6 +354,30 @@ namespace SailwindCoop.WorldServer
 
             if (!IsReasonablePos(realPos))
                 return;
+            if (session.PendingTeleportVesselId != Guid.Empty)
+            {
+                if (CurrentLogicMs() > session.PendingTeleportGuardUntilMs)
+                {
+                    AbortVesselJoin(session);
+                    return;
+                }
+                // During a crew join neither stale source frames nor world-space staging
+                // positions are valid support. Only the exact target commits the WAL.
+                if (!allowBoatAttach || vr == null || vr.BoatIndex != session.PendingTeleportTargetBoatIndex ||
+                    vr.VesselId != session.PendingTeleportVesselId)
+                    return;
+                if (vr.IsStored || !Database.Players.TryGetValue(session.PlayerId, out var actor) ||
+                    (!Config.IsSingleCrewMode && (vr.OwnerCrewId != actor.CrewId || !vr.AllowsControls(actor.PlayerId))) ||
+                    !Economy.SetPlayerVesselSupport(session.PlayerId, vr, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                {
+                    AbortVesselJoin(session);
+                    SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable, "Vessel join cancelled: vessel no longer available.");
+                    return;
+                }
+                session.PendingTeleportVesselId = Guid.Empty;
+                session.PendingTeleportGuardUntilMs = 0L;
+                session.PendingTeleportTargetBoatIndex = 0;
+            }
             bool teleportGuardActive = false;
             if (session.PendingTeleportGuardUntilMs > 0L)
             {
@@ -374,6 +451,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
                 Guid crewId = Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr) ? pr.CrewId : Guid.Empty;
+                if (s.PendingTeleportVesselId != Guid.Empty && nowMs > s.PendingTeleportGuardUntilMs)
+                    AbortVesselJoin(s);
                 s.LeaderLink.ReadTransport(nowMs, s.PingMs, out float p95, out s.JitterMs, out s.LossRate);
                 bool expectsCheckpoint = s.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble active) &&
@@ -387,11 +466,11 @@ namespace SailwindCoop.WorldServer
                     CrewId = crewId,
                     RealPos = s.Routing.RealPos,
                     RealVel = default(Vector3),
-                    AboardBoatIndex = s.AboardBoatIndex,
+                    AboardBoatIndex = s.PendingTeleportVesselId != Guid.Empty ? s.PendingTeleportTargetBoatIndex : s.AboardBoatIndex,
                     RttP95Ms = p95,
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
-                    IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing,
+                    IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.PendingTeleportVesselId != Guid.Empty,
                     DegradedHost = s.DegradedHost,
                     SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
                 });
@@ -563,6 +642,8 @@ namespace SailwindCoop.WorldServer
             for (int t = 0; t < step.Transitions.Count; t++)
             {
                 BubbleTransition tr = step.Transitions[t];
+                ModFeatures producers = ModCompat != null && _sessionsByNetId.TryGetValue(tr.LeaderNetId, out WorldClientSession producer)
+                    ? producer.ModFeatures & BubbleAssignMsg.ProducerMask : ModFeatures.None;
                 bool sentBubbleColdWake = coldBoatIndicesByBubbleId.TryGetValue(tr.BubbleId, out HashSet<ushort> coldSentSet);
                 for (int m = 0; m < tr.MemberNetIds.Length; m++)
                 {
@@ -606,6 +687,7 @@ namespace SailwindCoop.WorldServer
                         MemberNetIds = tr.MemberNetIds,
                         SimulatedBoatIndices = isLeader ? tr.SimulatedBoatIndices : Array.Empty<ushort>(),
                         SlavedBoatIndices = isLeader ? Array.Empty<ushort>() : tr.SimulatedBoatIndices,
+                        ProducerFeatures = sess.SupportsBubbleModProducers ? producers & sess.ModFeatures : (ModFeatures?)null,
                         PendingHandoverBoatIndices = !sess.SupportsDeckHandoverFence ? null :
                             isLeader ? Array.FindAll(tr.SimulatedBoatIndices, Handovers.HasActiveHandover) : Array.Empty<ushort>(),
                     };

@@ -1033,8 +1033,71 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A confirmed vanilla hand-in is one commit. In particular, replay must not
+        // need the transient route, the old bubble leader, or a separately saved item pose.
+        internal sealed class PreparedDelivery
+        {
+            public Guid Crew;
+            public uint Item, Lifecycle;
+            public MissionEntry Before;
+            public MissionEntry[] Journal;
+            public int Origin, Destination, Reputation;
+
+            public void Write(BinaryWriter w)
+            {
+                w.Write(Crew.ToByteArray());
+                w.Write(Item);
+                w.Write(Lifecycle);
+                WorldDatabase.WriteSavedMission(w, Before);
+                w.Write(Origin);
+                w.Write(Destination);
+                w.Write(Reputation);
+                w.Write(Journal.Length);
+                foreach (var m in Journal) WorldDatabase.WriteSavedMission(w, m);
+            }
+
+            public static PreparedDelivery Read(BinaryReader r)
+            {
+                var value = new PreparedDelivery
+                {
+                    Crew = new Guid(r.ReadBytes(16)), Item = r.ReadUInt32(), Lifecycle = r.ReadUInt32(),
+                    Before = WorldDatabase.ReadSavedMission(r),
+                    Origin = r.ReadInt32(), Destination = r.ReadInt32(), Reputation = r.ReadInt32(),
+                };
+                int n = r.ReadInt32();
+                if (n < 0 || n > CrewMissionRequestMsg.MaxMissions || value.Item == 0 || value.Crew == Guid.Empty ||
+                    value.Destination < 0 || value.Destination >= 4 || value.Origin < -1 || value.Origin >= 4)
+                    throw new InvalidDataException("Invalid prepared mission delivery.");
+                value.Journal = new MissionEntry[n];
+                for (int i = 0; i < n; i++) value.Journal[i] = WorldDatabase.ReadSavedMission(r);
+                return value;
+            }
+        }
+
+        private void ApplyPreparedDelivery(PreparedDelivery delivery)
+        {
+            var crew = _db.Crews[delivery.Crew];
+            crew.SavedMissions.Clear();
+            crew.SavedMissions.AddRange(delivery.Journal);
+            if (!_db.Items.TryGetValue(delivery.Item, out var item))
+            {
+                item = new ItemRecord { ItemId = delivery.Item, PrefabIndex = delivery.Before.GoodPrefabIndex,
+                    MissionIndex = delivery.Before.MissionIndex };
+                _db.Items.Add(delivery.Item, item);
+            }
+            item.Placement = ItemPlacementKind.Tombstone;
+            item.TombstoneReason = "MissionDeliver";
+            item.HolderPlayerId = Guid.Empty;
+            item.LifecycleRevision = unchecked(delivery.Lifecycle + 1);
+            if (delivery.Reputation == 0) return;
+            ApplyCrewReputationInternal(delivery.Crew, (byte)delivery.Destination, delivery.Reputation);
+            if (delivery.Origin >= 0)
+                ApplyCrewReputationInternal(delivery.Crew, (byte)delivery.Origin, delivery.Reputation);
+        }
+
         internal bool CreditCrewMissionReward(Guid actorId, int currency, int amount,
-            IReadOnlyList<Guid> onlineCrewmates, long nowUtcMs, out int each, out int actorAmount, out bool shared)
+            IReadOnlyList<Guid> onlineCrewmates, long nowUtcMs, out int each, out int actorAmount, out bool shared,
+            PreparedDelivery delivery = null)
         {
             each = actorAmount = 0;
             shared = false;
@@ -1051,12 +1114,22 @@ namespace SailwindCoop.WorldServer
                 int actorShare = WalletShare.HostKeeps(amount, count);
                 each = perRecipient;
                 actorAmount = actorShare;
-                if (amount == 0) return true;
+                if (delivery == null && amount == 0) return true;
+                if (delivery != null)
+                {
+                    if (actor.CrewId != delivery.Crew || !_db.Crews.TryGetValue(delivery.Crew, out var crew) ||
+                        !_db.Items.TryGetValue(delivery.Item, out var item) || item.LifecycleRevision != delivery.Lifecycle ||
+                        item.MissionIndex != delivery.Before.MissionIndex || !crew.SavedMissions.Contains(delivery.Before) ||
+                        !CanDeliverCargo(actor, item, delivery.Before.GoodPrefabIndex, delivery.Before.DestinationPort))
+                        return false;
+                }
 
                 // Store each wallet's recipient and split in one WAL record so replay uses
                 // the membership and wallet mode decided at delivery time.
-                CommitCrewMutation(actorId, CrewMutationSubOp.CreditMissionReward, nowUtcMs, writer =>
+                var kind = delivery == null ? CrewMutationSubOp.CreditMissionReward : CrewMutationSubOp.PreparedMissionDelivery;
+                CommitCrewMutation(actorId, kind, nowUtcMs, writer =>
                 {
+                    delivery?.Write(writer);
                     writer.Write(actorId.ToByteArray());
                     writer.Write(treasuryId.ToByteArray());
                     writer.Write(currency);
@@ -1064,7 +1137,11 @@ namespace SailwindCoop.WorldServer
                     writer.Write(perRecipient);
                     writer.Write(recipients.Count);
                     foreach (Guid recipient in recipients) writer.Write(recipient.ToByteArray());
-                }, () => ApplyMissionReward(actorId, treasuryId, currency, actorShare, perRecipient, recipients));
+                }, () =>
+                {
+                    if (delivery != null) ApplyPreparedDelivery(delivery);
+                    ApplyMissionReward(actorId, treasuryId, currency, actorShare, perRecipient, recipients);
+                });
                 return true;
             }
         }

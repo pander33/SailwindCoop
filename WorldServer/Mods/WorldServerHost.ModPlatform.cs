@@ -1392,27 +1392,7 @@ namespace SailwindCoop.WorldServer
 
             public void BanPlayer(Guid playerId, string reason)
             {
-                if (playerId == Guid.Empty) return;
-                string safeId = playerId.ToString("N");
-                _host.Identity.Ban(safeId);
-                if (!IdentityStore.ContainsMatchingIdentifier(_host.Config.BlacklistIds, safeId))
-                {
-                    _host.Config.BlacklistIds.Add(safeId);
-                    _host.SaveConfigSafe();
-                }
-                var toKick = new List<uint>();
-                foreach (WorldClientSession sess in _host._sessionsById.Values)
-                {
-                    Guid effPid = sess.EffectivePlayerId;
-                    if (effPid == playerId || _host.Identity.IsBanned(effPid, sess.EffectivePubKeyHex))
-                        toKick.Add(sess.SessionId);
-                }
-                string safeReason = string.IsNullOrWhiteSpace(reason) ? "Banned by server plugin." : SanitizeForLog(reason, 128);
-                for (int i = 0; i < toKick.Count; i++)
-                {
-                    _host._transport.DisconnectPeer(toKick[i], RejectReason.SessionLocked, safeReason);
-                    _host.OnPeerDisconnected(toKick[i], "plugin-ban");
-                }
+                _host.BanPlayerExternal(playerId, string.IsNullOrWhiteSpace(reason) ? "Banned by server plugin." : reason);
             }
 
             public void LogInfo(string message) => _host.EmitLog("[Plugin:" + SanitizeForLog(_plugin.PluginGuid, 48) + "] " + SanitizeForLog(message, 256));

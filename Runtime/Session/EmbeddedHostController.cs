@@ -97,7 +97,8 @@ namespace SailwindCoop.Runtime
             bool forceExportFromSave = false,
             bool allowVanillaSaveImport = true,
             bool resetExistingWorld = false,
-            Action beforeStart = null)
+            Action beforeStart = null,
+            string expectedCheckpoint = null)
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
@@ -164,7 +165,11 @@ namespace SailwindCoop.Runtime
                 // even when an override supplies the in-memory settings.
                 string configPath = Path.Combine(targetWorldDir, "server.config.json");
                 ServerConfig.PreflightSave(configPath);
-                bool hasCheckpoint = !resetExistingWorld && HasValidWorldCheckpoint(targetWorldDir);
+                bool hasCheckpoint = !resetExistingWorld && WorldServerHost.HasExistingCheckpointArtifacts(targetWorldDir);
+                // Recheck under world.lock. Neither a newly appeared checkpoint nor a
+                // disappeared resume target is permission to start a different world.
+                if (forceExportFromSave || expectedCheckpoint != null)
+                    VerifySlotChoice(targetWorldDir, expectedCheckpoint);
                 bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
                 AdminToken = cfg.AdminToken ?? "";
@@ -803,6 +808,25 @@ namespace SailwindCoop.Runtime
 
             string result = sb.ToString().Trim('.', ' ');
             return result.Length == 0 ? "default" : result;
+        }
+
+        internal static string PreviewSlotCheckpoint(string worldName)
+            => ReadSlotCheckpoint(ResolveWorldDirectory(null, worldName));
+
+        internal static string ReadSlotCheckpoint(string worldDir)
+        {
+            CheckpointWriter.RequireNoPendingReplacement(worldDir);
+            if (!WorldServerHost.HasExistingCheckpointArtifacts(worldDir)) return null;
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(worldDir, out _, out _, out var manifest))
+                throw new InvalidDataException("The hosted checkpoint could not be verified. Restore its backup before hosting.");
+            CheckpointWriter.ReadCheckpointTemplate(worldDir, manifest, out string hash);
+            return CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(manifest.ToJson() + hash));
+        }
+
+        internal static void VerifySlotChoice(string worldDir, string expectedCheckpoint)
+        {
+            if (!string.Equals(ReadSlotCheckpoint(worldDir), expectedCheckpoint, StringComparison.Ordinal))
+                throw new InvalidDataException("The hosted checkpoint changed. Choose the world again.");
         }
 
         private static bool HasValidWorldCheckpoint(string worldDir)

@@ -14,7 +14,7 @@ namespace SailwindCoop.Sync
             var ded = CoopBehaviour.Instance?.Dedicated;
             bool dedicatedPlaying = ded != null && ded.State == DedicatedClientState.Playing;
             if (_net.State != LinkState.Connected && !dedicatedPlaying) return;
-            if (GameState.currentlyLoading)
+            if (GameState.currentlyLoading || (dedicatedPlaying && CoopBehaviour.Instance?.Teleport?.JoiningCrewVessel == true))
             {
                 _haveLast = false;
                 return;

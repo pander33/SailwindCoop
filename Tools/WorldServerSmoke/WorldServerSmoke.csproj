@@ -7,8 +7,11 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\Sync\Boats\MooringRecovery.cs" Link="MooringRecovery.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierJournal.cs" Link="ClassicCarrierJournal.cs" />
     <Compile Include="..\..\Sync\Economy\ClassicCarrierEscrow.cs" Link="ClassicCarrierEscrow.cs" />
+    <Compile Include="..\..\Sync\Compat\HookBondTracker.cs" Link="HookBondTracker.cs" />
+    <Compile Include="..\..\ModApi\ModEndpointRegistry.cs" Link="ModEndpointRegistry.cs" />
     <Compile Include="..\..\Sync\Items\ClassicCarrierAccess.cs" Link="ClassicCarrierAccess.cs" />
     <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" />
     <Reference Include="LiteNetLib">

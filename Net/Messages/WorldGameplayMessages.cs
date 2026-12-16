@@ -79,6 +79,7 @@ namespace SailwindCoop.Net
     public sealed class PlayerCharacterStateMsg : INetMessage
     {
         public const int ReputationSlotCount = 8;
+        internal const int WireBytes = 12 * sizeof(float) + sizeof(short) + ReputationSlotCount * sizeof(int);
 
         public float Food = 100f;
         public float FoodDebt = 100f;
@@ -94,10 +95,17 @@ namespace SailwindCoop.Net
         public float TobaccoBrown;
         public short LastVisitedPort = -1;
         public int[] Reputation = new int[ReputationSlotCount];
+        public ulong ReputationGeneration;
 
         public MsgType Type => MsgType.PlayerCharacterState;
 
         public void Serialize(NetDataWriter w)
+        {
+            SerializeCore(w);
+            if (ReputationGeneration != 0) w.Put(ReputationGeneration);
+        }
+
+        internal void SerializeCore(NetDataWriter w)
         {
             WriteNeed(w, Food);
             WriteNeed(w, FoodDebt);
@@ -120,8 +128,7 @@ namespace SailwindCoop.Net
 
         public void Deserialize(NetDataReader r)
         {
-            const int FixedBytes = 12 * sizeof(float) + sizeof(short) + ReputationSlotCount * sizeof(int);
-            if (r.AvailableBytes < FixedBytes)
+            if (r.AvailableBytes < WireBytes)
                 throw new InvalidDataException("Truncated PlayerCharacterStateMsg");
 
             Food = ReadNeed(r);
@@ -142,6 +149,11 @@ namespace SailwindCoop.Net
             for (int i = 0; i < ReputationSlotCount; i++)
                 rep[i] = r.GetInt();
             Reputation = rep;
+            ReputationGeneration = 0;
+            if (r.AvailableBytes == 0) return;
+            if (r.AvailableBytes != sizeof(ulong))
+                throw new InvalidDataException("Invalid PlayerCharacterStateMsg reputation generation field.");
+            ReputationGeneration = r.GetULong();
         }
 
         private static void WriteNeed(NetDataWriter w, float v)

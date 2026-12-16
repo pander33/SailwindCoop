@@ -27,8 +27,16 @@ internal static partial class Program
             seed.Tick(oldUptime);
             long nowMs = oldUptime + 100;
             double hours = ModStateStore.TotalGameHours(seed.Database.GameDay, seed.Database.TimeOfDay);
+            var earlier = new ShopTakenMsg { PrefabIndex = 8, Pos = Vector3.zero };
+            seed.RecordRecentShopTakenExternal(earlier, nowMs - 3L * ShopTakenMsg.RespawnMs);
+            Assert(seed.RecordRecentShopTakenExternal(earlier, nowMs - 2L * ShopTakenMsg.RespawnMs - 1) == 1 &&
+                seed.RecordRecentShopTakenExternal(earlier, nowMs - 2L * ShopTakenMsg.RespawnMs) == ShopTakenMsg.RespawnMs,
+                "Only a report after the original cooldown expired starts a new shelf cycle");
             seed.RecordRecentShopTakenExternal(new ShopTakenMsg { PrefabIndex = 5, Pos = Vector3.zero }, nowMs - 2 * ShopTakenMsg.RespawnMs);
-            seed.RecordRecentShopTakenExternal(new ShopTakenMsg { PrefabIndex = 7, Pos = Vector3.one }, nowMs - 12000);
+            var shelf = new ShopTakenMsg { PrefabIndex = 7, Pos = Vector3.one };
+            Assert(seed.RecordRecentShopTakenExternal(shelf, nowMs - 12000) == ShopTakenMsg.RespawnMs &&
+                seed.RecordRecentShopTakenExternal(shelf, nowMs) == ShopTakenMsg.RespawnMs - 12000,
+                "Repeated vanilla report must not extend an existing shelf deadline");
             seed.ForageRespawnHoursInternal[2] = hours - 1;
             seed.ForageRespawnHoursInternal[4] = hours + 1;
             seed.ForageRespawnHoursInternal[5] = double.PositiveInfinity;
