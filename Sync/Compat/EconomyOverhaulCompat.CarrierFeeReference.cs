@@ -79,10 +79,12 @@ namespace SailwindCoop.Sync
                     if (item == null || !item.sold || save == null || save.prefabIndex <= 0 ||
                         save.currentCrateId != 0 || good == null || good.GetMissionIndex() >= 0 ||
                         item.daysInStorage < 0 || item.daysInStorage > CarrierReferenceBound) continue;
+                    bool exactCrate = item.GetType() == typeof(ShipItemCrate);
                     if (items.TryGetValue(save.prefabIndex, out var previous))
                     {
                         if ((float)previous["Mass"] != item.mass || (int)previous["Value"] != item.value ||
-                            (float)previous["Health"] != item.health || (float)previous["Amount"] != item.amount)
+                            (float)previous["Health"] != item.health || (float)previous["Amount"] != item.amount ||
+                            (bool)previous["ExactNativeCrate"] != exactCrate)
                             throw new InvalidDataException("This prefab has differing native carrier values or condition.");
                         continue;
                     }
@@ -109,7 +111,8 @@ namespace SailwindCoop.Sync
                     items.Add(save.prefabIndex, new Dictionary<string, object>
                     {
                         ["Prefab"] = save.prefabIndex, ["Mass"] = item.mass, ["Value"] = item.value,
-                        ["Health"] = item.health, ["Amount"] = item.amount, ["ObservedStoreFee"] = paid,
+                        ["Health"] = item.health, ["Amount"] = item.amount, ["ExactNativeCrate"] = exactCrate,
+                        ["ObservedStoreFee"] = paid,
                         ["ObservedWithdrawFees"] = ages, ["NativeReadBackAge"] = item.daysInStorage,
                         ["NativeReadBackFee"] = liveWithdrawal,
                     });

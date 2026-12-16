@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
             public int Value;
             public float Mass, Amount, Health;
             public int StoreFee, SaturatedWithdrawFee;
+            public bool ExactNativeCrate;
         }
 
         private readonly Dictionary<int, Carrier> _carriers = new Dictionary<int, Carrier>();
@@ -53,10 +54,11 @@ namespace SailwindCoop.WorldServer
         internal bool ContainsCarrier(int id) => _carriers.ContainsKey(id);
         internal bool IsEconomyOverhaul => _eoAssembly.Length != 0;
 
-        internal bool IsEligible(int carrierId, ItemRecord item) =>
+        internal bool IsEligible(int carrierId, ItemRecord item, bool withdraw = false) =>
             item != null && item.IsSold && item.MissionIndex < 0 && item.Placement != ItemPlacementKind.Tombstone &&
             _carriers.TryGetValue(carrierId, out var carrier) && carrier.Items.TryGetValue(item.PrefabIndex, out var row) &&
-            item.Amount == row.Amount && item.Health == row.Health;
+            item.Amount == row.Amount && item.Health == row.Health &&
+            (withdraw || !row.ExactNativeCrate || row.Amount > 0f);
 
         internal bool TryQuote(int carrierId, int prefabId, int daysInStorage, bool withdraw, out byte currency, out int coins)
         {
@@ -65,7 +67,14 @@ namespace SailwindCoop.WorldServer
             if (!_carriers.TryGetValue(carrierId, out var carrier) || !carrier.Items.TryGetValue(prefabId, out var item))
                 return false;
             currency = carrier.Currency;
-            if (!withdraw) { coins = item.StoreFee; return true; }
+            // The native insert entry point refuses an unsealed base crate
+            // before charging; withdrawal does not have this restriction.
+            if (!withdraw)
+            {
+                if (item.ExactNativeCrate && item.Amount <= 0f) return false;
+                coins = item.StoreFee;
+                return true;
+            }
             if (daysInStorage < 0) return false;
             // Each accepted row has already reached its final rounded native
             // fee at the proof age. Advancing the calendar cannot raise it.
@@ -202,6 +211,9 @@ namespace SailwindCoop.WorldServer
                         Value = Integer(observed, "Value", 0, FeeLimit),
                         Amount = Number(observed, "Amount", 0, 1000000),
                         Health = Number(observed, "Health", 0, 1000000) };
+                    if (!observed.TryGetValue("ExactNativeCrate", out object rawCrate) || !(rawCrate is bool exactCrate))
+                        throw new InvalidDataException("A verified exact native crate type marker is required.");
+                    item.ExactNativeCrate = exactCrate;
                     if (row.Items.ContainsKey(prefab) || !TryStore(item.Mass, row.TransportMultiplier, rate, out item.StoreFee) ||
                         item.StoreFee != Integer(observed, "ObservedStoreFee", 0, FeeLimit))
                         throw new InvalidDataException("Duplicate prefab or carrier store observation does not match native formula.");

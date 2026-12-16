@@ -19,7 +19,7 @@ internal static partial class Program
             ""GameAssemblySha256"":""" + game + @""",""FxMode"":""Vanilla"",""FxDay"":1,""Rates"":[1.25,1,1,1],
             ""MaximumDays"":30,""Carriers"":[{""CarrierId"":1,""Currency"":0,""X"":-43635,""Y"":2,""Z"":-44085,
             ""Reach"":10,""TransportMultiplier"":1,""StorageMultiplier"":1,""Items"":[
-            {""Prefab"":53,""Mass"":4,""Value"":10,""Amount"":1,""Health"":100,""ObservedStoreFee"":2,
+            {""Prefab"":53,""Mass"":4,""Value"":10,""Amount"":1,""Health"":100,""ExactNativeCrate"":false,""ObservedStoreFee"":2,
             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":6,""30"":12}}]}]}";
         CargoCarrierFeeCatalog Parse(string s) => CargoCarrierFeeCatalog.Parse(Encoding.UTF8.GetBytes(s));
         var catalog = Parse(json);
@@ -43,6 +43,18 @@ internal static partial class Program
             Assert(refused, "invalid carrier profile must fail closed");
         }
         RejectProfile(json.Replace("27229928", "old"));
+        RejectProfile(json.Replace(@"""ExactNativeCrate"":false,", ""));
+        var exactEmpty = Parse(json.Replace(@"""ExactNativeCrate"":false", @"""ExactNativeCrate"":true")
+            .Replace(@"""Amount"":1", @"""Amount"":0"));
+        item.Amount = 0f;
+        Assert(!exactEmpty.IsEligible(1, item, withdraw: false) && exactEmpty.IsEligible(1, item, withdraw: true) &&
+            !exactEmpty.TryQuote(1, 53, 0, false, out _, out _) &&
+            exactEmpty.TryQuote(1, 53, 1, true, out _, out int existingFee) && existingFee == 0,
+            "An exact native empty crate may not incur a deposit charge but must remain withdrawable");
+        var subclassOrOther = Parse(json.Replace(@"""Amount"":1", @"""Amount"":0"));
+        Assert(subclassOrOther.IsEligible(1, item, withdraw: false) &&
+            subclassOrOther.TryQuote(1, 53, 0, false, out _, out _),
+            "Native restriction is exact type, not every zero-amount good");
         RejectProfile(json.Replace(@"""ObservedStoreFee"":2", @"""ObservedStoreFee"":3"));
         RejectProfile(json.Replace(@"""30"":12", @"""30"":11"));
         RejectProfile(json.Replace(@"""2"":6,", ""));

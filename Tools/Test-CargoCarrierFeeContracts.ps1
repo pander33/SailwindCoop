@@ -37,6 +37,7 @@ try {
 
     $store = Method $v 'CargoCarrier' 'GetTransportPrice'
     $withdraw = Method $v 'CargoCarrier' 'GetWithdrawPrice'
+    $insert = Method $v 'CargoCarrier' 'InsertItem'
     $convert = Method $v 'CurrencyMarket' 'GetBuyPriceInCurrency'
     $round = Method $u 'UnityEngine.Mathf' 'RoundToInt'
     $fx = Method $e 'EconomyOverhaul.Fx' 'Sync'
@@ -47,6 +48,16 @@ try {
           (HasOperand $withdraw 'ShipItem::daysInStorage$') -and (HasOperand $withdraw 'ShipItem::value$') -and
           (HasOperand $withdraw 'CargoCarrier::storagePriceMult$') -and
           (HasOperand $withdraw 'CurrencyMarket::GetBuyPriceInCurrency')) 'native withdrawal surcharge, cap and second conversion'
+    $insertBody = @($insert.Body.Instructions)
+    $crateTest = $insertBody | Where-Object { $_.OpCode.Name -eq 'ldtoken' -and $_.Operand.FullName -eq 'ShipItemCrate' } | Select-Object -First 1
+    $amountTest = $insertBody | Where-Object {
+        $_.Operand.FullName -eq 'System.Single ShipItem::amount' -and $_.Next.OpCode.Name -eq 'ldc.r4' -and
+        [single]$_.Next.Operand -eq 0 -and $_.Next.Next.OpCode.Name -eq 'bgt.un.s'
+    } | Select-Object -First 1
+    $priceCall = $insertBody | Where-Object { $_.Operand.FullName -like '* CargoCarrier::GetTransportPrice(*' } | Select-Object -First 1
+    Need ($crateTest -and $amountTest -and $priceCall -and $crateTest.Offset -lt $amountTest.Offset -and
+          $amountTest.Offset -lt $priceCall.Offset -and
+          (HasOperand $insert 'System.Object::GetType\(') -and (HasOperand $insert 'System.Type::op_Equality\(')) 'exact unsealed native crate rejected before transport price'
     Need ((HasOperand $convert 'CurrencyMarket::currentPrices$') -and (HasOperand $convert 'Mathf::RoundToInt') -and
           (HasOperand $round 'System.Math::Round')) 'native non-conversion midpoint rounding'
     Need ((HasOperand $fx 'FxState::smooth$') -and (HasOperand $fx 'CurrencyMarket::currentPrices$') -and
@@ -63,6 +74,6 @@ try {
         }
     })
     Need ($found.Count -gt 0) '50 native carrier slots'
-    Write-Output 'Verified installed native carrier fee shape, 50 slots, four currencies and EO 1.2.4 smooth FX binding.'
+    Write-Output 'Verified installed native carrier fee and exact crate admission shape, 50 slots, four currencies and EO 1.2.4 smooth FX binding.'
 }
 finally { $v.Dispose(); $u.Dispose(); $e.Dispose() }
