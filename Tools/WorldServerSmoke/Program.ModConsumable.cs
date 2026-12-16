@@ -206,6 +206,102 @@ internal static partial class Program
         }
     }
 
+    private static void TestNonLeaderAdminDebugSpawn(string tempRoot)
+    {
+        var mod = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
+            ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
+        mod.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        var position = EconomyEngine.MerchantAnchor(0);
+        var config = new ServerConfig
+        {
+            WorldId = "debug-spawn-non-leader", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+            AdminIds = new List<string>(),
+        };
+        var guestId = IdentityCrypto.GenerateIdentity();
+        var adminId = IdentityCrypto.GenerateIdentity();
+        var otherId = IdentityCrypto.GenerateIdentity();
+        config.AdminIds.Add(adminId.PlayerId.ToString("N"));
+
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, config.WorldId), transport, config);
+        host.Database.AddStarterVessel(10, position);
+        var guest = host.Database.GetOrCreatePlayer(guestId.PlayerId, "Leader", "");
+        var admin = host.Database.GetOrCreatePlayer(adminId.PlayerId, "AdminMember", "");
+        var other = host.Database.GetOrCreatePlayer(otherId.PlayerId, "OtherMember", "");
+        guest.SupportKind = admin.SupportKind = other.SupportKind = SupportAnchorKind.Shore;
+        guest.SupportPos = admin.SupportPos = other.SupportPos = position;
+
+        uint guestNet = AuthenticateModClient(host, transport, 90, guestId, "Leader", new[] { mod }, out bool rejected);
+        Assert(!rejected, "non-operator leader admitted");
+        uint adminNet = AuthenticateModClient(host, transport, 91, adminId, "AdminMember", new[] { mod }, out rejected);
+        Assert(!rejected, "non-leader admin admitted");
+        uint otherNet = AuthenticateModClient(host, transport, 92, otherId, "OtherMember", new[] { mod }, out rejected);
+        Assert(!rejected, "other member admitted");
+        SendModWireMsg(host, 90, new PlayerStateMsg { NetId = guestNet, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        SendModWireMsg(host, 91, new PlayerStateMsg { NetId = adminNet, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        SendModWireMsg(host, 92, new PlayerStateMsg { NetId = otherNet, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        host.Tick(host.ClockMs + 2000L);
+
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(adminNet));
+        Assert(bubble.MemberNetIds.Contains(guestNet) && bubble.MemberNetIds.Contains(otherNet),
+            "all three players share one bubble");
+        Assert(bubble.LeaderNetId != adminNet, "admin must not be the bubble leader for this test");
+
+        SpawnObjectMsg DebugSpawn(int id, int prefab, float amount) => new SpawnObjectMsg
+        {
+            Kind = (byte)NetObjKind.Item, InstanceId = id, PrefabIndex = prefab, Frame = CoordFrame.World,
+            BoatIndex = 0, Pos = position + new Vector3(1f, 0.5f, 0f), Rot = Quaternion.identity,
+            Vel = Vector3.zero, Amount = amount, Health = 1f, Sold = true, MissionIndex = -1, Revision = 1u,
+        };
+
+        // Non-leader admin: F8 single flare, box and an arbitrary item are accepted and replicated to the bubble.
+        transport.Sent.Clear();
+        SendModWireMsg(host, 91, DebugSpawn(700101, ModConsumable.FirstUnit, 1f));
+        Assert(host.Database.Items.TryGetValue(700101u, out ItemRecord single) &&
+            single.PrefabIndex == ModConsumable.FirstUnit && single.Amount == 1f && single.IsSold &&
+            single.MissionIndex < 0, "non-leader admin F8 single flare stored");
+        Assert(transport.Sent.Any(p => p.SessionId == 90 && p.Msg is SpawnObjectMsg s &&
+                s.InstanceId == 700101 && s.PrefabIndex == ModConsumable.FirstUnit && s.Amount == 1f &&
+                s.IsSnapshot && s.IsBaselineItem) &&
+            transport.Sent.Any(p => p.SessionId == 91 && p.Msg is SpawnObjectMsg s &&
+                s.InstanceId == 700101 && s.IsSnapshot && s.IsBaselineItem) &&
+            transport.Sent.Any(p => p.SessionId == 92 && p.Msg is SpawnObjectMsg s && s.InstanceId == 700101),
+            "non-leader admin F8 single flare replicated to leader, sender and members");
+
+        transport.Sent.Clear();
+        SendModWireMsg(host, 91, DebugSpawn(700102, ModConsumable.FirstBox, 8f));
+        Assert(host.Database.Items.TryGetValue(700102u, out ItemRecord box) &&
+            box.PrefabIndex == ModConsumable.FirstBox && box.Amount == 8f && box.IsSold,
+            "non-leader admin F8 flare box keeps all 8 units");
+        Assert(transport.Sent.Count(p => p.Msg is SpawnObjectMsg s && s.InstanceId == 700102) == 3,
+            "non-leader admin F8 flare box replicated to all bubble members");
+
+        transport.Sent.Clear();
+        SendModWireMsg(host, 91, DebugSpawn(700103, 12345, 1f));
+        Assert(host.Database.Items.TryGetValue(700103u, out ItemRecord genericItem) &&
+            genericItem.PrefabIndex == 12345 && genericItem.Amount == 1f && genericItem.IsSold,
+            "non-leader admin F8 generic item stored");
+        Assert(transport.Sent.Count(p => p.Msg is SpawnObjectMsg s && s.InstanceId == 700103) == 3,
+            "non-leader admin F8 generic item replicated to all bubble members");
+
+        // Invalid debug quantities and attempts to rewrite an existing item are rejected.
+        transport.Sent.Clear();
+        SendModWireMsg(host, 91, DebugSpawn(700104, ModConsumable.FirstUnit, 8f));
+        SendModWireMsg(host, 91, DebugSpawn(700105, ModConsumable.FirstBox, 99f));
+        SendModWireMsg(host, 91, DebugSpawn(700101, ModConsumable.FirstUnit, 1f));
+        Assert(!host.Database.Items.ContainsKey(700104u) && !host.Database.Items.ContainsKey(700105u),
+            "non-leader admin invalid debug quantities rejected");
+        Assert(!transport.Sent.Any(p => p.Msg is SpawnObjectMsg), "rejected debug spawns are not broadcast");
+
+        // Non-operators stay rejected even when they are the bubble leader or a plain member.
+        transport.Sent.Clear();
+        SendModWireMsg(host, 90, DebugSpawn(700106, ModConsumable.FirstUnit, 1f));
+        SendModWireMsg(host, 92, DebugSpawn(700107, ModConsumable.FirstUnit, 1f));
+        Assert(!host.Database.Items.ContainsKey(700106u) && !host.Database.Items.ContainsKey(700107u),
+            "non-operator debug spawn rejected for leader and member");
+        Assert(!transport.Sent.Any(p => p.Msg is SpawnObjectMsg), "non-operator debug spawns are not broadcast");
+    }
+
     private static void TestModConsumableTransactions(string tempRoot)
     {
         Guid a = Guid.NewGuid(), b = Guid.NewGuid(), crew = Guid.NewGuid();

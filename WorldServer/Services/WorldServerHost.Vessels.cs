@@ -189,7 +189,7 @@ namespace SailwindCoop.WorldServer
                 Clusterer.ResetPlayerBubbleAffinity(session.NetId);
         }
 
-        private void HandleRecoverVesselRequest(WorldClientSession session, RecoverVesselRequestMsg req, long logicNowMs)
+        private void HandleRecoverVesselRequest(WorldClientSession session, RecoverVesselRequestMsg req, long logicNowMs, bool adminOverride = false)
         {
             if (session.Stage != PeerJoinStage.Playing || req == null)
                 return;
@@ -238,7 +238,7 @@ namespace SailwindCoop.WorldServer
             bool crewMatch = vr.OwnerCrewId != Guid.Empty
                 ? vr.OwnerCrewId == pr.CrewId && (Config.IsSingleCrewMode || vr.AllowsControls(pr.PlayerId))
                 : Config.IsSingleCrewMode;
-            if (!crewMatch)
+            if (!adminOverride && !crewMatch)
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
@@ -251,7 +251,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>())
+            if (!adminOverride && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>())
             {
                 var recEvt = new SailwindCoop.Server.Contracts.VesselActionValidatingEvent
                 {
@@ -278,7 +278,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            WorldClientSession blockingOther = FindSessionAboardBoat(vr.BoatIndex, vr.VesselId, session.SessionId);
+            WorldClientSession blockingOther = adminOverride
+                ? null
+                : FindSessionAboardBoat(vr.BoatIndex, vr.VesselId, session.SessionId);
             if (blockingOther != null)
             {
                 ApplyPlayerShoreRecovery(pr, session, port, portShorePos, logicNowMs);

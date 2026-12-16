@@ -13,6 +13,16 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo FarLodFlag = typeof(ShipItem).GetField("farLod");
         private static readonly FieldInfo FarLodTemplate = typeof(RefsDirectory).GetField("LODtemplateFar");
 
+        private readonly HashSet<ShipItem> _debugSpawnItems = new HashSet<ShipItem>();
+
+        /// <summary>F8 debug panel: let a dedicated member admin publish a new local item.</summary>
+        internal void NotifyLocalDebugSpawn(ShipItem item)
+        {
+            if (item == null) return;
+            if (SessionGateway.IsDedicatedPlaying && !SessionGateway.IsBubbleLeader(_net))
+                _debugSpawnItems.Add(item);
+        }
+
         private void BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
@@ -732,6 +742,7 @@ namespace SailwindCoop.Sync
             foreach (var kv in _byInstanceId) prev.Add(kv.Key, kv.Value);
             _pendingClientItems.Prune(item => item != null);
             _destroyingItems.RemoveWhere(IsNullShipItem);
+            if (_debugSpawnItems.Count > 0) _debugSpawnItems.RemoveWhere(IsNullShipItem);
             if (_baselineItems.Count > 0) _baselineItems.RemoveWhere(IsNullShipItem);
             if (_hostHeldFromBelt.Count > 0) _hostHeldFromBelt.RemoveWhere(IsNullShipItem);
             if (_pendingBeltWithdrawals.Count > 0) _pendingBeltWithdrawals.RemoveWhere(IsNullShipItem);
@@ -877,7 +888,18 @@ namespace SailwindCoop.Sync
                 if (isNew)
                 {
                     if (isLeader && _baselineReady && !InPersonalInventory(item)) newlyAdded.Add(e);
+                    else if (isMember && _baselineReady && _debugSpawnItems.Contains(item) && !InPersonalInventory(item))
+                    {
+                        _debugSpawnItems.Remove(item);
+                        newlyAdded.Add(e);
+                    }
                     if (isMember) _nextPendingStateRetry = 0f;
+                }
+                else if (isMember && _baselineReady && _debugSpawnItems.Contains(item) && !InPersonalInventory(item))
+                {
+                    // The item was first seen while the baseline was still settling; publish it now.
+                    _debugSpawnItems.Remove(item);
+                    newlyAdded.Add(e);
                 }
             }
 

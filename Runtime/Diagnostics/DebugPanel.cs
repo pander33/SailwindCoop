@@ -431,7 +431,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawWorld()
         {
-            GUILayout.Label("- World: time / storm / teleport (host) -", _label);
+            GUILayout.Label("- World: time / storm / teleport (admin / host) -", _label);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("+1 hour")) AdvanceTime(1f);
             if (GUILayout.Button("+1 day")) AdvanceTime(24f);
@@ -450,15 +450,35 @@ namespace SailwindCoop.Runtime
             }
             if (Sync.SessionGateway.IsConnected(_net) && !Sync.SessionGateway.IsBubbleLeader(_net))
             {
-                _status = "host / bubble leader only (this is replicated)";
+                // Dedicated admins may run admin debug operations from any bubble position:
+                // the server validates the operation and replicates it to the bubble.
+                if (coop != null && coop.IsDedicatedPlaying && coop.CanUseDebugTools)
+                    return false;
+                _status = "admin or host / bubble leader only (this is replicated)";
                 return true;
             }
             return false;
         }
 
+        private static bool SendAdminDebug(CoopBehaviour coop, string command)
+        {
+            if (coop == null) return false;
+            string token = coop.Dedicated != null ? coop.Dedicated.EnteredAdminToken ?? "" : "";
+            return coop.TrySendDedicatedAdminCommand(WorldAdminSubType.None, command, token);
+        }
+
         private void AdvanceTime(float hours)
         {
             if (HostGateFail()) return;
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.IsDedicatedPlaying)
+            {
+                bool sent = SendAdminDebug(coop,
+                    "debug time " + hours.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                _status = sent ? "+" + hours + " h requested" : "time: admin command pending";
+                if (sent) Plugin.Logger.LogInfo("[DebugPanel] time +" + hours + " h requested via server");
+                return;
+            }
             try
             {
                 var sun = Sun.sun;
@@ -478,6 +498,14 @@ namespace SailwindCoop.Runtime
         private void ForceStorm()
         {
             if (HostGateFail()) return;
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.IsDedicatedPlaying)
+            {
+                bool sent = SendAdminDebug(coop, "debug storm");
+                _status = sent ? "storm requested" : "storm: admin command pending";
+                if (sent) Plugin.Logger.LogInfo("[DebugPanel] storm requested via server");
+                return;
+            }
             try
             {
                 var ws = WeatherStorms.instance;
@@ -508,6 +536,53 @@ namespace SailwindCoop.Runtime
         private void TeleportNearestPort()
         {
             if (HostGateFail()) return;
+            var coop = CoopBehaviour.Instance;
+            if (coop != null && coop.IsDedicatedPlaying)
+            {
+                if (_boatTeleport || GameState.recovering)
+                {
+                    _status = "teleport: a recovery or a teleport is still going on";
+                    return;
+                }
+                if (_recoveryPorts == null || _recoveryPorts.Count == 0)
+                {
+                    _refreshPortsPending = false;
+                    RefreshRecoveryPorts();
+                }
+                var dedEmb = Embarker();
+                Transform dedHull = Sync.LocalEmbark.Hull();
+                if (dedHull == null) dedHull = dedEmb != null ? dedEmb.debugOutCurrentBoat : null;
+                Transform dedBoat = BoatRoot(dedHull);
+                Vector3 dedPlayer = Camera.main != null ? Camera.main.transform.position
+                                    : (dedEmb != null && dedEmb.playerObserver != null ? dedEmb.playerObserver.position : Vector3.zero);
+                RecoveryPort nearestRecovery = null;
+                float bestRecovery = float.MaxValue;
+                if (_recoveryPorts != null)
+                {
+                    for (int i = 0; i < _recoveryPorts.Count; i++)
+                    {
+                        var rp = _recoveryPorts[i];
+                        if (rp == null) continue;
+                        float d = Vector3.Distance(rp.transform.position, dedPlayer);
+                        if (d < bestRecovery) { bestRecovery = d; nearestRecovery = rp; }
+                    }
+                }
+                if (nearestRecovery == null) { _status = "port not found (far ports not loaded)"; return; }
+                ushort dedBoatIdx = dedBoat != null ? ResolveBoatIndexUnderRoot(dedBoat) : Sync.BoatLocator.NoBoat;
+                ushort dedBoatArg = dedBoatIdx != Sync.BoatLocator.NoBoat ? dedBoatIdx : (ushort)0;
+                ushort dedPortIdx = nearestRecovery.parentPort != null
+                    ? (ushort)Math.Max(0, nearestRecovery.parentPort.portIndex) : (ushort)0;
+                if (!SendAdminDebug(coop, "debug tp " + dedPortIdx + " " + dedBoatArg))
+                {
+                    _status = "teleport: admin command pending";
+                    return;
+                }
+                Sync.RecoveryPatches.DebugPrepareTeleport(nearestRecovery);
+                _status = "teleport -> " + RecoveryPortName(nearestRecovery) + (dedBoatArg > 0 ? " (on boat)" : " (on foot)");
+                Plugin.Logger.LogInfo("[DebugPanel] admin teleport -> " + RecoveryPortName(nearestRecovery) +
+                    " boat=" + dedBoatArg);
+                return;
+            }
             try
             {
                 var emb = Embarker();
@@ -600,7 +675,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawIslandTeleport()
         {
-            GUILayout.Label("- Island teleport (host moves the boat) -", _label);
+            GUILayout.Label("- Island teleport (admin / host moves the boat) -", _label);
             int count = _viewPorts.Count;
             if (GUILayout.Button("Refresh port list (" + count + ")"))
                 _refreshPortsPending = true;
@@ -708,6 +783,16 @@ namespace SailwindCoop.Runtime
                     _status = SafePortName(port) + ": no boat place in the game, go ashore first";
                     return;
                 }
+                var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.IsDedicatedPlaying)
+                {
+                    ushort portIdx = (ushort)Math.Max(0, port.portIndex);
+                    if (!SendAdminDebug(coop, "debug tp " + portIdx + " 0"))
+                    {
+                        _status = "teleport: admin command pending";
+                        return;
+                    }
+                }
                 MovePlayerTo(port.transform, turn: false);
                 _status = "teleport -> " + SafePortName(port) + " (on foot)";
                 Plugin.Logger.LogInfo("[DebugPanel] teleport -> " + SafePortName(port) + " (port without a recovery point, on foot)");
@@ -746,18 +831,41 @@ namespace SailwindCoop.Runtime
                 }
                 bool connected = Sync.SessionGateway.IsConnected(_net);
                 bool hostAuthority = !connected || Sync.SessionGateway.IsBubbleLeader(_net);
+                bool dedicatedAdmin = coop != null && coop.IsDedicatedPlaying && coop.CanUseDebugTools;
                 bool embarked = IsEmbarked();
 
-                if (!hostAuthority && embarked)
+                if (!hostAuthority && !dedicatedAdmin && embarked)
                 {
                     _status = "client / bubble member on boat: leader teleports";
                     return;
                 }
 
                 // lastOwnedBoat is the boat root already, currentBoat is the hull under it.
-                Transform boat = hostAuthority
+                Transform boat = hostAuthority || dedicatedAdmin
                     ? BoatRoot(GameState.lastOwnedBoat != null ? GameState.lastOwnedBoat : GameState.currentBoat)
                     : null;
+                if (dedicatedAdmin)
+                {
+                    if (_boatTeleport || GameState.recovering)
+                    {
+                        _status = "teleport: a recovery or a teleport is still going on";
+                        return;
+                    }
+                    ushort dedBoatIdx = boat != null ? ResolveBoatIndexUnderRoot(boat) : Sync.BoatLocator.NoBoat;
+                    ushort dedBoatArg = dedBoatIdx != Sync.BoatLocator.NoBoat ? dedBoatIdx : (ushort)0;
+                    ushort dedPortIdx = rp.parentPort != null
+                        ? (ushort)Math.Max(0, rp.parentPort.portIndex) : (ushort)0;
+                    if (!SendAdminDebug(coop, "debug tp " + dedPortIdx + " " + dedBoatArg))
+                    {
+                        _status = "teleport: admin command pending";
+                        return;
+                    }
+                    Sync.RecoveryPatches.DebugPrepareTeleport(rp);
+                    _status = "teleport -> " + RecoveryPortName(rp) + (dedBoatArg > 0 ? " (on boat)" : " (on foot)");
+                    Plugin.Logger.LogInfo("[DebugPanel] admin teleport -> " + RecoveryPortName(rp) +
+                        " boat=" + dedBoatArg);
+                    return;
+                }
                 if (boat != null && connected && coop?.Authority?.HasBubbleAssignment == true)
                 {
                     ushort boatIdx = ResolveBoatIndexUnderRoot(boat);
@@ -995,7 +1103,7 @@ namespace SailwindCoop.Runtime
 
         private void DrawItemSpawn()
         {
-            GUILayout.Label("- Item Spawn (host) -", _label);
+            GUILayout.Label("- Item Spawn (admin / host) -", _label);
             GUILayout.BeginHorizontal();
             GUILayout.Label("filter:", _label, GUILayout.Width(50));
             GUI.SetNextControlName("CoopDebugField_ItemFilter");
@@ -1083,6 +1191,8 @@ namespace SailwindCoop.Runtime
                     item.sold = true;                 // a fresh-spawned item is "owned", like crate contents
                     try { item.OnLoad(); }            // run the vanilla post-load init (crate inventory, value, …)
                     catch (Exception le) { Plugin.Logger.LogWarning("[DebugPanel] OnLoad '" + prefab.name + "': " + le.Message); }
+                    var coop = CoopBehaviour.Instance;
+                    if (coop != null && coop.Items != null) coop.Items.NotifyLocalDebugSpawn(item);
                 }
                 _status = "spawned " + prefab.name;
                 Plugin.Logger.LogInfo("[DebugPanel] spawned '" + prefab.name + "' idx=" + prefabIndex);

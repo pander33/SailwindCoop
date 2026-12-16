@@ -2873,6 +2873,7 @@ namespace SailwindCoop.Sync
             _pendingAuthored.Clear();
             _completedAuthors.Clear();
             _authorSpawnRetries.Clear();
+            _debugSpawnItems.Clear();
             _batchRetryAt = _authorSpawnRetryAt = 0f;
             _receiveBoatCaches = null;
             _receivingClientLifecycle = _clientIndexDirty = false;

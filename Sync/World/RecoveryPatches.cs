@@ -292,6 +292,21 @@ namespace SailwindCoop.Sync
                 placeRot: port != null ? (Quaternion?)port.transform.rotation : null);
         }
 
+        /// <summary>Dedicated admin debug teleport: prepare the local player at the port before
+        /// the server moves the vessel (or confirms the on-foot position).</summary>
+        internal static void DebugPrepareTeleport(RecoveryPort port)
+        {
+            if (port == null) return;
+            _generation++;
+            _pendingDedicatedRequestId = 0u;
+            _dedicatedBoatResolved = false;
+            _sentDedicatedRequest = false;
+            _dedicatedWaitDeadline = 0f;
+            _dedicatedStepsPastReset = 0;
+            _share = -1f;
+            ForceDisembarkAndPlacePlayer(port);
+        }
+
         private static void SendDedicatedRecoveryRequest(RecoveryPort port)
         {
             if (_sentDedicatedRequest) return;

@@ -179,6 +179,79 @@ namespace SailwindCoop.WorldServer
             return reply;
         }
 
+        private string ExecuteDebugAdminCommand(string arg, uint? callerSessionId)
+        {
+            string[] parts = string.IsNullOrWhiteSpace(arg)
+                ? Array.Empty<string>()
+                : arg.Split(new[] { ' ' }, StringSplitOptions.RemoveEmptyEntries);
+            string action = parts.Length > 0 ? parts[0].ToLowerInvariant() : "";
+            if (action == "time")
+            {
+                if (parts.Length < 2 ||
+                    !double.TryParse(parts[1], NumberStyles.Float, CultureInfo.InvariantCulture, out double hours) ||
+                    double.IsNaN(hours) || double.IsInfinity(hours) || Math.Abs(hours) > 24.0 * 365.0)
+                    return "Usage: debug time <hours>";
+                double total = Database.GameDay * 24.0 + Database.TimeOfDay + hours;
+                if (total < 24.0) return "Time cannot go before day 1.";
+                int day = (int)Math.Floor(total / 24.0);
+                Database.GameDay = day;
+                Database.TimeOfDay = (float)(total - day * 24.0);
+                BroadcastWorldClockState(CurrentLogicMs());
+                EmitLog("[Admin] Debug time " + (hours >= 0.0 ? "+" : "") + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.");
+                return "Time advanced by " + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.";
+            }
+            if (action == "storm")
+            {
+                if (!callerSessionId.HasValue ||
+                    !_sessionsById.TryGetValue(callerSessionId.Value, out WorldClientSession adminSess) ||
+                    adminSess == null || adminSess.Stage != PeerJoinStage.Playing)
+                    return "Usage: debug storm (in-game admin only).";
+                if (!Clusterer.CurrentBubbles.TryGetValue(adminSess.Routing.BubbleId, out ActiveBubble bubble) ||
+                    bubble == null ||
+                    !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out WorldClientSession leaderSess) ||
+                    leaderSess == null || leaderSess.Stage != PeerJoinStage.Playing)
+                    return "No bubble leader for the storm request.";
+                if (!IsFinite(adminSess.Routing.RealPos))
+                    return "Invalid position for the storm request.";
+                byte[] payload = new byte[12];
+                Buffer.BlockCopy(BitConverter.GetBytes(adminSess.Routing.RealPos.x), 0, payload, 0, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(adminSess.Routing.RealPos.y), 0, payload, 4, 4);
+                Buffer.BlockCopy(BitConverter.GetBytes(adminSess.Routing.RealPos.z), 0, payload, 8, 4);
+                _transport.SendToPeer(leaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new WorldAdminEnvelopeMsg
+                    {
+                        SubType = (ushort)WorldAdminSubType.DebugForceStorm,
+                        Payload = payload,
+                    });
+                return "Storm requested at the admin's position.";
+            }
+            if (action == "tp")
+            {
+                if (!callerSessionId.HasValue ||
+                    !_sessionsById.TryGetValue(callerSessionId.Value, out WorldClientSession adminSess) ||
+                    adminSess == null || adminSess.Stage != PeerJoinStage.Playing)
+                    return "Usage: debug tp <portIndex> <boatIndex> (in-game admin only).";
+                if (parts.Length < 2 || !int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int portIndex) ||
+                    !WorldPortCatalog.TryGetPort(portIndex, out _) ||
+                    (parts.Length >= 3 && (!int.TryParse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int boatArg) || boatArg < 0 || boatArg > ushort.MaxValue)))
+                    return "Usage: debug tp <portIndex> <boatIndex>";
+                int boatIndex = parts.Length >= 3
+                    ? int.Parse(parts[2], NumberStyles.Integer, CultureInfo.InvariantCulture)
+                    : 0;
+                HandleRecoverVesselRequest(adminSess, new RecoverVesselRequestMsg
+                {
+                    Mode = boatIndex > 0 ? RecoverVesselRequestMsg.ModePlayerAndVessel : RecoverVesselRequestMsg.ModePlayerOnly,
+                    BoatIndex = (ushort)Math.Max(0, boatIndex),
+                    DestinationPortIndex = (ushort)portIndex,
+                    ClientRequestId = 0u,
+                }, CurrentLogicMs(), adminOverride: true);
+                EmitLog("[Admin] Debug teleport of \"" + SanitizeForLog(adminSess.PlayerName, 40) + "\" to port #" + portIndex +
+                    (boatIndex > 0 ? " with vessel #" + boatIndex : " on foot") + ".");
+                return "Teleport requested to port #" + portIndex + ".";
+            }
+            return "Usage: debug time <hours> | debug storm | debug tp <portIndex> <boatIndex>";
+        }
+
         private string ExecuteAdminCommandCore(string commandLine, uint? callerSessionId, out Action postReplyAction)
         {
             postReplyAction = null;
@@ -212,6 +285,9 @@ namespace SailwindCoop.WorldServer
 
                 case "crew":
                     return ExecuteCrewAdminCommand(arg);
+
+                case "debug":
+                    return ExecuteDebugAdminCommand(arg, callerSessionId);
 
                 case "modapi":
                 {

@@ -487,6 +487,25 @@ internal static class FastReconnectTests
                 Calls(detached, "get_IsDedicatedPlaying") &&
                 detached.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_loadedDedicatedWorldCopy"),
                 "NeedsFrameRatePatches.NeedsTickAllowed must freeze needs in a detached dedicated world copy");
+            var debugPanel = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DebugPanel");
+            var hostGate = Method(debugPanel, "HostGateFail");
+            var itemSyncType = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            var notifyDebugSpawn = Method(itemSyncType, "NotifyLocalDebugSpawn");
+            Assert(Calls(Method(debugPanel, "SpawnItem"), "HostGateFail") &&
+                Calls(Method(debugPanel, "SpawnItem"), "NotifyLocalDebugSpawn") &&
+                Calls(hostGate, "get_CanUseDebugTools") &&
+                Calls(hostGate, "get_IsDedicatedPlaying") &&
+                Calls(notifyDebugSpawn, "get_IsDedicatedPlaying") &&
+                Calls(notifyDebugSpawn, "IsBubbleLeader") &&
+                Calls(notifyDebugSpawn, "Add"),
+                "DebugPanel.SpawnItem must allow dedicated admins regardless of bubble leader and notify ItemSync");
+            Assert(Calls(Method(debugPanel, "AdvanceTime"), "SendAdminDebug") &&
+                Calls(Method(debugPanel, "ForceStorm"), "SendAdminDebug") &&
+                Calls(Method(debugPanel, "TeleportNearestPort"), "SendAdminDebug") &&
+                Calls(Method(debugPanel, "TeleportToIsland"), "SendAdminDebug") &&
+                Calls(Method(debugPanel, "SendAdminDebug"), "TrySendDedicatedAdminCommand") &&
+                Calls(Method(dedicated, "HandleWorldAdminReply"), "ForceStormAtRealPosition"),
+                "DebugPanel world admin operations must run through the dedicated server admin channel");
 
             // Cycle 1 Unity client hardening invariants.
             var gameMenuUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameMenuUI");

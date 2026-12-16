@@ -104,6 +104,8 @@ internal static partial class Program
         Test("Dedicated consumable box transactions, replay and restock", () => TestModConsumableTransactions(tempRoot));
         Test("Dedicated consumable two-client packet flow", () => TestModConsumableRoute(tempRoot));
         Test("Dedicated operator F8 consumable debug spawn", () => TestOperatorConsumableDebugSpawn(tempRoot));
+        Test("Dedicated non-leader admin F8 debug spawn", () => TestNonLeaderAdminDebugSpawn(tempRoot));
+        Test("Dedicated non-leader admin debug commands", () => TestNonLeaderAdminDebugCommands(tempRoot));
         Test("Dedicated disconnected player needs stay frozen", () => TestDisconnectedPlayerNeedsFrozen(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));

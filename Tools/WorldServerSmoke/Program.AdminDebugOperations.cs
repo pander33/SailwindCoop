@@ -1,0 +1,82 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestNonLeaderAdminDebugCommands(string tempRoot)
+    {
+        var config = new ServerConfig
+        {
+            WorldId = "admin-debug-ops", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+        };
+        var guestId = IdentityCrypto.GenerateIdentity();
+        var adminId = IdentityCrypto.GenerateIdentity();
+        config.AdminIds.Add(adminId.PlayerId.ToString("N"));
+        var position = EconomyEngine.MerchantAnchor(0);
+        var transport = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, config.WorldId), transport, config);
+        VesselRecord vessel = host.Database.AddStarterVessel(10, position);
+        var guest = host.Database.GetOrCreatePlayer(guestId.PlayerId, "Leader", "");
+        var admin = host.Database.GetOrCreatePlayer(adminId.PlayerId, "AdminMember", "");
+        guest.SupportKind = admin.SupportKind = SupportAnchorKind.Shore;
+        guest.SupportPos = admin.SupportPos = position;
+
+        uint guestNet = AuthenticateModClient(host, transport, 90, guestId, "Leader",
+            Array.Empty<ModRegistrationRecord>(), out bool rejected);
+        Assert(!rejected, "debug-ops non-operator leader admitted");
+        uint adminNet = AuthenticateModClient(host, transport, 91, adminId, "AdminMember",
+            Array.Empty<ModRegistrationRecord>(), out rejected);
+        Assert(!rejected, "debug-ops non-leader admin admitted");
+        SendModWireMsg(host, 90, new PlayerStateMsg { NetId = guestNet, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        SendModWireMsg(host, 91, new PlayerStateMsg { NetId = adminNet, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+        host.Tick(host.ClockMs + 2000L);
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(adminNet));
+        Assert(bubble.LeaderNetId != adminNet, "admin must not be the bubble leader for debug commands");
+
+        void SendAdmin(string command)
+        {
+            SendModWireMsg(host, 91, new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)WorldAdminSubType.None,
+                Payload = Encoding.UTF8.GetBytes("token:\n" + command),
+            });
+        }
+
+        // Time: the server owns the dedicated clock, so the admin command advances it for everyone.
+        double beforeHours = host.Database.GameDay * 24.0 + host.Database.TimeOfDay;
+        transport.Sent.Clear();
+        SendAdmin("debug time 1");
+        double afterHours = host.Database.GameDay * 24.0 + host.Database.TimeOfDay;
+        Assert(Math.Abs(afterHours - beforeHours - 1.0) < 0.0001,
+            "non-leader admin debug time must advance the server clock");
+        Assert(transport.Sent.Any(p => p.Msg is WorldClockStateMsg),
+            "debug time must broadcast the new server clock");
+
+        // Storm: the server forwards the request to the bubble leader, which owns storm simulation.
+        transport.Sent.Clear();
+        SendAdmin("debug storm");
+        var stormDirective = transport.Sent
+            .Where(p => p.SessionId == 90u)
+            .Select(p => p.Msg)
+            .OfType<WorldAdminEnvelopeMsg>()
+            .FirstOrDefault(m => m.SubType == (ushort)WorldAdminSubType.DebugForceStorm);
+        Assert(stormDirective != null && stormDirective.Payload != null && stormDirective.Payload.Length == 12,
+            "non-leader admin debug storm must reach the bubble leader");
+
+        // Teleport on foot through the server recovery path.
+        SendAdmin("debug tp 0 0");
+        Assert(admin.SupportKind == SupportAnchorKind.Shore && admin.LastVisitedPort == 0,
+            "non-leader admin debug tp must move the player to port 0");
+
+        // Teleport the vessel: admin override ignores crew ownership for debug operations.
+        uint generationBefore = vessel.Generation;
+        SendAdmin("debug tp 5 " + vessel.BoatIndex);
+        Assert(admin.LastVisitedPort == 5 && vessel.Generation > generationBefore,
+            "non-leader admin debug tp must move the vessel even without crew ownership");
+    }
+}

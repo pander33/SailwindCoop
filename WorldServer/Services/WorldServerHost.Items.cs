@@ -307,7 +307,7 @@ namespace SailwindCoop.WorldServer
                    Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
         }
 
-        private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs)
+        private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs, bool operatorDebugOnly = false)
         {
             if (sp == null)
                 return false;
@@ -318,6 +318,15 @@ namespace SailwindCoop.WorldServer
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (operatorDebugOnly)
+            {
+                // A non-leader operator may only mint a new F8 debug item; item state and
+                // movement stay with the bubble leader.
+                if (existing != null || sp.IsSnapshot || sp.Purchased || !sp.Sold || sp.MissionIndex >= 0 ||
+                    !IsOperatorDebugSession(leaderSess) ||
+                    !IsValidDebugSpawnAmount(sp.PrefabIndex, sp.Amount))
+                    return false;
+            }
             if (IsManagedConsumablePrefab(leaderSess, sp.PrefabIndex) ||
                 existing != null && IsManagedConsumablePrefab(leaderSess, existing.PrefabIndex))
             {
@@ -325,11 +334,9 @@ namespace SailwindCoop.WorldServer
                 // change its amount. A leader may still forward its existing baseline,
                 // and the F8 debug panel (operator/embedded owner only) may create one
                 // new item so debug-spawned boxes and flares are real server items.
-                bool validAmount = sp.PrefabIndex >= ModConsumable.FirstBox && sp.PrefabIndex < ModConsumable.FirstUnit
-                    ? sp.Amount >= 1f && sp.Amount <= ModConsumable.Capacity && sp.Amount == (int)sp.Amount
-                    : sp.Amount == 1f;
+                bool debugManaged = ModConsumable.IsPrefab(sp.PrefabIndex) || IsWorldContentPrefab(sp.PrefabIndex);
                 bool operatorDebugSpawn = existing == null && !sp.IsSnapshot && sp.Sold && sp.MissionIndex < 0 &&
-                    ModConsumable.IsPrefab(sp.PrefabIndex) && validAmount && IsOperatorDebugSession(leaderSess);
+                    debugManaged && IsValidDebugSpawnAmount(sp.PrefabIndex, sp.Amount) && IsOperatorDebugSession(leaderSess);
                 if (!operatorDebugSpawn)
                     return existing != null && existing.Placement != ItemPlacementKind.Tombstone &&
                         existing.PrefabIndex == sp.PrefabIndex && sp.Amount == existing.Amount &&
@@ -499,6 +506,40 @@ namespace SailwindCoop.WorldServer
             else
                 _liveMissionCargoItemIds.Remove(iid);
             return true;
+        }
+
+        private bool IsValidDebugSpawnAmount(int prefab, float amount)
+        {
+            if (ModConsumable.IsPrefab(prefab))
+                return prefab >= ModConsumable.FirstBox && prefab < ModConsumable.FirstUnit
+                    ? amount >= 1f && amount <= ModConsumable.Capacity && amount == (int)amount
+                    : amount == 1f;
+            if (_worldContent != null && _worldContent.Prefabs.TryGetValue(prefab, out WorldContentCatalog.Product product))
+                return prefab == product.Unit
+                    ? amount == 1f
+                    : prefab == product.Box && amount >= 1f && amount <= product.Capacity && amount == (int)amount;
+            return true;
+        }
+
+        private void BroadcastOperatorDebugSpawn(ActiveBubble bubble, SpawnObjectMsg request)
+        {
+            if (bubble == null || request == null) return;
+            if (!Database.Items.TryGetValue(unchecked((uint)request.InstanceId), out ItemRecord rec) || rec == null ||
+                rec.Placement == ItemPlacementKind.Tombstone) return;
+            VesselRecord vessel = null;
+            if (rec.VesselId != Guid.Empty &&
+                (rec.Placement == ItemPlacementKind.VesselDeck || rec.Placement == ItemPlacementKind.Container ||
+                 rec.Placement == ItemPlacementKind.Fixture))
+                Database.Vessels.TryGetValue(rec.VesselId, out vessel);
+            SpawnObjectMsg spawn = BuildDirectItemSpawnMsg(rec, vessel);
+            spawn.Tick = Database.ServerTick;
+            ItemOwnershipMsg ownership = BuildOwnershipMessage(rec);
+            for (int i = 0; i < bubble.MemberNetIds.Count; i++)
+            {
+                if (!_sessionsByNetId.TryGetValue(bubble.MemberNetIds[i], out WorldClientSession peer) || peer == null)
+                    continue;
+                SendItemMessageToPeer(peer, spawn, ownership);
+            }
         }
 
         private bool HandleBubbleLeaderDespawnObject(ActiveBubble stateBubble, DespawnObjectMsg dso)

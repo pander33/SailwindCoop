@@ -43,7 +43,11 @@ namespace SailwindCoop.WorldServer
             }
 
             bool handshaked = session.Stage != PeerJoinStage.Connected;
-            if (!MessageDirection.AcceptOnWorldServer(type, handshaked, session.Routing.IsBubbleLeader))
+            bool operatorDebugSpawn = handshaked && type == MsgType.SpawnObject &&
+                session.Stage == PeerJoinStage.Playing && !session.Routing.IsBubbleLeader &&
+                IsOperatorDebugSession(session);
+            if (!MessageDirection.AcceptOnWorldServer(type, handshaked,
+                    session.Routing.IsBubbleLeader || operatorDebugSpawn))
             {
                 RejectedByDirectionGateCount++;
                 return;
@@ -340,6 +344,21 @@ namespace SailwindCoop.WorldServer
                             return;
                         }
                         RejectedByDirectionGateCount++;
+                        return;
+                    }
+
+                    bool nonLeaderOperatorSpawn = !session.Routing.IsBubbleLeader &&
+                        stateBubble.LeaderNetId != session.NetId &&
+                        type == MsgType.SpawnObject &&
+                        IsOperatorDebugSession(session);
+                    if (nonLeaderOperatorSpawn)
+                    {
+                        var operatorReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(MsgType.SpawnObject, operatorReader) is SpawnObjectMsg operatorSpawn) ||
+                            !HandleBubbleLeaderSpawnObject(stateBubble, session, operatorSpawn,
+                                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), operatorDebugOnly: true))
+                            return;
+                        BroadcastOperatorDebugSpawn(stateBubble, operatorSpawn);
                         return;
                     }
 

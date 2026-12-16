@@ -166,6 +166,31 @@ namespace SailwindCoop.Sync
 
         private static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
 
+        internal static bool ForceStormAtRealPosition(Vector3 realPos)
+        {
+            if (!CoordSpace.Ready) return false;
+            return ForceStormAtLocalPosition(CoordSpace.RealToLocal(realPos));
+        }
+
+        internal static bool ForceStormAtLocalPosition(Vector3 target)
+        {
+            var storms = GetStorms();
+            if (storms == null || storms.Length == 0) return false;
+            WanderingStorm nearest = null;
+            float best = float.MaxValue;
+            for (int i = 0; i < storms.Length; i++)
+            {
+                var s = storms[i];
+                if (s == null) continue;
+                float d = (s.transform.position - target).sqrMagnitude;
+                if (d < best) { best = d; nearest = s; }
+            }
+            if (nearest == null) return false;
+            nearest.active = true;
+            nearest.transform.position = target;
+            return true;
+        }
+
         private static WanderingStorm[] GetStorms()
         {
             try

@@ -1638,6 +1638,7 @@ namespace SailwindCoop.Net
         ImportOwner = 7,
         PauseToggle = 8,
         EconomyAuthority = 9,
+        DebugForceStorm = 10,
         CommandResult = 100,
     }
 

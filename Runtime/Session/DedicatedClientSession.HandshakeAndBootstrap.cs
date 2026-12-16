@@ -577,6 +577,25 @@ namespace SailwindCoop.Runtime
                     OnEconomyAuthorityChanged?.Invoke(nextEcoAuth);
                 return;
             }
+            if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.DebugForceStorm)
+            {
+                byte[] payload = adminReply.Payload;
+                if (payload != null && payload.Length >= 12)
+                {
+                    Vector3 pos = new Vector3(
+                        BitConverter.ToSingle(payload, 0),
+                        BitConverter.ToSingle(payload, 4),
+                        BitConverter.ToSingle(payload, 8));
+                    if (!float.IsNaN(pos.x) && !float.IsInfinity(pos.x) &&
+                        !float.IsNaN(pos.y) && !float.IsInfinity(pos.y) &&
+                        !float.IsNaN(pos.z) && !float.IsInfinity(pos.z))
+                    {
+                        WeatherStormSync.ForceStormAtRealPosition(pos);
+                        Plugin.Logger?.LogInfo("[Dedicated] Admin debug storm applied at " + pos);
+                    }
+                }
+                return;
+            }
             string replyText = adminReply.Payload != null && adminReply.Payload.Length > 0
                 ? Encoding.UTF8.GetString(adminReply.Payload)
                 : "";
