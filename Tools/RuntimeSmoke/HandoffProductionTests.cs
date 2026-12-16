@@ -63,6 +63,36 @@ internal static class HandoffProductionTests
                     mooring.Fields.Single(f => f.Name == "Pose").FieldType.Name == "SupportPoseBuffer", "specialized carry still clears a single-frame buffer");
             }
         });
+        test("real item and anchor receiver paths respect native storage and reject competing hands", () =>
+        {
+            string pluginPath = ItemReliabilityTests.PluginPath();
+            using (var plugin = AssemblyDefinition.ReadAssembly(pluginPath))
+            {
+                var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+                var apply = items.Methods.Single(m => m.Name == "TryApplyItemState");
+                var calls = apply.Body.Instructions.Where(i => i.Operand is MethodReference)
+                    .Select(i => ((MethodReference)i.Operand).Name).ToList();
+                assert(calls.IndexOf("TryApplyCargoMembership") >= 0 &&
+                    calls.IndexOf("TryApplyCargoMembership") < calls.IndexOf("Apply") &&
+                    calls.IndexOf("TryApplyCrateMembership") >= 0 &&
+                    calls.IndexOf("TryApplyCrateMembership") < calls.IndexOf("Apply"),
+                    "container exits must happen before new native stove and container placement");
+                assert(Calls(apply, "ApplyNativeContainerReplica") &&
+                    Calls(items.Methods.Single(m => m.Name == "ApplyRemote"), "PreserveNativeContainerPose"),
+                    "stored items can still be driven by the generic replica loop");
+                var container = items.Methods.Single(m => m.Name == "ApplyNativeContainerReplica");
+                assert(Calls(container, "RestoreHiddenVisualsOnly") && Calls(container, "SetRootCollider") &&
+                    Calls(container, "ToggleCollider") && Calls(container, "ClearHeldPose"),
+                    "container transition does not suspend loose visuals and pose");
+                var anchor = plugin.MainModule.Types.Single(t => t.Name == "AnchorSync");
+                var receive = anchor.Methods.Single(m => m.Name == "OnAnchorState");
+                var cancel = anchor.Methods.Single(m => m.Name == "CancelDeniedPickup");
+                assert(Calls(anchor.Methods.Single(m => m.Name == "OnAnchorRequest"), "MayChangeHolder") &&
+                    Calls(receive, "IsPickupDenied") && Calls(receive, "CancelDeniedPickup") &&
+                    Calls(cancel, "GetHeldItem") && Calls(cancel, "Begin") && Calls(cancel, "DropItem"),
+                    "authoritative denial can still leave a ghost hand or echo a drop");
+            }
+        });
         test("AnchorStateGate pending request expires after timeout so host updates resume", () =>
         {
             var prevClock = AnchorStateGate.Clock;

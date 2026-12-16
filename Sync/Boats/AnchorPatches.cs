@@ -63,7 +63,7 @@ namespace SailwindCoop.Sync
             => SailwindCoop.Runtime.PatchGuard.Prefix(() =>
             {
                 if (item is Anchor anchor && !InteractionContext.Suppressed)
-                    return DedicatedBoatAccess.CanUseAnchor(anchor);
+                    return DedicatedBoatAccess.CanUseAnchor(anchor) && (AnchorSync.Instance?.CanPickUp(anchor) ?? true);
                 return true;
             }, Report);
         private static void PostPickup(PickupableItem item)

@@ -764,7 +764,8 @@ namespace SailwindCoop.Sync
                 e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
             {
-                if (pose) PushRemoteItemPose(e, msg);
+                if (pose && !ApplyNativeContainerReplica(e, msg.CrateId, msg.CargoPort, membershipChanged: false))
+                    PushRemoteItemPose(e, msg);
                 _pendingBootstrapMemberships.Remove(msg.InstanceId);
                 e.Gate.Commit(accepted);
                 return ItemApplyStatus.Applied;
@@ -776,6 +777,21 @@ namespace SailwindCoop.Sync
             // The writes below can partially succeed before a container or binding fails.
             e.AppliedRemoteState = null;
             e.PuppetSettled = false;
+            // Exit old containers before applying a new stove or container binding. Their
+            // vanilla exits reset scale and colliders, which would undo a new native placement.
+            if (!locallyHeld)
+            {
+                if (msg.CargoPort < 0)
+                {
+                    var abandonedCargo = TryApplyCargoMembership(e.Item, -1);
+                    if (abandonedCargo != ItemApplyStatus.Applied) return WaitForItemState(msg, "cargo exit", abandonedCargo);
+                }
+                if (msg.CrateId == 0)
+                {
+                    var abandonedCrate = TryApplyCrateMembership(e.Item, 0);
+                    if (abandonedCrate != ItemApplyStatus.Applied) return WaitForItemState(msg, "crate exit", abandonedCrate);
+                }
+            }
             SetHolder(e, locallyBelted ? myNetId : msg.HolderNetId);
             e.InventorySlot = locallyBelted ? localBeltSlot : msg.InventorySlot;
             // Every accepted revision is complete; no individual metadata field bypasses ordering.
@@ -803,20 +819,34 @@ namespace SailwindCoop.Sync
             }
             if (!locallyHeld)
             {
-                var crate = TryApplyCrateMembership(e.Item, msg.CrateId);
-                if (crate != ItemApplyStatus.Applied) return WaitForItemState(msg, "crate apply", crate);
-                var cargo = TryApplyCargoMembership(e.Item, msg.CargoPort);
-                if (cargo != ItemApplyStatus.Applied) return WaitForItemState(msg, "cargo apply", cargo);
-                SetProxyAttached(e.Item, msg.Attached);
+                if (msg.CrateId != 0)
+                {
+                    var crate = TryApplyCrateMembership(e.Item, msg.CrateId);
+                    if (crate != ItemApplyStatus.Applied) return WaitForItemState(msg, "crate apply", crate);
+                }
+                if (msg.CargoPort >= 0)
+                {
+                    var cargo = TryApplyCargoMembership(e.Item, msg.CargoPort);
+                    if (cargo != ItemApplyStatus.Applied) return WaitForItemState(msg, "cargo apply", cargo);
+                }
+                SetProxyAttached(e.Item, msg.CrateId != 0 || msg.Attached || (msg.Details?.CookStoveId ?? 0) != 0);
                 // The host refused a hook this client hung the item on (occupied there), or another
                 // player took it: a joint made by this machine's own hook click must not stay.
                 if (!msg.Attached && msg.HolderNetId != myNetId) DisconnectHangable(e.Item);
             }
             if (ItemComponents.HasPendingBinding(e.Item)) return WaitForItemState(msg, "binding apply");
-            // The call below switches the root collider back on, which a log in a stove must not have.
-            if (locallyBelted) RestoreLocalInventoryVisual(e.Item, inInventory: true);
-            else if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
-            if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
+            bool wasContained = e.NativeContainerReplica;
+            bool stored = !locallyHeld && !InStove(e) &&
+                ApplyNativeContainerReplica(e, msg.CrateId, msg.CargoPort, membershipChanged: true);
+            if (!stored)
+            {
+                e.NativeContainerReplica = false;
+                // Free items use remote visuals; a piece of fuel inside the stove keeps its
+                // native child transform and collider state, just like crate/cart contents.
+                if (locallyBelted) RestoreLocalInventoryVisual(e.Item, inInventory: true);
+                else if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
+                if (!locallyHeld && (pose || wasContained)) PushRemoteItemPose(e, msg);
+            }
             EconomyOverhaulCompat.ReceiveCondition(e.InstanceId, e.PrefabIndex, msg.Extras, e.Item);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;

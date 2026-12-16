@@ -138,6 +138,13 @@ namespace SailwindCoop.Sync
             else if (LocalHeld) SendRequest(true, false);
         }
 
+        internal bool CanPickUp(Anchor anchor)
+        {
+            if (!Connected) return true;
+            if (_fleet != null) return ForAnchor(anchor)?.CanPickUp(anchor) ?? true;
+            return anchor != _anchor || AnchorStateGate.MayChangeHolder(SessionGateway.LocalNetId(_net), _holder);
+        }
+
         // Called only from actual GoPointer pickup/drop hooks, never from polling or snapshots.
         public void NotifyPickup(Anchor anchor)
         {
@@ -494,21 +501,22 @@ namespace SailwindCoop.Sync
             if (_anchor == null || _rope == null) return;
             uint actor = SessionGateway.SenderNetId(_net, peer);
             uint myNetId = SessionGateway.LocalNetId(_net);
-            if (LocalHeld)
+            if (actor == 0) return;
+            uint currentHolder = LocalHeld ? myNetId : _holder;
+            if (!AnchorStateGate.MayChangeHolder(actor, currentHolder))
             {
-                _holder = myNetId;
-                _remoteHeldPose = null;
-                _hasRemoteRopeLength = false;
+                // Both locally and remotely held anchors have an exclusive holder. In a
+                // simultaneous pickup, only the first accepted request wins; a late drop
+                // from the losing hand cannot release the winner's anchor.
                 if (msg.RequestId != 0)
                 {
                     var reply = CaptureState();
                     reply.RequesterNetId = actor; reply.RequestId = msg.RequestId;
                     SessionGateway.Send(_net, reply, DeliveryMethod.ReliableOrdered);
-                    Plugin.Logger.LogInfo("[AnchorSync] request boat=" + _boatId + " actor=" + actor + " held=" + msg.Held + " request=" + msg.RequestId + " (host holding)");
                 }
                 return;
             }
-            if (msg.Held && msg.RequestId == 0 && (_holder != actor || msg.Tick < _remotePoseTick)) return;
+            if (msg.RequestId == 0 && (!msg.Held || _holder != actor || msg.Tick < _remotePoseTick)) return;
             bool handChanged = _holder != (msg.Held ? actor : 0);
             _holder = msg.Held ? actor : 0;
             _remoteHeldPose = msg.Held ? msg : null;
@@ -683,8 +691,16 @@ namespace SailwindCoop.Sync
             }
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             uint myNetId = SessionGateway.LocalNetId(_net);
-            if (_anchor == null || !_gate.Receive(msg.Revision, msg.RequesterNetId, msg.RequestId, myNetId)) return;
-            if (LocalHeld) return;
+            if (_anchor == null || _rope == null) return;
+            bool rejectedPickup = LocalHeld &&
+                _gate.IsPickupDenied(msg.RequesterNetId, msg.RequestId, myNetId, msg.HolderNetId);
+            if (!_gate.Receive(msg.Revision, msg.RequesterNetId, msg.RequestId, myNetId)) return;
+            if (LocalHeld)
+            {
+                // A mere snapshot cannot take a locally held anchor. Only the matching
+                // reply to the pending pickup may retract that predicted hand.
+                if (!rejectedPickup || !CancelDeniedPickup()) return;
+            }
             // The winch here takes no pull while canPull is false, and only Anchor.ExtraFixedUpdate
             // writes it — suppressed on a client (SuppressPhysics). Without the host's value the
             // client's flag stayed as loaded and the crew could not weigh the anchor.
@@ -710,6 +726,20 @@ namespace SailwindCoop.Sync
             }
             MirrorSet(msg.Set);
             Buffer(msg.Tick, msg.Frame, msg.Pos, msg.Rot, msg.Vel);
+            if (rejectedPickup) _slave.ApplyAt(_anchor.transform, msg.Tick);
+        }
+
+        private bool CancelDeniedPickup()
+        {
+            var pointer = _anchor.held;
+            if (pointer == null || pointer.GetHeldItem() != _anchor) return false;
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                pointer.DropItem();
+            if (LocalHeld) return false;
+            _sentRequest = null;
+            _sentReqNonZeroVel = _haveReqLast = false;
+            ForgetGround();
+            return true;
         }
 
         /// <summary>Apply the drag decay suppressed in ExtraFixedUpdate during a guest's carry.</summary>

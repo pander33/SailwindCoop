@@ -1,0 +1,59 @@
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ItemSync
+    {
+        private bool ApplyNativeContainerReplica(ItemEntry entry, int crateId, int cargoPort, bool membershipChanged)
+        {
+            if (crateId == 0 && cargoPort < 0) return false;
+            var item = entry.Item;
+            if (entry.NativeContainerReplica && !membershipChanged) return true;
+            if (!entry.NativeContainerReplica)
+            {
+                entry.NativeContainerReplica = true;
+                entry.Net.Clear();
+                entry.ClearHeldPose();
+                entry.RemotePose = null;
+                entry.FreePlayback = null;
+                entry.PendingDrop = entry.PendingDropHandover = false;
+                entry.DropBlendRemaining = 0f;
+                entry.ClientFloatingOnCrest = entry.PuppetSettled = false;
+                InvalidateLooseCache();
+            }
+            // The native cart hides the item at zero scale; a crate gives it inventory scale
+            // and its own UI layer. Undo the belt renderer overlay only, never its cached scale.
+            RestoreHiddenVisualsOnly(item, restoreScale: false);
+            SetRootCollider(item, false);
+            _solidCargo.Remove(item);
+            _puppetAwaitingStart.Remove(item);
+            entry.PuppetApplied = false;
+            var proxy = item.GetItemRigidbody();
+            if (proxy == null) return true;
+            if (crateId != 0)
+            {
+                proxy.attached = true;
+                proxy.inStove = true; // Vanilla CrateInventory.InsertItem uses these same flags.
+                proxy.disableCol = true;
+            }
+            // CargoCarrier.WithdrawItem does not clear disableCol offline. Do not set that
+            // crate-specific flag on cart items; the current native slot owns suppression.
+            if (!proxy.enabled) proxy.enabled = true; // Let vanilla move its stored item, not the pose buffer.
+            var body = proxy.GetBody();
+            if (body != null)
+            {
+                SetKinematic(body, true);
+                body.detectCollisions = false;
+                proxy.ToggleCollider(false);
+            }
+            return true;
+        }
+
+        private bool PreserveNativeContainerPose(ItemEntry entry)
+        {
+            if (entry.Item == null) return false;
+            if (InStove(entry)) return true;
+            return ApplyNativeContainerReplica(entry, CrateIdOf(entry), CargoPortOf(entry.Item), membershipChanged: false);
+        }
+    }
+}

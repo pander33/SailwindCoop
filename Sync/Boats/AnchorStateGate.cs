@@ -25,6 +25,14 @@ namespace SailwindCoop.Sync
             _pending = 0;
         }
 
+        internal bool IsPickupDenied(uint requester, uint request, uint local, uint owner)
+        {
+            Expire();
+            return local != 0 && requester == local && _pending != 0 && request == _pending && owner != local;
+        }
+
+        internal static bool MayChangeHolder(uint actor, uint owner) => actor != 0 && (owner == 0 || owner == actor);
+
         public bool Receive(uint revision, uint requester, uint request, uint localPlayer)
         {
             Expire();

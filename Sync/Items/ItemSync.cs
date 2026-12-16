@@ -106,6 +106,7 @@ namespace SailwindCoop.Sync
             public int InventorySlot = -1;
             public bool DropWithoutProxyVelocity;
             public bool PendingDrop;
+            public bool NativeContainerReplica;
             public CoordFrame PendingDropFrame;
             public ushort PendingDropBoatIndex;
             public Vector3 PendingDropPos;
@@ -2001,12 +2002,12 @@ namespace SailwindCoop.Sync
                     ReferenceEquals(e.Item.held, null))
                     continue;
                 if (e.Item == null) continue;
-                if (InStove(e))
+                if (PreserveNativeContainerPose(e))
                 {
                     e.PuppetSettled = false;
                     e.ClientFloatingOnCrest = false;
                     if (wasSettled || wasFloating) looseStateChanged = true;
-                    continue;   // rides its stove
+                    continue;   // native storage or stove owns the pose
                 }
                 if (InPersonalInventory(e.Item))
                 {
