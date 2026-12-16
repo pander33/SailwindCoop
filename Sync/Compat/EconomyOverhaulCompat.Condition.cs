@@ -79,8 +79,10 @@ namespace SailwindCoop.Sync
 
         // Physics follows the item's bubble, never the global market authority.
         private static bool ConditionSession(CoopNet net) => CargoConditionReady &&
-            (SessionGateway.IsP2PHost(net) ? ClassicP2PReady :
-                SessionGateway.HasRemoteModFeature(net, ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124));
+            (SessionGateway.IsDedicatedActive
+                ? CoopBehaviour.Instance?.Dedicated?.SupportsVerifiedCargoCondition == true
+                : SessionGateway.IsP2PHost(net) ? ClassicP2PReady :
+                    SessionGateway.HasRemoteModFeature(net, ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124));
 
         private static bool BeforeConditionHit()
         {
@@ -163,9 +165,17 @@ namespace SailwindCoop.Sync
                 prefab > ushort.MaxValue) return Array.Empty<float>();
             try
             {
-                if (!(Physical.Cargo.GetValue(null) is IDictionary cargo) || !(cargo[id] is object native) ||
-                    (int)Physical.Id.GetValue(native) != id || (int)Physical.Prefab.GetValue(native) != prefab ||
+                if (!(Physical.Cargo.GetValue(null) is IDictionary cargo) ||
                     !(bool)Physical.Ready.GetValue(null) || (bool)Physical.Loading.GetValue(null)) return Array.Empty<float>();
+                var native = cargo[id];
+                // A server-approved free-world spawn does not traverse EO's
+                // native trade checkout. Ask EO to register its Good when it
+                // has not seen this item yet, honoring its CargoGood filter and
+                // tombstones. Never invent pristine condition on the server.
+                if (native == null && item.sold && item.GetComponent<Good>() != null)
+                    native = Physical.Track.Invoke(null, new object[] { item });
+                if (native == null || (int)Physical.Id.GetValue(native) != id ||
+                    (int)Physical.Prefab.GetValue(native) != prefab) return Array.Empty<float>();
                 var component = item.GetComponent(Physical.State.DeclaringType);
                 if (component == null) return Array.Empty<float>();
                 if (Physical.Samples.TryGetValue(id, out var pending) && pending.Prefab == prefab)

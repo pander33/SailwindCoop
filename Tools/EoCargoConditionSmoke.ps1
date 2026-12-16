@@ -21,10 +21,18 @@ namespace SailwindCoop.Runtime {
     public class CoopBehaviour {
         public static readonly CoopBehaviour Instance=new CoopBehaviour();
         public readonly CoopNet Net=new CoopNet();
+        public readonly DedicatedState Dedicated=new DedicatedState();
+    }
+    public class DedicatedState {
+        public bool SupportsVerifiedCargoCondition;
     }
 }
 public class SaveablePrefab { public int instanceId=8, prefabIndex=21; }
+public class Good {}
 public class ShipItem {
+    public bool sold=true;
+    public Good CargoGood=new Good();
+    public T GetComponent<T>() where T:class=>CargoGood as T;
     public EconomyOverhaul.CargoCondition Native=new EconomyOverhaul.CargoCondition();
     public Component GetComponent(Type t)=>Native;
     public float health=5;
@@ -59,6 +67,7 @@ namespace SailwindCoop.Sync {
         public bool IsRemoteSimulationItem(ShipItem item)=>true;
     }
     public static class SessionGateway {
+        public static bool IsDedicatedActive;
         public static bool IsP2PHost(CoopNet net)=>net.Host;
         public static bool IsBubbleMember(CoopNet net)=>!net.Leader;
         public static bool IsBubbleLeader(CoopNet net)=>net.Leader;
@@ -86,6 +95,11 @@ namespace SailwindCoop.Sync {
             ReceiveCondition(8,21,fields,item);
             Check(c.state.health==100 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),"legacy session modified");
             net.Negotiated=true;
+            SessionGateway.IsDedicatedActive=true;
+            ReceiveCondition(8,21,fields,item);
+            Check(c.state.health==100 && BeforeConditionTick(c,item,c.save) && BeforeConditionHit(),
+                "personal capability misread as world-wide admission in a mixed dedicated world");
+            CoopBehaviour.Instance.Dedicated.SupportsVerifiedCargoCondition=true;
             EconomyOverhaul.World.Loading=true;
             ReceiveCondition(8,21,fields,item);
             Check(c.state.health==100 && !BeforeConditionTick(c,item,c.save) && !BeforeConditionHit(),"loading/authority gate");
@@ -97,6 +111,11 @@ namespace SailwindCoop.Sync {
             net.Leader=true;
             Check(BeforeConditionTick(c,item,c.save) && BeforeConditionHit() && c.ClockResets==2,"promotion clock");
             Check(row.Matches(CaptureCondition(net,item,8,21,null)),"dedicated leader baseline");
+            EconomyOverhaul.World.Cargo.Clear();
+            ClearConditions();
+            Check(row.Matches(CaptureCondition(net,item,8,21,null)) && EconomyOverhaul.World.Cargo.ContainsKey(8),
+                "server checkout did not acquire a sample through EO's native tracking");
+            SessionGateway.IsDedicatedActive=false;
             net.Negotiated=false;
             net.Host=true;
             Check(ReferenceEquals(fields,CaptureCondition(net,item,8,21,fields)),"classic host did not reuse snapshot");

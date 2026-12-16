@@ -91,6 +91,10 @@ pwsh -File Tools/New-EconomyOverhaulPriceGrid.ps1 -GameDir "D:\PATH\TO\SAILWIND"
 Validate with the PriceGrid-capable build of WorldServerSmoke:
 pass `--cargo-catalog-only <catalog>`. This validates schema and bounds,
 not gameplay parity. The generated JSON is Format 1 with one Port, one Good
-and `Provider.Kind = "PriceGridV1"`. Before intentionally enabling the trial
+and `Provider.Kind = "PriceGridV1"`. A multi-market catalog also requires the updated
+cargo-condition adapter on every peer. A resale is unavailable until the
+current world has received that item's native condition, and opened or
+damaged cargo cannot be sold through this full-condition price grid. Old
+single-good pilots keep their existing admission. Before intentionally enabling the trial
 on a **new disposable server world**, run real buy/sell, replay and restart
 checks. Retain the three hashes and do not deploy an unverified grid.

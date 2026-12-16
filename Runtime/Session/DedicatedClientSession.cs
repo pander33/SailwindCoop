@@ -115,6 +115,7 @@ namespace SailwindCoop.Runtime
         public bool SupportsCrestVisual { get; private set; }
         internal bool SupportsAuthoritativeCargoTrade { get; private set; }
         internal bool SupportsCargoPriceGrid { get; private set; }
+        internal bool SupportsVerifiedCargoCondition { get; private set; }
         internal DedicatedCargoTradeModule CargoTrade { get; }
         public bool AllowSteamFriendJoin { get; private set; }
         public ModFeatures EffectiveModFeatures { get; private set; }
@@ -334,6 +335,7 @@ namespace SailwindCoop.Runtime
             ServerTick = 0L;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
+            SupportsVerifiedCargoCondition = false;
             SupportsCargoPriceGrid = false;
             AllowSteamFriendJoin = false;
             PendingSpawnGrant = null;
@@ -561,7 +563,8 @@ namespace SailwindCoop.Runtime
                 ReleaseSteamInvite();
                 SupportsTradeBookQuotes = false;
                 SupportsAuthoritativeCargoTrade = false;
-            SupportsCargoPriceGrid = false;
+                SupportsVerifiedCargoCondition = false;
+                SupportsCargoPriceGrid = false;
                 AllowSteamFriendJoin = false;
 
                 if (_net != null)

@@ -62,6 +62,9 @@ internal static partial class Program
         var observer = IdentityCrypto.GenerateIdentity();
         var capabilities = new[] { new ModCapabilityEntry { Guid = CargoPriceGridProvider.EconomyOverhaulGuid,
             Version = CargoPriceGridProvider.EconomyOverhaulVersion, FeatureFlags = (ulong)(ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets) } };
+        var oldCapabilities = new[] { capabilities[0] };
+        capabilities[0] = new ModCapabilityEntry { Guid = oldCapabilities[0].Guid, Version = oldCapabilities[0].Version,
+            FeatureFlags = oldCapabilities[0].FeatureFlags | (ulong)ModFeatures.EconomyCargoCondition124 };
         byte mode = HelloExtMsg.ModeFlagCargoTrade | HelloExtMsg.ModeFlagCargoPriceGrid;
         var transport = new ModApiSmokeTransport();
         var position = catalog.Ports[0].Anchor;
@@ -77,10 +80,15 @@ internal static partial class Program
             AuthenticateModClient(host, transport, 71, client, "Legacy", null, out rejected, capabilities,
                 HelloExtMsg.ModeFlagCargoTrade, "fixture1");
             Assert(rejected, "vanilla cargo client does not get pilot authority");
+            AuthenticateModClient(host, transport, 74, client, "Old EO adapter", null, out rejected, oldCapabilities, mode,
+                "fixture1", assembly, settings);
+            Assert(rejected, "multi-market world does not admit a leader that cannot report cargo condition");
             uint buyer = AuthenticateModClient(host, transport, 72, client, "Buyer", null, out rejected, capabilities, mode,
                 "fixture1", assembly, settings);
             Assert(!rejected && transport.Sent.Any(s => s.SessionId == 72 && s.Msg is HelloExtAckMsg m && m.Mode == 1 &&
-                (m.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u), "matching pilot negotiation");
+                (m.ServerFlags & (uint)(HelloExtServerFlags.CargoPriceGrid | HelloExtServerFlags.VerifiedCargoCondition)) ==
+                    (uint)(HelloExtServerFlags.CargoPriceGrid | HelloExtServerFlags.VerifiedCargoCondition)),
+                "matching pilot negotiation advertises world-wide EO cargo authority to clients");
             uint peer = AuthenticateModClient(host, transport, 73, observer, "Observer", null, out rejected, capabilities, mode,
                 "fixture1", assembly, settings);
             Assert(!rejected, "second pilot client admitted");
@@ -162,12 +170,28 @@ internal static partial class Program
             var sell = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
                 Sales = new[] { new CargoSellLine { ItemId = itemId, Revision = paid.ItemRevision } } };
             var savedValues = paid.ExtraValues;
+            ulong opBeforeConditionCheck = restored.Database.LastOperationId;
+            uint revisionBeforeConditionCheck = paid.ItemRevision;
+            Assert(restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 1998).Code != CargoTxCode.Ok &&
+                restored.Database.LastOperationId == opBeforeConditionCheck && paid.ItemRevision == revisionBeforeConditionCheck &&
+                restored.Economy.ResolveActiveWallet(first, out _)[0] == 880 &&
+                paid.Placement == ItemPlacementKind.WorldShore,
+                "unknown condition cannot get full payout or mutate item, wallet or WAL");
             paid.ExtraValues = new EoCargoCondition(99, 0, 0, 0).Append(savedValues);
             Assert(restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 1999).Code != CargoTxCode.Ok,
                 "undamaged vanilla health cannot launder water-damaged EO cargo");
             paid.ExtraValues = new EoCargoCondition(100, 0, 0, 0).Append(savedValues);
             var quote = restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 2000);
             Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == -90, "EO grid sells at verified pre-trade stock, not vanilla post-trade");
+            paid.ExtraValues = savedValues;
+            var noCondition = restored.Economy.CommitCargo(catalog, client.PlayerId, position, new CargoTradeCommitMsg
+            { RequestId = sell.RequestId, QuoteId = quote.QuoteId, WorldEpoch = restored.Database.WorldEpoch },
+                2010, out applied, out _, out _);
+            Assert(!applied && noCondition.Code != CargoTxCode.Ok && restored.Database.LastOperationId == opBeforeConditionCheck &&
+                restored.Economy.ResolveActiveWallet(first, out _)[0] == 880 &&
+                paid.Placement == ItemPlacementKind.WorldShore,
+                "commit rechecks condition without any new debit, stock change or item tombstone");
+            paid.ExtraValues = new EoCargoCondition(100, 0, 0, 0).Append(savedValues);
             var arrival = catalog.Ports[1];
             paid.LocalPos = arrival.Warehouse;
             sell.PortId = 1;

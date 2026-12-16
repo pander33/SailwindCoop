@@ -123,6 +123,7 @@ namespace SailwindCoop.Net
         AuthoritativeCargoTrade = 1u << 4,
         WorldContent = 1u << 7,
         CargoPriceGrid = 1u << 8,
+        VerifiedCargoCondition = 1u << 9,
     }
 
     public sealed class HelloExtMsg : INetMessage

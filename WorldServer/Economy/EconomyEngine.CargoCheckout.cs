@@ -242,9 +242,14 @@ namespace SailwindCoop.WorldServer
                     item.Amount < good.MinAmount || item.Health < good.MinHealth ||
                     !CanSellCargo(player, item))
                 { detail = "Cargo changed, is incomplete or cannot be sold at this warehouse."; return false; }
-                if (grid && EoCargoCondition.Tagged(item.ExtraValues) &&
-                    (!EoCargoCondition.TryRead(item.ExtraValues, out var condition) || !condition.IsPristine))
-                { detail = "The price grid can only quote unopened, undamaged cargo."; return false; }
+                if (grid)
+                {
+                    bool sampled = EoCargoCondition.TryRead(item.ExtraValues, out var condition);
+                    if (!sampled && catalog.PriceGrid.RequiresVerifiedCondition)
+                    { detail = "Cargo condition is not verified by the current world yet. Wait for synchronization and request a new quote."; return false; }
+                    if ((!sampled && EoCargoCondition.Tagged(item.ExtraValues)) || (sampled && !condition.IsPristine))
+                    { detail = "The price grid can only quote unopened, undamaged cargo."; return false; }
+                }
                 foreach (var child in _db.Items.Values)
                     if (child.ParentItemId == item.ItemId && child.Placement != ItemPlacementKind.Tombstone)
                     { detail = "A nonempty container cannot be sold."; return false; }

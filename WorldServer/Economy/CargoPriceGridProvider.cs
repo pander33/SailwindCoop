@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
         internal const string EconomyOverhaulVersion = "1.2.4";
         internal string AssemblySha256, SettingsSha256;
         internal bool MultiMarket;
+        internal bool RequiresVerifiedCondition => MultiMarket;
 
         internal sealed class PriceSteps
         {
@@ -85,10 +86,13 @@ namespace SailwindCoop.WorldServer
             if (hello == null || (hello.RequestedMode & HelloExtMsg.ModeFlagCargoPriceGrid) == 0 ||
                 !string.Equals(AssemblySha256, hello.CargoProviderAssembly, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(SettingsSha256, hello.CargoProviderSettings, StringComparison.OrdinalIgnoreCase)) return false;
+            ModFeatures required = ModFeatures.SharedMarkets;
+            if (RequiresVerifiedCondition)
+                required |= ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124;
             foreach (var row in hello.Capabilities ?? Array.Empty<ModCapabilityEntry>())
                 if (row != null && string.Equals(row.Guid, EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(row.Version, EconomyOverhaulVersion, StringComparison.Ordinal) &&
-                    (row.FeatureFlags & (ulong)ModFeatures.SharedMarkets) != 0)
+                    (row.FeatureFlags & (ulong)required) == (ulong)required)
                     return true;
             return false;
         }
