@@ -14,6 +14,7 @@ Branch `main` (`Protocol 137`, `.NET 10` `SailwindCoop.Server`, `net46` BepInEx 
 | [04. .NET Server Plugins, Quotas, Fault Isolation & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) | Optional `ISailwindServerPlugin` SDK for the `.NET 10` daemon (`Server/`), session/economy/anti-grief hooks, router token buckets and `ModStateStore` quotas, `ModFaultTracker` circuit breaker, and **Thunderstore** / `Tools/scan-strings.ps1` compliance |
 | [05. Modder Cookbook & `Sync/Compat` Evolution](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) | 5 end-to-end C# examples (boat tint, brewing/cooking with `Parked` catch-up & WAL CAS, pet/grappling hook with `NetTransform` & `BubbleLink`, `Channel 3` PNG media streams, `.NET 10` server anti-grief guard) and freezing bespoke `MsgType` growth |
 | [06. Implementation Roadmap & Verification Matrix](06-IMPLEMENTATION-ROADMAP.md) | Target file layout, incremental stages `M1`–`M5`, `ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `scan-strings.ps1`, and live Unity multi-client acceptance scenarios |
+| [07. Economy Overhaul & Dangerous Waters](07-ECONOMY-OVERHAUL-AND-DANGEROUS-WATERS.md) | Separate compatibility plan, upstream boundaries, rollout gates and Dedicated acceptance |
 
 Related architecture docs: [docs/dedicated/README.md](../dedicated/README.md), [docs/dedicated/05-COMPATIBILITY.md](../dedicated/05-COMPATIBILITY.md), [docs/RUNTIME_REFERENCE.md](../RUNTIME_REFERENCE.md).
 
