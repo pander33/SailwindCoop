@@ -29,9 +29,11 @@ namespace SailwindCoop.Sync
                     return;
                 for (int i = 0; i < args.Length; i++)
                     if (parameters[i].ParameterType != args[i]) return;
-                harmony.Patch(execute, prefix: new HarmonyMethod(typeof(EconomyOverhaulCompat), nameof(GuardManagedCarrierTrade))
-                    { priority = Priority.First });
-                ManagedCarrierTradeGuardReady = true;
+                var guard = AccessTools.DeclaredMethod(typeof(EconomyOverhaulCompat), nameof(GuardManagedCarrierTrade));
+                if (guard == null) return;
+                harmony.Patch(execute, prefix: new HarmonyMethod(guard) { priority = Priority.First });
+                ManagedCarrierTradeGuardReady = ItemPatches.HasAuthoritativeCarrierPrefix(harmony, execute, guard);
+                if (!ManagedCarrierTradeGuardReady) return;
                 ok++;
             }
             catch (Exception ex) { Fault("managed carrier bulk guard installation", ex); }

@@ -10,12 +10,26 @@ namespace SailwindCoop.Sync
         private static System.Reflection.FieldInfo _managedCarrierUiCarrier, _managedCarrierUiButtons, _managedCarrierPage;
         private static System.Reflection.FieldInfo _managedCargoControls;
 
-        private static void InstallAuthoritativeCarrier(Harmony harmony, PatchHookCatalog hooks)
+        private static void InstallAuthoritativeCarrier(Harmony harmony)
         {
+            // The ordinary item catalog already registers all three native debit/pickup targets.
+            // Its cached Ready entry does not run our separate installer. Require actual
+            // Harmony registration of each managed prefix before advertising this mode.
+            var hooks = new PatchHookCatalog();
             bool Hook(Type type, string name, Type[] args, string prefix = null, string postfix = null)
-                => hooks.Install(type, name, args, m => harmony.Patch(m,
-                    prefix: prefix == null ? null : new HarmonyMethod(typeof(ItemPatches), prefix) { priority = Priority.First },
-                    postfix: postfix == null ? null : new HarmonyMethod(typeof(ItemPatches), postfix) { priority = Priority.Last }));
+            {
+                var prefixMethod = prefix == null ? null : AccessTools.DeclaredMethod(typeof(ItemPatches), prefix);
+                var postfixMethod = postfix == null ? null : AccessTools.DeclaredMethod(typeof(ItemPatches), postfix);
+                if ((prefix != null && prefixMethod == null) || (postfix != null && postfixMethod == null)) return false;
+                return hooks.Install(type, name, args, m =>
+                {
+                    harmony.Patch(m,
+                        prefix: prefixMethod == null ? null : new HarmonyMethod(prefixMethod) { priority = Priority.First },
+                        postfix: postfixMethod == null ? null : new HarmonyMethod(postfixMethod) { priority = Priority.Last });
+                    if (prefixMethod != null && !HasAuthoritativeCarrierPrefix(harmony, m, prefixMethod))
+                        throw new InvalidOperationException("Managed carrier guard registration not found: " + prefix);
+                });
+            }
 
             bool insert = Hook(typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, prefix: nameof(GuardManagedCarrierStore));
             bool withdraw = Hook(typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefix: nameof(GuardManagedCarrierWithdraw));
@@ -28,6 +42,16 @@ namespace SailwindCoop.Sync
             _managedCargoControls = AccessTools.Field(typeof(LookUI), "controlsText");
             Hook(typeof(CargoStorageUI), "UpdateButtons", Type.EmptyTypes, postfix: nameof(LabelManagedCarrierButtons));
             Hook(typeof(LookUI), "ShowLookText", new[] { typeof(GoPointerButton) }, postfix: nameof(LabelManagedCarrierLook));
+        }
+
+        internal static bool HasAuthoritativeCarrierPrefix(Harmony harmony, System.Reflection.MethodBase target,
+            System.Reflection.MethodInfo prefix)
+        {
+            var patches = Harmony.GetPatchInfo(target);
+            if (patches == null) return false;
+            foreach (var patch in patches.Prefixes)
+                if (patch.owner == harmony.Id && patch.PatchMethod == prefix && patch.priority == Priority.First) return true;
+            return false;
         }
 
         private static DedicatedCarrierModule CurrentCarrierModule

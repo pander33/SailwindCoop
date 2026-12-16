@@ -53,6 +53,7 @@ internal static partial class Program
         RunAuthoritativeCargoTests(dir);
         Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));
         Test("Managed carrier client journals only the exact approved item and quote", () => VerifyManagedCarrierIntent(dir));
+        Test("Managed carrier independently installs first-priority guards before enabling handshake", VerifyManagedCarrierGuardRegistration);
         Test("Native Embedded save keeps unresolved dice funds in hosted state", VerifyNativeEmbeddedDiceSaveGuard);
     }
     private static int Main(string[] args)

@@ -29,3 +29,13 @@ Place `cargo-carrier-fees-v1.json` in the fresh Dedicated world directory and se
 - The exporter uses 3,660 days as the final proof age. The profile is rejected before activation unless every listed item already has its final rounded native withdrawal fee at its last observed age (or has a truly zero storage fee). This ensures cargo is not trapped as the server calendar advances; the verified capped amount remains available indefinitely. A row that does not plateau is not supported. This is not a migration or full Economy Overhaul pricing simulation.
 
 `Tools/Test-CargoCarrierFeeContracts.ps1` verifies the installed assemblies and examines the native/EO fee and FX bindings without opening the game.
+
+## In-game use
+
+Only the native carrier indices in the pinned profile are available. An unlisted cart does not charge a native fee or silently fall back in this pilot. Use a verified profile covering the intended carts or leave the pilot disabled.
+
+Select the exact item with the ordinary cart control to request its fee. Repeat the same action before that quote expires to approve it. A confirmation does not debit a local Unity wallet. After a successful server receipt, reconnect if the cart or your hand still does not display its exact cargo. Do not retry with another item to repair the first move.
+
+Economy Overhaul bulk orders that directly stage or detach native cart cargo are disabled in this pilot. Use the cart controls for storage and the warehouse rather than the cart as the selected trade destination/source. Unmanaged worlds do not use this pilot guard.
+
+`Tools/Test-ManagedCarrierClientContracts.ps1` verifies the installed input and bulk trade bindings without opening the game.

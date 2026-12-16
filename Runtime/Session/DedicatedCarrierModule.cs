@@ -19,7 +19,7 @@ namespace SailwindCoop.Runtime
         private CarrierReceiptMsg _receipt;
         private int _slot = -1, _notFound, _successWithoutProjection;
         private Guid _player, _scope;
-        private bool _statusRequested;
+        private bool _statusRequested, _projectionWarning;
         private readonly Dictionary<int, CarrierPlacementMsg> _placements = new Dictionary<int, CarrierPlacementMsg>();
         private readonly Dictionary<int, uint> _applied = new Dictionary<int, uint>();
         private readonly List<int> _work = new List<int>();
@@ -35,7 +35,7 @@ namespace SailwindCoop.Runtime
 
         // Reserve the actor's empty hand only after explicit, durable approval.
         // An authoritative projection runs inside RemoteApply and bypasses this.
-        internal bool BlocksLocalPickup => _intent?.Pending?.Withdraw == true;
+        internal bool BlocksLocalPickup => _intent?.Pending?.Withdraw == true && !_projectionWarning;
 
         public override void RegisterPackets(DedicatedPacketRouter router)
         {
@@ -123,7 +123,7 @@ namespace SailwindCoop.Runtime
                     Fee = quote.Fee, Currency = quote.Currency
                 })) return;
                 _receipt = null;
-                _statusRequested = false;
+                _statusRequested = _projectionWarning = false;
                 _notFound = _successWithoutProjection = 0;
                 _nextStatus = Time.unscaledTime + StatusSeconds;
                 _session.Send(new CarrierCommitMsg { RequestId = sel.RequestId, QuoteId = quote.QuoteId, WorldEpoch = sel.WorldEpoch },
@@ -223,8 +223,18 @@ namespace SailwindCoop.Runtime
             {
                 Resolve(_receipt.RequestId, "Cargo moved. Cart fee: " + FeeLabel(_receipt.Fee, _receipt.Currency) + ".");
             }
-            else if (_successWithoutProjection >= 3 && !_placements.ContainsKey(id))
-                Resolve(_receipt.RequestId, "The server completed the cart move. Reopen the cart if its view has not updated.");
+            else if (_successWithoutProjection >= 3)
+            {
+                if (!_placements.ContainsKey(id))
+                    Resolve(_receipt.RequestId, "The server completed the cart move. Reopen the cart if its view has not updated.");
+                else if (!_projectionWarning)
+                {
+                    // A scene which cannot materialize the approved object must not
+                    // permanently disable local pickup or silently journal it as placed.
+                    _projectionWarning = true;
+                    Notify("The server completed the cart move, but this view has not updated. Reconnect if the cargo is missing.");
+                }
+            }
         }
 
         public override void OnFrameTick(float dt)
@@ -235,7 +245,7 @@ namespace SailwindCoop.Runtime
             if (_selection != null && Time.unscaledTime >= _expires) ClearQuote();
             CompleteIfProjected();
             if (_intent.Pending == null || Time.unscaledTime < _nextStatus) return;
-            _nextStatus = Time.unscaledTime + StatusSeconds;
+            _nextStatus = Time.unscaledTime + (_projectionWarning ? 8f : StatusSeconds);
             _statusRequested = true;
             _session.Send(new CarrierStatusMsg { RequestId = _intent.Pending.Request, WorldEpoch = _session.WorldEpoch },
                 DeliveryMethod.ReliableOrdered);
@@ -253,7 +263,7 @@ namespace SailwindCoop.Runtime
             {
                 _intent = CarrierIntent.Open(Application.persistentDataPath, slot, scope, player, _session.WorldEpoch);
                 _slot = slot; _scope = scope; _player = player;
-                _nextStatus = 0; _statusRequested = false; _notFound = _successWithoutProjection = 0;
+                _nextStatus = 0; _statusRequested = _projectionWarning = false; _notFound = _successWithoutProjection = 0;
                 return true;
             }
             catch (Exception ex)
@@ -270,7 +280,7 @@ namespace SailwindCoop.Runtime
             {
                 if (!_intent.Resolve(id)) return;
                 _receipt = null;
-                _statusRequested = false;
+                _statusRequested = _projectionWarning = false;
                 _notFound = _successWithoutProjection = 0;
                 Notify(text);
                 if (CargoStorageUI.instance != null &&
@@ -297,7 +307,7 @@ namespace SailwindCoop.Runtime
             _intent = null; _receipt = null;
             _placements.Clear(); _applied.Clear(); _work.Clear(); _projectCursor = 0;
             _nextOpen = _nextStatus = _nextProject = 0;
-            _statusRequested = false; _notFound = _successWithoutProjection = 0;
+            _statusRequested = _projectionWarning = false; _notFound = _successWithoutProjection = 0;
         }
     }
 }
