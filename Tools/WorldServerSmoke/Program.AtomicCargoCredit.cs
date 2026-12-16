@@ -126,6 +126,15 @@ internal static partial class Program
             Assert(!host.Economy.CanSellCargo(host.Database.Players[first.PlayerId], crate) &&
                 host.Economy.QuoteCargo(catalog, second.PlayerId, position, sale, 2001).Code != CargoTxCode.Ok,
                 "ordinary checkout and foreign collateral settlement denied");
+            ulong operation = host.Database.LastOperationId;
+            foreach (string storage in new[] { "inv:100", "inv:101", "parent:123" })
+            {
+                crate.SceneKey = storage;
+                Assert(host.Economy.QuoteCargo(catalog, first.PlayerId, position, sale, 2001).Code != CargoTxCode.Ok &&
+                    host.Database.LastOperationId == operation && host.Economy.IsCargoCreditCollateral(id),
+                    "stored cargo cannot settle in the warehouse even at the exact position");
+            }
+            crate.SceneKey = "";
             var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
             wallet[0] = 5;
             Assert(host.Economy.QuoteCargo(catalog, first.PlayerId, position, sale, 2001).Code != CargoTxCode.Ok &&
@@ -134,6 +143,14 @@ internal static partial class Program
             wallet[0] = 960;
             var quote = host.Economy.QuoteCargo(catalog, first.PlayerId, position, sale, 2001);
             Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == 10, "same-origin sale computes the exact shortfall");
+            close = Confirm(host, quote);
+            crate.SceneKey = "inv:100"; // moves into storage after the quote, before the second click
+            var moved = host.Economy.CommitCargo(catalog, first.PlayerId, position, close,
+                2009, out applied, out _, out _);
+            Assert(!applied && moved.Code != CargoTxCode.Ok && host.Database.LastOperationId == operation &&
+                Wallet(host, first) == 960 && host.Economy.IsCargoCreditCollateral(id), "commit rechecks warehouse placement before settling");
+            crate.SceneKey = "";
+            quote = host.Economy.QuoteCargo(catalog, first.PlayerId, position, sale, 2010);
             close = Confirm(host, quote);
             receipt = host.Economy.CommitCargo(catalog, first.PlayerId, position, close,
                 2010, out applied, out _, out _);

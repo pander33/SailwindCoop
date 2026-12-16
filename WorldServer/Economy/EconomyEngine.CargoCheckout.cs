@@ -254,7 +254,10 @@ namespace SailwindCoop.WorldServer
                     item.VesselId != Guid.Empty || !IsFiniteVec3(item.LocalPos) ||
                     !port.ContainsSaleCargo(item.LocalPos) ||
                     (WorldServerHost.HasNonWorldSceneMetadata(item.SceneKey) &&
-                        (!WorldServerHost.TryExtractCargoInventorySlot(item.SceneKey, out int slot) || slot != 100 + port.Id)) ||
+                        // Strict EO transactions settle loose warehouse cargo only. Native carrier
+                        // indices in inv:100+cartId are not IslandMarket port identifiers.
+                        (catalog.PriceGrid?.RequiresVerifiedCondition == true ||
+                         !WorldServerHost.TryExtractCargoInventorySlot(item.SceneKey, out int slot) || slot != 100 + port.Id)) ||
                     !port.TryGoodForPrefab(item.PrefabIndex, out var good) ||
                     !CargoTradeCatalog.IsFinite(item.Amount) || !CargoTradeCatalog.IsFinite(item.Health) ||
                     item.Amount < good.MinAmount || item.Health < good.MinHealth ||
