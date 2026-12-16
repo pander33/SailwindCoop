@@ -66,7 +66,8 @@ namespace SailwindCoop.Sync
         private static bool BeginInsert(CargoCarrier __instance, ShipItem __0, MethodBase __originalMethod, out Attempt __state)
         {
             __state = null;
-            if (ItemSync.Instance?.HandleClassicCarrierClick(__instance, __0, withdraw: false) == true) return false;
+            if (ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true ||
+                ItemSync.Instance?.HandleClassicCarrierClick(__instance, __0, withdraw: false) == true) return false;
             __state = Begin(__instance, __0, null, false, __originalMethod);
             return TryQuote(__state, () => __instance.GetTransportPrice(__0));
         }
@@ -77,6 +78,7 @@ namespace SailwindCoop.Sync
             var cargo = __instance?.cargo;
             var item = cargo != null && __1 >= 0 && __1 < cargo.Count ? cargo[__1] : null;
             __state = null;
+            if (ItemSync.Instance?.ClassicCarrierSaveProtects(item) == true) return false;
             if (__0 != null && __0.GetHeldItem() == null &&
                 ItemSync.Instance?.HandleClassicCarrierClick(__instance, item, withdraw: true) == true) return false;
             __state = Begin(__instance, item, __0, true, __originalMethod);

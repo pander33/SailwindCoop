@@ -1673,7 +1673,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
-                if (e.Item == null) continue;
+                if (e.Item == null || ClassicCarrierSaveProtects(e.Item)) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable) || e.InventorySlot >= 0 || InPersonalInventory(e.Item)) continue;
 

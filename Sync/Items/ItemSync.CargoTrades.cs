@@ -176,12 +176,12 @@ namespace SailwindCoop.Sync
             Runtime.PatchGuard.Run(SavePatches.SaveCargoCheckpoint, CargoTradeCapture.Report);
         }
 
-        internal void AfterCargoWorldWrite(Dictionary<string, string> saved)
+        internal void AfterCargoWorldWrite(SaveContainer saved)
         {
             AfterClassicCarrierSave(saved);
             if (!SessionGateway.IsBubbleLeader(_net) || _unsavedCargoTrades.Count == 0) return;
             foreach (var pair in _unsavedCargoTrades.ToArray())
-                if (TradeSaleJournal.IsCargoCommitted(saved, pair.Value, pair.Key))
+                if (TradeSaleJournal.IsCargoCommitted(saved.modData, pair.Value, pair.Key))
                     _unsavedCargoTrades.Remove(pair.Key);
         }
 
@@ -206,6 +206,8 @@ namespace SailwindCoop.Sync
             if (!SavePatches.CargoSaveReady || !SavePatches.StagedLoadReady ||
                 (trade.Purchases.Length == 0 && trade.Sales.Length == 0) ||
                 (trade.BetterTradeBook && !BetterTradeBookCompat.Ready) ||
+                (trade.ClassicCart >= 0 && AdvertiseClassicCarrier(_net) &&
+                 (_net.FeaturesOf(peer) & ClassicCarrierMessage.Feature) != 0) ||
                 (trade.Overhaul != null && !EconomyOverhaulCompat.MarketsOn))
             {
                 RejectCargoTrade(trade);

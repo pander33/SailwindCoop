@@ -110,9 +110,74 @@ internal static class HandoffProductionTests
                     Calls(receive, "Find") && Calls(receive, "TryQuoteClassicCarrier") && Calls(receive, "CommitClassicCarrier"),
                     "host could trust supplied client price, identity, or route a Dedicated payment through Classic");
                 assert(Calls(commit, "TryApplyCargoMembership") && Calls(commit, "Put") &&
-                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "IsSaved"),
+                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "ClassicCarrierSnapshotMatches"),
                     "host checkout completion is not tied to placement and the written checkpoint");
             }
+        });
+        test("Installed GoPointer sends an empty-hand loose-crate deposit through verified settlement", () =>
+        {
+            using (var vanilla = AssemblyDefinition.ReadAssembly(gamePath))
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var late = vanilla.MainModule.GetType("GoPointer").Methods.Single(m => m.Name == "LateUpdate").Body.Instructions;
+                int insert = late.ToList().FindIndex(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.Name == "CargoCarrier" && mr.Name == "InsertItem");
+                assert(insert >= 40, "native GoPointer cart insert disappeared");
+                var cartPath = late.Skip(insert - 37).Take(38).ToList();
+                assert(cartPath.Any(i => i.Operand is FieldReference field && field.Name == "pointedAtButton") &&
+                    cartPath.Any(i => i.Operand is FieldReference field && field.Name == "loadingCargoMode") &&
+                    late.Take(insert).Where(i => i.Operand is MethodReference mr && mr.Name == "AltButtonDown").Last().Next
+                        .Next.Next.Operand is FieldReference f && f.Name == "heldItem",
+                    "native deposit no longer targets a loose pointed-at crate while hands are empty");
+
+                var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+                var hooks = plugin.MainModule.GetType("SailwindCoop.Sync.PaidCartNativeHooks");
+                var runtime = plugin.MainModule.GetType("SailwindCoop.Sync.SavePatches");
+                assert(Calls(hooks.Methods.Single(m => m.Name == "BeginInsert"), "HandleClassicCarrierClick") &&
+                    Calls(items.Methods.Single(m => m.Name == "TryQuoteClassicCarrier"), "ClassicCarrierDepositSource") &&
+                    Calls(items.Methods.Single(m => m.Name == "TryQuoteClassicCarrier"), "TryGetPlacedPlayerRealPos") &&
+                    Calls(items.Methods.Single(m => m.Name == "FindClassicCarrierMerchant"), "Merchant") &&
+                    Calls(items.Methods.Single(m => m.Name == "ClassicCarrierDepositSource"), "LooseDeposit"),
+                    "the native alt-click route is not linked to validated host placement");
+                var write = runtime.Methods.Single(m => m.Name == "WriteWorld");
+                var writeCalls = write.Body.Instructions.Where(i => i.Operand is MethodReference)
+                    .Select(i => ((MethodReference)i.Operand).Name).ToList();
+                int validation = writeCalls.IndexOf("ValidateClassicCarrierSave");
+                assert(validation >= 0 && validation < writeCalls.IndexOf("Write") &&
+                    runtime.NestedTypes.SelectMany(t => t.Methods).Any(m => m.HasBody && Calls(m, "AfterCargoWorldWrite")) &&
+                    Calls(items.Methods.Single(m => m.Name == "ClassicCarrierSnapshotMatches"), "ClassicCarrierPrefabRowMatches") &&
+                    Calls(items.Methods.Single(m => m.Name == "ClassicCarrierPrefabRowMatches"), "SavedPlacement") &&
+                    Calls(items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest"),
+                        "ClassicCarrierSaveProtects"), "save fence does not verify the exact crate before writing");
+                var commit = items.Methods.Single(m => m.Name == "CommitClassicCarrier");
+                assert(!Calls(commit, "BuildState") && Calls(commit, "PrepareSaveData") &&
+                    items.NestedTypes.SelectMany(t => t.Methods).Any(m => m.HasBody &&
+                        m.Name.StartsWith("<AfterClassicCarrierSave>", StringComparison.Ordinal) && Calls(m, "BuildState")),
+                    "charge can skip probing the native save row or crates can move on replicas before save");
+                var eo = plugin.MainModule.GetType("SailwindCoop.Sync.EconomyOverhaulCompat");
+                var batch = eo.Methods.Single(m => m.Name == "BatchBegin").Body.Instructions
+                    .Where(i => i.Operand is MethodReference).Select(i => ((MethodReference)i.Operand).Name).ToList();
+                assert(batch.IndexOf("AllowClassicNonCartBulk") >= 0 &&
+                    batch.IndexOf("AllowClassicNonCartBulk") < batch.IndexOf("TradeBegin") &&
+                    batch.IndexOf("AllowClassicNonCartBulk") < batch.IndexOf("Invoke"),
+                    "EO cart selector must be guarded before either trade execution route");
+            }
+            assert(ClassicCarrierAccess.LooseDeposit(false, 0, false, 1f) &&
+                !ClassicCarrierAccess.LooseDeposit(true, 0, false, 1f) &&
+                !ClassicCarrierAccess.LooseDeposit(false, 15, false, 1f) &&
+                !ClassicCarrierAccess.LooseDeposit(false, 0, true, 1f) &&
+                !ClassicCarrierAccess.LooseDeposit(false, 0, false, 100f) &&
+                !ClassicCarrierAccess.LooseDeposit(false, 0, false, float.NaN) &&
+                ClassicCarrierAccess.Merchant(4, 4, 32000f) && !ClassicCarrierAccess.Merchant(4, 3, 0f) &&
+                !ClassicCarrierAccess.Merchant(4, 4, float.PositiveInfinity),
+                "accept ordinary loose crate, not held, contained, distant or wrong cart");
+            assert(ClassicCarrierAccess.SavedPlacement(24, 4, false, 24, 104, 0, 0, true, false, 1f, -1, 0f) &&
+                ClassicCarrierAccess.SavedPlacement(24, 4, true, 24, -1, 0, 0, true, false, 1f, -1, 4f) &&
+                !ClassicCarrierAccess.SavedPlacement(24, 4, false, 24, 105, 0, 0, true, false, 1f, -1, 0f) &&
+                !ClassicCarrierAccess.SavedPlacement(24, 4, true, 25, -1, 0, 0, true, false, 1f, -1, 4f) &&
+                !ClassicCarrierAccess.SavedPlacement(24, 4, true, 24, -1, 0, 42, true, false, 1f, -1, 4f) &&
+                !ClassicCarrierAccess.SavedPlacement(24, 4, true, 24, -1, 0, 0, true, false, 1f, -1, 122f),
+                "reject wrong prefab, slot or withdrawal support in native save data");
         });
         test("AnchorStateGate pending request expires after timeout so host updates resume", () =>
         {

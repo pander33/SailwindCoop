@@ -225,8 +225,15 @@ try
     EnumValue("TradeAction", "Loan", 1);
     EnumValue("TradeAction", "Sell", 2);
     EnumValue("TradeSource", "Cargo", 0);
-    Method("BulkTrade", "Execute", V, "EconomyUI", E + "TradeAction", I);
-    Method("BulkTrade", "Quote", E + "TradeBatch", "EconomyUI", E + "TradeAction", I);
+    var bulkExecute = Method("BulkTrade", "Execute", V, "EconomyUI", E + "TradeAction", I);
+    var bulkQuote = Method("BulkTrade", "Quote", E + "TradeBatch", "EconomyUI", E + "TradeAction", I);
+    Method("BulkTradeUI", "get_CartSelected", B);
+    Check(bulkQuote?.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "get_CartSelected" &&
+        m.DeclaringType.FullName == E + "BulkTradeUI") == true, "native cart choice is exactly BulkTradeUI.CartSelected");
+    var bulkCalls = bulkExecute?.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().Where(m =>
+        m.DeclaringType.FullName == E + "CartDelivery").Select(m => m.Name).ToArray();
+    Check(bulkCalls != null && bulkCalls.Contains("Stage") && bulkCalls.Contains("Detach"),
+        "EO bulk cart bypasses both vanilla carrier checkout entrypoints");
     Method("BulkTrade", "HeldQuantity", I);
     Method("BulkTrade", "SaleGoods", "System.Collections.Generic.IEnumerable`1<Good>", "IslandMarket", I, "CargoCarrier");
     Method("BulkTradeUI", "RefreshLabels", V);

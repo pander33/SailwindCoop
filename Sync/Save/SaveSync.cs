@@ -257,6 +257,7 @@ namespace SailwindCoop.Sync
                 ClientBootstrapSynthesizer.StripDynamicClonesFromSaveContainer(liveContainer, excludedIds, forceRemapPlayer: aboardClone);
             }
 
+            ItemSync.Instance?.ValidateClassicCarrierSave(data as SaveContainer);
             int slot = SaveSlots.currentSlot;
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
@@ -285,7 +286,7 @@ namespace SailwindCoop.Sync
                 }, error => Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint cleanup: " + error.Message));
             }
             if (data is SaveContainer saved)
-                PatchGuard.Run(() => ItemSync.Instance?.AfterCargoWorldWrite(saved.modData),
+                PatchGuard.Run(() => ItemSync.Instance?.AfterCargoWorldWrite(saved),
                     error => Plugin.Logger.LogWarning("[SavePatches] Cargo confirmation: " + error.Message));
         }
 

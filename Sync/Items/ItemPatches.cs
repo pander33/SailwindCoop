@@ -9,6 +9,7 @@ namespace SailwindCoop.Sync
 {
     public static partial class ItemPatches
     {
+        internal static bool ClassicCarrierFenceReady { get; private set; }
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
         internal static bool AuthoritativeCargoCarrierReady { get; set; }
         private static FieldInfo _fHeldItem;
@@ -20,7 +21,7 @@ namespace SailwindCoop.Sync
         public static void Apply(Harmony harmony)
         {
             var hooks = new SailwindCoop.Runtime.PatchHookCatalog();
-            TryPatch(harmony, hooks, typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, prefixName: nameof(PrePickup), postfixName: nameof(PostPickup));
+            bool pickupFence = TryPatch(harmony, hooks, typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, prefixName: nameof(PrePickup), postfixName: nameof(PostPickup));
             TryPatch(harmony, hooks, typeof(GoPointer), "DropItem", Type.EmptyTypes, prefixName: nameof(PreDrop), postfixName: nameof(PostDrop));
             TryPatch(harmony, hooks, typeof(ItemRigidbody), "Start", Type.EmptyTypes, postfixName: nameof(PostItemRigidbodyStart));
             TryPatch(harmony, hooks, typeof(ItemRigidbody), "FixedUpdate", Type.EmptyTypes,
@@ -35,7 +36,7 @@ namespace SailwindCoop.Sync
             // Hammer nailing targets the item the LOCAL pointer aims at; the held-action replay can't
             // reproduce that aim, so we sync the result (target.nailed) from the two sites that change it:
             // NailItem (nail completes after the 2s hold) and OnAltActivate (instant un-nail).
-            TryPatch(harmony, hooks, typeof(ShipItemHammer), "NailItem", new[] { typeof(ShipItem) }, prefixName: nameof(PreNailItem), postfixName: nameof(PostNailItem));
+            bool nailFence = TryPatch(harmony, hooks, typeof(ShipItemHammer), "NailItem", new[] { typeof(ShipItem) }, prefixName: nameof(PreNailItem), postfixName: nameof(PostNailItem));
             TryPatch(harmony, hooks, typeof(ShipItemHammer), "OnAltActivate", Type.EmptyTypes, prefixName: nameof(PreHammerAltActivate), postfixName: nameof(PostHammerAltActivate));
             // A caught fish is created on the client by FishingRodFish.CollectFish (returns the new item);
             // forward it so the host authors the authoritative copy (client item replication is host-only).
@@ -50,7 +51,10 @@ namespace SailwindCoop.Sync
             // Crates: mirror inventory membership (Insert/Withdraw) and relay unseal (item creation) to host.
             TryPatch(harmony, hooks, typeof(CrateInventory), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateInsert));
             TryPatch(harmony, hooks, typeof(CrateInventory), "WithdrawItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateWithdraw));
-            TryPatch(harmony, hooks, typeof(ShipItemCrate), "UnsealCrate", Type.EmptyTypes, prefixName: nameof(PreUnseal));
+            bool unsealFence = TryPatch(harmony, hooks, typeof(ShipItemCrate), "UnsealCrate", Type.EmptyTypes, prefixName: nameof(PreUnseal));
+            bool destroyFence = TryPatch(harmony, hooks, typeof(ShipItem), "DestroyItem", Type.EmptyTypes,
+                prefixName: nameof(PreDestroy));
+            ClassicCarrierFenceReady = pickupFence && nailFence && unsealFence && destroyFence;
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "ShowInventory", new[] { typeof(CrateInventory) }, prefixName: nameof(PreShowInventory));
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "RefreshButtons", Type.EmptyTypes,
                 prefixName: nameof(PreRefreshCrateButtons), postfixName: nameof(PostRefreshCrateButtons));
@@ -172,7 +176,8 @@ namespace SailwindCoop.Sync
             {
                 var items = ItemSync.Instance;
                 if (item is ShipItem shipItem &&
-                    (items?.HeldByRemotePlayer(shipItem) == true || items?.IsPendingChopOutput(shipItem) == true ||
+                    (items?.HeldByRemotePlayer(shipItem) == true || items?.ClassicCarrierSaveProtects(shipItem) == true ||
+                     items?.IsPendingChopOutput(shipItem) == true ||
                      items?.IsPendingConversionTarget(shipItem) == true))
                     return false;
                 MooringPatches.ForgetPickup(item as PickupableBoatMooringRope);
@@ -417,14 +422,20 @@ namespace SailwindCoop.Sync
         // NailItem(item) is where a nail completes (item.nailed set true unless it bailed). Forward the
         // target's resulting nailed flag.
         private sealed class NailBefore { internal ShipItem Target; internal bool Nailed; }
-        private static void PreNailItem(ShipItem __0, out NailBefore __state)
+        private static bool PreNailItem(ShipItem __0, out NailBefore __state)
         {
+            __state = null;
+            if (ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true) return false;
             NailBefore state = null;
             SailwindCoop.Runtime.PatchGuard.Run(() => {
                 if (__0 != null) state = new NailBefore { Target = __0, Nailed = __0.nailed };
             }, e => WarnPatch("[ItemPatches] PreNailItem: " + e));
             __state = state;
+            return true;
         }
+
+        private static bool PreDestroy(ShipItem __instance) =>
+            ItemSync.Instance?.ClassicCarrierSaveProtects(__instance) != true;
         private static void PreHammerAltActivate(ShipItemHammer __instance, out NailBefore __state)
         {
             NailBefore state = null;
@@ -676,6 +687,7 @@ namespace SailwindCoop.Sync
 
                 var sync = ItemSync.Instance;
                 if (sync == null) return true;
+                if (sync.ClassicCarrierSaveProtects(__instance)) return false;
                 return !sync.ForwardUnseal(__instance);   // forwarded → skip vanilla; else run it
             }
             catch (Exception e) { WarnPatch("[ItemPatches] PreUnseal: " + e.Message); return true; }

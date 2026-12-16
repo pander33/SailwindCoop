@@ -304,6 +304,8 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            if (ClassicCarrierSaveProtects(e.Item)) return;
+
             // Decline competing cart requests explicitly even if the first
             // actor still holds the item. This path can only report current
             // state; it cannot reassign the holder or replace the first queue.
