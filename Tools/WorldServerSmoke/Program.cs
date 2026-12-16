@@ -163,6 +163,11 @@ internal static partial class Program
                 Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--modapi-lease-only"))
+            {
+                Test("ModApi router and committed vessel-link lease", () => TestModApiRouterStreamsAndBubbleLeases(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--storage-release-only"))
             {
                 Test("Authoritative shore withdrawal and storage projection", () => TestPostMergeReviewHardening(tempRoot));

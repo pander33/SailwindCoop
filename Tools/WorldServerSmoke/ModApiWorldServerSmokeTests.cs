@@ -897,12 +897,39 @@ internal static partial class Program
             p3.SupportKind = SupportAnchorKind.Vessel; p3.SupportVesselId = v2.VesselId;
             long tMs = host.ClockMs + 1000L;
             host.Tick(tMs);
-            host.Tick(tMs + 2500L); // Settle merge handover before split-hold window
+            // The test transport does not run Unity's takeover controller. Give the
+            // old leader time to fall back to the canonical DB snapshot, then send
+            // the actual receiving client's acknowledgment before testing release.
+            host.Tick(tMs + 2500L);
+            var activeBoats = new[] { v1.BoatIndex, v2.BoatIndex };
+            Assert(activeBoats.Any(host.Handovers.HasActiveHandover), "Expected the link to merge two previously simulated ships");
+            foreach (ushort boat in activeBoats)
+            {
+                if (!host.Handovers.TryGetActive(boat, out var transfer)) continue;
+                var snapshot = transport.Sent.LastOrDefault(p => p.Msg is VesselHandoverSnapshotMsg snap &&
+                    snap.BoatIndex == boat && snap.HandoverId == transfer.HandoverId);
+                uint expectedSession = transfer.NewLeaderNetId == n1 ? 70u : transfer.NewLeaderNetId == n2 ? 71u : 72u;
+                Assert(snapshot.Msg is VesselHandoverSnapshotMsg && snapshot.SessionId == expectedSession,
+                    "Expected the current canonical merge snapshot for the new simulator");
+                SendModWireMsg(host, snapshot.SessionId, new VesselHandoverCommitMsg
+                {
+                    BoatIndex = boat, NewEpoch = transfer.NewEpoch, HandoverId = transfer.HandoverId,
+                    EngagedAtTick = host.Database.ServerTick,
+                });
+                Assert(!host.Handovers.HasActiveHandover(boat), "The authenticated new simulator must commit the merge handover");
+            }
             host.Tick(tMs + 15000L); // Past 10s split hysteresis, still within 25s lease!
             Assert(host.Clusterer.CurrentBubbles.Values.Any(b => b.SimulatedBoatIndices.Contains(v1.BoatIndex) && b.SimulatedBoatIndices.Contains(v2.BoatIndex)),
                 "Active VesselLinkLease must keep two ships > 1350m apart merged in one bubble");
 
-            // Now release lease -> ships > 1350m must split after split hold
+            // Verify release removes the mod-owned dependency immediately,
+            // not just when the lease would naturally expire during split hold.
+            var edges = new List<HardDependencyEdge>();
+            bool IsLink(HardDependencyEdge e) => e.Kind == HardDependencyKind.TowOrMooring &&
+                (e.BoatIndexA == v1.BoatIndex && e.BoatIndexB == v2.BoatIndex ||
+                 e.BoatIndexA == v2.BoatIndex && e.BoatIndexB == v1.BoatIndex);
+            host.ModRouter.CollectActiveHardEdges(tMs + 15000L, edges);
+            Assert(edges.Any(IsLink), "Expected a live mod lease before releasing it");
             byte[] relPayload = new byte[8];
             Buffer.BlockCopy(leasePayload, 0, relPayload, 0, 8);
             SendModWireMsg(host, 70u, new BubbleControlEnvelopeMsg
@@ -910,6 +937,9 @@ internal static partial class Program
                 SubType = (ushort)ModBubbleControlSubType.VesselLinkRelease,
                 Payload = relPayload,
             });
+            edges.Clear();
+            host.ModRouter.CollectActiveHardEdges(tMs + 15000L, edges);
+            Assert(!edges.Any(IsLink), "Release must remove the lease before its scheduled expiration");
             host.Tick(tMs + 16000L);
             host.Tick(tMs + 28000L);
             Assert(!host.Clusterer.CurrentBubbles.Values.Any(b => b.SimulatedBoatIndices.Contains(v1.BoatIndex) && b.SimulatedBoatIndices.Contains(v2.BoatIndex)),
