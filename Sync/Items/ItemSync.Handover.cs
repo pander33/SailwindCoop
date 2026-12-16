@@ -50,6 +50,20 @@ namespace SailwindCoop.Sync
             return poses.ToArray();
         }
 
+        private uint ConfirmedHandoverRevision(int id)
+        {
+            // Previous local authoring and peer manifests can advance the visual
+            // revision without advancing the server ledger. A negotiated
+            // canonical handover must not skip the right pose for such an ID.
+            if (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsDeckHandoverFence != true)
+                return GetTrackedRevision(id);
+            _seededServerRevisions.TryGetValue(id, out uint confirmed);
+            var ledger = Runtime.CoopBehaviour.Instance.Dedicated.ItemLedger;
+            if (ledger != null && ledger.TryGet((uint)id, out var item))
+                confirmed = Math.Max(confirmed, item.Revision);
+            return Math.Max(1u, confirmed);
+        }
+
         internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck)
         {
             if (deck == null || !_baselineReady || BoatSync.ResolveSaveableBody(boat) == null) return false;
@@ -58,7 +72,7 @@ namespace SailwindCoop.Sync
             {
                 if (row == null || row.ItemId == 0 || row.ItemId > int.MaxValue) return false;
                 int id = (int)row.ItemId;
-                if (_tombstones.Contains(id) || GetTrackedRevision(id) > row.ItemRevision) continue;
+                if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > row.ItemRevision) continue;
                 if (!_byInstanceId.TryGetValue(id, out var item) || item?.Item == null ||
                     item.PrefabIndex != row.PrefabIndex || item.Item.currentActualBoat != boat ||
                     item.Item.transform.parent != boat ||
@@ -75,7 +89,7 @@ namespace SailwindCoop.Sync
             {
                 if (pose == null || pose.ItemId == 0 || pose.ItemId > int.MaxValue) continue;
                 int id = (int)pose.ItemId;
-                if (_tombstones.Contains(id) || GetTrackedRevision(id) > pose.ItemRevision) continue;
+                if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > pose.ItemRevision) continue;
                 if (!_byInstanceId.TryGetValue(id, out var entry) || !CanApplyDeckPose(entry, pose)) return false;
             }
             return true;
@@ -102,7 +116,7 @@ namespace SailwindCoop.Sync
                     if (pose == null || pose.ItemId == 0 || pose.ItemId > int.MaxValue ||
                         !_byInstanceId.TryGetValue((int)pose.ItemId, out ItemEntry entry) ||
                         !CanApplyDeckPose(entry, pose) ||
-                        GetTrackedRevision(entry.InstanceId) > pose.ItemRevision) continue;
+                        ConfirmedHandoverRevision(entry.InstanceId) > pose.ItemRevision) continue;
                     ShipItem item = entry.Item;
                     if (!restoreVelocity)
                     {
@@ -117,6 +131,7 @@ namespace SailwindCoop.Sync
                         item.transform.SetPositionAndRotation(body.TransformPoint(pose.LocalPos),
                             body.rotation * WorldPortCatalog.NormalizeOrIdentity(pose.LocalRot));
                         entry.Revision = pose.ItemRevision;
+                        entry.Gate.Clear();
                         entry.LastSemantic = null;
                         entry.HaveLast = entry.HasHostSentPose = false;
                     }

@@ -41,6 +41,10 @@ internal static class HandoffProductionTests
             assert(CallIndex(build, "DeckAuthorityHeld") >= 0 &&
                 CallIndex(build, "DeckAuthorityHeld") < CallIndex(build, "Settled"),
                 "new leader with LastSemantic=null could increment the same revision before overlay");
+            assert(Calls(Find(items, "HandoverDeckReady"), "ConfirmedHandoverRevision") &&
+                Calls(Find(items, "ApplyHandoverDeckItems"), "ConfirmedHandoverRevision") &&
+                !Calls(Find(items, "ApplyHandoverDeckItems"), "GetTrackedRevision"),
+                "a speculative prior leader revision can still out-rank the server's handover");
             assert(CallIndex(tick, "get_UsesDeckFence") >= 0 && CallIndex(tick, "HandoverDeckReady") >= 0 &&
                 CallIndex(tick, "HandoverDeckReady") < CallIndex(tick, "ApplyTakeover") &&
                 Calls(prepare, "ApplyHandoverDeckItems") && !Calls(prepare, "NotifyHandoverPromoted") &&

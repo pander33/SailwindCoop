@@ -789,8 +789,8 @@ namespace SailwindCoop.Sync
 
                     if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
                     {
-                        if (handoverRestore && (live.PrefabIndex != dm.PrefabIndex || GetTrackedRevision(id) > rev)) continue;
-                        if (rev > live.Revision) live.Revision = rev;
+                        if (handoverRestore && (live.PrefabIndex != dm.PrefabIndex || ConfirmedHandoverRevision(id) > rev)) continue;
+                        if (handoverRestore || rev > live.Revision) live.Revision = rev;
                         if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item) && CrateIdOf(live) == 0)
                         {
                             Vector3 expectedWorldPos = boat.TransformPoint(hullPos);

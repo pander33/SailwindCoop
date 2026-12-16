@@ -1785,7 +1785,7 @@ namespace SailwindCoop.Sync
         {
             if (itemId == 0u || itemId > int.MaxValue) return false;
             ShipItem item = FindByInstanceId((int)itemId);
-            if (item == null) return false;
+            if (item == null || DeckAuthorityHeld(item)) return false;
             item.transform.SetPositionAndRotation(worldPos, worldRot);
 
             bool isRemotePuppet = !CanLocalControlItem(itemId);
