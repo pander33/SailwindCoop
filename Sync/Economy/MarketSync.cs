@@ -238,6 +238,34 @@ namespace SailwindCoop.Sync
                     dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
                 }
                 var dedMarkets = Markets();
+                if (!vanilla && _checkDedicatedDemand && dedDemandView != null)
+                {
+                    _checkDedicatedDemand = false;
+                    bool checkedEvent = false;
+                    foreach (var ev in dedEvents)
+                    {
+                        IslandMarket destination = Market(dedMarkets, ev.Demand);
+                        if (destination == null || _unappliedPorts.Contains(ev.Demand) ||
+                            !_hostPorts.TryGetValue(ev.Demand, out var port) ||
+                            _pendingStock.ContainsKey(((long)ev.Demand << 16) | (ushort)ev.Good) ||
+                            !DedicatedDemand.Matches(ev, port, destination.currentSupply,
+                                EconomyOverhaulCompat.MarketBonus(ev.Demand)))
+                        {
+                            _checkDedicatedDemand = true;
+                            continue;
+                        }
+                        // Remote Dedicated sales arrive as absolute stock snapshots,
+                        // not as Classic deltas. Only EO can end the actual event.
+                        EconomyOverhaulCompat.CheckDemand(ev.Demand, ev.Good);
+                        checkedEvent = true;
+                    }
+                    if (checkedEvent)
+                    {
+                        var before = dedDemandView;
+                        dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
+                        if (!Same(before, dedDemandView)) _dedicatedView.Demand = null;
+                    }
+                }
                 _livePorts.Clear();
                 for (int port = 0; port < dedMarkets.Length; port++)
                 {
@@ -440,7 +468,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, MarketPrices> _prices = new Dictionary<int, MarketPrices>();
         private readonly double[] _pendingRates = new double[4];
         private EconomyStateMsg _hostFx;
-        private bool _retryFx;
+        private bool _retryFx, _checkDedicatedDemand;
         private DedicatedFxGrant _fxGrant;
 
         internal void ReceiveDedicatedFxGrant(byte[] payload)
@@ -529,6 +557,8 @@ namespace SailwindCoop.Sync
                 {
                     if (msg.MarketRevision < _dedicatedMarketRevision) return;
                     _dedicatedMarketRevision = msg.MarketRevision;
+                    if (!msg.VanillaStock && (msg.Ports.Length != 0 || msg.HasDemand))
+                        _checkDedicatedDemand = true;
                 }
                 if (!_mirrors && !SessionGateway.IsEconomyAuthority(_net))
                 {
@@ -975,6 +1005,7 @@ namespace SailwindCoop.Sync
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
         {
+            _checkDedicatedDemand = isAuthority;
             _fxGrant = null;
             foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();
@@ -1014,6 +1045,7 @@ namespace SailwindCoop.Sync
             _pendingStock.Clear();
             _hostPorts.Clear();
             _hostFx = null;
+            _checkDedicatedDemand = false;
             _fxGrant = null;
             _retryFx = false;
             Array.Clear(_pendingRates, 0, _pendingRates.Length);

@@ -63,6 +63,13 @@ internal static partial class Program
                 { Seq = 8, Cargo = new[] { 2d, 0d, 0d, 1d } }, old, transport, peers),
                 "authority trades contribute pressure without self-forwarding");
             var current = Read(host);
+            var demand = current.Events.Single();
+            var settledPort = current.Ports.Single();
+            Assert(DedicatedDemand.Matches(demand, settledPort, new[] { 10f }, 10f) &&
+                !DedicatedDemand.Matches(demand, settledPort, new[] { 12f }, 10f) &&
+                !DedicatedDemand.Matches(demand, settledPort, new[] { 10f }, 13f) &&
+                !DedicatedDemand.Matches(demand, settledPort, Array.Empty<float>(), 10f),
+                "check native demand only on matching canonical stock, capacity and initialized slot");
             savedRevision = current.MarketRevision;
             Assert(savedRevision == 2 && current.FxDay == 20 && current.Rates[1] == 2.25 &&
                 current.Ports.Single().Supply[0] == 10f && current.Events.Length == 1, "canonical state after trade");
