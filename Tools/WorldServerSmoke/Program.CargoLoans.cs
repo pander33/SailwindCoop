@@ -32,6 +32,11 @@ internal static partial class Program
         Assert(Pin(), "pre-adapter pin");
         cap.FeatureFlags = (ulong)flags;
         Assert(Pin(), "additive adapter can join pre-adapter pins");
+        cap.FeatureFlags |= (ulong)ModFeatures.EconomyCargoCondition124;
+        Assert(Pin(), "both additive adapters can join a pre-adapter pin");
+        Assert(((ModFeatures)old.GetPinnedCapabilities().Single().FeatureFlags &
+            (ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124)) == ModFeatures.None,
+            "optional capabilities do not rewrite the older world pin");
         cap.FeatureFlags &= ~(ulong)ModFeatures.SharedMarkets;
         Assert(!Pin(), "additive capability cannot replace shared markets");
 
