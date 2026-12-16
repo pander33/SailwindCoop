@@ -57,10 +57,10 @@ namespace SailwindCoop.Sync
             // canonical handover must not skip the right pose for such an ID.
             if (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsDeckHandoverFence != true)
                 return GetTrackedRevision(id);
+            // ClientItemLedger also records peer snapshots for pruning; it is not
+            // a trusted revision source here. This map is fed by server restores,
+            // bootstrap and the server vessel manifest only.
             _seededServerRevisions.TryGetValue(id, out uint confirmed);
-            var ledger = Runtime.CoopBehaviour.Instance.Dedicated.ItemLedger;
-            if (ledger != null && ledger.TryGet((uint)id, out var item))
-                confirmed = Math.Max(confirmed, item.Revision);
             return Math.Max(1u, confirmed);
         }
 

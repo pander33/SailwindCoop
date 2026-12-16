@@ -945,6 +945,8 @@ namespace SailwindCoop.Sync
         {
             _tombstones.Remove(msg.InstanceId);
             _restoringItems[msg.InstanceId] = msg;
+            if (!_seededServerRevisions.TryGetValue(msg.InstanceId, out uint rev) || rev < msg.Revision)
+                _seededServerRevisions[msg.InstanceId] = msg.Revision;
             _nextRestoreCheck = 0f;
         }
 
