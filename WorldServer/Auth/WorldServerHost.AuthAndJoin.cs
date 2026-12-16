@@ -684,10 +684,11 @@ namespace SailwindCoop.WorldServer
                 if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid))
                     capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
             }
-            ModFeatures traderVisual = capsMask & ModFeatures.EoTraderVisual124;
+            const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | OfficeWagesReceipt.Feature;
+            ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();
-            capsMask |= traderVisual;
+            capsMask |= perPeerEconomy;
             // A strict grid requires the adapter independently of the general
             // mod pin. Its build/settings handshake has already checked the bit.
             bool strictCargoCondition = _cargoTradeCatalog?.PriceGrid?.RequiresVerifiedCondition == true;
@@ -786,7 +787,7 @@ namespace SailwindCoop.WorldServer
                 ? ModCompat.GetEffectiveModFeatures()
                 : capsMask;
             if (strictCargoCondition) effectiveModFeatures |= conditionRequirements;
-            effectiveModFeatures = (effectiveModFeatures & ~ModFeatures.EoTraderVisual124) | traderVisual;
+            effectiveModFeatures = (effectiveModFeatures & ~perPeerEconomyFeatures) | perPeerEconomy;
 
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {

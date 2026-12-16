@@ -43,6 +43,8 @@ namespace SailwindCoop.Runtime
                     if (!EconomyOverhaulCompat.Present) return 0UL;
                     if (EconomyOverhaulCompat.OfficeWagesReady)
                         baseFlags |= (ulong)ModFeatures.EconomyOfficeActions124;
+                    if (EconomyOverhaulCompat.OfficeWagesTransactionReady)
+                        baseFlags |= (ulong)OfficeWagesReceipt.Feature;
                     if (EconomyOverhaulCompat.NativeCargoQuotesReady)
                         baseFlags |= (ulong)ModFeatures.EconomyNativeQuotes124;
                     if (EconomyOverhaulCompat.TraderVisualsReady)

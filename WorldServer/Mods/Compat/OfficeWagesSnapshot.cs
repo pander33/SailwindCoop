@@ -1,0 +1,155 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    // Exact EO 1.2.4 office adapter. A selected native authority chooses its real treasury
+    // slot (region-to-currency mapping), but cannot use a wage receipt to change other fields.
+    internal static class OfficeWagesSnapshot
+    {
+        private static readonly string[] Records = { "recDay", "recHouse", "recKind", "recCoin", "recAmount" };
+
+        private sealed class Field
+        {
+            internal ArraySegment<byte> Raw;
+            internal int[] Integers;
+        }
+
+        internal static bool IsPayment(byte[] before, byte[] after, OfficeWagesRequest debt)
+        {
+            if (!debt.Valid || !TryRead(before, out var a) || !TryRead(after, out var b) || a.Count != b.Count)
+                return false;
+            foreach (var f in a)
+            {
+                if (!b.TryGetValue(f.Key, out var next)) return false;
+                if (f.Key == "treasury" || f.Key == "wages" || f.Key == "owedSince" || Array.IndexOf(Records, f.Key) >= 0)
+                    continue;
+                if (!SameBytes(f.Value.Raw, next.Raw)) return false;
+            }
+            int[] houses = Ints(a, "houses");
+            if (houses == null) return false;
+            int slot = Array.IndexOf(houses, (int)debt.House);
+            if (slot < 0 || Array.LastIndexOf(houses, (int)debt.House) != slot) return false;
+            if (!UpdatedCell(Ints(a, "wages"), Ints(b, "wages"), slot, debt.Amount) ||
+                !UpdatedCell(Ints(a, "owedSince"), Ints(b, "owedSince"), slot, debt.Since)) return false;
+            var regions = Ints(a, "treasuryRegions");
+            var oldFunds = Ints(a, "treasury");
+            var newFunds = Ints(b, "treasury");
+            if (regions?.Length != 1 || regions[0] <= 0 || oldFunds == null || newFunds == null ||
+                oldFunds.Length != newFunds.Length || oldFunds.Length % regions[0] != 0) return false;
+            int row = oldFunds.Length / regions[0];
+            if (row <= debt.Currency) return false;
+            int debited = -1;
+            for (int i = 0; i < oldFunds.Length; i++)
+            {
+                if (oldFunds[i] == newFunds[i]) continue;
+                if (debited != -1 || i % row != debt.Currency || oldFunds[i] < debt.Amount ||
+                    oldFunds[i] - debt.Amount != newFunds[i]) return false;
+                debited = i;
+            }
+            return debited >= 0 && UpdatedRecords(a, b, debt);
+        }
+
+        private static bool SameBytes(ArraySegment<byte> a, ArraySegment<byte> b)
+        {
+            if (a.Count != b.Count) return false;
+            for (int i = 0; i < a.Count; i++)
+                if (a.Array[a.Offset + i] != b.Array[b.Offset + i]) return false;
+            return true;
+        }
+
+        private static bool UpdatedCell(int[] a, int[] b, int slot, int expected)
+        {
+            if (a == null || b == null || a.Length != b.Length || slot >= a.Length || a[slot] != expected || b[slot] != 0)
+                return false;
+            for (int i = 0; i < a.Length; i++)
+                if (i != slot && a[i] != b[i]) return false;
+            return true;
+        }
+
+        private static bool UpdatedRecords(Dictionary<string, Field> a, Dictionary<string, Field> b, OfficeWagesRequest debt)
+        {
+            var old = new int[Records.Length][];
+            var next = new int[Records.Length][];
+            for (int i = 0; i < Records.Length; i++)
+            {
+                old[i] = Ints(a, Records[i]) ?? Array.Empty<int>();
+                next[i] = Ints(b, Records[i]);
+                if (next[i] == null || next[i].Length == 0 || next[i].Length != next[0].Length ||
+                    old[i].Length != old[0].Length) return false;
+            }
+            int n = next[0].Length - 1;
+            if (n > old[0].Length || old[0].Length - n > 1 ||
+                next[0][n] != debt.Day || next[1][n] != debt.House || next[2][n] != 3 ||
+                next[3][n] != debt.Currency || next[4][n] != -debt.Amount) return false;
+            // Native history appends WagesPaid (kind 3 never merges) and may prune one oldest
+            // entry in that region. The remaining records must be an unmodified subsequence.
+            int preserved = 0;
+            for (int r = 0; r < old[0].Length && preserved < n; r++)
+            {
+                int f = 0;
+                for (; f < Records.Length; f++)
+                    if (old[f][r] != next[f][preserved]) break;
+                if (f == Records.Length) preserved++;
+            }
+            return preserved == n;
+        }
+
+        private static int[] Ints(Dictionary<string, Field> fields, string name) =>
+            fields.TryGetValue(name, out Field field) ? field.Integers : null;
+
+        private static bool TryRead(byte[] data, out Dictionary<string, Field> fields)
+        {
+            fields = null;
+            if (data == null || data.Length < 2 || data.Length > OfficeStateMsg.MaxBytes) return false;
+            try
+            {
+                var r = new NetDataReader(data);
+                if (r.GetByte() != 1) return false;
+                int count = r.GetByte();
+                if (count == 0 || count > 64) return false;
+                var values = new Dictionary<string, Field>(count, StringComparer.Ordinal);
+                for (int f = 0; f < count; f++)
+                {
+                    if (!r.TryGetString(out string name) || string.IsNullOrEmpty(name) || name.Length > 40 ||
+                        r.AvailableBytes < 5 || values.ContainsKey(name)) return false;
+                    int start = r.Position;
+                    byte kind = r.GetByte();
+                    int len = r.GetInt();
+                    if (len < -1 || kind < 1 || kind > 3) return false;
+                    int[] ints = null;
+                    if (len >= 0)
+                    {
+                        if (kind == 1 || kind == 2)
+                        {
+                            if (len > r.AvailableBytes / sizeof(int)) return false;
+                            if (kind == 1)
+                            {
+                                ints = new int[len];
+                                for (int i = 0; i < len; i++) ints[i] = r.GetInt();
+                            }
+                            else r.SkipBytes(len * sizeof(float));
+                        }
+                        else
+                        {
+                            if (len > r.AvailableBytes) return false;
+                            for (int i = 0; i < len; i++)
+                            {
+                                if (r.AvailableBytes == 0) return false;
+                                byte present = r.GetByte();
+                                if (present > 1 || present == 1 && !r.TryGetString(out _)) return false;
+                            }
+                        }
+                    }
+                    values.Add(name, new Field { Integers = ints, Raw = new ArraySegment<byte>(data, start, r.Position - start) });
+                }
+                if (r.AvailableBytes != 0) return false;
+                fields = values;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+    }
+}

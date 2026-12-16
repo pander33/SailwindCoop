@@ -68,6 +68,17 @@ namespace SailwindCoop.WorldServer
                 RouteOfficeWages(session, msg);
                 return;
             }
+            if (msg.SubType == (ushort)WorldAdminSubType.EconomyOfficeWagesOrder)
+            {
+                RouteOfficeWagesOrder(session, msg);
+                return;
+            }
+            if (msg.SubType == (ushort)WorldAdminSubType.EconomyOfficeWagesProposal)
+            {
+                FinishOfficeWagesOrder(session, msg);
+                return;
+            }
+            if (msg.SubType == (ushort)WorldAdminSubType.EconomyOfficeWagesResult) return; // server only
             string raw = msg.Payload != null && msg.Payload.Length > 0 ? Encoding.UTF8.GetString(msg.Payload) : "";
             string token = "";
             string arg = raw;

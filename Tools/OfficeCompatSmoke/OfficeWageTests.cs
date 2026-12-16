@@ -9,7 +9,7 @@ internal static class OfficeWageTests
     internal static int Treasury;
     internal static uint AvatarId;
     internal static bool Near;
-    internal static int Payments;
+    internal static int Payments, ResumedMidnight;
 
     internal static void Run()
     {
@@ -78,6 +78,47 @@ internal static class OfficeWageTests
         if (Payments != 3 || Treasury != 0 || SessionGateway.Sent == null)
             throw new Exception("A newer valid baseline must restore office actions");
         Console.WriteLine("Office wages: Classic proximity and replay; Dedicated sender validation, rejected baselines and immediate publication");
+        RunReceipts(sync, data);
+    }
+
+    private static void RunReceipts(OfficeStateSync sync, NewOffice office)
+    {
+        sync.Clear();
+        SessionGateway.OfficeReceiptsEnabled = true;
+        SessionGateway.TrustedServerOfficeWages = true;
+        SessionGateway.Authority = true;
+        office.treasury[0] = 50;
+        Current = new OfficeWagesRequest(110, 31, 31, 50, 1);
+        Treasury = 50;
+        sync.Tick(); // send canonical basis before the request
+        var token = Guid.NewGuid();
+        var order = OfficeWagesReceipt.Request(token, Current);
+        SessionGateway.OfficeWageSent = null;
+        SessionGateway.TrustedServerOfficeWages = false;
+        sync.ReceiveWagesReceipt(order, null);
+        if (SessionGateway.OfficeWageSent != null || office.treasury[0] != 50)
+            throw new Exception("Untrusted Dedicated order must not stage EO wages");
+
+        SessionGateway.TrustedServerOfficeWages = true;
+        sync.ReceiveWagesReceipt(order, null);
+        if (!OfficeWagesReceipt.TryProposal(SessionGateway.OfficeWageSent, out Guid routed, out _, out var candidate) ||
+            routed != token || !sync.OfficeWagesPending || office.treasury[0] != 50)
+            throw new Exception("Wage proposal is correlated and does not change the live treasury");
+        if (!sync.DeferOfficeMidnight(32)) throw new Exception("Hold office midnight only while a ticket is in flight");
+
+        sync.ReceiveWagesReceipt(OfficeWagesReceipt.Result(Guid.NewGuid(), OfficeWagesReceipt.Settled, candidate), null);
+        if (!sync.OfficeWagesPending || office.treasury[0] != 50)
+            throw new Exception("An unrelated acknowledgment cannot resolve the native preview");
+        sync.ReceiveWagesReceipt(OfficeWagesReceipt.Result(token, OfficeWagesReceipt.Refused), null);
+        if (sync.OfficeWagesPending || office.treasury[0] != 50 || ResumedMidnight != 32)
+            throw new Exception("A denied wage does not mutate live treasury and resumes deferred midnight");
+
+        token = Guid.NewGuid();
+        sync.ReceiveWagesReceipt(OfficeWagesReceipt.Request(token, Current), null);
+        sync.ReceiveWagesReceipt(OfficeWagesReceipt.Result(token, OfficeWagesReceipt.Settled, candidate), null);
+        if (sync.OfficeWagesPending || office.treasury[0] != 0)
+            throw new Exception("Only the authenticated matching receipt applies the approved office state");
+        Console.WriteLine("Dedicated wage receipts: peer validation, staged treasury, matching result and deferred midnight passed");
     }
 
     private static void QueueBaseline(OfficeStateSync sync, byte[] snapshot)
@@ -91,6 +132,12 @@ internal static class OfficeWageTests
     }
 
     private static bool Equal(byte[] a, byte[] b) => a != null && b != null && a.AsSpan().SequenceEqual(b);
+}
+
+internal sealed class NotificationUi
+{
+    internal static NotificationUi instance = new NotificationUi();
+    internal void ShowNotification(string text) { }
 }
 
 namespace UnityEngine
@@ -118,7 +165,10 @@ namespace SailwindCoop.Runtime
 
 namespace SailwindCoop.Net
 {
-    internal enum WorldAdminSubType : ushort { EconomyOfficePayWages = 150 }
+    internal enum WorldAdminSubType : ushort
+    {
+        EconomyOfficePayWages = 150, EconomyOfficeWagesOrder = 152, EconomyOfficeWagesProposal = 153, EconomyOfficeWagesResult = 154,
+    }
 
     internal sealed class WorldAdminEnvelopeMsg
     {
@@ -130,10 +180,11 @@ namespace SailwindCoop.Net
 
     internal static partial class SessionGateway
     {
-        internal static bool ModeClassic, TrustedServerOfficeWages;
+        internal static bool ModeClassic, TrustedServerOfficeWages, OfficeReceiptsEnabled;
         internal static WorldAdminEnvelopeMsg OfficeWageSent;
         internal static bool IsP2PClientOrDedicated(CoopNet net) => true;
         internal static bool IsServerPushInDedicated(CoopNet net, NetPeer peer) => TrustedServerOfficeWages;
+        internal static bool SendOfficeWages(WorldAdminEnvelopeMsg msg) { OfficeWageSent = msg; return true; }
         internal static void Send(CoopNet net, WorldAdminEnvelopeMsg msg, DeliveryMethod method) => OfficeWageSent = msg;
     }
 }
@@ -156,6 +207,20 @@ namespace SailwindCoop.Sync
             OfficeWageTests.Treasury -= request.Amount;
             NewWorld.State.office.treasury[0] -= request.Amount;
             OfficeWageTests.Current = default;
+            return true;
+        }
+
+        internal static void ResumeOfficeMidnight(int day) => OfficeWageTests.ResumedMidnight = day;
+
+        internal static bool TryStageOfficeWages(OfficeWagesRequest request, out byte[] basis, out byte[] candidate)
+        {
+            basis = candidate = null;
+            if (!request.CanPay(OfficeWageTests.Current, OfficeWageTests.Treasury)) return false;
+            basis = ReadOffice();
+            var office = NewWorld.State.office;
+            office.treasury[0] -= request.Amount;
+            candidate = ReadOffice();
+            office.treasury[0] += request.Amount;
             return true;
         }
 

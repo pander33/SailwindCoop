@@ -537,6 +537,15 @@ namespace SailwindCoop.Runtime
             PeerExt.Send(_serverPeer, msg, method);
         }
 
+        internal bool SendOfficeWages(WorldAdminEnvelopeMsg msg)
+        {
+            if (msg == null || _serverPeer?.ConnectionState != ConnectionState.Connected) return false;
+            // OfficeState, native proposal and authority grants share a reliable ordered lane.
+            _serverPeer.Send(Protocol.WriteShared(msg), PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered);
+            NetTrafficStats.RecordSend(msg.Type, msg.Payload.Length + 7);
+            return true;
+        }
+
         public bool SendAdminCommand(WorldAdminSubType subType, string arg = "", string adminToken = "")
         {
             if (!IsConnected || AdminReplies.CommandPending)

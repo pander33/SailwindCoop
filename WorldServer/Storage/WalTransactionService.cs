@@ -68,6 +68,7 @@ namespace SailwindCoop.WorldServer
             bool readOnlyMode = false)
         {
             var walTx = new WalTransactionService(db, wal, receipts, readOnlyMode);
+            walTx.RegisterReplayHandler(new OfficeWagesWal(walTx));
             if (economy != null)
                 economy.BindTransactionService(walTx);
             if (modApi != null)

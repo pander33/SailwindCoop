@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using LiteNetLib;
@@ -423,12 +424,40 @@ namespace SailwindCoop.WorldServer
                 _financedInstanceIds[i] = r.ReadInt32();
         });
 
-        private void SaveOfficeState() => WriteSidecar(SidecarOfficeState, w =>
+        internal byte[] CaptureOfficeWagesBasis()
         {
-            // Called only for an accepted snapshot. No snapshot means no sidecar.
-            w.Write(_officeData.Length);
-            w.Write(_officeData);
-        });
+            if (CargoPriceGridActive || _officeData == null || _officeData.Length == 0) return null;
+            using var sha = SHA256.Create();
+            return sha.ComputeHash(_officeData);
+        }
+
+        internal bool CanCommitOfficeWages(byte[] basis, byte[] result, OfficeWagesRequest debt)
+        {
+            if (CargoPriceGridActive || basis == null || _officeData == null) return false;
+            using var sha = SHA256.Create();
+            return sha.ComputeHash(_officeData).SequenceEqual(basis) &&
+                OfficeWagesSnapshot.IsPayment(_officeData, result, debt);
+        }
+
+        internal void CommitOfficeWages(byte[] result, IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> peers, uint authority)
+        {
+            _officeData = (byte[])result.Clone();
+            Broadcast(transport, peers, authority, ModFeatures.EconomyOverhaul, new OfficeStateMsg { Data = _officeData });
+        }
+
+        private void SaveOfficeState() => _db.Sidecars[SidecarOfficeState] = EncodeOfficeSidecar(_officeData);
+
+        internal static byte[] EncodeOfficeSidecar(byte[] data)
+        {
+            using var stream = new MemoryStream();
+            using var writer = new BinaryWriter(stream);
+            writer.Write(SidecarMagic);
+            writer.Write(data.Length);
+            writer.Write(data);
+            writer.Flush();
+            return stream.ToArray();
+        }
 
         private void LoadOfficeState() => ReadSidecar(SidecarOfficeState, r =>
         {

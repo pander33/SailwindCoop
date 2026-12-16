@@ -287,7 +287,16 @@ try
     // Office.Houses is a lazy property in this release, not a field. Do not invoke the getter.
     Fields("SaveState", E + "OfficeState", "office");
     Fields("OfficeState", I, "treasuryRegions");
-    Fields("OfficeState", I + "[]", "houses treasury upgrades wages");
+    Fields("OfficeState", I + "[]", "houses treasury upgrades wages owedSince recDay recHouse recKind recCoin recAmount");
+    Check(eo.GetType(E + "Office")?.Fields.Any(f => f.Name == "normalized" && f.IsStatic && !f.IsInitOnly &&
+        f.FieldType.FullName == E + "OfficeState") == true, "Office normalized state cache");
+    EnumValue("RecordKind", "WagesPaid", 3);
+    Method("Office", "TreasuryAt", I, I + "[]", I, I);
+    Method("Office", "TreasuryCoins", I, I + "[]");
+    Method("Office", "Live", B, I);
+    Method("Office", "Slot", I, I);
+    Method("Office", "Coin", I, I);
+    Method("Office", "Region", I, I);
     Check(eo.GetType(E + "Office")?.Properties.Any(p => p.Name == "Houses" && p.GetMethod?.IsStatic == true &&
         p.PropertyType.FullName == I + "[]" && !p.HasParameters) == true, "Office.Houses static getter");
     Method("Office", "Midnight", V, I);

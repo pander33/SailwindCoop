@@ -177,6 +177,9 @@ namespace SailwindCoop.Sync
             if (targetPeer != null) targetPeer.Send(msg, method);
         }
 
+        internal static bool SendOfficeWages(WorldAdminEnvelopeMsg msg) =>
+            CoopBehaviour.Instance?.Dedicated?.SendOfficeWages(msg) == true;
+
         public const ushort BubbleRelayExcludeSenderSubType = 0x5201;
 
         [ThreadStatic]

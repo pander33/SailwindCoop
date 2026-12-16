@@ -8,6 +8,8 @@
     <Compile Include="..\..\Sync\Compat\EconomyOverhaulCompat.Missions.cs" />
     <Compile Include="..\..\Sync\Economy\OfficeStateSync.cs" />
     <Compile Include="..\..\Net\Messages\OfficeWagesRequest.cs" />
+    <Compile Include="..\..\Net\Messages\OfficeWagesReceipt.cs" />
+    <Compile Include="..\..\Sync\Economy\OfficeStateSync.Receipts.cs" />
     <Compile Include="..\..\Sync\Economy\OfficeStateSync.Wages.cs" />
     <Reference Include="LiteNetLib">
       <HintPath>..\..\libs\LiteNetLib.dll</HintPath>

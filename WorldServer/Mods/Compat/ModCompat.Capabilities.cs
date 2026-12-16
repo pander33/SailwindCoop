@@ -596,11 +596,13 @@ namespace SailwindCoop.WorldServer
                     allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
                     allowedExtras |= (ulong)ModFeatures.EconomyNativeQuotes124;
-                // Visual observers cannot change gameplay authority. Negotiate
-                // their stream per peer without making it mandatory in old pins.
-                ulong optionalVisual = isEconomyOverhaul ? (ulong)ModFeatures.EoTraderVisual124 : 0;
-                if (((c.FeatureFlags & p.FeatureFlags) | optionalVisual) != (p.FeatureFlags | optionalVisual) ||
-                    ((c.FeatureFlags ^ p.FeatureFlags) & ~(allowedExtras | optionalVisual)) != 0)
+                // Negotiate these adapters per peer. Visuals are cosmetic; the wage
+                // receipt is a private optional route, not a requirement for older pins.
+                ulong optionalFeatures = isEconomyOverhaul ? (ulong)ModFeatures.EoTraderVisual124 : 0;
+                if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
+                    optionalFeatures |= (ulong)OfficeWagesReceipt.Feature;
+                if (((c.FeatureFlags & p.FeatureFlags) | optionalFeatures) != (p.FeatureFlags | optionalFeatures) ||
+                    ((c.FeatureFlags ^ p.FeatureFlags) & ~(allowedExtras | optionalFeatures)) != 0)
                 {
                     detail = $"Pinned mod feature flags mismatch for {p.Guid}: expected 0x{p.FeatureFlags:X16}, client has 0x{c.FeatureFlags:X16}.";
                     return false;

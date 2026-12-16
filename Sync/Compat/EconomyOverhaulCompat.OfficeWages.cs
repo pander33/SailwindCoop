@@ -10,9 +10,12 @@ namespace SailwindCoop.Sync
     internal static partial class EconomyOverhaulCompat
     {
         private static MethodInfo _officePayWages, _officeLive, _officeReadState, _officeSlot,
-            _officeRegion, _officeCoin, _officeTreasuryAt, _officeHouse;
+            _officeRegion, _officeCoin, _officeTreasuryAt, _officeHouse, _officeMidnight;
         private static FieldInfo _officeWages, _officeOwedSince, _officeTreasury, _officeSaveBlocked;
         internal static bool OfficeWagesReady { get; private set; }
+        internal static bool OfficeWagesTransactionReady => OfficeWagesReady && _normalizedOffice != null && _officeField != null &&
+            _officeMidnightHook && _officeMidnight != null;
+        private static readonly MethodInfo CloneOffice = typeof(object).GetMethod("MemberwiseClone", BindingFlags.NonPublic | BindingFlags.Instance);
 
         private static void ResolveOfficeWages()
         {
@@ -32,6 +35,7 @@ namespace SailwindCoop.Sync
                         ? f : throw new MissingFieldException("OfficeState", name);
                 }
                 _officePayWages = Bind("PayWages", typeof(string), typeof(int));
+                _officeMidnight = Bind("Midnight", typeof(void), typeof(int));
                 _officeReadState = Bind("get_State", T("OfficeState"));
                 _officeLive = Bind("Live", typeof(bool), typeof(int));
                 _officeSlot = Bind("Slot", typeof(int), typeof(int));
@@ -49,12 +53,25 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("office wages binding", e); }
         }
 
-        private static bool _officeWageHook;
+        private static bool _officeWageHook, _officeMidnightHook;
+
+        private static bool GuardOfficeMidnight(int __0) => !IsClient && OfficeStateSync.Instance?.DeferOfficeMidnight(__0) != true;
+
+        internal static void ResumeOfficeMidnight(int day)
+        {
+            try { _officeMidnight?.Invoke(null, new object[] { day }); }
+            catch (Exception e) { Fault("resume office midnight", e); }
+        }
 
         private static bool ForwardOfficeWages(int __0, ref string __result)
         {
-            if (!IsClient) return true;
             var offices = OfficeStateSync.Instance;
+            if (!IsClient)
+            {
+                if (offices?.OfficeWagesPending != true) return true;
+                __result = "A clerk payment is awaiting server confirmation.";
+                return false;
+            }
             if (offices == null) { __result = OfficeText; return false; }
             __result = offices.RequestPayWages(__0);
             return false;
@@ -98,6 +115,40 @@ namespace SailwindCoop.Sync
                 return debt.Valid;
             }
             catch (Exception e) { Fault("read office wages", e); return false; }
+        }
+
+        internal static bool TryStageOfficeWages(OfficeWagesRequest request, out byte[] basis, out byte[] result)
+        {
+            basis = result = null;
+            if (!OfficeWagesTransactionReady || !TryOfficeDebt(request.House, out var current, out int funds) ||
+                !request.CanPay(current, funds)) return false;
+            object state = _state.GetValue(null);
+            object original = _officeField.GetValue(state);
+            if (original == null) return false;
+            object normalized = _normalizedOffice.GetValue(null);
+            if (!ReferenceEquals(normalized, original)) return false;
+            try
+            {
+                basis = ReadOffice();
+                if (basis == null || basis.Length == 0 || basis.Length > OfficeStateMsg.MaxBytes) return false;
+                // The pinned implementation only writes office arrays (including the
+                // record journal), and this request never debits a personal wallet.
+                object staged = CloneOffice?.Invoke(original, null);
+                if (staged == null) return false;
+                foreach (var field in _officeType.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
+                    if (field.GetValue(original) is Array array) field.SetValue(staged, array.Clone());
+                _officeField.SetValue(state, staged);
+                _normalizedOffice.SetValue(null, staged);
+                if (!PayOfficeWages(request)) return false;
+                result = ReadOffice();
+                return result != null && result.Length > 0 && result.Length <= OfficeStateMsg.MaxBytes;
+            }
+            catch (Exception e) { Fault("prepare office wages", e); return false; }
+            finally
+            {
+                _officeField.SetValue(state, original);
+                _normalizedOffice.SetValue(null, normalized);
+            }
         }
 
         internal static bool PayOfficeWages(OfficeWagesRequest request)

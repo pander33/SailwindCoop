@@ -23,10 +23,11 @@ namespace SailwindCoop.Sync
         public void Tick()
         {
             if (!GameState.playing || GameState.currentlyLoading) return;
+            TickWageReceipts();
             // A dedicated catch-up may promote us before EO has created its World.State.
             // Apply the accepted baseline first, never publish our empty local office over it.
             if (!ApplyPending()) return;
-            if (!SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present) return;
+            if (!SessionGateway.IsEconomyAuthority(_net) || OfficeWagesPending || !EconomyOverhaulCompat.Present) return;
             if (Time.unscaledTime < _checkAt) return;
             PublishOfficeState();
         }
@@ -98,9 +99,10 @@ namespace SailwindCoop.Sync
         {
             _sent = null;
             _checkAt = 0f;
+            if (!isAuthority) ClearWagePreview();
         }
 
-        public void Clear() { _sent = _pending = null; _baselineRejected = false; _checkAt = 0; }
+        public void Clear() { _sent = _pending = null; _baselineRejected = false; _checkAt = 0; ClearWageReceipts(); }
 
         private static byte[] Read()
         {

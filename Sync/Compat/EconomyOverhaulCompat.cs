@@ -116,7 +116,9 @@ namespace SailwindCoop.Sync
             {
                 // Also runs OfficeFleet.Midnight. On a client it would charge the host's treasury
                 // copy and let the clerk quit there alone, taking the free carts with him.
-                Prefix("Office", "Midnight", nameof(SkipOnClient));
+                total++;
+                _officeMidnightHook = Patch(harmony, "Office", "Midnight", prefix: nameof(GuardOfficeMidnight));
+                if (_officeMidnightHook) ok++;
                 Prefix("Office", "ConvertRefusal", nameof(RefuseOffice));
                 Prefix("Office", "UpgradeRefusal", nameof(RefuseOffice));
                 // A withdrawal on a client would pay the host's treasury into the guest's wallet.
@@ -263,14 +265,14 @@ namespace SailwindCoop.Sync
 
         private static bool RefuseOffice(ref string __result)
         {
-            if (!IsClient) return true;
+            if (!IsClient && OfficeStateSync.Instance?.OfficeWagesPending != true) return true;
             __result = OfficeText;
             return false;
         }
 
         private static bool RefuseOfficeVoid()
         {
-            if (!IsClient) return true;
+            if (!IsClient && OfficeStateSync.Instance?.OfficeWagesPending != true) return true;
             Notify(OfficeText);
             return false;
         }

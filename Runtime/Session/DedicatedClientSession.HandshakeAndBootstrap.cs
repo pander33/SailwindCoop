@@ -600,6 +600,12 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyOfficeWagesOrder ||
+                (WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyOfficeWagesResult)
+            {
+                CoopBehaviour.Instance?.Offices?.ReceiveWagesReceipt(adminReply, null);
+                return;
+            }
             if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyOfficePayWages)
             {
                 CoopBehaviour.Instance?.Offices?.ReceivePayWages(adminReply, null);

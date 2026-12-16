@@ -13,13 +13,15 @@ namespace SailwindCoop.Sync
             if (_baselineRejected || _pending != null || !EconomyOverhaulCompat.TryOfficeDebt(house, out var debt, out int funds))
                 return "The office's wages are not available.";
             if (funds < debt.Amount) return "Ask the economy host to cover the treasury shortfall.";
+            if (SessionGateway.IsDedicatedPlaying && SessionGateway.HasRemoteModFeature(_net, OfficeWagesReceipt.Feature))
+                return RequestOfficeWageReceipt(debt);
             SessionGateway.Send(_net, debt.Encode(), DeliveryMethod.ReliableOrdered);
             return "Clerk payment requested. Check the office balance for confirmation.";
         }
 
         internal void ReceivePayWages(WorldAdminEnvelopeMsg msg, NetPeer peer)
         {
-            if (!SessionGateway.IsEconomyAuthority(_net) || !GameState.playing || GameState.currentlyLoading ||
+            if (!SessionGateway.IsEconomyAuthority(_net) || OfficeWagesPending || !GameState.playing || GameState.currentlyLoading ||
                 !OfficeWagesRequest.TryRead(msg, out var debt)) return;
             if (SessionGateway.IsDedicatedPlaying)
             {

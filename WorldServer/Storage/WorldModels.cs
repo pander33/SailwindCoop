@@ -56,6 +56,7 @@ namespace SailwindCoop.WorldServer
         DiceEscrow = 22,
         ModConsumable = 23,
         CargoCheckout = 24,
+        EconomyOfficeWages = 26,
     }
 
     public sealed class VesselRecord

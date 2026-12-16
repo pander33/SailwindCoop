@@ -60,7 +60,7 @@ namespace UnityEngine
 
 namespace SailwindCoop.Net
 {
-    public enum ModFeatures { EconomyOverhaul, EconomyOfficeActions124 }
+    public enum ModFeatures { EconomyOverhaul, EconomyOfficeActions124, EconomyOfficeReceipts124 }
     public sealed class OfficeStateMsg
     {
         public const int MaxBytes = 64 * 1024;
@@ -83,7 +83,8 @@ namespace SailwindCoop.Net
         public static bool IsP2PHost(CoopNet net) => ModeClassic && Authority;
         public static bool CanReceiveClientModState(CoopNet net) => true;
         public static bool HasPeerModFeature(CoopNet net, NetPeer peer, ModFeatures feature) => true;
-        public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature) => true;
+        public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature) =>
+            feature != ModFeatures.EconomyOfficeReceipts124 || OfficeReceiptsEnabled;
         public static void SendMod(CoopNet net, OfficeStateMsg msg, ModFeatures feature, DeliveryMethod method) => Sent = msg;
         public static void Send(this NetPeer peer, OfficeStateMsg msg, DeliveryMethod method) => throw new NotSupportedException();
     }

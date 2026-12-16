@@ -770,6 +770,8 @@ namespace SailwindCoop.WorldServer
         private void RefreshPrimaryEconomyAuthority()
         {
             if (ModCompat == null) return;
+            if (_officeWagesOrder != null && DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() >= _officeWagesOrder.ExpiresAt)
+                CancelOfficeWagesOrder();
             uint prevId = ModCompat.PrimaryEconomyNetId;
             uint nextId = 0u;
             int bestRank = -1;
@@ -793,6 +795,7 @@ namespace SailwindCoop.WorldServer
 
             const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
                 ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents | ModFeatures.DedicatedFinancedCargo124;
+            CancelOfficeWagesOrder();
             ModCompat.SetPrimaryEconomyLeader(nextId, _transport, BuildActiveModCompatPeers());
             if (prevId != 0u && _sessionsByNetId.TryGetValue(prevId, out WorldClientSession oldEco) &&
                 oldEco.Stage == PeerJoinStage.Playing)
