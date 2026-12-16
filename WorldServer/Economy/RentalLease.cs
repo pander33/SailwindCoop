@@ -14,6 +14,8 @@ namespace SailwindCoop.WorldServer
         internal double GoldRate, HomeRate;
         internal string EconomyDigest, GameDigest, SettingsDigest;
 
+        internal RentalTariff124 Copy() => (RentalTariff124)MemberwiseClone();
+
         internal bool Verified(out WorldDatabase.StarterPierBerth home)
         {
             home = default;

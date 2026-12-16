@@ -160,6 +160,29 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private bool CanConfirm(WorldClientSession session, RentalLease quote)
+        {
+            return session != null && session.Stage == PeerJoinStage.Playing && session.NetId != 0 &&
+                session.SessionId != 0 && !string.IsNullOrWhiteSpace(session.IdentityPubKeyHex) &&
+                quote?.Terms != null && session.PlayerId != Guid.Empty && quote.Payer == session.PlayerId &&
+                (quote.Change == RentalChange.Rent || quote.Change == RentalChange.Return) &&
+                Db.Players.TryGetValue(session.PlayerId, out var payer) && payer.IsOnline &&
+                payer.CurrentNetId == session.NetId && payer.CrewId == quote.Crew &&
+                Db.Crews.TryGetValue(quote.Crew, out var crew) && crew.LeaderPlayerId == payer.PlayerId &&
+                crew.MemberPlayerIds.Contains(payer.PlayerId) && quote.Terms.Verified(out var home) &&
+                session.AboardBoatIndex == 0 && payer.SupportKind == SupportAnchorKind.Shore &&
+                Vector3.Distance(payer.SupportPos, home.PlayerDockPos) <= 8f;
+        }
+
+        internal bool TryPreview(WorldClientSession session, RentalLease lease, out int debit)
+        {
+            lock (_tx.SyncRoot)
+            {
+                debit = 0;
+                return CanConfirm(session, lease) && lease.Day == Db.GameDay && Prepare(lease, false, out debit, out _);
+            }
+        }
+
         // A server-side candidate is immutable once quoted; it is not a request DTO.
         // Recreate from the exact bytes reviewed by the authority before checking CAS.
         internal OperationReceiptMsg Confirm(WorldClientSession session, Guid request, RentalLease quote,
@@ -167,16 +190,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_tx.SyncRoot)
             {
-                if (session == null || session.Stage != PeerJoinStage.Playing || session.NetId == 0 ||
-                    session.SessionId == 0 || string.IsNullOrWhiteSpace(session.IdentityPubKeyHex) ||
-                    quote?.Terms == null || session.PlayerId == Guid.Empty || quote.Payer != session.PlayerId ||
-                    (quote.Change != RentalChange.Rent && quote.Change != RentalChange.Return) ||
-                    !Db.Players.TryGetValue(session.PlayerId, out var payer) || !payer.IsOnline ||
-                    payer.CurrentNetId != session.NetId || payer.CrewId != quote.Crew ||
-                    !Db.Crews.TryGetValue(quote.Crew, out var crew) || crew.LeaderPlayerId != payer.PlayerId ||
-                    !crew.MemberPlayerIds.Contains(payer.PlayerId) || !quote.Terms.Verified(out var home) ||
-                    payer.SupportKind != SupportAnchorKind.Shore ||
-                    !(Vector3.Distance(payer.SupportPos, home.PlayerDockPos) <= 8f)) return null;
+                if (!CanConfirm(session, quote)) return null;
                 RentalLease next;
                 try { next = RentalLease.Decode(quote.Encode()); }
                 catch (InvalidDataException) { return null; }

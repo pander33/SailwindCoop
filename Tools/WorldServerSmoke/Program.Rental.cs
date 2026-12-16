@@ -7,6 +7,92 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private sealed class RentalNativeFixture : IRentalNativeAuthority
+    {
+        internal WorldClientSession Actor;
+        internal bool Sign;
+        public bool IsReady { get; set; }
+        public bool IsLive(WorldClientSession session) => session == Actor && session.Stage == PeerJoinStage.Playing;
+        public bool VerifySign(WorldClientSession session, int scene, int port, int berth, int observedDay,
+            string settingsDigest, Guid returningVessel, uint generation) =>
+            Sign && IsLive(session) && scene == 20 && port == 0 && berth == 0 && observedDay > 0 &&
+            settingsDigest == new string('c', 64) && (returningVessel == Guid.Empty || generation > 0);
+    }
+
+    private static void TestRentalCheckout(string root)
+    {
+        var t = new RentalTariff124
+        {
+            Scene = 20, Port = 0, Berth = 0, Currency = 0, Price = 16000,
+            Deposit = 3200, Daily = 800, FxDay = 1, GoldRate = 1, HomeRate = 1,
+            EconomyDigest = CargoPriceGridProvider.ReleasedEoDigest,
+            GameDigest = CargoPriceGridProvider.GameAssemblyDigest, SettingsDigest = new string('c', 64)
+        };
+        Assert(t.Verified(out var home), "canonical berth");
+        var db = new WorldDatabase { WorldId = "rental-checkout", GameDay = 1 };
+        var p = new PlayerRecord { PlayerId = Guid.NewGuid(), CrewId = Guid.NewGuid(), IsOnline = true,
+            CurrentNetId = 12, SupportPos = home.PlayerDockPos };
+        var crew = new CrewRecord { CrewId = p.CrewId, LeaderPlayerId = p.PlayerId };
+        crew.MemberPlayerIds.Add(p.PlayerId);
+        db.Players.Add(p.PlayerId, p);
+        db.Crews.Add(crew.CrewId, crew);
+        p.Currencies[0] = 55000;
+        p.Reputation[0] = 3600;
+        var s = new WorldClientSession { NetId = 12, PlayerId = p.PlayerId, Stage = PeerJoinStage.Playing,
+            SessionId = 5, IdentityPubKeyHex = new string('d', 64) };
+        var req = new RentalIntent(Guid.NewGuid(), 20, false);
+        var native = new RentalNativeFixture { Actor = s };
+        using (var wal = new WalJournal(Path.Combine(root, "rental-checkout")))
+        {
+            wal.OpenAndScan(0, out _);
+            var tx = WalTransactionService.CreateStandardReplayRouter(db, wal, new ReceiptCache(), null, null);
+            var api = new RentalCheckout(tx, native, new[] { t });
+            t.HomeRate = 1.5; // operator catalog snapshots cannot mutate an outstanding offer
+            Assert(!api.TryOffer(s, req, 1000, out _), "fail closed while native adapter is unready");
+            native.IsReady = true;
+            Assert(!api.TryOffer(s, req, 1001, out _), "no sign proof");
+            native.Sign = true;
+            Assert(!api.TryOffer(s, new RentalIntent(req.Request, 30, false), 1002, out _), "no generic shipyard fallback");
+            Assert(api.TryOffer(s, req, 1003, out var quote) && quote.Debit == 3200 && quote.Currency == 0,
+                "quote calculated only from frozen authored tariff");
+            Assert(api.TryOffer(s, req, 1004, out var same) && same.Token == quote.Token, "repeat a quote unchanged");
+            Assert(api.Confirm(s, req, Guid.NewGuid(), quote.Debit, 1005, out _) == null &&
+                api.Confirm(s, req, quote.Token, quote.Debit + 1, 1005, out _) == null && wal.LastOperationId == 0, "token and amount");
+            Assert(api.Confirm(s, req, quote.Token, quote.Debit, 9004, out _) == null, "expires");
+            Assert(api.TryOffer(s, req, 9100, out quote), "reconfirm");
+            native.Sign = false;
+            Assert(api.Confirm(s, req, quote.Token, quote.Debit, 9101, out _) == null, "native guard rechecked");
+            native.Sign = true;
+            Assert(api.Confirm(s, req, quote.Token, quote.Debit, 9200, out var acquired)?.OperationId == 1 &&
+                acquired.Active && acquired.Scene == quote.Scene && acquired.Vessel != Guid.Empty, "confirmed checkout");
+            Assert(api.Confirm(s, req, quote.Token, quote.Debit, 9201, out _) == null &&
+                api.TryStatus(s, req, 9202, out var status) && status.Vessel == acquired.Vessel,
+                "lost reply checks prior committed receipt");
+            var imposter = new WorldClientSession { NetId = s.NetId, PlayerId = s.PlayerId, SessionId = s.SessionId,
+                Stage = PeerJoinStage.Playing, IdentityPubKeyHex = s.IdentityPubKeyHex };
+            Assert(!api.TryStatus(imposter, req, 9204, out _), "unbound session cannot inspect receipt");
+
+            db.GameDay = 20;
+            Assert(!api.TryAdvance(20000, out _), "do not collect early");
+            db.GameDay = 41;
+            Assert(api.TryAdvance(21000, out var recurring) && recurring.Charges == 1 && recurring.Revision == 2 &&
+                api.TryAdvance(21001, out recurring) && recurring.Charges == 2 && recurring.Revision == 3 &&
+                !api.TryAdvance(21002, out _) && p.Currencies[0] == 19800, "catch-up with bounded once-only processing");
+            var returned = new RentalIntent(Guid.NewGuid(), 20, true);
+            var ship = db.Vessels[acquired.Vessel];
+            ship.AnchorSet = true;
+            Assert(api.Baseline().Single().Revision == 3, "new observers see current rent");
+            Assert(api.TryOffer(s, returned, 22000, out var end) && end.Debit == -3200, "return unused deposit");
+            ship.Generation++;
+            Assert(api.Confirm(s, returned, end.Token, end.Debit, 22001, out _) == null, "new hull generation invalidates return proof");
+            Assert(api.TryOffer(s, returned, 30100, out end), "fresh return proof");
+            Assert(api.Confirm(s, returned, end.Token, end.Debit, 30101, out var removed)?.OperationId == 4 &&
+                !removed.Active && removed.Vessel == acquired.Vessel && api.Baseline().Length == 0 &&
+                p.Currencies[0] == 23000 && !db.Vessels.ContainsKey(acquired.Vessel), "return view retires clone for observers");
+            Assert(!api.TryOffer(s, req, 30102, out _), "old request cannot repeat");
+        }
+    }
+
     private static void TestRentalLedger(string root)
     {
         var t = new RentalTariff124
