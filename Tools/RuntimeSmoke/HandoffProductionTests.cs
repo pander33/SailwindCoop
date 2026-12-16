@@ -40,7 +40,9 @@ internal static class HandoffProductionTests
             using (var plugin = AssemblyDefinition.ReadAssembly(pluginPath))
             {
                 var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
-                assert(Calls(items.Methods.Single(m => m.Name == "OnItemRequest"), "ReceiveHistoricalHeldPose"), "host loses history before it can reach third player");
+                assert(Calls(items.Methods.Single(m => m.Name == "OnItemRequest"), "ApplyAcceptedItemRequest") &&
+                    Calls(items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest"), "ReceiveHistoricalHeldPose"),
+                    "host loses history before it can reach third player");
                 var historical = items.Methods.Single(m => m.Name == "ReceiveHistoricalHeldPose");
                 var localInsert = historical.Body.Instructions.Single(i => i.Operand is MethodReference call &&
                     call.DeclaringType.Name == "SupportPoseBuffer" && call.Name == "Push");

@@ -47,6 +47,11 @@ internal static class ItemReliabilityTests
             rejected.Complete(false, observed.Add);
             Assert(observed.Count == 2 && rejected.Last == "late pickup",
                 "a refused cart must reconcile the latest request without replaying motion");
+            var overflow = new OrderedCargoCompanions<string>();
+            for (int move = 0; move < 20; move++) overflow.TryQueue("move " + move);
+            overflow.Complete(true, observed.Add);
+            Assert(overflow.Overflowed && overflow.Last == "move 19" && observed.Count == 2,
+                "over-limit motions must be declined as a group rather than replayed partially");
         });
         test("the captured native cart fee charges only after the actual item placement", () => {
             int[] wallet = { 24, 44 };

@@ -2944,8 +2944,10 @@ internal static partial class Program
                 "ItemSync.Tick must drive ItemStreamPolicy.EvaluateHostTick and zero ItemStateMsg.Vel on reliable settle");
 
             var onItemReq = items.Methods.Single(m => m.Name == "OnItemRequest");
-            Assert(onItemReq.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLeaderManifestReady") &&
-                   onItemReq.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "QueueDeferredManifest"),
+            var applyAccepted = items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest");
+            Assert(onItemReq.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ApplyAcceptedItemRequest") &&
+                   applyAccepted.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "IsLeaderManifestReady") &&
+                   applyAccepted.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "QueueDeferredManifest"),
                 "ItemSync.OnItemRequest must defer manifests while leader baseline is not ready");
 
             var isManifestReady = items.Methods.Single(m => m.Name == "IsLeaderManifestReady");
