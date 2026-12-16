@@ -216,6 +216,7 @@ namespace SailwindCoop.Net
         BetterPorts = 1UL << 30,
         VittlesSoup = 1UL << 31,
         CustomPaintings = 1UL << 32,
+        ClassicEconomyBatch = 1UL << 36, // Optional Classic EO cargo receipts and provenance
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
     }
 

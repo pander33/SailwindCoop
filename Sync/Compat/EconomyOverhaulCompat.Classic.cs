@@ -1,0 +1,240 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    internal static partial class EconomyOverhaulCompat
+    {
+        private static MethodInfo _batchCurrency, _batchQuote, _batchSpread, _batchOrigin, _batchTrack,
+            _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible;
+        private static object _batchSource;
+        private static bool _classicBatchInstalled;
+        internal static bool ClassicBatchReady => ClassicP2PReady && _classicBatchInstalled &&
+            SavePatches.CargoSaveReady && SavePatches.StagedLoadReady;
+
+        private static void InstallClassicBatch(Harmony harmony)
+        {
+            try
+            {
+                MethodInfo Method(string type, string name) =>
+                    AccessTools.Method(T(type), name) ?? throw new MissingMethodException(type, name);
+                _batchCurrency = Method("Fx", "Currency");
+                _batchQuote = Method("Fx", "Quote");
+                _batchPressure = Method("Fx", "PurchasePressure");
+                _batchQueue = Method("FxRules", "Queue");
+                _batchSale = Method("FxRules", "QueueSale");
+                _batchSpread = Method("Rules", "Spread");
+                _batchOrigin = Method("Rules", "PurchaseOriginAllowed");
+                _batchTrack = Method("CargoCondition", "Track");
+                _batchFactor = Method("CargoCondition", "Factor");
+                _batchCartFee = Method("CartDelivery", "Fee");
+                _batchEligible = Method("BulkTrade", "SaleGoods");
+                _batchSource = Enum.Parse(T("TradeSource"), "Cargo");
+                CargoTradeCapture.Install(harmony);
+                _classicBatchInstalled = true;
+            }
+            catch (Exception e) { Fault("Classic trade adapter", e); }
+        }
+
+        // Preserve the host's native execution and the original Dedicated/older-peer path.
+        // EO owns placement, receipts and the local wallet. A single durable request now covers
+        // the resulting physical items, charges, stock and pressure instead of several messages.
+        private static bool BatchBegin(object[] __args, out CargoTradeCapture __state)
+        {
+            __state = null;
+            var items = ItemSync.Instance;
+            if (items?.ClassicBatchHost != true || !items.IsClientSession || __args?.Length != 3 ||
+                Convert.ToInt32(__args[1]) == TradeLoan) return TradeBegin(__args);
+            try
+            {
+                if (!items.CanQueueCargoTrade || MarketSync.Instance?.Mirrors != true || CargoTradeCapture.Active)
+                {
+                    Notify("Waiting for the host's trade ledger and markets.");
+                    return false;
+                }
+                var order = _tradeQuote.Invoke(null, __args);
+                if (order == null) return false;
+                bool buying = Convert.ToInt32(__args[1]) != TradeSell;
+                if (Get(order, "Error") != null) return true; // Native Execute reports the reason without charging.
+                if (!buying)
+                    foreach (var unit in (IEnumerable)_tradeUnits.GetValue(order))
+                    {
+                        var cargo = (Good)_tradeCargo.GetValue(unit);
+                        if (!ItemOwnership.Allowed(cargo)) { Notify("This cargo belongs to another player."); return false; }
+                        if (FinancedCargoSync.Instance?.Blocks(cargo.GetComponent<ShipItem>()) == true)
+                        { Notify(FinancedText); return false; }
+                    }
+                __state = CargoTradeCapture.Begin(buying, false, economyOverhaul: true);
+                if (__state == null) return false;
+                __state.ClassicCurrency = (int)Get(order, "Currency");
+                var carrier = (CargoCarrier)Get(order, "Carrier");
+                __state.ClassicCart = carrier != null ? carrier.portIndex : -1;
+                __state.ClassicOffice = (int)Get(order, "Office");
+                __state.RememberMarket((IslandMarket)Get(order, "Market"), (int)Get(order, "Good"));
+                return true;
+            }
+            catch (Exception e)
+            {
+                Fault("start Classic order", e);
+                Notify("Could not verify this order with the host.");
+                return false;
+            }
+        }
+
+        private static Exception BatchEnd(Exception __exception, CargoTradeCapture __state)
+        {
+            if (__state == null) return TradeEnd(__exception);
+            __state.Finish();
+            return __exception;
+        }
+
+        internal sealed class ClassicSettlement
+        {
+            internal int Currency, Port, Office;
+            internal bool Absent;
+
+            internal void CountOfficePurchases()
+            {
+                if (Absent) OfficeBook("Count", Office, Paid.Length);
+            }
+            internal int[] Paid;
+            internal double[] Pressure;
+
+            internal void Record(ShipItem item, int index)
+            {
+                var state = _batchTrack.Invoke(null, new object[] { item });
+                if (state == null) throw new InvalidOperationException("EO could not register purchased cargo.");
+                Set(state, "paid", Paid[index]);
+                Set(state, "paidCurrency", Currency);
+                Set(state, "paidPort", Port + 1);
+                if (Office != 0) Set(state, "officePort", Port + 1);
+                Set(state, "fxCurrency", Currency);
+                Set(state, "fxPressure", Pressure[index]);
+            }
+        }
+
+        private static object OfficeBook(string name, params object[] args) =>
+            AccessTools.Method(T("OfficeBook"), name).Invoke(null, args);
+
+        internal static float ClassicStockStep(bool buy, int office, bool absent)
+        {
+            return !buy ? 1f : office == 0 ? -1f : absent ? 0f : -.5f;
+        }
+
+        // Requote from the host's current stock one unit at a time. Never use the guest's
+        // pressure, fees, supply or balance as authority. A stale local receipt is reversed
+        // by the normal rejection path; no alternate price is charged without the player.
+        internal static ClassicSettlement QuoteClassic(TradePurchaseMsg trade, ShipItem[] sales)
+        {
+            bool buy = trade.Purchases.Length > 0;
+            int n = buy ? trade.Purchases.Length : sales.Length;
+            int currency = trade.ClassicCurrency;
+            if (n < 1 || n > 20 || (buy && sales.Length != 0) || trade.Market.Length != 1 ||
+                trade.BetterTradeBook || trade.Overhaul == null || currency < 0 || currency > 3)
+                throw new InvalidOperationException("Invalid Classic order.");
+            var effect = trade.Market[0];
+            int good = effect.Good, port = effect.Port;
+            if (port < 0 || port >= Port.ports.Length || good <= 0 || good == 45 || good == 51)
+                throw new InvalidOperationException("Unknown cargo market.");
+            var market = Port.ports[port].GetComponent<IslandMarket>();
+            var prefab = PrefabsDirectory.instance.GetGood(good);
+            if (market == null || market.GetPortIndex() != port || prefab == null ||
+                (currency != (int)_batchCurrency.Invoke(null, new object[] { market }) && !market.allowCurrencyConversion) ||
+                (buy && !(bool)_batchOrigin.Invoke(null, new object[] { port, good })))
+                throw new InvalidOperationException("This market does not allow that order.");
+            int office = trade.ClassicOffice;
+            if (office != 0)
+            {
+                var type = T("Office");
+                if ((Port)AccessTools.Method(type, "PortOf").Invoke(null, new object[] { office }) != Port.ports[port] ||
+                    (int)AccessTools.Method(type, "Slot").Invoke(null, new object[] { office }) < 0 ||
+                    !(bool)AccessTools.Method(type, "Working").Invoke(null,
+                        new object[] { office, Enum.Parse(T("OfficeUpgrade"), "Cooperation") }))
+                    throw new InvalidOperationException("Trade office unavailable.");
+            }
+            bool absent = buy && office != 0 && (bool)OfficeBook("Absent", market, good);
+            if (absent && (!(bool)OfficeBook("Offered", good) || (int)OfficeBook("Left", office) < n))
+                throw new InvalidOperationException("The trade office's daily allowance changed.");
+            float step = ClassicStockStep(buy, office, absent);
+            if (Math.Abs(effect.Supply - step * n) > .001f || float.IsNaN(effect.Supply))
+                throw new InvalidOperationException("Office availability or cargo supply changed.");
+            var cart = trade.ClassicCart >= 0 ? CargoCarrier.carriers[trade.ClassicCart] : null;
+            if (trade.ClassicCart >= 0 && (cart == null || cart.portIndex != trade.ClassicCart))
+                throw new InvalidOperationException("Cart unavailable.");
+            HashSet<Good> eligible = buy ? null : new HashSet<Good>((IEnumerable<Good>)
+                _batchEligible.Invoke(null, new object[] { market, good, cart }));
+            var result = new ClassicSettlement { Port = port, Currency = currency, Office = office, Absent = absent,
+                Paid = new int[n], Pressure = new double[n] };
+            var delta = new long[4];
+            var scratch = Activator.CreateInstance(T("FxState"), true);
+            double supply = market.currentSupply[good];
+            for (int i = 0; i < n; i++)
+            {
+                ShipItem item = buy ? prefab : sales[i];
+                if (buy)
+                {
+                    var purchase = trade.Purchases[i];
+                    if ((!absent && supply < market.supplyPurchaseLimit) || !purchase.Item.Sold ||
+                        purchase.Item.PrefabIndex != prefab.GetComponent<SaveablePrefab>().prefabIndex ||
+                        purchase.CargoPort != trade.ClassicCart)
+                        throw new InvalidOperationException("Stock or delivery has changed.");
+                }
+                else if (item == null || !eligible.Remove(item.GetComponent<Good>()) || LocalFinanced(item))
+                    throw new InvalidOperationException("Cargo is no longer available for sale.");
+                if (cart != null)
+                {
+                    int fee = (int)_batchCartFee.Invoke(null, new object[] { cart, item, buy ? 10 : 20 });
+                    int storage = buy ? 0 : cart.GetWithdrawPrice(cart.cargo.IndexOf(item));
+                    if (fee < 0 || storage < 0) throw new InvalidOperationException("Invalid cart fee.");
+                    delta[(int)cart.currency] -= (long)fee + storage;
+                }
+
+                float price = market.GetGoodPriceAtSupply(good, (float)(supply + (buy ? 0 : 1)));
+                float spread = Convert.ToSingle(_batchSpread.Invoke(null, new object[] { (double)price }));
+                int raw = buy && office != 0 ? (int)OfficeBook("BuyRaw", market, good, supply, absent) :
+                    Mathf.RoundToInt(price * (1f + (buy ? spread : -spread)));
+                double condition = buy ? 1d : Convert.ToDouble(_batchFactor.Invoke(null, new object[] { item }));
+                var quote = _batchQuote.Invoke(null, new object[] { (double)raw, market, currency, buy, condition, false });
+                int total = (int)Get(quote, "Total");
+                double gross = Convert.ToDouble(Get(quote, "Gross"));
+                result.Paid[i] = total;
+                delta[currency] += buy ? -(long)total : total;
+                supply += step;
+                if (buy)
+                    result.Pressure[i] = (double)_batchQueue.Invoke(null, new[] { scratch, currency, gross, true, _batchSource });
+                else
+                {
+                    var remembered = new object[] { item, 0, 0d };
+                    bool known = (bool)_batchPressure.Invoke(null, remembered);
+                    _batchSale.Invoke(null, new[] { scratch, currency, gross, _batchSource, known, remembered[1], remembered[2] });
+                }
+            }
+
+            bool shared = WalletSync.Instance?.Shared == true;
+            if (!ClassicOrderMatches(trade, delta, shared, PlayerGold.currency))
+                throw new InvalidOperationException("Order price, fees or wallet changed.");
+            trade.Overhaul = new EconomyDeltaMsg { Cargo = (double[])Get(scratch, "cargo") };
+            trade.Market[0] = new TradeMarketEffect { Port = effect.Port, Good = effect.Good, Supply = step * n, Traded = buy ? -n : n };
+            return result;
+        }
+
+        internal static bool ClassicOrderMatches(TradePurchaseMsg trade, long[] delta, bool shared, int[] wallet)
+        {
+            var claimed = shared ? trade.SharedWallet : trade.PersonalWallet;
+            if ((shared ? trade.PersonalWallet : trade.SharedWallet).Length != 0 || claimed.Length != 4 ||
+                (shared && (wallet == null || wallet.Length != 4))) return false;
+            for (int i = 0; i < 4; i++)
+            {
+                if (claimed[i] != delta[i]) return false;
+                if (shared && (wallet[i] + delta[i] > int.MaxValue ||
+                    (delta[i] < 0 && wallet[i] + delta[i] < 0))) return false;
+            }
+            return true;
+        }
+    }
+}

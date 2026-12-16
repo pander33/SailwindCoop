@@ -111,7 +111,7 @@ namespace SailwindCoop.Sync {
  private ClientBoat EnsureClientBoat(ushort id,uint netId,Transform boat){ClientBoat c;if(!_clientBoats.TryGetValue(id,out c))_clientBoats[id]=c=new ClientBoat{Boat=boat};return c;}
  private void RestoreClientBoat(ClientBoat c){}
  }
- public class TradePurchaseMsg { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; }
+ public class TradePurchaseMsg { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; public int[] PersonalWallet=new int[0],SharedWallet=new int[0]; }
  internal static class BetterTradeBookCompat { internal static bool Ready; }
  // Native Classic and legacy-market fixtures do not negotiate the Dedicated cargo pilot.
  internal static class AuthoritativeCargoTradePatches { internal static bool RequiresAuthoritativeCargo; }
@@ -229,6 +229,21 @@ public static class CompatChecks {
  Port.ports[0].Market.currentSupply[0]++;host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());Time.unscaledTime=1;host.Tick();
  var reply=(EconomyStateMsg)hostNet.Sent[0];sync.OnEconomyState(reply);
  Check(reply.AckSeq==1 && reply.Ports.Length==0 && Port.ports[0].Market.currentSupply[0]==10,"actual host ack-only reply reconciles on actual client");
+ var classic=new TradePurchaseMsg{SharedWallet=new[]{-31,0,-2,0}};
+ var bill=new long[]{-31,0,-2,0};var funds=new[]{31,2,2,0};
+ Check(EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,true,funds),"Classic host accepts exact shared quote and second-currency cart fee");
+ funds[0]--;
+ Check(!EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,true,funds),"Classic simultaneous purchases cannot overdraw shared wallet");
+ Check(!EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,false,funds),"Classic shared receipts cannot debit a personal-wallet session");
+ classic.PersonalWallet=classic.SharedWallet;classic.SharedWallet=new int[0];
+ Check(EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,false,null),"Classic personal charge does not read the host wallet");
+ bill[0]++;
+ Check(!EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,false,null),"Classic stale price rejected before commit");
+ Check(EconomyOverhaulCompat.ClassicStockStep(true,0,false)==-1 && EconomyOverhaulCompat.ClassicStockStep(true,3,false)==-.5f &&
+       EconomyOverhaulCompat.ClassicStockStep(true,3,true)==0 && EconomyOverhaulCompat.ClassicStockStep(false,3,false)==1,
+       "Classic office purchases draw half supply or use daily allowance while sales replenish one unit");
+ host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());host.Tick();
+ Check(Port.ports[0].Market.currentSupply[0]==10 && ((EconomyStateMsg)hostNet.Sent.Last()).AckSeq==1,"duplicate Classic market delta re-acks without changing supply");
  net=new CoopNet{Role=Role.Client};var finance=new FinancedCargoSync(net);var item=new ShipItem{Save=new SaveablePrefab{instanceId=7}};
  Check(finance.Blocks(item),"before baseline the loaded loan record protects cargo");
  EconomyOverhaulCompat.TestCargo[7]=new EconomyOverhaulCompat.LoanRecord{loan=true};
@@ -480,6 +495,9 @@ function Get-ProductionMethod([string]$source, [string]$signature) {
 $guards = foreach ($signature in @('private static bool RefuseFinancedUnseal(', 'private static bool RefuseFinancedSacrifice(', 'private static void RefuseFinancedSale(', 'private static bool RefuseFinancedUse(', 'private static bool TradeBegin(', 'internal static void OnGuestWorldLoaded(', 'internal static void ClearSettledLoans(')) {
     Get-ProductionMethod $compat $signature
 }
+$batch = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.Classic.cs') -Raw
+$guards += Get-ProductionMethod $batch 'internal static bool ClassicOrderMatches('
+$guards += Get-ProductionMethod $batch 'internal static float ClassicStockStep('
 $guardSource = 'namespace SailwindCoop.Sync { internal static partial class EconomyOverhaulCompat {' + ($guards -join "`n") + '}}'
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'

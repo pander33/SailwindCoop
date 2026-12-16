@@ -575,6 +575,8 @@ namespace SailwindCoop.Net
         public bool HasDemand;
         public MarketEvent[] Events = new MarketEvent[0];
         public MarketPort[] Ports = new MarketPort[0];
+        public ClassicCargoEntry[] ClassicCargo;
+        public bool ClassicCargoReset;
 
         public MsgType Type => MsgType.EconomyState;
 
@@ -582,6 +584,15 @@ namespace SailwindCoop.Net
         {
             WriteState(w);
             w.Put(MarketRevision);
+            if (ClassicCargo != null)
+            {
+                if (ClassicCargo.Length > ClassicCargoEntry.PageSize)
+                    throw new System.IO.InvalidDataException("oversize Classic cargo page");
+                w.Put((byte)0xEC);
+                w.Put(ClassicCargoReset);
+                w.Put((byte)ClassicCargo.Length);
+                foreach (var item in ClassicCargo) item.Write(w);
+            }
         }
 
         // The persisted WorldServer market state uses the payload without its session revision.
@@ -627,6 +638,17 @@ namespace SailwindCoop.Net
         {
             ReadState(r);
             MarketRevision = r.GetULong();
+            ClassicCargo = null;
+            ClassicCargoReset = false;
+            if (r.AvailableBytes == 0) return;
+            if (r.GetByte() != 0xEC || VanillaStock || Ports.Length != 0 || HasFx || HasDemand || MarketRevision != 0 || AckSeq != 0)
+                throw new System.IO.InvalidDataException("invalid Classic cargo page");
+            ClassicCargoReset = r.GetBool();
+            int count = r.GetByte();
+            if (count > ClassicCargoEntry.PageSize || r.AvailableBytes != count * ClassicCargoEntry.WireBytes)
+                throw new System.IO.InvalidDataException("invalid Classic cargo length");
+            ClassicCargo = new ClassicCargoEntry[count];
+            for (int i = 0; i < count; i++) ClassicCargo[i] = ClassicCargoEntry.Read(r);
         }
 
         internal void ReadState(NetDataReader r)
@@ -670,6 +692,35 @@ namespace SailwindCoop.Net
                 for (int g = 0; g < goods; g++) p.Supply[g] = r.GetFloat();
                 Ports[i] = p;
             }
+        }
+    }
+
+    /// <summary>Negotiated Classic cargo only. Never written to the persisted Dedicated economy.</summary>
+    public struct ClassicCargoEntry
+    {
+        public const int PageSize = 128;
+        internal const int WireBytes = 36;
+        public int Id, Prefab, Paid, PaidCurrency, PaidPort, OfficePort, FxCurrency;
+        public double Pressure;
+
+        internal void Write(NetDataWriter w)
+        {
+            w.Put(Id); w.Put(Prefab); w.Put(Paid); w.Put(PaidCurrency); w.Put(PaidPort); w.Put(OfficePort); w.Put(FxCurrency);
+            w.Put(Pressure);
+        }
+
+        internal static ClassicCargoEntry Read(NetDataReader r)
+        {
+            var c = new ClassicCargoEntry
+            {
+                Id = r.GetInt(), Prefab = r.GetInt(), Paid = r.GetInt(), PaidCurrency = r.GetInt(),
+                PaidPort = r.GetInt(), OfficePort = r.GetInt(), FxCurrency = r.GetInt(),
+                Pressure = r.GetDouble(),
+            };
+            if (c.Id <= 0 || c.Prefab < 0 || !(c.Pressure >= 0 && c.Pressure <= double.MaxValue) ||
+                c.PaidCurrency < -1 || c.PaidCurrency > 3 || c.FxCurrency < -1 || c.FxCurrency > 3)
+                throw new System.IO.InvalidDataException("invalid Classic cargo record");
+            return c;
         }
     }
 

@@ -20,6 +20,17 @@ namespace SailwindCoop.Sync
         private static bool _installed;
 
         internal static bool Active => _active != null;
+        internal int ClassicCurrency = -1;
+        internal int ClassicCart = -1;
+        internal int ClassicOffice;
+
+        internal void RememberMarket(IslandMarket market, int good)
+        {
+            if (!_supply.TryGetValue(market, out var goods))
+                _supply.Add(market, goods = new Dictionary<int, float>());
+            if (!goods.ContainsKey(good)) goods.Add(good, market.currentSupply[good]);
+            if (!_traded.ContainsKey(market)) _traded.Add(market, market.debugTotalGoodsTraded);
+        }
 
         private CargoTradeCapture(bool buy, bool betterTradeBook, bool economyOverhaul, bool hosting)
         {
@@ -58,13 +69,7 @@ namespace SailwindCoop.Sync
         private static void BeforeMarket(IslandMarket __instance, int __0)
         {
             if (_active == null) return;
-            PatchGuard.Run(() =>
-            {
-                if (!_active._supply.TryGetValue(__instance, out var goods))
-                    _active._supply.Add(__instance, goods = new Dictionary<int, float>());
-                if (!goods.ContainsKey(__0)) goods.Add(__0, __instance.currentSupply[__0]);
-                if (!_active._traded.ContainsKey(__instance)) _active._traded.Add(__instance, __instance.debugTotalGoodsTraded);
-            }, Report);
+            PatchGuard.Run(() => _active.RememberMarket(__instance, __0), Report);
         }
 
         private static void BeforeDestroy(ShipItem __instance, out TradeSaleCapture __state)
@@ -110,6 +115,9 @@ namespace SailwindCoop.Sync
                     .Where(item => item != null && !_knownGoods.Contains(item) && item.sold && item.GetComponent<Good>() != null &&
                         !_destroyed.Any(sale => ReferenceEquals(sale.Item, item)))
                     .ToArray();
+                if (ClassicCurrency >= 0 && purchases.Length > 1)
+                    Array.Sort(purchases, (a, b) => a.GetComponent<SaveablePrefab>().instanceId.CompareTo(
+                        b.GetComponent<SaveablePrefab>().instanceId));
                 foreach (var purchase in purchases) ItemOwnership.MarkPurchase(purchase);
                 var sales = _knownGoods == null ? _destroyed.ToArray() : Array.Empty<TradeSaleCapture>();
                 if (purchases.Length == 0 && sales.Length == 0) return;
@@ -121,7 +129,7 @@ namespace SailwindCoop.Sync
                     foreach (var good in pair.Value)
                     {
                         float supply = market.currentSupply[good.Key] - good.Value;
-                        if (supply != 0f || traded != 0f)
+                        if (supply != 0f || traded != 0f || ClassicCurrency >= 0)
                             effects.Add(new TradeMarketEffect
                             {
                                 Port = (short)market.GetPortIndex(), Good = (short)good.Key, Supply = supply, Traded = traded,
@@ -130,7 +138,8 @@ namespace SailwindCoop.Sync
                     }
                 }
                 if (_hosting) MarketSync.Instance?.SendCargoTradeMarkets(effects.ToArray());
-                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet, overhaul);
+                else ItemSync.Instance?.QueueCargoTrade(_betterTradeBook, purchases, sales, effects.ToArray(), _wallet,
+                    overhaul ?? (ClassicCurrency >= 0 ? new EconomyDeltaMsg() : null), ClassicCurrency, ClassicCart, ClassicOffice);
             }
             catch (Exception error)
             {

@@ -12,9 +12,9 @@ namespace SailwindCoop.Sync
     /// <para>A guest applies its trade immediately at the displayed price and sends the difference in an
     /// <see cref="EconomyDeltaMsg"/>. Until the host acknowledges its sequence number, the guest applies the pending
     /// delta on top of incoming snapshots. <see cref="Mirrors"/> gates local market simulation.</para>
-    /// <para>Price rumours, trader hulls, cargo condition and mission warehouses remain local.</para>
+    /// <para>Classic EO peers also share cargo price and origin. Trader hulls and price rumours remain local.</para>
     /// </summary>
-    public sealed class MarketSync
+    public sealed partial class MarketSync
     {
         public static MarketSync Instance { get; private set; }
 
@@ -74,6 +74,10 @@ namespace SailwindCoop.Sync
         private static IslandMarket Market(IslandMarket[] markets, int port) =>
             port >= 0 && port < markets.Length && markets[port] != null && markets[port].currentSupply != null ? markets[port] : null;
 
+        partial void TickClassicCargo();
+        partial void ReceiveClassicCargo(EconomyStateMsg message, ref bool handled);
+        partial void ClearClassicCargo();
+
         public void Tick()
         {
             try
@@ -89,7 +93,9 @@ namespace SailwindCoop.Sync
                 else
                 {
                     RetryUnloadedMarkets();
+                    if (_retryFx && GameState.playing && !GameState.currentlyLoading) ApplyHostFx();
                 }
+                TickClassicCargo();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Markets] Tick failed", e, ref _failures); }
         }
@@ -379,8 +385,9 @@ namespace SailwindCoop.Sync
                 bool dedicatedFwd = SessionGateway.IsDedicatedPlaying;
                 if (!dedicatedFwd)
                 {
-                    _ackByClient[from] = msg.Seq;
                     _owesAck.Add(from);
+                    if (_ackByClient.TryGetValue(from, out uint applied) && msg.Seq <= applied) return;
+                    _ackByClient[from] = msg.Seq;
                 }
                 var touched = new HashSet<int>();
                 var markets = msg.Changes != null && msg.Changes.Length > 0 ? Markets(retryUnresolved: true) : Array.Empty<IslandMarket>();
@@ -515,6 +522,9 @@ namespace SailwindCoop.Sync
                 if (!SessionGateway.CanReceiveClientModState(_net) || msg == null || (msg.VanillaStock
                     ? EconomyOverhaulCompat.MarketsOn
                     : !EconomyOverhaulCompat.MarketsOn || !SessionGateway.HasRemoteModFeature(_net, ModFeatures.SharedMarkets))) return;
+                bool handled = false;
+                ReceiveClassicCargo(msg, ref handled);
+                if (handled) return;
                 if (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp)
                 {
                     if (msg.MarketRevision < _dedicatedMarketRevision) return;
@@ -739,8 +749,20 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (overhaul == null) return;
-            foreach (var effect in effects) EconomyOverhaulCompat.CheckDemand(effect.Port, effect.Good);
+            foreach (var effect in effects)
+            {
+                EconomyOverhaulCompat.CheckDemand(effect.Port, effect.Good);
+                EconomyOverhaulCompat.RefreshMarket(Market(markets, effect.Port));
+            }
+            EconomyOverhaulCompat.RefreshTradeBook();
             EconomyOverhaulCompat.AddFx(overhaul.Cargo, overhaul.Shops, overhaul.Rates);
+            _scanAt = 0f;
+        }
+
+        internal void ResendClassicSnapshot(uint id)
+        {
+            if (!SessionGateway.IsP2PHost(_net) || id == 0) return;
+            if (_peers.TryGetValue(id, out var view)) view.FullAt = 0f;
             _scanAt = 0f;
         }
 
@@ -971,6 +993,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            ClearClassicCargo();
             _peers.Clear();
             foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();

@@ -164,7 +164,8 @@ namespace SailwindCoop.Sync
             _tradeCargo = Field("TradeUnit", "Cargo");
 
             // The trade book's own goods.
-            bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(TradeBegin), finalizer: nameof(TradeEnd));
+            bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(BatchBegin), finalizer: nameof(BatchEnd));
+            if (tradeHookReady) InstallClassicBatch(harmony);
             total++; if (tradeHookReady) ok++;
             total++;
             try

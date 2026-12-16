@@ -36,6 +36,11 @@ namespace SailwindCoop.Net
         public int[] PersonalWallet = Array.Empty<int>();
         internal bool PersonalWalletUnknown;
         public EconomyDeltaMsg Overhaul;
+        // Only negotiated Classic EO trades append this marker. Older journal entries, Virtual Crew
+        // trades and Dedicated packets keep their exact previous representation.
+        public int ClassicCurrency = -1;
+        public int ClassicCart = -1;
+        public int ClassicOffice;
         public MsgType Type => MsgType.TradePurchase;
 
         public void Serialize(NetDataWriter writer)
@@ -73,6 +78,14 @@ namespace SailwindCoop.Net
             if (PersonalWallet.Length > byte.MaxValue) throw new InvalidDataException("too many trade currencies");
             writer.Put((byte)PersonalWallet.Length);
             foreach (int value in PersonalWallet) writer.Put(value);
+            if (ClassicCurrency != -1)
+            {
+                if (ClassicCurrency < 0 || ClassicCurrency > 3 || Overhaul == null)
+                    throw new InvalidDataException("invalid Classic cargo currency");
+                writer.Put((byte)(0xE0 | ClassicCurrency));
+                writer.Put(ClassicCart);
+                writer.Put(ClassicOffice);
+            }
         }
 
         public void Deserialize(NetDataReader reader) => Read(reader, profile: false);
@@ -120,6 +133,19 @@ namespace SailwindCoop.Net
             if (personal > reader.AvailableBytes / sizeof(int)) throw new InvalidDataException("truncated personal trade wallet");
             PersonalWallet = new int[personal];
             for (int i = 0; i < personal; i++) PersonalWallet[i] = reader.GetInt();
+            ClassicCurrency = -1;
+            ClassicCart = -1;
+            ClassicOffice = 0;
+            if (reader.AvailableBytes > (profile ? 1 : 0))
+            {
+                byte tag = reader.GetByte();
+                if ((tag & 0xFC) != 0xE0 || Overhaul == null || reader.AvailableBytes != (profile ? 9 : 8))
+                    throw new InvalidDataException("invalid Classic cargo order");
+                ClassicCurrency = tag & 3;
+                ClassicCart = reader.GetInt();
+                ClassicOffice = reader.GetInt();
+                if (ClassicCart < -1) throw new InvalidDataException("invalid Classic cargo carrier");
+            }
             if (profile && reader.AvailableBytes != 0) PersonalWalletUnknown = reader.GetBool();
         }
 

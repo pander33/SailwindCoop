@@ -37,7 +37,10 @@ namespace SailwindCoop.Sync
             public List<KeyValuePair<List<SavePrefabData>, SavePrefabData>> Cached;
         }
 
-        private bool HostCargoTrade => SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0;
+        internal bool ClassicBatchHost => !SessionGateway.IsDedicatedActive && EconomyOverhaulCompat.ClassicBatchReady &&
+            (_net.HostModFeatures & ModFeatures.ClassicEconomyBatch) != 0;
+        private bool HostCargoTrade => ClassicBatchHost || SessionGateway.IsDedicatedPlaying ||
+            (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0;
         internal bool CanQueueCargoTrade => !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo &&
             IsClientSession && TradeProfileReady() && _tradeWorld != Guid.Empty && HostCargoTrade;
         internal IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches =>
@@ -48,7 +51,8 @@ namespace SailwindCoop.Sync
         internal bool OverlayCargoTrade(TradePurchaseMsg trade) => PendingCargoTrade(trade) && !_appliedCargoTrades.Contains(trade.Trade);
 
         internal void QueueCargoTrade(bool betterTradeBook, IEnumerable<ShipItem> purchased, IEnumerable<TradeSaleCapture> sold,
-            TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul)
+            TradeMarketEffect[] market, int[] walletBefore, EconomyDeltaMsg overhaul,
+            int classicCurrency = -1, int classicCart = -1, int classicOffice = 0)
         {
             EnsureDedicatedTradeWorld();
             if (!CanQueueCargoTrade) return;
@@ -87,7 +91,7 @@ namespace SailwindCoop.Sync
                 Purchases = purchases.ToArray(), Sales = sales.ToArray(), Market = market,
                 SharedWallet = sharedDelta,
                 PersonalWallet = sharedDelta.Length == 0 ? WalletSync.CargoTradeDifference(walletBefore) : Array.Empty<int>(),
-                Overhaul = overhaul,
+                Overhaul = overhaul, ClassicCurrency = classicCurrency, ClassicCart = classicCart, ClassicOffice = classicOffice,
             };
             ActiveCargoTrades.Pending.Add(trade);
             if (!SessionGateway.IsDedicatedPlaying)
@@ -119,6 +123,7 @@ namespace SailwindCoop.Sync
             foreach (var trade in PendingCargoTradeBatches)
             {
                 if (!PendingCargoTrade(trade)) continue;
+                if (trade.ClassicCurrency >= 0 && !ClassicBatchHost) break;
                 // Keep batches in order. Never resubmit the head over Dedicated, even if
                 // the server changes leaders before our next BubbleAssign arrives.
                 if (SessionGateway.IsDedicatedPlaying && !_dedicatedTradeProfile.TryBeginDispatch(trade.Trade, Time.unscaledTime)) break;
@@ -131,7 +136,8 @@ namespace SailwindCoop.Sync
                 if (SessionGateway.IsDedicatedPlaying)
                     SessionGateway.Send(_net, trade, DeliveryMethod.ReliableOrdered);
                 else
-                    _net.SendMod(trade, ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
+                    _net.SendMod(trade, trade.ClassicCurrency >= 0 ? ModFeatures.ClassicEconomyBatch :
+                        ModFeatures.VirtualCrewTrade, DeliveryMethod.ReliableOrdered);
                 break; // Preserve purchase/sale order across reconnects and technical waits.
             }
         }
@@ -168,7 +174,10 @@ namespace SailwindCoop.Sync
         {
             uint actor = SessionGateway.SenderNetId(_net, peer);
             if (!SessionGateway.IsBubbleLeader(_net) || actor == 0 ||
-                (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) == 0) ||
+                (trade.ClassicCurrency >= 0
+                    ? SessionGateway.IsDedicatedActive || !EconomyOverhaulCompat.ClassicBatchReady ||
+                        (_net.FeaturesOf(peer) & ModFeatures.ClassicEconomyBatch) == 0
+                    : !SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) == 0) ||
                 trade.Trade == Guid.Empty || trade.World == Guid.Empty || trade.World != HostTradeWorld()) return;
 
             if (TradeSaleJournal.IsCargoCommitted(GameState.modData, trade.World, trade.Trade))
@@ -249,8 +258,11 @@ namespace SailwindCoop.Sync
 
             try
             {
+                EconomyOverhaulCompat.ClassicSettlement settlement = null;
+                if (trade.ClassicCurrency >= 0)
+                    settlement = EconomyOverhaulCompat.QuoteClassic(trade, inputs.Select(input => input.Item).ToArray());
                 if (!PrepareTradePurchases(preparation)) return;
-                RegisterTradePurchases(preparation, actor);
+                RegisterTradePurchases(preparation, actor, settlement);
             }
             catch (Exception error)
             {
@@ -335,7 +347,8 @@ namespace SailwindCoop.Sync
             Health = line.Item.Health, CargoPort = line.CargoPort,
         };
 
-        private void RegisterTradePurchases(CargoPreparation preparation, uint actor)
+        private void RegisterTradePurchases(CargoPreparation preparation, uint actor,
+            EconomyOverhaulCompat.ClassicSettlement settlement)
         {
             var purchases = preparation.Trade.Purchases;
             for (int i = 0; i < purchases.Length; i++)
@@ -354,7 +367,9 @@ namespace SailwindCoop.Sync
                 if (state.CargoPort >= 0 && TryApplyCargoMembership(item, state.CargoPort) != ItemApplyStatus.Applied)
                     throw new InvalidOperationException("Trade purchase cart is no longer available");
                 RegisterOperationItem(item, state);
+                settlement?.Record(item, i);
             }
+            settlement?.CountOfficePurchases();
             for (int i = 0; i < purchases.Length; i++)
             {
                 var item = preparation.Items[i];
@@ -459,6 +474,11 @@ namespace SailwindCoop.Sync
             }, DeliveryMethod.ReliableOrdered);
             if (!SessionGateway.IsDedicatedPlaying)
                 MarketSync.Instance?.SendCargoTradeMarkets(trade.Market);
+            if (trade.ClassicCurrency >= 0 && status == CargoTradeReceipt.Rejected)
+            {
+                MarketSync.Instance?.ResendClassicSnapshot(_net.PlayerNetIdForPeer(peer));
+                if (trade.ClassicOffice != 0) OfficeStateSync.Instance?.SendBaseline(peer);
+            }
             WalletSync.Instance?.SendCargoTradeBalance(peer, trade.SharedWallet);
         }
 

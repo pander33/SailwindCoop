@@ -1151,6 +1151,39 @@ namespace ProtocolSmoke
 
         private static void TestCargoTradeJournal(List<string> failures)
         {
+            var order = new TradePurchaseMsg
+            {
+                Trade = Guid.NewGuid(), World = Guid.NewGuid(), ClassicCurrency = 3, ClassicCart = 2, ClassicOffice = 18,
+                Overhaul = new EconomyDeltaMsg(), PersonalWallet = new[] { 0, -3, 0, -10 },
+                Market = new[] { new TradeMarketEffect { Port = 2, Good = 7, Supply = -1, Traded = -1 } },
+            };
+            var pending = new SailwindCoop.Sync.CargoTradeJournal();
+            pending.Pending.Add(order);
+            var profile = new Dictionary<string, string>();
+            pending.SaveProfile(profile);
+            pending.LoadProfile(profile);
+            if (!Equal(order, pending.Pending.Single()))
+                failures.Add("Classic cargo: order lost its wallet, currency or cart on reconnect");
+            var encoded = Protocol.Write(order).CopyData();
+            encoded[encoded.Length - 9] = 0xFF;
+            if (Protocol.ReadBody(MsgType.TradePurchase, new NetDataReader(encoded, 1, encoded.Length)) != null)
+                failures.Add("Classic cargo: malformed currency tag accepted");
+            var page = new EconomyStateMsg
+            {
+                ClassicCargoReset = true,
+                ClassicCargo = Enumerable.Range(1, ClassicCargoEntry.PageSize).Select(id =>
+                    new ClassicCargoEntry { Id = id, Prefab = 39, Paid = 51, PaidPort = 6, PaidCurrency = 2,
+                        FxCurrency = 2, Pressure = .00034, OfficePort = 6 }).ToArray(),
+            };
+            var wire = Protocol.Write(page).CopyData();
+            if (!Equal(page, Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(wire, 1, wire.Length))))
+                failures.Add("Classic cargo: late-join price and origin changed in transit");
+            if (Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(wire, 1, wire.Length - 1)) != null)
+                failures.Add("Classic cargo: truncated page accepted");
+            page.ClassicCargo[2].Pressure = double.NaN;
+            wire = Protocol.Write(page).CopyData();
+            if (Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(wire, 1, wire.Length)) != null)
+                failures.Add("Classic cargo: non-finite FX pressure accepted");
             var world = Guid.NewGuid();
             var author = Guid.NewGuid();
             var journal = new SailwindCoop.Sync.CargoTradeJournal();
