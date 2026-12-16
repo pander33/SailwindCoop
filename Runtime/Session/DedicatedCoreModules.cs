@@ -106,10 +106,15 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.BubbleAssign, (msg, _) =>
             {
                 var assign = (BubbleAssignMsg)msg;
+                var authority = _session.AuthorityInternal;
+                uint oldBubble = authority.ActiveBubbleId, oldEpoch = authority.ActiveBubbleEpoch, oldLeader = authority.LeaderNetId;
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
                 if (_session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true) || promoted)
                     _session.WaveSlewer.Clear();
                 _session.FarBoats.OnAssignment();
+                if (authority.IsBubbleLeader && authority.HasBubbleAssignment &&
+                    (authority.ActiveBubbleId != oldBubble || authority.ActiveBubbleEpoch != oldEpoch || authority.LeaderNetId != oldLeader))
+                    CoopBehaviour.Instance?.NpcBoats?.QueueDedicatedBaseline();
                 SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, _session.AssignedNetId);
                 _session.Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
             });
@@ -134,6 +139,19 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.RelayStampedEnvelope, (msg, peer) =>
             {
                 var env = (RelayStampedEnvelopeMsg)msg;
+                if (env.InnerMsgType == MsgType.NpcBoatState)
+                {
+                    var authority = _session.AuthorityInternal;
+                    if (!_session.SupportsStampedNpcBoats || !_session.IsServerPeer(peer) ||
+                        !authority.HasBubbleAssignment || authority.IsBubbleLeader ||
+                        !NpcBoatRouting.MatchesRoute(env, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                        return;
+                    var state = NpcBoatRouting.ReadBody(new System.ArraySegment<byte>(env.InnerPayload ?? System.Array.Empty<byte>()));
+                    if (state != null)
+                        _session.Bubbles.RunWithEnvelopeSender(env.TrueSenderNetId,
+                            () => _session.RaiseGameMessageInternal(MsgType.NpcBoatState, state, peer));
+                    return;
+                }
                 _session.Bubbles.TryDispatchEnvelope(env, (innerType, innerMsg, _) =>
                     _session.RaiseGameMessageInternal(innerType, innerMsg, peer));
             });

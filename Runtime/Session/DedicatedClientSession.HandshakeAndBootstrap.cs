@@ -412,6 +412,8 @@ namespace SailwindCoop.Runtime
                     requestedMode |= HelloExtMsg.ModeFlagCrestVisual;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagWorldContent;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0u)
+                    requestedMode |= HelloExtMsg.ModeFlagStampedNpcBoats;
                 if (AuthoritativeCargoTradePatches.Installed &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagCargoTrade;
@@ -474,6 +476,7 @@ namespace SailwindCoop.Runtime
             _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
+            SupportsStampedNpcBoats = (ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0;
             SupportsCrestVisual = Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;
             SupportsAuthoritativeCargoTrade = AuthoritativeCargoTradePatches.Installed &&

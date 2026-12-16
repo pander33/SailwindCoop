@@ -427,6 +427,12 @@ Domain notes:
   sale carries the authoring ID. The guest saves unconfirmed sales with the profile and replays
   them when rejoining the same world. The host stores author identities and sale receipts with
   the world save and applies each sale once.
+- **Vanilla NPC boats:** Both ends use the scene's native save slots, not hierarchy order.
+  Classic sends a reliable current baseline to each ready player. Dedicated replays fresh poses
+  from the current bubble leader to a newly ready player and queues a fresh reliable baseline
+  when a leader receives a changed assignment. Updated Dedicated peers use the existing
+  stamped envelope to validate bubble, epoch and producer; legacy peers keep the direct packets.
+  Live updates remain unreliable with a rotating urgent budget and room for dormant keepalives.
 - **EO 1.2.4 NPC traders in a shared area:** With matching updated adapters, the Classic host
   or Dedicated economy authority publishes the native trader hulls it is actually drawing.
   Within 1.2 km of that observer, other players see those same actors via EO's own hull pool.

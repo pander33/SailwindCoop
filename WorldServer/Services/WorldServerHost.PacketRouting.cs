@@ -46,10 +46,21 @@ namespace SailwindCoop.WorldServer
             bool operatorDebugSpawn = handshaked && type == MsgType.SpawnObject &&
                 session.Stage == PeerJoinStage.Playing && !session.Routing.IsBubbleLeader &&
                 IsOperatorDebugSession(session);
-            if (!MessageDirection.AcceptOnWorldServer(type, handshaked,
+            // A negotiated NPC producer uses the existing envelope in the
+            // reverse direction only for this branch. Other incoming stamp
+            // types remain forbidden, not a general client routing API.
+            bool npcProducerEnvelope = type == MsgType.RelayStampedEnvelope && session.SupportsStampedNpcBoats &&
+                session.Stage == PeerJoinStage.Playing && session.Routing.IsBubbleLeader;
+            if (!npcProducerEnvelope && !MessageDirection.AcceptOnWorldServer(type, handshaked,
                     session.Routing.IsBubbleLeader || operatorDebugSpawn))
             {
                 RejectedByDirectionGateCount++;
+                return;
+            }
+
+            if (npcProducerEnvelope || type == MsgType.NpcBoatState)
+            {
+                RouteNpcBoats(session, method, type, payload, CurrentLogicMs());
                 return;
             }
 
@@ -616,6 +627,7 @@ namespace SailwindCoop.WorldServer
                 ", Bubble=" + session.Routing.BubbleId +
                 ", Online=" + PlayingCount + "/" + Config.MaxClients + ")");
             SendBubbleDiceBaselineToSession(session, session.Routing.BubbleId);
+            SendNpcReadyBaseline(session, logicNowMs);
             SendEconomyAuthorityToSession(session);
             SendPersonalWalletSnapshot(session);
             SendCrewRosterToSession(session);

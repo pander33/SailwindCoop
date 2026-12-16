@@ -427,6 +427,7 @@ namespace SailwindCoop.WorldServer
             }
 
             ClusterStepResult step = Clusterer.Step(nowMs, playerInputs, vesselInputs, hardEdges);
+            PruneNpcPoseCaches();
 
             long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             double currentGameHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);

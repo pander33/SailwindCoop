@@ -1,0 +1,122 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestNpcRouting(string tempRoot)
+    {
+        int cursor = 0;
+        var seen = new HashSet<int>();
+        for (int step = 0; step < 5; step++)
+            for (int i = 0; i < 40; i++) seen.Add(NpcBoatRouting.NextSlot(ref cursor, 163));
+        Assert(seen.Count == 163 && seen.Contains(162) && NpcBoatRouting.NextSlot(ref cursor, 0) == -1,
+            "a 40-slot urgent cap cannot starve the high end of a 163-slot catalogue");
+
+        var transport = new ModApiSmokeTransport();
+        var config = new ServerConfig { WorldId = "npc-route", Port = 0, PinFirstClientMods = false, UseRealStarterWorld = false };
+        using var host = new WorldServerHost(Path.Combine(tempRoot, "npc-route"), transport, config);
+        var sessions = new Dictionary<uint, uint>();
+        uint Join(uint sid, bool stamped)
+        {
+            uint netId = AuthenticateModClient(host, transport, sid, IdentityCrypto.GenerateIdentity(), "Npc " + sid, null,
+                out bool denied, extraMode: stamped ? HelloExtMsg.ModeFlagStampedNpcBoats : (byte)0);
+            Assert(!denied && netId != 0, "NPC fixture player joined");
+            sessions[netId] = sid;
+            Assert(transport.Sent.Any(p => p.SessionId == sid && p.Msg is HelloExtAckMsg ack && ack.Mode == 1 &&
+                ((ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0) == stamped),
+                "NPC stamping acknowledged only for opting-in peers");
+            return netId;
+        }
+        byte[] Bytes(INetMessage msg)
+        {
+            var w = new NetDataWriter();
+            msg.Serialize(w);
+            return w.CopyData();
+        }
+
+        uint a = Join(71, true);
+        uint b = Join(72, true);
+        uint legacy = Join(73, false);
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a));
+        Assert(bubble.MemberNetIds.Contains(b) && bubble.MemberNetIds.Contains(legacy) && bubble.LeaderNetId != legacy,
+            "all parties co-located and a stamped peer leads the fixture bubble");
+        uint leader = bubble.LeaderNetId, watcher = leader == a ? b : a;
+        var row = new NpcBoatStateMsg.Entry
+        {
+            Index = 143, RealPos = new Vector3(150, 2, 173), Rot = Quaternion.identity, RealVel = new Vector3(2f, 0, 0),
+            TargetIndex = 5, DockIndex = -1, ParkedTimer = 4
+        };
+        var state = new NpcBoatStateMsg { Tick = 1, Boats = new[] { row } };
+        var body = Bytes(state);
+        var packet = new RelayStampedEnvelopeMsg
+        {
+            BubbleId = bubble.BubbleId, BubbleEpoch = bubble.BubbleEpoch, InnerMsgType = MsgType.NpcBoatState,
+            TrueSenderNetId = leader, InnerPayload = body,
+        };
+        bool IsNpc(INetMessage msg) => msg is NpcBoatStateMsg ||
+            msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.NpcBoatState;
+
+        transport.Sent.Clear();
+        SendModWireMsg(host, sessions[leader], state); // negotiated producer cannot strip provenance
+        SendModWireMsg(host, sessions[watcher], packet);
+        packet.BubbleEpoch++;
+        SendModWireMsg(host, sessions[leader], packet);
+        packet.BubbleEpoch = bubble.BubbleEpoch;
+        packet.TrueSenderNetId = watcher;
+        SendModWireMsg(host, sessions[leader], packet);
+        packet.TrueSenderNetId = leader;
+        var bad = row; bad.Rot.x = float.NaN;
+        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = 2, Boats = new[] { bad } });
+        SendModWireMsg(host, sessions[leader], packet);
+        Assert(!transport.Sent.Any(p => IsNpc(p.Msg)), "reject stale epoch, loose modern packets, follower, forged publisher and malformed bodies");
+
+        packet.InnerPayload = body;
+        SendModWireMsg(host, sessions[leader], packet);
+        var modern = transport.Sent.Single(p => p.SessionId == sessions[watcher] && IsNpc(p.Msg));
+        var old = transport.Sent.Single(p => p.SessionId == sessions[legacy] && IsNpc(p.Msg));
+        Assert(modern.Msg is RelayStampedEnvelopeMsg stamp &&
+            NpcBoatRouting.MatchesRoute(stamp, bubble.BubbleId, bubble.BubbleEpoch, leader) &&
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(stamp.InnerPayload)).Boats[0].Index == 143 &&
+            old.Msg is NpcBoatStateMsg oldPose && oldPose.Boats[0].Index == 143,
+            "one authoritative pose reaches stamped and legacy recipients on their correct wire lanes");
+        Assert(!transport.Sent.Any(p => p.SessionId == sessions[leader] && IsNpc(p.Msg)), "never echo to publisher");
+
+        transport.Sent.Clear();
+        uint late = Join(74, true);
+        var replay = transport.Sent.Single(p => p.SessionId == sessions[late] && IsNpc(p.Msg));
+        var after = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(late));
+        Assert(replay.Method == DeliveryMethod.ReliableOrdered && replay.Msg is RelayStampedEnvelopeMsg ready &&
+            NpcBoatRouting.MatchesRoute(ready, after.BubbleId, after.BubbleEpoch, after.LeaderNetId) &&
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Tick == 1,
+            "actually ready late join gets ordered current-leader baseline without inventing capture time");
+
+        Assert(after.BubbleEpoch != packet.BubbleEpoch,
+            "a newly ready member changed the route epoch without changing the existing sender");
+        transport.Sent.Clear();
+        SendModWireMsg(host, sessions[leader], packet);
+        Assert(!transport.Sent.Any(p => IsNpc(p.Msg)),
+            "even the current leader cannot inject a frame captured under the previous assignment");
+        packet.BubbleEpoch = after.BubbleEpoch;
+        SendModWireMsg(host, sessions[leader], packet);
+        Assert(transport.Sent.Any(p => p.SessionId == sessions[late] && IsNpc(p.Msg) &&
+            p.Method == DeliveryMethod.ReliableOrdered), "a new epoch's immediate reliable baseline reaches the actual late joiner");
+
+        host.OnPeerDisconnected(sessions[leader], "npc-test-replacement");
+        var replacement = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(watcher));
+        Assert(replacement.LeaderNetId != leader, "authority changed");
+        Assert(!NpcBoatRouting.MatchesRoute((RelayStampedEnvelopeMsg)replay.Msg,
+            replacement.BubbleId, replacement.BubbleEpoch, replacement.LeaderNetId),
+            "an in-flight old envelope cannot bind after actual handoff");
+        transport.Sent.Clear();
+        uint newcomer = Join(75, true);
+        Assert(!transport.Sent.Any(p => p.SessionId == sessions[newcomer] && IsNpc(p.Msg)),
+            "new follower does not replay the departed leader's NPCs");
+    }
+}

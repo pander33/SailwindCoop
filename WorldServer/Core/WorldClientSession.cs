@@ -57,6 +57,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsHorizonVisual;
         public bool SupportsCrestVisual;
         public bool SupportsCargoStorageAge;
+        public bool SupportsStampedNpcBoats;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
         public ushort PendingTeleportTargetBoatIndex;

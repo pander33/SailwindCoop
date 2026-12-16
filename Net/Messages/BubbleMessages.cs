@@ -126,6 +126,7 @@ namespace SailwindCoop.Net
         VerifiedCargoCondition = 1u << 9,
         EconomyNativeQuotes124 = 1u << 12,
         AtomicCargoCredit = 1u << 14,
+        StampedNpcBoats = 1u << 15,
         CargoStorageAge = 1u << 16,
     }
 
@@ -148,6 +149,7 @@ namespace SailwindCoop.Net
         public const byte ModeFlagCargoTrade = 0x04;
         public const byte ModeFlagWorldContent = 0x20;
         public const byte ModeFlagCargoPriceGrid = 0x40;
+        public const byte ModeFlagStampedNpcBoats = 0x80;
 
         public int ProtocolVersion;
         public byte RequestedMode;
