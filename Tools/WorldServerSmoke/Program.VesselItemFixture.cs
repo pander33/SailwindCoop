@@ -168,6 +168,29 @@ internal static partial class Program
             Assert(plugin.Applied && item.Nailed && item.ItemRevision == initial + 5, "successor refastens fixture");
             host.SimulateCrashDispose();
         }
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var predecessor, out var checkpointReceipts,
+            out var checkpoint), "fixture predecessor is independently readable");
+        WalJournal.ScanReadOnly(worldDir, checkpoint.LastOperationId, out var fixtureWal);
+        Assert(fixtureWal.Count > 0, "last fixture operation is newer than its predecessor");
+        void RejectDamagedBase(WorldDatabase db)
+        {
+            var receipts = new ReceiptCache(config.ReceiptRetentionCount, config.ReceiptRetentionHours);
+            foreach (var row in checkpointReceipts) receipts.Add(row);
+            var economy = new EconomyEngine(db, receipts, config.IsSingleCrewMode, readOnlyMode: true);
+            var replay = WalTransactionService.CreateStandardReplayRouter(db, null, receipts, economy, null, readOnlyMode: true);
+            bool rejected = false;
+            try { replay.ReplayAll(fixtureWal); }
+            catch (InvalidDataException) { rejected = true; }
+            Assert(rejected && db.LastOperationId == checkpoint.LastOperationId,
+                "missing or wrong-deck predecessor cannot be silently acknowledged during replay");
+        }
+        var absent = predecessor.CloneSnapshot();
+        absent.Items.Remove(marker);
+        RejectDamagedBase(absent);
+        var wrongDeck = predecessor.CloneSnapshot();
+        wrongDeck.Items[marker].VesselId = Guid.NewGuid();
+        RejectDamagedBase(wrongDeck);
+
         using (var host = new WorldServerHost(worldDir, new ModApiSmokeTransport(), config))
         {
             var plugin = new DeckMarkerFixture();
