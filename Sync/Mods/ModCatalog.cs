@@ -560,7 +560,7 @@ namespace SailwindCoop.Sync
             EconomySetting("Wood plank", "Hull repaired per plank"),
             EconomySetting("Wood plank", "Plank weight"),
             EconomySetting("Wood pole", "Pole weight"),
-            EconomySetting("Wood pole", "Join side by side"),
+            EconomySetting("Wood plank", "Join side by side"),
             EconomySetting("Wood pallet", "Pallet must be nailed to snap cargo"),
             EconomySetting("Wood pallet", "Cargo must be nailed to move with pallet"),
             EconomySetting("Canvas", "Tarp wearing"),

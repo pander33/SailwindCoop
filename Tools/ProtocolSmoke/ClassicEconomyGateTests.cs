@@ -23,6 +23,9 @@ namespace ProtocolSmoke
             string build = "1.2.4 " + new string('A', 64);
             List<ModSetting> Settings() => ModCatalog.ClassicEconomySettings.Select(rule =>
                 new ModSetting { Guid = rule.Guid, Section = rule.Section, Key = rule.Key, Value = "True" }).ToList();
+            // EO 1.2.4 binds this shared plank/pole switch under Wood plank, not Wood pole.
+            Check(ModCatalog.ClassicEconomySettings.Any(r => r.Key == "Join side by side" && r.Section == "Wood plank"),
+                "Join side by side must match EO Settings.Bind");
             var hostSettings = Settings();
             hostSettings.Add(new ModSetting { Guid = ModCatalog.ClassicEconomyGuid, Section = ModCatalog.ClassicEconomySection,
                 Key = ModCatalog.ClassicEconomyBuildKey, Value = build });

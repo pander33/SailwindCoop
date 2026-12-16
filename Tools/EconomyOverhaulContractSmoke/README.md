@@ -1,0 +1,48 @@
+# Economy Overhaul 1.2.4 contract smoke
+
+Run this preflight from the SailwindCoop root **before** a Classic or Dedicated playtest.
+It reads the real managed assemblies with Mono.Cecil from BepInEx. It does not start
+Sailwind, invoke EO code, install a plugin, read player settings, or touch saves.
+Requires the .NET 10 SDK or newer with .NET 10 runtime, a trusted BepInEx
+installation and the [EO 1.2.4 release](https://github.com/DogEggz01/EconomyOverhaul/releases/tag/1.2.4)
+(source revision `4cc06be`). No third-party game binaries are included.
+
+```powershell
+$game = 'D:\SteamLibrary\steamapps\common\Sailwind'
+dotnet run --project Tools/EconomyOverhaulContractSmoke -c Release "-p:GameDir=$game"
+```
+
+Defaults to `BepInEx/plugins/EconomyOverhaul/EconomyOverhaul.dll` and
+`Sailwind_Data/Managed/Assembly-CSharp.dll` under that directory.
+For a different mod layout, append `-- "path/to/EconomyOverhaul.dll"`
+and optionally the game assembly path. Exit codes: **0** contract matches,
+**1** mismatches (see the JSON failure list), **2** input/inspection failure.
+To exercise rejection, supply a different valid managed library as either input.
+
+The check pins the official EO DLL SHA-256, assembly and plugin identity. It checks
+named reflection targets, types, key Harmony argument names, trade enums and pole
+force call sites. It compares all 15 Classic rules with EO's actual configuration
+bindings, then runs the production admission logic with synthetic values. For
+example, `Join side by side` belongs to `Wood plank`, even when used on poles.
+The hash pin is a test baseline, not a new network restriction.
+
+## What still needs behavioral checks
+
+- **Classic:** run `Tools/ProtocolSmoke` for serialized admission and mismatches.
+  Run `Tools/CompatSmoke.ps1` for simulated market and finance flows and
+  `Tools/OfficeCompatSmoke` for the office codec.
+- **Dedicated:** run `Tools/WorldServerSmoke` with `--dedicated-parity-only`
+  for server continuity. Verify restart and authority migration separately from
+  guest admission; metadata does not establish server-side settlement.
+- **Both modes:** with disposable clients, check the guest's trade-book buy,
+  sale and cart delivery against the other player's stock, cargo IDs and wallet;
+  compare exchange rates after midnight and reconnect. Verify that only the
+  authorized actor can settle collateral, once. Test a rejected transaction and
+  check that neither wallet nor stock changed. Record unsupported operations
+  separately from successful ones.
+
+A passing preflight is **not** a Harmony installation or multiplayer result.
+Use two isolated OS profiles or VMs with separate disposable game copies, saves,
+mod configuration and no live cloud saves; use a scratch server world.
+`-coop-slot` alone does not isolate Unity's persistent data directory.
+Never use fresh/reset flags on a live profile.

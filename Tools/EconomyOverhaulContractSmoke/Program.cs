@@ -1,0 +1,239 @@
+using System.Reflection;
+using System.Security.Cryptography;
+using System.Text.Json;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+
+// Read managed metadata only: no Assembly.Load of the game/mod, Unity, Harmony or player files.
+const string pin = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
+const string E = "EconomyOverhaul.", I = "System.Int32", D = "System.Double", B = "System.Boolean",
+    V = "System.Void", F = "System.Single", S = "System.String", U = "UnityEngine.",
+    ListOf = "System.Collections.Generic.List`1<", Map = "System.Collections.Generic.Dictionary`2<";
+var game = Assembly.GetExecutingAssembly().GetCustomAttributes<AssemblyMetadataAttribute>()
+    .Single(a => a.Key == "GameDir").Value;
+if (args.Length > 2)
+{
+    Console.Error.WriteLine("Usage: EconomyOverhaulContractSmoke [EconomyOverhaul.dll [Assembly-CSharp.dll]]");
+    return 2;
+}
+var pluginPath = args.ElementAtOrDefault(0) ?? Path.Combine(game, "BepInEx", "plugins", "EconomyOverhaul", "EconomyOverhaul.dll");
+var nativePath = args.ElementAtOrDefault(1) ?? Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll");
+var failures = new List<string>();
+int checks = 0;
+void Check(bool ok, string description)
+{
+    ++checks;
+    if (!ok) failures.Add(description);
+}
+
+try
+{
+    using var stream = File.OpenRead(pluginPath);
+    string digest = Convert.ToHexStringLower(SHA256.HashData(stream));
+    stream.Position = 0;
+    using var eo = ModuleDefinition.ReadModule(stream);
+    using var native = ModuleDefinition.ReadModule(nativePath);
+    Check(digest == pin, "EO release DLL SHA-256");
+    Check(eo.Assembly.Name.Name == "EconomyOverhaul" && eo.Assembly.Name.Version == new Version(1, 2, 4, 0), "EO assembly");
+    Check(native.Assembly.Name.Name == "Assembly-CSharp", "Sailwind assembly");
+    var plugin = eo.GetType(E + "Plugin")?.CustomAttributes.SingleOrDefault(a => a.AttributeType.FullName == "BepInEx.BepInPlugin");
+    Check(plugin?.ConstructorArguments.Count == 3 &&
+        plugin.ConstructorArguments[0].Value as string == ModCatalog.ClassicEconomyGuid &&
+        plugin.ConstructorArguments[2].Value as string == ModCatalog.ClassicEconomyVersion, "BepInEx plugin GUID/version");
+
+    MethodDefinition Method(string owner, string name, string result, params string[] parameters)
+    {
+        bool gameType = owner.StartsWith("game:");
+        bool instance = gameType || owner == "BulkTradeUI" || owner == "FxBooth";
+        var type = gameType ? native.GetType(owner[5..]) : eo.GetType(E + owner);
+        var target = type?.Methods.SingleOrDefault(m => m.Name == name && m.IsStatic != instance &&
+            m.ReturnType.FullName == result && m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(parameters));
+        Check(target?.HasBody == true, $"{owner}.{name}({string.Join(",", parameters)}): {result}");
+        return target;
+    }
+    void Fields(string owner, string type, string names)
+    {
+        var definition = eo.GetType(E + owner);
+        bool isStatic = owner == "World" || owner == "Missions";
+        foreach (string name in names.Split(' '))
+        {
+            var field = definition?.Fields.SingleOrDefault(f => f.Name == name);
+            Check(field?.IsStatic == isStatic && field.FieldType.FullName == type &&
+                (owner != "OfficeState" || (field.IsPublic && !field.IsInitOnly)), $"{owner}.{name}: {type}");
+        }
+    }
+    void EnumValue(string owner, string name, int value) =>
+        Check(eo.GetType(E + owner)?.Fields.Any(f => f.Name == name && f.IsLiteral && Equals(f.Constant, value)) == true,
+            $"{owner}.{name} = {value}");
+
+    // Classic and dedicated sale/finance guards depend on Harmony argument names as well as types.
+    Method("game:ShipItemCrate", "UnsealCrate", V);
+    Method("game:ShipItem", "DestroyItem", V);
+    Method("game:Shopkeeper", "TryToSellItem", V, "ShipItem");
+    Check(Method("game:Shopkeeper", "TryToBuyItem", V, "ShipItem")?.Parameters[0].Name == "item", "Shopkeeper.item");
+    Check(Method("game:KiciaAltar", "OnTriggerEnter", V, U + "Collider")?.Parameters[0].Name == "other", "KiciaAltar.other");
+    Fields("World", E + "SaveState", "State");
+    Fields("World", B, "Ready SaveBlocked");
+    Fields("World", Map + I + "," + E + "CargoState>", "Cargo");
+    Fields("CargoState", I, "id region principal interest financedPort paid paidCurrency paidPort fxCurrency");
+    Fields("CargoState", D, "reservation fxPressure");
+    Fields("CargoState", B, "goldLoan loan");
+    Method("Loans", "Find", E + "CargoState", "ShipItem");
+    Check(Method("Loans", "Use", B, "ShipItem")?.Parameters[0].Name == "item", "Loans.Use.item");
+    Method("Loans", "Close", V, E + "CargoState");
+    Method("Loans", "Collect", V, E + "CargoState");
+    Method("Loans", "SettleLoan", I, E + "CargoState", I, I, "IslandMarket");
+    Method("Loans", "SettleCrewSale", V, E + "CargoState", I, I, "IslandMarket");
+    Method("Loans", "BlockReason", S, I, I);
+    Method("Loans", "Debit", V, I, I, I, "TransactionCategory");
+    Method("Loans", "BankruptcyRefusal", S, I);
+    Method("Bottomry", "AdvanceDay", V, I);
+    Method("Bottomry", "Refusal", S, "PurchasableBoat", E + "LoanBox", I);
+    Method("Bottomry", "RepayRemote", B, E + "BottomryLoan");
+    Method("Bottomry", "RepayAtBox", V, E + "BottomryLoan", E + "LoanBox");
+    Method("Bottomry", "BoughtBack", V, "PurchasableBoat");
+    Method("Rentals", "AdvanceDay", V, I);
+    Method("Rentals", "Refusal", S, "PurchasableBoat");
+    Method("Rentals", "ReturnRefusal", S, "PurchasableBoat");
+    Method("Uninstall", "Refusal", S);
+
+    // Price calculation, trade book, cart/office selection and the currency queue.
+    EnumValue("TradeAction", "Buy", 0);
+    EnumValue("TradeAction", "Loan", 1);
+    EnumValue("TradeAction", "Sell", 2);
+    EnumValue("TradeSource", "Cargo", 0);
+    Method("BulkTrade", "Execute", V, "EconomyUI", E + "TradeAction", I);
+    Method("BulkTrade", "Quote", E + "TradeBatch", "EconomyUI", E + "TradeAction", I);
+    Method("BulkTrade", "HeldQuantity", I);
+    Method("BulkTrade", "SaleGoods", "System.Collections.Generic.IEnumerable`1<Good>", "IslandMarket", I, "CargoCarrier");
+    Method("BulkTradeUI", "RefreshLabels", V);
+    Fields("BulkTradeUI", "EconomyUI", "ui");
+    Fields("BulkTradeUI", "EconomyUIButton", "buy sell");
+    Fields("BulkTradeUI", U + "TextMesh", "loanText");
+    Fields("TradeBatch", ListOf + E + "TradeUnit>", "Units");
+    Fields("TradeBatch", I, "Currency Office Good");
+    Fields("TradeBatch", S, "Error");
+    Fields("TradeBatch", "IslandMarket", "Market");
+    Fields("TradeBatch", "CargoCarrier", "Carrier");
+    Fields("TradeBatch", B, "Absent");
+    Fields("TradeUnit", "Good", "Cargo");
+    Fields("MoneyQuote", I, "Gross Total");
+    Method("OfficeBook", "Active", I, "EconomyUI");
+    Method("CartDelivery", "Hired", "CargoCarrier", "IslandMarket", S + "&");
+    Method("CartDelivery", "Fee", I, "CargoCarrier", "ShipItem", I);
+    Method("CargoCondition", "Track", E + "CargoState", "ShipItem");
+    Method("CargoCondition", "Factor", F, "ShipItem");
+    Method("Rules", "Spread", D, D);
+    Method("Rules", "PurchaseOriginAllowed", B, I, I);
+    Method("Fx", "Currency", I, "IslandMarket");
+    Method("Fx", "Quote", E + "MoneyQuote", D, "IslandMarket", I, B, D, B);
+    Method("Fx", "PurchasePressure", B, "ShipItem", I + "&", D + "&");
+    Method("FxRules", "Queue", D, E + "FxState", I, D, B, E + "TradeSource");
+    Method("FxRules", "QueueSale", V, E + "FxState", I, D, E + "TradeSource", B, I, D);
+    Method("FxBooth", "Confirm", V);
+    Method("FxShops", "Trade", V, "Shopkeeper", "ShipItem", B);
+    Method("Fx", "AdvanceDay", V, I);
+    Method("Fx", "Ensure", E + "FxState");
+    Method("Fx", "Sync", V);
+    Fields("FxState", I, "day");
+    Fields("FxState", D + "[]", "rates basis smooth closes cargo shops npc");
+    Fields("World", Map + I + "," + E + "MarketState>", "Markets");
+    Method("World", "MarketData", E + "MarketState", I);
+    Fields("MarketState", F, "bonus");
+    Method("Economy", "Cycle", V, "IslandMarket");
+    Method("Economy", "Refresh", V, "IslandMarket");
+    Method("Economy", "Award", V, I, F);
+    Method("Demand", "Midnight", V, I);
+    Method("Demand", "Check", V, I, I);
+    Method("Demand", "get_State", E + "DemandState");
+    Fields("DemandState", ListOf + E + "DemandEvent>", "events");
+    Fields("DemandEvent", I, "id demand producer good startDay");
+    Fields("DemandEvent", F, "amount added");
+
+    // Office.Houses is a lazy property in this release, not a field. Do not invoke the getter.
+    Fields("SaveState", E + "OfficeState", "office");
+    Fields("OfficeState", I, "treasuryRegions");
+    Fields("OfficeState", I + "[]", "houses treasury upgrades wages");
+    Check(eo.GetType(E + "Office")?.Properties.Any(p => p.Name == "Houses" && p.GetMethod?.IsStatic == true &&
+        p.PropertyType.FullName == I + "[]" && !p.HasParameters) == true, "Office.Houses static getter");
+    Method("Office", "Midnight", V, I);
+    Method("Office", "ConvertRefusal", S, I);
+    Method("Office", "UpgradeRefusal", S, I, E + "OfficeUpgrade");
+    Method("Office", "Move", S, I, I, I, B);
+    Method("Office", "PayWages", S, I);
+    Method("OfficeCrew", "Refusal", S, I, E + "OfficeCrew/Candidate");
+    Method("OfficeFleet", "Refusal", S, I, I);
+    Method("OfficeFleet", "KindRefusal", S, I, I);
+    Method("OfficeFleet", "Dismiss", V, I);
+    Method("OfficeFleet", "Trade", V, E + "BoatState", I, D, B, I);
+    Method("OfficeItems", "Buy", "ShipItem", I, E + "OfficeItems/Entry");
+    Method("OfficeSites", "Refresh", V, I);
+    Method("OfficeSites", "Clear", V);
+    Method("OfficeCarts", "Restore", V);
+    Method("ClerkPlacer", "Begin", V, E + "OfficeSite", "GoPointerButton");
+    Method("ClerkLook", "Edit", S, E + "OfficeSite");
+
+    Fields("Missions", Map + "Mission," + E + "MissionModifier>", "offerModifiers");
+    Fields("Missions", Map + "Mission," + B + ">", "sources");
+    Fields("Missions", Map + "Mission,System.ValueTuple`2<" + I + "," + I + ">>", "offered");
+    Method("Missions", "Category", E + "MissionCategory", "Mission");
+    Fields("SaveState", ListOf + E + "MissionState>", "missions");
+    Fields("MissionState", I, "slot origin destination prefab dueDay totalPrice creditedDeliveries category modifiers offered");
+    Fields("MissionState", B, "world");
+    var finish = Method("WoodPlanks", "Finish", V, "ShipItem", "BoatDamage", B);
+    Check(finish?.Parameters[0].Name == "plank" && finish.Parameters[1].Name == "hull", "WoodPlanks.Finish arguments");
+    Check(Method("WoodPoles", "ResizeAttached", V, "ShipItem", "System.Action", S)?.Parameters[0].Name == "rod",
+        "WoodPoles.ResizeAttached.rod");
+    var push = Method("PoleBrace", "Push", V, U + "Transform", U + "Vector3", U + "Vector3", B);
+    Check(push?.Body?.Instructions.Count(i => i.Operand is MethodReference m &&
+        m.FullName == "System.Void UnityEngine.Rigidbody::AddForceAtPosition(UnityEngine.Vector3,UnityEngine.Vector3)") == 3,
+        "PoleBrace.Push force call sites");
+
+    // Bind uses adjacent ldstr section/key pairs. Match catalog entries against actual EO binding calls,
+    // not just a set of strings in the DLL. Compare synthetic values only, never the user's config.
+    var bind = Method("Settings", "Bind", V, "BepInEx.Configuration.ConfigFile");
+    var rules = ModCatalog.ClassicEconomySettings;
+    Check(rules.Select(r => (r.Section, r.Key)).Distinct().Count() == 15 && rules.Length == 15, "Classic setting count");
+    var bindings = new HashSet<(string section, string key)>();
+    string section = null, key = null;
+    if (bind?.HasBody == true)
+        foreach (var ins in bind.Body.Instructions)
+        {
+            if (ins.OpCode.Code == Code.Ldstr && ins.Next?.OpCode.Code == Code.Ldstr && section == null)
+                (section, key) = ((string)ins.Operand, (string)ins.Next.Operand);
+            if (ins.Operand is not MethodReference call || call.Name != "Bind" ||
+                call.DeclaringType.FullName != "BepInEx.Configuration.ConfigFile") continue;
+            if (section != null && ins.Next?.OpCode.Code == Code.Stsfld &&
+                ins.Next.Operand is FieldReference field && field.DeclaringType.FullName == E + "Settings")
+                bindings.Add((section, key));
+            section = key = null;
+        }
+    var settings = new List<ModSetting>();
+    foreach (var rule in rules)
+    {
+        bool exists = bindings.Contains((rule.Section, rule.Key));
+        Check(exists && rule.Guid == ModCatalog.ClassicEconomyGuid, $"Settings.Bind [{rule.Section}] {rule.Key}");
+        settings.Add(new ModSetting { Guid = rule.Guid, Section = rule.Section, Key = rule.Key, Value = "matching" });
+    }
+    var buildId = ModCatalog.ClassicEconomyVersion + " " + digest.ToUpperInvariant();
+    var host = settings.Append(new ModSetting { Guid = ModCatalog.ClassicEconomyGuid,
+        Section = ModCatalog.ClassicEconomySection, Key = ModCatalog.ClassicEconomyBuildKey, Value = buildId }).ToArray();
+    string Reject(string build, bool ready, IEnumerable<ModSetting> local) =>
+        ModCatalog.ClassicEconomyProblem(ModCatalog.ClassicEconomyFeatures, true, true, ready, build, host, local);
+    Check(Reject(buildId, true, settings) == null, "matching Classic build + settings");
+    Check(Reject(buildId, false, settings) != null, "refuse unloaded adapter");
+    Check(Reject(new string('0', 64), true, settings) != null, "refuse different build");
+    foreach (var setting in settings)
+        Check(Reject(buildId, true, settings.Where(s => s != setting)) != null, "refuse missing " + setting.Key);
+
+    Console.WriteLine(JsonSerializer.Serialize(new { expectedRelease = "1.2.4", digest, checks, failures,
+        passed = failures.Count == 0, liveGameTested = false }));
+    return failures.Count == 0 ? 0 : 1;
+}
+catch (Exception error)
+{
+    Console.Error.WriteLine($"EO metadata preflight failed: {error.Message}");
+    return 2;
+}
