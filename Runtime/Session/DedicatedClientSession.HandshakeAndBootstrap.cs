@@ -581,7 +581,10 @@ namespace SailwindCoop.Runtime
                 _economyAuthorityReceived = true;
                 IsEconomyAuthority = nextEcoAuth;
                 if (changed)
+                {
                     OnEconomyAuthorityChanged?.Invoke(nextEcoAuth);
+                    if (nextEcoAuth) MarketSync.Instance?.ReceiveDedicatedFxGrant(adminReply.Payload);
+                }
                 return;
             }
             if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.DebugForceStorm)

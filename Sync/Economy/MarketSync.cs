@@ -213,6 +213,7 @@ namespace SailwindCoop.Sync
                 RetryUnloadedMarkets();
                 if (_pending.Count != 0) return; // Local trades publish deltas and wait for their canonical acknowledgement.
                 if (_retryFx) ApplyHostFx();
+                RestoreGrantedPressure();
                 double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
                 int dedFxDay;
                 MarketEvent[] dedEvents;
@@ -412,7 +413,8 @@ namespace SailwindCoop.Sync
                 else
                 {
                     foreach (int port in touched) EconomyOverhaulCompat.RefreshMarket(Market(markets, port));
-                    EconomyOverhaulCompat.AddFx(msg.Cargo, msg.Shops, dedicatedFwd ? null : msg.Rates);
+                    if (dedicatedFwd && _fxGrant != null) StagePressure(msg);
+                    else EconomyOverhaulCompat.AddFx(msg.Cargo, msg.Shops, dedicatedFwd ? null : msg.Rates);
                     EconomyOverhaulCompat.RefreshTradeBook();
                 }
             }
@@ -432,6 +434,36 @@ namespace SailwindCoop.Sync
         private readonly double[] _pendingRates = new double[4];
         private EconomyStateMsg _hostFx;
         private bool _retryFx;
+        private DedicatedFxGrant _fxGrant;
+
+        internal void ReceiveDedicatedFxGrant(byte[] payload)
+        {
+            _fxGrant = DedicatedFxGrant.Read(payload);
+            if (_fxGrant == null || !EconomyOverhaulCompat.MarketsOn ||
+                _hostFx == null || _hostFx.FxDay != _fxGrant.Day || _dedicatedMarketRevision != _fxGrant.Revision)
+            {
+                _fxGrant = null;
+                return;
+            }
+            // ACKs and the authority grant arrive in MarketChannel order. Only
+            // in-flight local deltas are missing from the server's absolute sums.
+            foreach (var entry in _pending) StagePressure(entry.Value);
+            RestoreGrantedPressure();
+        }
+
+        private void StagePressure(EconomyDeltaMsg delta)
+        {
+            if (_fxGrant != null && !_fxGrant.Overlay(delta.Cargo, delta.Shops))
+                Plugin.Logger.LogWarning("[Markets] Invalid pending pressure during economy handoff.");
+        }
+
+        private void RestoreGrantedPressure()
+        {
+            if (_fxGrant == null || _retryFx || !GameState.playing || GameState.currentlyLoading) return;
+            if (_hostFx == null || _hostFx.FxDay != _fxGrant.Day ||
+                EconomyOverhaulCompat.RestoreGrantedPressure(_fxGrant, out bool expired) || expired)
+                _fxGrant = null;
+        }
 
         private struct MarketPrices
         {
@@ -558,6 +590,7 @@ namespace SailwindCoop.Sync
                 if (authority) _dedicatedView.Fx = actual;
             }
             _retryFx = false;
+            RestoreGrantedPressure();
         }
 
         private void CollectPendingTrades()
@@ -798,6 +831,7 @@ namespace SailwindCoop.Sync
             if (_pending.Count == 0)
                 _pendingSince = Time.unscaledTime;
             _pending.Add(new KeyValuePair<uint, EconomyDeltaMsg>(msg.Seq, msg));
+            if (_fxGrant != null) StagePressure(msg);
         }
 
         internal void EndTrade()
@@ -919,6 +953,7 @@ namespace SailwindCoop.Sync
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
         {
+            _fxGrant = null;
             foreach (var sent in _sentQuotes) sent.Clear();
             _dedicatedView.Ports.Clear();
             _dedicatedView.Fx = null;
@@ -956,6 +991,7 @@ namespace SailwindCoop.Sync
             _pendingStock.Clear();
             _hostPorts.Clear();
             _hostFx = null;
+            _fxGrant = null;
             _retryFx = false;
             Array.Clear(_pendingRates, 0, _pendingRates.Length);
             _repaint.Clear();

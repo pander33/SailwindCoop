@@ -55,8 +55,13 @@ internal static partial class Program
                 Seq = 7,
                 Changes = new[] { new MarketChange { Port = 0, Good = 0, Delta = -2f } },
                 Rates = new[] { 0d, 0.25d, 0d, 0d },
+                Cargo = new[] { -5d, 0d, 3d, 0d },
+                Shops = new[] { 12d, 0d, 0d, 4d },
             };
             Assert(host.ModCompat.HandleModMessage(delta, next, transport, peers), "another ready client updates the shared stock and FX");
+            Assert(host.ModCompat.HandleModMessage(new EconomyDeltaMsg
+                { Seq = 8, Cargo = new[] { 2d, 0d, 0d, 1d } }, old, transport, peers),
+                "authority trades contribute pressure without self-forwarding");
             var current = Read(host);
             savedRevision = current.MarketRevision;
             Assert(savedRevision == 2 && current.FxDay == 20 && current.Rates[1] == 2.25 &&
@@ -69,6 +74,26 @@ internal static partial class Program
             Assert(record.MarketRevision == savedRevision && record.FxDay == 20 && record.Ports.Single().Supply[0] == 10f &&
                 record.Rates[1] == 2.25 && record.Events.Length == 1, "restart returns same revision, stock, FX and demand");
             restored.ModCompat.SetPrimaryEconomyLeader(next.NetId);
+            var grantBytes = restored.ModCompat.EconomyAuthorityPayload(true, readyFlags);
+            var grant = DedicatedFxGrant.Read(grantBytes);
+            var cargo = new[] { 99d, 0d, 0d, 0d };
+            var shops = new double[4];
+            Assert(grantBytes[0] == 1 && grant != null && grant.Day == record.FxDay && grant.Revision == record.MarketRevision,
+                "same-channel promotion comes with the saved EO day and exact market revision");
+            Assert(!grant.Replace(21, cargo, shops) && !grant.Replace(19, cargo, shops) && cargo[0] == 99 &&
+                grant.Replace(20, cargo, shops) && grant.Replace(20, cargo, shops) &&
+                cargo.SequenceEqual(new[] { -3d, 0d, 3d, 1d }) && shops.SequenceEqual(new[] { 12d, 0d, 0d, 4d }),
+                "promotion replaces, never adds, the guest and former leader queues on exactly the matching day");
+            Assert(!grant.Overlay(new[] { 10d }, new[] { double.NaN }) &&
+                grant.Overlay(new[] { 2d }, new[] { -1d }) && grant.Replace(20, cargo, shops) &&
+                cargo[0] == -1d && shops[0] == 11d, "post-grant overlay is atomic and counted once");
+            Assert(DedicatedFxGrant.Read(grantBytes.Take(grantBytes.Length - 1).ToArray()) == null &&
+                DedicatedFxGrant.Read(new byte[] { 1 }) == null &&
+                restored.ModCompat.EconomyAuthorityPayload(false, readyFlags).SequenceEqual(new byte[] { 0 }) &&
+                restored.ModCompat.EconomyAuthorityPayload(true, ModFeatures.None).SequenceEqual(new byte[] { 1 }),
+                "malformed and legacy grants, demotions and vanilla peers do not restore queues");
+            Array.Copy(BitConverter.GetBytes(double.PositiveInfinity), 0, grantBytes, grantBytes.Length - 8, 8);
+            Assert(DedicatedFxGrant.Read(grantBytes) == null, "infinite pressure rejected before native write");
             Assert(!restored.ModCompat.HandleModMessage(MakeState(savedRevision, 20, 98f), old, transport, peers),
                 "old leader cannot replace the restored ledger");
             Assert(!restored.ModCompat.HandleModMessage(MakeState(savedRevision, 19, 99f), next, transport, peers),
@@ -76,6 +101,9 @@ internal static partial class Program
             Assert(restored.ModCompat.HandleModMessage(MakeState(savedRevision, 21, 11f), next, transport, peers),
                 "the new leader uses the restart baseline's revision and advances from it");
             var advanced = Read(restored);
+            var cleared = DedicatedFxGrant.Read(restored.ModCompat.EconomyAuthorityPayload(true, readyFlags));
+            Assert(cleared != null && cleared.Replace(21, cargo, shops) &&
+                cargo.All(x => x == 0d) && shops.All(x => x == 0d), "a new day does not inherit settled queues");
             restored.ModCompat.SetPrimaryEconomyLeader(vanilla.NetId);
             Assert(!restored.ModCompat.HandleModMessage(new EconomyStateMsg { VanillaStock = true,
                 MarketRevision = advanced.MarketRevision, Ports = new[] { new MarketPort { Port = 1, Supply = new[] { 100f } } } },

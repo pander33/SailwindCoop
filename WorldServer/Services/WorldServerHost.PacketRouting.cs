@@ -791,7 +791,7 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new WorldAdminEnvelopeMsg
             {
                 SubType = (ushort)WorldAdminSubType.EconomyAuthority,
-                Payload = new[] { (byte)(isAuthority ? 1 : 0) },
+                Payload = ModCompat?.EconomyAuthorityPayload(isAuthority, session.ModFeatures) ?? new byte[] { 0 },
             });
         }
 

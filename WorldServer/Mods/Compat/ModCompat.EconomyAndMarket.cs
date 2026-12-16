@@ -13,6 +13,15 @@ namespace SailwindCoop.WorldServer
     public sealed partial class ServerModCompatCoordinator
     {
         internal bool CargoPriceGridActive { get; set; }
+        internal byte[] EconomyAuthorityPayload(bool authority, ModFeatures features)
+        {
+            const ModFeatures required = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul;
+            if (!authority || (features & required) != required || CargoPriceGridActive ||
+                !_hasMarket || _marketVanillaStock || !_marketHasFx)
+                return new[] { (byte)(authority ? 1 : 0) };
+            return DedicatedFxGrant.Encode(_marketRevision, _marketFxDay, _marketFxCargo, _marketFxShops);
+        }
+
         private const uint MarketRevisionFooter = 0x31564D45; // EMV1
 
         private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)

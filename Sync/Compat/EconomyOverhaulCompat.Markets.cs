@@ -257,6 +257,20 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("write currencies", e); return false; }
         }
 
+        internal static bool RestoreGrantedPressure(DedicatedFxGrant grant, out bool expired)
+        {
+            expired = false;
+            var state = FxState();
+            if (state == null) return false;
+            try
+            {
+                int day = (int)_fxDay.GetValue(state);
+                expired = day > grant.Day;
+                return grant.Replace(day, Doubles(_fxCargo, state), Doubles(_fxShops, state));
+            }
+            catch (Exception e) { Fault("restore currency pressure", e); return false; }
+        }
+
         // EO refuses to save a currency state that is not four positive rates (Fx.Validate).
         private static bool Usable(double[] values)
         {
