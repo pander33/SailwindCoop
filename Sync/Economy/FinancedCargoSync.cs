@@ -30,6 +30,46 @@ namespace SailwindCoop.Sync
         internal bool CanOpen(int count) => !OwnerBound || (EconomyOverhaulCompat.NativeLoansReady &&
             _pending == null && _opening.Count == 0 && count > 0 && count <= FinancedCargoMsg.Limit - _ids.Count);
 
+        internal sealed class Origination
+        {
+            private readonly FinancedCargoSync _sync;
+            private readonly HashSet<int> _before;
+            private readonly ulong _epoch;
+
+            internal Origination(FinancedCargoSync sync, HashSet<int> before)
+            {
+                _sync = sync;
+                _before = before;
+                _epoch = sync._epoch;
+            }
+
+            internal void Complete()
+            {
+                var sync = _sync;
+                if (!ReferenceEquals(Instance, sync) || !sync.OwnerBound || sync._epoch != _epoch ||
+                    !EconomyOverhaulCompat.ReadFinanced(sync._scanned)) return;
+
+                // Only a new row observed during the native loan action can be
+                // published. Late-loaded, restored, and pruned rows are never
+                // promoted by the periodic sender or a leader change alone.
+                foreach (int id in sync._scanned)
+                    if (!_before.Contains(id) && !sync._ids.Contains(id) && !sync._opening.ContainsKey(id) &&
+                        sync._opening.Count < FinancedCargoMsg.Limit && EconomyOverhaulCompat.TryLoan(id, out var terms))
+                        sync._opening.Add(id, terms);
+                sync.Tick(force: true);
+            }
+        }
+
+        internal bool TryBeginOrigination(int count, out Origination capture)
+        {
+            capture = null;
+            if (!OwnerBound || !SessionGateway.IsEconomyAuthority(_net) || !CanOpen(count)) return false;
+            var before = new HashSet<int>();
+            if (!EconomyOverhaulCompat.ReadFinanced(before)) return false;
+            capture = new Origination(this, before);
+            return true;
+        }
+
         internal bool CanSettle(int id) => OwnerBound && SessionGateway.IsEconomyAuthority(_net) &&
             !_closing.ContainsKey(id) && _mine.TryGetValue(id, out var expected) &&
             EconomyOverhaulCompat.TryLoan(id, out var native) && native.Equals(expected);
@@ -49,12 +89,6 @@ namespace SailwindCoop.Sync
             if (_pending != null && Time.unscaledTime < _retryAt) return;
             if (_pending == null)
             {
-                if (!EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
-                foreach (int id in _scanned)
-                    if (!_ids.Contains(id) && !_opening.ContainsKey(id) &&
-                        _opening.Count < FinancedCargoMsg.Limit && EconomyOverhaulCompat.TryLoan(id, out var terms))
-                        _opening.Add(id, terms);
-
                 var added = new List<CargoLoanTerms>();
                 foreach (var t in _opening.Values)
                     if (!_ids.Contains(t.Id) && EconomyOverhaulCompat.TryLoan(t.Id, out var native) && native.Equals(t))

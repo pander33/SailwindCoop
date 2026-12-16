@@ -499,6 +499,14 @@ public static class CompatChecks {
  EconomyOverhaulCompat.LocalTerms=local;
  finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=8,WorldEpoch=1});
  finance.Tick(true);
+ Check(net.Sent.Count==0 && !finance.CanSettle(99), "restored local loan with no canonical record is not a new origination");
+ Check(finance.TryBeginOrigination(1,out var noNewLoan), "capture native loans before a legitimate trade");
+ noNewLoan.Complete();
+ Check(net.Sent.Count==0, "preexisting native debt is not claimed during a loan action");
+ EconomyOverhaulCompat.Loans=Array.Empty<int>();
+ Check(finance.TryBeginOrigination(1,out var newLoan), "begin a fresh native origination");
+ EconomyOverhaulCompat.Loans=new[]{99};
+ newLoan.Complete();
  Check(((FinancedCargoMsg)net.Sent.Single()).Owned.Single().Equals(local) &&
     finance.Blocks(item), "unacknowledged open cannot settle");
  SessionGateway.DedicatedEconomyAuthority=false;
@@ -537,6 +545,16 @@ public static class CompatChecks {
  EconomyOverhaulCompat.LocalTerms=default;
  net.Sent.Clear(); finance.Tick(true);
  Check(!finance.Blocks(item) && net.Sent.Count==0, "canonical close releases pending evidence without repeating settlement");
+ // Simulate a stale native row once the server has retired its collateral,
+ // including promotion and a full reconnect with no in-memory history.
+ EconomyOverhaulCompat.Loans=new[]{99};
+ EconomyOverhaulCompat.LocalTerms=local;
+ finance.OnEconomyAuthorityChanged(true);
+ Check(net.Sent.Count==0, "authoritative removal cannot be resurrected during promotion");
+ finance.Clear();
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=11,WorldEpoch=1,InstanceIds=new[]{100}});
+ finance.OnEconomyAuthorityChanged(true);
+ Check(net.Sent.Count==0, "a reconnect cannot re-register restored stale native debt");
  finance.Clear();
  net.HostModFeatures &= ~ModFeatures.DedicatedFinancedCargo124;
  var shelfReplay=new ShelfPurchaseReplay();

@@ -31,7 +31,46 @@ namespace SailwindCoop.Sync
                 Patch(harmony, "Loans", "Collect", prefix: nameof(AllowLoanDebit)) &&
                 Patch(harmony, "Loans", "SettleLoan", prefix: nameof(AllowLoanDebit)) &&
                 Patch(harmony, "Loans", "SettleCrewSale", prefix: nameof(AllowLoanDebit)) &&
-                Patch(harmony, "Loans", "Close", prefix: nameof(BeforeLoanClose), postfix: nameof(AfterLoanClose));
+                Patch(harmony, "Loans", "Close", prefix: nameof(BeforeLoanClose), postfix: nameof(AfterLoanClose)) &&
+                NativeLoanOrigination.Install(harmony);
+        }
+
+        // Separate declaring type gives this patch its own Harmony __state,
+        // unrelated to the native trade/cargo reconciliation hooks.
+        private static class NativeLoanOrigination
+        {
+            internal static bool Install(Harmony harmony)
+            {
+                try
+                {
+                    var method = AccessTools.Method(T("BulkTrade"), "Execute");
+                    var args = method?.GetParameters();
+                    if (args == null || args.Length != 3 || args[0].ParameterType != typeof(EconomyUI) ||
+                        !args[1].ParameterType.IsEnum || args[2].ParameterType != typeof(int) ||
+                        Convert.ToInt32(Enum.Parse(args[1].ParameterType, "Loan")) != TradeLoan)
+                        return false;
+                    harmony.Patch(method,
+                        prefix: new HarmonyMethod(typeof(NativeLoanOrigination), nameof(Before)) { priority = Priority.Last },
+                        postfix: new HarmonyMethod(typeof(NativeLoanOrigination), nameof(After)) { priority = Priority.First });
+                    return true;
+                }
+                catch (Exception e) { Fault("install native cargo origination", e); return false; }
+            }
+
+            private static bool Before(object __1, int __2, bool __runOriginal, out FinancedCargoSync.Origination __state)
+            {
+                __state = null;
+                var sync = FinancedCargoSync.Instance;
+                if (!__runOriginal || sync?.OwnerBound != true || Convert.ToInt32(__1) != TradeLoan) return true;
+                if (sync.TryBeginOrigination(__2, out __state)) return true;
+                Notify("Cargo finance is unavailable.");
+                return false;
+            }
+
+            private static void After(bool __runOriginal, FinancedCargoSync.Origination __state)
+            {
+                if (__runOriginal) __state?.Complete();
+            }
         }
 
         internal static bool NativeLoansReady
