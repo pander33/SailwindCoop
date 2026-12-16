@@ -72,7 +72,8 @@ namespace SailwindCoop.WorldServer
                     SendWageResult(sender, request, OfficeWagesReceipt.Busy);
                 return;
             }
-            if (!CanOrderWages(sender, debt) || !TryGetOfficeAuthority(sender, feature, out var authority))
+            if (debt.Day != Database.GameDay || !CanOrderWages(sender, debt) ||
+                !TryGetOfficeAuthority(sender, feature, out var authority))
             {
                 SendWageResult(sender, request, OfficeWagesReceipt.Refused);
                 return;
@@ -101,6 +102,7 @@ namespace SailwindCoop.WorldServer
                 order.Ticket != ticket) return;
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (nowMs >= order.ExpiresAt || ModCompat.PrimaryEconomyNetId != sender.NetId ||
+                order.Debt.Day != Database.GameDay ||
                 !_sessionsByNetId.TryGetValue(order.Actor.NetId, out var actor) || actor != order.Actor ||
                 !CanOrderWages(actor, order.Debt) || Receipts.TryGet(actor.PlayerId, order.ClientRequest, nowMs, out _) ||
                 basis == null || !order.Basis.SequenceEqual(basis) ||

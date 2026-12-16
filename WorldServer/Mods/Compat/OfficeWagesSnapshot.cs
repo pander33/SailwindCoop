@@ -40,16 +40,20 @@ namespace SailwindCoop.WorldServer
             if (regions?.Length != 1 || regions[0] <= 0 || oldFunds == null || newFunds == null ||
                 oldFunds.Length != newFunds.Length || oldFunds.Length % regions[0] != 0) return false;
             int row = oldFunds.Length / regions[0];
-            if (row <= debt.Currency) return false;
-            int debited = -1;
+            int[] routing = Ints(a, OfficeWagesReceipt.TreasuryRoutingField);
+            if (routing == null || routing.Length != 2 * houses.Length || row <= debt.Currency) return false;
+            int region = routing[2 * slot];
+            if (region < 0 || region >= regions[0] || routing[2 * slot + 1] != debt.Currency) return false;
+            int expectedIndex = region * row + debt.Currency;
             for (int i = 0; i < oldFunds.Length; i++)
             {
-                if (oldFunds[i] == newFunds[i]) continue;
-                if (debited != -1 || i % row != debt.Currency || oldFunds[i] < debt.Amount ||
-                    oldFunds[i] - debt.Amount != newFunds[i]) return false;
-                debited = i;
+                if (i == expectedIndex)
+                {
+                    if (oldFunds[i] < debt.Amount || oldFunds[i] - debt.Amount != newFunds[i]) return false;
+                }
+                else if (oldFunds[i] != newFunds[i]) return false;
             }
-            return debited >= 0 && UpdatedRecords(a, b, debt);
+            return UpdatedRecords(a, b, debt, houses, routing, region);
         }
 
         private static bool SameBytes(ArraySegment<byte> a, ArraySegment<byte> b)
@@ -69,7 +73,8 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private static bool UpdatedRecords(Dictionary<string, Field> a, Dictionary<string, Field> b, OfficeWagesRequest debt)
+        private static bool UpdatedRecords(Dictionary<string, Field> a, Dictionary<string, Field> b,
+            OfficeWagesRequest debt, int[] houses, int[] routing, int region)
         {
             var old = new int[Records.Length][];
             var next = new int[Records.Length][];
@@ -84,17 +89,27 @@ namespace SailwindCoop.WorldServer
             if (n > old[0].Length || old[0].Length - n > 1 ||
                 next[0][n] != debt.Day || next[1][n] != debt.House || next[2][n] != 3 ||
                 next[3][n] != debt.Currency || next[4][n] != -debt.Amount) return false;
-            // Native history appends WagesPaid (kind 3 never merges) and may prune one oldest
-            // entry in that region. The remaining records must be an unmodified subsequence.
-            int preserved = 0;
-            for (int r = 0; r < old[0].Length && preserved < n; r++)
+            // WagesPaid never merges. Native only prunes the oldest record in
+            // this region when its journal already has 40 entries.
+            int oldestInRegion = -1, entriesHere = 0;
+            for (int r = 0; r < old[0].Length; r++)
             {
-                int f = 0;
-                for (; f < Records.Length; f++)
-                    if (old[f][r] != next[f][preserved]) break;
-                if (f == Records.Length) preserved++;
+                int recordSlot = Array.IndexOf(houses, old[1][r]);
+                if (recordSlot < 0 || routing[2 * recordSlot] < 0) return false;
+                if (routing[2 * recordSlot] != region) continue;
+                if (oldestInRegion < 0) oldestInRegion = r;
+                entriesHere++;
             }
-            return preserved == n;
+            if (entriesHere > 40 || old[0].Length - n != (entriesHere == 40 ? 1 : 0)) return false;
+            int nextIndex = 0;
+            for (int r = 0; r < old[0].Length; r++)
+            {
+                if (entriesHere == 40 && r == oldestInRegion) continue;
+                for (int f = 0; f < Records.Length; f++)
+                    if (old[f][r] != next[f][nextIndex]) return false;
+                nextIndex++;
+            }
+            return nextIndex == n;
         }
 
         private static int[] Ints(Dictionary<string, Field> fields, string name) =>

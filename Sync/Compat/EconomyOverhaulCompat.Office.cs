@@ -109,9 +109,10 @@ namespace SailwindCoop.Sync
                 var office = _officeField.GetValue(state);
                 if (office == null) return Array.Empty<byte>();
                 int treasuryRegions = _officeTreasuryRegions != null ? (int)_officeTreasuryRegions.GetValue(office) : -1;
+                var wagesRouting = ReadOfficeWageRouting(office, treasuryRegions);
                 var w = new NetDataWriter();
                 w.Put(OfficeWireVersion);
-                w.Put(checked((byte)(_officeFields.Length + (treasuryRegions >= 0 ? 1 : 0))));
+                w.Put(checked((byte)(_officeFields.Length + (treasuryRegions >= 0 ? 1 : 0) + (wagesRouting != null ? 1 : 0))));
                 foreach (var f in _officeFields)
                 {
                     w.Put(f.Name);
@@ -143,6 +144,13 @@ namespace SailwindCoop.Sync
                     w.Put(KindInts);
                     w.Put(1);
                     w.Put(treasuryRegions);
+                }
+                if (wagesRouting != null)
+                {
+                    w.Put(OfficeWagesReceipt.TreasuryRoutingField);
+                    w.Put(KindInts);
+                    w.Put(wagesRouting.Length);
+                    foreach (int value in wagesRouting) w.Put(value);
                 }
                 return w.CopyData();
             }

@@ -297,6 +297,8 @@ try
     Method("Office", "Slot", I, I);
     Method("Office", "Coin", I, I);
     Method("Office", "Region", I, I);
+    Method("Pledges", "HouseRegion", I, I);
+    Method("game:UISoundPlayer", "PlayGoldSound", V);
     Check(eo.GetType(E + "Office")?.Properties.Any(p => p.Name == "Houses" && p.GetMethod?.IsStatic == true &&
         p.PropertyType.FullName == I + "[]" && !p.HasParameters) == true, "Office.Houses static getter");
     Method("Office", "Midnight", V, I);

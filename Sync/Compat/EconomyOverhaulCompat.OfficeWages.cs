@@ -11,13 +11,14 @@ namespace SailwindCoop.Sync
     {
         private static MethodInfo _officePayWages, _officeLive, _officeReadState, _officeSlot,
             _officeRegion, _officeCoin, _officeTreasuryAt, _officeHouse, _officeMidnight;
-        private static FieldInfo _officeWages, _officeOwedSince, _officeTreasury, _officeSaveBlocked;
+        private static FieldInfo _officeWages, _officeOwedSince, _officeTreasury, _officeSaveBlocked, _officeHouseSlots;
+        [ThreadStatic] private static bool _officeWagePreview;
         internal static bool OfficeWagesReady { get; private set; }
         internal static bool OfficeWagesTransactionReady => OfficeWagesReady && _normalizedOffice != null && _officeField != null &&
-            _officeMidnightHook && _officeMidnight != null;
+            _officeMidnightHook && _officeMidnight != null && _officeHouseSlots != null && _officeWageSoundHook;
         private static readonly MethodInfo CloneOffice = typeof(object).GetMethod("MemberwiseClone", BindingFlags.NonPublic | BindingFlags.Instance);
 
-        private static void ResolveOfficeWages()
+        private static void ResolveOfficeWages(Harmony harmony)
         {
             if (_assembly?.GetName().Version != new Version(1, 2, 4, 0)) return;
             try
@@ -46,14 +47,58 @@ namespace SailwindCoop.Sync
                 _officeWages = ArrayField("wages");
                 _officeOwedSince = ArrayField("owedSince");
                 _officeTreasury = ArrayField("treasury");
+                _officeHouseSlots = ArrayField("houses");
                 _officeSaveBlocked = Field("World", "SaveBlocked");
                 OfficeWagesReady = _officeWageHook && _officeSaveBlocked?.FieldType == typeof(bool) &&
                     _officeSaveBlocked.IsStatic && OfficesOn;
+                if (OfficeWagesReady)
+                {
+                    var gold = AccessTools.DeclaredMethod(typeof(UISoundPlayer), nameof(UISoundPlayer.PlayGoldSound), Type.EmptyTypes);
+                    if (gold != null && !gold.IsStatic && gold.ReturnType == typeof(void))
+                    {
+                        harmony.Patch(gold, prefix: Hook(nameof(GuardOfficePreviewSound)));
+                        _officeWageSoundHook = true;
+                    }
+                }
             }
             catch (Exception e) { Fault("office wages binding", e); }
         }
 
-        private static bool _officeWageHook, _officeMidnightHook;
+        private static bool _officeWageHook, _officeMidnightHook, _officeWageSoundHook;
+
+        private static bool GuardOfficePreviewSound() => !_officeWagePreview;
+
+        // The metadata is only from native Content.House / Office.Coin / TreasuryAt,
+        // never from a guest request. The server requires this exact routing table
+        // in the currently accepted snapshot before authorizing a debit.
+        private static int[] ReadOfficeWageRouting(object office, int regions)
+        {
+            if (!OfficeWagesTransactionReady || regions <= 0) return null;
+            try
+            {
+                if (!(_officeHouseSlots.GetValue(office) is int[] houses) || houses.Length == 0 || houses.Length > 1024 ||
+                    !(_officeTreasury.GetValue(office) is int[] treasury) || treasury.Length == 0 ||
+                    treasury.Length % regions != 0) return null;
+                int coins = treasury.Length / regions;
+                var route = new int[2 * houses.Length];
+                for (int i = 0; i < houses.Length; i++)
+                {
+                    route[2 * i] = route[2 * i + 1] = -1;
+                    if (houses[i] <= 0 || houses[i] > ushort.MaxValue) continue;
+                    object[] args = { houses[i] };
+                    int region = (int)_officeRegion.Invoke(null, args);
+                    if (region < 0 || region >= regions) continue;
+                    int coin = (int)_officeCoin.Invoke(null, args);
+                    if (coin < 0 || coin >= coins || coin >= EconomyStateMsg.MaxClassicFeeAccounts) continue;
+                    int index = (int)_officeTreasuryAt.Invoke(null, new object[] { treasury, region, coin });
+                    if (index != region * coins + coin) continue;
+                    route[2 * i] = region;
+                    route[2 * i + 1] = coin;
+                }
+                return route;
+            }
+            catch (Exception e) { Fault("read office treasury routing", e); return null; }
+        }
 
         private static bool GuardOfficeMidnight(int __0) => !IsClient && OfficeStateSync.Instance?.DeferOfficeMidnight(__0) != true;
 
@@ -139,6 +184,7 @@ namespace SailwindCoop.Sync
                     if (field.GetValue(original) is Array array) field.SetValue(staged, array.Clone());
                 _officeField.SetValue(state, staged);
                 _normalizedOffice.SetValue(null, staged);
+                _officeWagePreview = true;
                 if (!PayOfficeWages(request)) return false;
                 result = ReadOffice();
                 return result != null && result.Length > 0 && result.Length <= OfficeStateMsg.MaxBytes;
@@ -146,6 +192,7 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("prepare office wages", e); return false; }
             finally
             {
+                _officeWagePreview = false;
                 _officeField.SetValue(state, original);
                 _normalizedOffice.SetValue(null, normalized);
             }

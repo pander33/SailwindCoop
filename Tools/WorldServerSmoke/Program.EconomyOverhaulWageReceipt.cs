@@ -34,6 +34,17 @@ internal static partial class Program
             "Native proposer cannot change another clerk's debt");
         Assert(!OfficeWagesSnapshot.IsPayment(before, MakeOfficeWageSnapshot(true, 30, kind: 1), debt),
             "Office wage receipt must be the native wage history record");
+        Assert(!OfficeWagesSnapshot.IsPayment(before, MakeOfficeWageSnapshot(true, 80, foreignFunds: 30), debt),
+            "Identical currency in another regional treasury cannot fund this office");
+        Assert(!OfficeWagesSnapshot.IsPayment(MakeOfficeWageSnapshot(false, 80, routing: false),
+            MakeOfficeWageSnapshot(true, 30, routing: false), debt), "Legacy snapshots without a canonical region cannot settle receipts");
+        Assert(!OfficeWagesSnapshot.IsPayment(before, MakeOfficeWageSnapshot(true, 30, targetRegion: 0), debt),
+            "A proposal may not rewrite the canonical native routing table");
+        var history = Enumerable.Repeat(110, 40).Prepend(125).ToArray();
+        byte[] beforePrune = MakeOfficeWageSnapshot(false, 80, history: history);
+        Assert(OfficeWagesSnapshot.IsPayment(beforePrune, MakeOfficeWageSnapshot(true, 30, history: history, prune: 1), debt) &&
+            !OfficeWagesSnapshot.IsPayment(beforePrune, MakeOfficeWageSnapshot(true, 30, history: history, prune: 0), debt),
+            "Native history may only prune the oldest row of the region getting paid");
 
         static byte[] Hash(byte[] bytes)
         {
@@ -94,6 +105,7 @@ internal static partial class Program
             var replacement = Add(h, 53, replacementId, Guid.NewGuid());
             var outsider = Add(h, 54, outsidersId, Guid.NewGuid());
             h.Database.OwnedHouses[house] = crew;
+            h.Database.GameDay = debt.Day;
             h.ModCompat.SetPrimaryEconomyLeader(auth.NetId);
             SetOffice(h, auth, before);
             h.WriteEmbeddedCheckpoint(); // the accepted payment must be recovered from WAL alone.
@@ -126,6 +138,19 @@ internal static partial class Program
 
             SetOffice(h, replacement, before);
             ticket = Order(h, guest, request, replacement);
+            h.Database.GameDay++;
+            h.HandleAdminEnvelopeExternal(replacement, OfficeWagesReceipt.Proposal(ticket, Hash(before), after));
+            Assert(HasResult(guest.SessionId, request, OfficeWagesReceipt.Refused) &&
+                h.Database.LastOperationId == previous && Baseline(h).SequenceEqual(before),
+                "A correctly shaped native settlement cannot commit after canonical midnight");
+            wire.Sent.Clear();
+            guest.NextOfficeWagesRequestMs = 0;
+            h.HandleAdminEnvelopeExternal(guest, OfficeWagesReceipt.Request(request, debt));
+            Assert(wire.Sent.Count == 1 && HasResult(guest.SessionId, request, OfficeWagesReceipt.Refused),
+                "The old debt day cannot obtain another execution ticket");
+
+            h.Database.GameDay = debt.Day;
+            ticket = Order(h, guest, request, replacement);
             h.HandleAdminEnvelopeExternal(replacement, OfficeWagesReceipt.Proposal(ticket, Hash(before), after));
             Assert(HasResult(guest.SessionId, request, OfficeWagesReceipt.Settled) &&
                 HasResult(replacement.SessionId, ticket, OfficeWagesReceipt.Settled) &&
@@ -154,10 +179,11 @@ internal static partial class Program
         }
     }
 
-    private static byte[] MakeOfficeWageSnapshot(bool paid, int funds, int otherDebt = 40, int kind = 3)
+    private static byte[] MakeOfficeWageSnapshot(bool paid, int funds, int otherDebt = 40, int kind = 3,
+        int foreignFunds = 80, bool routing = true, int targetRegion = 1, int[] history = null, int prune = -1)
     {
         var w = new NetDataWriter();
-        w.Put((byte)1); w.Put((byte)11);
+        w.Put((byte)1); w.Put((byte)(routing ? 12 : 11));
         void Ints(string name, params int[] values)
         {
             w.Put(name); w.Put((byte)1); w.Put(values.Length);
@@ -165,15 +191,18 @@ internal static partial class Program
         }
         Ints("houses", 110, 125);
         Ints("upgrades", 1, 1);
-        Ints("treasury", 5, funds);
-        Ints("treasuryRegions", 1);
+        Ints("treasury", 5, foreignFunds, 5, funds);
+        Ints("treasuryRegions", 2);
+        if (routing) Ints(OfficeWagesReceipt.TreasuryRoutingField, targetRegion, 1, 0, 1);
         Ints("wages", paid ? 0 : 50, otherDebt);
         Ints("owedSince", paid ? 0 : 12, 15);
-        Ints("recDay", paid ? new[] { 18 } : Array.Empty<int>());
-        Ints("recHouse", paid ? new[] { 110 } : Array.Empty<int>());
-        Ints("recKind", paid ? new[] { kind } : Array.Empty<int>());
-        Ints("recCoin", paid ? new[] { 1 } : Array.Empty<int>());
-        Ints("recAmount", paid ? new[] { -50 } : Array.Empty<int>());
+        int[] oldHouses = (history ?? Array.Empty<int>()).Where((_, i) => i != prune).ToArray();
+        int[] Append(int[] old, int value) => paid ? old.Append(value).ToArray() : old;
+        Ints("recDay", Append(oldHouses.Select(_ => 15).ToArray(), 18));
+        Ints("recHouse", Append(oldHouses, 110));
+        Ints("recKind", Append(oldHouses.Select(_ => 4).ToArray(), kind));
+        Ints("recCoin", Append(oldHouses.Select(_ => 1).ToArray(), 1));
+        Ints("recAmount", Append(oldHouses.Select(_ => 10).ToArray(), -50));
         return w.CopyData();
     }
 }

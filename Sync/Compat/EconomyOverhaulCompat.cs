@@ -210,7 +210,7 @@ namespace SailwindCoop.Sync
             _offeredCounts = Field("Missions", "offered");   // 1.2.0
             _category = AccessTools.Method(T("Missions"), "Category");
             _state = Field("World", "State");
-            ResolveOfficeWages();
+            ResolveOfficeWages(harmony);
             _modifierType = T("MissionModifier");
             _missionStateType = T("MissionState");
             ResolveMissionHooks(T("Missions"), T("AcceptMissionPatch"));

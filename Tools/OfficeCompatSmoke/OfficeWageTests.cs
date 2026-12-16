@@ -210,6 +210,8 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private static int[] ReadOfficeWageRouting(object office, int regions) => null;
+
         internal static void ResumeOfficeMidnight(int day) => OfficeWageTests.ResumedMidnight = day;
 
         internal static bool TryStageOfficeWages(OfficeWagesRequest request, out byte[] basis, out byte[] candidate)

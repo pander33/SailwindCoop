@@ -8,6 +8,7 @@ namespace SailwindCoop.Net
     {
         internal const ModFeatures Feature = ModFeatures.EconomyOfficeReceipts124;
         internal const int DigestBytes = 32;
+        internal const string TreasuryRoutingField = "wageTreasuryRoutingV1";
         internal const byte Settled = 1, Refused = 2, Busy = 3;
 
         internal static WorldAdminEnvelopeMsg Request(Guid id, OfficeWagesRequest debt) =>
