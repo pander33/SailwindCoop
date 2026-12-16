@@ -14,15 +14,20 @@ namespace SailwindCoop.Sync
             if (ItemOperationCapture.Absorb()) return;
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
-            if (item == null) return;
+            if (item == null || PaidCartNativeHooks.InProgress(item)) return;
             if (item is ShipItemOar pickupOar) RecordRemoteOarAmount(pickupOar, -1f);
             if (item is ShipItemCompass pickupCompass) ItemComponents.ClearRemoteCompassState(pickupCompass);
             if (item is ShipItemTotem pickupTotem) { pickupTotem.amount = 0f; ItemComponents.ApplyRemoteTotemCharge(pickupTotem, 0f); }
             CancelPendingDynamic(item);
             _droppedBeforeBind.Remove(item);
             if (pointer != null && pointer.GetHeldItem() == item) InstrumentPickedUp(item);
-            if (SessionGateway.IsBubbleLeader(_net) && _pendingCrateRequests.Count != 0)
-                CancelCrateRequest(InstanceIdOf(item));
+            int pickedId = InstanceIdOf(item);
+            _pendingBootstrapMemberships.Remove(pickedId);
+            if (SessionGateway.IsBubbleLeader(_net))
+            {
+                CancelCrateRequest(pickedId);
+                _pendingCargoRequests.Remove(pickedId);
+            }
             if (!SessionGateway.IsBubbleMember(_net)) return;
             if (pointer != null) _gp = pointer;   // HeldItem() reads _gp
             RefreshItems(force: true);
@@ -79,7 +84,7 @@ namespace SailwindCoop.Sync
             if (ItemOperationCapture.Absorb()) return;
             if (!IsConnectedSession) return;
             var item = pickup as ShipItem;
-            if (item == null) return;
+            if (item == null || PaidCartNativeHooks.InProgress(item)) return;
             bool isMember = SessionGateway.IsBubbleMember(_net);
             if (isMember && IsGuestOnlyPrefab(PrefabIndexOf(item))) return;
             if (_pendingHeldItem == item) _pendingHeldItem = null;
@@ -249,6 +254,11 @@ namespace SailwindCoop.Sync
             uint actor = SessionGateway.SenderNetId(_net, fromPeer);
             if (actor == 0 || (SessionGateway.IsDedicatedPlaying && actor == SessionGateway.LocalNetId(_net)) ||
                 (!SessionGateway.IsDedicatedPlaying && !_net.CanPeerExchangeItems(fromPeer))) return;
+            ApplyAcceptedItemRequest(msg, fromPeer, actor);
+        }
+
+        private void ApplyAcceptedItemRequest(ItemRequestMsg msg, LiteNetLib.NetPeer fromPeer, uint actor, bool replayOrdered = false)
+        {
             // Ready-ping (InstanceId == 0): a client finished loading and asks for the full item set so
             // it can match/remap its own copies to host ids. Reply with a SpawnObject for every item.
             if (msg.InstanceId == 0)
@@ -304,11 +314,33 @@ namespace SailwindCoop.Sync
                 return;
 
             bool continuous = pose || msg.Action == ItemAction.AltHeld;
-            if (pose ? !e.Requests.AcceptPose(actor, msg.RequestId, msg.Tick) :
-                !e.Requests.Accept(actor, msg.RequestId, continuous))
+            if (!replayOrdered && (pose ? !e.Requests.AcceptPose(actor, msg.RequestId, msg.Tick) :
+                !e.Requests.Accept(actor, msg.RequestId, continuous)))
             {
                 if (pose) ReceiveHistoricalHeldPose(e, msg, actor);
                 return;
+            }
+            if (!replayOrdered && _pendingCargoRequests.TryGetValue(e.InstanceId, out var waiting) &&
+                waiting.Actor == actor)
+            {
+                if (continuous) return;
+                if (msg.Action == ItemAction.Pickup || msg.Action == ItemAction.Drop)
+                {
+                    waiting.Companions.TryQueue(msg);
+                    return;
+                }
+            }
+            if (msg.Action == ItemAction.Cargo)
+            {
+                BeginCargoRequest(e, msg, actor, fromPeer);
+                return; // no holder, revision, or sender acknowledgement until membership is confirmed
+            }
+            if (msg.Action == ItemAction.Pickup || msg.Action == ItemAction.Drop ||
+                msg.Action == ItemAction.Crate || msg.Action == ItemAction.Inventory ||
+                msg.Action == ItemAction.LampHook || consume)
+            {
+                _pendingCargoRequests.Remove(e.InstanceId);
+                _pendingBootstrapMemberships.Remove(e.InstanceId);
             }
             if (!pose) CancelPendingDynamic(e.Item);
             if (msg.Action == ItemAction.Crate || msg.Action == ItemAction.Pickup || consume)
@@ -432,43 +464,6 @@ namespace SailwindCoop.Sync
                     Remember("in unseal crate #" + (ce != null ? ce.Index.ToString() : "?") + " actor=" + actor);
                 }
                 else Remember("reject unseal id=" + msg.InstanceId);
-                return;
-            }
-
-            if (msg.Action == ItemAction.Cargo)
-            {
-                // Client loaded/unloaded a port carrier with its OWN wallet (vanilla ran locally). Mirror
-                // only the physical membership on the host's copy (no wallet) and broadcast the new state.
-                var ge = HostLookup(msg.InstanceId, msg.PrefabIndex);
-                if (ge != null && ge.Item != null)
-                {
-                    ApplyCargoMembership(ge.Item, msg.CargoPort);
-                    if (msg.CargoPort >= 0)
-                    {
-                        SetHolder(ge, 0);   // stored item is held by nobody
-                        _localHeld.Remove(ge.Item);
-                        RestoreHiddenVisualsOnly(ge.Item);
-                    }
-                    else
-                    {
-                        // Выгрузка. Ваниль зовёт PickUpItem ВНУТРИ WithdrawItem, поэтому Pickup приходит
-                        // РАНЬШЕ этого Cargo-запроса — ждать его нельзя, он уже обработан. Cargo-запрос сам
-                        // несёт позу руки (PrepareLocalWithdrawPickup), применяем её сразу: иначе предмет
-                        // «проявляется» на месте старой парковки в телеге (для перевезённого груза — порт
-                        // погрузки, за километры) и висит там до первого Pose.
-                        SetHolder(ge, actor);
-                        _localHeld[ge.Item] = actor;
-                        EnterRemoteHeldVisual(ge.Item, "host cargo out #" + ge.Index);
-                        ApplyWirePose(ge.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
-                                      FoldableState.Capture(ge.Item), ge.Item.health, ge.Item.sold, ge.Item.nailed, held: true);
-                    }
-                    var cargoState = BuildState(ge, _net.Clock.ServerTick);
-                    RecordHostSentPose(ge, cargoState, clearDeferredFar: true);
-                    ge.WasActive = false;
-                    SessionGateway.Send(_net, cargoState, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                    Remember("in cargo #" + ge.Index + "->" + msg.CargoPort + " actor=" + actor);
-                }
-                else Remember("reject cargo id=" + msg.InstanceId);
                 return;
             }
 
@@ -998,6 +993,7 @@ namespace SailwindCoop.Sync
             VittlesCompat.ForgetActor(actorNetId);
             BetterStovesCompat.ForgetActor(actorNetId);
             DiscardCargoPreparationsForActor(actorNetId);
+            ForgetCargoActor(actorNetId);
             _crateRequestScratch.Clear();
             foreach (var pair in _pendingCrateRequests)
                 if (pair.Value.Actor == actorNetId) _crateRequestScratch.Add(pair.Key);
@@ -1276,6 +1272,11 @@ namespace SailwindCoop.Sync
                 state.PoseTick = long.MinValue;
             }
             ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
+            // Do not leak a half-applied native attempt into ambient/semantic
+            // snapshots. The correlated success removes the operation first.
+            if (personalSlot < 0 && _pendingCargoRequests.TryGetValue(e.InstanceId, out var pendingCargo) &&
+                ReferenceEquals(pendingCargo.Entry, e) && ReferenceEquals(pendingCargo.Item, e.Item))
+                cargoPort = pendingCargo.OriginalPort;
             uint holder = e.HolderNetId != 0 ? e.HolderNetId
                 : ((LocalHand(e.Item) || personalSlot >= 0) ? SessionGateway.LocalNetId(_net) : 0);
             int inventorySlot = personalSlot >= 0 ? personalSlot : e.InventorySlot;

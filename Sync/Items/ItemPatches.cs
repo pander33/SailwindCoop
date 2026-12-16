@@ -53,11 +53,13 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "ShowInventory", new[] { typeof(CrateInventory) }, prefixName: nameof(PreShowInventory));
             TryPatch(harmony, hooks, typeof(CrateInventoryUI), "RefreshButtons", Type.EmptyTypes,
                 prefixName: nameof(PreRefreshCrateButtons), postfixName: nameof(PostRefreshCrateButtons));
-            // Cargo load/unload uses each player's OWN wallet (local money) → vanilla runs locally; we only
-            // mirror the resulting membership (like crates). Postfix on insert; withdraw captures the item
-            // in a prefix (it isn't an argument) and forwards it in the postfix.
-            TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCargoInsert));
-            TryPatch(harmony, hooks, typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefixName: nameof(PreCargoWithdraw), postfixName: nameof(PostCargoWithdraw));
+            // Confirm native placement before charging the native local fee. If
+            // this game build's entry shape is not recognised, preserve the
+            // established membership hooks without inventing a fee.
+            if (!PaidCartNativeHooks.Install(harmony, hooks, withdraw: false))
+                TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCargoInsert));
+            if (!PaidCartNativeHooks.Install(harmony, hooks, withdraw: true))
+                TryPatch(harmony, hooks, typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefixName: nameof(PreCargoWithdraw), postfixName: nameof(PostCargoWithdraw));
             CargoAgeDayPatchInstalled = TryPatch(harmony, hooks, typeof(CargoCarrier), "RegisterDayPassed",
                 Type.EmptyTypes, prefixName: nameof(PreCargoStorageDay));
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostInventoryInsert));

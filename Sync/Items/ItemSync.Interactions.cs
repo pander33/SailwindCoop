@@ -268,15 +268,18 @@ namespace SailwindCoop.Sync
         /// Mirror a cargo-storage membership change without replaying the local wallet.
         /// </summary>
         private void ApplyCargoMembership(ShipItem item, int port) => TryApplyCargoMembership(item, port);
-        private ItemApplyStatus TryApplyCargoMembership(ShipItem item, int port, bool projectAge = true)
+        private ItemApplyStatus TryApplyCargoMembership(ShipItem item, int port, bool projectAge = true, bool reportFault = true)
         {
             if (item == null) return ItemApplyStatus.Pending;
             var carriers = CargoCarrier.carriers;
             var target = port >= 0 && carriers != null && port < carriers.Length ? carriers[port] : null;
             var result = _cargoMembership.Apply(item,
                 () => ItemComponents.Read<CargoCarrier>(item, "currentCargoCarrier") == target &&
-                    CargoListsMatch(item, target) && (port < 0 || (target != null && target.cargo.Contains(item))),
-                () => item.itemRigidbodyC != null && (port < 0 || (target != null && target.cargo != null)),
+                    CargoListsMatch(item, target) && (port < 0
+                        ? item.itemRigidbodyC?.GetCurrentInventorySlot()?.GetComponent<CargoCarrier>() == null
+                        : target != null && target.cargo != null && target.cargo.Contains(item)),
+                () => item.itemRigidbodyC?.GetBody() != null && item.GetComponent<Collider>() != null &&
+                    (port < 0 || (target != null && target.cargo != null)),
                 () => {
                     ApplyingCargo = true;
                     try
@@ -284,7 +287,7 @@ namespace SailwindCoop.Sync
                         int current = CargoPortOf(item);
                         if (carriers != null)
                             foreach (var carrier in carriers)
-                                if (carrier != null && carrier != target) carrier.cargo.Remove(item);
+                                if (carrier != null && carrier != target) carrier.cargo?.Remove(item);
                         if (current >= 0 && current != port || (port < 0 && item.itemRigidbodyC.GetCurrentInventorySlot() != null &&
                             item.itemRigidbodyC.GetCurrentInventorySlot().GetComponent<CargoCarrier>() != null))
                         {
@@ -299,7 +302,9 @@ namespace SailwindCoop.Sync
                         }
                     }
                     finally { ApplyingCargo = false; }
-                }, error => Plugin.Logger.LogWarning("[ItemSync] ApplyCargoMembership id=" + InstanceIdOf(item) + " port=" + port + ": " + error));
+                }, error => {
+                    if (reportFault) Plugin.Logger.LogWarning("[ItemSync] ApplyCargoMembership id=" + InstanceIdOf(item) + " port=" + port + ": " + error);
+                });
             if (projectAge && result == ItemApplyStatus.Applied) ApplyAuthoritativeCargoAge(item);
             return result;
         }
@@ -504,6 +509,8 @@ namespace SailwindCoop.Sync
             }
             bool isMember = SessionGateway.IsBubbleMember(_net);
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
+            _pendingBootstrapMemberships.Remove(e.InstanceId);
+            _pendingCargoRequests.Remove(e.InstanceId);
             int port = CargoPortOf(item);
             InvalidateAuthoritativeCargoAgeOnLocalMove(e);
             if (port >= 0)

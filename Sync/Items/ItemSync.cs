@@ -1619,8 +1619,13 @@ namespace SailwindCoop.Sync
             TickOperations(dt);
             TickPuppetsAwaitingStart();
 
-            if (!isLeader) return;
+            if (!isLeader)
+            {
+                _pendingCargoRequests.Clear();
+                return;
+            }
             FlushDeferredManifests();
+            RetryCargoRequests();
             RetryCrateRequests();
             SendCancelledCrateResults();
             ProcessPendingDynamic();
@@ -2837,6 +2842,9 @@ namespace SailwindCoop.Sync
             _nextPendingStateRetry = 0f;
             _crateMembership.Clear();
             _pendingCrateRequests.Clear();
+            _pendingCargoRequests.Clear();
+            _cargoRequestScratch.Clear();
+            _nextCargoRetry = _nextCargoRejectLog = 0f;
             _cancelledCrateRequests.Clear();
             _crateRequestScratch.Clear();
             _crateScan.Clear();

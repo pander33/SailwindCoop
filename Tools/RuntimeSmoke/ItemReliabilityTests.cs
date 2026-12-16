@@ -11,6 +11,60 @@ internal static class ItemReliabilityTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("ordinary cargo keeps the sender pending until a delayed cart can load", () => {
+            var order = new ItemRequestOrder();
+            var ack = new ItemStateGate();
+            ack.Begin(51);
+            var membership = new ItemMembership<object>();
+            var cargo = new object();
+            bool carrierReady = false, inCart = false;
+            int nativeCalls = 0;
+            ItemApplyStatus Apply() => membership.Apply(cargo, () => inCart, () => carrierReady,
+                () => { nativeCalls++; inCart = true; }, _ => throw new Exception("unexpected native fault"));
+            Assert(order.Accept(7, 51, false) && !order.Accept(7, 51, false), "duplicate request restarted pending cargo");
+            var status = Apply();
+            Assert(status == ItemApplyStatus.Pending && nativeCalls == 0 &&
+                ItemCargoMembershipPolicy.Decide(true, false, status) == CargoMembershipRetryDecision.Retry &&
+                ack.Pending, "a missing cart must not apply or acknowledge the placement");
+            Assert(!ack.Receive(2, 20, 7, 50, 7, out _, out _), "old host state must not acknowledge pending cargo");
+            carrierReady = true;
+            status = Apply();
+            Assert(ItemCargoMembershipPolicy.Decide(true, false, status) == CargoMembershipRetryDecision.Confirm &&
+                inCart && nativeCalls == 1 && ack.Receive(3, 21, 7, 51, 7, out _, out _) && !ack.Pending,
+                "cart readiness completes the original item and acknowledgement");
+            Assert(Apply() == ItemApplyStatus.Applied && nativeCalls == 1, "same state cannot load the item twice");
+        });
+        test("cart companion movement waits for confirmation and replays in accepted order once", () => {
+            var pending = new OrderedCargoCompanions<string>();
+            var observed = new List<string>();
+            Assert(pending.TryQueue("pickup") && pending.TryQueue("drop") && observed.Count == 0,
+                "move cannot hide the pre-confirmation carrier state");
+            pending.Complete(true, observed.Add);
+            pending.Complete(true, observed.Add);
+            Assert(observed.SequenceEqual(new[]{"pickup","drop"}), "companions were reordered or applied twice");
+            var rejected = new OrderedCargoCompanions<string>();
+            rejected.TryQueue("late pickup");
+            rejected.Complete(false, observed.Add);
+            Assert(observed.Count == 2 && rejected.Last == "late pickup",
+                "a refused cart must reconcile the latest request without replaying motion");
+        });
+        test("the captured native cart fee charges only after the actual item placement", () => {
+            int[] wallet = { 24, 44 };
+            var failed = new LocalCargoFee();
+            Assert(failed.Stage(wallet[1], 40, 4) && wallet[1] == 44, "the native early debit must be staged, not paid");
+            Assert(!failed.Finish(false, true, wallet, 1) && wallet[1] == 44, "failed placement charged");
+            var success = new LocalCargoFee();
+            Assert(success.Stage(wallet[1], 40, 4) && success.Finish(true, true, wallet, 1) &&
+                !success.Finish(true, true, wallet, 1) && wallet[1] == 40, "confirmed load charged once");
+            var stale = new LocalCargoFee();
+            Assert(stale.Stage(40, 35, 5) && !stale.Finish(true, false, wallet, 1) && wallet[1] == 40,
+                "a switched wallet must not be charged");
+            var changed = new LocalCargoFee();
+            Assert(!changed.Stage(40, 30, 5) && !changed.Finish(true, true, wallet, 1) && wallet[1] == 40,
+                "a native charge mismatching the exact quote must never reach wallet");
+            var free = new LocalCargoFee();
+            Assert(free.Finish(true, true, wallet, 1) && wallet[1] == 40, "zero fee must still confirm");
+        });
         test("food ageing is sent by visible steps and at the marks the game reads", () => {
             // One frame of spoiling is not a change; a whole life of it is about a hundred.
             int sends = 0; float sent = 0f;
@@ -251,6 +305,7 @@ internal static class ItemReliabilityTests
         test("production T11 snapshot binding membership commit preflight and disconnect paths are wired", VerifyProductionPaths);
         test("production hatchet waits for authoritative consumption and rejects duplicate conversion sources", VerifyHatchetPath);
         test("crate mutations wait for item and crate bodies on both network paths", VerifyCrateReadiness);
+        test("compiled cargo hooks use the actual native debit and a separate rejection notice", VerifyPaidCartHooks);
         test("superseded crate request can acknowledge a newer host state to its original guest", VerifyCancelledCrateRequest);
         test("save recovery hooks the iterator and guards both join paths", VerifySaveRecovery);
         test("guest world promotion follows load verification and sealed crate setup rolls back on failure", VerifyStagedCommits);
@@ -321,12 +376,51 @@ internal static class ItemReliabilityTests
                 "new crate item is applied before readiness or leaks from abandoned operation");
         }
     }
+    private static void VerifyPaidCartHooks()
+    {
+        string game = Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
+            .Cast<AssemblyMetadataAttribute>().First(x => x.Key == "GameDir").Value;
+        using (var vanilla = AssemblyDefinition.ReadAssembly(Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll")))
+        using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
+        {
+            var carrier = vanilla.MainModule.GetType("CargoCarrier");
+            foreach (string method in new[] { "InsertItem", "WithdrawItem" })
+            {
+                var instr = Method(carrier, method).Body.Instructions.ToList();
+                var sites = Enumerable.Range(8, instr.Count - 8).Where(i =>
+                    instr[i].OpCode == Mono.Cecil.Cil.OpCodes.Stind_I4 &&
+                    instr[i-1].OpCode == Mono.Cecil.Cil.OpCodes.Sub &&
+                    instr[i-3].OpCode == Mono.Cecil.Cil.OpCodes.Ldind_I4 &&
+                    instr[i-4].OpCode == Mono.Cecil.Cil.OpCodes.Dup &&
+                    instr[i-5].OpCode == Mono.Cecil.Cil.OpCodes.Ldelema &&
+                    instr[i-6].Operand is FieldReference cart && cart.FullName == "Currency CargoCarrier::currency" &&
+                    instr[i-7].OpCode == Mono.Cecil.Cil.OpCodes.Ldarg_0 &&
+                    instr[i-8].Operand is FieldReference fund && fund.FullName == "System.Int32[] PlayerGold::currency").ToArray();
+                Assert(sites.Length == 1, method + " no longer matches the supported native wallet debit site");
+                Assert(Calls(Method(carrier, method), "LogTransaction") && Calls(Method(carrier, method), "PlayNotif"),
+                    method + " lacks the paired native accounting effect");
+            }
+
+            var hooks = plugin.MainModule.GetType("SailwindCoop.Sync.PaidCartNativeHooks");
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            Assert(Calls(Method(hooks, "End"), "Placed") && Calls(Method(hooks, "End"), "Finish") &&
+                Calls(Method(hooks, "End"), "OnLocalCargo"), "native fee finalizer no longer waits for physical verification");
+            Assert(Calls(Method(items, "ApplyAcceptedItemRequest"), "BeginCargoRequest") &&
+                Calls(Method(items, "ApplyAcceptedItemRequest"), "TryQueue") &&
+                Calls(Method(items, "AdvanceCargoRequest"), "TryApplyCargoMembership") &&
+                Calls(Method(items, "AdvanceCargoRequest"), "PublishCargoRequest") &&
+                Calls(Method(items, "RejectCargoRequest"), "NotifyActor"),
+                "ordinary cargo is no longer wired through bounded retry, ordered companions, and distinct failure notice");
+        }
+    }
+
     private static void VerifyCancelledCrateRequest()
     {
         using (var plugin = AssemblyDefinition.ReadAssembly(PluginPath()))
         {
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
-            Assert(Calls(Method(items, "OnItemRequest"), "CancelCrateRequest") &&
+            Assert(Calls(Method(items, "OnItemRequest"), "ApplyAcceptedItemRequest") &&
+                Calls(Method(items, "ApplyAcceptedItemRequest"), "CancelCrateRequest") &&
                 Calls(Method(items, "NotifyPickup"), "CancelCrateRequest") &&
                 Calls(Method(items, "Tick"), "SendCancelledCrateResults") &&
                 Calls(Method(items, "SendCancelledCrateResults"), "Send"), "cancelled request has no reply path");

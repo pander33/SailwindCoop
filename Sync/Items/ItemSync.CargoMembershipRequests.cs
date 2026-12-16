@@ -1,0 +1,182 @@
+using System.Collections.Generic;
+using LiteNetLib;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ItemSync
+    {
+        private sealed class PendingCargoRequest
+        {
+            internal ItemEntry Entry;
+            internal ShipItem Item;
+            internal ItemRequestMsg Message;
+            internal uint Actor, Bubble, Epoch;
+            internal NetPeer Peer;
+            internal int OriginalPort;
+            internal float Deadline;
+            internal readonly OrderedCargoCompanions<ItemRequestMsg> Companions = new OrderedCargoCompanions<ItemRequestMsg>();
+        }
+
+        private readonly Dictionary<int, PendingCargoRequest> _pendingCargoRequests = new Dictionary<int, PendingCargoRequest>();
+        private readonly List<int> _cargoRequestScratch = new List<int>();
+        private float _nextCargoRetry;
+        private float _nextCargoRejectLog;
+
+        private void BeginCargoRequest(ItemEntry entry, ItemRequestMsg request, uint actor, NetPeer peer)
+        {
+            var auth = SessionGateway.IsDedicatedPlaying ? Runtime.CoopBehaviour.Instance?.Authority : null;
+            var pending = new PendingCargoRequest
+            {
+                Entry = entry, Item = entry.Item, Message = request, Actor = actor, Peer = peer,
+                Bubble = auth?.ActiveBubbleId ?? 0, Epoch = auth?.ActiveBubbleEpoch ?? 0,
+                OriginalPort = CargoPortOf(entry.Item), Deadline = Time.unscaledTime + ItemCargoMembershipPolicy.RequestLifetime
+            };
+            // Keep the accepted operation immutable across reliable duplicates.
+            // Zero-request old peers still get one outstanding request per item.
+            if (_pendingCargoRequests.TryGetValue(entry.InstanceId, out var previous) &&
+                previous.Actor == actor && request.RequestId == previous.Message.RequestId &&
+                request.CargoPort == previous.Message.CargoPort) return;
+            _pendingCargoRequests.Remove(entry.InstanceId);
+            if (!ItemCargoMembershipPolicy.ValidPort(request.CargoPort))
+            {
+                RejectCargoRequest(pending, "invalid carrier");
+                return;
+            }
+            if (_pendingCargoRequests.Count >= ItemCargoMembershipPolicy.MaxPending)
+            {
+                RejectCargoRequest(pending, "retry queue full");
+                return;
+            }
+            CancelCrateRequest(entry.InstanceId);
+            if (AdvanceCargoRequest(pending, Time.unscaledTime, freshEnvelope: true))
+                _pendingCargoRequests[entry.InstanceId] = pending;
+        }
+
+        private bool AdvanceCargoRequest(PendingCargoRequest pending, float now, bool freshEnvelope = false)
+        {
+            var entry = pending.Entry;
+            if (!_byInstanceId.TryGetValue(entry.InstanceId, out var live) || !ReferenceEquals(live, entry) ||
+                !ReferenceEquals(entry.Item, pending.Item) || !IsCurrentItemEntry(entry) ||
+                LocalHand(entry.Item) || entry.InventorySlot >= 0 ||
+                (entry.HolderNetId != 0 && entry.HolderNetId != pending.Actor) ||
+                !freshEnvelope && !CargoRequestActorCurrent(pending)) return false;
+
+            // Do not run physical mutation after the sender's request has aged out.
+            bool expired = now >= pending.Deadline || pending.Companions.Overflowed;
+            ItemApplyStatus status = expired ? ItemApplyStatus.Pending :
+                TryApplyCargoMembership(entry.Item, pending.Message.CargoPort, reportFault: false);
+            var outcome = ItemCargoMembershipPolicy.Decide(true, expired, status);
+            if (outcome == CargoMembershipRetryDecision.Retry)
+            {
+                // A native call can throw after touching carrier lists. Restore
+                // the last committed placement before it can leak into snapshots.
+                if (status == ItemApplyStatus.Fault)
+                    TryApplyCargoMembership(entry.Item, pending.OriginalPort, reportFault: false);
+                return true;
+            }
+            _pendingCargoRequests.Remove(entry.InstanceId);
+            if (outcome == CargoMembershipRetryDecision.Confirm)
+            {
+                PublishCargoRequest(pending);
+                pending.Companions.Complete(true, next => ApplyAcceptedItemRequest(next, pending.Peer, pending.Actor, replayOrdered: true));
+            }
+            else RejectCargoRequest(pending, pending.Companions.Overflowed ? "too many queued item moves" : "carrier did not become ready");
+            return false;
+        }
+
+        private bool CargoRequestActorCurrent(PendingCargoRequest pending)
+        {
+            if (SessionGateway.IsDedicatedPlaying)
+            {
+                var coop = Runtime.CoopBehaviour.Instance;
+                var auth = coop?.Authority;
+                return auth != null && pending.Bubble != 0 && auth.ActiveBubbleId == pending.Bubble &&
+                    auth.ActiveBubbleEpoch == pending.Epoch && coop.Dedicated.Bubbles.HasMember(pending.Actor);
+            }
+            return pending.Bubble == 0 && pending.Peer?.ConnectionState == ConnectionState.Connected &&
+                _net.CanPeerExchangeItems(pending.Peer) && _net.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
+        }
+
+        private void RetryCargoRequests()
+        {
+            float now = Time.unscaledTime;
+            if (_pendingCargoRequests.Count == 0 || now < _nextCargoRetry) return;
+            _nextCargoRetry = now + ItemCargoMembershipPolicy.RetryInterval;
+            _cargoRequestScratch.AddRange(_pendingCargoRequests.Keys);
+            foreach (int id in _cargoRequestScratch)
+                if (_pendingCargoRequests.TryGetValue(id, out var pending) && !AdvanceCargoRequest(pending, now))
+                    _pendingCargoRequests.Remove(id);
+            _cargoRequestScratch.Clear();
+        }
+
+        private void ForgetCargoActor(uint actor)
+        {
+            foreach (var pair in _pendingCargoRequests)
+                if (pair.Value.Actor == actor) _cargoRequestScratch.Add(pair.Key);
+            foreach (int id in _cargoRequestScratch) _pendingCargoRequests.Remove(id);
+            _cargoRequestScratch.Clear();
+        }
+
+        private void PublishCargoRequest(PendingCargoRequest pending)
+        {
+            var entry = pending.Entry;
+            var msg = pending.Message;
+            _pendingBootstrapMemberships.Remove(entry.InstanceId);
+            CancelPendingDynamic(entry.Item);
+            ClearClientHeldPose(entry);
+            if (msg.RequestId != 0 && (entry.AckRequester != pending.Actor ||
+                unchecked((int)(msg.RequestId - entry.AckRequest)) >= 0))
+            {
+                entry.AckRequester = pending.Actor;
+                entry.AckRequest = msg.RequestId;
+            }
+            if (msg.CargoPort >= 0)
+            {
+                SetHolder(entry, 0);
+                _localHeld.Remove(entry.Item);
+                RestoreHiddenVisualsOnly(entry.Item);
+            }
+            else
+            {
+                SetHolder(entry, pending.Actor);
+                _localHeld[entry.Item] = pending.Actor;
+                EnterRemoteHeldVisual(entry.Item, "host cargo out #" + entry.Index);
+                ApplyWirePose(entry.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                    FoldableState.Capture(entry.Item), entry.Item.health, entry.Item.sold, entry.Item.nailed, held: true);
+            }
+            var state = BuildState(entry, _net.Clock.ServerTick);
+            RecordHostSentPose(entry, state, clearDeferredFar: true);
+            entry.WasActive = false;
+            SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
+            Remember("in cargo #" + entry.Index + "->" + msg.CargoPort + " actor=" + pending.Actor);
+        }
+
+        private void RejectCargoRequest(PendingCargoRequest pending, string reason)
+        {
+            if (Time.unscaledTime >= _nextCargoRejectLog)
+            {
+                _nextCargoRejectLog = Time.unscaledTime + 2f;
+                Plugin.Logger.LogWarning("[ItemSync] Cargo request not completed: " + reason + ".");
+            }
+            SessionGateway.NotifyActor(_net, pending.Actor, new GameplayNoticeMsg
+            {
+                Kind = GameplayNoticeKind.ActionUnavailable, ActorNetId = pending.Actor,
+                Detail = "Cargo movement was declined: " + reason + ". Check your cart and wallet."
+            }, DeliveryMethod.ReliableOrdered);
+            var entry = pending.Entry;
+            // Only replay the unchanged authoritative state, never acknowledge a
+            // half-applied mutation. The ordinary gate timeout handles that case.
+            var lastRequest = pending.Companions.Last ?? pending.Message;
+            pending.Companions.Complete(false, null);
+            if (lastRequest.RequestId == 0 || _pendingBootstrapMemberships.TryGet(entry.InstanceId, out _) ||
+                CargoPortOf(entry.Item) != pending.OriginalPort ||
+                TryApplyCargoMembership(entry.Item, pending.OriginalPort, reportFault: false) != ItemApplyStatus.Applied) return;
+            var state = BuildState(entry, _net.Clock.ServerTick);
+            state.Requester = pending.Actor;
+            state.RequestId = lastRequest.RequestId;
+            SessionGateway.Send(_net, pending.Peer, state, DeliveryMethod.ReliableOrdered);
+        }
+    }
+}
