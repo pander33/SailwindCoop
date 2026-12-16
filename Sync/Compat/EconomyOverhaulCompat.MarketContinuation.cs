@@ -45,6 +45,9 @@ namespace SailwindCoop.Sync
             _marketSettingsChanged = true;
         }
 
+        internal static void ReportMarketSettingsChange() =>
+            Notify("Economy Overhaul settings changed. Restore the original settings and reconnect to resume shared markets.");
+
         internal static bool BoundMarketSettingsReady =>
             !_marketSettingsChanged && !string.IsNullOrEmpty(_boundMarketSettings) && NativeMarketContinuationReady;
 
@@ -85,7 +88,14 @@ namespace SailwindCoop.Sync
             // Cycle's own guard does not stop EO's elapsed timer from stepping.
             // Pause the native production clock too, until the elected peer
             // has the persisted clocks and corresponding stock.
-            _nativeContinuationHooks = Patch(harmony, "Economy", "AdvanceMarket", prefix: nameof(SkipWhenMirrored));
+            _nativeContinuationHooks = Patch(harmony, "Economy", "AdvanceMarket", prefix: nameof(GuardMarketAdvance));
+        }
+
+        private static bool GuardMarketAdvance(IslandMarket __0)
+        {
+            if (!SkipWhenMirrored()) return false;
+            var sync = MarketSync.Instance;
+            return sync == null || sync.CanAdvanceLiveMarket(__0);
         }
 
         internal static EoMarketContinuation ReadMarketContinuation()

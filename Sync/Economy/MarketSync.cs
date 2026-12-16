@@ -246,7 +246,16 @@ namespace SailwindCoop.Sync
                 if (_retryFx) ApplyHostFx();
                 RestoreGrantedPressure();
                 TryApplyNativeMarketContinuation();
-                if (PauseNativeMarketProgress) return;
+                if (PauseNativeMarketProgress)
+                {
+                    if (!_marketSettingsReported && !EconomyOverhaulCompat.BoundMarketSettingsReady &&
+                        SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
+                    {
+                        _marketSettingsReported = true;
+                        EconomyOverhaulCompat.ReportMarketSettingsChange();
+                    }
+                    return;
+                }
                 double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
                 int dedFxDay;
                 MarketEvent[] dedEvents;
@@ -265,6 +274,11 @@ namespace SailwindCoop.Sync
                     dedEvents = EconomyOverhaulCompat.ReadDemand(out dedDemandView);
                 }
                 var dedMarkets = Markets();
+                if (!vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
+                {
+                    foreach (var known in _hostPorts.Keys)
+                        if (!IsLiveStock(known, Market(dedMarkets, known))) return;
+                }
                 if (!vanilla && _checkDedicatedDemand && dedDemandView != null)
                 {
                     _checkDedicatedDemand = false;
@@ -303,7 +317,11 @@ namespace SailwindCoop.Sync
                 _portBuffer.Clear();
                 foreach (var port in _livePorts)
                 {
-                    if (Changed(_dedicatedView, port.Port, port.Supply, port.Bonus))
+                    // An offered snapshot is not a receipt. A pre-midnight rejection
+                    // must not suppress the remaining stock on the next attempt.
+                    if (!vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)
+                            ? !MatchesAcknowledgedPort(port)
+                            : Changed(_dedicatedView, port.Port, port.Supply, port.Bonus))
                         _portBuffer.Add(port);
                 }
                 // EO will not roll back a settled day. Let that newer day reach the server
@@ -314,7 +332,7 @@ namespace SailwindCoop.Sync
                 if (!dedFxChanged) PublishQuotes(dedMarkets, now);
                 bool native = !vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124);
                 // Native clock ticks alone do not justify invalidating all live quote revisions every frame.
-                bool continuationDue = native && now >= _nativeContinuationAt;
+                bool continuationDue = native && (now >= _nativeContinuationAt || _hostFx == null || dedFxDay > _hostFx.FxDay);
                 if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
                 EoMarketContinuation continuation = native ? EconomyOverhaulCompat.ReadMarketContinuation() : null;
                 // A previous-day ACK can arrive after this leader settled midnight.
@@ -342,7 +360,7 @@ namespace SailwindCoop.Sync
                 }
                 if (native)
                 {
-                    if (!continuation.IsValid(dedMsg) || !EconomyOverhaulCompat.TryPairTraderFleet(_net, dedMsg))
+                    if (!continuation.IsValid(dedMsg) || !CoversAllClocks(continuation, dedMsg.Ports) || !EconomyOverhaulCompat.TryPairTraderFleet(_net, dedMsg))
                     {
                         _dedicatedView.Ports.Clear();
                         return;
@@ -523,10 +541,51 @@ namespace SailwindCoop.Sync
         private DedicatedFxGrant _fxGrant;
         private EconomyStateMsg _nativeContinuationPending;
         private float _nativeContinuationAt;
+        private bool _marketSettingsReported;
+
+        // A scene change can replace currentSupply after the clocks are installed
+        // and before the next network frame. Stop the very first native step.
+        internal bool CanAdvanceLiveMarket(IslandMarket market)
+        {
+            if (!SessionGateway.IsDedicatedPlaying ||
+                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)) return true;
+            if (market == null || market.currentSupply == null) return false;
+            return IsLiveStock(market.GetPortIndex(), market);
+        }
+
+        private bool MatchesAcknowledgedPort(MarketPort current)
+        {
+            if (!_hostPorts.TryGetValue(current.Port, out var saved) || !SameBits(saved.Bonus, current.Bonus) ||
+                saved.Supply == null || current.Supply.Length != saved.Supply.Length) return false;
+            for (int i = 0; i < saved.Supply.Length; i++)
+                if (!SameBits(saved.Supply[i], current.Supply[i])) return false;
+            return true;
+        }
+
+        private bool CoversAllClocks(EoMarketContinuation continuation, MarketPort[] offered)
+        {
+            var known = new HashSet<int>(_hostPorts.Keys);
+            foreach (var port in offered) known.Add(port.Port);
+            foreach (var clock in continuation.Clocks)
+                if (!known.Contains(clock.Port)) return false;
+            return true;
+        }
+
+        private bool IsLiveStock(int port, IslandMarket market)
+        {
+            if (!_hostPorts.TryGetValue(port, out var saved)) return true;
+            if (market != null && market.currentSupply != null && saved.Supply != null &&
+                market.currentSupply.Length == saved.Supply.Length &&
+                _paintedStock.TryGetValue(port, out var applied) && ReferenceEquals(applied, market.currentSupply))
+                return true;
+            _unappliedPorts.Add(port);
+            return false;
+        }
 
         private void TryApplyNativeMarketContinuation()
         {
             if (_nativeContinuationPending == null || _retryFx || !GameState.playing || GameState.currentlyLoading) return;
+            if (_unappliedPorts.Count != 0) return; // Let the retry path own the component lookup deadline.
             var baseline = _nativeContinuationPending;
             // World.MarketData(port) creates the EO clock even if IslandMarket
             // has not spawned. Only resume a complete, live stock/clock pair.
@@ -534,11 +593,8 @@ namespace SailwindCoop.Sync
             var markets = Markets();
             foreach (var clock in baseline.NativeContinuation.Clocks)
             {
-                if (!_hostPorts.TryGetValue(clock.Port, out var port)) return;
-                var market = Market(markets, clock.Port);
-                if (market == null || port.Supply == null || market.currentSupply.Length != port.Supply.Length ||
-                    !_paintedStock.TryGetValue(clock.Port, out var applied) || !ReferenceEquals(applied, market.currentSupply))
-                    _unappliedPorts.Add(clock.Port);
+                if (!_hostPorts.ContainsKey(clock.Port)) return;
+                IsLiveStock(clock.Port, Market(markets, clock.Port));
             }
             if (_unappliedPorts.Count != 0) return;
             if (EconomyOverhaulCompat.RestoreMarketContinuation(baseline.NativeContinuation, baseline.FxDay, baseline.Events))
@@ -660,10 +716,13 @@ namespace SailwindCoop.Sync
                 }
                 if (msg.HasFx)
                 {
+                    bool resetEo = !msg.VanillaStock && (!Same(_hostFx?.Smooth, msg.Smooth) ||
+                        !Same(_hostFx?.Rates, msg.Rates) || _hostFx?.FxDay != msg.FxDay);
                     foreach (var sent in _sentQuotes)
-                        MarketQuoteBuilder.InvalidateChangedRates(sent,
-                            msg.VanillaStock ? _hostFx?.Rates : _hostFx?.Smooth,
-                            msg.VanillaStock ? msg.Rates : msg.Smooth);
+                    {
+                        if (resetEo) sent.Clear();
+                        else MarketQuoteBuilder.InvalidateChangedRates(sent, _hostFx?.Rates, msg.Rates);
+                    }
                     _hostFx = msg;
                     _retryFx = true;
                 }
@@ -1113,6 +1172,7 @@ namespace SailwindCoop.Sync
         {
             _nativeContinuationPending = null;
             _nativeContinuationAt = 0f;
+            _marketSettingsReported = false;
             ClearClassicCargo();
             _peers.Clear();
             foreach (var sent in _sentQuotes) sent.Clear();

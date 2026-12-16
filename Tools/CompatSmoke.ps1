@@ -29,6 +29,7 @@ public enum Currency { Local }
 public class IslandMarket {
  public bool allowCurrencyConversion=true;
  public int GetPortRegion()=>0;
+ public int GetPortIndex()=>Array.FindIndex(Port.ports,p=>p.Market==this);
  public bool HasGood(int i)=>currentSupply[i]>0;
  public int GetBuyPrice(int i)=>10;
  public int GetSellPrice(int i)=>8; public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public int PriceUpdates; public void UpdateSelfPriceReportForPlayer() { PriceUpdates++; if(knownPrices!=null && knownPrices.Length>0 && knownPrices[0]!=null){ knownPrices[0].day=GameState.day; knownPrices[0].approved=true; } } }
@@ -168,6 +169,7 @@ namespace SailwindCoop.Sync {
  public static bool Sacrifice(Collider other)=>RefuseFinancedSacrifice(other);
  public static bool Use(ShipItem item){bool result=true;return RefuseFinancedUse(item,ref result);}
  public static ShipItem Sale(ShipItem item){RefuseFinancedSale(ref item);return item;}
+ public static void ReportMarketSettingsChange(){}
  public static bool MarketsOn=true, Present=true;
  public static bool NativeLoansReady=true, FinanceReady=true;
  public static CargoLoanTerms LocalTerms;
@@ -680,6 +682,12 @@ public static class CompatChecks {
  Check(clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==1f,"incompatible stock shape cannot unblock clocks");
  late.Market.currentSupply=new[]{1f};Time.unscaledTime+=2;clockSync.Tick();
  Check(!clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==8f,"deferred stock applied before production resumes");
+ late.Market.currentSupply=new[]{1f};
+ Check(!clockSync.CanAdvanceLiveMarket(late.Market) && clockSync.PauseNativeMarketProgress,
+    "a replacement stock array cannot advance the native clock");
+ Time.unscaledTime+=2;clockSync.Tick();
+ Check(clockSync.CanAdvanceLiveMarket(late.Market) && !clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==8f,
+    "replacement stock is repainted before the next simulation");
  EconomyOverhaulCompat.BoundMarketSettingsReady=false;
  Check(clockSync.PauseNativeMarketProgress,"config changes suspend an active native lease");
  EconomyOverhaulCompat.BoundMarketSettingsReady=true;
@@ -688,6 +696,16 @@ public static class CompatChecks {
  Time.unscaledTime+=22;clockSync.Tick();
  Check(clockNet.Sent.OfType<EconomyStateMsg>().Any(m=>m.MarketRevision==6 && m.FxDay==5 && m.HasFx && m.NativeContinuation!=null),
     "leader publishes the settled day despite a late previous-day ACK");
+ var seedNet=new CoopNet{Role=Role.Client,HostModFeatures=clockNet.HostModFeatures};
+ var seedSync=new MarketSync(seedNet);
+ Port.ports=new[]{late,new Port()};
+ clocks.Clocks=new[]{new EoMarketContinuation.Clock{Port=0},new EoMarketContinuation.Clock{Port=1}};
+ Time.unscaledTime+=2;seedSync.Tick();
+ Check(seedNet.Sent.Count==0,"a missing initial port cannot publish an orphan clock");
+ Port.ports[1].Market=new IslandMarket{currentSupply=new[]{2f}};
+ Time.unscaledTime+=2;seedSync.Tick();Time.unscaledTime+=2;seedSync.Tick();
+ Check(seedNet.Sent.OfType<EconomyStateMsg>().Count(m=>m.Ports.Length==2)==2,
+    "initial stock is retried in full until the server confirms the snapshot");
  EconomyOverhaulCompat.Continuation=null;SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  var boatNet=new CoopNet{Role=Role.Client};var boats=new BoatSync(boatNet);
  var save=new SaveableObject{extraSetting=true};var root=new Transform{Purchase=new PurchasableBoat{Save=save}};BoatLocator.Boat=root;

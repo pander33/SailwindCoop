@@ -123,6 +123,17 @@ internal static partial class Program
             next.EoMarketSettings = digest;
             Assert(host.ModCompat.HandleModMessage(Make(2, 22, 107, 18.5f), next, transport, peers) &&
                 Read(host, native).NativeContinuation.NextEventId == 109, "next authority continues at current revision and advanced native day");
+            var telemetry = new MarketQuotesMsg { MarketRevision = 3, Port = 0, CurrencyIndex = 0,
+                Buy = new[] { 0, 100 }, Sell = new[] { 0, 90 } };
+            Assert(host.ModCompat.HandleModMessage(telemetry, next, transport, peers), "fresh native quote accepted");
+            var smoothOnly = Make(3,22,107,18.5f);
+            smoothOnly.Ports = Array.Empty<MarketPort>();
+            smoothOnly.Smooth[1] += 0.125d;
+            Assert(host.ModCompat.HandleModMessage(smoothOnly, next, transport, peers) &&
+                !host.ModCompat.HandleModMessage(telemetry, next, transport, peers),
+                "smoothed FX alone invalidates outstanding pre-conversion quotes");
+            host.ModCompat.PopulateEconomySnapshot(out _, out _, out _, out _, out var prices, out _, out _);
+            Assert(prices.Single().BuyPrices.Length == 0, "expired native price no longer appears on the public market");
         }
     }
 }

@@ -184,6 +184,11 @@ namespace SailwindCoop.WorldServer
                     Array.Clear(_marketFxCargo, 0, _marketFxCargo.Length);
                     Array.Clear(_marketFxShops, 0, _marketFxShops.Length);
                 }
+                // Converted EO quotes also depend on the market's local currency,
+                // not only the requested currency. Reject late pre-rollover samples.
+                if (continuation != null && (!_marketHasFx || msg.FxDay != _marketFxDay ||
+                    !_marketSmooth.SequenceEqual(msg.Smooth) || !_marketRates.SequenceEqual(msg.Rates)))
+                    InvalidateQuotes(_marketRevision + 1);
                 _marketHasFx = true;
                 _marketFxDay = msg.FxDay;
                 UpdateMarketRates((double[])msg.Rates.Clone());
