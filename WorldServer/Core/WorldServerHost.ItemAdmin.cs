@@ -151,6 +151,7 @@ namespace SailwindCoop.WorldServer
                     ["descendants"] = node.TotalDescendantCount,
                     ["portId"] = node.PortIndex,
                     ["portName"] = PortName(node.PortIndex),
+                    ["cargoCarrierId"] = node.CargoCarrierId >= 0 ? (object)node.CargoCarrierId : null,
                     ["houseSceneIndex"] = node.HouseSceneIndex,
                     ["sceneKey"] = it.SceneKey ?? "",
                     ["accessMode"] = FormatAccessMode(it.AccessMode),

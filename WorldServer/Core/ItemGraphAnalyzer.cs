@@ -20,6 +20,7 @@ namespace SailwindCoop.WorldServer
         public byte VesselStorageKind;
         public bool OnStoredVessel;
         public int PortIndex = -1;
+        public int CargoCarrierId = -1;
         public int HouseSceneIndex;
         public bool HasRealPos;
         public Vector3 RealPos;
@@ -276,12 +277,16 @@ namespace SailwindCoop.WorldServer
                 }
                 else if (metaInvSlot >= 100)
                 {
+                    // Keep the existing location kind/filter for panel compatibility.
                     node.EffectiveLocationKind = "PortWarehouse";
-                    node.PortIndex = metaInvSlot - 100;
-                    if (TryGetPort(ports, node.PortIndex, out PortCatalogEntry invPort))
+                    node.CargoCarrierId = metaInvSlot - 100;
+                    if (WorldServerHost.TryGetCargoCarrierShoreAnchor(cur, out Vector3 cartPos))
                     {
                         node.HasRealPos = true;
-                        node.RealPos = new Vector3(invPort.X, 1.5f, invPort.Z);
+                        node.RealPos = cartPos;
+                        if (FindNearestPort(ports, cartPos, out PortCatalogEntry nearPort, out float distance) &&
+                            distance <= WorldPortCatalog.SellProximityMeters)
+                            node.PortIndex = nearPort.PortIndex;
                     }
                 }
                 else if (metaParentObj > 0 && IsHouseScene(vesselCatalog, metaParentObj))
@@ -433,9 +438,6 @@ namespace SailwindCoop.WorldServer
             if (sceneIndex <= 0 || sceneIndex > ushort.MaxValue) return false;
             return (vesselCatalog ?? VesselCatalogService.Default).IsHouseSceneIndex((ushort)sceneIndex);
         }
-
-        private static bool TryGetPort(PortCatalogService ports, int portIndex, out PortCatalogEntry entry)
-            => ports != null ? ports.TryGetPort(portIndex, out entry) : WorldPortCatalog.TryGetPort(portIndex, out entry);
 
         private static bool FindNearestPort(PortCatalogService ports, Vector3 pos, out PortCatalogEntry entry, out float dist)
             => ports != null ? ports.FindNearestPort(pos, out entry, out dist) : WorldPortCatalog.FindNearestPort(pos, out entry, out dist);

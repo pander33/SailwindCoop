@@ -105,8 +105,15 @@ internal static partial class Program
             db.Items[102] = new ItemRecord { ItemId = 102, PrefabIndex = 3, Placement = ItemPlacementKind.Container, VesselId = vActiveId, ParentItemId = 101 };
             // 2. Stored vessel item
             db.Items[103] = new ItemRecord { ItemId = 103, PrefabIndex = 5, Placement = ItemPlacementKind.VesselDeck, VesselId = vStoredId };
-            // 3. Port warehouse inv:100
-            db.Items[104] = new ItemRecord { ItemId = 104, PrefabIndex = 10, Placement = ItemPlacementKind.WorldShore, SceneKey = "inv:100" };
+            // 3. A native cart ID is not a market ID. Gold Rock's cart is 1, but its market is 0.
+            Assert(WorldPortCatalog.TryGetPort(0, out var goldRock), "Gold Rock market is catalogued");
+            Vector3 cart = new Vector3(goldRock.X + 32f, 4f, goldRock.Z - 14f);
+            db.Items[104] = new ItemRecord { ItemId = 104, PrefabIndex = 10, Placement = ItemPlacementKind.WorldShore,
+                SceneKey = "inv:101", LocalPos = cart };
+            db.Items[113] = new ItemRecord { ItemId = 113, PrefabIndex = 10, Placement = ItemPlacementKind.WorldShore,
+                SceneKey = "inv:101", LocalPos = new Vector3(0f, 3f, -250f) };
+            db.Items[114] = new ItemRecord { ItemId = 114, PrefabIndex = 10, Placement = ItemPlacementKind.WorldShore,
+                SceneKey = "inv:101" };
             // 4. House item parent:201
             db.Items[105] = new ItemRecord { ItemId = 105, PrefabIndex = 11, Placement = ItemPlacementKind.WorldShore, SceneKey = "parent:201" };
             // 5. Offline hand + belt + tombstone
@@ -124,7 +131,20 @@ internal static partial class Program
             host.ExecuteAdminCommand("save");
 
             var liveAll = host.RunPanelRpc(new Row { ["entity"] = "item", ["mode"] = "list" });
-            Assert(SimpleJson.GetInt(liveAll, "total", 0) == 12, "Default item list excludes tombstone (12 active)");
+            Assert(SimpleJson.GetInt(liveAll, "total", 0) == 14, "Default item list excludes tombstone (14 active)");
+            var liveCart = host.RunPanelRpc(new Row { ["entity"] = "item", ["mode"] = "list", ["filters"] = new Row { ["placement"] = "warehouse" } });
+            var cartRows = ((List<Row>)liveCart["rows"]).ToDictionary(r => Convert.ToInt32(r["id"]));
+            Assert(cartRows.Count == 3 && cartRows.Values.All(r => SimpleJson.GetString(r, "locationKind", "") == "PortWarehouse"),
+                "existing warehouse filter and location kind still find all carts");
+            Assert(SimpleJson.GetInt(cartRows[104], "cargoCarrierId", -1) == 1 &&
+                SimpleJson.GetInt(cartRows[104], "portId", -1) == 0 &&
+                SimpleJson.GetString(cartRows[104], "portName", "") == "Gold Rock City" &&
+                Convert.ToSingle(cartRows[104]["x"]) == cart.x && Convert.ToSingle(cartRows[104]["y"]) == cart.y &&
+                Convert.ToSingle(cartRows[104]["z"]) == cart.z,
+                "cart position and nearby market must derive from the shore pose, not market with matching numeric ID");
+            Assert(SimpleJson.GetInt(cartRows[113], "portId", -1) == -1 && cartRows[113]["x"] != null &&
+                SimpleJson.GetInt(cartRows[114], "portId", -1) == -1 && cartRows[114]["x"] == null,
+                "distant and unlocated carts must not list a market or invent coordinates");
 
             var liveStored = host.RunPanelRpc(new Row { ["entity"] = "item", ["mode"] = "list", ["filters"] = new Row { ["storage"] = "stored_only" } });
             Assert(SimpleJson.GetInt(liveStored, "total", 0) == 1, "stored_only must return quarantined vessel item #103");
@@ -140,7 +160,15 @@ internal static partial class Program
 
         // Offline inspection must match live without writing WAL or checkpoints
         var offlineList = WorldServerHost.OfflineVesselAdmin(world, cfg, new Row { ["entity"] = "item", ["mode"] = "list" });
-        Assert(SimpleJson.GetInt(offlineList, "total", 0) == 12, "Offline item list must match live total=12");
+        Assert(SimpleJson.GetInt(offlineList, "total", 0) == 14, "Offline item list must match live total=14");
+        var offlineCart = (Row)WorldServerHost.OfflineVesselAdmin(world, cfg, new Row
+        {
+            ["entity"] = "item", ["mode"] = "detail", ["id"] = "104",
+        })["item"];
+        Assert(SimpleJson.GetInt(offlineCart, "cargoCarrierId", -1) == 1 &&
+            SimpleJson.GetInt(offlineCart, "portId", -1) == 0 &&
+            SimpleJson.GetString(offlineCart, "portName", "") == "Gold Rock City",
+            "offline inspection uses the same independent cart and market identities");
         var offlineDetail = WorldServerHost.OfflineVesselAdmin(world, cfg, new Row { ["entity"] = "item", ["mode"] = "detail", ["id"] = "105" });
         var itemObj = (Row)offlineDetail["item"];
         Assert(SimpleJson.GetString(itemObj, "locationKind", "") == "House" && SimpleJson.GetInt(itemObj, "houseSceneIndex", 0) == 201,

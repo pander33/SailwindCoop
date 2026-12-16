@@ -62,24 +62,37 @@ namespace SailwindCoop.WorldServer
                         // CargoCarrier.portIndex addresses the native cart array, not the market catalog.
                         // Both live storage and vanilla imports retain the cart item's shore pose.
                         // Never give an unlocated cart to the leader of an unrelated market.
-                        if (cur.Placement != ItemPlacementKind.WorldShore) return false;
-                        Vector3 cartPos = cur.LocalPos;
-                        if (cur.SceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
-                            cartPos == Vector3.zero || !IsReasonablePos(cartPos))
-                        {
-                            if (cur.LastConfirmedKind != SupportAnchorKind.Shore ||
-                                (!string.IsNullOrEmpty(cur.LastConfirmedSceneKey) &&
-                                 cur.LastConfirmedSceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0))
-                                return false;
-                            cartPos = cur.LastConfirmedPos;
-                        }
-                        return cartPos != Vector3.zero && IsReasonablePos(cartPos) &&
+                        return TryGetCargoCarrierShoreAnchor(cur, out Vector3 cartPos) &&
                                IsWorldPosNearBubble(cartPos, bubble, 4500f);
                     }
                     return true;
                 }
                 Vector3 shorePos = cur.LocalPos != Vector3.zero ? cur.LocalPos : cur.LastConfirmedPos;
                 return IsWorldPosNearBubble(shorePos, bubble, 4500f);
+            }
+            return false;
+        }
+
+        internal static bool TryGetCargoCarrierShoreAnchor(ItemRecord item, out Vector3 cartPos)
+        {
+            cartPos = Vector3.zero;
+            if (item == null || item.Placement != ItemPlacementKind.WorldShore)
+                return false;
+
+            static bool IsParentRelative(string key) =>
+                !string.IsNullOrEmpty(key) && key.IndexOf("parent:", StringComparison.Ordinal) >= 0;
+            static bool IsKnown(Vector3 pos) => pos != Vector3.zero && IsReasonablePos(pos);
+
+            if (!IsParentRelative(item.SceneKey) && IsKnown(item.LocalPos))
+            {
+                cartPos = item.LocalPos;
+                return true;
+            }
+            if (item.LastConfirmedKind == SupportAnchorKind.Shore &&
+                !IsParentRelative(item.LastConfirmedSceneKey) && IsKnown(item.LastConfirmedPos))
+            {
+                cartPos = item.LastConfirmedPos;
+                return true;
             }
             return false;
         }
