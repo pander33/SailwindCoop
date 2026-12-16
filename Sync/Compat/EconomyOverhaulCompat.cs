@@ -119,7 +119,9 @@ namespace SailwindCoop.Sync
                 Prefix("Office", "UpgradeRefusal", nameof(RefuseOffice));
                 // A withdrawal on a client would pay the host's treasury into the guest's wallet.
                 Prefix("Office", "Move", nameof(RefuseOffice));
-                Prefix("Office", "PayWages", nameof(RefuseOffice));
+                total++;
+                _officeWageHook = Patch(harmony, "Office", "PayWages", prefix: nameof(ForwardOfficeWages));
+                if (_officeWageHook) ok++;
                 Prefix("OfficeCrew", "Refusal", nameof(RefuseOffice));
                 Prefix("OfficeFleet", "Refusal", nameof(RefuseOffice));
                 Prefix("OfficeFleet", "KindRefusal", nameof(RefuseOffice));
@@ -203,6 +205,7 @@ namespace SailwindCoop.Sync
             _offeredCounts = Field("Missions", "offered");   // 1.2.0
             _category = AccessTools.Method(T("Missions"), "Category");
             _state = Field("World", "State");
+            ResolveOfficeWages();
             _modifierType = T("MissionModifier");
             _missionStateType = T("MissionState");
             ResolveMissionHooks(T("Missions"), T("AcceptMissionPatch"));

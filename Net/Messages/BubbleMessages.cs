@@ -1655,6 +1655,7 @@ namespace SailwindCoop.Net
         EconomyAuthority = 9,
         DebugForceStorm = 10,
         CommandResult = 100,
+        EconomyOfficePayWages = 150,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage

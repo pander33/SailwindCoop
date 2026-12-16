@@ -219,6 +219,7 @@ namespace SailwindCoop.Net
         ClassicEconomyBatch = 1UL << 36, // Optional Classic EO cargo receipts and provenance
         EconomyCargoCondition124 = 1UL << 37,
         ClassicEconomyPersonalFees = 1UL << 38, // authenticated, world-local EO fee reputation
+        EconomyOfficeActions124 = 1UL << 39,
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,
     }
@@ -284,7 +285,7 @@ namespace SailwindCoop.Net
                 return ModFeatures.None;
             if (baseFlags == ModFeatures.EconomyOverhaul)
                 return ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomyTradeSales |
-                    ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124;
+                    ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124;
             if (baseFlags == ModFeatures.BetterStoves)
                 return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
             return baseFlags;

@@ -60,7 +60,7 @@ namespace UnityEngine
 
 namespace SailwindCoop.Net
 {
-    public enum ModFeatures { EconomyOverhaul }
+    public enum ModFeatures { EconomyOverhaul, EconomyOfficeActions124 }
     public sealed class OfficeStateMsg
     {
         public const int MaxBytes = 64 * 1024;
@@ -70,17 +70,17 @@ namespace SailwindCoop.Net
     public sealed class CoopNet
     {
         public uint[] ReadyClientIds(ModFeatures feature) => Array.Empty<uint>();
-        public uint PlayerNetIdForPeer(NetPeer peer) => 0;
+        public uint PlayerNetIdForPeer(NetPeer peer) => 7;
         public void SendToPlayer(uint id, OfficeStateMsg msg, DeliveryMethod method) => throw new NotSupportedException();
     }
 
-    internal static class SessionGateway
+    internal static partial class SessionGateway
     {
         public static bool IsDedicatedCatchingUp, Authority;
-        public static bool IsDedicatedPlaying => !IsDedicatedCatchingUp;
+        public static bool IsDedicatedPlaying => !ModeClassic && !IsDedicatedCatchingUp;
         public static OfficeStateMsg Sent;
         public static bool IsEconomyAuthority(CoopNet net) => Authority;
-        public static bool IsP2PHost(CoopNet net) => false;
+        public static bool IsP2PHost(CoopNet net) => ModeClassic && Authority;
         public static bool CanReceiveClientModState(CoopNet net) => true;
         public static bool HasPeerModFeature(CoopNet net, NetPeer peer, ModFeatures feature) => true;
         public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature) => true;

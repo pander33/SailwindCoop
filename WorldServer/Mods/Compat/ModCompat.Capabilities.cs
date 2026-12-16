@@ -588,7 +588,7 @@ namespace SailwindCoop.WorldServer
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
                     allowedExtras |= (ulong)ModFeatures.DedicatedFinancedCargo124;
                 if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
-                    allowedExtras |= (ulong)ModFeatures.EconomyCargoCondition124;
+                    allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
                 if ((c.FeatureFlags & p.FeatureFlags) != p.FeatureFlags ||
                     ((c.FeatureFlags ^ p.FeatureFlags) & ~allowedExtras) != 0)
                 {

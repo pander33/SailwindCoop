@@ -41,6 +41,8 @@ namespace SailwindCoop.Runtime
                 if (string.Equals(guid, EconomyOverhaulCompat.Guid, StringComparison.OrdinalIgnoreCase))
                 {
                     if (!EconomyOverhaulCompat.Present) return 0UL;
+                    if (EconomyOverhaulCompat.OfficeWagesReady)
+                        baseFlags |= (ulong)ModFeatures.EconomyOfficeActions124;
                     if (EconomyOverhaulCompat.CargoConditionReady)
                         baseFlags |= (ulong)ModFeatures.EconomyCargoCondition124;
                     if (EconomyOverhaulCompat.TradeSalesOn)

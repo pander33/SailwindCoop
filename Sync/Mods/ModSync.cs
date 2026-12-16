@@ -1308,6 +1308,7 @@ namespace SailwindCoop.Sync
             (ClotheslineCompat.Ready ? ModFeatures.Clothesline : ModFeatures.None) |
             (MissionReworkCompat.Ready ? ModFeatures.MissionRework : ModFeatures.None) |
             (EconomyOverhaulCompat.CargoConditionReady ? ModFeatures.EconomyCargoCondition124 : ModFeatures.None) |
+            (EconomyOverhaulCompat.OfficeWagesReady ? ModFeatures.EconomyOfficeActions124 : ModFeatures.None) |
             (EconomyOverhaulCompat.Present ? ModFeatures.EconomyOverhaul : ModFeatures.None) |
             (EconomyOverhaulCompat.TradeSalesOn ? ModFeatures.EconomyTradeSales : ModFeatures.None) |
             (EconomyOverhaulCompat.MarketsOn ? ModFeatures.SharedMarkets : ModFeatures.None) |

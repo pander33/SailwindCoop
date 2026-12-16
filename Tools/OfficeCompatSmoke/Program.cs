@@ -113,6 +113,7 @@ internal static class Program
             "Different coin counts are valid when each array contains complete region rows");
         Console.WriteLine("Office compatibility: first creation, late join, mixed v1 readers, native layouts and validation passed");
         OfficeTimingTests.Run(snapshot);
+        OfficeWageTests.Run();
         MissionTests.Run();
         return 0;
     }

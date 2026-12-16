@@ -378,6 +378,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.FinancedCargo:
                     FinancedCargo.Receive((FinancedCargoMsg)msg);
                     break;
+                case MsgType.WorldAdminEnvelope:
+                    Offices?.ReceivePayWages((WorldAdminEnvelopeMsg)msg, fromPeer);
+                    break;
                 case MsgType.OfficeState:
                     Offices.Receive((OfficeStateMsg)msg);
                     break;

@@ -575,6 +575,11 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyOfficePayWages)
+            {
+                CoopBehaviour.Instance?.Offices?.ReceivePayWages(adminReply, null);
+                return;
+            }
             if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.EconomyAuthority)
             {
                 bool nextEcoAuth = adminReply.Payload != null && adminReply.Payload.Length > 0 && adminReply.Payload[0] != 0;

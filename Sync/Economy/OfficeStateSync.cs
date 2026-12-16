@@ -9,7 +9,7 @@ namespace SailwindCoop.Sync
     /// host sends its office state to clients with EO when it changes, checked once a second, and to a
     /// client whose world has just loaded. Same shape as <see cref="FinancedCargoSync"/>.
     /// </summary>
-    public sealed class OfficeStateSync
+    public sealed partial class OfficeStateSync
     {
         public static OfficeStateSync Instance { get; private set; }
         private const float CheckSeconds = 1f;

@@ -63,6 +63,11 @@ namespace SailwindCoop.WorldServer
 
         private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
         {
+            if (msg.SubType == (ushort)WorldAdminSubType.EconomyOfficePayWages)
+            {
+                RouteOfficeWages(session, msg);
+                return;
+            }
             string raw = msg.Payload != null && msg.Payload.Length > 0 ? Encoding.UTF8.GetString(msg.Payload) : "";
             string token = "";
             string arg = raw;
