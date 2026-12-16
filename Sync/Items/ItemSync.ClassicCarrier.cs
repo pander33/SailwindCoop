@@ -20,6 +20,7 @@ namespace SailwindCoop.Sync
             internal int SourceAge;
             internal int[] Wallet;
             internal ClassicCarrierStep PendingReceipt;
+            internal readonly ClassicCarrierRollback Rollback = new ClassicCarrierRollback();
         }
 
         private readonly Dictionary<uint, float> _classicCarrierRate = new Dictionary<uint, float>();
@@ -486,6 +487,8 @@ namespace SailwindCoop.Sync
             pending.SourceAge = e.Item.daysInStorage;
             pending.Wallet = order.Personal ? null : PlayerGold.currency;
             pending.PendingReceipt = ClassicCarrierStep.Committed;
+            // Fence the order before the first fallible live mutation, not after it.
+            _classicCarrierSaving[order.Order] = pending;
             try
             {
                 if (TryApplyCargoMembership(e.Item, target, projectAge: false, reportFault: false) != ItemApplyStatus.Applied)
@@ -517,41 +520,41 @@ namespace SailwindCoop.Sync
             }
             catch (Exception error)
             {
-                RestoreClassicCarrierSource(pending);
+                CancelClassicCarrierSave(pending);
                 Plugin.Logger?.LogWarning("[Classic cart] " + error.Message);
-                SendClassicCarrierReply(peer, order.Copy(ClassicCarrierStep.Declined));
                 return;
             }
             pending.Expires = Time.unscaledTime + 20f;
-            _classicCarrierSaving[order.Order] = pending;
             _nextClassicCarrierSave = 0f;
             SendClassicCarrierReply(peer, order.Copy(ClassicCarrierStep.Saving));
         }
 
         private void RestoreClassicCarrierSource(HostCarrierOrder pending)
         {
-            Runtime.PatchGuard.Run(() =>
+            var item = pending.Entry.Item;
+            int source = pending.Offer.Withdraw ? pending.Offer.Carrier : -1;
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
             {
-                var item = pending.Entry.Item;
-                int source = pending.Offer.Withdraw ? pending.Offer.Carrier : -1;
-                using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                {
-                    if (TryApplyCargoMembership(item, source, projectAge: false) != ItemApplyStatus.Applied)
-                        throw new InvalidOperationException("The unpaid cart placement could not be restored.");
-                    item.transform.SetPositionAndRotation(CoordSpace.RealToLocal(pending.SourceRealPosition), pending.SourceRotation);
-                    if (source < 0) EnterFreeDynamic(item, CoordFrame.World, Vector3.zero, "unpaid cart placement restored");
-                    else MoveProxyToItem(item, kinematic: true, Vector3.zero);
-                    item.daysInStorage = pending.SourceAge;
-                }
-            }, CargoTradeCapture.Report);
+                if (!CoordSpace.Ready || !IsCurrentItemEntry(pending.Entry) ||
+                    TryApplyCargoMembership(item, source, projectAge: false) != ItemApplyStatus.Applied)
+                    throw new InvalidOperationException("The unpaid cart placement could not be restored.");
+                item.transform.SetPositionAndRotation(CoordSpace.RealToLocal(pending.SourceRealPosition), pending.SourceRotation);
+                if (source < 0) EnterFreeDynamic(item, CoordFrame.World, Vector3.zero, "unpaid cart placement restored");
+                else MoveProxyToItem(item, kinematic: true, Vector3.zero);
+                item.daysInStorage = pending.SourceAge;
+                if (!CargoMembershipMatches(item, source))
+                    throw new InvalidOperationException("The restored cart membership could not be verified.");
+            }
         }
 
         private void CancelClassicCarrierSave(HostCarrierOrder pending)
         {
+            bool current = pending.Offer.World == HostTradeWorld();
+            if (current && pending.PendingReceipt == ClassicCarrierStep.Committed &&
+                !pending.Rollback.TryRestore(() => RestoreClassicCarrierSource(pending), CargoTradeCapture.Report))
+                return; // Stay fenced. Tick retries, and even a matching stale save row cannot commit.
             _classicCarrierSaving.Remove(pending.Offer.Order);
-            if (pending.Offer.World != HostTradeWorld()) return;
-            if (pending.PendingReceipt == ClassicCarrierStep.Committed) RestoreClassicCarrierSource(pending);
-            SendClassicCarrierResult(pending, ClassicCarrierStep.Declined);
+            if (current) SendClassicCarrierResult(pending, ClassicCarrierStep.Declined);
         }
 
         private void SendClassicCarrierResult(HostCarrierOrder order, ClassicCarrierStep step)
@@ -605,10 +608,12 @@ namespace SailwindCoop.Sync
             _nextClassicCarrierSave = Time.unscaledTime + 3f;
             Guid world = HostTradeWorld();
             foreach (var pair in _classicCarrierSaving)
-                if (pair.Value.Offer.World != world || Time.unscaledTime >= pair.Value.Expires)
+                if (pair.Value.Rollback.Required || pair.Value.Offer.World != world || Time.unscaledTime >= pair.Value.Expires)
                     _classicCarrierSaved.Add(pair.Key);
             foreach (var id in _classicCarrierSaved) CancelClassicCarrierSave(_classicCarrierSaving[id]);
             _classicCarrierSaved.Clear();
+            foreach (var pending in _classicCarrierSaving.Values)
+                if (pending.Rollback.Required) return;
             if (_classicCarrierSaving.Count != 0)
                 Runtime.PatchGuard.Run(SavePatches.SaveCargoCheckpoint, CargoTradeCapture.Report);
         }
@@ -674,14 +679,16 @@ namespace SailwindCoop.Sync
             bool validJournal = offer.Personal ?
                 ClassicCarrierJournal.CanTransitionPersonal(saved?.modData, pending.Account, offer, ClassicCarrierStep.Committed) :
                 ClassicCarrierJournal.CanAppend(saved?.modData, pending.Account, offer);
-            if (Time.unscaledTime >= pending.Expires || !validWallet || !validJournal ||
+            if (pending.Rollback.Required || Time.unscaledTime >= pending.Expires || !validWallet || !validJournal ||
                 !ClassicCarrierSnapshotMatches(saved, pending))
             {
                 CancelClassicCarrierSave(pending);
-                // The in-memory source was restored, but the already-captured
-                // container can still contain the staged placement. Abort this
-                // write once; the next normal save is not held by this order.
-                throw new InvalidOperationException("The shared cart order was cancelled without fees. Save again to capture the restored world.");
+                // The captured container may still contain the staged placement.
+                // Discard it even if this retry restored the live source. Failed
+                // restores keep the order fenced until a later retry succeeds.
+                throw new InvalidOperationException(pending.Rollback.Required
+                    ? "Cart rollback is pending. The unpaid placement cannot be saved."
+                    : "The shared cart order was cancelled without fees. Save again to capture the restored world.");
             }
             saved.modData = new Dictionary<string, string>(saved.modData);
             if (offer.Personal)

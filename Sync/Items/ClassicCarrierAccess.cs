@@ -1,5 +1,20 @@
 namespace SailwindCoop.Sync
 {
+    // A failed native restore must never become an eligible checkout again.
+    internal sealed class ClassicCarrierRollback
+    {
+        internal bool Required { get; private set; }
+
+        internal bool TryRestore(System.Action restore, System.Action<System.Exception> report)
+        {
+            Required = true;
+            try { restore(); }
+            catch (System.Exception error) { report(error); return false; }
+            Required = false;
+            return true;
+        }
+    }
+
     internal static class ClassicCarrierAccess
     {
         internal static bool CanPay(int coin, int fee, int[] wallet) =>

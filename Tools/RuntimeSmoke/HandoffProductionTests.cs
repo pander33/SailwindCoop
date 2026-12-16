@@ -204,6 +204,20 @@ internal static class HandoffProductionTests
                 var commit = items.Methods.Single(m => m.Name == "CommitClassicCarrier");
                 var quote = items.Methods.Single(m => m.Name == "TryQuoteClassicCarrier");
                 var landing = items.Methods.Single(m => m.Name == "TryClassicCarrierLanding");
+                var cancel = items.Methods.Single(m => m.Name == "CancelClassicCarrierSave");
+                var validationGate = items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave");
+                var tick = items.Methods.Single(m => m.Name == "TickClassicCarrier");
+                assert(Calls(commit, "CancelClassicCarrierSave") && Calls(cancel, "TryRestore") &&
+                    Calls(validationGate, "get_Required") && Calls(tick, "get_Required"),
+                    "a failed cart rollback must keep both world save and confirmation behind the restore fence");
+                var rollback = new ClassicCarrierRollback();
+                int reports = 0;
+                assert(!rollback.Required && !rollback.TryRestore(() => throw new InvalidOperationException("carrier not ready"),
+                    _ => reports++) && rollback.Required && reports == 1, "failed native restore incorrectly released the order");
+                assert(!rollback.TryRestore(() => throw new Exception("physics not ready"), _ => reports++) &&
+                    rollback.Required && reports == 2, "repeat failure released the cart restore fence");
+                assert(rollback.TryRestore(() => { }, _ => reports++) && !rollback.Required && reports == 2,
+                    "a successful retry did not release the cart restore fence");
                 var manager = vanilla.MainModule.GetType("SaveLoadManager");
                 var getter = manager.Methods.Single(m => m.Name == "GetCurrentPrefabs");
                 var registryField = getter.Body.Instructions.Select(i => i.Operand).OfType<FieldReference>().Single();
