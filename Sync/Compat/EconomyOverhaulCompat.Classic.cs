@@ -32,7 +32,10 @@ namespace SailwindCoop.Sync
                 _classicFxState = AccessTools.Field(Field("World", "State").FieldType, "fx") ??
                     throw new MissingFieldException("WorldState", "fx");
                 _fxReputation = Method("Fx", "Reputation");
-                ClassicFeeAccounts = 1 + (int)AccessTools.PropertyGetter(T("Content"), "OwnAccount").Invoke(null, null);
+                var content = T("Content");
+                int coreAccounts = (int)AccessTools.Field(content, "PortRegions").GetValue(null);
+                int ownAccount = (int)AccessTools.PropertyGetter(content, "OwnAccount").Invoke(null, null);
+                ClassicFeeAccounts = Math.Max(coreAccounts, ownAccount + 1);
                 if (ClassicFeeAccounts < 1 || ClassicFeeAccounts > EconomyStateMsg.MaxClassicFeeAccounts)
                     throw new InvalidOperationException("Unsupported number of EO fee accounts.");
                 _batchQuote = Method("Fx", "Quote");
