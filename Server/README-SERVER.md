@@ -154,7 +154,10 @@ skip WAL operation kinds they do not recognize. To roll back, first stop the
 newer server, then restore the complete **pre-upgrade** backup into a separate
 directory and run the matching release against that copy. Changes after the
 backup are not merged. A clean stop and new checkpoint are not a downgrade
-procedure for newly added economy features.
+procedure for newly added economy features. With negotiated Economy Overhaul
+global traders, each accepted paired fleet and market observation is flushed to
+the WAL before the server publishes it. Keep the matching executable for crash
+recovery; older releases cannot replay this operation.
 
 ### Portable world-only handoff
 

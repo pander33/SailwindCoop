@@ -169,9 +169,24 @@ namespace SailwindCoop.WorldServer
             return allValid;
         }
 
+        private bool _appendFaulted;
+
         public ulong Append(WalRecord record)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
+            if (_appendFaulted) throw new IOException("WAL write state is uncertain. Stop the server and recover the world before writing again.");
+            try { return AppendCore(record); }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                // A failed flush can have written any prefix, including the
+                // entire frame. Never reuse that operation ID in this process.
+                _appendFaulted = true;
+                throw;
+            }
+        }
+
+        private ulong AppendCore(WalRecord record)
+        {
             if (_stream == null) OpenSegment(_currentSegmentIndex);
 
             if (record.OperationId == 0)

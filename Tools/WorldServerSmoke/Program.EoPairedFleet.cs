@@ -94,6 +94,14 @@ internal static partial class Program
         Guid oldLease;
         using (var host = new WorldServerHost(world, transport, cfg))
         {
+            const uint storedId = 900001;
+            host.Database.Items[storedId] = new ItemRecord
+            {
+                ItemId = storedId, PrefabIndex = 53, Placement = ItemPlacementKind.WorldShore,
+                SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 100),
+                CargoStorageLastCountedDay = host.Database.GameDay,
+            };
+            host.WriteEmbeddedCheckpoint();
             host.Database.GameDay = 20;
             var grant = Grant(host, old);
             oldLease = grant.Lease;
@@ -110,7 +118,16 @@ internal static partial class Program
             broken.NativeFleet.Data = new byte[] { 1, 2, 3 };
             Assert(!host.ModCompat.HandleModMessage(broken, old, transport, peers) && !host.ModCompat.HasPairedFleet,
                 "undecodable route cannot activate paired state");
-            Assert(host.ModCompat.HandleModMessage(offer, old, transport, peers), "leased native observation accepted");
+            ulong priorOperation = host.Database.LastOperationId;
+            host.ModCompat.PairedMarketJournal = null;
+            Assert(!host.ModCompat.HandleModMessage(offer, old, transport, peers) &&
+                !host.ModCompat.HasPairedFleet && host.Database.LastOperationId == priorOperation &&
+                !transport.Sent.Any(x => x.Msg is EoTraderFleetMsg m && m.Stage == EoTraderFleetMsg.Phase.View),
+                "missing WAL cannot acknowledge or apply either half of the observation");
+            host.ModCompat.PairedMarketJournal = new PairedMarketWal(host.WalTx);
+            Assert(host.ModCompat.HandleModMessage(offer, old, transport, peers) &&
+                host.Database.LastOperationId == priorOperation + 1,
+                "leased native observation accepted only as a durable record");
             var view = transport.Sent.Where(x => x.SessionId == next.SessionId).Select(x => x.Msg).OfType<EoTraderFleetMsg>().Single();
             Assert(view.Stage == EoTraderFleetMsg.Phase.View && view.Lease != oldLease &&
                 transport.Sent.All(x => !(x.Msg is EconomyStateMsg state) || state.NativeFleet == null) &&
@@ -184,12 +201,19 @@ internal static partial class Program
             Assert(host.ExecuteAdminCommand("debug time -24") == WorldServerHost.NativeMarketRewindError &&
                 host.Database.GameDay == 20,
                 "operator day rewind is refused while the native market is active");
-            host.WriteEmbeddedCheckpoint();
+            // The previous checkpoint predates this observation and its FX day.
+            // Recovery must replay the acknowledged pair, not rerun an NPC arrival.
             host.SimulateCrashDispose();
         }
+        var offline = PortableWorldTransfer.ReadSnapshot(world, cfg);
+        Assert(offline.Database.GameDay == 20 && offline.Database.Items[900001].DaysInStorage == 19,
+            "offline replay advances the authoritative calendar and stored-item ages with the FX day");
         transport = new ModApiSmokeTransport();
         using (var host = new WorldServerHost(world, transport, cfg))
         {
+            Assert(host.ReplayedWalRecords > 0 && host.Database.GameDay == 20 &&
+                host.Database.Items[900001].DaysInStorage == 19,
+                "accepted paired snapshot and its calendar survived without a checkpoint");
             var abandoned = Grant(host, next);
             int afterFirstGrant = transport.Sent.Count;
             Assert(host.ModCompat.HandleModMessage(new EoTraderFleetMsg(), next, transport, peers),

@@ -11,6 +11,18 @@ namespace SailwindCoop.WorldServer
         private const string Key = "item:cargo_storage_calendar.v1";
         private const uint Magic = 0x31415343u; // CSA1
 
+        internal static bool AdvanceAge(ItemRecord item, int previousDay, int day)
+        {
+            int since = item.CargoStorageLastCountedDay > 0 ?
+                item.CargoStorageLastCountedDay : Math.Max(1, previousDay);
+            item.CargoStorageLastCountedDay = Math.Max(since, day);
+            long elapsed = (long)item.CargoStorageLastCountedDay - since;
+            int age = (int)Math.Min(int.MaxValue, Math.Max(0, item.DaysInStorage) + elapsed);
+            if (age == item.DaysInStorage) return false;
+            item.DaysInStorage = age;
+            return true;
+        }
+
         internal static void Save(WorldDatabase db)
         {
             var rows = new List<ItemRecord>();

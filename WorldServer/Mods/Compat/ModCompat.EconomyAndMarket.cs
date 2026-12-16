@@ -25,6 +25,8 @@ namespace SailwindCoop.WorldServer
         }
 
         private EoMarketContinuation _marketContinuation;
+        internal PairedMarketWal PairedMarketJournal { private get; set; }
+        private bool _pairedMarketJournalFailed;
         internal bool HasNativeMarketContinuation => _marketContinuation != null && !CargoPriceGridActive;
         internal bool CanLeadNativeMarkets(WorldClientSession session) =>
             session != null && !CargoPriceGridActive &&
@@ -175,6 +177,39 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            bool paired = msg.NativeFleet != null;
+            if (paired)
+            {
+                // Stage a complete pair. Nothing visible changes until its WAL
+                // frame has been flushed; a retry/restart must not split an arrival.
+                if (PairedMarketJournal == null || _pairedMarketJournalFailed) return false;
+                var ports = transition ? new Dictionary<short, MarketPort>() :
+                    new Dictionary<short, MarketPort>(_marketPorts);
+                foreach (var port in msg.Ports) ports[port.Port] = port;
+                var absolute = new EconomyStateMsg
+                {
+                    HasFx = true, FxDay = msg.FxDay, Rates = msg.Rates, Basis = msg.Basis,
+                    Smooth = msg.Smooth, Closes = msg.Closes, HasDemand = true, Events = msg.Events,
+                    Ports = ports.Values.OrderBy(port => port.Port).ToArray(),
+                };
+                bool resetPressure = transition || (_marketHasFx && msg.FxDay > _marketFxDay);
+                var pressure = resetPressure ? new double[4] : null;
+                using var buffer = new MemoryStream();
+                using var writer = new BinaryWriter(buffer);
+                writer.Write(SidecarMagic);
+                WriteMarketRecord(writer, absolute, _marketRevision + 1, continuation, msg.NativeFleet.Data,
+                    pressure ?? _marketFxCargo, pressure ?? _marketFxShops);
+                writer.Flush();
+                try { PairedMarketJournal.Commit(buffer.ToArray()); }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    // Append may have failed after writing data. Do not retry
+                    // from this in-memory basis: operator restart must replay WAL.
+                    _pairedMarketJournalFailed = true;
+                    throw;
+                }
+            }
+
             if (transition)
             {
                 // An explicitly permitted change of market provider must not mix an
@@ -241,13 +276,12 @@ namespace SailwindCoop.WorldServer
             _marketContinuation = continuation;
             msg.MarketRevision = ++_marketRevision;
             _compatEconomyRevision++;
-            bool paired = msg.NativeFleet != null;
             if (paired)
             {
                 CommitPairedFleet(msg.NativeFleet, fleetClock);
                 msg.NativeFleet = null; // A grant belongs to the writer, never broadcast its token.
             }
-            SaveMarket();
+            if (!paired) SaveMarket();
             if (paired) BroadcastPairedFleet(sender.NetId, transport, peers);
             if (continuation == null)
                 Broadcast(transport, peers, 0u, feature, msg);
@@ -567,32 +601,63 @@ namespace SailwindCoop.WorldServer
         });
 
         private void SaveMarket() => WriteSidecar(SidecarMarket, w =>
+            WriteMarketRecord(w, BuildMarketSnapshotMsg(0u), _marketRevision, _marketContinuation, _eoFleet,
+                _marketFxCargo, _marketFxShops));
+
+        private static void WriteMarketRecord(BinaryWriter w, EconomyStateMsg msg, ulong revision,
+            EoMarketContinuation native, byte[] fleet, double[] cargo, double[] shops)
         {
-            var msg = BuildMarketSnapshotMsg(0u);
             var writer = new NetDataWriter();
             msg.WriteState(writer);
+            if (writer.Length > 2 * 1024 * 1024) throw new InvalidDataException("Market sidecar body exceeds its read bound.");
             w.Write(writer.Length);
             w.Write(writer.Data, 0, writer.Length);
-            for (int i = 0; i < 4; i++) w.Write(_marketFxCargo[i]);
-            for (int i = 0; i < 4; i++) w.Write(_marketFxShops[i]);
+            for (int i = 0; i < 4; i++) w.Write(cargo[i]);
+            for (int i = 0; i < 4; i++) w.Write(shops[i]);
             // Append to the existing disk format, leaving the packet body unchanged.
             w.Write(MarketRevisionFooter);
-            w.Write(_marketRevision);
-            if (_marketContinuation != null)
+            w.Write(revision);
+            if (native != null)
             {
                 var continuation = new NetDataWriter();
-                _marketContinuation.Write(continuation);
-                if (_eoFleet != null)
+                native.Write(continuation);
+                if (fleet != null)
                 {
                     w.Write(EconomyStateMsg.PairedFleetMarker);
-                    w.Write(_eoFleet.Length);
-                    w.Write(_eoFleet);
+                    w.Write(fleet.Length);
+                    w.Write(fleet);
                 }
                 else w.Write(EoMarketContinuation.Marker);
                 w.Write(continuation.Length);
                 w.Write(continuation.Data, 0, continuation.Length);
             }
-        });
+        }
+
+        internal static bool VerifyPairedMarketRecord(byte[] snapshot, int day)
+        {
+            using var r = new BinaryReader(new MemoryStream(snapshot, writable: false));
+            if (r.ReadUInt32() != SidecarMagic) return false;
+            int len = ReadBoundedCount(r, 2 * 1024 * 1024);
+            var state = new NetDataReader(r.ReadBytes(len));
+            var msg = new EconomyStateMsg();
+            msg.ReadState(state);
+            if (state.AvailableBytes != 0 || !ValidateEconomyStateMsg(msg) || !msg.HasFx || msg.FxDay > day ||
+                msg.VanillaStock || !IsValidPositiveRates(msg.Rates) || !IsValidPositiveRates(msg.Smooth) ||
+                !IsValidPositiveRates(msg.Basis)) return false;
+            for (int i = 0; i < 8; i++) if (!IsFinite(r.ReadDouble())) return false;
+            if (r.ReadUInt32() != MarketRevisionFooter || r.ReadUInt64() == 0 ||
+                r.ReadByte() != EconomyStateMsg.PairedFleetMarker) return false;
+            int size = ReadBoundedCount(r, EoTraderFleetMsg.MaxPayload);
+            var fleet = r.ReadBytes(size);
+            int length = ReadBoundedCount(r, 64 * 1024);
+            if (r.BaseStream.Length - r.BaseStream.Position != length) return false;
+            var native = EoMarketContinuation.Read(new NetDataReader(r.ReadBytes(length)));
+            var visible = new HashSet<short>();
+            foreach (var port in msg.Ports)
+                if (port.Port < 0 || port.Supply == null || port.Supply.Length == 0 || !visible.Add(port.Port)) return false;
+            return native.IsValid(msg) && EoMarketContinuation.ValidSettings(native.SettingsSha256) &&
+                native.Clocks.All(c => visible.Contains(c.Port)) && EoTraderFleetState.Decode(fleet).Covers(native);
+        }
 
         private void LoadMarket()
         {

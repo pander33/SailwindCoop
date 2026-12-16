@@ -50,14 +50,7 @@ namespace SailwindCoop.WorldServer
                 stored.Add(item);
                 // Imported/pre-adapter rows already have an accrued age. The
                 // previous calendar day is their first high-water mark.
-                int since = item.CargoStorageLastCountedDay > 0 ?
-                    item.CargoStorageLastCountedDay : Math.Max(1, previousDay);
-                item.CargoStorageLastCountedDay = Math.Max(since, Database.GameDay);
-                long elapsed = (long)item.CargoStorageLastCountedDay - since;
-                int age = (int)Math.Min(int.MaxValue, Math.Max(0, item.DaysInStorage) + elapsed);
-                if (age == item.DaysInStorage) continue;
-                item.DaysInStorage = age;
-                changed = true;
+                changed |= CargoStorageCalendar.AdvanceAge(item, previousDay, Database.GameDay);
             }
             if (changed)
                 foreach (var peer in _sessionsByNetId.Values) SendCargoAgeBaseline(peer, stored);
