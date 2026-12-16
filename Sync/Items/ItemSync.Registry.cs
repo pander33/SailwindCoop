@@ -195,6 +195,7 @@ namespace SailwindCoop.Sync
 
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return;
             if (ItemDedicatedBridge.IsDedicatedServerRestorePush(_net, msg, fromPeer))
             {
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))

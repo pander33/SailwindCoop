@@ -7,7 +7,7 @@ using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
-    public static class ItemPatches
+    public static partial class ItemPatches
     {
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
         internal static bool AuthoritativeCargoCarrierReady { get; set; }
@@ -61,6 +61,7 @@ namespace SailwindCoop.Sync
                 TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCargoInsert));
             if (!PaidCartNativeHooks.Install(harmony, hooks, withdraw: true))
                 TryPatch(harmony, hooks, typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefixName: nameof(PreCargoWithdraw), postfixName: nameof(PostCargoWithdraw));
+            InstallAuthoritativeCarrier(harmony, hooks);
             CargoAgeDayPatchInstalled = TryPatch(harmony, hooks, typeof(CargoCarrier), "RegisterDayPassed",
                 Type.EmptyTypes, prefixName: nameof(PreCargoStorageDay));
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostInventoryInsert));

@@ -203,6 +203,7 @@ namespace SailwindCoop.Sync
                 loan != null && !loan.IsStatic && loan.FieldType == typeof(bool);
 
             FinanceReady = ClassicP2PReady && InstallFinanceGuards(harmony);
+            ApplyManagedCarrierTradeGuard(harmony, ref ok, ref total);
             ApplyPhysical(harmony, ref ok, ref total);
             ApplyTraderVisuals(harmony, ref ok, ref total);
             _offers = Field("Missions", "offerModifiers");

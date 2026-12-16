@@ -746,10 +746,12 @@ namespace SailwindCoop.Sync
 
         public void OnItemState(ItemStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return;
             if (TryApplyItemState(msg) != ItemApplyStatus.Applied) QueueState(msg);
         }
         private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false)
         {
+            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return ItemApplyStatus.Applied;
             if (!SessionGateway.IsBubbleMember(_net) || _tombstones.Contains(msg.InstanceId)) return ItemApplyStatus.Applied;
             if (!_hostIds.Contains(msg.InstanceId))
                 return WaitForItemState(msg, "item identity");

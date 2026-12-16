@@ -122,6 +122,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsNativeCargoQuotes { get; private set; }
         internal bool SupportsVerifiedCargoCondition { get; private set; }
         internal DedicatedCargoTradeModule CargoTrade { get; }
+        internal DedicatedCarrierModule Carrier { get; }
         public bool AllowSteamFriendJoin { get; private set; }
         public ModFeatures EffectiveModFeatures { get; private set; }
         public string ServerPublicEndpoint { get; private set; } = "";
@@ -204,6 +205,8 @@ namespace SailwindCoop.Runtime
             Modules.Register(new BubblesDedicatedModule(this));
             CargoTrade = new DedicatedCargoTradeModule(this);
             Modules.Register(CargoTrade);
+            Carrier = new DedicatedCarrierModule(this);
+            Modules.Register(Carrier);
         }
 
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
