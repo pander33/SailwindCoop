@@ -543,6 +543,12 @@ namespace SailwindCoop.Sync
         private bool _retryFx, _checkDedicatedDemand;
         private DedicatedFxGrant _fxGrant;
         private EconomyStateMsg _nativeContinuationPending;
+        private object _nativeContinuationWorld;
+        internal bool HasPendingNativeContinuation => _nativeContinuationPending != null;
+
+        internal bool HasAppliedNativeContinuationTo(object world) =>
+            world != null && ReferenceEquals(world, _nativeContinuationWorld) &&
+            _nativeContinuationPending == null && !_retryFx && _unappliedPorts.Count == 0;
         private float _nativeContinuationAt;
         private bool _marketSettingsReported;
 
@@ -601,7 +607,10 @@ namespace SailwindCoop.Sync
             }
             if (_unappliedPorts.Count != 0) return;
             if (EconomyOverhaulCompat.RestoreMarketContinuation(baseline.NativeContinuation, baseline.FxDay, baseline.Events))
+            {
+                _nativeContinuationWorld = EconomyOverhaulCompat.NativeFleetWorld;
                 _nativeContinuationPending = null;
+            }
         }
 
         internal void ReceiveDedicatedFxGrant(byte[] payload)
@@ -748,6 +757,7 @@ namespace SailwindCoop.Sync
                     (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
                     SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
                 {
+                    _nativeContinuationWorld = null;
                     _nativeContinuationPending = msg;
                     TryApplyNativeMarketContinuation();
                 }
@@ -1208,6 +1218,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             _nativeContinuationPending = null;
+            _nativeContinuationWorld = null;
             _nativeContinuationAt = 0f;
             _marketSettingsReported = false;
             ClearClassicCargo();

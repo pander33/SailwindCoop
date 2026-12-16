@@ -13,7 +13,9 @@ No additional save, API plug-in or third-party DLL change is required.
   lease, sequence, market revision, port coverage and traffic clock. A single
   accepted observation updates the market checkpoint and routes. Handover
   requires the same EO settings, a new writer lease and restored local stock
-  and clocks. Without a compatible simulator, the last accepted state remains
+  and clocks. If that simulator reloads its world while still connected, the
+  server revokes the previous lease and sends a fresh paired baseline before
+  it can advance again. Without a compatible simulator, the last accepted state remains
   available; the headless server does not run EO itself.
 * **Static price-grid servers** do not negotiate this dynamic adapter. Older
   peers without route synchronization may still see the previous limited

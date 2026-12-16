@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
     internal static partial class EconomyOverhaulCompat
     {
         internal static bool TraderFleetReady { get; private set; }
+        internal static object NativeFleetWorld => LogicalFleet.State?.GetValue(null);
 
         private static class LogicalFleet
         {
@@ -506,7 +507,7 @@ namespace SailwindCoop.Sync
                 bool dedicated = LogicalDedicated(net);
                 bool authority = dedicated && SessionGateway.IsEconomyAuthority(net);
                 if (dedicated && Time.unscaledTime >= LogicalFleet.NextQuery &&
-                    (authority ? LogicalFleet.Writer == System.Guid.Empty : LogicalFleet.View == null))
+                    (authority ? LogicalFleet.Writer == System.Guid.Empty && LogicalFleet.Seed == null : LogicalFleet.View == null))
                 {
                     LogicalFleet.NextQuery = Time.unscaledTime + 2f;
                     SessionGateway.SendMod(net, new EoTraderFleetMsg(), EoTraderFleetMsg.Feature);
@@ -516,7 +517,23 @@ namespace SailwindCoop.Sync
                 if (authority && LogicalFleet.Seed != null && LogicalFleet.Seed.Lease != LogicalFleet.Writer)
                 {
                     var seed = LogicalFleet.Seed;
-                    if (seed.Data.Length != 0) LogicalFleet.Apply(world, EoTraderFleetState.Decode(seed.Data));
+                    if (seed.Data.Length != 0)
+                    {
+                        var market = MarketSync.Instance;
+                        if (market?.HasAppliedNativeContinuationTo(world) != true)
+                        {
+                            // Late markets/FX may legitimately still be restoring. If
+                            // there was no pending baseline, the scene changed after
+                            // it was applied: request another paired lease.
+                            if (market?.HasPendingNativeContinuation == false)
+                            {
+                                LogicalFleet.Seed = null;
+                                LogicalFleet.NextQuery = 0;
+                            }
+                            return;
+                        }
+                        LogicalFleet.Apply(world, EoTraderFleetState.Decode(seed.Data));
+                    }
                     LogicalFleet.AppliedSeedTo = world;
                     LogicalFleet.Writer = seed.Lease;
                     // Keep the offer sequence monotone across a reload under the same lease.

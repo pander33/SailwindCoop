@@ -217,6 +217,7 @@ namespace SailwindCoop.Sync {
  public static void WriteDemand(MarketEvent[] e){}
  public static bool NativeOrdinaryMarketQuotes=true, BoundMarketSettingsReady=true;
  public static bool WaitingForFleet, FleetWriter;
+ public static object NativeFleetWorld;
  public static bool HasFleetWriter(CoopNet net)=>FleetWriter;
  public static bool AwaitingFleetSeed(CoopNet net)=>WaitingForFleet;
  public static bool TryPairTraderFleet(CoopNet net,EconomyStateMsg message){message.NativeFleet=new object();return !WaitingForFleet;}
@@ -695,6 +696,7 @@ public static class CompatChecks {
  var clockNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.SharedMarkets|ModFeatures.EoMarketContinuation124|ModFeatures.EconomyOverhaul};
  var clockSync=new MarketSync(clockNet);
  var late=new Port();Port.ports=new[]{late};
+ var originalFleetWorld=new object();EconomyOverhaulCompat.NativeFleetWorld=originalFleetWorld;
  var clocks=new EoMarketContinuation{Clocks=new[]{new EoMarketContinuation.Clock{Port=0}}};
  EconomyOverhaulCompat.Continuation=clocks;
  clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=5,Ports=new[]{new MarketPort{Port=0,Supply=new[]{8f}}},
@@ -706,6 +708,8 @@ public static class CompatChecks {
  Check(clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==1f,"incompatible stock shape cannot unblock clocks");
  late.Market.currentSupply=new[]{1f};Time.unscaledTime+=2;clockSync.Tick();
  Check(!clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==8f,"deferred stock applied before production resumes");
+ Check(clockSync.HasAppliedNativeContinuationTo(originalFleetWorld) && !clockSync.HasAppliedNativeContinuationTo(new object()),
+       "a fleet seed cannot inherit market continuity from a different native world instance");
  late.Market.currentSupply=new[]{1f};
  Check(!clockSync.CanAdvanceLiveMarket(late.Market) && clockSync.PauseNativeMarketProgress,
     "a replacement stock array cannot advance the native clock");

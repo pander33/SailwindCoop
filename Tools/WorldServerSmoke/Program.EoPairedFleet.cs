@@ -174,7 +174,21 @@ internal static partial class Program
         transport = new ModApiSmokeTransport();
         using (var host = new WorldServerHost(world, transport, cfg))
         {
-            var grant = Grant(host, next);
+            var abandoned = Grant(host, next);
+            int afterFirstGrant = transport.Sent.Count;
+            Assert(host.ModCompat.HandleModMessage(new EoTraderFleetMsg(), next, transport, peers),
+                "an elected simulator can request rebase after an in-session world reload");
+            var refresh = transport.Sent.Skip(afterFirstGrant).ToArray();
+            Assert(refresh.Length == 4 && refresh.All(x => x.SessionId == next.SessionId && x.Channel == PeerExt.MarketChannel &&
+                x.Method == LiteNetLib.DeliveryMethod.ReliableOrdered) &&
+                refresh[0].Msg is WorldAdminEnvelopeMsg revoke && revoke.Payload[0] == 0 &&
+                refresh[1].Msg is EconomyStateMsg market && market.NativeContinuation?.SettingsSha256 == digest &&
+                    market.MarketRevision == 1 && market.Ports[0].Supply[1] == 12.5f &&
+                refresh[2].Msg is WorldAdminEnvelopeMsg regrant && regrant.Payload[0] != 0 &&
+                refresh[3].Msg is EoTraderFleetMsg seed && seed.Stage == EoTraderFleetMsg.Phase.Seed &&
+                    seed.Lease != abandoned.Lease && seed.Data.SequenceEqual(abandoned.Data),
+                "in-session reload rebases stock and routes together and revokes the abandoned lease");
+            var grant = (EoTraderFleetMsg)refresh[3].Msg;
             var restored = EoTraderFleetState.Decode(grant.Data);
             var boat = restored.Boats.Single();
             Assert(grant.Lease != oldLease && restored.TrafficTime == 12.5 && boat.Remaining == 87.5 &&

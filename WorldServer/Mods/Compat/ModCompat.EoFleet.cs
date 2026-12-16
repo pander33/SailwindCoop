@@ -61,7 +61,15 @@ namespace SailwindCoop.WorldServer
             {
                 if (_fleetQueries.TryGetValue(sender.NetId, out double sentAt) && now - sentAt < 1) return false;
                 _fleetQueries[sender.NetId] = now;
-                SendEoFleet(transport, sender, issuer ? EoFleetSeed() : CurrentEoFleetView());
+                // An elected client's Unity world can reload while this session
+                // remains the writer. Never rehydrate its routes without the
+                // same checkpoint's market, demand, FX pressure and clocks.
+                if (issuer && _marketContinuation != null)
+                {
+                    if (_eoFleetInvalid || !SettingsMatch(sender.EoMarketSettings)) return false;
+                    RebaseEoFleetWriter(transport, sender);
+                }
+                else SendEoFleet(transport, sender, issuer ? EoFleetSeed() : CurrentEoFleetView());
                 return true;
             }
 
