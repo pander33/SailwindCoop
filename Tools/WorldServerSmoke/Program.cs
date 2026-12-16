@@ -834,7 +834,7 @@ internal static partial class Program
             db.Items[19000] = crate;
             db.Items[19001] = new ItemRecord { ItemId = 19001, ParentItemId = 19000, Placement = ItemPlacementKind.Container,
                 VesselId = target.VesselId, OwnerPlayerId = owner };
-            db.Items[19002] = new ItemRecord { ItemId = 19002, Placement = ItemPlacementKind.VesselDeck,
+            db.Items[19002] = new ItemRecord { ItemId = 19002, PrefabIndex = 31, Placement = ItemPlacementKind.VesselDeck,
                 VesselId = target.VesselId, OwnerPlayerId = owner };
             host.Checkpoints.WriteCheckpoint(db.CloneSnapshot(), host.Receipts.Snapshot());
             crate.Placement = ItemPlacementKind.PlayerBelt;
