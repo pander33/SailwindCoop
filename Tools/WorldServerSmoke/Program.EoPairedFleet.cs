@@ -1,0 +1,141 @@
+using System;
+using System.IO;
+using System.Linq;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+
+internal static partial class Program
+{
+    private static void TestEoPairedFleet(string root)
+    {
+        const ModFeatures shared = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul;
+        const ModFeatures native = shared | ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124;
+        var cfg = new ServerConfig { WorldId = "eo-paired-fleet", Port = 0, ShareMods = false, UseRealStarterWorld = false };
+        cfg.RequiredModGuids.Add("DogEggz.EconomyOverhaul@1.2.4");
+        string world = Path.Combine(root, "eo-paired-fleet");
+        var transport = new ModApiSmokeTransport();
+        var old = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 51, NetId = 2,
+            BubbleId = 1, BubbleEpoch = 5, ModFeatures = native };
+        var next = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 52, NetId = 3,
+            BubbleId = 2, BubbleEpoch = 2, ModFeatures = native };
+        var legacy = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 53, NetId = 4,
+            BubbleId = 3, BubbleEpoch = 4, ModFeatures = shared };
+        var peers = new[] { old, next, legacy };
+        // Observations are synthetic fixtures; the real producer is the elected
+        // installed EO assembly. The server must never recalculate these values.
+        EconomyStateMsg Make(ulong rev, int day, int id, float stock) => new EconomyStateMsg
+        {
+            MarketRevision = rev,
+            FxDay = day, HasFx = true, HasDemand = true,
+            Rates = new[] { 1d, 2d, 3d, day + .5d }, Basis = new[] { 1d, 2d, 3d, day + .25d },
+            Smooth = new[] { 1d, 2d, 3d, day + .375d }, Closes = new[] { 1d, 2d, 3d, 4d },
+            Ports = new[] { new MarketPort { Port = 0, Supply = new[] { 0f, stock }, Bonus = 10f } },
+            Events = new[] { new MarketEvent { Id = id, Demand = 0, Producer = 1, Good = 1, StartDay = day, Amount = 2f, Added = 1f } },
+            NativeContinuation = new EoMarketContinuation
+            {
+                NextEventId = id + 2, PickedGoods = new[] { 1, 4 }, PickedPorts = new[] { 0, 1 },
+                Heard = new[] { id - 1, id }, NpcPressure = new[] { 0d, day + .125d, -6d, 0d },
+                Clocks = new[] { new EoMarketContinuation.Clock { Port = 0, Production = day + .25d,
+                    Warehouse = day + .5d, Pending = 2, Slot = 1, Blocked = true } },
+            },
+        };
+        EconomyStateMsg Read(WorldServerHost host, ModFeatures features) => host.ModCompat.BuildBaselineMessages(features)
+            .Select(x => x.Message).OfType<EconomyStateMsg>().Single();
+        EconomyStateMsg Roundtrip(EconomyStateMsg msg)
+        {
+            var writer = new NetDataWriter();
+            msg.Serialize(writer);
+            var wire = writer.CopyData();
+            var malformed = new EconomyStateMsg();
+            bool failed = false;
+            try { malformed.Deserialize(new NetDataReader(wire[..^1])); }
+            catch (Exception ex) when (ex is InvalidDataException || ex is IndexOutOfRangeException || ex is ArgumentOutOfRangeException) { failed = true; }
+            Assert(failed, "truncated negotiated native continuation is rejected");
+            var decoded = new EconomyStateMsg();
+            decoded.Deserialize(new NetDataReader(wire));
+            return decoded;
+        }
+
+        EoTraderFleetMsg Grant(WorldServerHost host, ModCompatSenderContext writer)
+        {
+            host.ModCompat.SetPrimaryEconomyLeader(writer.NetId);
+            host.ModCompat.SendEoFleetGrant(transport, writer);
+            return transport.Sent.Where(x => x.SessionId == writer.SessionId)
+                .Select(x => x.Msg).OfType<EoTraderFleetMsg>().Last(x => x.Stage == EoTraderFleetMsg.Phase.Seed);
+        }
+        EconomyStateMsg Pair(Guid lease, ulong sequence, ulong revision, double traffic)
+        {
+            var msg = Make(revision, 20, 101, (float)traffic);
+            var fleet = new EoTraderFleetState
+            {
+                TrafficTime = traffic, NextBook = 3,
+                Books = new[] { new EoTraderFleetState.Book { Id = 2, Port = 0, Day = 19, Seen = 1, Buy = new[] { 4 }, Sell = new[] { 5 } } },
+                Reports = new[] { new EoTraderFleetState.Report { Port = 0, Day = 20, Supply = new[] { 2.5f } } },
+                Boats = new[] { new EoTraderFleetState.Boat
+                {
+                    Id = 4, Home = 0, Origin = 0, Destination = 1, Lane = 2, Group = "fixture",
+                    Trip = 100, Remaining = 100 - traffic, Speed = 4, Network = new[] { 0, 1 },
+                    Reports = new[] { 0 }, Books = new[] { 2 }, Known = new[] { 101 }, Goods = new[] { 1, 0 }
+                } }
+            };
+            msg.NativeFleet = new EoTraderFleetMsg { Stage = EoTraderFleetMsg.Phase.Publish, Lease = lease,
+                Sequence = sequence, Data = fleet.Encode() };
+            return Roundtrip(msg);
+        }
+
+        Guid oldLease;
+        using (var host = new WorldServerHost(world, transport, cfg))
+        {
+            host.Database.GameDay = 20;
+            var grant = Grant(host, old);
+            oldLease = grant.Lease;
+            Assert(grant.Data.Length == 0 && oldLease != Guid.Empty, "first eligible writer gets only a fresh lease");
+            var offer = Pair(oldLease, 1, 0, 12.5);
+            Assert(!host.ModCompat.HandleModMessage(offer.NativeFleet, old, transport, peers) &&
+                !host.ModCompat.HandleModMessage(Make(0, 20, 101, 100), old, transport, peers) &&
+                !host.ModCompat.HandleModMessage(offer, next, transport, peers),
+                "standalone routes, unpaired stock and wrong writer rejected");
+            var broken = Pair(oldLease, 1, 0, 14);
+            broken.NativeFleet.Data = new byte[] { 1, 2, 3 };
+            Assert(!host.ModCompat.HandleModMessage(broken, old, transport, peers) && !host.ModCompat.HasPairedFleet,
+                "undecodable route cannot activate paired state");
+            Assert(host.ModCompat.HandleModMessage(offer, old, transport, peers), "leased native observation accepted");
+            var view = transport.Sent.Where(x => x.SessionId == next.SessionId).Select(x => x.Msg).OfType<EoTraderFleetMsg>().Single();
+            Assert(view.Stage == EoTraderFleetMsg.Phase.View && view.Lease != oldLease &&
+                transport.Sent.All(x => !(x.Msg is EconomyStateMsg state) || state.NativeFleet == null) &&
+                !transport.Sent.Any(x => x.SessionId == legacy.SessionId && x.Msg is EoTraderFleetMsg),
+                "writers are private; only negotiated observers get global route views");
+            Assert(!host.ModCompat.HandleModMessage(Pair(oldLease, 1, 1, 16), old, transport, peers) &&
+                !host.ModCompat.HandleModMessage(Pair(oldLease, 2, 1, 10), old, transport, peers) &&
+                !host.ModCompat.HandleModMessage(Pair(oldLease, 2, 0, 17), old, transport, peers) &&
+                Read(host, native).Ports[0].Supply[1] == 12.5f, "sequence, traffic and revision rollback affect neither half");
+            host.WriteEmbeddedCheckpoint();
+            host.SimulateCrashDispose();
+        }
+        transport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(world, transport, cfg))
+        {
+            var grant = Grant(host, next);
+            var restored = EoTraderFleetState.Decode(grant.Data);
+            var boat = restored.Boats.Single();
+            Assert(grant.Lease != oldLease && restored.TrafficTime == 12.5 && boat.Remaining == 87.5 &&
+                restored.Reports[boat.Reports.Single()].Supply[0] == 2.5f && boat.Books[0] == restored.Books[0].Id &&
+                Read(host, native).MarketRevision == 1 && Read(host, native).Ports[0].Supply[1] == 12.5f,
+                "restart restores clock/route/book/report with market and rotates the lease");
+            var baseline = host.ModCompat.BuildBaselineMessages(native).Select(x => x.Message).OfType<EoTraderFleetMsg>().Single();
+            Assert(baseline.Stage == EoTraderFleetMsg.Phase.View && baseline.Data.SequenceEqual(grant.Data),
+                "late join gets canonical routes but never writer authority");
+            Assert(!host.ModCompat.HandleModMessage(Pair(oldLease, 2, 1, 20), next, transport, peers) &&
+                host.ModCompat.HandleModMessage(Pair(grant.Lease, 1, 1, 20), next, transport, peers),
+                "only fresh writer can advance after restart");
+            var corrupted = new WorldDatabase();
+            corrupted.Sidecars[ServerModCompatCoordinator.SidecarMarket] =
+                host.Database.Sidecars[ServerModCompatCoordinator.SidecarMarket][..^1];
+            var rejected = new ServerModCompatCoordinator(corrupted, cfg);
+            rejected.SetPrimaryEconomyLeader(next.NetId);
+            Assert(!rejected.BuildBaselineMessages(native).Any(x => x.Message is EconomyStateMsg || x.Message is EoTraderFleetMsg) &&
+                !rejected.HandleModMessage(Make(0, 20, 101, 34), next, transport, peers), "truncated checkpoint never admits partial stock or reseed");
+        }
+    }
+}

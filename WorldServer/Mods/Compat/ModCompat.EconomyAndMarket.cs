@@ -130,6 +130,11 @@ namespace SailwindCoop.WorldServer
 
             if (!ValidateEconomyStateMsg(msg)) return false;
             var continuation = msg.NativeContinuation;
+            double fleetClock = 0;
+            // Do not advance demand/FX without the same observation's routes (or vice versa).
+            if (_eoFleetInvalid || (msg.NativeFleet != null
+                ? continuation == null || !TryPreparePairedFleet(msg.NativeFleet, sender, out fleetClock)
+                : HasPairedFleet || !msg.VanillaStock && SupportsEoFleet(sender))) return false;
             if (continuation != null &&
                 ((sender.ModFeatures & ModFeatures.EoMarketContinuation124) == 0 || !continuation.IsValid(msg) ||
                  !SettingsMatch(sender.EoMarketSettings) || continuation.SettingsSha256 != sender.EoMarketSettings ||
@@ -212,7 +217,14 @@ namespace SailwindCoop.WorldServer
             _marketContinuation = continuation;
             msg.MarketRevision = ++_marketRevision;
             _compatEconomyRevision++;
+            bool paired = msg.NativeFleet != null;
+            if (paired)
+            {
+                CommitPairedFleet(msg.NativeFleet, fleetClock);
+                msg.NativeFleet = null; // A grant belongs to the writer, never broadcast its token.
+            }
             SaveMarket();
+            if (paired) BroadcastPairedFleet(sender.NetId, transport, peers);
             if (continuation == null)
                 Broadcast(transport, peers, 0u, feature, msg);
             else if (transport != null && peers != null)
@@ -239,6 +251,7 @@ namespace SailwindCoop.WorldServer
         {
             bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
             if (!isVanilla && (sender.ModFeatures & ModFeatures.SharedMarkets) == 0) return false;
+            if (_eoFleetInvalid) return false;
             if (isVanilla && (!_hasMarket || RequiresEconomyOverhaulAdapter(_config))) return false;
             if (isVanilla && ((msg.Cargo != null && msg.Cargo.Length > 0) || (msg.Shops != null && msg.Shops.Length > 0)))
                 return false;
@@ -528,62 +541,94 @@ namespace SailwindCoop.WorldServer
             {
                 var continuation = new NetDataWriter();
                 _marketContinuation.Write(continuation);
-                w.Write(EoMarketContinuation.Marker);
+                if (_eoFleet != null)
+                {
+                    w.Write(EconomyStateMsg.PairedFleetMarker);
+                    w.Write(_eoFleet.Length);
+                    w.Write(_eoFleet);
+                }
+                else w.Write(EoMarketContinuation.Marker);
                 w.Write(continuation.Length);
                 w.Write(continuation.Data, 0, continuation.Length);
             }
         });
 
-        private void LoadMarket() => ReadSidecar(SidecarMarket, r =>
+        private void LoadMarket()
         {
-            int len = ReadBoundedCount(r, 2 * 1024 * 1024);
-            byte[] bytes = r.ReadBytes(len);
-            var msg = new EconomyStateMsg();
-            msg.ReadState(new NetDataReader(bytes));
-            _hasMarket = true;
-            _marketVanillaStock = msg.VanillaStock;
-            _marketHasFx = msg.HasFx;
-            _marketFxDay = msg.FxDay;
-            _marketRates = msg.Rates ?? Array.Empty<double>();
-            _marketBasis = msg.Basis ?? Array.Empty<double>();
-            _marketSmooth = msg.Smooth ?? Array.Empty<double>();
-            _marketCloses = msg.Closes ?? Array.Empty<double>();
-            _marketHasDemand = msg.HasDemand;
-            _marketEvents = msg.Events ?? Array.Empty<MarketEvent>();
-            _marketRevision = 0;
-            _marketPorts.Clear();
-            if (msg.Ports != null)
+            // ReadSidecar deliberately swallows corrupt payloads. Stage the complete record
+            // before enabling either domain, including the original trailer-less layouts.
+            _eoFleetInvalid = _db.Sidecars.ContainsKey(SidecarMarket);
+            ReadSidecar(SidecarMarket, r =>
             {
-                for (int i = 0; i < msg.Ports.Length; i++)
-                    _marketPorts[msg.Ports[i].Port] = CloneMarketPort(msg.Ports[i]);
-            }
-            if (r.BaseStream.Position + 8 * sizeof(double) <= r.BaseStream.Length)
-            {
-                for (int i = 0; i < 4; i++)
+                int len = ReadBoundedCount(r, 2 * 1024 * 1024);
+                byte[] bytes = r.ReadBytes(len);
+                if (bytes.Length != len) return;
+                var state = new NetDataReader(bytes);
+                var msg = new EconomyStateMsg();
+                msg.ReadState(state);
+                if (state.AvailableBytes != 0 || !ValidateEconomyStateMsg(msg)) return;
+                var cargo = new double[4];
+                var shops = new double[4];
+                ulong revision = 0;
+                EoMarketContinuation native = null;
+                byte[] fleet = null;
+                double clock = 0;
+                if (r.BaseStream.Position < r.BaseStream.Length)
                 {
-                    double v = r.ReadDouble();
-                    _marketFxCargo[i] = IsFinite(v) ? v : 0.0;
+                    for (int i = 0; i < 4; i++) cargo[i] = r.ReadDouble();
+                    for (int i = 0; i < 4; i++) shops[i] = r.ReadDouble();
+                    for (int i = 0; i < 4; i++) if (!IsFinite(cargo[i]) || !IsFinite(shops[i])) return;
+                    if (r.BaseStream.Position < r.BaseStream.Length)
+                    {
+                        if (r.ReadUInt32() != MarketRevisionFooter) return;
+                        revision = r.ReadUInt64();
+                    }
                 }
-                for (int i = 0; i < 4; i++)
+                if (r.BaseStream.Position < r.BaseStream.Length)
                 {
-                    double v = r.ReadDouble();
-                    _marketFxShops[i] = IsFinite(v) ? v : 0.0;
-                }
-                if (r.BaseStream.Length - r.BaseStream.Position >= sizeof(uint) + sizeof(ulong) &&
-                    r.ReadUInt32() == MarketRevisionFooter)
-                    _marketRevision = r.ReadUInt64();
-                if (r.BaseStream.Position < r.BaseStream.Length && r.ReadByte() == EoMarketContinuation.Marker)
-                {
+                    byte marker = r.ReadByte();
+                    if (marker == EconomyStateMsg.PairedFleetMarker)
+                    {
+                        int size = ReadBoundedCount(r, EoTraderFleetMsg.MaxPayload);
+                        fleet = r.ReadBytes(size);
+                        if (fleet.Length != size) return;
+                        clock = EoTraderFleetState.Decode(fleet).TrafficTime;
+                    }
+                    else if (marker != EoMarketContinuation.Marker) return;
                     int length = ReadBoundedCount(r, 64 * 1024);
-                    if (r.BaseStream.Length - r.BaseStream.Position != length) throw new InvalidDataException("Invalid native continuation length.");
-                    var native = EoMarketContinuation.Read(new NetDataReader(r.ReadBytes(length)));
-                    if (native.IsValid(msg)) _marketContinuation = native;
+                    if (r.BaseStream.Length - r.BaseStream.Position != length) return;
+                    native = EoMarketContinuation.Read(new NetDataReader(r.ReadBytes(length)));
+                    if (!native.IsValid(msg)) return;
                 }
-            }
-            InvalidateQuotes(_marketRevision);
-            _compatEconomyRevision++;
-        });
-
+                if (r.BaseStream.Position != r.BaseStream.Length) return;
+                _hasMarket = true;
+                _marketVanillaStock = msg.VanillaStock;
+                _marketHasFx = msg.HasFx;
+                _marketFxDay = msg.FxDay;
+                _marketRates = msg.Rates ?? Array.Empty<double>();
+                _marketBasis = msg.Basis ?? Array.Empty<double>();
+                _marketSmooth = msg.Smooth ?? Array.Empty<double>();
+                _marketCloses = msg.Closes ?? Array.Empty<double>();
+                _marketHasDemand = msg.HasDemand;
+                _marketEvents = msg.Events ?? Array.Empty<MarketEvent>();
+                _marketRevision = revision;
+                _marketPorts.Clear();
+                if (msg.Ports != null)
+                {
+                    for (int i = 0; i < msg.Ports.Length; i++)
+                        _marketPorts[msg.Ports[i].Port] = CloneMarketPort(msg.Ports[i]);
+                }
+                Array.Copy(cargo, _marketFxCargo, 4);
+                Array.Copy(shops, _marketFxShops, 4);
+                _marketContinuation = native;
+                _eoFleet = fleet;
+                _eoFleetClock = clock;
+                _fleetViewerSequence = fleet == null ? 0UL : 1UL;
+                _eoFleetInvalid = false;
+                InvalidateQuotes(_marketRevision);
+                _compatEconomyRevision++;
+            });
+        }
 
         private void SaveEconomicEvents() => WriteSidecar(SidecarEconomicEvents, w =>
         {

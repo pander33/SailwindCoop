@@ -7,18 +7,17 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class ServerModCompatCoordinator
     {
-        internal const string EoFleetSidecar = "compat:eo-124-npc-fleet-v1";
+        internal bool HasPairedFleet => _eoFleet != null || _eoFleetInvalid;
         private byte[] _eoFleet;
         private bool _eoFleetInvalid;
         private double _eoFleetClock;
         private Guid _fleetWriterLease, _fleetViewerLease;
         private ulong _fleetWriterSequence, _fleetViewerSequence;
-        private double _fleetWrittenAt = -1;
         private readonly Dictionary<uint, double> _fleetQueries = new Dictionary<uint, double>();
 
         internal bool EoLogicalFleetEnabled => !CargoPriceGridActive;
         internal static bool SupportsEoFleet(ModCompatSenderContext peer) =>
-            peer != null && peer.IsPlaying && peer.SessionId != 0 &&
+            peer != null && peer.IsPlaying && peer.SessionId != 0 && (peer.ModFeatures & ModFeatures.EoMarketContinuation124) != 0 &&
             (peer.ModFeatures & EoTraderFleetMsg.Feature) == EoTraderFleetMsg.Feature;
 
         private void LoadEoFleet()
@@ -30,26 +29,12 @@ namespace SailwindCoop.WorldServer
             _fleetViewerSequence = 0;
             _fleetQueries.Clear();
             RenewEoFleetWriter();
-            if (!_db.Sidecars.TryGetValue(EoFleetSidecar, out var saved)) return;
-            try
-            {
-                _eoFleetClock = EoTraderFleetState.Decode(saved).TrafficTime;
-                _eoFleet = (byte[])saved.Clone();
-                _fleetViewerSequence = 1;
-            }
-            catch (Exception ex) when (ex is System.IO.IOException || ex is ArgumentException || ex is FormatException)
-            {
-                // A bad checkpoint must not silently bootstrap a new independent
-                // economy/fleet over the previous canonical state.
-                _eoFleetInvalid = true;
-            }
         }
 
         private void RenewEoFleetWriter()
         {
             _fleetWriterLease = Guid.NewGuid();
             _fleetWriterSequence = 0;
-            _fleetWrittenAt = -1;
         }
 
         private EoTraderFleetMsg CurrentEoFleetView() => EoLogicalFleetEnabled && _eoFleet != null
@@ -93,22 +78,23 @@ namespace SailwindCoop.WorldServer
                 return false;
             EoTraderFleetState snapshot;
             try { snapshot = EoTraderFleetState.Decode(msg.Data); }
-            catch (Exception ex) when (ex is System.IO.IOException || ex is ArgumentException || ex is FormatException)
+            catch (Exception ex) when (ex is System.IO.IOException || ex is System.IO.InvalidDataException || ex is ArgumentException || ex is FormatException)
             { return false; }
-            if (snapshot.TrafficTime < _eoFleetClock) return false;
+            if (snapshot.TrafficTime < _eoFleetClock || (_eoFleet != null && snapshot.Boats.Length == 0 && EoTraderFleetState.Decode(_eoFleet).Boats.Length != 0)) return false;
             clock = snapshot.TrafficTime;
             return true;
         }
 
-        private void CommitPairedFleet(EoTraderFleetMsg msg, double clock, uint sender,
-            IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        private void CommitPairedFleet(EoTraderFleetMsg msg, double clock)
         {
             _eoFleetClock = clock;
             _fleetWriterSequence = msg.Sequence;
-            _fleetWrittenAt = TraderSeconds;
             _eoFleet = (byte[])msg.Data.Clone();
-            _db.Sidecars[EoFleetSidecar] = _eoFleet;
             _fleetViewerSequence++;
+        }
+
+        private void BroadcastPairedFleet(uint sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
+        {
             var view = CurrentEoFleetView();
             if (peers != null)
                 for (int i = 0; i < peers.Count; i++)

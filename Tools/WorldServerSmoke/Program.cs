@@ -119,6 +119,7 @@ internal static partial class Program
         Test("Dedicated managed carrier joins debit, age and placement in durable receipts", () => TestManagedCarrierCheckout(tempRoot));
         Test("Dedicated EO atomic credit, owner-bound collateral, wallet and WAL replay", () => TestAtomicCargoCredit(tempRoot));
         Test("EO 1.2.4 NPC traders: scoped two-client replication, late join and authority handoff", TestEoTraderVisual);
+        Test("EO 1.2.4 global fleet: leased market atomicity and crash restart", () => TestEoPairedFleet(tempRoot));
         Test("Vanilla NPC round robin, stamped authority, reliable ready and legacy relay", () => TestNpcRouting(tempRoot));
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
         Test("Dedicated Economy Overhaul native reference bulk checkout", () => TestEoNativeQuotes(tempRoot));
@@ -165,6 +166,7 @@ internal static partial class Program
                 Test("Dedicated EO atomic credit, owner-bound collateral, wallet and WAL replay", () => TestAtomicCargoCredit(tempRoot));
                 Test("Dedicated native EO credit with native quotes, authoritative funds and replay", () => TestNativeCargoCredit(tempRoot));
                 Test("EO 1.2.4 NPC traders: scoped two-client replication, late join and authority handoff", TestEoTraderVisual);
+        Test("EO 1.2.4 global fleet: leased market atomicity and crash restart", () => TestEoPairedFleet(tempRoot));
                 Test("Vanilla NPC round robin, stamped authority, reliable ready and legacy relay", () => TestNpcRouting(tempRoot));
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
                 Test("Dedicated Economy Overhaul adapter admission and market continuity", () => TestDedicatedEconomyOverhaulContinuity(tempRoot));

@@ -29,6 +29,29 @@ try {
     $visual = $traders.NestedTypes | Where-Object Name -CEQ 'Visual'
     $copy = TypeOf 'TraderCopy'
     $pool = TypeOf 'TraderPool'
+    if ((Get-FileHash -LiteralPath $path).Hash -ne '77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f') {
+        throw 'Logical fleet adapter requires the exact unmodified EO release.'
+    }
+    CheckMethod (TypeOf 'Fleet') 'Tick' 'Void' @('Double')
+    CheckMethod $traders 'Clocked' 'Boolean' @('BoatState','Double')
+    CheckMethod (TypeOf 'FleetDefinitions') 'KnownGroup' 'Boolean' @('String')
+    CheckMethod (TypeOf 'Startup') 'get_BlocksGameplay' 'Boolean' @()
+    CheckField (TypeOf 'World') 'State' 'SaveState'
+    CheckField (TypeOf 'SaveState') 'trafficTime' 'Double'
+    CheckField (TypeOf 'SaveState') 'fleet' 'List`1'
+    CheckField (TypeOf 'SaveState') 'bookSnapshots' 'List`1'
+    CheckField (TypeOf 'SaveState') 'bookNextId' 'Int32'
+    foreach ($row in @('BoatState','ReportState','BookSnapshot')) {
+        $native = TypeOf $row
+        if (!($native.Methods | Where-Object { $_.IsPublic -and $_.IsConstructor -and !$_.IsStatic -and $_.Parameters.Count -eq 0 })) {
+            throw "Missing native constructor: $row"
+        }
+    }
+    $clock = $traders.Methods | Where-Object Name -CEQ 'Clocked'
+    $writes = @($clock.Body.Instructions | Where-Object {
+        $_.OpCode.Name -ceq 'stfld' -and $_.Operand.DeclaringType.Name -ceq 'BoatState'
+    } | ForEach-Object { $_.Operand.Name } | Sort-Object -Unique)
+    if ($writes.Count -ne 1 -or $writes[0] -cne 'remaining') { throw 'Clocked logical write-set changed' }
     CheckMethod $traders 'Update' 'Void' @()
     CheckMethod $traders 'Begin' 'Void' @('BoatState')
     CheckMethod $traders 'Release' 'Void' @('Visual')

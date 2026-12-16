@@ -342,12 +342,12 @@ namespace SailwindCoop.Sync
                 }
                 if (native)
                 {
-                    if (!continuation.IsValid(dedMsg))
+                    if (!continuation.IsValid(dedMsg) || !EconomyOverhaulCompat.TryPairTraderFleet(_net, dedMsg))
                     {
                         _dedicatedView.Ports.Clear();
                         return;
                     }
-                    _nativeContinuationAt = now + FullSecs;
+                    _nativeContinuationAt = now + (dedMsg.NativeFleet == null ? FullSecs : 2.5f);
                 }
                 if (dedMsg.HasFx) _dedicatedView.Fx = dedFx;
                 if (dedMsg.HasDemand) _dedicatedView.Demand = dedDemandView;

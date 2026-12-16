@@ -1115,8 +1115,8 @@ namespace SailwindCoop.WorldServer
             LoadFinancedCargo();
             LoadLoanBook();
             LoadOfficeState();
-            LoadMarket();
             LoadEoFleet();
+            LoadMarket();
             LoadSailDamage();
             LoadPlayerHomes();
             LoadTarps();

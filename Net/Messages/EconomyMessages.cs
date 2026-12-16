@@ -580,6 +580,8 @@ namespace SailwindCoop.Net
         public bool ClassicCargoReset;
         public byte[] ClassicFeeLevels;
         internal EoMarketContinuation NativeContinuation;
+        internal EoTraderFleetMsg NativeFleet;
+        internal const byte PairedFleetMarker = 0xEF;
         public const int MaxClassicFeeAccounts = 32;
 
         public MsgType Type => MsgType.EconomyState;
@@ -601,7 +603,17 @@ namespace SailwindCoop.Net
             {
                 if (!NativeContinuation.IsValid(this))
                     throw new System.IO.InvalidDataException("invalid EO market continuation");
-                w.Put(EoMarketContinuation.Marker);
+                if (NativeFleet != null)
+                {
+                    if (NativeFleet.Stage != EoTraderFleetMsg.Phase.Publish)
+                        throw new System.IO.InvalidDataException("invalid EO fleet proposal");
+                    var fleet = new NetDataWriter();
+                    NativeFleet.Serialize(fleet);
+                    w.Put(PairedFleetMarker);
+                    w.Put(fleet.Length);
+                    w.Put(fleet.Data, 0, fleet.Length);
+                }
+                else w.Put(EoMarketContinuation.Marker);
                 NativeContinuation.Write(w);
             }
             else if (ClassicFeeLevels != null)
@@ -661,9 +673,22 @@ namespace SailwindCoop.Net
             ClassicCargoReset = false;
             ClassicFeeLevels = null;
             NativeContinuation = null;
+            NativeFleet = null;
             if (r.AvailableBytes == 0) return;
             byte marker = r.GetByte();
-            if (marker == EoMarketContinuation.Marker)
+            if (marker == PairedFleetMarker)
+            {
+                int size = r.GetInt();
+                if (size <= 29 || size > EoTraderFleetMsg.MaxPayload + 29 || size >= r.AvailableBytes)
+                    throw new System.IO.InvalidDataException("invalid EO fleet proposal length");
+                var body = new byte[size];
+                r.GetBytes(body, size);
+                NativeFleet = new EoTraderFleetMsg();
+                NativeFleet.Deserialize(new NetDataReader(body));
+                if (NativeFleet.Stage != EoTraderFleetMsg.Phase.Publish)
+                    throw new System.IO.InvalidDataException("invalid EO fleet proposal stage");
+            }
+            if (marker == EoMarketContinuation.Marker || marker == PairedFleetMarker)
             {
                 var continuation = EoMarketContinuation.Read(r);
                 if (!continuation.IsValid(this))

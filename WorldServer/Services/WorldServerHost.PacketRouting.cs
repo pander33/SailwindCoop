@@ -797,7 +797,9 @@ namespace SailwindCoop.WorldServer
                 if (requiresReadyEconomy && !ready) continue;
                 bool nativeReady = ready && ModCompat.CanLeadNativeMarkets(sess);
                 if (ModCompat.HasNativeMarketContinuation && !nativeReady) continue;
-                int rank = nativeReady ? 6 : ready ? 4 : (sess.ModFeatures & ModFeatures.EconomyOverhaul) != 0 ? 2 : 0;
+                bool fleetReady = nativeReady && (sess.ModFeatures & EoTraderFleetMsg.Feature) == EoTraderFleetMsg.Feature;
+                if (ModCompat.HasPairedFleet && !fleetReady) continue;
+                int rank = fleetReady ? 8 : nativeReady ? 6 : ready ? 4 : (sess.ModFeatures & ModFeatures.EconomyOverhaul) != 0 ? 2 : 0;
                 if ((sess.ModFeatures & ModFeatures.EconomicEvents) != 0) rank++;
                 if (rank > bestRank || (rank == bestRank &&
                     (sess.NetId == prevId || (nextId != prevId && sess.NetId < nextId))))
@@ -810,7 +812,7 @@ namespace SailwindCoop.WorldServer
 
             const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
                 ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents |
-                ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EoMarketContinuation124;
+                ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124;
             CancelOfficeWagesOrder();
             ModCompat.SetPrimaryEconomyLeader(nextId, _transport, BuildActiveModCompatPeers());
             if (prevId != 0u && _sessionsByNetId.TryGetValue(prevId, out WorldClientSession oldEco) &&

@@ -19,7 +19,7 @@ namespace SailwindCoop.Sync
             internal static FieldInfo State, Fleet, Traffic, Books, NextBook, Ready, Loading, Id;
             internal static FieldInfo[] Boat, Report, Book;
             internal static ConstructorInfo NewBoat, NewReport, NewBook, NewReportList, NewBoatList, NewBookList;
-            internal static MethodInfo BlocksGameplay, KnownGroup;
+            internal static MethodInfo BlocksGameplay, KnownGroup, Clocked;
             internal static Guid Writer, Viewer, Classic;
             internal static ulong Published, Viewed;
             internal static EoTraderFleetMsg Seed, LatestClassic;
@@ -242,30 +242,60 @@ namespace SailwindCoop.Sync
             SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature) &&
             CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid != true;
 
-        // Both hooks run on the game thread. Native Fleet.Tick performs market
-        // settlements, so a follower must never run it on a projected snapshot.
-        private static bool BeforeLogicalFleetTick()
+        internal static bool AwaitingFleetSeed(CoopNet net) => TraderFleetReady && LogicalDedicated(net) &&
+            SessionGateway.IsEconomyAuthority(net) && (LogicalFleet.Writer == System.Guid.Empty ||
+            !ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null)));
+
+        internal static bool TryPairTraderFleet(CoopNet net, EconomyStateMsg observation)
+        {
+            if (!LogicalDedicated(net)) return true;
+            if (!TraderFleetReady || !SessionGateway.IsEconomyAuthority(net) || AwaitingFleetSeed(net) ||
+                observation.NativeContinuation == null || MarketSync.Instance?.PauseNativeMarketProgress != false) return false;
+            try
+            {
+                var world = LogicalFleet.ReadyWorld();
+                if (world == null || !ReferenceEquals(world, LogicalFleet.AppliedSeedTo)) return false;
+                observation.NativeFleet = new EoTraderFleetMsg
+                {
+                    Stage = EoTraderFleetMsg.Phase.Publish, Lease = LogicalFleet.Writer,
+                    Sequence = ++LogicalFleet.Published, Data = LogicalFleet.Capture(world).Encode()
+                };
+                return true;
+            }
+            catch (Exception ex) { Fault("logical trader fleet checkpoint", ex); return false; }
+        }
+
+        // Fleet.Tick settles trades; never let a follower settle a projected route.
+        // EO also drives visual travel/berth phases through Clocked inside that tick.
+        // Run only that helper for the local visible NPCs, restoring its one logical write.
+        private static bool BeforeLogicalFleetTick(double __0)
         {
             if (!TraderFleetReady) return true;
             var net = CoopBehaviour.Instance?.Net;
             if (!SessionGateway.IsGameplayConnected(net)) return true;
             if (LogicalDedicated(net))
-                return SessionGateway.IsEconomyAuthority(net)
-                    ? LogicalFleet.Writer != Guid.Empty && ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null))
-                    : false;
-            return SessionGateway.IsP2PHost(net) || LogicalFleet.View == null;
-        }
-
-        private static bool BeforeLogicalFleetClocked(object __0, ref bool __result)
-        {
-            if (!TraderFleetReady || __0 == null || !EoTraderVisualMsg.RegularId((int)LogicalFleet.Id.GetValue(__0)))
-                return true; // do not change the visual clock of office-owned vessels
-            var net = CoopBehaviour.Instance?.Net;
-            if (!(LogicalDedicated(net) && LogicalFleet.Writer != Guid.Empty) &&
-                !(SessionGateway.IsP2PHost(net) && LogicalFleet.Classic != Guid.Empty)) return true;
-            // Do not let the authority's local camera/berth decide a global
-            // itinerary or settlement time. Native fallback already advances boats outside its view.
-            __result = false;
+            {
+                if (SessionGateway.IsEconomyAuthority(net))
+                    return !AwaitingFleetSeed(net) && MarketSync.Instance?.PauseNativeMarketProgress == false;
+            }
+            else if (SessionGateway.IsP2PHost(net) || LogicalFleet.View == null) return true;
+            try
+            {
+                if (LogicalFleet.AppliedViewTo == null ||
+                    !ReferenceEquals(LogicalFleet.AppliedViewTo, LogicalFleet.State.GetValue(null)) ||
+                    !(TraderView.Shown.GetValue(null) is IDictionary shown)) return false;
+                var remaining = LogicalFleet.Boat[9];
+                foreach (DictionaryEntry item in shown)
+                {
+                    if (!(item.Key is int id) || !EoTraderVisualMsg.RegularId(id) || item.Value == null) continue;
+                    var boat = TraderView.Boat.GetValue(item.Value);
+                    if (boat == null) continue;
+                    object before = remaining.GetValue(boat);
+                    try { LogicalFleet.Clocked.Invoke(null, new object[] { boat, __0 }); }
+                    finally { remaining.SetValue(boat, before); }
+                }
+            }
+            catch (Exception ex) { Fault("logical trader visual clock", ex); }
             return false;
         }
 
@@ -274,12 +304,13 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!TraderVisualsReady || !LogicalFleet.Bind()) return;
-                total += 2;
+                LogicalFleet.Clocked = AccessTools.DeclaredMethod(T("VisibleTraders"), "Clocked",
+                    new[] { T("BoatState"), typeof(double) });
+                if (LogicalFleet.Clocked?.IsStatic != true || LogicalFleet.Clocked.ReturnType != typeof(bool)) return;
+                total++;
                 bool tick = Patch(harmony, "Fleet", "Tick", prefix: nameof(BeforeLogicalFleetTick));
-                bool clock = Patch(harmony, "VisibleTraders", "Clocked", prefix: nameof(BeforeLogicalFleetClocked));
                 if (tick) ok++;
-                if (clock) ok++;
-                TraderFleetReady = tick && clock;
+                TraderFleetReady = tick;
             }
             catch (Exception ex) { Fault("logical trader fleet binding", ex); }
         }
@@ -319,12 +350,13 @@ namespace SailwindCoop.Sync
                 bool authority = dedicated && SessionGateway.IsEconomyAuthority(net);
                 if (!authority && LogicalFleet.WasAuthority)
                 {
-                    LogicalFleet.Writer = Guid.Empty;
+                    LogicalFleet.Writer = System.Guid.Empty;
                     LogicalFleet.AppliedSeedTo = null;
+                    LogicalFleet.Seed = null;
                 }
                 LogicalFleet.WasAuthority = authority;
                 if (dedicated && Time.unscaledTime >= LogicalFleet.NextQuery &&
-                    (authority ? LogicalFleet.Writer == Guid.Empty : LogicalFleet.View == null))
+                    (authority ? LogicalFleet.Writer == System.Guid.Empty : LogicalFleet.View == null))
                 {
                     LogicalFleet.NextQuery = Time.unscaledTime + 2f;
                     SessionGateway.SendMod(net, new EoTraderFleetMsg(), EoTraderFleetMsg.Feature);
@@ -337,14 +369,14 @@ namespace SailwindCoop.Sync
                     if (seed.Data.Length != 0) LogicalFleet.Apply(world, EoTraderFleetState.Decode(seed.Data));
                     LogicalFleet.AppliedSeedTo = world;
                     LogicalFleet.Writer = seed.Lease;
-                    LogicalFleet.Published = 0;
+                    // Keep the offer sequence monotone across a reload under the same lease.
                     LogicalFleet.View = null;
                     LogicalFleet.AppliedViewTo = null;
                 }
-                if (authority && LogicalFleet.Writer != Guid.Empty && !ReferenceEquals(LogicalFleet.AppliedSeedTo, world))
+                if (authority && LogicalFleet.Writer != System.Guid.Empty && !ReferenceEquals(LogicalFleet.AppliedSeedTo, world))
                 {
                     // Same connection but game state reloaded: require a fresh current seed, not this client's disk copy.
-                    LogicalFleet.Writer = Guid.Empty;
+                    LogicalFleet.Writer = System.Guid.Empty;
                     LogicalFleet.Seed = null;
                     LogicalFleet.NextQuery = 0;
                     return;
@@ -362,7 +394,7 @@ namespace SailwindCoop.Sync
                 if (!classic || Time.unscaledTime < LogicalFleet.NextPublish) return;
                 LogicalFleet.NextPublish = Time.unscaledTime + 2.5f;
                 var data = LogicalFleet.Capture(world).Encode();
-                if (LogicalFleet.Classic == Guid.Empty) LogicalFleet.Classic = Guid.NewGuid();
+                if (LogicalFleet.Classic == System.Guid.Empty) LogicalFleet.Classic = System.Guid.NewGuid();
                 var msg = new EoTraderFleetMsg
                 {
                     Stage = EoTraderFleetMsg.Phase.View, Lease = LogicalFleet.Classic,
@@ -392,7 +424,7 @@ namespace SailwindCoop.Sync
         {
             LogicalFleet.Seed = LogicalFleet.LatestClassic = null;
             LogicalFleet.View = null;
-            LogicalFleet.Writer = LogicalFleet.Viewer = LogicalFleet.Classic = Guid.Empty;
+            LogicalFleet.Writer = LogicalFleet.Viewer = LogicalFleet.Classic = System.Guid.Empty;
             LogicalFleet.Published = LogicalFleet.Viewed = 0;
             LogicalFleet.AppliedSeedTo = LogicalFleet.AppliedViewTo = null;
             LogicalFleet.ViewPending = LogicalFleet.WasAuthority = false;
