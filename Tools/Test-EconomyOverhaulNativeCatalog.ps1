@@ -31,6 +31,27 @@ if ($result.Provider.Kind -ne 'NativeQuotesV2' -or $result.Ports[0].Goods.Count 
     $result.Ports[0].Goods[1].Buyable -or $result.FX[1] -ne 1.25 -or
     $result.Ports[0].Goods[0].PurchaseLimit -ne -5.25) { throw 'Incorrect native catalog.' }
 Write-Host 'PASS native observations retain purchase origins, purchase limit, smoothed rates, and multiple goods'
+$creditOutput = Join-Path $root 'synthetic-native-credit.json'
+$creditInput = Get-Content -LiteralPath $one -Raw | ConvertFrom-Json -AsHashtable
+$creditInput.CreditReference = [ordered]@{
+    PortId=$port.PortId; LenderAccount=$port.Currency; LenderCurrency=$port.Currency; Level=1
+    MinimumReputation=300; MaximumReputation=1199; CreditUnits=10000; Interest=0.7
+    FxDay=$creditInput.FxDay; SmoothRate=$creditInput.SmoothedRates[$port.Currency]
+}
+$creditInput | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $one -Encoding utf8NoBOM
+& $packer -GameDir $GameDir -BaseCatalog $BaseCatalog -Evidence @($one) -OutputPath $creditOutput -CreditPort $port.PortId -ApproveDisposableReference
+$packedCredit = (Get-Content -LiteralPath $creditOutput -Raw | ConvertFrom-Json).CargoCredit
+if ($packedCredit.Format -ne 2 -or $packedCredit.Ports[0].Interest -ne 0.7 -or
+    $packedCredit.Ports[0].SmoothRate -ne $creditInput.CreditReference.SmoothRate) { throw 'Incorrect native credit descriptor.' }
+$creditInput.CreditReference.SmoothRate += 0.01
+$creditInput | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $one -Encoding utf8NoBOM
+$badCredit = Join-Path $root 'mismatched-native-credit.json'
+try {
+    & $packer -GameDir $GameDir -BaseCatalog $BaseCatalog -Evidence @($one) -OutputPath $badCredit -CreditPort $port.PortId -ApproveDisposableReference
+    throw 'Expected mismatched lending evidence rejection.'
+} catch { if ($_.Exception.Message -notmatch 'Lending terms do not match') { throw } }
+if (Test-Path -LiteralPath $badCredit) { throw 'Unapproved native credit was written.' }
+Write-Host 'PASS native credit packs only a matching optional lending observation'
 function Reject([string]$match) {
     try {
         & $packer -GameDir $GameDir -BaseCatalog $BaseCatalog -Evidence @($one,$two) -OutputPath $target -ApproveDisposableReference

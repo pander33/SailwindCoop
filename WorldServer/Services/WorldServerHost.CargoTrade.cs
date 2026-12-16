@@ -10,6 +10,7 @@ namespace SailwindCoop.WorldServer
     {
         private CargoTradeCatalog _cargoTradeCatalog;
         internal bool CargoTradeActive => _cargoTradeCatalog != null;
+        internal bool HasCanonicalCargoCredit => _cargoTradeCatalog?.Credit != null;
 
         private FinancedCargoMsg CargoCreditView() => new FinancedCargoMsg { Enabled = true, InstanceIds = Economy.CargoCreditCollateral() };
 

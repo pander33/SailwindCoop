@@ -153,6 +153,8 @@ namespace SailwindCoop.Sync
                     ["SmoothedRates"] = smooth, ["InitialStock"] = initial, ["PurchaseLimit"] = limit,
                     ["OriginAllowed"] = allowed, ["LiveBuyCrossChecked"] = liveBuyCrossChecked, ["Rows"] = stockRows,
                 };
+                var credit = ReadNativeCreditReference(port, account, currency, feeLevel, fxDay, smooth);
+                if (credit != null) record["CreditReference"] = credit;
                 string path = Path.Combine(_referenceDirectory, "eo124-port-" + port + "-good-" + good + ".json");
                 byte[] bytes = new UTF8Encoding(false).GetBytes(SimpleJson.SerializeObject(record, false));
                 using (var stream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None))
@@ -160,6 +162,41 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[EconomyOverhaul] Recorded reference quote profile for port " + port + ", good " + good + ".");
             }
             catch (Exception ex) { Fault("EO native price observation", ex); }
+        }
+
+        private static Dictionary<string, object> ReadNativeCreditReference(int port, int account,
+            int currency, int level, int fxDay, double[] smooth)
+        {
+            // Pure reference reads only. Never invoke EO's loan quote, native
+            // settlement or pawn actions to create a runtime reference profile.
+            if (!FinanceReady || level < 1 || level > 8 || account < 0 || account > 2 || account != currency ||
+                !WorldPortCatalog.TryGetPort(port, out var island) || island.Region != account) return null;
+            try
+            {
+                var rules = T("Rules");
+                var reputation = T("Reputations");
+                var loans = T("Loans");
+                var regionCurrency = AccessTools.DeclaredMethod(rules, "RegionCurrency", new[] { typeof(int) });
+                var capacity = AccessTools.DeclaredMethod(rules, "CreditLimit", new[] { typeof(int) });
+                var interest = AccessTools.DeclaredMethod(rules, "Interest", new[] { typeof(int) });
+                var required = AccessTools.DeclaredMethod(reputation, "Required", new[] { typeof(int), typeof(int) });
+                var rate = AccessTools.DeclaredMethod(loans, "Rate", new[] { typeof(int) });
+                if (regionCurrency?.Invoke(null, new object[] { account }) is not int lender || lender != currency ||
+                    capacity?.Invoke(null, new object[] { level }) is not double observedCapacity ||
+                    interest?.Invoke(null, new object[] { level }) is not double observedInterest ||
+                    required?.Invoke(null, new object[] { account, level }) is not int low ||
+                    required.Invoke(null, new object[] { account, level + 1 }) is not int next ||
+                    rate?.Invoke(null, new object[] { currency }) is not double observedRate || observedRate != smooth[currency])
+                    return null;
+                return new Dictionary<string, object>
+                {
+                    ["PortId"] = port, ["LenderAccount"] = account, ["LenderCurrency"] = lender,
+                    ["Level"] = level, ["MinimumReputation"] = low, ["MaximumReputation"] = next - 1,
+                    ["CreditUnits"] = observedCapacity, ["Interest"] = observedInterest,
+                    ["SmoothRate"] = observedRate, ["FxDay"] = fxDay,
+                };
+            }
+            catch (Exception ex) { Fault("native cargo credit observation", ex); return null; }
         }
 
         private static string ResolveReferenceOutput(string path)

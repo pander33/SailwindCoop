@@ -98,3 +98,8 @@ damaged cargo cannot be sold through this full-condition price grid. Old
 single-good pilots keep their existing admission. Before intentionally enabling the trial
 on a **new disposable server world**, run real buy/sell, replay and restart
 checks. Retain the three hashes and do not deploy an unverified grid.
+
+A pinned optional fixed-grid credit profile requires server-recorded reputation
+and funds. Native, client-reported earnings and mission rewards are not
+canonical in credit worlds. See the [native warehouse credit limits](README-economy-overhaul-native-quotes.md#enable-verified-cargo-credit-for-one-lending-port-optional).
+Unfinanced grid profiles do not change.

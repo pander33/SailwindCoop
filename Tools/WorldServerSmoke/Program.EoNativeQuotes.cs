@@ -35,8 +35,8 @@ internal static partial class Program
         File.WriteAllText(conflicting, json.Insert(1, @"""CargoCredit"":{},"));
         bool creditRejected = false;
         try { CargoTradeCatalog.Read(conflicting); }
-        catch (InvalidDataException ex) { creditRejected = ex.Message.Contains("fixed-grid"); }
-        Assert(creditRejected, "native quote catalog cannot enable atomic credit");
+        catch (InvalidDataException ex) { creditRejected = ex.Message.Contains("Format 2"); }
+        Assert(creditRejected, "native quote catalog cannot enable atomic credit with an unproved or legacy profile");
         var catalog = CargoTradeCatalog.Read(file);
         var port = catalog.Ports[0];
         var settingsConfig = new ServerConfig { WorldId = "eo-native-quote", Port = 0, ShareMods = false,

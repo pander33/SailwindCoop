@@ -346,7 +346,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (_cargoTradeCatalog?.Credit != null && !CargoCreditSchedule.Supports(hello))
+            if (_cargoTradeCatalog?.Credit is CargoCreditSchedule credit && !credit.Supports(hello))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This world requires the Economy Overhaul atomic cargo credit adapter.");
@@ -697,6 +697,8 @@ namespace SailwindCoop.WorldServer
             if (strictCargoCondition) capsMask |= conditionRequirements;
             if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true)
                 capsMask |= ModFeatures.EconomyNativeQuotes124; // The catalog already proved client readiness.
+            if (_cargoTradeCatalog?.Credit?.Native == true)
+                capsMask |= ModFeatures.EconomyNativeCredit124;
             if (strictCargoCondition ||
                 (Config.PinFirstClientMods && (capsMask & conditionRequirements) == conditionRequirements))
                 flags |= (uint)HelloExtServerFlags.VerifiedCargoCondition;
@@ -788,6 +790,8 @@ namespace SailwindCoop.WorldServer
                 ? ModCompat.GetEffectiveModFeatures()
                 : capsMask;
             if (strictCargoCondition) effectiveModFeatures |= conditionRequirements;
+            if (_cargoTradeCatalog?.Credit?.Native == true)
+                effectiveModFeatures |= ModFeatures.EconomyNativeCredit124;
             effectiveModFeatures = (effectiveModFeatures & ~perPeerEconomyFeatures) | perPeerEconomy;
 
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg

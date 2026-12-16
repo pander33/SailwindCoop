@@ -6,6 +6,7 @@ param(
     [Parameter(Mandatory)][string]$BaseCatalog,
     [Parameter(Mandatory)][string[]]$Evidence,
     [Parameter(Mandatory)][string]$OutputPath,
+    [ValidateRange(-1,65535)][int]$CreditPort = -1,
     [Parameter(Mandatory)][switch]$ApproveDisposableReference
 )
 $ErrorActionPreference = 'Stop'
@@ -51,6 +52,7 @@ if ($Evidence.Length -lt 1 -or $Evidence.Length -gt 4096) { throw 'Supply 1-4096
 $chosen = [ordered]@{}
 $reference = $null
 $total = 0
+$creditReference = $null
 foreach ($path in $Evidence) {
     $e = Read-ApprovedFile $path (256KB)
     if ($e.Format -ne 2 -or $e.Mode -cne 'EO124NativeWarehouse' -or
@@ -85,6 +87,21 @@ foreach ($path in $Evidence) {
     $ports = @($catalog.Ports | Where-Object PortId -EQ $e.PortId)
     if ($ports.Count -ne 1 -or $ports[0].Currency -ne $e.PaymentCurrency) { throw 'Unknown port or wrong native currency.' }
     $port = $ports[0]
+    if ($CreditPort -eq $e.PortId) {
+        if (!$e.Contains('CreditReference') -or $e.CreditReference -isnot [System.Collections.IDictionary]) {
+            throw 'The opted-in lending port requires native credit reference observations for each selected good.'
+        }
+        $c = $e.CreditReference
+        if ($c.PortId -ne $e.PortId -or $c.LenderAccount -ne $e.PaymentCurrency -or $c.LenderCurrency -ne $e.PaymentCurrency -or
+            $c.Level -ne $e.ReputationLevel -or !(Integer-InRange $c.Level 1 8) -or $c.FxDay -ne $e.FxDay -or
+            $c.SmoothRate -cne $e.SmoothedRates[$e.PaymentCurrency] -or !(Integer-InRange $c.MinimumReputation 1 288000) -or
+            !(Integer-InRange $c.MaximumReputation $c.MinimumReputation 288000) -or !(Number-InRange $c.CreditUnits 1 400000) -or
+            !(Number-InRange $c.Interest 0.15 0.7)) { throw 'Lending terms do not match the selected reference port/FX day.' }
+        if ($null -eq $creditReference) { $creditReference = $c }
+        elseif (($creditReference | ConvertTo-Json -Compress) -cne ($c | ConvertTo-Json -Compress)) {
+            throw 'Selected lending-port observations disagree about terms.'
+        }
+    }
     $goods = @($port.Goods | Where-Object Good -EQ $e.GoodId)
     if ($goods.Count -ne 1 -or $goods[0].BasePrice -le 0 -or $goods[0].Contains('PriceSteps')) {
         throw 'Repeated or nonpayable cargo.'
@@ -123,6 +140,10 @@ foreach ($path in $Evidence) {
     if ($total -gt 131072) { throw 'Too many approved rows.' }
 }
 $catalog.Ports = @($chosen.Values)
+if ($CreditPort -ge 0) {
+    if ($null -eq $creditReference) { throw 'The selected lending port is not covered by native reference evidence.' }
+    $catalog.CargoCredit = [ordered]@{ Format = 2; Ports = @($creditReference) }
+}
 $raw = [Text.UTF8Encoding]::new($false).GetBytes((ConvertTo-Json -InputObject $catalog -Compress -Depth 16))
 if ($raw.Length -gt 4MB) { throw 'Catalog exceeds 4 MiB.' }
 $stream = [IO.File]::Open($target, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)

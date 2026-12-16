@@ -231,6 +231,7 @@ namespace SailwindCoop.Net
         DedicatedFinancedCargo124 = 1UL << 34,
         EconomyNativeQuotes124 = 1UL << 40,
         EoMarketContinuation124 = 1UL << 45,
+        EconomyNativeCredit124 = 1UL << 46, // opt-in pinned native market and canonical regional credit
     }
 
     /// <summary>
@@ -295,7 +296,7 @@ namespace SailwindCoop.Net
             if (baseFlags == ModFeatures.EconomyOverhaul)
                 return ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomyTradeSales |
                     ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 |
-                    ModFeatures.EconomyOfficeActions124 | ModFeatures.EconomyOfficeReceipts124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.AtomicCargoCredit124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoMarketContinuation124;
+                    ModFeatures.EconomyOfficeActions124 | ModFeatures.EconomyOfficeReceipts124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.AtomicCargoCredit124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124;
             if (baseFlags == ModFeatures.BetterStoves)
                 return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
             return baseFlags;

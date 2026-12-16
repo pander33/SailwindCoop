@@ -120,16 +120,24 @@ namespace SailwindCoop.WorldServer
             if (rawSeq == 0u || rawSeq <= session.LastWalletDeltaSeq)
                 return;
             session.LastWalletDeltaSeq = rawSeq;
-            bool anyRejected = false;
+            bool anyRejected = false, rejectedUnverifiedCredit = false;
             int deltaCount = Math.Min(4, wDelta.Delta.Length);
             for (int c = 0; c < deltaCount; c++)
             {
                 if (wDelta.Delta[c] == 0) continue;
+                if (_host.HasCanonicalCargoCredit && wDelta.Delta[c] > 0)
+                {
+                    anyRejected = rejectedUnverifiedCredit = true; // only verified server operations credit wallets
+                    continue;
+                }
                 Guid reqGuid = WorldServerHost.BuildDeterministicWalletGuidExternal(session.PlayerId, session.SubscriptionId, rawSeq, c);
                 OperationReceiptMsg rec = _host.Economy.ApplyWalletDeltaExplicit(session.PlayerId, reqGuid, c, wDelta.Delta[c], deltaShared, wallNowMs);
                 if (rec.Status == (byte)OperationReceiptStatus.Rejected)
                     anyRejected = true;
             }
+            if (rejectedUnverifiedCredit)
+                _host.SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
+                    "This deposit was not recorded. This cargo-credit world accepts earnings only from server-authorized transactions.");
             bool activeShared = _host.Economy.IsPlayerUsingSharedWallet(session.PlayerId);
             bool modeMismatch = deltaShared != activeShared;
             _host.BroadcastWalletStateToCrewExternal(session.PlayerId, excludeSessionId: (anyRejected || modeMismatch) ? 0u : session.SessionId);

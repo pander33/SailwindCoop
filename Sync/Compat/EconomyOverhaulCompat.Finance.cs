@@ -103,6 +103,9 @@ namespace SailwindCoop.Sync
         // id. A second call after Close (loan=false) cannot debit again.
         private static bool AllowLoanDebit(object __0)
         {
+            // Dedicated canonical loans are never written or settled in the
+            // client's private EO save table, including an old local marker.
+            if (SessionGateway.AtomicCargoCredit) return false;
             var sync = FinancedCargoSync.Instance;
             if (sync?.OwnerBound != true || __0 == null) return true;
             try

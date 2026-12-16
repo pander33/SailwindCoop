@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
         internal sealed class Port
         {
             public int Id;
+            public int ReferenceReputation = -1;
             public byte Currency;
             public Vector3 Anchor, Warehouse, Spawn, TriggerCenter, TriggerHalfSize;
             public Quaternion Rotation;
@@ -99,11 +100,18 @@ namespace SailwindCoop.WorldServer
             float positive = RequiredNumber(root, "PositivePriceMult", 0f, 10f);
             float negative = RequiredNumber(root, "NegativePriceMult", 0f, 10f);
             var fx = new List<float>(4);
+            var nativeFx = result.PriceGrid?.NativeQuotes == true ? new List<double>(4) : null;
             if (!(root.TryGetValue("FX", out var exchange) && exchange is System.Collections.IEnumerable rates && !(exchange is string)))
                 throw new InvalidDataException("Cargo catalog needs four local currency rates.");
-            foreach (var rate in rates) fx.Add(RequiredNumber(rate, "FX", 0.00001f, 10000f));
+            foreach (var rate in rates)
+            {
+                fx.Add(RequiredNumber(rate, "FX", 0.00001f, 10000f));
+                if (nativeFx != null) nativeFx.Add(rate is double d ? d : (double)(long)rate);
+            }
             if (fx.Count != 4) throw new InvalidDataException("Cargo catalog needs four local currency rates.");
-            result.Rates = fx.ConvertAll(x => (double)x).ToArray();
+            // Native EO credit reserves in Double smooth FX, not in the
+            // widened Single values used by the legacy price-grid provider.
+            result.Rates = nativeFx?.ToArray() ?? fx.ConvertAll(x => (double)x).ToArray();
             foreach (var row in SimpleJson.GetObjectList(root, "Ports"))
             {
                 int id = SimpleJson.GetInt(row, "PortId", -1);
@@ -128,6 +136,7 @@ namespace SailwindCoop.WorldServer
                 float norm = rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w;
                 if (Math.Abs(norm - 1f) > 0.02f) throw new InvalidDataException("Invalid cargo market rotation.");
                 var port = new Port { Id = id, Currency = (byte)currency, Anchor = anchor,
+                    ReferenceReputation = SimpleJson.GetInt(row, "ReferenceReputation", -1),
                     Warehouse = warehouse, Spawn = spawn, Rotation = WorldPortCatalog.NormalizeOrIdentity(rotation),
                     TriggerCenter = trigger, TriggerHalfSize = halfSize,
                     Rate = fx[currency], PriceCap = cap, Positive = positive, Negative = negative };
@@ -164,12 +173,7 @@ namespace SailwindCoop.WorldServer
             }
             if (result.Ports.Count == 0) throw new InvalidDataException("No cargo ports in the catalog.");
             if (root.TryGetValue("CargoCredit", out var credit))
-            {
-                if (!(descriptor is Dictionary<string, object> provider) ||
-                    SimpleJson.GetString(provider, "Kind", "") != CargoPriceGridProvider.Kind)
-                    throw new InvalidDataException("Cargo credit requires the pinned fixed-grid provider.");
                 result.Credit = CargoCreditSchedule.Read(result, credit);
-            }
             return result;
         }
 

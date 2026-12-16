@@ -500,7 +500,10 @@ namespace SailwindCoop.Runtime
             ItemSync.Instance?.ClearAuthoritativeCargoAge();
             SupportsNativeCargoQuotes = SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.EconomyNativeQuotes124) != 0;
-            SupportsAtomicCargoCredit = !SupportsNativeCargoQuotes && SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
+            SupportsAtomicCargoCredit = SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
+                (!SupportsNativeCargoQuotes ||
+                    (EconomyOverhaulCompat.FinanceReady && EconomyOverhaulCompat.NativeCargoQuotesReady &&
+                     ((ModFeatures)ack.EffectiveModFeatures & ModFeatures.EconomyNativeCredit124) != 0)) &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
             EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;

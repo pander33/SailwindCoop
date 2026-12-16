@@ -889,6 +889,13 @@ namespace SailwindCoop.WorldServer
                 !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord actor) ||
                 !Database.Crews.TryGetValue(actor.CrewId, out CrewRecord crew))
                 return;
+            if (HasCanonicalCargoCredit)
+            {
+                SendPersonalWalletSnapshot(session);
+                SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
+                    "Native mission payout was not recorded. This cargo-credit world requires server-authorized contracts.");
+                return;
+            }
 
             var crewIds = new List<Guid>();
             var recipients = new List<WorldClientSession>();
@@ -1014,7 +1021,7 @@ namespace SailwindCoop.WorldServer
                 if (!journalUnchanged)
                     Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
 
-                if (req.RepAmount != 0)
+                if (!HasCanonicalCargoCredit && req.RepAmount != 0)
                 {
                     Economy.ApplyCrewMissionReputation(session.PlayerId, crew.CrewId, safeRepRegion, req.RepAmount, wallNowMs);
                     for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
@@ -1030,11 +1037,11 @@ namespace SailwindCoop.WorldServer
                 BroadcastCrewMissions(
                     crew.CrewId,
                     excludeSessionId: session.SessionId,
-                    hasRewardNotice: req.RewardAmount != 0 || req.RepAmount != 0 || req.MissionCompleted,
-                    req.RewardAmount,
+                    hasRewardNotice: (!HasCanonicalCargoCredit && (req.RewardAmount != 0 || req.RepAmount != 0)) || req.MissionCompleted,
+                    HasCanonicalCargoCredit ? 0 : req.RewardAmount,
                     safeCurrencyRegion,
                     safeRepRegion,
-                    req.RepAmount,
+                    HasCanonicalCargoCredit ? 0 : req.RepAmount,
                     req.MissionCompleted);
                 if (refresh) SendCrewMissionsToSession(session);
                 if (!crew.IsExplicitTeam) SendCrewRosterToSession(session);

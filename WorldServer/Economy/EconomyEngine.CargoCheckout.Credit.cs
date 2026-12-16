@@ -88,11 +88,25 @@ namespace SailwindCoop.WorldServer
             int points = player.Reputation[plan.Port.Currency];
             if (points < profile.MinPoints || points > profile.MaxPoints) return false;
 
+            if (catalog.Credit.Native && plan.WalletAtQuote < 0)
+            {
+                detail = "Native credit is unavailable while your lender-currency balance is negative.";
+                return false;
+            }
+
+            // This one-lender, fixed-rate native profile makes recomputing
+            // principal / pinned smooth FX identical to the native reservation
+            // stored at origination. Never use live/client rate observations.
             double available = profile.CreditUnits;
             double lenderRate = catalog.Rates[plan.Port.Currency];
+            double reserved = 0d;
             foreach (var existing in loans.Values)
-                if (existing.Owner == player.PlayerId && existing.Currency == plan.Port.Currency)
-                    available -= existing.Principal / lenderRate;
+            {
+                if (existing.Owner != player.PlayerId || existing.Currency != plan.Port.Currency) continue;
+                if (catalog.Credit.Native) reserved += existing.Principal / lenderRate;
+                else available -= existing.Principal / lenderRate; // preserve the pinned Format 1 calculation
+            }
+            if (catalog.Credit.Native) available = Math.Max(0d, available - reserved);
             int principal = (int)Math.Min(price, Math.Max(0.0, Math.Floor(available * lenderRate)));
             long interest = (long)Math.Ceiling(principal * profile.Interest - 1e-8);
             if (principal <= 0 || interest < 0 || principal + interest > int.MaxValue)

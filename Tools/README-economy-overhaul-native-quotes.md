@@ -1,9 +1,10 @@
 # Economy Overhaul: recording native Dedicated cargo quotes
 
-NativeQuotesV2 is an optional server cargo provider for **unfinanced, pristine
-warehouse cargo**, using real reference quotes rather than the live client's
-claims. It extends the [manual price grid](README-economy-overhaul-price-grid.md).
-The regular Shared Markets mode and old PriceGridV1 remain unchanged.
+NativeQuotesV2 is an optional server cargo provider for **pristine warehouse
+cargo**, using real reference quotes rather than the live client's claims.
+It extends the [manual price grid](README-economy-overhaul-price-grid.md).
+Lending is off by default. Regular Shared Markets and existing unfinanced
+PriceGridV1 profiles do not change.
 
 ## Record from a disposable offline client
 
@@ -49,8 +50,40 @@ Click again with the same selection and quantity to confirm. If any unit is
 out of stock, unverified, ineligible or stale, the whole order is refused.
 Prices outside the captured stock window are never extrapolated.
 
-Prices and purchase constraints remain tied to the reference profile. This is
-not a headless EO simulation: no live production/demand, FX changes, debt,
+## Enable verified cargo credit for one lending port (optional)
+
+In the same disposable reference profile, use an ordinary regional warehouse at
+reputation level 1–8 when recording prices. The collector records the native
+lender account/currency, level bounds, credit capacity, interest and precise
+smoothed FX. It does not open a loan or record a wallet balance. Do not copy
+a private save or substitute hand-entered balances or computed quote evidence.
+
+Pass `-CreditPort <native market port ID>` to the same packing command. All
+observations for that port must agree. Keep the resulting `CargoCredit` Format 2
+descriptor with the native provider in a new world. Adding credit to an
+existing pinned catalog requires a new world, not a byte replacement. Version,
+settings, condition and native credit capabilities are required on every
+client. A legacy fixed-grid credit descriptor is not valid for NativeQuotesV2.
+
+The server checks each player's recorded regional reputation and personal
+wallet, calculates the native currency principal and interest, and commits
+the cargo and debt together. Borrowing and selling collateral each use one
+unit. The borrower can settle at the originating warehouse in the same currency
+when the gross sale and any shortfall are available. Treasury, cross-currency
+settlement, sinking/default penalties and imported native debts are not
+supported. This pilot does not allow balances to go negative.
+
+In any pinned cargo-credit world, legacy client-reported earnings and native
+mission reward notices do not credit the wallet. Use server-authorized sales,
+transfers and server contracts. Character snapshots do not overwrite lending
+reputation. The server notifies a player when it declines an unverified deposit
+or payout. This restriction is part of the pilot, not transparent vanilla
+mission compatibility.
+
+## Limits
+
+Prices, lending and purchase constraints remain tied to the reference profile.
+This is not a headless EO simulation: no live production/demand, FX changes,
 offices, cart delivery, condition-adjusted values or NPC commerce. Automated
-checks use synthetic quote tiers; the offline Unity collector and end-to-end
-game UI still need to be exercised with the real release.
+checks use synthetic quote tiers and verified native arithmetic; an offline
+Unity capture and end-to-end game UI test are still required before use.

@@ -228,7 +228,7 @@ namespace SailwindCoop.WorldServer
             bool grid = catalog.PriceGrid != null;
             var paidCargo = grid ? ReadPriceGridCargo() : null;
             var loans = ReadCreditLedger();
-            if (request.Borrow && (!grid || native || catalog.Credit == null || request.Buys.Length != 1 || request.Sales.Length != 0 ||
+            if (request.Borrow && (!grid || catalog.Credit == null || request.Buys.Length != 1 || request.Sales.Length != 0 ||
                 request.Buys[0].Quantity != 1 || loans.Count >= PriceGridCargoLimit))
             { detail = "Cargo credit is unavailable for this request."; return false; }
             if (grid) PruneRetiredPriceGridCargo(paidCargo);

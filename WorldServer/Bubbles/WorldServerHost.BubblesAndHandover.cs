@@ -46,7 +46,7 @@ namespace SailwindCoop.WorldServer
             charPr.TobaccoBrown = ClampFiniteNeed(charState.TobaccoBrown, 0f, 200f, charPr.TobaccoBrown);
             if (charState.LastVisitedPort >= -1 && charState.LastVisitedPort <= 63)
                 charPr.LastVisitedPort = charState.LastVisitedPort;
-            if (wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
+            if (!HasCanonicalCargoCredit && wallNowMs >= session.SkipRepOverwriteUntilWallMs &&
                 (ignoreThrottle || logicNowMs - session.LastRepSyncLogicMs >= 2000L))
             {
                 session.LastRepSyncLogicMs = logicNowMs;

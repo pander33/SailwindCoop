@@ -287,7 +287,8 @@ namespace SailwindCoop.Runtime
             }
             UpdateButton(buy, true);
             UpdateButton(sell, false);
-            bool lend = _session.SupportsAtomicCargoCredit && allowed && row.CurrentPrice != MarketGoodsDto.UnavailablePrice;
+            bool lend = _session.SupportsAtomicCargoCredit && allowed && quantity == 1 &&
+                row.CurrentPrice != MarketGoodsDto.UnavailablePrice;
             bool confirmLoan = lend && quoted && _input.Borrow;
             if (loan != null)
             {
