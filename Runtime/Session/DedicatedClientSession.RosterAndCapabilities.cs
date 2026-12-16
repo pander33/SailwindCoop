@@ -1,5 +1,4 @@
 using System;
-using System.Net;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
@@ -66,47 +65,6 @@ namespace SailwindCoop.Runtime
             }
             catch { }
             return baseFlags;
-        }
-
-        private static bool TryParsePublicEndpoint(string rawEndpoint, int fallbackPort, out string host, out int port)
-        {
-            host = "";
-            port = fallbackPort;
-            if (string.IsNullOrWhiteSpace(rawEndpoint)) return false;
-            string s = rawEndpoint.Trim();
-            if (s.StartsWith("[", StringComparison.Ordinal))
-            {
-                int close = s.IndexOf(']');
-                if (close <= 1) return false;
-                host = s.Substring(1, close - 1).Trim();
-                if (close + 1 < s.Length && s[close + 1] == ':')
-                {
-                    if (int.TryParse(s.Substring(close + 2).Trim(), out int p) && p > 0 && p <= 65535)
-                        port = p;
-                }
-                return !string.IsNullOrEmpty(host);
-            }
-            int colon = s.IndexOf(':');
-            if (colon > 0 && colon == s.LastIndexOf(':'))
-            {
-                host = s.Substring(0, colon).Trim();
-                if (int.TryParse(s.Substring(colon + 1).Trim(), out int p) && p > 0 && p <= 65535)
-                    port = p;
-                return !string.IsNullOrEmpty(host);
-            }
-            host = s;
-            return !string.IsNullOrEmpty(host);
-        }
-
-        private static bool IsLoopbackHost(string host)
-        {
-            if (string.IsNullOrWhiteSpace(host))
-                return false;
-            string trimmed = host.Trim();
-            if (string.Equals(trimmed, "localhost", StringComparison.OrdinalIgnoreCase))
-                return true;
-            return IPAddress.TryParse(trimmed, out IPAddress ip) &&
-                   (IPAddress.IsLoopback(ip) || ip.Equals(IPAddress.Any) || ip.Equals(IPAddress.IPv6Any));
         }
 
         public string ResolveOnlinePlayerName(uint netId)

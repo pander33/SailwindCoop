@@ -68,6 +68,7 @@ namespace SailwindCoop.Runtime
 
         // Steam section. Everything the layout depends on is snapshotted once per Layout pass.
         private const int MaxFriendRows = 8;
+        private SteamInvitePicker _steamInvites, _viewSteamInvites;
         private bool _steamModeWanted;
         private bool _steamMode;
         private bool _steamInitTried;
@@ -664,6 +665,9 @@ namespace SailwindCoop.Runtime
                   : (_net.Role == Role.Host || bubbleHosting) ? Mode.Hosting
                   : ((_net.Role == Role.Client && _viewNetState == LinkState.Connected) || dedicatedPlaying) ? Mode.Joined
                   : Mode.Offline;
+            _steamInvites = _visible && dedicatedPlaying && _mode == Mode.Joined
+                ? _steamInvites?.Sync(_coop.Dedicated) : null;
+            _viewSteamInvites = _steamInvites;
             _viewSettings = _settingsOpen;
             bool dedicatedCheckingMods = dedicatedActive && !dedicatedPlaying &&
                 _coop.Dedicated != null && _coop.Dedicated.State == DedicatedClientState.CheckingMods;
@@ -1659,6 +1663,42 @@ namespace SailwindCoop.Runtime
             _status = shared ? "The crew now uses your money" : "Every player uses a personal wallet again";
         }
 
+        private void DrawSteamInvites()
+        {
+            // Use the immutable Layout snapshot until Repaint; only explicit clicks
+            // update the next view. Refreshing friends never replays a pending send.
+            var picker = _viewSteamInvites;
+            if (picker == null)
+            {
+                if (GUILayout.Button("Invite via Steam", _button, GUILayout.Height(ButtonHeight)))
+                    _steamInvites = SteamInvitePicker.Open(_coop.Dedicated);
+                return;
+            }
+
+            GUILayout.Label(picker.Title, _caption);
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button(picker.Confirming ? "Cancel" : "Back", _button, GUILayout.Height(ButtonHeight)))
+                _steamInvites = picker.Back();
+            if (GUILayout.Button(picker.Primary, _primaryButton, GUILayout.Height(ButtonHeight)) && _steamInvites == picker)
+                _steamInvites = picker.Activate(_coop.Dedicated);
+            GUILayout.EndHorizontal();
+            GUILayout.Label(picker.Message, _muted);
+            if (!picker.Confirming)
+            {
+                for (int i = picker.First; i < picker.End; i++)
+                    if (GUILayout.Button(picker.Label(i), _button, GUILayout.Height(ButtonHeight)))
+                        _steamInvites = picker.Select(i);
+
+                if (picker.Pages <= 1) return;
+                GUILayout.BeginHorizontal();
+                if (picker.Page > 0 && GUILayout.Button("< Previous page", _smallButton))
+                    _steamInvites = picker.Move(-1);
+                if (picker.Page + 1 < picker.Pages && GUILayout.Button("Next page >", _smallButton))
+                    _steamInvites = picker.Move(1);
+                GUILayout.EndHorizontal();
+            }
+        }
+
         private void DrawSessionJoined()
         {
             GUILayout.Label("SESSION", _caption);
@@ -1672,6 +1712,8 @@ namespace SailwindCoop.Runtime
             {
                 if (_viewDedicatedSummary.Length > 0)
                     GUILayout.Label(_viewDedicatedSummary, _muted);
+                DrawSteamInvites();
+                if (_viewSteamInvites != null) return;
             }
             else
             {
@@ -2041,6 +2083,7 @@ namespace SailwindCoop.Runtime
             }
             else
             {
+                _steamInvites = null;
                 _typingText = false;
                 _coop.Voice?.SetMicTest(false);
                 CoopKeybinds.CancelCapture(KeyCaptureSource.CoopWindow, playSound: false);

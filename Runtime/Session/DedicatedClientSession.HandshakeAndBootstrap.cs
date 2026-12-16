@@ -448,7 +448,7 @@ namespace SailwindCoop.Runtime
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
             EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
-            ServerPublicEndpoint = (ack.PublicEndpoint ?? "").Trim();
+            ServerPublicEndpoint = ack.PublicEndpoint ?? "";
             _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
 
             try
@@ -471,21 +471,7 @@ namespace SailwindCoop.Runtime
                 ClientSendTick = _clock != null ? _clock.LocalTick : 0L,
             }, DeliveryMethod.Unreliable);
 
-            if (AllowSteamFriendJoin && !OverSteam && !SkipDiskStageForLocalHost && SteamLink.Ready)
-            {
-                string advHost = Host;
-                int advPort = Port;
-                if (TryParsePublicEndpoint(ServerPublicEndpoint, Port, out string pubHost, out int pubPort))
-                {
-                    advHost = pubHost;
-                    advPort = pubPort;
-                }
-                if (!string.IsNullOrEmpty(advHost) && advPort > 0 && !IsLoopbackHost(advHost))
-                {
-                    _publishedDedicatedServer = true;
-                    SteamLink.PublishDedicatedServer(advHost, advPort, true);
-                }
-            }
+            ArmSteamInvite();
         }
 
         private void HandleJoinBootstrapEnd(JoinBootstrapEndMsg jbEnd)

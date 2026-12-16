@@ -57,7 +57,6 @@ namespace SailwindCoop.Runtime
         private float _characterSyncTimer;
         private DatagramTunnel _tunnel;
         private bool _ownsSteamClientRelay;
-        private bool _publishedDedicatedServer;
         private ulong _steamHostId;
         private ModCapabilityEntry[] _cachedCapabilities;
         private bool _stopping;
@@ -310,7 +309,7 @@ namespace SailwindCoop.Runtime
             _tunnel = tunnel;
             _ownsSteamClientRelay = overSteam;
             _steamHostId = steamHostId;
-            _publishedDedicatedServer = false;
+            ReleaseSteamInvite();
             string trimmedName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
             _playerName = trimmedName.Length > 128 ? trimmedName.Substring(0, 128) : trimmedName;
             string rawAvatar = avatar ?? "";
@@ -410,6 +409,7 @@ namespace SailwindCoop.Runtime
                 _net.PollEvents();
 
             if (!IsActive) return;
+            TickSteamInvite();
 
             if (dt > 0f)
             {
@@ -550,9 +550,7 @@ namespace SailwindCoop.Runtime
             bool resetHouseScene = !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
             try
             {
-                if (_publishedDedicatedServer && SteamLink.Ready)
-                    SteamLink.PublishDedicatedServer("", 0, false);
-                _publishedDedicatedServer = false;
+                ReleaseSteamInvite();
                 SupportsTradeBookQuotes = false;
                 AllowSteamFriendJoin = false;
 

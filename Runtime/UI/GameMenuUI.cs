@@ -102,6 +102,7 @@ namespace SailwindCoop.Runtime
         private int _serversPageIndex;
         private bool _hostWorldSubPageOpen;
         private bool _confirmResetStandaloneWorld;
+        private SteamInvitePicker _steamInvites;
         private bool _crewSubPageOpen;
         private int _crewPageIndex;
         private bool _crewCreateSharedTreasury;
@@ -573,6 +574,7 @@ namespace SailwindCoop.Runtime
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
+            _steamInvites = null;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
             _hostWorldSubPageOpen = false;
@@ -1046,6 +1048,7 @@ namespace SailwindCoop.Runtime
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
+            _steamInvites = null;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
             _hostWorldSubPageOpen = false;
@@ -1066,6 +1069,7 @@ namespace SailwindCoop.Runtime
 
         private void Back()
         {
+            if (_steamInvites != null) { ShowSteamInvites(_steamInvites.Back()); return; }
             if (_crewTypingRename) { _crewTypingRename = false; _typing = false; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; Refresh(); return; }
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
@@ -1102,6 +1106,7 @@ namespace SailwindCoop.Runtime
             _typing = false;
             _crewTypingRename = false;
             _teams.Cancel();
+            _steamInvites = null;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
             _hostWorldSubPageOpen = false;
@@ -1309,6 +1314,8 @@ namespace SailwindCoop.Runtime
                 _hostWorldSubPageOpen = false;
                 _confirmResetStandaloneWorld = false;
             }
+            _steamInvites = _window.ViewDedicatedPlaying && mode == CoopMenuUI.Mode.Joined
+                ? _steamInvites?.Sync(_coop.Dedicated) : null;
             bool canOpenCrewPage = _window.ViewDedicatedPlaying &&
                 (mode == CoopMenuUI.Mode.Joined || (mode == CoopMenuUI.Mode.Hosting && _window.ViewIsBubbleHosting));
             if (!canOpenCrewPage)
@@ -1427,7 +1434,11 @@ namespace SailwindCoop.Runtime
             else if (mode == CoopMenuUI.Mode.Hosting) body = Hosting(net, rows, out primary);
             else if (mode == CoopMenuUI.Mode.Joined)
             {
-                if (_window.ViewDedicatedPlaying && _crewSubPageOpen)
+                if (_steamInvites != null)
+                {
+                    body = BuildSteamInvites(rows, out primary);
+                }
+                else if (_window.ViewDedicatedPlaying && _crewSubPageOpen)
                 {
                     body = BuildCrewSubPage(rows, out primary);
                 }
@@ -1438,6 +1449,7 @@ namespace SailwindCoop.Runtime
                         body = "Connected to server " + HostName(net) + "." +
                                (_window.ViewDedicatedSummary.Length > 0 ? "\n" + _window.ViewDedicatedSummary : "");
                         rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
+                        rows.Add(new Entry("Invite via Steam", () => ShowSteamInvites(SteamInvitePicker.Open(_coop.Dedicated))));
                     }
                     else
                     {
@@ -1486,6 +1498,37 @@ namespace SailwindCoop.Runtime
             return "Choose your starting location\n" +
                    (options.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams") +
                    (pages > 1 ? "\nPage " + (_spawnPageIndex + 1) + "/" + pages : "");
+        }
+
+        private void ShowSteamInvites(SteamInvitePicker picker)
+        {
+            _steamInvites = picker;
+            Refresh();
+        }
+
+        private string BuildSteamInvites(List<Entry> rows, out Entry primary)
+        {
+            var picker = _steamInvites;
+            if (picker.Confirming)
+                rows.Add(new Entry("Cancel", Back));
+            else
+            {
+                for (int i = picker.First; i < picker.End; i++)
+                {
+                    int slot = i;
+                    rows.Add(new Entry(picker.Label(slot), () => ShowSteamInvites(picker.Select(slot))));
+                }
+                if (picker.Page > 0)
+                    rows.Add(new Entry("< Previous page", () => ShowSteamInvites(picker.Move(-1))));
+                if (picker.Page + 1 < picker.Pages)
+                    rows.Add(new Entry("Next page >", () => ShowSteamInvites(picker.Move(1))));
+            }
+            primary = new Entry(picker.Primary, () =>
+            {
+                if (_steamInvites == picker)
+                    ShowSteamInvites(picker.Activate(_coop.Dedicated));
+            });
+            return picker.Title + "\n" + picker.Message;
         }
 
         private void OpenCrewSubPage()

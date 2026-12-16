@@ -7,6 +7,18 @@ using Steamworks;
 
 namespace SailwindCoop.Net
 {
+    internal readonly struct SteamInviteFriend
+    {
+        public readonly ulong Id;
+        public readonly string Name;
+
+        internal SteamInviteFriend(ulong id, string name)
+        {
+            Id = id;
+            Name = name;
+        }
+    }
+
     /// <summary>A Steam friend who is in the game right now.</summary>
     public struct SteamFriendInfo
     {
@@ -135,6 +147,22 @@ namespace SailwindCoop.Net
             if (Ready) Guarded(() => { PublishDedicatedCore(host ?? "", port, open); return true; }, false);
         }
 
+        internal static bool IsInviteAvailable => Ready && Guarded(InviteAvailableCore, false);
+
+        internal static bool TryPublishOwnedDedicatedPresence(object owner, string connect) =>
+            Ready && Guarded(() => PublishOwnedDedicatedCore(owner, connect), false);
+
+        internal static void ClearOwnedDedicatedPresence(object owner)
+        {
+            if (Ready) Guarded(() => { ReleaseOwnedDedicatedCore(owner); return true; }, false);
+        }
+
+        internal static SteamInviteFriend[] GetInviteFriends() =>
+            Ready ? Guarded(GetInviteFriendsCore, null) : null;
+
+        internal static bool TrySendDedicatedInvite(string connect, ulong friendId) =>
+            Ready && Guarded(() => SendDedicatedInviteCore(connect, friendId), false);
+
         /// <summary>Returns a pending dedicated-server invite/join request from Steam, once.</summary>
         public static bool TakeDedicatedJoinRequest(out JoinLinkTarget target)
         {
@@ -221,6 +249,15 @@ namespace SailwindCoop.Net
         [MethodImpl(MethodImplOptions.NoInlining)] private static void BlockCore(ulong id) => SteamNative.Block(id);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void ShutdownCore() => SteamNative.Shutdown();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool OpenFriendsOverlayCore() => SteamNative.OpenFriendsOverlay();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static bool InviteAvailableCore() => SteamNative.IsInviteAvailable();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static bool PublishOwnedDedicatedCore(object owner, string connect) =>
+            SteamNative.PublishOwnedDedicated(owner, connect);
+        [MethodImpl(MethodImplOptions.NoInlining)] private static void ReleaseOwnedDedicatedCore(object owner) =>
+            SteamNative.ReleaseOwnedDedicated(owner);
+        [MethodImpl(MethodImplOptions.NoInlining)] private static SteamInviteFriend[] GetInviteFriendsCore() =>
+            SteamNative.GetInviteFriends();
+        [MethodImpl(MethodImplOptions.NoInlining)] private static bool SendDedicatedInviteCore(string connect, ulong friendId) =>
+            SteamNative.SendDedicatedInvite(connect, friendId);
     }
 
     /// <summary>Everything that names a Steamworks type. Reached only through <see cref="SteamLink"/>.</summary>
@@ -240,6 +277,9 @@ namespace SailwindCoop.Net
         private static bool _failureFinal;
         // Peers whose refusal is already in the log: a refused peer asks again with every packet.
         private static readonly HashSet<ulong> _refusalLogged = new HashSet<ulong>();
+        private static readonly Runtime.DedicatedSteamPresenceLease _dedicatedPresence = new Runtime.DedicatedSteamPresenceLease();
+        private static readonly System.Diagnostics.Stopwatch _dedicatedClearSince = new System.Diagnostics.Stopwatch();
+        private const long DedicatedClearRetryMs = 5000;
         // How long a quitting game waits for Steam to send what is queued (the disconnect packets).
         private const int QuitFlushMs = 300;
         // Sessions of a relay that was just closed. Closing a Steam session discards what is still
@@ -289,6 +329,8 @@ namespace SailwindCoop.Net
         {
             SteamClient.RunCallbacks();
             if (_closing.Count > 0 && _closingSince.ElapsedMilliseconds >= CloseDelayMs) FlushClosing();
+            if (_dedicatedPresence.ClearPending && _dedicatedClearSince.ElapsedMilliseconds >= DedicatedClearRetryMs)
+                TryClearDedicatedPresence();
         }
 
         private static void FlushClosing()
@@ -391,6 +433,9 @@ namespace SailwindCoop.Net
         /// </summary>
         private static void Publish(bool open)
         {
+            // The same Steam keys serve Classic and Dedicated. Never let a queued Dedicated
+            // disconnect clear the newer Classic advertisement.
+            _dedicatedPresence.Invalidate();
             SteamFriends.SetRichPresence(PresenceKey, open ? Protocol.ClassicP2PVersion.ToString() : "");
             SteamFriends.SetRichPresence(ConnectKey, open ? SteamJoinLink.Format(SteamClient.SteamId) : "");
         }
@@ -400,10 +445,67 @@ namespace SailwindCoop.Net
             string connect = open && !string.IsNullOrWhiteSpace(host) && port > 0 && port <= 65535
                 ? SteamJoinLink.FormatServer(host, port)
                 : "";
-            SteamFriends.SetRichPresence(PresenceKey, !string.IsNullOrEmpty(connect)
+            _dedicatedPresence.Invalidate();
+            SetDedicatedPresence(connect);
+        }
+
+        private static bool SetDedicatedPresence(string connect)
+        {
+            bool presenceSet = SteamFriends.SetRichPresence(PresenceKey, !string.IsNullOrEmpty(connect)
                 ? (Protocol.Version.ToString() + "|srv:" + connect)
                 : "");
-            SteamFriends.SetRichPresence(ConnectKey, connect);
+            bool connectSet = SteamFriends.SetRichPresence(ConnectKey, connect);
+            return presenceSet && connectSet;
+        }
+
+        public static bool IsInviteAvailable() => SteamClient.IsValid && SteamClient.IsLoggedOn;
+
+        public static bool PublishOwnedDedicated(object owner, string connect)
+        {
+            if (!IsInviteAvailable() || owner == null || string.IsNullOrEmpty(connect) || (_relay != null && _relay.HostId == 0UL))
+                return false;
+            // Keep the owner even on partial publication: both keys must be cleaned on leave.
+            _dedicatedPresence.Claim(owner);
+            return SetDedicatedPresence(connect);
+        }
+
+        public static void ReleaseOwnedDedicated(object owner)
+        {
+            if (_dedicatedPresence.Release(owner)) TryClearDedicatedPresence();
+        }
+
+        private static void TryClearDedicatedPresence()
+        {
+            _dedicatedClearSince.Restart();
+            if (SteamClient.IsValid && SetDedicatedPresence(""))
+                _dedicatedPresence.Invalidate();
+        }
+
+        public static SteamInviteFriend[] GetInviteFriends()
+        {
+            if (!IsInviteAvailable()) return null;
+            var friends = new List<SteamInviteFriend>();
+            foreach (Friend friend in SteamFriends.GetFriends())
+            {
+                // A recipient need not be playing Sailwind, unlike the joinable-friend list.
+                if (friend.IsFriend && friend.Id != SteamClient.SteamId)
+                    friends.Add(new SteamInviteFriend(friend.Id, friend.Name ?? ""));
+            }
+            friends.Sort((a, b) =>
+            {
+                int name = string.Compare(a.Name, b.Name, StringComparison.OrdinalIgnoreCase);
+                return name != 0 ? name : a.Id.CompareTo(b.Id);
+            });
+            return friends.ToArray();
+        }
+
+        public static bool SendDedicatedInvite(string connect, ulong friendId)
+        {
+            if (!IsInviteAvailable() || friendId == 0UL || friendId == (ulong)SteamClient.SteamId)
+                return false;
+            var friend = new Friend(friendId);
+            // Revalidate friendship at click time rather than trusting a cached picker row.
+            return friend.IsFriend && friend.InviteToGame(connect);
         }
 
         public static ulong TakeJoinRequest()
@@ -462,6 +564,11 @@ namespace SailwindCoop.Net
         public static void Shutdown()
         {
             Close();
+            if (_dedicatedPresence.HasOwner)
+            {
+                try { TryClearDedicatedPresence(); } catch { }
+                _dedicatedPresence.Invalidate();
+            }
             if (_closing.Count > 0)
             {
                 // The game is quitting and Tick will not run again. Closing the sessions now would discard
