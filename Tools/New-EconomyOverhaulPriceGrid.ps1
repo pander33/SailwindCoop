@@ -93,7 +93,7 @@ for ($index = 0; $index -lt $Settings.Length; $index++) {
         $approved.SettingsSha256 -eq ('0' * 64)) { throw 'Copy the observed canonical EO settings SHA-256 from the client.' }
     $portId = Get-Integer $approved.PortId 0 65535 'PortId'
     $goodId = Get-Integer $approved.GoodId 1 255 'GoodId'
-    $currency = Get-Integer $approved.PaymentCurrency 0 3 'PaymentCurrency'
+    $currency = Get-Integer $approved.PaymentCurrency 0 2 'PaymentCurrency'
     $null = Get-Integer $approved.GameDay 0 1000000 'GameDay'
     $null = Get-Integer $approved.ReputationLevel 0 10 'ReputationLevel'
     if ($approved.SmoothedRates -isnot [array] -or $approved.SmoothedRates.Count -lt 4 -or $approved.SmoothedRates.Count -gt 64) {

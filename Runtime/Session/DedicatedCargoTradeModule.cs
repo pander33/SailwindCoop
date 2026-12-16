@@ -244,7 +244,7 @@ namespace SailwindCoop.Runtime
             _nextQuery = now + (_book.Loaded ? 10f : 2f);
         }
 
-        internal void RenderPilotBook(EconomyUI ui, EconomyUIButton buy, EconomyUIButton sell, TextMesh amounts, Material[] materials)
+        internal void RenderPilotBook(EconomyUI ui, EconomyUIButton buy, EconomyUIButton sell, string selectionError, TextMesh amounts, Material[] materials)
         {
             var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
             if (market == null || buy == null || sell == null) return;
@@ -253,12 +253,9 @@ namespace SailwindCoop.Runtime
             bool loaded = _book.Port == port && _book.Loaded;
             var row = loaded ? _book.Find(good) : null;
             bool ready = Connected && CanTradeNow() && _intent?.Pending != true;
-            bool local = AuthoritativeCargoTradePatches.ReadCurrency(ui) == market.GetPortRegion();
-            bool single = EconomyOverhaulCompat.IsSinglePilotTrade();
-            bool allowed = ready && row != null && local && single;
+            bool allowed = ready && row != null && selectionError == null;
             string detail = !ready ? "Waiting for server trading." : !loaded ? "Reading server stock." :
-                row == null ? "This good is outside the verified market." : !local ? "Select the local currency." :
-                !single ? "Trade one cargo at a time." :
+                row == null ? "This good is outside the verified market." : selectionError ??
                 "Server stock: " + row.Supply.ToString("G9") + ". Request a quote before confirming.";
             if (amounts != null)
             {

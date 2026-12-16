@@ -103,7 +103,8 @@ namespace SailwindCoop.WorldServer
             {
                 int id = SimpleJson.GetInt(row, "PortId", -1);
                 int currency = SimpleJson.GetInt(row, "Currency", -1);
-                if (currency < 0 || currency > 3 || !WorldPortCatalog.TryGetPort(id, out var island) ||
+                if (currency < 0 || currency > (result.PriceGrid == null ? 3 : 2) ||
+                    !WorldPortCatalog.TryGetPort(id, out var island) ||
                     result.Ports.ContainsKey(id))
                     throw new InvalidDataException("Invalid or duplicate cargo port.");
                 var anchor = ReadVec(row, "");

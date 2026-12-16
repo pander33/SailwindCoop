@@ -14,28 +14,51 @@ namespace SailwindCoop.Sync
     {
         private static string _pilotAssemblySha;
         private static bool _pilotBookReady;
-        private static System.Reflection.FieldInfo _pilotAmounts, _pilotMaterials;
+        private static System.Reflection.FieldInfo _pilotAmounts, _pilotMaterials, _pilotNotice;
+        private static System.Reflection.FieldInfo[] _pilotLocalReports;
+        private static System.Reflection.MethodInfo _pilotCurrency, _pilotOffice, _pilotCart, _pilotQuantity;
 
         internal static void InstallCargoPilotBook(Harmony harmony, bool checkoutReady)
         {
             if (!checkoutReady || !TradeSalesOn) return;
             _pilotAmounts = AccessTools.DeclaredField(typeof(EconomyUI), "textGoodAmounts");
             _pilotMaterials = AccessTools.DeclaredField(typeof(EconomyUI), "buttonMaterials");
-            _pilotBookReady = _pilotAmounts != null && _pilotMaterials != null &&
+            _pilotNotice = AccessTools.DeclaredField(typeof(EconomyUI), "textConversionInfo");
+            _pilotLocalReports = Array.ConvertAll(new[] { "textBuyPrice", "textSellPrice", "textProfit",
+                "textProfitPercent", "textDaysAgo" }, name => AccessTools.DeclaredField(typeof(EconomyUI), name));
+            _pilotCurrency = AccessTools.DeclaredMethod(T("Fx"), "Currency", new[] { typeof(IslandMarket) });
+            _pilotOffice = FindPilotOffice();
+            _pilotCart = FindPilotCart();
+            _pilotQuantity = AccessTools.DeclaredMethod(T("BulkTrade"), "HeldQuantity", Type.EmptyTypes);
+            _pilotBookReady = _pilotAmounts != null && _pilotMaterials != null && _pilotNotice != null &&
+                Array.TrueForAll(_pilotLocalReports, f => f != null) && _pilotCurrency != null &&
+                _pilotOffice != null && _pilotCart != null && _pilotQuantity != null &&
                 Patch(harmony, "BulkTradeUI", "RefreshLabels", postfix: nameof(PilotBookLabels));
         }
 
         // EO recalculates both prices and button.unclickable from local state
         // every 0.15 s. Its local validation must not shadow the canonical ledger.
         private static void PilotBookLabels(EconomyUI ___ui, EconomyUIButton ___buy, EconomyUIButton ___sell,
-            UnityEngine.TextMesh ___loanText, GoPointerButton ___loan)
+            UnityEngine.TextMesh ___loanText, GoPointerButton ___loan, GoPointerButton ___cart, bool ___cartSelected)
         {
             if (!CargoPilotActive || ___ui == null || !___ui.uiActive) return;
             try
             {
-                if (___loan != null) ___loan.unclickable = true;
+                // The island list uses local rumours and EO conversion estimates,
+                // not the server's market. Never present these as verified offers.
+                foreach (var field in _pilotLocalReports)
+                    if (field.GetValue(___ui) is UnityEngine.TextMesh text && text != null) text.text = "";
+                if (_pilotNotice.GetValue(___ui) is UnityEngine.TextMesh notice && notice != null)
+                    notice.text = "Server quotes only. Local warehouse, one unit.";
+                if (___cart != null)
+                {
+                    ___cart.unclickable = !___cartSelected;
+                    ___cart.description = ___cartSelected ? "Switch to the warehouse." : "Cart delivery unavailable.";
+                }
+                if (___loan != null) { ___loan.unclickable = true; ___loan.description = "Loan unavailable."; }
                 if (___loanText != null) ___loanText.text = "Loan unavailable";
-                CoopBehaviour.Instance.Dedicated.CargoTrade.RenderPilotBook(___ui, ___buy, ___sell,
+                string error = ___cartSelected ? "Switch to the warehouse." : PilotSelectionError(___ui);
+                CoopBehaviour.Instance.Dedicated.CargoTrade.RenderPilotBook(___ui, ___buy, ___sell, error,
                     _pilotAmounts.GetValue(___ui) as UnityEngine.TextMesh, _pilotMaterials.GetValue(___ui) as UnityEngine.Material[]);
             }
             catch (Exception ex) { Fault("cargo pilot labels", ex); }
@@ -57,7 +80,7 @@ namespace SailwindCoop.Sync
             assembly = settings = "";
             try
             {
-                if (!Present || !MarketsOn || !_pilotBookReady || FindPilotOffice() == null || FindPilotCart() == null ||
+                if (!Present || !MarketsOn || !_pilotBookReady ||
                     !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
                     info?.Instance == null || info.Metadata.Version?.ToString() != "1.2.4")
                     return false;
@@ -99,8 +122,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                var count = AccessTools.DeclaredMethod(T("BulkTrade"), "HeldQuantity", Type.EmptyTypes);
-                return count != null && count.Invoke(null, null) is int value && value == 1;
+                return _pilotQuantity != null && _pilotQuantity.Invoke(null, null) is int value && value == 1;
             }
             catch (Exception ex) { Fault("cargo pilot quantity", ex); return false; }
         }
@@ -111,21 +133,32 @@ namespace SailwindCoop.Sync
         private static System.Reflection.MethodInfo FindPilotCart() =>
             AccessTools.DeclaredMethod(T("CartDelivery"), "Hired", new[] { typeof(IslandMarket), typeof(string).MakeByRefType() });
 
+        private static string PilotSelectionError(EconomyUI ui)
+        {
+            if (!IsSinglePilotTrade()) return "Trade one cargo at a time.";
+            var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
+            if (market == null || !(_pilotOffice.Invoke(null, new object[] { ui }) is int office) || office != 0 ||
+                (_pilotCart.Invoke(null, new object[] { market, null }) is CargoCarrier carrier && carrier != null))
+                return "This market supports the local warehouse only, without an office or hired cart.";
+            // EO can override a port's settlement currency independently of its
+            // vanilla region. Never silently settle that trade in vanilla coins.
+            if (!(_pilotCurrency.Invoke(null, new object[] { market }) is int native) ||
+                native < 0 || native > 2 || native != market.GetPortRegion())
+                return "This port uses a currency outside the verified catalog.";
+            return AuthoritativeCargoTradePatches.ReadCurrency(ui) == native ? null : "Select the local currency.";
+        }
+
         internal static bool ReadCargoPilotSelection(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
             out int displayedPrice, out string error)
         {
             request = null;
             displayedPrice = 0;
             error = "The pilot supports one ordinary cargo at the local trade office, without cart or loan.";
-            if (ui == null || !ui.uiActive || !IsSinglePilotTrade()) return false;
+            if (ui == null || !ui.uiActive) return false;
             try
             {
-                var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
-                var cart = FindPilotCart();
-                if (market == null || cart == null ||
-                    !(FindPilotOffice()?.Invoke(null, new object[] { ui }) is int office) || office != 0 ||
-                    (cart.Invoke(null, new object[] { market, null }) is CargoCarrier carrier && carrier != null))
-                    return false;
+                string selectionError = PilotSelectionError(ui);
+                if (selectionError != null) { error = selectionError; return false; }
                 // Don't ask EO to validate a transaction against its local stock,
                 // gold or cached UI prices. Only the server can quote/settle the grid.
                 return AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out displayedPrice, out error,
