@@ -111,6 +111,7 @@ internal static partial class Program
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated vessel item fixture, authoritative scope and restart", () => TestVesselItemFixture(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
+        Test("Dedicated Gold Rock cart withdrawal reaches both nearby observers", () => TestCargoCarrierWithdrawalFanout(tempRoot));
         Test("Dedicated opt-in cargo price grid, strict admission, quote and settlement", () => TestCargoPriceGrid(tempRoot));
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
         Test("Dedicated Economy Overhaul adapter admission and market continuity", () => TestDedicatedEconomyOverhaulContinuity(tempRoot));

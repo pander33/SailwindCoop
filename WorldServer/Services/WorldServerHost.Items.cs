@@ -57,11 +57,24 @@ namespace SailwindCoop.WorldServer
                 }
                 if (HasNonWorldSceneMetadata(cur.SceneKey))
                 {
-                    if (TryExtractCargoInventorySlot(cur.SceneKey, out int invSlot) &&
-                        invSlot >= 100 &&
-                        WorldPortCatalog.TryGetPort(invSlot - 100, out PortCatalogEntry invPort))
+                    if (TryExtractCargoInventorySlot(cur.SceneKey, out int invSlot) && invSlot >= 100)
                     {
-                        return IsWorldPosNearBubble(new Vector3(invPort.X, 0f, invPort.Z), bubble, 4500f);
+                        // CargoCarrier.portIndex addresses the native cart array, not the market catalog.
+                        // Both live storage and vanilla imports retain the cart item's shore pose.
+                        // Never give an unlocated cart to the leader of an unrelated market.
+                        if (cur.Placement != ItemPlacementKind.WorldShore) return false;
+                        Vector3 cartPos = cur.LocalPos;
+                        if (cur.SceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
+                            cartPos == Vector3.zero || !IsReasonablePos(cartPos))
+                        {
+                            if (cur.LastConfirmedKind != SupportAnchorKind.Shore ||
+                                (!string.IsNullOrEmpty(cur.LastConfirmedSceneKey) &&
+                                 cur.LastConfirmedSceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0))
+                                return false;
+                            cartPos = cur.LastConfirmedPos;
+                        }
+                        return cartPos != Vector3.zero && IsReasonablePos(cartPos) &&
+                               IsWorldPosNearBubble(cartPos, bubble, 4500f);
                     }
                     return true;
                 }
