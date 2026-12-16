@@ -29,7 +29,7 @@ namespace SailwindCoop.Sync
         private static FieldInfo[] _officeFields;
         private static Dictionary<string, FieldInfo> _officeByName;
         private static MethodInfo _officeRefresh;
-        private static int[] _officeHouses;
+        private static Func<int[]> _readOfficeHouses;
 
         internal static bool OfficesOn => ResolveOffice();
 
@@ -55,7 +55,7 @@ namespace SailwindCoop.Sync
                 foreach (var f in _officeFields) _officeByName[f.Name] = f;
                 var office = T("Office");
                 _officeRefresh = AccessTools.Method(T("OfficeSites"), "Refresh", new[] { typeof(int) });
-                _officeHouses = office != null ? AccessTools.Field(office, "Houses")?.GetValue(null) as int[] : null;
+                _readOfficeHouses = ResolveOfficeHouses(office);
                 Plugin.Logger.LogInfo("[EconomyOverhaul] trade offices mirrored: " + _officeFields.Length + " fields");
                 return true;
             }
@@ -65,6 +65,24 @@ namespace SailwindCoop.Sync
                 _officeFields = null;
                 return false;
             }
+        }
+
+        private static Func<int[]> ResolveOfficeHouses(Type office)
+        {
+            if (office == null) return null;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            // EO 1.2.4 exposes a lazy property. Resolve the member now, but do not
+            // read the catalog until applying a freshly received office snapshot.
+            var property = office.GetProperty("Houses", flags, null, typeof(int[]), Type.EmptyTypes, null);
+            var getter = property?.GetGetMethod(nonPublic: true);
+            if (getter != null && getter.IsStatic)
+                return () => (int[])getter.Invoke(null, null);
+
+            // Older EO releases expose the same list as a static field.
+            var field = office.GetField("Houses", flags);
+            if (field != null && field.FieldType == typeof(int[]))
+                return () => (int[])field.GetValue(null);
+            return null;
         }
 
         /// <summary>Host: empty bytes clear the office mirror. Null means no state could be read.</summary>
@@ -156,8 +174,12 @@ namespace SailwindCoop.Sync
                 var office = _officeField.GetValue(state);
                 if (office == null) { office = Activator.CreateInstance(_officeType); _officeField.SetValue(state, office); }
                 foreach (var pair in values) pair.Key.SetValue(office, pair.Value);
-                if (_officeRefresh != null && _officeHouses != null)
-                    foreach (int house in _officeHouses) _officeRefresh.Invoke(null, new object[] { house });
+                if (_officeRefresh != null && _readOfficeHouses != null)
+                {
+                    var houses = _readOfficeHouses();
+                    if (houses != null)
+                        foreach (int house in houses) _officeRefresh.Invoke(null, new object[] { house });
+                }
             }
             catch (Exception e) { Fault("write offices", e); }
         }
