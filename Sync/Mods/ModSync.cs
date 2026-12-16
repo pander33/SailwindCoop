@@ -217,6 +217,8 @@ namespace SailwindCoop.Sync
                     if (ItemSync.AdvertiseClassicPersonalRecovery(_net)) features |= ClassicCarrierMessage.PersonalRecovery;
                     if (ItemSync.AdvertiseClassicPersonalCheckout(_net)) features |= ClassicCarrierMessage.PersonalCheckout;
                 }
+                if (session.SteamId != 0 && ShipyardSync.AdvertiseClassicRental(_net))
+                    features |= ClassicRentalMessage.Feature;
                 if (_requiresClassicEconomy)
                 {
                     features |= ModFeatures.ClassicEconomyOverhaul124;
@@ -630,6 +632,8 @@ namespace SailwindCoop.Sync
                     if (PaidCartNativeHooks.ClassicReady)
                         features |= _net.HostModFeatures & ClassicCarrierMessage.AnyCheckout;
                 }
+                if (!_dedicatedClientActive && EconomyOverhaulCompat.ClassicRentalReady)
+                    features |= _net.HostModFeatures & ClassicRentalMessage.Feature;
                 if (!_dedicatedClientActive && _validatedClassicEconomy && decision == ModSyncDecision.Proceed)
                 {
                     _clientSimulationProblem = ModCatalog.ClassicEconomySettingsProblem(

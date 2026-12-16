@@ -1329,6 +1329,53 @@ namespace ProtocolSmoke
                 failures.Add("Classic private cart: successful fulfillment refunded or leaked its escrow");
         }
 
+        private static void TestClassicRentalJournal(List<string> failures)
+        {
+            const string eo = "DogEggz.EconomyOverhaul";
+            var quote = new ClassicRentalMessage
+            {
+                World = Guid.NewGuid(), Request = Guid.NewGuid(), OfferToken = Guid.NewGuid(),
+                Step = ClassicRentalStep.Offer, Action = ClassicRentalAction.Rent, Ship = 3, Day = 50, Coin = 2,
+                Debit = 100, Terms = new ClassicRentalTerms(3, 1, 2, 50, 50, 0, 100, 25),
+            };
+            var read = ClassicRentalMessage.Decode(quote.Encode());
+            if (!quote.QuoteMatches(read)) { failures.Add("Classic rental exact signed offer framing"); return; }
+            var invalid = quote.Encode();
+            Array.Resize(ref invalid.Payload, 99);
+            if (ClassicRentalMessage.Decode(invalid) != null)
+                failures.Add("Classic rental extra data accepted");
+            var mismatched = quote.With(ClassicRentalStep.Confirm);
+            mismatched.OfferToken = Guid.NewGuid();
+            var data = new Dictionary<string, string> { [eo] = "native-before", ["otherMod"] = "untouched" };
+            int[] wallet = { 20, 42, 900, 0 };
+            if (!ClassicRentalJournal.TryStage(data, wallet, quote.Terms, 123, quote, eo, "native-after", out var saved, out var coins))
+            { failures.Add("Classic rental cannot stage valid native snapshot"); return; }
+            if (data.Count != 2 || data[eo] != "native-before" || wallet[2] != 900 || coins[2] != 800 || coins[1] != 42 ||
+                saved[eo] != "native-after" || !ClassicRentalJournal.Tracked(saved, quote.Terms))
+                failures.Add("Classic rental stage must isolate wallet and native state");
+            var receipt = ClassicRentalJournal.Read(saved, 123, quote.With(ClassicRentalStep.Confirm));
+            if (receipt?.Step != ClassicRentalStep.Applied || !quote.QuoteMatches(receipt) ||
+                ClassicRentalJournal.Read(saved, 124, quote) != null || ClassicRentalJournal.Read(saved, 123, mismatched) != null)
+                failures.Add("Classic rental private restart receipt or exact token mismatch");
+            var guest = new Dictionary<string, string>(saved);
+            if (!ClassicRentalJournal.StripFromGuestSnapshot(guest) || guest.Count != 2 || guest[eo] != "native-after" ||
+                guest["otherMod"] != "untouched") failures.Add("Classic rental private receipt leaked into guest bytes");
+
+            if (quote.Terms.TryInstallment(69, out _, out _) || !quote.Terms.TryInstallment(70, out var next, out int debit) ||
+                next.Charges != 1 || next.Last != 70 || debit != 500 || next.TryInstallment(70, out _, out _))
+                failures.Add("Classic rental must match native twenty-day installment and never pay twice");
+            var returned = quote.With(ClassicRentalStep.Offer);
+            returned.Action = ClassicRentalAction.Return;
+            returned.Debit = -10;
+            returned.Request = Guid.NewGuid();
+            if (!ClassicRentalJournal.TryStage(saved, coins, default, 123, returned, eo, "returned", out var settled, out var credit) ||
+                credit[2] != 810 || ClassicRentalJournal.Tracked(settled, quote.Terms) || coins[2] != 800)
+                failures.Add("Classic rental return must refund and clear same detached save");
+            if (ClassicRentalJournal.TryStage(data, new[] { 0, 0, 99, 0 }, quote.Terms, 123,
+                quote, eo, "after", out _, out _))
+                failures.Add("Classic rental can stage a charge without funds");
+        }
+
         private static void TestClassicCarrierJournal(List<string> failures)
         {
             const ulong first = 76561197934567890UL, second = first + 1;
@@ -1382,6 +1429,7 @@ namespace ProtocolSmoke
         {
             TestClassicCarrierJournal(failures);
             TestClassicPersonalEscrow(failures);
+            TestClassicRentalJournal(failures);
             var order = new TradePurchaseMsg
             {
                 Trade = Guid.NewGuid(), World = Guid.NewGuid(), ClassicCurrency = 3, ClassicCart = 2, ClassicOffice = 18,

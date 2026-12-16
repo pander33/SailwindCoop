@@ -98,13 +98,13 @@ namespace SailwindCoop.Sync
 
             // Finance on the host only.
             Prefix("Bottomry", "AdvanceDay", nameof(SkipOnClient));
-            Prefix("Rentals", "AdvanceDay", nameof(SkipOnClient));
+            Prefix("Rentals", "AdvanceDay", nameof(GuardNativeRentalDay));
             Prefix("Loans", "Debit", nameof(SkipOnClient));
             Prefix("Loans", "BlockReason", nameof(RefuseText));
             Prefix("Loans", "BankruptcyRefusal", nameof(RefuseText));
-            Prefix("Bottomry", "Refusal", nameof(RefuseText));
-            Prefix("Rentals", "Refusal", nameof(RefuseText));
-            Prefix("Rentals", "ReturnRefusal", nameof(RefuseText));
+            Prefix("Bottomry", "Refusal", nameof(GuardRentalPledge));
+            Prefix("Rentals", "Refusal", nameof(GuardRentalRefusal));
+            Prefix("Rentals", "ReturnRefusal", nameof(GuardRentalRefusal));
             Prefix("Bottomry", "RepayRemote", nameof(RefuseBool));
             Prefix("Bottomry", "RepayAtBox", nameof(RefuseVoid));
             Prefix("Loans", "Use", nameof(RefuseFinancedUse));
@@ -216,6 +216,7 @@ namespace SailwindCoop.Sync
             _category = AccessTools.Method(T("Missions"), "Category");
             _state = Field("World", "State");
             ResolveOfficeWages(harmony);
+            ResolveClassicRental(harmony);
             _modifierType = T("MissionModifier");
             _missionStateType = T("MissionState");
             ResolveMissionHooks(T("Missions"), T("AcceptMissionPatch"));

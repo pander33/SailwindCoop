@@ -112,6 +112,7 @@ internal static class FastReconnectTests
         const string key = "SailwindCoop.LiveHostSession";
         const string privateKey = "SailwindCoop.EO.FeeReputation.Steam.76561234567890123";
         const string cartReceipt = "SailwindCoop.ClassicCarrier.v1.11223344556677889900aabbccddeeff.76561234567890123.latest";
+        const string rentalReceipt = "SailwindCoop.EoRental1.0110000100001234.11223344556677889900aabbccddeeff";
         var token = Guid.NewGuid();
         var type = plugin.GetType("SailwindCoop.Sync.SaveTransferSync", true);
         var stamp = type.GetMethod("StampLiveSessionToken", BindingFlags.Static | BindingFlags.NonPublic);
@@ -137,6 +138,7 @@ internal static class FastReconnectTests
         {
             [privateKey] = "30,40,50,100",
             [cartReceipt] = "1def0000000000000000000000000000",
+            [rentalReceipt] = "private-rental-checkpoint-row",
             [key] = token.ToString("N"),
             ["test.ordinary"] = "untouched",
         });
@@ -144,7 +146,8 @@ internal static class FastReconnectTests
         foreach (var active in new[] { Guid.Empty, token })
         {
             var clean = Read(Sanitize(original, active));
-            Assert(!clean.ContainsKey(privateKey) && !clean.ContainsKey(cartReceipt) && clean["test.ordinary"] == "untouched",
+            Assert(!clean.ContainsKey(privateKey) && !clean.ContainsKey(cartReceipt) && !clean.ContainsKey(rentalReceipt) &&
+                clean["test.ordinary"] == "untouched",
                 "actual disk ledger must be stripped even with no token or a matching token");
             Assert(clean.ContainsKey(key) == (active != Guid.Empty), "resume token presence mismatch");
         }

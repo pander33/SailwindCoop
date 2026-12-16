@@ -172,6 +172,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<bool> EmoteHintShown;
         public readonly ConfigEntry<bool> SharedWallet;
         public readonly ConfigEntry<bool> ClassicHostCarrierTransactions;
+        public readonly ConfigEntry<bool> ClassicHostRentals;
         public readonly ConfigEntry<KeyCode> GiveKey;
         public readonly ConfigEntry<bool> DiceStakes;
         public readonly ConfigEntry<bool> DiceLitMaterials;
@@ -267,6 +268,8 @@ namespace SailwindCoop
             MenuKey = c.Bind("UI", "MenuKey", KeyCode.F8, "Show/hide the co-op menu.");
             EmoteKey = c.Bind("UI", "EmoteKey", KeyCode.G, "Hold to open the emote wheel, move the mouse to a gesture and release. Works only in a co-op session. Change it if the key is bound to something else in the game.");
             SharedWallet = c.Bind("Economy", "SharedWallet", false, "Host: the whole crew uses the host's money. Every purchase, sale and reward of any player changes the host's wallet, and everyone sees the same balance. Guests' own money stays in their profiles and comes back when they leave or when this is turned off. Off: every player has a personal wallet and mission rewards are divided equally. Toggle it in the co-op menu (F8) while hosting.");
+            ClassicHostRentals = c.Bind("Economy", "ClassicHostRentals", true,
+                "Classic Steam host with a shared wallet and Economy Overhaul 1.2.4: allow checkpointed enrollment and returns for the one native rental. Personal wallets and Dedicated worlds are not used.");
             ClassicHostCarrierTransactions = c.Bind("Economy", "ClassicHostCarrierTransactions", false,
                 "Opt-in at join: Steam Classic guests confirm native cart fees using the shared host wallet or their own saved profile wallet. Only ordinary sealed trade crates; accepted withdrawals are placed next to the cart. Restart hosting to renegotiate.");
             GiveKey = c.Bind("UI", "GiveKey", KeyCode.H, "Look at a crewmate standing next to you and hold this key to hold out money: the mouse wheel changes the amount, the middle mouse button changes the currency. The other player looks at you and presses the same key to take it. Change it if the key is bound to something else in the game.");

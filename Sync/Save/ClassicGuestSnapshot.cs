@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
             bool changed = ClassicEconomyReputation.StripFromGuestSnapshot(world.modData);
             changed |= ClassicCarrierJournal.StripFromGuestSnapshot(world.modData);
             changed |= ClassicCarrierEscrow.StripFromGuestSnapshot(world.modData);
+            changed |= ClassicRentalJournal.StripFromGuestSnapshot(world.modData);
             if (liveSession == Guid.Empty)
             {
                 if (world.modData?.Remove(tokenKey) == true) changed = true;

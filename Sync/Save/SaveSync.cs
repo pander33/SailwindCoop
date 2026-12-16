@@ -258,6 +258,7 @@ namespace SailwindCoop.Sync
             }
 
             ItemSync.Instance?.ValidateClassicCarrierSave(data as SaveContainer);
+            ShipyardSync.Instance?.ValidateClassicRentalSave(data as SaveContainer);
             int slot = SaveSlots.currentSlot;
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
@@ -286,8 +287,12 @@ namespace SailwindCoop.Sync
                 }, error => Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint cleanup: " + error.Message));
             }
             if (data is SaveContainer saved)
+            {
                 PatchGuard.Run(() => ItemSync.Instance?.AfterCargoWorldWrite(saved),
                     error => Plugin.Logger.LogWarning("[SavePatches] Cargo confirmation: " + error.Message));
+                PatchGuard.Run(() => ShipyardSync.Instance?.AfterClassicRentalWorldWrite(saved),
+                    error => Plugin.Logger.LogWarning("[SavePatches] Rental confirmation: " + error.Message));
+            }
         }
 
         private static bool IsNativeDiceRevisionCurrent(WorldServerHost server, long expectedRevision)

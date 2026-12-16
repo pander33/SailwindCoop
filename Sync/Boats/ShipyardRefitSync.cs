@@ -672,6 +672,7 @@ namespace SailwindCoop.Sync
         public void Tick(float dt)
         {
             TickOwnership(dt);
+            TickClassicRental();
             if (!RefitWorldReady) return;
             if (_pendingRefitStates.Count > 0) DrainRefitStates();
             if (_refitWaiting.Count > 0)
@@ -746,6 +747,7 @@ namespace SailwindCoop.Sync
             // Ownership changed since the save this client loaded (a rental or purchase between the save and now).
             foreach (var pair in _ownership)
                 peer.Send(new BoatPurchaseMsg { SceneIndex = pair.Key, Owned = pair.Value }, DeliveryMethod.ReliableOrdered);
+            SendRentalBaseline(peer);
             foreach (var boat in BoatLocator.FindBoats())
             {
                 var hull = Bind(BoatLocator.IndexOf(boat)); if (hull == null) continue;
@@ -758,6 +760,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ClearOwnership();
+            ClearClassicRental();
             if (_pierHull != null)
             {
                 if (GameState.playing && !GameState.currentlyLoading && PierEditor != null)
