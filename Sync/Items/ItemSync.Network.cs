@@ -817,6 +817,7 @@ namespace SailwindCoop.Sync
             if (locallyBelted) RestoreLocalInventoryVisual(e.Item, inInventory: true);
             else if (!InStove(e)) SetRemoteInventoryVisual(e.Item, hidden: msg.InventorySlot >= 0 && msg.HolderNetId != myNetId);
             if (!locallyHeld && pose) PushRemoteItemPose(e, msg);
+            EconomyOverhaulCompat.ReceiveCondition(e.InstanceId, e.PrefabIndex, msg.Extras, e.Item);
             e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
@@ -1246,7 +1247,7 @@ namespace SailwindCoop.Sync
             state.Requester = e.AckRequester;
             state.RequestId = e.AckRequest;
             state.LightOn = e.Light != null && LightSync.IsOn(e.Light);
-            state.Extras = Array.Empty<float>();
+            state.Extras = EconomyOverhaulCompat.CaptureCondition(_net, e.Item, e.InstanceId, e.PrefabIndex, e.LastSemantic?.Extras);
             if (state.Details == null) state.Details = new ItemDetails();
             ItemComponents.CaptureInto(
                 e.Item, state.Details, e.Food, e.Cook, e.Fuel, e.Mug,

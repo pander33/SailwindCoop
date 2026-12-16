@@ -674,6 +674,9 @@ namespace SailwindCoop.Sync
                     continue;
                 int id = (int)item.ItemId;
                 uint rev = Math.Max(1u, item.ItemRevision);
+                if ((!_seededServerRevisions.TryGetValue(id, out uint saved) || rev >= saved) &&
+                    (!_byInstanceId.TryGetValue(id, out var current) || current.Revision <= rev))
+                    EconomyOverhaulCompat.ReceiveCondition(id, item.PrefabIndex, item.ExtraValues);
                 if (!_seededServerRevisions.TryGetValue(id, out uint prev) || rev > prev)
                     _seededServerRevisions[id] = rev;
                 if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && rev > live.Revision)
@@ -2776,6 +2779,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            EconomyOverhaulCompat.ClearConditions();
             HeldProbe.Reset();
             _solidCargo.Clear();
             _activeBoatHulls.Clear();

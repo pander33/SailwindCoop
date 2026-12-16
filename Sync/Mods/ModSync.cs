@@ -259,7 +259,8 @@ namespace SailwindCoop.Sync
             }
             if (_requiresClassicEconomy)
             {
-                if (!ModCatalog.CanAcceptClassicEconomyGuest(msg.Features))
+                if (!ModCatalog.CanAcceptClassicEconomyGuest(msg.Features) ||
+                    ((LocalFeatures ^ msg.Features) & ModFeatures.EconomyCargoCondition124) != 0)
                 {
                     _net.DisconnectPlayer(netId, "Economy Overhaul 1.2.4 needs matching settings and updated Sailwind Co-op on both machines.", kicked: false);
                     return;
@@ -1303,6 +1304,7 @@ namespace SailwindCoop.Sync
             WorldContentCompat.Features |
             (ClotheslineCompat.Ready ? ModFeatures.Clothesline : ModFeatures.None) |
             (MissionReworkCompat.Ready ? ModFeatures.MissionRework : ModFeatures.None) |
+            (EconomyOverhaulCompat.CargoConditionReady ? ModFeatures.EconomyCargoCondition124 : ModFeatures.None) |
             (EconomyOverhaulCompat.Present ? ModFeatures.EconomyOverhaul : ModFeatures.None) |
             (EconomyOverhaulCompat.TradeSalesOn ? ModFeatures.EconomyTradeSales : ModFeatures.None) |
             (EconomyOverhaulCompat.MarketsOn ? ModFeatures.SharedMarkets : ModFeatures.None) |

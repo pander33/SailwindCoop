@@ -89,6 +89,7 @@ internal static partial class Program
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
         Test("WST1–7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
+        Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
         Test("Explicit owner imports private profile, belt and crew mission once through WAL", () => TestVanillaOwnerImportClaim(tempRoot));

@@ -773,7 +773,8 @@ namespace SailwindCoop.WorldServer
             session.CatchUpQueue.Clear();
 
             long baselineTick = Database.ServerTick;
-            byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32);
+            byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
+                includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0);
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
 

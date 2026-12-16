@@ -212,6 +212,7 @@ namespace SailwindCoop.Sync
             {
                 // This is the receipt for a purchase already sold locally. Suppress the echo before
                 // binding or spawning. A journalled sale already names the original author.
+                EconomyOverhaulCompat.ForgetCondition(msg.InstanceId);
                 _tombstones.Add(msg.InstanceId);
                 _pendingSpawns.Remove(msg.InstanceId);
                 _pendingStates.Remove(msg.InstanceId);
@@ -295,6 +296,7 @@ namespace SailwindCoop.Sync
                 catch (Exception ex) { Plugin.Logger.LogError("[ItemSync] role=Client removing leftover items failed: " + ex); }
                 return;
             }
+            EconomyOverhaulCompat.ForgetCondition(msg.InstanceId);
             _tombstones.Add(msg.InstanceId);
             _saveIdentity.Remove(msg.InstanceId);
             _lastLoadedSaveIdentity.Remove(msg.InstanceId);

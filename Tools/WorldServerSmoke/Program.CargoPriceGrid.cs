@@ -161,6 +161,11 @@ internal static partial class Program
             paid.LocalPos = catalog.Ports[0].Warehouse;
             var sell = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
                 Sales = new[] { new CargoSellLine { ItemId = itemId, Revision = paid.ItemRevision } } };
+            var savedValues = paid.ExtraValues;
+            paid.ExtraValues = new EoCargoCondition(99, 0, 0, 0).Append(savedValues);
+            Assert(restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 1999).Code != CargoTxCode.Ok,
+                "undamaged vanilla health cannot launder water-damaged EO cargo");
+            paid.ExtraValues = new EoCargoCondition(100, 0, 0, 0).Append(savedValues);
             var quote = restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 2000);
             Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == -90, "EO grid sells at verified pre-trade stock, not vanilla post-trade");
             var arrival = catalog.Ports[1];

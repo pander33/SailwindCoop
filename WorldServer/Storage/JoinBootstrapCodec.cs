@@ -19,6 +19,7 @@ namespace SailwindCoop.WorldServer
         public PlayerRecord Player = new PlayerRecord();
         public List<VesselRecord> Vessels = new List<VesselRecord>();
         public List<ItemRecord> Items = new List<ItemRecord>();
+        internal bool IncludeEoConditions;
         public ushort[] AllPurchasedHouses = Array.Empty<ushort>();
         public ushort[] PlayerCrewHouses = Array.Empty<ushort>();
         public Guid[] AllPurchasedHouseCrewIds = Array.Empty<Guid>();
@@ -85,6 +86,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (data.WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
                     bw.Write(data.WorldEpoch);
+                    if (data.IncludeEoConditions) EoCargoConditions.Write(bw, items);
                 }
                 return ms.ToArray();
             }
@@ -160,6 +162,8 @@ namespace SailwindCoop.WorldServer
                 }
 
                 ulong worldEpoch = version >= 7 ? br.ReadUInt64() : 1UL;
+                bool conditions = version >= 7 && ms.Position != ms.Length;
+                if (conditions) EoCargoConditions.ReadJoin(br, items);
                 if (worldEpoch == 0 || (version >= 7 && ms.Position != ms.Length))
                     throw new InvalidDataException("Invalid world epoch or trailing bytes in JoinBootstrap.");
 
@@ -175,6 +179,7 @@ namespace SailwindCoop.WorldServer
                     Player = player,
                     Vessels = vessels,
                     Items = items,
+                    IncludeEoConditions = conditions,
                     AllPurchasedHouses = allHouses,
                     PlayerCrewHouses = crewHouses,
                     AllPurchasedHouseCrewIds = allHouseCrews,

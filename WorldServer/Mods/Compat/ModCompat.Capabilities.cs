@@ -427,6 +427,17 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            if (clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var physical) &&
+                (physical.FeatureFlags & (ulong)ModFeatures.EconomyCargoCondition124) != 0 &&
+                ((physical.FeatureFlags & (ulong)ModFeatures.EconomyOverhaul) == 0 ||
+                 (physical.Version != "1.2.4" && physical.Version != "1.2.4.0")))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "Cargo condition synchronization requires Economy Overhaul 1.2.4.";
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+
             if (RequiresEconomyOverhaulAdapter(cfg) &&
                 (!clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var eo) ||
                     (eo.FeatureFlags & (ulong)ModFeatures.SharedMarkets) == 0))
@@ -569,16 +580,18 @@ namespace SailwindCoop.WorldServer
                     detail = $"Pinned mod version mismatch for {p.Guid}: server requires {p.Version}, client has {c.Version}.";
                     return false;
                 }
-                if (p.FeatureFlags != c.FeatureFlags)
+                // Keep all authority recorded in the pin. New opt-in capability bits
+                // for this exact EO release are intersected with the pin on admission.
+                bool isEconomyOverhaul = string.Equals(p.Guid, CargoPriceGridProvider.EconomyOverhaulGuid,
+                    StringComparison.OrdinalIgnoreCase);
+                ulong allowedExtras = 0;
+                if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
+                    allowedExtras |= (ulong)ModFeatures.DedicatedFinancedCargo124;
+                if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
+                    allowedExtras |= (ulong)ModFeatures.EconomyCargoCondition124;
+                if ((c.FeatureFlags & p.FeatureFlags) != p.FeatureFlags ||
+                    ((c.FeatureFlags ^ p.FeatureFlags) & ~allowedExtras) != 0)
                 {
-                    // A client may support the new optional protocol while
-                    // joining a 1.2.4 world pinned before this adapter existed.
-                    // Never tolerate missing pins, other bits or other mods.
-                    if (string.Equals(p.Guid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
-                        p.Version == CargoPriceGridProvider.EconomyOverhaulVersion &&
-                        (c.FeatureFlags & p.FeatureFlags) == p.FeatureFlags &&
-                        (c.FeatureFlags ^ p.FeatureFlags) == (ulong)ModFeatures.DedicatedFinancedCargo124)
-                        continue;
                     detail = $"Pinned mod feature flags mismatch for {p.Guid}: expected 0x{p.FeatureFlags:X16}, client has 0x{c.FeatureFlags:X16}.";
                     return false;
                 }

@@ -709,7 +709,10 @@ namespace SailwindCoop.WorldServer
             return copy;
         }
 
-        public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport = false)
+        public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport = false) =>
+            BuildJoinBootstrapRaw(playerId, baselineTick, fullWorldExport, false);
+
+        internal byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions)
         {
             PlayerRecord player = Players.TryGetValue(playerId, out var pr)
                 ? pr
@@ -805,6 +808,7 @@ namespace SailwindCoop.WorldServer
                 Player = player,
                 Vessels = vesselsSorted,
                 Items = localItems,
+                IncludeEoConditions = includeEoConditions,
                 AllPurchasedHouses = allHouses.ToArray(),
                 PlayerCrewHouses = crewHouses.ToArray(),
                 AllPurchasedHouseCrewIds = allHouseCrews,
@@ -866,9 +870,12 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        public byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32)
+        public byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32) =>
+            BuildJoinBootstrapCompressed(playerId, baselineTick, out rawBytes, out rawCrc32, false);
+
+        internal byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32, bool includeEoConditions)
         {
-            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick);
+            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions);
             rawBytes = raw.Length;
             rawCrc32 = Crc32.Compute(raw);
             return SaveCompression.Pack(raw) ?? raw;
@@ -914,6 +921,7 @@ namespace SailwindCoop.WorldServer
                 bw.Write(items.Count);
                 for (int i = 0; i < items.Count; i++) WriteItem(bw, items[i]);
 
+                EoCargoConditions.Save(this, items);
                 var sidecarKeys = new List<string>(Sidecars.Keys);
                 sidecarKeys.Sort(StringComparer.Ordinal);
                 bw.Write(sidecarKeys.Count);
@@ -1023,6 +1031,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Unexpected trailing bytes after the world-state trailer.");
                 RestoreSpawnSidecar();
                 RestoreHousesSidecar();
+                EoCargoConditions.Load(this);
                 if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
             }
         }

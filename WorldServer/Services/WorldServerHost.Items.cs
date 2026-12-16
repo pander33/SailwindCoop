@@ -307,6 +307,22 @@ namespace SailwindCoop.WorldServer
                    Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
         }
 
+        internal static bool AcceptCondition(ModFeatures features, int prefab, float[] values, ItemRecord existing, uint revision)
+        {
+            if (!EoCargoCondition.Tagged(values)) return true;
+            const ModFeatures required = ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124;
+            if ((features & required) != required || prefab <= 0 || prefab > ushort.MaxValue ||
+                !EoCargoCondition.TryRead(values, out var next)) return false;
+            if (existing == null) return true;
+            if (existing.PrefabIndex != prefab || existing.Placement == ItemPlacementKind.Tombstone ||
+                revision < existing.ItemRevision) return false;
+            if (!EoCargoCondition.TryRead(existing.ExtraValues, out var previous)) return true;
+            // Pose repeats must not rewrite a revision. Drying can heal water
+            // damage, but it never unopens cargo or repairs a hull impact.
+            return revision == existing.ItemRevision ? next.Matches(existing.ExtraValues) :
+                (!previous.Opened || next.Opened) && next.Impact >= previous.Impact;
+        }
+
         private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs, bool operatorDebugOnly = false)
         {
             if (sp == null)
@@ -318,6 +334,8 @@ namespace SailwindCoop.WorldServer
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (EoCargoCondition.Tagged(sp.Extras) && (operatorDebugOnly ||
+                !AcceptCondition(leaderSess.ModFeatures, sp.PrefabIndex, sp.Extras, existing, sp.Revision))) return false;
             if (operatorDebugOnly)
             {
                 // A non-leader operator may only mint a new F8 debug item; item state and
@@ -494,7 +512,9 @@ namespace SailwindCoop.WorldServer
                 Vector3 support = (holderSess ?? leaderSess).Routing.RealPos;
                 rec.LastConfirmedPos = IsReasonablePos(support) ? support : Database.DefaultSpawnPos;
             }
-            if (sp.Extras != null && sp.Extras.Length > 0 && AreFloatsFinite(sp.Extras))
+            if (EoCargoCondition.TryRead(sp.Extras, out var spawnCondition))
+                rec.ExtraValues = spawnCondition.Append(rec.ExtraValues);
+            else if (sp.Extras != null && sp.Extras.Length > 0 && AreFloatsFinite(sp.Extras))
             {
                 for (int i = 0; i < 5 && i < sp.Extras.Length; i++)
                     rec.ExtraValues[i] = sp.Extras[i];
@@ -591,6 +611,8 @@ namespace SailwindCoop.WorldServer
             uint iid = unchecked((uint)st.InstanceId);
             if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
             Database.Items.TryGetValue(iid, out ItemRecord rec);
+            if (EoCargoCondition.Tagged(st.Extras) &&
+                !AcceptCondition(leaderSess.ModFeatures, st.PrefabIndex, st.Extras, rec, st.Revision)) return false;
             if ((IsManagedConsumablePrefab(leaderSess, st.PrefabIndex) ||
                     rec != null && IsManagedConsumablePrefab(leaderSess, rec.PrefabIndex)) &&
                 (rec == null || rec.PrefabIndex != st.PrefabIndex || !st.Sold || rec.Amount != st.Amount ||
@@ -634,7 +656,12 @@ namespace SailwindCoop.WorldServer
             if (IsFinite(st.Amount)) rec.Amount = st.Amount;
             rec.ItemRevision = Math.Max(rec.ItemRevision, Math.Max(1u, st.Revision));
             rec.LastTickUtcMs = wallNowMs;
-            if (st.Extras != null && st.Extras.Length > 0 && AreFloatsFinite(st.Extras))
+            if (EoCargoCondition.TryRead(st.Extras, out var stateCondition))
+            {
+                if (!stateCondition.Matches(rec.ExtraValues))
+                    rec.ExtraValues = stateCondition.Append(rec.ExtraValues);
+            }
+            else if (st.Extras != null && st.Extras.Length > 0 && AreFloatsFinite(st.Extras))
             {
                 for (int i = 0; i < 5 && i < st.Extras.Length; i++)
                     rec.ExtraValues[i] = st.Extras[i];
