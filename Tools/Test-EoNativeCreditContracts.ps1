@@ -90,8 +90,7 @@ try {
                   (Ref (Method $plugin $mission 'PreDeliver') '::RefuseNativeCreditMission\(')) 'credit mission fences apply before native mutation'
             $delivery = Method $v 'Good' 'Deliver'
             Need ((Ref $delivery '::set_tag\(').Offset -lt (Ref $delivery 'Mission::DeliverGood\(').Offset -and
-                  (Ref $delivery 'ShipItem::DestroyItem\(').Offset -gt (Ref $delivery 'Mission::DeliverGood\(').Offset)
-                'blocking only the native payout would still consume cargo'
+                  (Ref $delivery 'ShipItem::DestroyItem\(').Offset -gt (Ref $delivery 'Mission::DeliverGood\(').Offset) 'blocking only the native payout would still consume cargo'
             Write-Output 'Verified staged standalone payoff, mission fences and journal bindings (metadata only).'
         } finally { $plugin.Dispose() }
     }

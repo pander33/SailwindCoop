@@ -82,7 +82,8 @@ internal static partial class Program
             Assert(rejected, "native checkout plus old fixed credit support alone is not admitted");
             cap.FeatureFlags |= (ulong)ModFeatures.EconomyNativeCredit124;
             if (standalone) cap.FeatureFlags |= (ulong)ModFeatures.EconomyCreditPayoff124;
-            AuthenticateModClient(server, tx, 84, first, "Without mission safeguard", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
+            AuthenticateModClient(server, tx, 84, first, "Without mission safeguard", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings,
+                (HelloExtClientFeatures)(1u << 3)); // adjacent DeckHandoverFence bit, not mission readiness
             Assert(rejected, "an older client must not enter a profile in which native mission payouts are unavailable");
             uint a = AuthenticateModClient(server, tx, 81, first, "Borrower", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings, fence);
             Assert(!rejected && tx.Sent.Any(s=>s.SessionId==81 && s.Msg is HelloExtAckMsg m && m.Mode==1 &&

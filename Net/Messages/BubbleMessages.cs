@@ -141,7 +141,7 @@ namespace SailwindCoop.Net
         AuthoritativeCargoCarrierFees = 1u << 1,
         EoMarketSettings = 1u << 2,
         DeckHandoverFence = 1u << 3,
-        CreditNativeMissionFence = 1u << 3,
+        CreditNativeMissionFence = 1u << 4,
     }
 
     public sealed class HelloExtMsg : INetMessage
