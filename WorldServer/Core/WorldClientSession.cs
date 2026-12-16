@@ -60,6 +60,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsAuthoritativeCargoCarrierFees;
         public string EoMarketSettings = "";
         public bool SupportsStampedNpcBoats;
+        public bool SupportsDeckHandoverFence;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
         public ushort PendingTeleportTargetBoatIndex;

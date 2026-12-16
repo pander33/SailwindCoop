@@ -315,6 +315,29 @@ namespace ProtocolSmoke
             TestOperationFieldMerge(failures);
             TestVittlesState(failures);
             TestCargoTradeJournal(failures);
+            // The old frame remains valid and has a null pending list. An opted-in
+            // server can explicitly say that a new vessel has no handover underway.
+            var handoverAssign = new BubbleAssignMsg { BubbleId = 1, BubbleEpoch = 4, LeaderNetId = 2,
+                SimulatedBoatIndices = new ushort[] { 1020, 1021 }, PendingHandoverBoatIndices = new ushort[] { 1020 } };
+            var armed = Protocol.Write(handoverAssign).CopyData();
+            var roundtripAssign = Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(armed, 1, armed.Length)) as BubbleAssignMsg;
+            if (roundtripAssign == null || !roundtripAssign.PendingHandoverBoatIndices.SequenceEqual(new ushort[] { 1020 }))
+                failures.Add("Negotiated handover must only fence boat #1020.");
+            if (Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(armed, 1, armed.Length - 1)) != null)
+                failures.Add("Truncated deck fence was accepted.");
+            handoverAssign.PendingHandoverBoatIndices = Array.Empty<ushort>();
+            var cold = Protocol.Write(handoverAssign).CopyData();
+            var coldAssign = Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(cold, 1, cold.Length)) as BubbleAssignMsg;
+            if (coldAssign?.PendingHandoverBoatIndices?.Length != 0)
+                failures.Add("Explicit cold wake was not distinguished from a legacy assignment.");
+            handoverAssign.PendingHandoverBoatIndices = null;
+            var legacyAssign = Protocol.Write(handoverAssign).CopyData();
+            if (!(Protocol.ReadBody(MsgType.BubbleAssign, new NetDataReader(legacyAssign, 1, legacyAssign.Length)) is BubbleAssignMsg legacyHandover) ||
+                legacyHandover.PendingHandoverBoatIndices != null || legacyAssign.Length + 3 != cold.Length)
+                failures.Add("Legacy BubbleAssign framing changed.");
+            handoverAssign.PendingHandoverBoatIndices = new ushort[] { 1022 };
+            try { Protocol.Write(handoverAssign); failures.Add("Deck fence named an unassigned vessel."); }
+            catch (System.IO.InvalidDataException) { }
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
             TestVoiceProtocol(failures);

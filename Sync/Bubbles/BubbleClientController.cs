@@ -261,8 +261,10 @@ namespace SailwindCoop.Sync
                     _simulatedBoats.Add(boatIdx);
                     nextSimulated.Add(boatIdx);
                     bool wasPreviouslySimulated = prevSimulated != null && prevSimulated.Contains(boatIdx);
-                    if (msg.Reason != BubbleAssignReason.Spawn &&
-                        (_slavedBoats.Contains(boatIdx) || _pendingHandoverReleaseAt.ContainsKey(boatIdx)))
+                    if (msg.PendingHandoverBoatIndices != null
+                        ? Array.IndexOf(msg.PendingHandoverBoatIndices, boatIdx) >= 0
+                        : msg.Reason != BubbleAssignReason.Spawn &&
+                          (_slavedBoats.Contains(boatIdx) || _pendingHandoverReleaseAt.ContainsKey(boatIdx)))
                     {
                         // Wait for VesselHandoverSnapshot + BoatLocalItems unpack before dropping slave hold.
                         if (!_pendingHandoverReleaseAt.ContainsKey(boatIdx))
@@ -420,13 +422,19 @@ namespace SailwindCoop.Sync
                 EnsureAssignedClones(_slavedBoats);
             }
 
-            if (_pendingHandoverReleaseAt.Count > 0)
+            // Legacy assign has no list of active handovers. A previous slave may
+            // simply have cold-woken without any old writer. Never use this
+            // compatibility fallback once a corresponding snapshot was received.
+            if (_pendingHandoverReleaseAt.Count > 0 &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsDeckHandoverFence != true)
             {
                 float now = SafeUnscaledTime();
                 List<ushort> releaseNow = null;
                 foreach (var kv in _pendingHandoverReleaseAt)
                 {
-                    if (now - kv.Value >= 3.5f && !ShipyardSync.Suspended(kv.Key))
+                    if (now - kv.Value >= 3.5f &&
+                        Runtime.CoopBehaviour.Instance?.Dedicated?.Handovers.HasRetainedSnapshot(kv.Key) != true &&
+                        !ShipyardSync.Suspended(kv.Key))
                         (releaseNow ?? (releaseNow = new List<ushort>())).Add(kv.Key);
                 }
                 if (releaseNow != null)
@@ -435,6 +443,7 @@ namespace SailwindCoop.Sync
                     {
                         _pendingHandoverReleaseAt.Remove(releaseNow[i]);
                         _boats?.DisengageSlave(releaseNow[i]);
+                        ItemSync.Instance?.ReleaseHandoverDeckItems(BoatLocator.FindByIndex(releaseNow[i]), null);
                     }
                 }
             }
@@ -616,6 +625,8 @@ namespace SailwindCoop.Sync
                 }, DeliveryMethod.ReliableOrdered);
             }
         }
+
+        internal bool HasPendingVesselHandover => _pendingHandoverReleaseAt.Count != 0;
 
         public bool IsHandoverAwaitingSnapshot(ushort boatIndex) => _pendingHandoverReleaseAt.ContainsKey(boatIndex);
 

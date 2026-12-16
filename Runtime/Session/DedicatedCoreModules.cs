@@ -106,6 +106,7 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.BubbleAssign, (msg, _) =>
             {
                 var assign = (BubbleAssignMsg)msg;
+                if (_session.SupportsDeckHandoverFence != (assign.PendingHandoverBoatIndices != null)) return;
                 var authority = _session.AuthorityInternal;
                 uint oldBubble = authority.ActiveBubbleId, oldEpoch = authority.ActiveBubbleEpoch, oldLeader = authority.LeaderNetId;
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;

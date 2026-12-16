@@ -27,6 +27,11 @@ namespace SailwindCoop.Sync
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
                 _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return;
+            if (DeckAuthorityHeld(e))
+            {
+                QueueDeferredManifest(peer);
+                return;
+            }
             var state = BuildState(e, _net.Clock.ServerTick);
             CoordFrame frame = state.Frame; ushort boatIndex = state.BoatIndex;
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
@@ -1284,7 +1289,7 @@ namespace SailwindCoop.Sync
         }
 
         private bool IsLeaderManifestReady()
-            => _baselineReady && GameState.playing && !GameState.currentlyLoading &&
+            => _baselineReady && GameState.playing && !GameState.currentlyLoading && !HandoverManifestHeld() &&
                (SessionGateway.IsDedicatedActive || !HasClassicCarrierSavePending) &&
                Runtime.CoopBehaviour.Instance?.ClientAwaitingWorldSync != true &&
                (!SessionGateway.IsDedicatedActive || SessionGateway.IsDedicatedPlaying);
@@ -1332,7 +1337,7 @@ namespace SailwindCoop.Sync
         private void SendManifest(LiteNetLib.NetPeer peer, bool allowDedicatedBroadcast = false)
         {
             if (!SessionGateway.IsBubbleLeader(_net)) return;
-            if (!SessionGateway.IsDedicatedActive && HasClassicCarrierSavePending)
+            if (HandoverManifestHeld() || (!SessionGateway.IsDedicatedActive && HasClassicCarrierSavePending))
             {
                 QueueDeferredManifest(peer);
                 return;

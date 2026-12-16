@@ -267,6 +267,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (!puppet && Instance?.DeckAuthorityHeld(item) == true) return;
                 if (!puppet) InvalidatePuppetState(item);
                 var irb = item != null ? item.GetItemRigidbody() : null;
                 _puppetAwaitingStart.Remove(item);
@@ -1344,6 +1345,11 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                if (!kinematic && Instance?.DeckAuthorityHeld(item) == true)
+                {
+                    kinematic = true;
+                    vel = Vector3.zero;
+                }
                 var proxy = preloadedProxy != null ? preloadedProxy : (item != null ? item.GetItemRigidbody() : null);
                 if (proxy == null) return;
                 ComputeProxyPoseForItem(item, out Vector3 pos, out Quaternion rot);
@@ -1764,7 +1770,7 @@ namespace SailwindCoop.Sync
 
             ushort boatIdx = GetTrackedItemSupportBoat(itemId);
             if (boatIdx != BoatLocator.NoBoat)
-                return auth.SimulatesBoat(boatIdx);
+                return !DeckAuthorityHeld(boatIdx) && auth.SimulatesBoat(boatIdx);
 
             if (itemId > 0u && itemId <= int.MaxValue && _byInstanceId.TryGetValue((int)itemId, out ItemEntry entry))
             {

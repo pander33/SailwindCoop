@@ -942,6 +942,7 @@ namespace SailwindCoop.Runtime
 
                 case VesselLifecycleStateMsg.KindRemovedSoldVessel:
                 {
+                    Dedicated?.Handovers?.CancelVessel(msg.BoatIndex);
                     Dedicated?.Bubbles?.RemoveVessel(msg.BoatIndex);
                     Dedicated?.FarBoats?.Remove(msg.BoatIndex);
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedVesselRemoved(msg.BoatIndex, msg.VesselId);
@@ -1053,7 +1054,17 @@ namespace SailwindCoop.Runtime
                         bool targetAnchorSet = msg.Manifest?.Anchor != null && msg.Manifest.Anchor.Set;
                         AnchorSync.ApplyAuthoritativeAnchorState(body, anc, anchorCtrl, targetAnchorSet, targetAnchorLen);
                         if (Authority != null && Authority.SimulatesBoat(msg.BoatIndex))
+                        {
+                            if (Dedicated?.Handovers?.IsHandoverAwaitingSnapshot(msg.BoatIndex) == true)
+                            {
+                                Dedicated.Handovers.CancelVessel(msg.BoatIndex);
+                                Boats?.DisengageSlave(msg.BoatIndex);
+                                if (msg.Manifest?.DeckItems != null)
+                                    Items?.ReconcileColdWakeupDeckItems(msg.BoatIndex, hull, msg.Manifest.DeckItems);
+                                Items?.ReleaseHandoverDeckItems(hull, null);
+                            }
                             RecoveryPatches.SettleMovedBoat();
+                        }
                     }
                     BoatLocator.ForceRescan();
                     break;

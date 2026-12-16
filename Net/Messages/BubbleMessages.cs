@@ -130,6 +130,7 @@ namespace SailwindCoop.Net
         CargoStorageAge = 1u << 16,
         AuthoritativeCargoCarrierFees = 1u << 17,
         EoMarketSettings = 1u << 18,
+        DeckHandoverFence = 1u << 19,
     }
 
     [Flags]
@@ -139,6 +140,7 @@ namespace SailwindCoop.Net
         CargoStorageAge = 1u << 0,
         AuthoritativeCargoCarrierFees = 1u << 1,
         EoMarketSettings = 1u << 2,
+        DeckHandoverFence = 1u << 3,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -637,6 +639,10 @@ namespace SailwindCoop.Net
         public ushort[] SimulatedBoatIndices = Array.Empty<ushort>();
         public ushort[] SlavedBoatIndices = Array.Empty<ushort>();
 
+        // Null means a legacy assignment; empty explicitly permits cold wake.
+        public ushort[] PendingHandoverBoatIndices;
+        private const byte DeckFenceTag = 0xD6;
+
         public MsgType Type => MsgType.BubbleAssign;
 
         public void Serialize(NetDataWriter w)
@@ -658,6 +664,22 @@ namespace SailwindCoop.Net
             for (int i = 0; i < sim.Length; i++) w.Put(sim[i]);
             w.Put((ushort)slaved.Length);
             for (int i = 0; i < slaved.Length; i++) w.Put(slaved[i]);
+            if (PendingHandoverBoatIndices != null)
+            {
+                ValidateDeckFences(sim, PendingHandoverBoatIndices);
+                w.Put(DeckFenceTag);
+                w.Put((ushort)PendingHandoverBoatIndices.Length);
+                foreach (ushort boat in PendingHandoverBoatIndices) w.Put(boat);
+            }
+        }
+
+        private static void ValidateDeckFences(ushort[] simulated, ushort[] pending)
+        {
+            if (pending.Length > MaxBoats) throw new InvalidDataException("Deck handover count exceeds limit.");
+            var seen = new System.Collections.Generic.HashSet<ushort>();
+            foreach (ushort boat in pending)
+                if (Array.IndexOf(simulated, boat) < 0 || !seen.Add(boat))
+                    throw new InvalidDataException("Invalid deck handover vessel.");
         }
 
         public void Deserialize(NetDataReader r)
@@ -678,6 +700,15 @@ namespace SailwindCoop.Net
             int slavedCount = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
             SlavedBoatIndices = slavedCount == 0 ? Array.Empty<ushort>() : new ushort[slavedCount];
             for (int i = 0; i < slavedCount; i++) SlavedBoatIndices[i] = r.GetUShort();
+            PendingHandoverBoatIndices = null;
+            if (r.AvailableBytes == 0) return;
+            if (r.GetByte() != DeckFenceTag) throw new InvalidDataException("Unknown BubbleAssign extension.");
+            int pending = BubbleWire.ReadCheckedCount(r, MaxBoats, sizeof(ushort));
+            if (r.AvailableBytes != pending * sizeof(ushort))
+                throw new InvalidDataException("Invalid deck handover length.");
+            PendingHandoverBoatIndices = new ushort[pending];
+            for (int i = 0; i < pending; i++) PendingHandoverBoatIndices[i] = r.GetUShort();
+            ValidateDeckFences(SimulatedBoatIndices, PendingHandoverBoatIndices);
         }
     }
 

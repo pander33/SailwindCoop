@@ -9,6 +9,37 @@ internal static class HandoffProductionTests
     private static bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
     internal static void Run(Action<string, Action> test, Action<bool, string> assert, string gamePath)
     {
+        test("Dedicated deck freeze covers manifest and its mutating revision builder until ordered commit", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+            var takeover = plugin.MainModule.Types.Single(t => t.Name == "VesselHandoverClient");
+            var bubbles = plugin.MainModule.Types.Single(t => t.Name == "BubbleClientController");
+            MethodDefinition Find(TypeDefinition t, string name) => t.Methods.Single(m => m.Name == name);
+            int CallIndex(MethodDefinition m, string name) => m.Body.Instructions.ToList().FindIndex(i =>
+                i.Operand is MethodReference call && call.Name == name);
+            var spawn = Find(items, "BroadcastSpawn");
+            var build = Find(items, "BuildStateInto");
+            var prepare = Find(takeover, "ApplyTakeover");
+            var tick = Find(takeover, "Tick");
+            assert(Calls(Find(items, "IsLeaderManifestReady"), "HandoverManifestHeld") &&
+                Calls(Find(items, "SendManifest"), "HandoverManifestHeld") &&
+                CallIndex(spawn, "DeckAuthorityHeld") >= 0 &&
+                CallIndex(spawn, "DeckAuthorityHeld") < CallIndex(spawn, "BuildState"),
+                "manifest could sample speculative deck pose on epoch 4 before the same-vessel snapshot");
+            assert(CallIndex(build, "DeckAuthorityHeld") >= 0 &&
+                CallIndex(build, "DeckAuthorityHeld") < CallIndex(build, "Settled"),
+                "new leader with LastSemantic=null could increment the same revision before overlay");
+            assert(CallIndex(tick, "get_UsesDeckFence") >= 0 && CallIndex(tick, "HandoverDeckReady") >= 0 &&
+                CallIndex(tick, "HandoverDeckReady") < CallIndex(tick, "ApplyTakeover") &&
+                Calls(prepare, "ApplyHandoverDeckItems") && !Calls(prepare, "NotifyHandoverPromoted") &&
+                Calls(Find(takeover, "OnCommit"), "FinishDeckTakeover") &&
+                Calls(Find(takeover, "FinishDeckTakeover"), "ReleaseHandoverDeckItems"),
+                "negotiated authority released before late cargo is bound and a matching commit is received");
+            assert(Find(bubbles, "OnBubbleAssign").Body.Instructions.Any(i => i.Operand is FieldReference field &&
+                field.Name == "PendingHandoverBoatIndices") && Calls(Find(bubbles, "Tick"), "get_SupportsDeckHandoverFence"),
+                "legacy timeout could release a negotiated pending vessel");
+        });
         test("instrument handoff restores the full snapshot before discarding it and before native simulation", () =>
         {
             string pluginPath = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN") ??

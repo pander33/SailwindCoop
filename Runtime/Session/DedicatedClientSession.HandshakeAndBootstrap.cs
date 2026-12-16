@@ -428,6 +428,8 @@ namespace SailwindCoop.Runtime
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0)
+                    coreFeatures |= HelloExtClientFeatures.DeckHandoverFence;
                 string marketSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) != 0 &&
                     EconomyOverhaulCompat.TryBindMarketSettings(out marketSettings))
@@ -491,6 +493,7 @@ namespace SailwindCoop.Runtime
             _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
+            SupportsDeckHandoverFence = (ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0;
             SupportsStampedNpcBoats = (ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0;
             SupportsCrestVisual = Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;

@@ -50,37 +50,148 @@ namespace SailwindCoop.Sync
             return poses.ToArray();
         }
 
-        // LiveItems is a sparse pose overlay, NOT a manifest. Never spawn, delete, change
-        // ownership or unfreeze a proxy solely because a handover mentions an item.
-        internal void ApplyHandoverDeckItems(Transform boat, DeckItemPoseDto[] poses)
+        internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck)
         {
-            if (boat == null || poses == null || poses.Length == 0) return;
+            if (deck == null || !_baselineReady || BoatSync.ResolveSaveableBody(boat) == null) return false;
+            ReconcileColdWakeupDeckItems(index, boat, deck, handoverRestore: true);
+            foreach (var row in deck)
+            {
+                if (row == null || row.ItemId == 0 || row.ItemId > int.MaxValue) return false;
+                int id = (int)row.ItemId;
+                if (_tombstones.Contains(id) || GetTrackedRevision(id) > row.ItemRevision) continue;
+                if (!_byInstanceId.TryGetValue(id, out var item) || item?.Item == null ||
+                    item.PrefabIndex != row.PrefabIndex || item.Item.currentActualBoat != boat ||
+                    item.Item.transform.parent != boat ||
+                    item.Item.GetItemRigidbody()?.GetBody() == null) return false;
+            }
+            return true;
+        }
+
+        internal bool HandoverDeckReady(Transform boat, DeckItemPoseDto[] poses)
+        {
+            if (BoatSync.ResolveSaveableBody(boat) == null) return false;
+            RefreshItems(force: true);
+            foreach (var pose in poses)
+            {
+                if (pose == null || pose.ItemId == 0 || pose.ItemId > int.MaxValue) continue;
+                int id = (int)pose.ItemId;
+                if (_tombstones.Contains(id) || GetTrackedRevision(id) > pose.ItemRevision) continue;
+                if (!_byInstanceId.TryGetValue(id, out var entry) || !CanApplyDeckPose(entry, pose)) return false;
+            }
+            return true;
+        }
+
+        private bool CanApplyDeckPose(ItemEntry entry, DeckItemPoseDto pose) =>
+            entry?.Item != null && entry.PrefabIndex == pose.PrefabIndex &&
+            entry.Item.gameObject.activeInHierarchy && !entry.Item.nailed &&
+            !LocalHand(entry.Item) && !_localHeld.ContainsKey(entry.Item) &&
+            !_hiddenVisuals.ContainsKey(entry.Item) && !IsOperationCreated(entry.Item) &&
+            CanEnterPendingDynamic(entry.Item) && entry.Item.GetItemRigidbody()?.GetBody() != null;
+
+        // LiveItems is a sparse pose overlay, NOT a manifest. Never spawn, delete,
+        // alter ownership or release a proxy solely because a handover mentions it.
+        internal bool ApplyHandoverDeckItems(Transform boat, DeckItemPoseDto[] poses, bool restoreVelocity = false)
+        {
+            if (poses == null || poses.Length == 0) return true;
             Transform body = BoatSync.ResolveSaveableBody(boat);
-            if (body == null) return;
+            if (body == null) return false;
             using (InteractionContext.Begin(InteractionSource.Baseline))
             {
                 foreach (var pose in poses)
                 {
                     if (pose == null || pose.ItemId == 0 || pose.ItemId > int.MaxValue ||
                         !_byInstanceId.TryGetValue((int)pose.ItemId, out ItemEntry entry) ||
-                        !IsLooseHandoverItem(entry, boat) || entry.PrefabIndex != pose.PrefabIndex ||
+                        !CanApplyDeckPose(entry, pose) ||
                         GetTrackedRevision(entry.InstanceId) > pose.ItemRevision) continue;
                     ShipItem item = entry.Item;
-                    item.transform.SetPositionAndRotation(body.TransformPoint(pose.LocalPos),
-                        body.rotation * WorldPortCatalog.NormalizeOrIdentity(pose.LocalRot));
-                    entry.Revision = pose.ItemRevision;
-                    entry.HaveLast = entry.HasHostSentPose = false;
+                    if (!restoreVelocity)
+                    {
+                        SetPuppet(entry, true);
+                        // The server validated this exact ID against the authoritative deck.
+                        // Restore its support before writing the body-local pose; a late
+                        // native parent can still point to shore or a previous hull.
+                        EnsureBoatParentState(item, BoatLocator.IndexOf(boat));
+                        if (item.currentActualBoat != boat || item.transform.parent != boat ||
+                            item.currentWalkCol == null) return false;
+                        ResetItemPose(entry);
+                        item.transform.SetPositionAndRotation(body.TransformPoint(pose.LocalPos),
+                            body.rotation * WorldPortCatalog.NormalizeOrIdentity(pose.LocalRot));
+                        entry.Revision = pose.ItemRevision;
+                        entry.LastSemantic = null;
+                        entry.HaveLast = entry.HasHostSentPose = false;
+                    }
                     var proxy = item.GetItemRigidbody();
                     if (proxy == null) continue;
                     ComputeProxyPoseForItem(item, out Vector3 pos, out Quaternion rot);
                     proxy.transform.SetPositionAndRotation(pos, rot);
                     var rb = proxy.GetBody();
-                    if (rb == null || rb.isKinematic) continue;
+                    if (!restoreVelocity || rb == null || rb.isKinematic) continue;
                     Transform frame = item.currentWalkCol != null ? item.currentWalkCol : body;
                     rb.velocity = Vector3.ClampMagnitude(frame.TransformDirection(pose.LinearVel), MaxDropSpeed);
                     rb.angularVelocity = Vector3.ClampMagnitude(frame.TransformDirection(pose.AngularVel), rb.maxAngularVelocity);
                 }
             }
+            return true;
+        }
+
+        internal void ReleaseHandoverDeckItems(Transform boat, DeckItemPoseDto[] poses)
+        {
+            if (boat == null) return;
+            foreach (var entry in _items)
+            {
+                var item = entry.Item;
+                if (item == null || item.currentActualBoat != boat || LocalHand(item) || entry.HolderNetId != 0 ||
+                    PreserveStoredItemOnPromotion(entry)) continue;
+                SetPuppet(entry, false);
+                entry.HasHostSentPose = false;
+            }
+            ApplyHandoverDeckItems(boat, poses, restoreVelocity: true);
+            QueueDeferredManifest(null);
+            InvalidateLooseCache();
+        }
+
+        internal bool BlockHandoverItemMessage(INetMessage message)
+        {
+            if (!HandoverManifestHeld()) return false;
+            bool IsHeld(int id) => _byInstanceId.TryGetValue(id, out var item) && DeckAuthorityHeld(item);
+            bool StateHeld(ItemStateMsg item) => item != null &&
+                (DeckAuthorityHeld(item.BoatIndex) || IsHeld(item.InstanceId) || IsHeld(item.CrateId));
+            switch (message)
+            {
+                case ItemStateMsg state: return StateHeld(state);
+                case SpawnObjectMsg spawn when spawn.Kind == (byte)NetObjKind.Item:
+                    return DeckAuthorityHeld(spawn.BoatIndex) || IsHeld(spawn.InstanceId) || IsHeld(spawn.CrateId);
+                case DespawnObjectMsg despawn when despawn.Kind == (byte)NetObjKind.Item:
+                    return despawn.InstanceId == 0 || IsHeld(despawn.InstanceId);
+                case ItemExtraStateMsg extra: return IsHeld(extra.InstanceId);
+                case ItemOperationResultMsg operation:
+                    foreach (var state in operation.Changed) if (StateHeld(state)) return true;
+                    foreach (var created in operation.Created) if (StateHeld(created.State)) return true;
+                    foreach (int id in operation.Consumed) if (IsHeld(id)) return true;
+                    return false;
+                default: return false;
+            }
+        }
+
+        internal bool DeckAuthorityHeld(ushort boatIndex) =>
+            boatIndex != BoatLocator.NoBoat && SessionGateway.IsDedicatedPlaying &&
+            SessionGateway.IsBubbleLeader(_net) && BoatSync.IsHandoverAwaitingSnapshot(boatIndex);
+
+        private bool DeckAuthorityHeld(ItemEntry entry) => entry?.Item != null &&
+            (DeckAuthorityHeld(entry.Item) || entry.RemotePose?.Frame == CoordFrame.Boat && DeckAuthorityHeld(entry.RemotePose.BoatIndex));
+
+        internal bool DeckAuthorityHeld(ShipItem item)
+        {
+            if (item == null || !HandoverManifestHeld()) return false;
+            var hull = item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform);
+            return hull != null && DeckAuthorityHeld(BoatLocator.IndexOf(hull));
+        }
+
+        private bool HandoverManifestHeld()
+        {
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            return SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader(_net) && dedicated != null &&
+                (dedicated.Bubbles.HasPendingVesselHandover || dedicated.Handovers.HasPendingVesselHandover);
         }
     }
 }

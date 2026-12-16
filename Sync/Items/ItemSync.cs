@@ -425,7 +425,7 @@ namespace SailwindCoop.Sync
                     e.PuppetSettledWorld = false;
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
                         !PreserveStoredItemOnPromotion(e))
-                        SetPuppet(e, false, e.Item.GetItemRigidbody());
+                        SetPuppet(e, DeckAuthorityHeld(e), e.Item.GetItemRigidbody());
                 }
                 _refreshTimer = 2f;
             }
@@ -711,7 +711,7 @@ namespace SailwindCoop.Sync
                 boatIndex, bodyLocalPos, safeBodyLocalRot, out hullLocalPos, out hullLocalRot);
         }
 
-        internal void ReconcileColdWakeupDeckItems(ushort boatIndex, Transform boat, ItemManifestDto[] deckItems)
+        internal void ReconcileColdWakeupDeckItems(ushort boatIndex, Transform boat, ItemManifestDto[] deckItems, bool handoverRestore = false)
         {
             if (boatIndex == 0 || boat == null || deckItems == null)
                 return;
@@ -789,6 +789,7 @@ namespace SailwindCoop.Sync
 
                     if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
                     {
+                        if (handoverRestore && (live.PrefabIndex != dm.PrefabIndex || GetTrackedRevision(id) > rev)) continue;
                         if (rev > live.Revision) live.Revision = rev;
                         if (!LocalHand(live.Item) && live.Item.held == null && !InPersonalInventory(live.Item) && CrateIdOf(live) == 0)
                         {
@@ -840,7 +841,7 @@ namespace SailwindCoop.Sync
                     }
                 }
 
-                if (deckItems.Length < VesselManifestDto.MaxItems)
+                if (!handoverRestore && deckItems.Length < VesselManifestDto.MaxItems)
                 {
                     var staleBoatItems = new List<ItemEntry>();
                     for (int i = 0; i < _items.Count; i++)
@@ -1673,7 +1674,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || ClassicCarrierSaveProtects(e.Item)) continue;
+                if (e.Item == null || DeckAuthorityHeld(e) || ClassicCarrierSaveProtects(e.Item)) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable) || e.InventorySlot >= 0 || InPersonalInventory(e.Item)) continue;
 
@@ -1944,7 +1945,7 @@ namespace SailwindCoop.Sync
                     _pendingDynamic.RemoveAt(i);
                     continue;
                 }
-                if (Time.time < p.ReleaseAt) continue;
+                if (Time.time < p.ReleaseAt || DeckAuthorityHeld(p.Item)) continue;
 
                 _pendingDynamic.RemoveAt(i);
                 if (!CanEnterPendingDynamic(p.Item)) continue;
@@ -2725,7 +2726,7 @@ namespace SailwindCoop.Sync
             for (int i = from; i < end; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)) continue;
+                if (e.Item == null || DeckAuthorityHeld(e) || (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)) continue;
                 // Other callers of BuildState (operation capture, pose stream) advance the revision too,
                 // so compare with the revision this pass last sent rather than with the value before the call.
                 // Probe semantic state without BuildPose first; compute wire pose only when broadcasting.

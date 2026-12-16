@@ -199,7 +199,7 @@ namespace SailwindCoop.Sync
         {
             if (IsDedicatedPlaying)
             {
-                if (!IsBubbleLeader(net) || msg == null) return;
+                if (!IsBubbleLeader(net) || msg == null || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
                 var ded = CoopBehaviour.Instance?.Dedicated;
                 if (ded == null) return;
                 uint originSender = ded.Bubbles.CurrentEnvelopeSenderNetId;

@@ -304,7 +304,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            if (ClassicCarrierSaveProtects(e.Item)) return;
+            if (DeckAuthorityHeld(e) || DeckAuthorityHeld(msg.BoatIndex) || ClassicCarrierSaveProtects(e.Item)) return;
 
             // Decline competing cart requests explicitly even if the first
             // actor still holds the item. This path can only report current
@@ -1354,7 +1354,7 @@ namespace SailwindCoop.Sync
             // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning
             // log and a burning lamp move every frame, so compared exactly every such item in the
             // world was sent twice a second for the whole session.
-            if (!ItemSemanticState.Settled(e.LastSemantic, state, LampFull(e)))
+            if (!DeckAuthorityHeld(e) && !ItemSemanticState.Settled(e.LastSemantic, state, LampFull(e)))
             {
                 if (++e.Revision == 0) ++e.Revision;
                 e.LastSemantic = state;

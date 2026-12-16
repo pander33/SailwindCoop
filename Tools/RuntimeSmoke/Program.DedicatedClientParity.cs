@@ -88,7 +88,8 @@ internal static partial class Program
             Commit(2u);
             Assert(pending.ContainsKey(boat), "an earlier commit cleared the current fallback");
             Commit(3u);
-            Assert(!pending.ContainsKey(boat), "commit left a live fallback release");
+            Assert(pending.ContainsKey(boat), "an unsolicited commit without a staged claim released the authoring fence");
+            pending.Clear();
 
             // No Unity scene is required: a superseded layout must be dropped before
             // checking any native scene readiness or trying to close a shipyard.

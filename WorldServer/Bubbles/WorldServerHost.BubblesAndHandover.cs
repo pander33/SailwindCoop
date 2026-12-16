@@ -606,6 +606,8 @@ namespace SailwindCoop.WorldServer
                         MemberNetIds = tr.MemberNetIds,
                         SimulatedBoatIndices = isLeader ? tr.SimulatedBoatIndices : Array.Empty<ushort>(),
                         SlavedBoatIndices = isLeader ? Array.Empty<ushort>() : tr.SimulatedBoatIndices,
+                        PendingHandoverBoatIndices = !sess.SupportsDeckHandoverFence ? null :
+                            isLeader ? Array.FindAll(tr.SimulatedBoatIndices, Handovers.HasActiveHandover) : Array.Empty<ushort>(),
                     };
 
                     if (sess.Stage == PeerJoinStage.LoadingBootstrap)

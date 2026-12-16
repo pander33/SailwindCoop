@@ -246,7 +246,7 @@ namespace SailwindCoop.WorldServer
             if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
             if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
             flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm |
-                HelloExtServerFlags.StampedNpcBoats);
+                HelloExtServerFlags.StampedNpcBoats | HelloExtServerFlags.DeckHandoverFence);
 
             if (hello.RequestedMode == 0)
             {
@@ -784,6 +784,8 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsCargoStorageAge) flags |= (uint)HelloExtServerFlags.CargoStorageAge;
             if (session.SupportsCrestVisual) flags |= (uint)HelloExtServerFlags.CrestVisualPrewarm;
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
+            session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
+            if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
             if (session.SupportsStampedNpcBoats) flags |= (uint)HelloExtServerFlags.StampedNpcBoats;
             session.Stage = PeerJoinStage.Handshaked;

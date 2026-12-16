@@ -179,6 +179,7 @@ namespace SailwindCoop.Sync
                 var items = ItemSync.Instance;
                 if (item is ShipItem shipItem &&
                     (items?.HeldByRemotePlayer(shipItem) == true || items?.ClassicCarrierSaveProtects(shipItem) == true ||
+                     items?.DeckAuthorityHeld(shipItem) == true ||
                      items?.IsPendingChopOutput(shipItem) == true ||
                      items?.IsPendingConversionTarget(shipItem) == true))
                     return false;

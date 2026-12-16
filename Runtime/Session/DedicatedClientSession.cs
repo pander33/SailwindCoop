@@ -116,6 +116,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsCargoStorageAge { get; private set; }
         internal bool SupportsAuthoritativeCargoCarrierFees { get; private set; }
         internal bool SupportsStampedNpcBoats { get; private set; }
+        internal bool SupportsDeckHandoverFence { get; private set; }
         internal bool SupportsAuthoritativeCargoTrade { get; private set; }
         internal bool SupportsCargoPriceGrid { get; private set; }
         internal bool SupportsAtomicCargoCredit { get; private set; }
@@ -345,7 +346,7 @@ namespace SailwindCoop.Runtime
             ServerTick = 0L;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
-            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = false;
+            SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = false;
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
             AllowSteamFriendJoin = false;
@@ -537,8 +538,8 @@ namespace SailwindCoop.Runtime
 
         public void Send(INetMessage msg, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
-            if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected)
-                return;
+            if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
+                ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
             PeerExt.Send(_serverPeer, msg, method);
         }
 
@@ -583,7 +584,7 @@ namespace SailwindCoop.Runtime
                 ReleaseSteamInvite();
                 SupportsTradeBookQuotes = false;
                 SupportsAuthoritativeCargoTrade = false;
-                SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = false;
+                SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = false;
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
                 AllowSteamFriendJoin = false;
