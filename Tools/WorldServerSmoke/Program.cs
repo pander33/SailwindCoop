@@ -123,6 +123,7 @@ internal static partial class Program
         Test("Dedicated EO collateral ownership, receipts and restart", () => TestOwnerBoundCargo(tempRoot));
         Test("Dedicated Economy Overhaul native reference bulk checkout", () => TestEoNativeQuotes(tempRoot));
         Test("Dedicated Economy Overhaul adapter admission and market continuity", () => TestDedicatedEconomyOverhaulContinuity(tempRoot));
+        Test("Dedicated EO native market restores production, demand history and NPC FX", () => TestEoNativeMarketContinuation(tempRoot));
         Test("Dedicated Economy Overhaul office clear survives late join and restart", () => TestDedicatedEconomyOverhaulOfficeClear(tempRoot));
         Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));

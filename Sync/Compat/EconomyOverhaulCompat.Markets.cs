@@ -93,6 +93,7 @@ namespace SailwindCoop.Sync
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToBuyItem")) ok++;
 
             MarketsOn = members && _stopsComplete;
+            if (MarketsOn) ApplyMarketContinuation(harmony, demandState, marketState);
             Plugin.Logger.LogInfo("[EconomyOverhaul] shared markets " + (MarketsOn ? "on" : "off (members missing)"));
             if (TryCargoPilotIdentity(out var assembly, out var settings))
                 Plugin.Logger.LogInfo("[EconomyOverhaul] Cargo pilot AssemblySha256=" + assembly + " SettingsSha256=" + settings);
@@ -115,7 +116,8 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[EconomyOverhaul] " + type.Name + "." + method + ": " + e.Message); return false; }
         }
 
-        private static bool SkipWhenMirrored() => !CargoPilotActive && !(MarketSync.Instance?.Mirrors ?? false);
+        private static bool SkipWhenMirrored() =>
+            !CargoPilotActive && !(MarketSync.Instance?.PauseNativeMarketProgress ?? false);
 
         private static bool MarketFxBegin(out bool __state)
         {
@@ -370,13 +372,13 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Client: the host's demand events (the rumours and the trade book's notes read them).</summary>
-        internal static void WriteDemand(MarketEvent[] events)
+        internal static bool WriteDemand(MarketEvent[] events)
         {
             try
             {
                 var list = Events();
-                if (list == null || events == null) return;
-                list.Clear();
+                if (list == null || events == null) return false;
+                var records = new List<object>(events.Length);
                 foreach (var e in events)
                 {
                     var record = Activator.CreateInstance(_demandEventType);
@@ -387,10 +389,13 @@ namespace SailwindCoop.Sync
                     _evStart.SetValue(record, e.StartDay);
                     _evAmount.SetValue(record, e.Amount);
                     _evAdded.SetValue(record, e.Added);
-                    list.Add(record);
+                    records.Add(record);
                 }
+                list.Clear();
+                foreach (var record in records) list.Add(record);
+                return true;
             }
-            catch (Exception e) { Fault("write demand", e); }
+            catch (Exception e) { Fault("write demand", e); return false; }
         }
     }
 }

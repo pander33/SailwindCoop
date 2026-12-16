@@ -229,6 +229,7 @@ namespace SailwindCoop.Net
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,
         EconomyNativeQuotes124 = 1UL << 40,
+        EoMarketContinuation124 = 1UL << 45,
     }
 
     /// <summary>
@@ -293,7 +294,7 @@ namespace SailwindCoop.Net
             if (baseFlags == ModFeatures.EconomyOverhaul)
                 return ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomyTradeSales |
                     ModFeatures.DedicatedFinancedCargo124 | ModFeatures.EconomyCargoCondition124 |
-                    ModFeatures.EconomyOfficeActions124 | ModFeatures.EconomyOfficeReceipts124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.AtomicCargoCredit124 | ModFeatures.EoTraderVisual124;
+                    ModFeatures.EconomyOfficeActions124 | ModFeatures.EconomyOfficeReceipts124 | ModFeatures.EconomyNativeQuotes124 | ModFeatures.AtomicCargoCredit124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoMarketContinuation124;
             if (baseFlags == ModFeatures.BetterStoves)
                 return ModFeatures.BetterStoves | ModFeatures.VittlesSoup;
             return baseFlags;

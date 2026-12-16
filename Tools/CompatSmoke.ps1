@@ -56,7 +56,7 @@ namespace SailwindCoop {
 }
 namespace SailwindCoop.Net {
  public enum Role { Host,Client } public enum LinkState { Connected,Disconnected }
- [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2,BetterTradeBook=4,VirtualCrewTrade=8,DedicatedFinancedCargo124=16 }
+ [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2,BetterTradeBook=4,VirtualCrewTrade=8,DedicatedFinancedCargo124=16,EoMarketContinuation124=32 }
  public class CoopNet {
  public class ClockStub { public long LocalTick=1000; public double LocalTimeMs=1000.0; public double OffsetMs; } public ClockStub Clock=new ClockStub();
  public Role Role; public LinkState State; public List<object> Sent=new List<object>();
@@ -75,7 +75,8 @@ namespace SailwindCoop.Net {
  public struct MissionEntry {}
  public class MarketQuotesMsg { public ulong MarketRevision; public short Port; public byte CurrencyIndex; public int[] Buy,Sell; }
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
- public class EconomyStateMsg { public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public sealed class EoMarketContinuation { public bool IsValid(EconomyStateMsg message)=>message!=null; }
+ public class EconomyStateMsg { public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  internal static class CargoTxWire { internal const int NativeLimit=20; }
  public struct CargoLoanTerms { public int Id, Principal; public bool Valid=>Id>0 && Principal>0; }
@@ -207,6 +208,8 @@ namespace SailwindCoop.Sync {
  public static bool SetMarketBonus(int p,float b)=>false;
  public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){Fx=a;NativeFxDay=d;PreservedFxPressure=preservePressure;return true;}
  public static void WriteDemand(MarketEvent[] e){}
+ public static EoMarketContinuation ReadMarketContinuation()=>null;
+ public static bool RestoreMarketContinuation(EoMarketContinuation state,int day,MarketEvent[] events)=>state!=null;
  public static void ReadFxQueues(out double[] a,out double[] b,out double[] c){a=b=new double[0];c=(double[])Fx.Clone();}
  }
 }

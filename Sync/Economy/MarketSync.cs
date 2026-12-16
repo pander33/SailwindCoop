@@ -32,6 +32,8 @@ namespace SailwindCoop.Sync
 
         /// <summary>Client: the host shares its markets, so this machine's own market simulation stays off.</summary>
         public bool Mirrors => _mirrors && SessionGateway.IsP2PClientOrDedicated(_net) && !SessionGateway.IsEconomyAuthority(_net);
+        internal bool PauseNativeMarketProgress => Mirrors ||
+            (_nativeContinuationPending != null && SessionGateway.IsP2PClientOrDedicated(_net));
         internal bool MirrorsVanilla => Mirrors && !EconomyOverhaulCompat.MarketsOn;
         internal bool TradeInProgress => _tradeDepth != 0;
 
@@ -95,6 +97,7 @@ namespace SailwindCoop.Sync
                     RetryUnloadedMarkets();
                     if (_retryFx && GameState.playing && !GameState.currentlyLoading) ApplyHostFx();
                 }
+                TryApplyNativeMarketContinuation();
                 TickClassicCargo();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Markets] Tick failed", e, ref _failures); }
@@ -220,6 +223,8 @@ namespace SailwindCoop.Sync
                 if (_pending.Count != 0) return; // Local trades publish deltas and wait for their canonical acknowledgement.
                 if (_retryFx) ApplyHostFx();
                 RestoreGrantedPressure();
+                TryApplyNativeMarketContinuation();
+                if (_nativeContinuationPending != null) return;
                 double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
                 int dedFxDay;
                 MarketEvent[] dedEvents;
@@ -285,22 +290,41 @@ namespace SailwindCoop.Sync
                     !Same(_dedicatedView.Fx, dedFx);
                 bool dedDemandChanged = !vanilla && dedDemandView != null && !Same(_dedicatedView.Demand, dedDemandView);
                 if (!dedFxChanged) PublishQuotes(dedMarkets, now);
-                if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged) return;
+                bool native = !vanilla && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124);
+                // Native clock ticks alone do not justify invalidating all live quote revisions every frame.
+                bool continuationDue = native && now >= _nativeContinuationAt;
+                if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
+                EoMarketContinuation continuation = native ? EconomyOverhaulCompat.ReadMarketContinuation() : null;
+                if (native && (continuation == null || dedFx == null || dedDemandView == null || _retryFx))
+                {
+                    _dedicatedView.Ports.Clear();
+                    return;
+                }
                 var dedMsg = new EconomyStateMsg
                 {
                     MarketRevision = _dedicatedMarketRevision, Ports = _portBuffer.ToArray(), VanillaStock = vanilla,
+                    NativeContinuation = continuation,
                 };
-                if (dedFxChanged)
+                if (dedFxChanged || native)
                 {
                     dedMsg.HasFx = true; dedMsg.FxDay = dedFxDay; dedMsg.Rates = dedRates;
                     dedMsg.Basis = dedBasis; dedMsg.Smooth = dedSmooth; dedMsg.Closes = dedCloses;
-                    _dedicatedView.Fx = dedFx;
                 }
-                if (dedDemandChanged)
+                if (dedDemandChanged || native)
                 {
                     dedMsg.HasDemand = true; dedMsg.Events = dedEvents;
-                    _dedicatedView.Demand = dedDemandView;
                 }
+                if (native)
+                {
+                    if (!continuation.IsValid(dedMsg))
+                    {
+                        _dedicatedView.Ports.Clear();
+                        return;
+                    }
+                    _nativeContinuationAt = now + FullSecs;
+                }
+                if (dedMsg.HasFx) _dedicatedView.Fx = dedFx;
+                if (dedMsg.HasDemand) _dedicatedView.Demand = dedDemandView;
                 if (vanilla)
                     SessionGateway.Send(_net, dedMsg, DeliveryMethod.ReliableOrdered);
                 else
@@ -470,6 +494,16 @@ namespace SailwindCoop.Sync
         private EconomyStateMsg _hostFx;
         private bool _retryFx, _checkDedicatedDemand;
         private DedicatedFxGrant _fxGrant;
+        private EconomyStateMsg _nativeContinuationPending;
+        private float _nativeContinuationAt;
+
+        private void TryApplyNativeMarketContinuation()
+        {
+            if (_nativeContinuationPending == null || _retryFx || !GameState.playing || GameState.currentlyLoading) return;
+            var baseline = _nativeContinuationPending;
+            if (EconomyOverhaulCompat.RestoreMarketContinuation(baseline.NativeContinuation, baseline.FxDay, baseline.Events))
+                _nativeContinuationPending = null;
+        }
 
         internal void ReceiveDedicatedFxGrant(byte[] payload)
         {
@@ -598,6 +632,13 @@ namespace SailwindCoop.Sync
                 bool pricesChanged = PaintMarkets();
                 if (msg.HasFx || ratesAcknowledged) ApplyHostFx();
                 if (msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
+                if (msg.NativeContinuation != null && !SessionGateway.IsEconomyAuthority(_net) &&
+                    (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
+                    SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
+                {
+                    _nativeContinuationPending = msg;
+                    TryApplyNativeMarketContinuation();
+                }
                 if (pricesChanged || msg.HasFx || msg.HasDemand || ratesAcknowledged) EconomyOverhaulCompat.RefreshTradeBook();
                 // Capture before the next simulation tick can move stock away from this acknowledgement.
                 if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net) &&
@@ -1024,6 +1065,8 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _nativeContinuationPending = null;
+            _nativeContinuationAt = 0f;
             ClearClassicCargo();
             _peers.Clear();
             foreach (var sent in _sentQuotes) sent.Clear();

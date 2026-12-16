@@ -24,6 +24,8 @@ namespace SailwindCoop.WorldServer
             return DedicatedFxGrant.Encode(_marketRevision, _marketFxDay, _marketFxCargo, _marketFxShops);
         }
 
+        private EoMarketContinuation _marketContinuation;
+        internal bool HasNativeMarketContinuation => _marketContinuation != null && !CargoPriceGridActive;
         private const uint MarketRevisionFooter = 0x31564D45; // EMV1
 
         private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
@@ -119,11 +121,17 @@ namespace SailwindCoop.WorldServer
             }
 
             if (!ValidateEconomyStateMsg(msg)) return false;
+            var continuation = msg.NativeContinuation;
+            if (continuation != null &&
+                ((sender.ModFeatures & ModFeatures.EoMarketContinuation124) == 0 || !continuation.IsValid(msg) ||
+                 !IsValidPositiveRates(msg.Basis) || !IsValidPositiveRates(msg.Smooth) ||
+                 msg.FxDay > Math.Max(_db.GameDay, 0))) return false;
+            if (_marketContinuation != null && !msg.VanillaStock && continuation == null) return false;
             if (msg.HasFx && !IsValidPositiveRates(msg.Rates)) return false;
             if (msg.MarketRevision != _marketRevision || _marketRevision == ulong.MaxValue ||
                 (!transition && !msg.VanillaStock && _marketHasFx && msg.HasFx && msg.FxDay < _marketFxDay))
             {
-                transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, BuildMarketSnapshotMsg(0u));
+                transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, BuildMarketSnapshotMsg(0u, (sender.ModFeatures & ModFeatures.EoMarketContinuation124) != 0));
                 return false;
             }
 
@@ -134,6 +142,7 @@ namespace SailwindCoop.WorldServer
                 _marketPorts.Clear();
                 InvalidateQuotes(_marketRevision + 1);
                 _marketHasFx = _marketHasDemand = false;
+                _marketContinuation = null;
                 _marketFxDay = 0;
                 _marketEvents = Array.Empty<MarketEvent>();
                 _marketRates = _marketBasis = _marketSmooth = _marketCloses = Array.Empty<double>();
@@ -184,10 +193,29 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            _marketContinuation = continuation;
             msg.MarketRevision = ++_marketRevision;
             _compatEconomyRevision++;
             SaveMarket();
-            Broadcast(transport, peers, 0u, feature, msg);
+            if (continuation == null)
+                Broadcast(transport, peers, 0u, feature, msg);
+            else if (transport != null && peers != null)
+            {
+                var legacy = new EconomyStateMsg
+                {
+                    AckSeq = msg.AckSeq, MarketRevision = msg.MarketRevision, VanillaStock = msg.VanillaStock,
+                    HasFx = msg.HasFx, FxDay = msg.FxDay, Rates = msg.Rates, Basis = msg.Basis,
+                    Smooth = msg.Smooth, Closes = msg.Closes, HasDemand = msg.HasDemand,
+                    Events = msg.Events, Ports = msg.Ports,
+                };
+                foreach (var target in peers)
+                {
+                    if (target == null || !target.IsPlaying || target.SessionId == 0 ||
+                        (target.ModFeatures & ModFeatures.SharedMarkets) == 0) continue;
+                    transport.SendToPeer(target.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                        (target.ModFeatures & ModFeatures.EoMarketContinuation124) != 0 ? msg : legacy);
+                }
+            }
             return true;
         }
 
@@ -480,6 +508,14 @@ namespace SailwindCoop.WorldServer
             // Append to the existing disk format, leaving the packet body unchanged.
             w.Write(MarketRevisionFooter);
             w.Write(_marketRevision);
+            if (_marketContinuation != null)
+            {
+                var continuation = new NetDataWriter();
+                _marketContinuation.Write(continuation);
+                w.Write(EoMarketContinuation.Marker);
+                w.Write(continuation.Length);
+                w.Write(continuation.Data, 0, continuation.Length);
+            }
         });
 
         private void LoadMarket() => ReadSidecar(SidecarMarket, r =>
@@ -520,6 +556,13 @@ namespace SailwindCoop.WorldServer
                 if (r.BaseStream.Length - r.BaseStream.Position >= sizeof(uint) + sizeof(ulong) &&
                     r.ReadUInt32() == MarketRevisionFooter)
                     _marketRevision = r.ReadUInt64();
+                if (r.BaseStream.Position < r.BaseStream.Length && r.ReadByte() == EoMarketContinuation.Marker)
+                {
+                    int length = ReadBoundedCount(r, 64 * 1024);
+                    if (r.BaseStream.Length - r.BaseStream.Position != length) throw new InvalidDataException("Invalid native continuation length.");
+                    var native = EoMarketContinuation.Read(new NetDataReader(r.ReadBytes(length)));
+                    if (native.IsValid(msg)) _marketContinuation = native;
+                }
             }
             InvalidateQuotes(_marketRevision);
             _compatEconomyRevision++;
@@ -664,7 +707,7 @@ namespace SailwindCoop.WorldServer
         }
 
 
-        private EconomyStateMsg BuildMarketSnapshotMsg(uint ackSeq)
+        private EconomyStateMsg BuildMarketSnapshotMsg(uint ackSeq, bool includeNative = false)
         {
             var ports = new MarketPort[_marketPorts.Count];
             int idx = 0;
@@ -683,6 +726,7 @@ namespace SailwindCoop.WorldServer
                 HasDemand = _marketHasDemand,
                 Events = (MarketEvent[])_marketEvents.Clone(),
                 Ports = ports,
+                NativeContinuation = includeNative ? _marketContinuation : null,
             };
         }
 

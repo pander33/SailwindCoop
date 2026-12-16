@@ -215,7 +215,7 @@ namespace SailwindCoop.WorldServer
 
             ModFeatures marketFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade;
             if (_hasMarket && (_marketVanillaStock || (peerFeatures & marketFeatures) != 0))
-                AddBaseline(list, BuildMarketSnapshotMsg(0u));
+                AddBaseline(list, BuildMarketSnapshotMsg(0u, (peerFeatures & ModFeatures.EoMarketContinuation124) != 0));
 
             if ((peerFeatures & ModFeatures.CustomPaintings) != 0 && _paintings.Count > 0)
             {

@@ -511,7 +511,7 @@ namespace SailwindCoop.WorldServer
                         _pinnedCaps = CloneCapabilities(normalizedList);
                         // Native cargo quote readiness is enforced by the pinned
                         // provider descriptor, not by an ordinary inventory pin.
-                        ulong nonPinned = (ulong)ModFeatures.EconomyNativeQuotes124;
+                        ulong nonPinned = (ulong)(ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124);
                         if (!CargoCreditActive) nonPinned |= (ulong)ModFeatures.AtomicCargoCredit124;
                         foreach (var cap in _pinnedCaps) cap.FeatureFlags &= ~nonPinned;
                         _hasPinnedCaps = true;
@@ -595,7 +595,7 @@ namespace SailwindCoop.WorldServer
                 if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
                     allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
-                    allowedExtras |= (ulong)ModFeatures.EconomyNativeQuotes124;
+                    allowedExtras |= (ulong)(ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124);
                 // Negotiate these adapters per peer. Visuals are cosmetic; the wage
                 // receipt is a private optional route, not a requirement for older pins.
                 ulong optionalFeatures = isEconomyOverhaul ? (ulong)ModFeatures.EoTraderVisual124 : 0;

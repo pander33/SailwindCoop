@@ -684,7 +684,8 @@ namespace SailwindCoop.WorldServer
                 if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid))
                     capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
             }
-            const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | OfficeWagesReceipt.Feature;
+            const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | OfficeWagesReceipt.Feature |
+                ModFeatures.EoMarketContinuation124;
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();

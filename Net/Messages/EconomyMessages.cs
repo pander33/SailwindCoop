@@ -579,6 +579,7 @@ namespace SailwindCoop.Net
         public ClassicCargoEntry[] ClassicCargo;
         public bool ClassicCargoReset;
         public byte[] ClassicFeeLevels;
+        internal EoMarketContinuation NativeContinuation;
         public const int MaxClassicFeeAccounts = 32;
 
         public MsgType Type => MsgType.EconomyState;
@@ -595,6 +596,13 @@ namespace SailwindCoop.Net
                 w.Put(ClassicCargoReset);
                 w.Put((byte)ClassicCargo.Length);
                 foreach (var item in ClassicCargo) item.Write(w);
+            }
+            else if (NativeContinuation != null)
+            {
+                if (!NativeContinuation.IsValid(this))
+                    throw new System.IO.InvalidDataException("invalid EO market continuation");
+                w.Put(EoMarketContinuation.Marker);
+                NativeContinuation.Write(w);
             }
             else if (ClassicFeeLevels != null)
             {
@@ -652,8 +660,17 @@ namespace SailwindCoop.Net
             ClassicCargo = null;
             ClassicCargoReset = false;
             ClassicFeeLevels = null;
+            NativeContinuation = null;
             if (r.AvailableBytes == 0) return;
             byte marker = r.GetByte();
+            if (marker == EoMarketContinuation.Marker)
+            {
+                var continuation = EoMarketContinuation.Read(r);
+                if (!continuation.IsValid(this))
+                    throw new System.IO.InvalidDataException("invalid EO market continuation");
+                NativeContinuation = continuation;
+                return;
+            }
             if (VanillaStock || Ports.Length != 0 || HasFx || HasDemand || MarketRevision != 0 || AckSeq != 0)
                 throw new System.IO.InvalidDataException("invalid Classic economy extension");
             if (marker == 0xED)

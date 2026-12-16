@@ -1205,6 +1205,7 @@ namespace SailwindCoop.WorldServer
             _postalTargets.Clear();
             _petPurchaseTargets.Clear();
             _primaryEconomyNetId = 0u;
+            _marketContinuation = null;
             ResetEoTraders();
             ClearRegisteredModules();
         }
