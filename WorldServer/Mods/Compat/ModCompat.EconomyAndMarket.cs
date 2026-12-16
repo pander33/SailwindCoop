@@ -424,15 +424,18 @@ namespace SailwindCoop.WorldServer
 
         private void SaveOfficeState() => WriteSidecar(SidecarOfficeState, w =>
         {
-            byte[] data = _officeData ?? Array.Empty<byte>();
-            w.Write(data.Length);
-            if (data.Length > 0) w.Write(data);
+            // Called only for an accepted snapshot. No snapshot means no sidecar.
+            w.Write(_officeData.Length);
+            w.Write(_officeData);
         });
 
         private void LoadOfficeState() => ReadSidecar(SidecarOfficeState, r =>
         {
             int len = ReadBoundedCount(r, OfficeStateMsg.MaxBytes);
-            _officeData = len > 0 ? r.ReadBytes(len) : null;
+            // Keep the legacy header/body format. An exact zero-length body is
+            // an explicit clear; missing or corrupt sidecars leave _officeData null.
+            if (r.BaseStream.Length - r.BaseStream.Position != len) return;
+            _officeData = r.ReadBytes(len);
         });
 
         private void SaveMarket() => WriteSidecar(SidecarMarket, w =>

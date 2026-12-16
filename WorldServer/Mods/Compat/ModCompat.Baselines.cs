@@ -198,7 +198,8 @@ namespace SailwindCoop.WorldServer
                         InstanceIds = (int[])_financedInstanceIds.Clone(),
                     });
                 }
-                if (_officeData != null && _officeData.Length > 0)
+                // An empty snapshot explicitly clears a previous treasury/office mirror.
+                if (_officeData != null)
                     AddBaseline(list, new OfficeStateMsg { Data = (byte[])_officeData.Clone() });
             }
 
