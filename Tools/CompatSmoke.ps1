@@ -728,6 +728,8 @@ public static class CompatChecks {
  clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=7,Ports=new[]{new MarketPort{Port=0,Supply=new[]{8f}}},
      NativeContinuation=clocks,HasFx=true,FxDay=5,Rates=new[]{1d,2d,3d,4d},HasDemand=true,Events=Array.Empty<MarketEvent>()});
  Check(late.Market.currentSupply[0]==13f,"a paired ACK cannot repaint stock over a newer native arrival");
+ clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=8,Ports=new[]{new MarketPort{Port=0,Supply=new[]{6f}}}});
+ Check(late.Market.currentSupply[0]==11f,"remote purchase applies once without dropping an unpublished native delivery");
  EconomyOverhaulCompat.FleetWriter=false;
  var seedNet=new CoopNet{Role=Role.Client,HostModFeatures=clockNet.HostModFeatures};
  var seedSync=new MarketSync(seedNet);
@@ -739,6 +741,11 @@ public static class CompatChecks {
  Time.unscaledTime+=2;seedSync.Tick();Time.unscaledTime+=2;seedSync.Tick();
  Check(seedNet.Sent.OfType<EconomyStateMsg>().Count(m=>m.Ports.Length==2)==2,
     "initial stock is retried in full until the server confirms the snapshot");
+ EconomyOverhaulCompat.FleetWriter=true;
+ seedSync.OnEconomyState(new EconomyStateMsg{MarketRevision=1,Ports=new[]{new MarketPort{Port=0,Supply=new[]{11f}}},
+     NativeContinuation=clocks,HasFx=true,FxDay=5,Rates=new[]{1d,2d,3d,4d},HasDemand=true,Events=Array.Empty<MarketEvent>()});
+ Check(seedSync.CanAdvanceLiveMarket(late.Market),"newly seeded stock stays bound when paired ACK skips repaint");
+ EconomyOverhaulCompat.FleetWriter=false;
  EconomyOverhaulCompat.Continuation=null;SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  var boatNet=new CoopNet{Role=Role.Client};var boats=new BoatSync(boatNet);
  var save=new SaveableObject{extraSetting=true};var root=new Transform{Purchase=new PurchasableBoat{Save=save}};BoatLocator.Boat=root;

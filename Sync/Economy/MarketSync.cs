@@ -365,6 +365,9 @@ namespace SailwindCoop.Sync
                         _dedicatedView.Ports.Clear();
                         return;
                     }
+                    if (dedMsg.NativeFleet != null)
+                        foreach (var port in _portBuffer)
+                            if (!_hostPorts.ContainsKey(port.Port)) _paintedStock[port.Port] = port.Supply;
                     _nativeContinuationAt = now + (dedMsg.NativeFleet == null ? FullSecs : 2.5f);
                 }
                 if (dedMsg.HasFx) _dedicatedView.Fx = dedFx;
@@ -693,8 +696,11 @@ namespace SailwindCoop.Sync
                 // The native writer can be several frames ahead by the time its own
                 // accepted observation comes back. Record canonical stock but do not
                 // repaint it over newer local arrivals. A CAS rebase revokes us first.
-                bool pairedAck = msg.NativeContinuation != null && SessionGateway.IsDedicatedPlaying &&
-                    SessionGateway.IsEconomyAuthority(_net) && EconomyOverhaulCompat.HasFleetWriter(_net);
+                bool writer = SessionGateway.IsDedicatedPlaying && SessionGateway.IsEconomyAuthority(_net) &&
+                    EconomyOverhaulCompat.HasFleetWriter(_net);
+                bool pairedAck = writer && msg.NativeContinuation != null;
+                var arrivals = writer && !pairedAck && !PauseNativeMarketProgress && msg.Ports.Length != 0
+                    ? CaptureUnpublishedStock(msg.Ports) : null;
                 if (!_mirrors && !SessionGateway.IsEconomyAuthority(_net))
                 {
                     _mirrors = true;
@@ -735,7 +741,7 @@ namespace SailwindCoop.Sync
                 CollectPendingTrades();
 
                 // Even an ack-only reply can remove a local change from the overlay.
-                bool pricesChanged = PaintMarkets();
+                bool pricesChanged = PaintMarkets(arrivals);
                 if (!pairedAck && (msg.HasFx || ratesAcknowledged)) ApplyHostFx();
                 if (!pairedAck && msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
                 if (msg.NativeContinuation != null && !SessionGateway.IsEconomyAuthority(_net) &&
@@ -809,7 +815,31 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool PaintMarkets()
+        // A remote purchase (or our own receipt) can land between a native delivery
+        // and the next paired publication. Keep the unsubmitted production/delivery
+        // delta; do not include optimistic trades, which are overlaid separately.
+        private Dictionary<long, float> CaptureUnpublishedStock(MarketPort[] changed)
+        {
+            CollectPendingTrades();
+            var markets = Markets();
+            var adjustments = new Dictionary<long, float>();
+            foreach (var p in changed)
+            {
+                if (!_hostPorts.TryGetValue(p.Port, out var previous)) continue;
+                var live = Market(markets, p.Port);
+                if (!IsLiveStock(p.Port, live)) continue;
+                for (int i = 0; i < previous.Supply.Length; i++)
+                {
+                    long key = ((long)p.Port << 16) | (ushort)i;
+                    _pendingStock.TryGetValue(key, out float mine);
+                    float delta = live.currentSupply[i] - (previous.Supply[i] + mine);
+                    if (delta != 0 && !float.IsInfinity(delta) && !float.IsNaN(delta)) adjustments[key] = delta;
+                }
+            }
+            return adjustments;
+        }
+
+        private bool PaintMarkets(Dictionary<long, float> arrivals = null)
         {
             if (_repaint.Count == 0) return false;
             var markets = Markets();
@@ -831,6 +861,8 @@ namespace SailwindCoop.Sync
                 {
                     float value = p.Supply[g];
                     if (_pendingStock.Count > 0 && _pendingStock.TryGetValue(((long)p.Port << 16) | (ushort)g, out float mine)) value += mine;
+                    if (arrivals != null && arrivals.TryGetValue(((long)p.Port << 16) | (ushort)g, out float arrival) &&
+                        !float.IsInfinity(value + arrival)) value += arrival;
                     if (SameBits(m.currentSupply[g], value)) continue;
                     m.currentSupply[g] = value;
                     stockChanged = true;
