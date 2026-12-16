@@ -96,7 +96,8 @@ internal static partial class Program
                 "standalone payoff is negotiated for this peer only");
             cap = new ModCapabilityEntry { Guid = cap.Guid, Version = cap.Version,
                 FeatureFlags = cap.FeatureFlags & ~(ulong)ModFeatures.EconomyCreditPayoff124 };
-            uint b = AuthenticateModClient(server, tx, 82, second, "Other", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings, fence);
+            uint b = AuthenticateModClient(server, tx, 82, second, "Other", null, out rejected, new[] { cap }, mode,
+                "1.0.2", assembly, settings, fence | (HelloExtClientFeatures)(1u << 3));
             Assert(!rejected, "further native credit peers join without rewriting provider pin");
             Assert(tx.Sent.Any(s=>s.SessionId==82 && s.Msg is HelloExtAckMsg m &&
                 ((ModFeatures)m.EffectiveModFeatures & ModFeatures.EconomyCreditPayoff124) == 0),

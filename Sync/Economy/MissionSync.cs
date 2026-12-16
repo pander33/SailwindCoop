@@ -1130,7 +1130,8 @@ namespace SailwindCoop.Sync
         private static bool PrePortDudeTrigger(PortDude __instance, Collider other)
         {
             var s = MissionSync.Instance;
-            if (other != null && other.CompareTag("Good") && RefuseNativeCreditMission()) return false;
+            if (SessionGateway.AtomicCargoCredit && other != null && other.CompareTag("Good") &&
+                other.GetComponent<Good>()?.GetAssignedMission() != null && RefuseNativeCreditMission()) return false;
             if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
             if (s == null || !s.IsConnectedClient) return true;
             try
