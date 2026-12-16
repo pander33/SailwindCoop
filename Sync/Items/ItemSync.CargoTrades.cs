@@ -273,7 +273,10 @@ namespace SailwindCoop.Sync
             {
                 EconomyOverhaulCompat.ClassicSettlement settlement = null;
                 if (trade.ClassicCurrency >= 0)
+                {
+                    if (!EconomyOverhaulCompat.ClassicQuoteReady()) return;
                     settlement = EconomyOverhaulCompat.QuoteClassic(trade, inputs.Select(input => input.Item).ToArray());
+                }
                 if (!PrepareTradePurchases(preparation)) return;
                 RegisterTradePurchases(preparation, actor, settlement);
             }

@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
         private static MethodInfo _batchCurrency, _batchQuote, _batchSpread, _batchOrigin, _batchTrack,
             _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible;
         private static object _batchSource;
-        private static MethodInfo _fxReputation, _batchAdvanceDay;
+        private static MethodInfo _fxReputation;
+        private static FieldInfo _classicFxState;
         [ThreadStatic] private static int _classicFeeScope;
         internal static int ClassicFeeAccounts { get; private set; }
         private static bool _classicBatchInstalled;
@@ -28,7 +29,8 @@ namespace SailwindCoop.Sync
                 MethodInfo Method(string type, string name) =>
                     AccessTools.Method(T(type), name) ?? throw new MissingMethodException(type, name);
                 _batchCurrency = Method("Fx", "Currency");
-                _batchAdvanceDay = Method("Fx", "AdvanceDay");
+                _classicFxState = AccessTools.Field(Field("World", "State").FieldType, "fx") ??
+                    throw new MissingFieldException("WorldState", "fx");
                 _fxReputation = Method("Fx", "Reputation");
                 ClassicFeeAccounts = 1 + (int)AccessTools.PropertyGetter(T("Content"), "OwnAccount").Invoke(null, null);
                 if (ClassicFeeAccounts < 1 || ClassicFeeAccounts > EconomyStateMsg.MaxClassicFeeAccounts)
@@ -193,6 +195,15 @@ namespace SailwindCoop.Sync
             return !buy ? 1f : office == 0 ? -1f : absent ? 0f : -.5f;
         }
 
+        internal static bool ClassicQuoteReady()
+        {
+            var world = _state.GetValue(null);
+            var fx = world != null ? _classicFxState.GetValue(world) : null;
+            // Do not settle FX as a side effect of validating a guest request. The
+            // native day tick publishes the settled state before retries can commit.
+            return fx != null && (int)_fxDay.GetValue(fx) == GameState.day;
+        }
+
         // Requote from the host's current stock one unit at a time. Never use the guest's
         // pressure, fees, supply or balance as authority. A stale local receipt is reversed
         // by the normal rejection path; no alternate price is charged without the player.
@@ -208,7 +219,6 @@ namespace SailwindCoop.Sync
             int good = effect.Good, port = effect.Port;
             if (port < 0 || port >= Port.ports.Length || good <= 0 || good == 45 || good == 51)
                 throw new InvalidOperationException("Unknown cargo market.");
-            _batchAdvanceDay.Invoke(null, new object[] { GameState.day });
             var market = Port.ports[port].GetComponent<IslandMarket>();
             var prefab = PrefabsDirectory.instance.GetGood(good);
             if (market == null || market.GetPortIndex() != port || prefab == null ||
