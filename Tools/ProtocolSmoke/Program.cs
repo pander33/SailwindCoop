@@ -133,6 +133,33 @@ namespace ProtocolSmoke
                 failures.Add("Dedicated accepted CargoStorageAge from a client.");
         }
 
+        private static void TestCargoAgeReplica(List<string> failures)
+        {
+            CargoStorageAgeMsg.Row Row(int cart, int days, uint stay) => new CargoStorageAgeMsg.Row
+                { ItemId = 105, PrefabIndex = 53, Carrier = cart, Days = days, Revision = stay };
+            var age = new CargoStorageAgeReplica();
+            age.ConfirmMembership(1, 15); // join snapshot pose, not the age epoch
+            if (!age.Receive(Row(1, 6, 8)) || !age.TryGetDays(53, 1, out int seen) || seen != 6)
+                failures.Add("Snapshot pose revision must not hide a valid earlier cargo stay.");
+            age.ConfirmMembership(1, 16); // unrelated pose
+            if (!age.Receive(Row(1, 7, 8)) || !age.TryGetDays(53, 1, out seen) || seen != 7)
+                failures.Add("A pose cannot advance the accepted stay floor.");
+            age.ConfirmMembership(-1, 17);
+            age.ConfirmMembership(1, 18);
+            if (age.TryGetDays(53, 1, out _) || age.Receive(Row(1, 8, 8)))
+                failures.Add("Delayed old age cannot apply to a new stay at the same cart.");
+            if (!age.Receive(Row(1, 0, 18)) || !age.TryGetDays(53, 1, out seen) || seen != 0)
+                failures.Add("State-before-age applies new stay.");
+            age.InvalidateLocalMove(19); // optimistic withdrawal/redeposit
+            if (age.TryGetDays(53, 1, out _) || age.Receive(Row(1, 1, 18)))
+                failures.Add("Optimistic local membership must invalidate old stored age.");
+            if (!age.Receive(Row(2, 0, 21)) || age.TryGetDays(53, 1, out _))
+                failures.Add("Future age should buffer, not be applied to a different active cart.");
+            age.ConfirmMembership(2, 21);
+            if (!age.TryGetDays(53, 2, out seen) || seen != 0)
+                failures.Add("Age-before-item-state applies after matching carrier materializes.");
+        }
+
         private static int Main(string[] args)
         {
             var failures = new List<string>();
@@ -141,6 +168,7 @@ namespace ProtocolSmoke
             DedicatedProtocol143Tests.Run(failures);
             TestHorizonVisualWire(failures);
             TestCargoAgeNegotiationWire(failures);
+            TestCargoAgeReplica(failures);
             if (args.Contains("--dedicated-parity-only"))
             {
                 TestDirection(failures);

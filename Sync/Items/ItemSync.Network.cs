@@ -787,7 +787,7 @@ namespace SailwindCoop.Sync
             {
                 if (msg.CargoPort < 0)
                 {
-                    var abandonedCargo = TryApplyCargoMembership(e.Item, -1);
+                    var abandonedCargo = TryApplyCargoMembership(e.Item, -1, projectAge: false);
                     if (abandonedCargo != ItemApplyStatus.Applied) return WaitForItemState(msg, "cargo exit", abandonedCargo);
                 }
                 if (msg.CrateId == 0)
@@ -830,9 +830,10 @@ namespace SailwindCoop.Sync
                 }
                 if (msg.CargoPort >= 0)
                 {
-                    var cargo = TryApplyCargoMembership(e.Item, msg.CargoPort);
+                    var cargo = TryApplyCargoMembership(e.Item, msg.CargoPort, projectAge: false);
                     if (cargo != ItemApplyStatus.Applied) return WaitForItemState(msg, "cargo apply", cargo);
                 }
+                ConfirmAuthoritativeCargoMembership(e.Item, msg.CargoPort, msg.Revision);
                 SetProxyAttached(e.Item, msg.CrateId != 0 || msg.Attached || (msg.Details?.CookStoveId ?? 0) != 0);
                 // The host refused a hook this client hung the item on (occupied there), or another
                 // player took it: a joint made by this machine's own hook click must not stay.

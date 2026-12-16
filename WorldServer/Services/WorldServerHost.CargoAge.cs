@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
             }
             item.DaysInStorage = 0;
             item.CargoStorageLastCountedDay = carrier >= 0 ? Math.Max(1, Database.GameDay) : 0;
+            item.CargoStorageStayRevision = Math.Max(1u, item.ItemRevision);
             Vector3 pos = carrier < 0 ? previousCarrierPos : item.LocalPos;
             if (carrier >= 0 && !TryGetCargoCarrierShoreAnchor(item, out pos)) return;
             if (pos == Vector3.zero || !IsReasonablePos(pos)) return;
@@ -62,11 +63,14 @@ namespace SailwindCoop.WorldServer
                 foreach (var peer in _sessionsByNetId.Values) SendCargoAgeBaseline(peer, stored);
         }
 
-        private static CargoStorageAgeMsg.Row CargoAgeRow(ItemRecord item, int carrier) => new CargoStorageAgeMsg.Row
+        private static CargoStorageAgeMsg.Row CargoAgeRow(ItemRecord item, int carrier)
         {
-            ItemId = (int)item.ItemId, PrefabIndex = item.PrefabIndex, Carrier = carrier,
-            Days = Math.Max(0, item.DaysInStorage), Revision = Math.Max(1u, item.ItemRevision)
-        };
+            // Imported and checkpointed records have no live stream history.
+            // Seed their first snapshot; only a carrier transition restamps it.
+            if (item.CargoStorageStayRevision == 0) item.CargoStorageStayRevision = Math.Max(1u, item.ItemRevision);
+            return new CargoStorageAgeMsg.Row { ItemId = (int)item.ItemId, PrefabIndex = item.PrefabIndex,
+                Carrier = carrier, Days = Math.Max(0, item.DaysInStorage), Revision = item.CargoStorageStayRevision };
+        }
 
         private void SendCargoAgeBaseline(WorldClientSession peer, IEnumerable<ItemRecord> stored = null)
         {

@@ -252,7 +252,7 @@ namespace SailwindCoop.Sync
                 if (e == null || e.Item == null) { _pendingSpawns[msg.InstanceId] = msg; return; }
                 if (sceneWasDeferred)
                 {
-                    if (msg.CargoPort >= 0) e.Item.daysInStorage = Math.Max(0, stored.Record.DaysInStorage);
+                    if (msg.CargoPort >= 0)                     {                         e.Item.daysInStorage = Math.Max(0, stored.Record.DaysInStorage);                         ApplyAuthoritativeCargoAge(e.Item);                     }
                     SetRemoteInventoryVisual(e.Item, hidden: true);
                     _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
                 }

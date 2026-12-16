@@ -268,7 +268,7 @@ namespace SailwindCoop.Sync
         /// Mirror a cargo-storage membership change without replaying the local wallet.
         /// </summary>
         private void ApplyCargoMembership(ShipItem item, int port) => TryApplyCargoMembership(item, port);
-        private ItemApplyStatus TryApplyCargoMembership(ShipItem item, int port)
+        private ItemApplyStatus TryApplyCargoMembership(ShipItem item, int port, bool projectAge = true)
         {
             if (item == null) return ItemApplyStatus.Pending;
             var carriers = CargoCarrier.carriers;
@@ -300,7 +300,7 @@ namespace SailwindCoop.Sync
                     }
                     finally { ApplyingCargo = false; }
                 }, error => Plugin.Logger.LogWarning("[ItemSync] ApplyCargoMembership id=" + InstanceIdOf(item) + " port=" + port + ": " + error));
-            if (result == ItemApplyStatus.Applied) ApplyAuthoritativeCargoAge(item);
+            if (projectAge && result == ItemApplyStatus.Applied) ApplyAuthoritativeCargoAge(item);
             return result;
         }
         private static bool CargoListsMatch(ShipItem item, CargoCarrier target)
@@ -505,6 +505,7 @@ namespace SailwindCoop.Sync
             bool isMember = SessionGateway.IsBubbleMember(_net);
             if (isMember && !_hostIds.Contains(e.InstanceId)) return;
             int port = CargoPortOf(item);
+            InvalidateAuthoritativeCargoAgeOnLocalMove(e);
             if (port >= 0)
             {
                 _localHeld.Remove(item);

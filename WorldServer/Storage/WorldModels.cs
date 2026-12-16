@@ -178,6 +178,7 @@ namespace SailwindCoop.WorldServer
         public bool IsSold = true;
         public int DaysInStorage;
         internal int CargoStorageLastCountedDay; // persisted by the cargo calendar sidecar, not the item codec
+        internal uint CargoStorageStayRevision; // runtime carrier-transition identity; not refreshed by poses
         public uint LifecycleRevision = 1;
         public uint ItemRevision = 1;
 

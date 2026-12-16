@@ -1328,7 +1328,7 @@ namespace SailwindCoop.Sync
                 if (hasCrate) hasCrate = TryApplyCrateMembership(item, crate) != ItemApplyStatus.Applied;
                 if (hasCargo) hasCargo = TryApplyCargoMembership(item, carrier) != ItemApplyStatus.Applied;
             }
-            if (!hasCargo && carrier >= 0) item.daysInStorage = Math.Max(0, age);
+            if (!hasCargo && carrier >= 0)             {                 item.daysInStorage = Math.Max(0, age);                 ApplyAuthoritativeCargoAge(item);             }
             if (!hasCrate && !hasCargo)
             {
                 FinishBootstrapMembershipVisual(item, crate, carrier);
@@ -1391,7 +1391,7 @@ namespace SailwindCoop.Sync
                 if (pending.HasCargo && TryApplyCargoMembership(e.Item, pending.CargoPort) == ItemApplyStatus.Applied)
                 {
                     pending.HasCargo = false;
-                    if (pending.CargoPort >= 0) e.Item.daysInStorage = Math.Max(0, pending.DaysInStorage);
+                    if (pending.CargoPort >= 0)                     {                         e.Item.daysInStorage = Math.Max(0, pending.DaysInStorage);                         ApplyAuthoritativeCargoAge(e.Item);                     }
                 }
                 if (!pending.HasCrate && !pending.HasCargo)
                 {

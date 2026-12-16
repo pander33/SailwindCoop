@@ -71,7 +71,9 @@ internal static partial class Program
                 "composite and partial inv metadata cannot accrue or publish carrier age");
 
             Store(1, 2);
-            Assert(item.DaysInStorage == 1, "same carrier and repeated item revision do not restart storage");
+            Store(1, 3); // an unrelated later pose/revision of the same stored item
+            Assert(item.DaysInStorage == 1 && item.CargoStorageStayRevision == 2,
+                "same carrier and later pose revisions do not restart/restamp storage");
             var bootstrap = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(first.PlayerId, 512L, true));
             Assert(bootstrap.Items.Single(i=>i.ItemId==fresh).DaysInStorage == 1 &&
                 bootstrap.Items.Single(i=>i.ItemId==imported).DaysInStorage == 7,
@@ -83,10 +85,10 @@ internal static partial class Program
             SendModWireMsg(host, 80, new CargoStorageAgeMsg { Rows = new[] { new CargoStorageAgeMsg.Row
             { ItemId = (int)fresh, PrefabIndex = 53, Carrier = 1, Days = 1000, Revision = 2 } } });
             Assert(item.DaysInStorage == 1, "age is read-only on the wire");
-            Store(-1, 3);
+            Store(-1, 4);
             Assert(item.DaysInStorage == 0 && SawAge(fresh, 0, -1), "confirmed withdrawal resets the native-age projection");
-            Store(2, 4);
-            Assert(item.DaysInStorage == 0 && SawAge(fresh, 0, 2), "a new deposit at another carrier has its own aging");
+            Store(2, 5);
+            Assert(item.DaysInStorage == 0 && item.CargoStorageStayRevision == 5 && SawAge(fresh, 0, 2), "a new deposit at another carrier has its own aging");
 
             host.ExecuteAdminCommand("debug time 48");
             Assert(item.DaysInStorage == 2 && host.Database.Items[imported].DaysInStorage == 9,
