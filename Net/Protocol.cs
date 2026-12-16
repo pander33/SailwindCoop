@@ -334,6 +334,7 @@ namespace SailwindCoop.Net
                 case MsgType.CarrierCommit: return new CarrierCommitMsg();
                 case MsgType.CarrierStatus: return new CarrierStatusMsg();
                 case MsgType.CarrierReceipt: return new CarrierReceiptMsg();
+                case MsgType.CarrierPlacement: return new CarrierPlacementMsg();
                 case MsgType.CargoTradeQuoteRequest: return new CargoTradeQuoteRequestMsg();
                 case MsgType.CargoTradeQuote: return new CargoTradeQuoteMsg();
                 case MsgType.CargoTradeCommit: return new CargoTradeCommitMsg();

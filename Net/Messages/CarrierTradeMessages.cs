@@ -93,4 +93,27 @@ namespace SailwindCoop.Net
             CargoTxWire.End(r);
         }
     }
+
+    // Direct authoritative projection. Never relayed from a client or treated
+    // as a new pickup/withdraw request by the receiving simulator.
+    public sealed class CarrierPlacementMsg : INetMessage
+    {
+        public ulong WorldEpoch;
+        public uint ActorNetId;
+        public SpawnObjectMsg Item = new SpawnObjectMsg();
+        public MsgType Type => MsgType.CarrierPlacement;
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(WorldEpoch); w.Put(ActorNetId);
+            (Item ?? new SpawnObjectMsg()).Serialize(w);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            WorldEpoch = r.GetULong(); ActorNetId = r.GetUInt();
+            Item = new SpawnObjectMsg();
+            Item.Deserialize(r);
+            CargoTxWire.End(r);
+        }
+    }
+
 }

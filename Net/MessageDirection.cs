@@ -169,6 +169,7 @@ namespace SailwindCoop.Net
                 case MsgType.VesselLifecycleState:
                 case MsgType.CarrierQuote:
                 case MsgType.CarrierReceipt:
+                case MsgType.CarrierPlacement:
                 case MsgType.CargoTradeQuote:
                 case MsgType.CargoTradeReceipt:
                     return MsgFlow.ToClient;

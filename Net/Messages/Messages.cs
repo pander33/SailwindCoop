@@ -173,7 +173,8 @@ namespace SailwindCoop.Net
         CarrierCommit = 177,
         CarrierStatus = 178,
         CarrierReceipt = 179,
-        // 180..199 reserved for parallel development on main.
+        CarrierPlacement = 180, // direct canonical carrier transition, Dedicated server -> simulator
+        // 181..199 reserved for parallel development on main.
 
         // Protocol 200+: unified WorldServer + Bubble Authority
         HelloExt = 200,
