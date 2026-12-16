@@ -615,7 +615,8 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st, long wallNowMs)
+        private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st,
+            DeliveryMethod delivery, long wallNowMs)
         {
             if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0)
                 return false;
@@ -653,6 +654,19 @@ namespace SailwindCoop.WorldServer
             if (!st.Sold)
                 return true;
             if (rec.PrefabIndex != st.PrefabIndex)
+                return false;
+
+            // Loose motion can be unreliable while a newer resting pose is
+            // reliable. Frames/boat anchors do not bump item semantic revision.
+            // Keep the last accepted sample for this leader lease and revision.
+            // A relayed holder timestamp belongs to the held interpolation stream.
+            uint revision = Math.Max(1u, st.Revision);
+            long sample = st.SampleTick;
+            bool loosePose = holderSess == null && st.InventorySlot < 0 && st.CrateId == 0 && st.CargoPort < 0 &&
+                sample > 0 && (st.Frame == CoordFrame.World || st.Frame == CoordFrame.Boat);
+            bool sameLooseStream = loosePose && rec.LastLoosePose.Matches(
+                stateBubble.BubbleId, stateBubble.BubbleEpoch, leaderSess.NetId, revision);
+            if (delivery == DeliveryMethod.Unreliable && sameLooseStream && sample < rec.LastLoosePose.SampleTick)
                 return false;
 
             if (st.InventorySlot >= 0)
@@ -781,6 +795,9 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = st.Pos;
                 rec.LastConfirmedRot = st.Rot;
             }
+            if (loosePose && (!sameLooseStream || sample > rec.LastLoosePose.SampleTick))
+                rec.LastLoosePose = new ItemRecord.LoosePoseClock { BubbleId = stateBubble.BubbleId,
+                    Epoch = stateBubble.BubbleEpoch, Leader = leaderSess.NetId, Revision = revision, SampleTick = sample };
             return true;
         }
 

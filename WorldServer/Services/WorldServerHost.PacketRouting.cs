@@ -444,7 +444,7 @@ namespace SailwindCoop.WorldServer
                         {
                             var isReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg) ||
-                                !HandleBubbleLeaderItemState(stateBubble, session, isMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                                !HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
                             ObserveHorizonLamp(stateBubble, session, isMsg);
                         }

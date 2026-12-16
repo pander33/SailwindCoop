@@ -202,6 +202,18 @@ namespace SailwindCoop.WorldServer
         public long LastTickUtcMs;
         public string TombstoneReason = "";
 
+        // Runtime-only high-water mark for loose ItemState samples, not a save
+        // or bootstrap timestamp. Every new leader lease starts independently.
+        internal LoosePoseClock LastLoosePose;
+        internal struct LoosePoseClock
+        {
+            public uint BubbleId, Epoch, Leader, Revision;
+            public long SampleTick;
+
+            public bool Matches(uint bubbleId, uint epoch, uint leader, uint revision) =>
+                BubbleId == bubbleId && Epoch == epoch && Leader == leader && Revision == revision;
+        }
+
         public ItemRecord Clone()
         {
             var copy = (ItemRecord)MemberwiseClone();
