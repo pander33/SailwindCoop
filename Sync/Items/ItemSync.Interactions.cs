@@ -517,7 +517,7 @@ namespace SailwindCoop.Sync
             {
                 _localHeld.Remove(item);
                 e.DropWithoutProxyVelocity = false;
-                RestoreHiddenVisualsOnly(item);
+                RestoreHiddenVisualsOnly(item, restoreScale: false);
             }
             if (isMember && port < 0)
             {

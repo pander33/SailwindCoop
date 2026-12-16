@@ -136,7 +136,7 @@ namespace SailwindCoop.Sync
             {
                 SetHolder(entry, 0);
                 _localHeld.Remove(entry.Item);
-                RestoreHiddenVisualsOnly(entry.Item);
+                RestoreHiddenVisualsOnly(entry.Item, restoreScale: false);
             }
             else
             {
