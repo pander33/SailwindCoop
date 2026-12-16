@@ -111,12 +111,18 @@ internal static partial class Program
                 "native admission reads canonical points, not synced character values");
             actor.Reputation[0] = 300;
             // Legacy earnings are replaced by server receipts in this profile; a negative ordinary expense still applies.
+            tx.Sent.Clear();
             SendModWireMsg(server, 81, new WalletDeltaMsg { Seq = 1, Delta = new[] { 1, 0, 0, 0 } });
             Assert(Wallet(server, first)[0] == 10000 && tx.Sent.Any(s => s.SessionId == 81 && s.Msg is GameplayNoticeMsg),
                 "noncanonical earnings are not recorded and actor sees a notice");
+            Assert(tx.Sent.Any(s=>s.SessionId==81 && s.Msg is WalletStateMsg m &&
+                m.AckSeq == 1 && m.Currency[0] == 10000), "rejected earnings reconcile the optimistic balance and clear the actor's pending delta");
             Wallet(server, first)[1] = 100;
-            SendModWireMsg(server, 81, new WalletDeltaMsg { Seq = 2, Delta = new[] { 0, -1, 0, 0 } });
-            Assert(Wallet(server, first)[1] == 99, "ordinary expenses remain available");
+            tx.Sent.Clear();
+            SendModWireMsg(server, 81, new WalletDeltaMsg { Seq = 2, Delta = new[] { 1, -1, 0, 0 } });
+            Assert(tx.Sent.Any(s=>s.SessionId==81 && s.Msg is WalletStateMsg m &&
+                m.AckSeq == 2 && m.Currency[0] == 10000 && m.Currency[1] == 99) && Wallet(server, first)[1] == 99,
+                "mixed delta reconciles blocked income without rolling back ordinary expenses");
             SendModWireMsg(server, 81, new MissionRewardMsg { Region = 0, Amount = 10, LocalDelivery = true });
             Assert(Wallet(server, first)[0] == 10000, "a native mission display is not a recorded server payout");
             server.WriteEmbeddedCheckpoint();
