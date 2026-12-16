@@ -118,13 +118,17 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 1. Get the server archive for your OS and architecture. For the Linux x64 `.tar.gz`, put `SHA256SUMS` next to it and run `sha256sum -c SHA256SUMS` from that directory.
 2. Stop the service cleanly and back up the active `server.config.json`, world directory, and any custom server plugins. Check the service arguments for custom `--config` or `--world` paths.
 3. Extract the update over the server installation, keeping the existing service arguments. The archive leaves `server.config.json` and world data in place. If you manage your own WorldMap plugin, check the bundled `server_plugins/SailwindWorldMap.ServerPlugin.dll` before replacing it.
-4. Restart the service, confirm `protocol=143` in the startup log, and update every client to protocol 143. Protocol 142 Dedicated clients and 143 servers are not compatible. Schema v7 loads WST1–WST6 checkpoints and keeps the existing PRO5 profile layout.
+4. Restart the service and confirm `protocol=143` in the startup log. Update every client to the matching build: protocol 142 Dedicated clients cannot connect, and older protocol 143 builds may connect without supporting the newest optional features. Classic LAN / Steam uses its separate protocol 142. Schema v7 loads WST1–WST6 checkpoints and keeps the existing PRO5 profile layout.
 
 On the first writable open of an older world, the server verifies and publishes a rollback copy of the manifests (including their fallback copies), template, checkpoints and operation journal in `<world>.before-v7-<id>`. Ensure the parent directory of the world is writable (for Docker or restricted systemd units, mount or allow writes to that parent during migration). Reserve space for the rollback copy and new checkpoints. If verification fails or the backup cannot be created, fix the listed error first. A directory ending in `.partial` is not a verified rollback copy.
 
-To roll back, stop the server and keep the upgraded directory separate. Restore the entire verified pre-upgrade directory, and use the matching older binaries, backed-up configuration and plugins. Do not mix manifests, checkpoint generations or WAL files from the two directories. Progress made since the upgrade stays in the upgraded world.
+The automatic schema rollback copy is not a complete operator backup: it does not replace a separate copy of the active config, plugins and the world's `plugin_data/` (for example HeraldChat data). Make a complete stopped-world backup before changing binaries, including same-schema upgrades. To roll back, stop the server, keep the upgraded directory separate, and restore the whole pre-upgrade copy with matching binaries and config. Do not mix manifests, checkpoint generations or WAL files. Progress made since the upgrade stays in the upgraded world.
+
+If you ran an unpublished Economy Overhaul build that saved native market continuation **without a settings fingerprint**, these snapshots may be readable but cannot elect a new simulator. Do not remove sidecars to make it resume. Keep a complete backup and test the original build and settings in a separate copy, or use a fresh disposable world for the updated dynamic profile.
 
 To smoke-test the archive before deployment, extract it to a separate directory and run `./start-server.sh --smoke-boot` there. The command creates a test world and writes a checkpoint. Self-contained Linux builds bundle .NET 10 and use the system ICU libraries for globalization.
+
+For a local Linux package build on Windows, run `Tools/pack-server.ps1` under **PowerShell 7.4+** (`pwsh`). Pass `-Runtime linux-x64` or `-Runtime linux-arm64` with `-SelfContained -Format TarGz`. The archive records executable permissions for the shell launcher and server binary; no extra `chmod` is needed.
 
 ## World Creation & Migrating an Existing Save
 
