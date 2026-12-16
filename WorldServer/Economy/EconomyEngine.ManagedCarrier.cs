@@ -161,12 +161,16 @@ namespace SailwindCoop.WorldServer
             { detail = "Move closer to the managed carrier."; return false; }
             if (!_db.Players.TryGetValue(actor, out var player) ||
                 !_db.Items.TryGetValue(request.ItemId, out var item) || !(inScope?.Invoke(item) ?? false) ||
-                item.ItemRevision != request.ItemRevision || item.ItemRevision == uint.MaxValue || item.LifecycleRevision == uint.MaxValue ||
+                item.ItemRevision == uint.MaxValue || item.LifecycleRevision == uint.MaxValue ||
                 !item.IsSold || item.MissionIndex >= 0 || item.Nailed || item.ParentItemId != 0 ||
-                !ItemAccessPolicyEngine.CanUse(player, item) || IsCargoCreditCollateral(item.ItemId) ||
+                // Native carrier use is shared and does not sell or reassign cargo.
+                (OwnershipPolicy == ItemOwnershipPolicy.StrictPersonal && !ItemAccessPolicyEngine.CanUse(player, item)) ||
+                IsCargoCreditCollateral(item.ItemId) ||
                 !catalog.IsEligible(request.PortId, item) || item.ExtraValues == null || item.ExtraValues.Length < 5 ||
                 item.ExtraValues.Length > 64 || !AreCarrierExtrasFinite(item.ExtraValues))
             { detail = "Cargo changed, is unverified, or is not accessible to this player."; return false; }
+            if (item.ItemRevision != request.ItemRevision)
+            { code = CargoTxCode.StaleQuote; detail = "The cargo moved or changed; request a new quote."; return false; }
 
             int storedAt = WorldServerHost.CargoCarrierIndex(item);
             if (request.Withdraw)

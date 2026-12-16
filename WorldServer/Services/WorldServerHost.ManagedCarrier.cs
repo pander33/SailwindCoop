@@ -68,7 +68,8 @@ namespace SailwindCoop.WorldServer
         private void PublishManagedCarrierPlacement(CarrierReceiptMsg receipt, WorldClientSession actor, bool broadcast)
         {
             if (receipt.WorldEpoch != Database.WorldEpoch || !Database.Items.TryGetValue(receipt.ItemId, out var item) ||
-                item.ItemRevision != receipt.ItemRevision || item.CargoStorageStayRevision != item.ItemRevision) return;
+                item.ItemRevision != receipt.ItemRevision ||
+                (item.CargoStorageStayRevision != 0 && item.CargoStorageStayRevision != item.ItemRevision)) return;
             int carrier = CargoCarrierIndex(item);
             bool hand = item.Placement == ItemPlacementKind.PlayerHand && item.HolderPlayerId == actor.PlayerId;
             if (!hand && !_carrierFeeCatalog.ContainsCarrier(carrier)) return;

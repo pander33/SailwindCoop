@@ -29,6 +29,7 @@ internal static partial class Program
             ShareMods = false, Port = 0, AuthoritativeCargoCarrierFees = true };
         var first = IdentityCrypto.GenerateIdentity();
         var other = IdentityCrypto.GenerateIdentity();
+        var distant = IdentityCrypto.GenerateIdentity();
         const HelloExtClientFeatures flags = HelloExtClientFeatures.AuthoritativeCargoCarrierFees |
             HelloExtClientFeatures.CargoStorageAge;
         var transport = new ModApiSmokeTransport();
@@ -55,15 +56,22 @@ internal static partial class Program
             uint rival = AuthenticateModClient(host, transport, 71, other, "Rival", null, out rejected,
                 gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected, "competing actor authenticated");
+            uint remote = AuthenticateModClient(host, transport, 73, distant, "Distant", null, out rejected,
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
+            Assert(!rejected, "distant actor authenticated");
             SendModWireMsg(host, 70, new PlayerStateMsg { NetId = actor, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
             SendModWireMsg(host, 71, new PlayerStateMsg { NetId = rival, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
+            SendModWireMsg(host, 73, new PlayerStateMsg { NetId = remote, Frame = CoordFrame.World,
+                Pos = anchor + new Vector3(10000f, 0, 0), Rot = Quaternion.identity });
             host.Tick(host.ClockMs + 500L);
             var source = new ItemRecord { ItemId = itemId, PrefabIndex = prefab, LocalPos = anchor, LastConfirmedPos = anchor,
-                IsSold = true, Amount = 1, Health = 100, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = first.PlayerId };
+                IsSold = true, Amount = 1, Health = 100, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = other.PlayerId };
             host.Database.Items[itemId] = source;
             host.Database.NextItemId = itemId + 1;
             var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
             wallet[0] = 100;
+            var ownerBalance = host.Economy.ResolveActiveWallet(host.Database.Players[other.PlayerId], out _);
+            ownerBalance[0] = 200;
             host.WriteEmbeddedCheckpoint();
             transport.Sent.Clear();
 
@@ -73,10 +81,21 @@ internal static partial class Program
             Assert(host.Database.Items[itemId].ItemRevision == 1 && string.IsNullOrEmpty(source.SceneKey),
                 "legacy item frames cannot sneak cargo into the managed cart");
 
+            var outside = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 73, outside);
+            Assert(Reply<CarrierQuoteMsg>(73, outside.RequestId).Code == CargoTxCode.Rejected,
+                "an authenticated but distant actor cannot use the managed carrier");
+            host.Economy.OwnershipPolicy = ItemOwnershipPolicy.StrictPersonal;
+            var privateAccess = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 70, privateAccess);
+            Assert(Reply<CarrierQuoteMsg>(70, privateAccess.RequestId).Code == CargoTxCode.Rejected,
+                "the explicit StrictPersonal operator policy still prevents access");
+            host.Economy.OwnershipPolicy = ItemOwnershipPolicy.CoopProtected;
             var rivalAttempt = QuoteInput(host, source, withdraw: false);
             SendModWireMsg(host, 71, rivalAttempt);
-            Assert(Reply<CarrierQuoteMsg>(71, rivalAttempt.RequestId).Code == CargoTxCode.Rejected,
-                "ownership remains strict even if rival is in reach");
+            var competing = Reply<CarrierQuoteMsg>(71, rivalAttempt.RequestId);
+            Assert(competing.Code == CargoTxCode.Ok && ownerBalance[0] == 200,
+                "nearby owner can independently obtain a competing quote without being charged");
             var input = QuoteInput(host, source, withdraw: false);
             SendModWireMsg(host, 70, input);
             var quote = Reply<CarrierQuoteMsg>(70, input.RequestId);
@@ -89,11 +108,20 @@ internal static partial class Program
             storedRevision = stored.ItemRevision;
             Assert(storedReceipt.Code == CargoTxCode.Ok && storedReceipt.ItemRevision == storedRevision &&
                 storedReceipt.OperationId != 0 && wallet[0] == 98 && WorldServerHost.CargoCarrierIndex(stored) == port &&
-                stored.DaysInStorage == 0 && stored.CargoStorageLastCountedDay == host.Database.GameDay,
-                "single durable debit, placement and storage age");
+                stored.DaysInStorage == 0 && stored.CargoStorageLastCountedDay == host.Database.GameDay &&
+                stored.OwnerPlayerId == other.PlayerId && stored.AccessMode == ItemAccessMode.Personal && ownerBalance[0] == 200,
+                "non-owner stores with one debit to own wallet and keeps original cargo ownership");
+            SendModWireMsg(host, 71, Confirm(competing, rivalAttempt));
+            Assert(Reply<CarrierReceiptMsg>(71, rivalAttempt.RequestId).Code == CargoTxCode.StaleQuote &&
+                ownerBalance[0] == 200 && wallet[0] == 98, "competing quote cannot place or charge a second time");
             Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
                 p.Item.InstanceId == itemId && p.Item.CargoPort == port && p.Item.HolderNetId == 0 &&
                 p.Item.Revision == storedRevision), "managed store projected directly to actor");
+            Assert(transport.Sent.Any(s => s.SessionId == 71 && s.Msg is CarrierPlacementMsg p &&
+                p.Item.InstanceId == itemId && p.Item.CargoPort == port && p.Item.Revision == storedRevision),
+                "nearby non-paying observer receives the same canonical cart placement");
+            Assert(!transport.Sent.Any(s => s.SessionId == 73 && s.Msg is CarrierPlacementMsg),
+                "distant actor receives no out-of-scope carrier placement");
             SendModWireMsg(host, 70, paidStore);
             Assert(Reply<CarrierReceiptMsg>(70, input.RequestId).OperationId == storedReceipt.OperationId && wallet[0] == 98,
                 "retransmitting a carrier confirmation cannot charge again");
@@ -124,7 +152,8 @@ internal static partial class Program
             removedRevision = withdrawn.ItemRevision;
             Assert(Reply<CarrierReceiptMsg>(70, paidWithdraw.RequestId).Code == CargoTxCode.Ok && wallet[0] == 88 &&
                 withdrawn.Placement == ItemPlacementKind.PlayerHand && withdrawn.HolderPlayerId == first.PlayerId &&
-                withdrawn.SceneKey == "" && removedRevision > storedRevision, "wallet and hand commit under one operation");
+                withdrawn.SceneKey == "" && withdrawn.OwnerPlayerId == other.PlayerId && ownerBalance[0] == 200 &&
+                removedRevision > storedRevision, "non-owner withdrawal atomically charges the payer and preserves ownership");
             Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
                 p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
                 p.Item.Revision == removedRevision), "managed handover projects authoritative holder only after commit");
@@ -136,7 +165,8 @@ internal static partial class Program
             var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
             var recovered = host.Database.Items[itemId];
             Assert(wallet[0] == 88 && recovered.ItemRevision == removedRevision &&
-                recovered.HolderPlayerId == first.PlayerId && recovered.CargoStorageStayRevision == removedRevision,
+                recovered.HolderPlayerId == first.PlayerId && recovered.OwnerPlayerId == other.PlayerId &&
+                recovered.CargoStorageStayRevision == removedRevision,
                 "crash replays both debit and exact placement, including storage phase");
             uint actor = AuthenticateModClient(host, transport, 72, first, "Returned", null, out bool rejected,
                 gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
@@ -149,6 +179,29 @@ internal static partial class Program
             SendModWireMsg(host, 72, paidWithdraw);
             Assert(Reply<CarrierReceiptMsg>(72, paidWithdraw.RequestId).Code == CargoTxCode.Ok && wallet[0] == 88,
                 "receipt dedup remains durable across crash and proof-of-possession reconnect");
+            host.WriteEmbeddedCheckpoint();
+            host.SimulateCrashDispose();
+        }
+        transport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(world, transport, config))
+        {
+            var recovered = host.Database.Items[itemId];
+            Assert(recovered.ItemRevision == removedRevision && recovered.CargoStorageStayRevision == 0,
+                "normal checkpoint persists the exact item revision without the ephemeral stay tag");
+            uint actor = AuthenticateModClient(host, transport, 75, first, "Returned after checkpoint", null, out bool rejected,
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
+            Assert(!rejected, "payer can reconnect after checkpoint");
+            SendModWireMsg(host, 75, new PlayerStateMsg { NetId = actor, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            transport.Sent.Clear();
+            SendModWireMsg(host, 75, new CarrierStatusMsg { RequestId = paidWithdraw.RequestId, WorldEpoch = paidWithdraw.WorldEpoch });
+            Assert(Reply<CarrierReceiptMsg>(75, paidWithdraw.RequestId).Code == CargoTxCode.Ok &&
+                transport.Sent.Any(s => s.SessionId == 75 && s.Msg is CarrierPlacementMsg p &&
+                    p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
+                    p.Item.Revision == removedRevision),
+                "matching durable receipt reprojects the canonical hand after checkpoint restart");
+            Assert(host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _)[0] == 88,
+                "post-checkpoint recovery does not repeat the debit");
         }
     }
 }
