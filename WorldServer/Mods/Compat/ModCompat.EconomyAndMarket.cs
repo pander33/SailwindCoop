@@ -167,7 +167,11 @@ namespace SailwindCoop.WorldServer
             if (msg.MarketRevision != _marketRevision || _marketRevision == ulong.MaxValue ||
                 (!transition && !msg.VanillaStock && _marketHasFx && msg.HasFx && msg.FxDay < _marketFxDay))
             {
-                transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, BuildMarketSnapshotMsg(0u, (sender.ModFeatures & ModFeatures.EoMarketContinuation124) != 0));
+                if (_eoFleet != null && msg.NativeFleet != null)
+                    RebaseEoFleetWriter(transport, sender);
+                else
+                    transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                        BuildMarketSnapshotMsg(0u, (sender.ModFeatures & ModFeatures.EoMarketContinuation124) != 0));
                 return false;
             }
 

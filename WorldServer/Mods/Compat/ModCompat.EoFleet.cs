@@ -101,6 +101,27 @@ namespace SailwindCoop.WorldServer
                     if (peers[i]?.NetId != sender) SendEoFleet(transport, peers[i], view);
         }
 
+        // A rejected offer may include an arrival that changed supply, demand and FX.
+        // Revoke the old writer first so the client accepts the baseline as a follower.
+        // All four frames share the reliable market stream, including the fresh lease.
+        private void RebaseEoFleetWriter(IWorldServerTransport transport, ModCompatSenderContext writer)
+        {
+            if (transport == null) return;
+            RenewEoFleetWriter();
+            void Authority(bool enabled) =>
+                transport.SendToPeer(writer.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                    new WorldAdminEnvelopeMsg
+                    {
+                        SubType = (ushort)WorldAdminSubType.EconomyAuthority,
+                        Payload = EconomyAuthorityPayload(enabled, writer.ModFeatures)
+                    });
+            Authority(false);
+            transport.SendToPeer(writer.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                BuildMarketSnapshotMsg(0u, true));
+            Authority(true);
+            SendEoFleetGrant(transport, writer);
+        }
+
         internal void SendEoFleetGrant(IWorldServerTransport transport, ModCompatSenderContext authorityPeer)
         {
             if (authorityPeer?.NetId == _primaryEconomyNetId && authorityPeer?.IsBubbleLeader == true)

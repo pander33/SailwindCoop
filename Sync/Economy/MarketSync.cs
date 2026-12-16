@@ -690,6 +690,11 @@ namespace SailwindCoop.Sync
                     if (!msg.VanillaStock && (msg.Ports.Length != 0 || msg.HasDemand))
                         _checkDedicatedDemand = true;
                 }
+                // The native writer can be several frames ahead by the time its own
+                // accepted observation comes back. Record canonical stock but do not
+                // repaint it over newer local arrivals. A CAS rebase revokes us first.
+                bool pairedAck = msg.NativeContinuation != null && SessionGateway.IsDedicatedPlaying &&
+                    SessionGateway.IsEconomyAuthority(_net) && EconomyOverhaulCompat.HasFleetWriter(_net);
                 if (!_mirrors && !SessionGateway.IsEconomyAuthority(_net))
                 {
                     _mirrors = true;
@@ -712,7 +717,7 @@ namespace SailwindCoop.Sync
                 {
                     foreach (var sent in _sentQuotes) sent.Remove(p.Port);
                     _hostPorts[p.Port] = p;
-                    _repaint.Add(p.Port);
+                    if (!pairedAck) _repaint.Add(p.Port);
                 }
                 if (msg.HasFx)
                 {
@@ -724,15 +729,15 @@ namespace SailwindCoop.Sync
                         else MarketQuoteBuilder.InvalidateChangedRates(sent, _hostFx?.Rates, msg.Rates);
                     }
                     _hostFx = msg;
-                    _retryFx = true;
+                    _retryFx = !pairedAck;
                 }
                 _repaint.UnionWith(_unappliedPorts);
                 CollectPendingTrades();
 
                 // Even an ack-only reply can remove a local change from the overlay.
                 bool pricesChanged = PaintMarkets();
-                if (msg.HasFx || ratesAcknowledged) ApplyHostFx();
-                if (msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
+                if (!pairedAck && (msg.HasFx || ratesAcknowledged)) ApplyHostFx();
+                if (!pairedAck && msg.HasDemand && EconomyOverhaulCompat.MarketsOn) EconomyOverhaulCompat.WriteDemand(msg.Events);
                 if (msg.NativeContinuation != null && !SessionGateway.IsEconomyAuthority(_net) &&
                     (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
                     SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))
@@ -760,7 +765,7 @@ namespace SailwindCoop.Sync
             if (EconomyOverhaulCompat.MarketsOn)
             {
                 if (!EconomyOverhaulCompat.WriteFx(_hostFx.FxDay, rates, (double[])_hostFx.Basis.Clone(),
-                    (double[])_hostFx.Smooth.Clone(), (double[])_hostFx.Closes.Clone(), preservePressure: authority)) return;
+                    (double[])_hostFx.Smooth.Clone(), (double[])_hostFx.Closes.Clone(), preservePressure: authority && _nativeContinuationPending == null)) return;
                 if (authority)
                     _dedicatedView.Fx = EconomyOverhaulCompat.ReadFx(out _, out _, out _, out _, out _);
             }

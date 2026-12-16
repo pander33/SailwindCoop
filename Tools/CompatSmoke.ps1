@@ -211,7 +211,8 @@ namespace SailwindCoop.Sync {
  public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){if(Continuation!=null && preservePressure && d<NativeFxDay)return false;Fx=a;NativeFxDay=d;PreservedFxPressure=preservePressure;return true;}
  public static void WriteDemand(MarketEvent[] e){}
  public static bool NativeOrdinaryMarketQuotes=true, BoundMarketSettingsReady=true;
- public static bool WaitingForFleet;
+ public static bool WaitingForFleet, FleetWriter;
+ public static bool HasFleetWriter(CoopNet net)=>FleetWriter;
  public static bool AwaitingFleetSeed(CoopNet net)=>WaitingForFleet;
  public static bool TryPairTraderFleet(CoopNet net,EconomyStateMsg message){message.NativeFleet=new object();return !WaitingForFleet;}
  public static int NativeOrdinaryMarketCurrency(IslandMarket market)=>market.GetPortRegion();
@@ -702,6 +703,12 @@ public static class CompatChecks {
  Time.unscaledTime+=22;clockSync.Tick();
  Check(clockNet.Sent.OfType<EconomyStateMsg>().Any(m=>m.MarketRevision==6 && m.FxDay==5 && m.HasFx && m.NativeContinuation!=null && m.NativeFleet!=null),
     "leader publishes the settled day despite a late previous-day ACK");
+ EconomyOverhaulCompat.FleetWriter=true;
+ late.Market.currentSupply[0]=13f;
+ clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=7,Ports=new[]{new MarketPort{Port=0,Supply=new[]{8f}}},
+     NativeContinuation=clocks,HasFx=true,FxDay=5,Rates=new[]{1d,2d,3d,4d},HasDemand=true,Events=Array.Empty<MarketEvent>()});
+ Check(late.Market.currentSupply[0]==13f,"a paired ACK cannot repaint stock over a newer native arrival");
+ EconomyOverhaulCompat.FleetWriter=false;
  var seedNet=new CoopNet{Role=Role.Client,HostModFeatures=clockNet.HostModFeatures};
  var seedSync=new MarketSync(seedNet);
  Port.ports=new[]{late,new Port()};

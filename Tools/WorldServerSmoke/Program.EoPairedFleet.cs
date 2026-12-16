@@ -120,6 +120,17 @@ internal static partial class Program
                 !host.ModCompat.HandleModMessage(Pair(oldLease, 2, 1, 10), old, transport, peers) &&
                 !host.ModCompat.HandleModMessage(Pair(oldLease, 2, 0, 17), old, transport, peers) &&
                 Read(host, native).Ports[0].Supply[1] == 12.5f, "sequence, traffic and revision rollback affect neither half");
+            var recovery = transport.Sent.TakeLast(4).ToArray();
+            Assert(recovery.All(x => x.SessionId == old.SessionId && x.Channel == PeerExt.MarketChannel &&
+                x.Method == LiteNetLib.DeliveryMethod.ReliableOrdered) &&
+                recovery[0].Msg is WorldAdminEnvelopeMsg revoke && revoke.Payload[0] == 0 &&
+                recovery[1].Msg is EconomyStateMsg baseline && baseline.NativeContinuation != null &&
+                baseline.MarketRevision == 1 && baseline.Ports[0].Supply[1] == 12.5f &&
+                recovery[2].Msg is WorldAdminEnvelopeMsg regrant && regrant.Payload[0] != 0 &&
+                recovery[3].Msg is EoTraderFleetMsg seed && seed.Stage == EoTraderFleetMsg.Phase.Seed &&
+                seed.Lease != oldLease && seed.Data.SequenceEqual(view.Data) &&
+                !host.ModCompat.HandleModMessage(Pair(oldLease, 3, 1, 21), old, transport, peers),
+                "CAS rejection orders revoke, stock/FX, pressure and matching routes; old lease cannot continue");
             host.WriteEmbeddedCheckpoint();
             host.SimulateCrashDispose();
         }

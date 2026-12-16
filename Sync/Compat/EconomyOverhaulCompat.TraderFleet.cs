@@ -393,6 +393,9 @@ namespace SailwindCoop.Sync
             SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124) &&
             CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid != true;
 
+        internal static bool HasFleetWriter(CoopNet net) => LogicalDedicated(net) &&
+            LogicalFleet.Writer != System.Guid.Empty && ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null));
+
         internal static bool AwaitingFleetSeed(CoopNet net) => TraderFleetReady && LogicalDedicated(net) &&
             SessionGateway.IsEconomyAuthority(net) && (LogicalFleet.Writer == System.Guid.Empty ||
             !ReferenceEquals(LogicalFleet.AppliedSeedTo, LogicalFleet.State.GetValue(null)));
@@ -485,8 +488,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (msg.Stage != EoTraderFleetMsg.Phase.View || SessionGateway.IsP2PHost(net) ||
-                    (LogicalFleet.Viewer != System.Guid.Empty && msg.Lease != LogicalFleet.Viewer) ||
-                    (msg.Lease == LogicalFleet.Viewer && msg.Sequence <= LogicalFleet.Viewed)) return;
+                    (LogicalFleet.View != null && msg.Lease == LogicalFleet.Viewer && msg.Sequence <= LogicalFleet.Viewed)) return;
                 var snapshot = EoTraderFleetState.Decode(msg.Data);
                 LogicalFleet.View = snapshot;
                 LogicalFleet.Viewer = msg.Lease;
