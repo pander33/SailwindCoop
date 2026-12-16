@@ -11,13 +11,16 @@ clients, LAN and personal-wallet sessions do not use this feature.
    merchant for that carrier, your distance to the crate and the native fee.
 2. Repeat the cart action after the price is shown to approve that quote.
    If placement, funds or fees change, the host declines it without a charge.
-3. An accepted deposit goes into the cart. An accepted withdrawal waits beside
-   the cart instead of being forced into the guest's hand.
+3. An accepted deposit goes into the cart. An accepted withdrawal waits on a
+   clear, level, dry spot near the merchant instead of going into your hand.
+   If the host cannot verify a safe spot above the waves, it refuses the
+   withdrawal without charging.
 4. Until the checkpoint succeeds, the crate cannot be moved or sold. The host
    checks that the saved item ID, prefab and storage placement match the order
-   and that the same save holds the shared wallet and receipt. A missing or
-   mismatched item aborts the write: the old checkpoint remains usable and no
-   paid receipt is announced. Rejoining the same updated Steam host shows the
+   and writes the shared wallet and receipt together with that placement. The
+   host applies the charge only after the write succeeds. A missing or
+   mismatched item cancels the order rather than blocking future saves; the
+   previous checkpoint remains usable. Rejoining the same updated Steam host shows the
    latest saved receipt for that player.
 
 The extension does not move or refund a guest's personal wallet, authenticate

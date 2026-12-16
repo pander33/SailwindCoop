@@ -110,7 +110,7 @@ internal static class HandoffProductionTests
                     Calls(receive, "Find") && Calls(receive, "TryQuoteClassicCarrier") && Calls(receive, "CommitClassicCarrier"),
                     "host could trust supplied client price, identity, or route a Dedicated payment through Classic");
                 assert(Calls(commit, "TryApplyCargoMembership") && Calls(commit, "Put") &&
-                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "ClassicCarrierSnapshotMatches"),
+                    Calls(items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave"), "ClassicCarrierSnapshotMatches"),
                     "host checkout completion is not tied to placement and the written checkpoint");
             }
         });
@@ -150,7 +150,24 @@ internal static class HandoffProductionTests
                     Calls(items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest"),
                         "ClassicCarrierSaveProtects"), "save fence does not verify the exact crate before writing");
                 var commit = items.Methods.Single(m => m.Name == "CommitClassicCarrier");
-                assert(!Calls(commit, "BuildState") && Calls(commit, "PrepareSaveData") &&
+                var quote = items.Methods.Single(m => m.Name == "TryQuoteClassicCarrier");
+                var landing = items.Methods.Single(m => m.Name == "TryClassicCarrierLanding");
+                var manager = vanilla.MainModule.GetType("SaveLoadManager");
+                var getter = manager.Methods.Single(m => m.Name == "GetCurrentPrefabs");
+                var registryField = getter.Body.Instructions.Select(i => i.Operand).OfType<FieldReference>().Single();
+                assert(manager.NestedTypes.SelectMany(t => t.Methods).Any(m => m.HasBody && Calls(m, "PrepareSaveData") &&
+                    m.Body.Instructions.Any(i => i.Operand is FieldReference field && field.FullName == registryField.FullName)) &&
+                    Calls(quote, "HasClassicCarrierNativeRegistration") &&
+                    Calls(items.Methods.Single(m => m.Name == "HasClassicCarrierNativeRegistration"), "GetCurrentPrefabs"),
+                    "host registration preflight does not consult the identical native save registry");
+                assert(Calls(quote, "TryClassicCarrierLanding") && Calls(landing, "Raycast") &&
+                    Calls(landing, "CheckBox") && Calls(landing, "DrySupport") && Calls(landing, "FootprintFits") &&
+                    Calls(landing, "get_MaxVertDisplacement"), "withdrawal lacks a bounded dry support and clearance test");
+                assert(Calls(items.Methods.Single(m => m.Name == "IsLeaderManifestReady"), "get_HasClassicCarrierSavePending") &&
+                    Calls(items.Methods.Single(m => m.Name == "SendManifest"), "QueueDeferredManifest"),
+                    "a new guest can still see the uncommitted item in a complete manifest");
+                assert(!Calls(commit, "Put") && !Calls(commit, "BuildState") && Calls(commit, "PrepareSaveData") &&
+                    Calls(items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave"), "CancelClassicCarrierSave") &&
                     items.NestedTypes.SelectMany(t => t.Methods).Any(m => m.HasBody &&
                         m.Name.StartsWith("<AfterClassicCarrierSave>", StringComparison.Ordinal) && Calls(m, "BuildState")),
                     "charge can skip probing the native save row or crates can move on replicas before save");
@@ -171,6 +188,18 @@ internal static class HandoffProductionTests
                 ClassicCarrierAccess.Merchant(4, 4, 32000f) && !ClassicCarrierAccess.Merchant(4, 3, 0f) &&
                 !ClassicCarrierAccess.Merchant(4, 4, float.PositiveInfinity),
                 "accept ordinary loose crate, not held, contained, distant or wrong cart");
+            assert(ClassicCarrierAccess.DrySupport(3f, 0f, .8f, .97f) &&
+                !ClassicCarrierAccess.DrySupport(-.1f, 0f, .8f, 1f) &&
+                !ClassicCarrierAccess.DrySupport(1f, 0f, 2f, 1f) &&
+                !ClassicCarrierAccess.DrySupport(3f, float.NaN, 0f, 1f) &&
+                !ClassicCarrierAccess.DrySupport(3f, 0f, 0f, .75f) &&
+                ClassicCarrierAccess.FootprintFits(2f, 2.2f) &&
+                !ClassicCarrierAccess.FootprintFits(2f, float.PositiveInfinity) &&
+                !ClassicCarrierAccess.FootprintFits(2f, 2.8f) &&
+                ClassicCarrierAccess.CanPay(0, 7, new[] { 7 }) &&
+                !ClassicCarrierAccess.CanPay(0, 8, new[] { 7 }) &&
+                !ClassicCarrierAccess.CanPay(1, 0, new[] { 7 }),
+                "missing ground, submerged/sloped/uneven ground or changed funds must decline");
             assert(ClassicCarrierAccess.SavedPlacement(24, 4, false, 24, 104, 0, 0, true, false, 1f, -1, 0f) &&
                 ClassicCarrierAccess.SavedPlacement(24, 4, true, 24, -1, 0, 0, true, false, 1f, -1, 4f) &&
                 !ClassicCarrierAccess.SavedPlacement(24, 4, false, 24, 105, 0, 0, true, false, 1f, -1, 0f) &&

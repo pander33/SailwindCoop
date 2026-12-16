@@ -15,8 +15,10 @@ namespace SailwindCoop.Sync
             internal uint Actor, Revision;
             internal ulong Steam;
             internal float Expires;
-            internal Vector3 WithdrawRealPosition;
-            internal string SaveKey;
+            internal Vector3 WithdrawRealPosition, SourceRealPosition;
+            internal Quaternion SourceRotation;
+            internal int SourceAge;
+            internal int[] Wallet;
         }
 
         private readonly Dictionary<uint, float> _classicCarrierRate = new Dictionary<uint, float>();
@@ -152,12 +154,17 @@ namespace SailwindCoop.Sync
 
         private void ReceiveClassicCarrierOrder(ClassicCarrierMessage order, uint actor, ulong steam, NetPeer peer)
         {
+            if (_classicCarrierSaving.TryGetValue(order.Order, out var saving))
+            {
+                if (saving.Steam == steam && saving.Offer.SameOrder(order))
+                    SendClassicCarrierReply(peer, saving.Offer.Copy(ClassicCarrierStep.Saving));
+                return;
+            }
             var paid = ClassicCarrierJournal.Find(GameState.modData, order.World, steam, order.Order);
             if (paid != null)
             {
                 if (paid.SameOrder(order))
-                    SendClassicCarrierReply(peer, paid.Copy(_classicCarrierSaving.ContainsKey(order.Order) ?
-                        ClassicCarrierStep.Saving : ClassicCarrierStep.Committed));
+                    SendClassicCarrierReply(peer, paid.Copy(ClassicCarrierStep.Committed));
                 return;
             }
             if (!ClassicCarrierHostReady || order.Step == ClassicCarrierStep.Status)
@@ -193,23 +200,24 @@ namespace SailwindCoop.Sync
             _classicCarrierOffers.Remove(actor);
             if (SavePatches.WorldSaveBusy || !ClassicCarrierJournal.CanAppend(GameState.modData, steam, order) ||
                 _classicCarrierSaving.Count != 0 ||
-                !TryQuoteClassicCarrier(order, actor, out var current, out var actual, out var carrier, out var merchant) ||
+                !TryQuoteClassicCarrier(order, actor, out var current, out var actual, out var carrier, out var landing) ||
                 !ReferenceEquals(actual, pending.Entry) || GetTrackedRevision(actual.InstanceId) != pending.Revision ||
                 current.Coin != pending.Offer.Coin || current.Fee != pending.Offer.Fee || PlayerGold.currency[current.Coin] < current.Fee)
             {
                 SendClassicCarrierReply(peer, order.Copy(ClassicCarrierStep.Declined));
                 return;
             }
-            CommitClassicCarrier(pending, carrier, merchant, peer);
+            CommitClassicCarrier(pending, carrier, landing, peer);
         }
 
         private bool TryQuoteClassicCarrier(ClassicCarrierMessage request, uint actor, out ClassicCarrierMessage quote,
-            out ItemEntry entry, out CargoCarrier carrier, out Transform merchant)
+            out ItemEntry entry, out CargoCarrier carrier, out Vector3 landing)
         {
-            quote = null; carrier = null; merchant = null;
+            quote = null; carrier = null; landing = default;
             RefreshItems(force: true);
             entry = HostLookup(request.Item, request.Prefab);
             if (!IsCurrentItemEntry(entry) || !CanUseClassicCarrierStock(entry.Item) || LocalHand(entry.Item) ||
+                !HasClassicCarrierNativeRegistration(entry.Saveable, request.Item) ||
                 entry.InventorySlot >= 0 || CrateIdOf(entry) != 0 || _pendingCargoRequests.ContainsKey(entry.InstanceId) ||
                 _pendingBootstrapMemberships.TryGet(entry.InstanceId, out _) || ItemComponents.InStove(entry.Item) ||
                 entry.Item.itemRigidbodyC?.GetBody() == null) return false;
@@ -219,7 +227,8 @@ namespace SailwindCoop.Sync
                 carrier.portIndex != request.Carrier || !CoordSpace.Ready) return false;
             var players = Runtime.CoopBehaviour.Instance?.Players;
             if (players == null || !players.TryGetPlacedPlayerRealPos(actor, out Vector3 actorPosition) ||
-                (merchant = FindClassicCarrierMerchant(request.Carrier, actorPosition)) == null) return false;
+                FindClassicCarrierMerchant(request.Carrier, actorPosition) is not Transform merchant || merchant == null) return false;
+            if (request.Withdraw && !TryClassicCarrierLanding(merchant, out landing)) return false;
             int slot = carrier.cargo.IndexOf(entry.Item);
             if (request.Withdraw
                 ? (entry.HolderNetId != 0 || slot < 0 || !CargoMembershipMatches(entry.Item, request.Carrier))
@@ -252,6 +261,65 @@ namespace SailwindCoop.Sync
             return nearest;
         }
 
+        private static readonly Vector2[] ClassicLandingOffsets =
+        {
+            new Vector2(0f, 2.5f), new Vector2(2.5f, 0f), new Vector2(-2.5f, 0f), new Vector2(0f, -2.5f),
+            new Vector2(2.6f, 2.6f), new Vector2(-2.6f, 2.6f), new Vector2(2.6f, -2.6f), new Vector2(-2.6f, -2.6f)
+        };
+        private static readonly Vector2[] ClassicLandingFootprint =
+        {
+            Vector2.zero, new Vector2(.58f, .58f), new Vector2(.58f, -.58f),
+            new Vector2(-.58f, .58f), new Vector2(-.58f, -.58f)
+        };
+
+        private static bool TryClassicCarrierLanding(Transform merchant, out Vector3 landing)
+        {
+            landing = default;
+            var ocean = Crest.OceanRenderer.Instance;
+            if (ocean == null || merchant == null) return false;
+            float sea = ocean.SeaLevel, wave = ocean.MaxVertDisplacement;
+            var scenery = merchant.GetComponentInParent<IslandSceneryScene>();
+            var horizon = merchant.GetComponentInParent<IslandHorizon>();
+            foreach (var offset in ClassicLandingOffsets)
+            {
+                Vector3 center = merchant.position + new Vector3(offset.x, 0f, offset.y);
+                float low = float.MaxValue, high = float.MinValue;
+                foreach (var foot in ClassicLandingFootprint)
+                {
+                    Vector3 origin = center + new Vector3(foot.x, 2.5f, foot.y);
+                    if (!Physics.Raycast(origin, Vector3.down, out var hit, 4f, Physics.DefaultRaycastLayers,
+                            QueryTriggerInteraction.Ignore) ||
+                        !ClassicLandingGround(hit.collider, merchant, scenery, horizon) ||
+                        !ClassicCarrierAccess.DrySupport(hit.point.y, sea, wave, Vector3.Dot(hit.normal, Vector3.up)))
+                    {
+                        high = float.PositiveInfinity;
+                        break;
+                    }
+                    low = Mathf.Min(low, hit.point.y);
+                    high = Mathf.Max(high, hit.point.y);
+                }
+                if (!ClassicCarrierAccess.FootprintFits(low, high)) continue;
+                var surface = new Vector3(center.x, high, center.z);
+                if (Physics.CheckBox(surface + Vector3.up * .68f, new Vector3(.58f, .49f, .58f),
+                    Quaternion.identity, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)) continue;
+                landing = surface + Vector3.up * .35f;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool ClassicLandingGround(Collider ground, Transform merchant, IslandSceneryScene scenery, IslandHorizon horizon)
+        {
+            if (ground == null || ground.attachedRigidbody != null ||
+                ground.GetComponentInParent<ShipItem>() != null || ground.GetComponentInParent<SaveableObject>() != null ||
+                ParentBoat(ground.transform) != null) return false;
+            if (scenery != null && ground.GetComponentInParent<IslandSceneryScene>() == scenery) return true;
+            if (horizon != null && ground.GetComponentInParent<IslandHorizon>() == horizon) return true;
+            // Accept explicitly static scene terrain/dock geometry, not an
+            // arbitrary collider from another loaded scenery instance.
+            return ground.gameObject.scene == merchant.gameObject.scene && (ground.GetType().FullName == "UnityEngine.TerrainCollider" || ground.gameObject.isStatic);
+        }
+
         private bool ClassicCarrierDepositSource(ItemEntry entry, uint actor, Vector3 actorPosition)
         {
             var item = entry.Item;
@@ -267,15 +335,30 @@ namespace SailwindCoop.Sync
                 (CoordSpace.LocalToReal(item.transform.position) - actorPosition).sqrMagnitude);
         }
 
-        private void CommitClassicCarrier(HostCarrierOrder pending, CargoCarrier carrier, Transform merchant, NetPeer peer)
+        private static bool HasClassicCarrierNativeRegistration(SaveablePrefab expected, int instance)
+        {
+            var prefabs = SaveLoadManager.instance?.GetCurrentPrefabs();
+            if (expected == null || prefabs == null) return false;
+            // DoSaveGame enumerates this exact list, not the co-op item registry.
+            bool found = false;
+            foreach (var prefab in prefabs)
+            {
+                if (prefab == null || prefab.instanceId != instance) continue;
+                if (found || !ReferenceEquals(prefab, expected)) return false;
+                found = true;
+            }
+            return found;
+        }
+
+        private void CommitClassicCarrier(HostCarrierOrder pending, CargoCarrier carrier, Vector3 landing, NetPeer peer)
         {
             var order = pending.Offer;
             var e = pending.Entry;
-            int source = order.Withdraw ? order.Carrier : -1;
             int target = order.Withdraw ? -1 : order.Carrier;
-            Vector3 oldPosition = e.Item.transform.position;
-            Quaternion oldRotation = e.Item.transform.rotation;
-            int oldAge = e.Item.daysInStorage;
+            pending.SourceRealPosition = CoordSpace.LocalToReal(e.Item.transform.position);
+            pending.SourceRotation = e.Item.transform.rotation;
+            pending.SourceAge = e.Item.daysInStorage;
+            pending.Wallet = PlayerGold.currency;
             try
             {
                 if (TryApplyCargoMembership(e.Item, target, projectAge: false, reportFault: false) != ItemApplyStatus.Applied)
@@ -288,13 +371,12 @@ namespace SailwindCoop.Sync
                 _localHeld.Remove(e.Item);
                 // The committed item must be persistent even if the guest disconnects before
                 // picking it up. Save a loose dockside item or the native carrier slot.
-                Vector3 local = order.Withdraw ? merchant.position + merchant.forward * 3f + Vector3.up * .25f
-                    : carrier.transform.position;
+                Vector3 local = order.Withdraw ? landing : carrier.transform.position;
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 {
                     e.Item.held = null;
                     EnsureWorldParentState(e.Item);
-                    e.Item.transform.SetPositionAndRotation(local, order.Withdraw ? merchant.rotation : carrier.transform.rotation);
+                    e.Item.transform.SetPositionAndRotation(local, order.Withdraw ? Quaternion.identity : carrier.transform.rotation);
                     if (!order.Withdraw) RestoreHiddenVisualsOnly(e.Item, restoreScale: false);
                     // A physics frame must not roll a loose crate off the dock before capture.
                     SetRootCollider(e.Item, false);
@@ -305,32 +387,52 @@ namespace SailwindCoop.Sync
                 if (!ClassicCarrierPrefabRowMatches(e.Saveable?.PrepareSaveData(), pending))
                     throw new InvalidOperationException("This crate cannot be saved at the requested destination.");
 
-                pending.SaveKey = ClassicCarrierJournal.Put(GameState.modData, pending.Steam, order);
             }
             catch (Exception error)
             {
-                Runtime.PatchGuard.Run(() =>
-                {
-                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
-                    {
-                        if (TryApplyCargoMembership(e.Item, source, projectAge: false) != ItemApplyStatus.Applied)
-                            throw new InvalidOperationException("The unpaid cart placement could not be restored.");
-                        e.Item.transform.SetPositionAndRotation(oldPosition, oldRotation);
-                        if (source < 0) EnterFreeDynamic(e.Item, CoordFrame.World, Vector3.zero, "unpaid cart placement restored");
-                        else MoveProxyToItem(e.Item, kinematic: true, Vector3.zero);
-                        e.Item.daysInStorage = oldAge;
-                    }
-                }, CargoTradeCapture.Report);
+                RestoreClassicCarrierSource(pending);
                 Plugin.Logger?.LogWarning("[Classic cart] " + error.Message);
                 SendClassicCarrierReply(peer, order.Copy(ClassicCarrierStep.Declined));
                 return;
             }
-            PlayerGold.currency[order.Coin] -= order.Fee;
+            pending.Expires = Time.unscaledTime + 20f;
             _classicCarrierSaving[order.Order] = pending;
-            if (order.Fee > 0) Runtime.PatchGuard.Run(() =>
-                DayLogs.instance?.dayLogs[order.Coin].LogTransaction(-order.Fee, TransactionCategory.other), CargoTradeCapture.Report);
             _nextClassicCarrierSave = 0f;
             SendClassicCarrierReply(peer, order.Copy(ClassicCarrierStep.Saving));
+        }
+
+        private void RestoreClassicCarrierSource(HostCarrierOrder pending)
+        {
+            Runtime.PatchGuard.Run(() =>
+            {
+                var item = pending.Entry.Item;
+                int source = pending.Offer.Withdraw ? pending.Offer.Carrier : -1;
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    if (TryApplyCargoMembership(item, source, projectAge: false) != ItemApplyStatus.Applied)
+                        throw new InvalidOperationException("The unpaid cart placement could not be restored.");
+                    item.transform.SetPositionAndRotation(CoordSpace.RealToLocal(pending.SourceRealPosition), pending.SourceRotation);
+                    if (source < 0) EnterFreeDynamic(item, CoordFrame.World, Vector3.zero, "unpaid cart placement restored");
+                    else MoveProxyToItem(item, kinematic: true, Vector3.zero);
+                    item.daysInStorage = pending.SourceAge;
+                }
+            }, CargoTradeCapture.Report);
+        }
+
+        private void CancelClassicCarrierSave(HostCarrierOrder pending)
+        {
+            _classicCarrierSaving.Remove(pending.Offer.Order);
+            if (pending.Offer.World != HostTradeWorld()) return;
+            RestoreClassicCarrierSource(pending);
+            SendClassicCarrierResult(pending, ClassicCarrierStep.Declined);
+        }
+
+        private void SendClassicCarrierResult(HostCarrierOrder order, ClassicCarrierStep step)
+        {
+            if (!SessionGateway.IsP2PHost(_net)) return;
+            foreach (uint player in _net.ReadyClientIds(ClassicCarrierMessage.Feature))
+                if (_net.AuthenticatedClassicSteamId(player) == order.Steam)
+                    _net.SendToPlayer(player, order.Offer.Copy(step).Encode(), DeliveryMethod.ReliableOrdered);
         }
 
         private void SendClassicCarrierReply(NetPeer peer, ClassicCarrierMessage reply) =>
@@ -353,9 +455,9 @@ namespace SailwindCoop.Sync
             _nextClassicCarrierSave = Time.unscaledTime + 3f;
             Guid world = HostTradeWorld();
             foreach (var pair in _classicCarrierSaving)
-                if (pair.Value.Offer.World != world || !ClassicCarrierJournal.IsSaved(GameState.modData, pair.Value.SaveKey))
-                    _classicCarrierSaved.Add(pair.Key); // slot/world rollback removed the in-memory operation
-            foreach (var id in _classicCarrierSaved) _classicCarrierSaving.Remove(id);
+                if (pair.Value.Offer.World != world || Time.unscaledTime >= pair.Value.Expires)
+                    _classicCarrierSaved.Add(pair.Key);
+            foreach (var id in _classicCarrierSaved) CancelClassicCarrierSave(_classicCarrierSaving[id]);
             _classicCarrierSaved.Clear();
             if (_classicCarrierSaving.Count != 0)
                 Runtime.PatchGuard.Run(SavePatches.SaveCargoCheckpoint, CargoTradeCapture.Report);
@@ -367,7 +469,7 @@ namespace SailwindCoop.Sync
         {
             if (!HasClassicCarrierSavePending || ReferenceEquals(item, null)) return false;
             foreach (var pending in _classicCarrierSaving.Values)
-                if (ReferenceEquals(pending.Entry.Item, item) && ClassicCarrierJournal.IsSaved(GameState.modData, pending.SaveKey))
+                if (ReferenceEquals(pending.Entry.Item, item))
                     return true;
             return false;
         }
@@ -376,7 +478,7 @@ namespace SailwindCoop.Sync
         {
             if (!HasClassicCarrierSavePending) return false;
             foreach (var pending in _classicCarrierSaving.Values)
-                if (pending.Offer.Item == id && ClassicCarrierJournal.IsSaved(GameState.modData, pending.SaveKey))
+                if (pending.Offer.Item == id && pending.Offer.World == HostTradeWorld())
                     return true;
             return false;
         }
@@ -384,19 +486,38 @@ namespace SailwindCoop.Sync
         internal void ValidateClassicCarrierSave(SaveContainer saved)
         {
             if (!HasClassicCarrierSavePending) return;
-            foreach (var order in _classicCarrierSaving.Values)
-                if (ClassicCarrierJournal.IsSaved(GameState.modData, order.SaveKey) &&
-                    !ClassicCarrierSnapshotMatches(saved, order))
-                    throw new InvalidOperationException("The shared cart item is missing or changed in the save. The previous checkpoint is intact.");
+            // Exactly one staged Classic order at a time. No live wallet/journal
+            // mutation occurs until the atomic native save has succeeded.
+            HostCarrierOrder pending = null;
+            foreach (var order in _classicCarrierSaving.Values) { pending = order; break; }
+            var offer = pending.Offer;
+            if (offer.World != HostTradeWorld())
+            {
+                CancelClassicCarrierSave(pending);
+                return;
+            }
+            if (Time.unscaledTime >= pending.Expires || saved == null || saved.modData == null || pending.Wallet == null ||
+                !ReferenceEquals(saved.playerCurrency, pending.Wallet) ||
+                !ReferenceEquals(PlayerGold.currency, pending.Wallet) ||
+                !ClassicCarrierAccess.CanPay(offer.Coin, offer.Fee, pending.Wallet) ||
+                !ClassicCarrierJournal.CanAppend(saved.modData, pending.Steam, offer) ||
+                !ClassicCarrierSnapshotMatches(saved, pending))
+            {
+                CancelClassicCarrierSave(pending);
+                // The in-memory source was restored, but the already-captured
+                // container can still contain the staged placement. Abort this
+                // write once; the next normal save is not held by this order.
+                throw new InvalidOperationException("The shared cart order was cancelled without fees. Save again to capture the restored world.");
+            }
+            saved.playerCurrency = (int[])saved.playerCurrency.Clone();
+            saved.modData = new Dictionary<string, string>(saved.modData);
+            saved.playerCurrency[offer.Coin] -= offer.Fee;
+            ClassicCarrierJournal.Put(saved.modData, pending.Steam, offer);
         }
 
         private static bool ClassicCarrierSnapshotMatches(SaveContainer saved, HostCarrierOrder order)
         {
-            if (saved?.savedPrefabs == null || saved.playerCurrency == null ||
-                order.Offer.Coin >= saved.playerCurrency.Length) return false;
-            var receipt = ClassicCarrierJournal.Find(saved.modData, order.Offer.World, order.Steam, order.Offer.Order);
-            if (!order.Offer.SameOrder(receipt) || order.Offer.Token != receipt.Token ||
-                order.Offer.Fee != receipt.Fee || order.Offer.Coin != receipt.Coin) return false;
+            if (saved?.savedPrefabs == null) return false;
             SavePrefabData found = null;
             foreach (var row in saved.savedPrefabs)
             {
@@ -425,8 +546,15 @@ namespace SailwindCoop.Sync
                 foreach (var pair in _classicCarrierSaving)
                 {
                     var order = pair.Value;
-                    if (!ClassicCarrierSnapshotMatches(saved, order)) continue;
+                    var receipt = ClassicCarrierJournal.Find(saved.modData, order.Offer.World, order.Steam, order.Offer.Order);
+                    if (!order.Offer.SameOrder(receipt) || order.Offer.Token != receipt.Token ||
+                        order.Offer.Fee != receipt.Fee || order.Offer.Coin != receipt.Coin) continue;
+                    ClassicCarrierJournal.Put(GameState.modData, order.Steam, order.Offer);
+                    order.Wallet[receipt.Coin] = saved.playerCurrency[receipt.Coin];
                     _classicCarrierSaved.Add(pair.Key);
+                    if (receipt.Fee > 0) Runtime.PatchGuard.Run(() =>
+                        DayLogs.instance?.dayLogs[receipt.Coin].LogTransaction(-receipt.Fee, TransactionCategory.other),
+                        CargoTradeCapture.Report);
                     var e = order.Entry;
                     if (e.Item != null)
                         Runtime.PatchGuard.Run(() =>
@@ -439,10 +567,7 @@ namespace SailwindCoop.Sync
                             RecordHostSentPose(e, state, clearDeferredFar: true);
                             SessionGateway.Send(_net, state, DeliveryMethod.ReliableOrdered);
                         }, CargoTradeCapture.Report);
-                    if (!SessionGateway.IsP2PHost(_net)) continue;
-                    foreach (uint player in _net.ReadyClientIds(ClassicCarrierMessage.Feature))
-                        if (_net.AuthenticatedClassicSteamId(player) == order.Steam)
-                            _net.SendToPlayer(player, order.Offer.Copy(ClassicCarrierStep.Committed).Encode(), DeliveryMethod.ReliableOrdered);
+                    SendClassicCarrierResult(order, ClassicCarrierStep.Committed);
                 }
             }
             finally

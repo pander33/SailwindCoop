@@ -2,6 +2,16 @@ namespace SailwindCoop.Sync
 {
     internal static class ClassicCarrierAccess
     {
+        internal static bool CanPay(int coin, int fee, int[] wallet) =>
+            wallet != null && coin >= 0 && coin < wallet.Length && fee >= 0 && wallet[coin] >= fee;
+
+        internal static bool DrySupport(float y, float seaLevel, float maxWave, float up) =>
+            !float.IsInfinity(y) && !float.IsInfinity(seaLevel) && maxWave >= 0f &&
+            y - seaLevel > maxWave + .2f && up >= .9f && up <= 1f;
+
+        internal static bool FootprintFits(float low, float high) =>
+            high >= low && high - low <= .3f;
+
         internal static bool Merchant(int carrier, int merchant, float distanceSquared) =>
             carrier >= 0 && carrier == merchant && distanceSquared >= 0f && distanceSquared <= 180f * 180f;
 
