@@ -136,6 +136,32 @@ try
         Check(NativePayer(take, storage, MemberWrite(take, age), SingleCall(take, clear), SingleCall(take, pickUp),
                 SingleCall(take, exit), SingleCall(take, remove)),
             "Vanilla cart withdrawal: unique selected-currency debit and feedback before hand/slot/list changes");
+        var pointer = Instructions(Method("game:GoPointer", "LateUpdate", V));
+        int nativeInsert = SingleCall(pointer, deposit);
+        bool hasEmptyHandStore = Enumerable.Range(4, Math.Max(0, pointer.Length - 4)).Any(i =>
+        {
+            // In the native alternate-click route, a held item goes to its own
+            // action and branches beyond InsertItem. Only the empty hand reaches
+            // the clicked loose cargo and the selected cart.
+            if (pointer[i].OpCode != OpCodes.Brfalse_S && pointer[i].OpCode != OpCodes.Brfalse ||
+                !Calls(pointer[i - 1], "System.Boolean UnityEngine.Object::op_Inequality(UnityEngine.Object,UnityEngine.Object)") ||
+                pointer[i - 2].OpCode != OpCodes.Ldnull ||
+                !Field(pointer[i - 3], "PickupableItem GoPointer::heldItem") ||
+                !(pointer[i].Operand is Instruction target)) return false;
+            int empty = Array.IndexOf(pointer, target);
+            return i < empty && empty < nativeInsert &&
+                pointer.Skip(i + 1).Take(empty - i - 1).Any(next =>
+                    (next.OpCode == OpCodes.Br || next.OpCode == OpCodes.Br_S) &&
+                    next.Operand is Instruction after && Array.IndexOf(pointer, after) > nativeInsert) &&
+                pointer.Skip(empty).Take(nativeInsert - empty).Any(next =>
+                    Field(next, "GoPointerButton GoPointer::pointedAtButton")) &&
+                pointer.Skip(empty).Take(nativeInsert - empty).Any(next =>
+                    Field(next, "System.Boolean CargoStorageUI::loadingCargoMode"));
+        });
+        Check(hasEmptyHandStore, "Vanilla pointer stores a selected loose cargo with an empty hand");
+        var activate = Instructions(Method("game:CargoStorageUI", "ActivateButton", V, "GoPointer", I));
+        Check(SingleCall(activate, withdraw) >= 0, "Vanilla storage UI withdraws with its actual active pointer");
+
         Check(transportPrice.Any(i => Field(i, carrierCurrency)) &&
             Ordered(SingleCall(storagePrice, transport), Array.FindIndex(storagePrice, i => Field(i, age))) &&
             storagePrice.Any(i => Field(i, "System.Single CargoCarrier::storagePriceMult")) &&
