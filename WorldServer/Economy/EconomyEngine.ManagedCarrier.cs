@@ -163,8 +163,8 @@ namespace SailwindCoop.WorldServer
                 !_db.Items.TryGetValue(request.ItemId, out var item) || !(inScope?.Invoke(item) ?? false) ||
                 item.ItemRevision == uint.MaxValue || item.LifecycleRevision == uint.MaxValue ||
                 !item.IsSold || item.MissionIndex >= 0 || item.Nailed || item.ParentItemId != 0 ||
-                // Native carrier use is shared and does not sell or reassign cargo.
-                (OwnershipPolicy == ItemOwnershipPolicy.StrictPersonal && !ItemAccessPolicyEngine.CanUse(player, item)) ||
+                // Carrier movement neither sells nor changes economic ownership.
+                // Keep source custody below, independently of the sale policy.
                 IsCargoCreditCollateral(item.ItemId) ||
                 !catalog.IsEligible(request.PortId, item, request.Withdraw) || item.ExtraValues == null || item.ExtraValues.Length < 5 ||
                 item.ExtraValues.Length > 64 || !AreCarrierExtrasFinite(item.ExtraValues))

@@ -9,9 +9,16 @@ internal static partial class Program
 {
     private static void TestManagedCarrierCheckout(string tempRoot)
     {
+        foreach (var policy in new[] { ItemOwnershipPolicy.CoopProtected, ItemOwnershipPolicy.StrictPersonal })
+            TestManagedCarrierCheckout(tempRoot, policy);
+    }
+
+    private static void TestManagedCarrierCheckout(string tempRoot, ItemOwnershipPolicy policy)
+    {
         const int prefab = 53, port = 5;
         const uint itemId = 7001, emptyCrateId = 7002;
-        string world = Path.Combine(tempRoot, "carrier-ledger");
+        string worldId = "carrier-ledger-" + policy;
+        string world = Path.Combine(tempRoot, worldId);
         Directory.CreateDirectory(world);
         var anchor = new Vector3(-43635, 3, -44085);
         // Synthetic fixture for the authoritative route; it is not deployed
@@ -27,8 +34,8 @@ internal static partial class Program
             {""Prefab"":54,""Mass"":4,""Value"":100,""Amount"":0,""Health"":100,""ExactNativeCrate"":true,""ObservedStoreFee"":2,
              ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}}]}]
         }");
-        var config = new ServerConfig { UseRealStarterWorld = false, WorldId = "carrier-ledger",
-            ShareMods = false, Port = 0, AuthoritativeCargoCarrierFees = true };
+        var config = new ServerConfig { UseRealStarterWorld = false, WorldId = worldId,
+            ShareMods = false, Port = 0, AuthoritativeCargoCarrierFees = true, ItemOwnershipPolicy = policy };
         var first = IdentityCrypto.GenerateIdentity();
         var other = IdentityCrypto.GenerateIdentity();
         var distant = IdentityCrypto.GenerateIdentity();
@@ -95,12 +102,43 @@ internal static partial class Program
             SendModWireMsg(host, 73, outside);
             Assert(Reply<CarrierQuoteMsg>(73, outside.RequestId).Code == CargoTxCode.Rejected,
                 "an authenticated but distant actor cannot use the managed carrier");
-            host.Economy.OwnershipPolicy = ItemOwnershipPolicy.StrictPersonal;
-            var privateAccess = QuoteInput(host, source, withdraw: false);
-            SendModWireMsg(host, 70, privateAccess);
-            Assert(Reply<CarrierQuoteMsg>(70, privateAccess.RequestId).Code == CargoTxCode.Rejected,
-                "the explicit StrictPersonal operator policy still prevents access");
-            host.Economy.OwnershipPolicy = ItemOwnershipPolicy.CoopProtected;
+            var payer = host.Database.Players[first.PlayerId];
+            var owner = host.Database.Players[other.PlayerId];
+            Assert(host.Economy.OwnershipPolicy == policy &&
+                !host.Economy.CanSellCargo(payer, source) && host.Economy.CanSellCargo(owner, source),
+                "both protected policy names still enforce the original owner's sale rights");
+            source.Placement = ItemPlacementKind.PlayerHand;
+            source.HolderPlayerId = other.PlayerId;
+            var heldByOther = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 70, heldByOther);
+            Assert(Reply<CarrierQuoteMsg>(70, heldByOther.RequestId).Code == CargoTxCode.Rejected &&
+                source.HolderPlayerId == other.PlayerId && wallet[0] == 100 && ownerBalance[0] == 200,
+                "shared carrier use cannot take a crate from another player's hand");
+            source.Placement = ItemPlacementKind.WorldShore;
+            source.HolderPlayerId = Guid.Empty;
+
+            // Represent pre-existing authoritative collateral only inside this
+            // in-memory fixture. It is not a loan transaction or fixture data to deploy.
+            const string collateralSidecar = "cargo.v1.credit";
+            using (var buffer = new MemoryStream())
+            using (var closedOver = new BinaryWriter(buffer))
+            {
+                closedOver.Write(itemId);
+                closedOver.Write(other.PlayerId.ToByteArray());
+                closedOver.Write(0);
+                closedOver.Write(42);
+                closedOver.Write(8);
+                closedOver.Write((byte)0);
+                closedOver.Flush();
+                host.Database.Sidecars[collateralSidecar] = buffer.ToArray();
+            }
+            var collateral = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 70, collateral);
+            Assert(host.Economy.IsCargoCreditCollateral(itemId) &&
+                Reply<CarrierQuoteMsg>(70, collateral.RequestId).Code == CargoTxCode.Rejected &&
+                string.IsNullOrEmpty(source.SceneKey) && wallet[0] == 100 && ownerBalance[0] == 200,
+                "a financed crate cannot be moved into the cart through the sale-policy alias");
+            host.Database.Sidecars.Remove(collateralSidecar);
             var rivalAttempt = QuoteInput(host, source, withdraw: false);
             SendModWireMsg(host, 71, rivalAttempt);
             var competing = Reply<CarrierQuoteMsg>(71, rivalAttempt.RequestId);
@@ -164,6 +202,8 @@ internal static partial class Program
                 withdrawn.Placement == ItemPlacementKind.PlayerHand && withdrawn.HolderPlayerId == first.PlayerId &&
                 withdrawn.SceneKey == "" && withdrawn.OwnerPlayerId == other.PlayerId && ownerBalance[0] == 200 &&
                 removedRevision > storedRevision, "non-owner withdrawal atomically charges the payer and preserves ownership");
+            Assert(!host.Economy.CanSellCargo(payer, withdrawn) && host.Economy.CanSellCargo(owner, withdrawn),
+                "the carrier handover does not give the payer the right to sell foreign cargo");
             Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
                 p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
                 p.Item.Revision == removedRevision), "managed handover projects authoritative holder only after commit");
