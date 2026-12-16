@@ -329,6 +329,11 @@ namespace SailwindCoop.Net
                 case MsgType.SeaLife: return new SeaLifeMsg();
                 case MsgType.EconomicEventsState: return new EconomicEventsStateMsg();
                 case MsgType.TradePurchase: return new TradePurchaseMsg();
+                case MsgType.CarrierQuoteRequest: return new CarrierQuoteRequestMsg();
+                case MsgType.CarrierQuote: return new CarrierQuoteMsg();
+                case MsgType.CarrierCommit: return new CarrierCommitMsg();
+                case MsgType.CarrierStatus: return new CarrierStatusMsg();
+                case MsgType.CarrierReceipt: return new CarrierReceiptMsg();
                 case MsgType.CargoTradeQuoteRequest: return new CargoTradeQuoteRequestMsg();
                 case MsgType.CargoTradeQuote: return new CargoTradeQuoteMsg();
                 case MsgType.CargoTradeCommit: return new CargoTradeCommitMsg();

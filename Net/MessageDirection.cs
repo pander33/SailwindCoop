@@ -74,6 +74,9 @@ namespace SailwindCoop.Net
                 case MsgType.PlayerCharacterState:
                 case MsgType.RecoverVesselRequest:
                 case MsgType.VesselPurchaseOrHouseRequest:
+                case MsgType.CarrierQuoteRequest:
+                case MsgType.CarrierCommit:
+                case MsgType.CarrierStatus:
                 case MsgType.CargoTradeQuoteRequest:
                 case MsgType.CargoTradeCommit:
                 case MsgType.CargoTradeStatus:
@@ -164,6 +167,8 @@ namespace SailwindCoop.Net
                 case MsgType.WorldClockState:
                 case MsgType.CargoStorageAge:
                 case MsgType.VesselLifecycleState:
+                case MsgType.CarrierQuote:
+                case MsgType.CarrierReceipt:
                 case MsgType.CargoTradeQuote:
                 case MsgType.CargoTradeReceipt:
                     return MsgFlow.ToClient;

@@ -168,7 +168,12 @@ namespace SailwindCoop.Net
 
         EoTraderVisual = 173,  // optional EO 1.2.4 visual actors; not gameplay fleets
         CargoStorageAge = 174, // optional Dedicated server -> client age of stored cargo
-        // 174..199 reserved for parallel development on main.
+        CarrierQuoteRequest = 175, // Dedicated: direct operator-managed carrier wallet/placement
+        CarrierQuote = 176,
+        CarrierCommit = 177,
+        CarrierStatus = 178,
+        CarrierReceipt = 179,
+        // 180..199 reserved for parallel development on main.
 
         // Protocol 200+: unified WorldServer + Bubble Authority
         HelloExt = 200,
