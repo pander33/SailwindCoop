@@ -218,6 +218,7 @@ namespace SailwindCoop.Net
         CustomPaintings = 1UL << 32,
         ClassicEconomyBatch = 1UL << 36, // Optional Classic EO cargo receipts and provenance
         EconomyCargoCondition124 = 1UL << 37,
+        ClassicEconomyPersonalFees = 1UL << 38, // authenticated, world-local EO fee reputation
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,
     }

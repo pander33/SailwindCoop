@@ -616,7 +616,8 @@ namespace SailwindCoop.Sync
                 : "";
         }
 
-        internal static byte[] StampLiveSessionToken(byte[] saveBytes, Guid liveSessionGuid)
+        internal static byte[] StampLiveSessionToken(byte[] saveBytes, Guid liveSessionGuid,
+            bool requirePrivateLedgerStrip = false)
         {
             if (saveBytes == null || saveBytes.Length == 0 || liveSessionGuid == Guid.Empty) return saveBytes;
             try
@@ -625,10 +626,15 @@ namespace SailwindCoop.Sync
                 SaveContainer container;
                 using (var input = new MemoryStream(saveBytes))
                     container = formatter.Deserialize(input) as SaveContainer;
-                if (container == null) return saveBytes;
+                if (container == null)
+                {
+                    if (requirePrivateLedgerStrip) throw new InvalidDataException("Invalid guest snapshot container.");
+                    return saveBytes;
+                }
 
                 string expected = liveSessionGuid.ToString("N");
-                if (container.modData != null &&
+                bool removed = ClassicEconomyReputation.StripFromGuestSnapshot(container.modData);
+                if (!removed && container.modData != null &&
                     container.modData.TryGetValue(LiveHostSessionModKey, out string existing) &&
                     string.Equals(existing, expected, StringComparison.Ordinal))
                     return saveBytes;
@@ -643,6 +649,7 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e)
             {
+                if (requirePrivateLedgerStrip) throw;
                 Plugin.Logger?.LogWarning("[SaveTransfer] Failed to stamp live host session token: " + e.Message);
                 return saveBytes;
             }
@@ -747,6 +754,7 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.SetSaveBaseline(host.savedPrefabs);
             _pendingLoadedWorldToken = ExtractWorldToken(host);
             host.modData?.Remove(LiveHostSessionModKey);
+            ClassicEconomyReputation.StripFromGuestSnapshot(host.modData);
             CoopProfile.MergeInto(host);
             string itemProblem = SharedPrefabRegistry.PersonalItemProblem(entries, host);
             if (itemProblem != null)

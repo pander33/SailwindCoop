@@ -129,6 +129,15 @@ try
     Method("Rules", "PurchaseOriginAllowed", B, I, I);
     Method("Fx", "Currency", I, "IslandMarket");
     Method("Fx", "Quote", E + "MoneyQuote", D, "IslandMarket", I, B, D, B);
+    Method("Fx", "Reputation", I, I);
+    Method("Reputations", "Change", V, I, I);
+    Method("Reputations", "LevelAt", I, I, I);
+    var chronos = eo.GetType(E + "Reputations")?.Fields.SingleOrDefault(f => f.Name == "Chronos");
+    Check(chronos?.IsStatic == true && chronos.FieldType.FullName == I, "EO Chronos reputation account");
+    var nativeReputation = native.GetType("PlayerReputation")?.Methods.SingleOrDefault(m =>
+        m.Name == "ChangeReputation" && m.IsStatic && m.ReturnType.FullName == V &&
+        m.Parameters.Select(p => p.ParameterType.FullName).SequenceEqual(new[] { I, "PortRegion" }));
+    Check(nativeReputation?.HasBody == true, "PlayerReputation.ChangeReputation(int, PortRegion)");
     Method("Fx", "PurchasePressure", B, "ShipItem", I + "&", D + "&");
     Method("FxRules", "Queue", D, E + "FxState", I, D, B, E + "TradeSource");
     Method("FxRules", "QueueSale", V, E + "FxState", I, D, E + "TradeSource", B, I, D);

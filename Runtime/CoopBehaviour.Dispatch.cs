@@ -744,9 +744,12 @@ namespace SailwindCoop.Runtime
 
             // Compress off the main thread BEFORE freezing the world for other connected players.
             _streamingSaveDeadline = Time.realtimeSinceStartup + StreamSaveTimeoutSec;
+            bool privateLedger = ClassicEconomyReputation.HasPrivateEntries(GameState.modData);
+            byte[] cleaned = null;
             var packTask = System.Threading.Tasks.Task.Run(() =>
             {
-                byte[] stamped = SaveTransferSync.StampLiveSessionToken(bytes, liveSessionGuid);
+                byte[] stamped = SaveTransferSync.StampLiveSessionToken(bytes, liveSessionGuid, privateLedger);
+                cleaned = stamped;
                 return new System.Collections.Generic.KeyValuePair<byte[], byte[]>(stamped, SaveCompression.Pack(stamped));
             });
             while (!packTask.IsCompleted)
@@ -775,6 +778,8 @@ namespace SailwindCoop.Runtime
             bool held = false;
             try
             {
+                if (privateLedger)
+                    bytes = cleaned ?? throw new System.InvalidOperationException("Could not remove private host reputation from the guest snapshot.");
                 // The snapshot is ready and about to go out — freeze now so items/anchor/moorings/waves
                 // still match it by the time the client is standing in the world.
                 if (Plugin.Cfg.PauseHostOnJoin.Value && GameState.playing)

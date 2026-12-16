@@ -14,9 +14,10 @@ namespace SailwindCoop.Sync
         private static MethodInfo _batchCurrency, _batchQuote, _batchSpread, _batchOrigin, _batchTrack,
             _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible;
         private static object _batchSource;
-        private static MethodInfo _fxReputation;
+        private static MethodInfo _fxReputation, _reputationLevelAt;
         private static FieldInfo _classicFxState;
         [ThreadStatic] private static int _classicFeeScope;
+        [ThreadStatic] private static byte[] _classicHostQuoteLevels;
         internal static int ClassicFeeAccounts { get; private set; }
         private static bool _classicBatchInstalled;
         internal static bool ClassicBatchReady => ClassicP2PReady && _classicBatchInstalled &&
@@ -32,6 +33,7 @@ namespace SailwindCoop.Sync
                 _classicFxState = AccessTools.Field(Field("World", "State").FieldType, "fx") ??
                     throw new MissingFieldException("WorldState", "fx");
                 _fxReputation = Method("Fx", "Reputation");
+                _reputationLevelAt = Method("Reputations", "LevelAt");
                 var content = T("Content");
                 int coreAccounts = (int)AccessTools.Field(content, "PortRegions").GetValue(null);
                 int ownAccount = (int)AccessTools.PropertyGetter(content, "OwnAccount").Invoke(null, null);
@@ -56,6 +58,7 @@ namespace SailwindCoop.Sync
                 harmony.Patch(_batchQuote, transpiler: Hook(nameof(ClassicFeeTranspiler)));
                 CargoTradeCapture.Install(harmony);
                 _classicBatchInstalled = true;
+                InstallClassicReputation(harmony);
             }
             catch (Exception e) { Fault("Classic trade adapter", e); }
         }
@@ -64,6 +67,14 @@ namespace SailwindCoop.Sync
         {
             var levels = new byte[ClassicFeeAccounts];
             for (int i = 0; i < levels.Length; i++) levels[i] = checked((byte)ReadFeeReputation(i));
+            return levels;
+        }
+
+        internal static byte[] ClassicFeeLevelsForPoints(int[] points)
+        {
+            var levels = new byte[ClassicFeeAccounts];
+            for (int i = 0; i < levels.Length; i++)
+                levels[i] = checked((byte)(int)_reputationLevelAt.Invoke(null, new object[] { i, points[i] }));
             return levels;
         }
 
@@ -83,6 +94,7 @@ namespace SailwindCoop.Sync
 
         private static int ClassicFeeReputation(int account)
         {
+            if (TryClassicFeeLevel(_classicHostQuoteLevels, 1, account, out int canonical)) return canonical;
             return TryClassicFeeLevel(MarketSync.Instance?.ClassicFeeLevels, _classicFeeScope, account, out int level)
                 ? level : ReadFeeReputation(account);
         }
@@ -210,7 +222,7 @@ namespace SailwindCoop.Sync
         // Requote from the host's current stock one unit at a time. Never use the guest's
         // pressure, fees, supply or balance as authority. A stale local receipt is reversed
         // by the normal rejection path; no alternate price is charged without the player.
-        internal static ClassicSettlement QuoteClassic(TradePurchaseMsg trade, ShipItem[] sales)
+        internal static ClassicSettlement QuoteClassic(TradePurchaseMsg trade, ShipItem[] sales, byte[] hostQuoteLevels)
         {
             bool buy = trade.Purchases.Length > 0;
             int n = buy ? trade.Purchases.Length : sales.Length;
@@ -280,7 +292,11 @@ namespace SailwindCoop.Sync
                 int raw = buy && office != 0 ? (int)OfficeBook("BuyRaw", market, good, supply, absent) :
                     Mathf.RoundToInt(price * (1f + (buy ? spread : -spread)));
                 double condition = buy ? 1d : Convert.ToDouble(_batchFactor.Invoke(null, new object[] { item }));
-                var quote = _batchQuote.Invoke(null, new object[] { (double)raw, market, currency, buy, condition, false });
+                object quote;
+                byte[] previous = _classicHostQuoteLevels;
+                _classicHostQuoteLevels = hostQuoteLevels;
+                try { quote = _batchQuote.Invoke(null, new object[] { (double)raw, market, currency, buy, condition, false }); }
+                finally { _classicHostQuoteLevels = previous; }
                 int total = (int)Get(quote, "Total");
                 double gross = Convert.ToDouble(Get(quote, "Gross"));
                 result.Paid[i] = total;

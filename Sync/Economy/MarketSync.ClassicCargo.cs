@@ -13,6 +13,8 @@ namespace SailwindCoop.Sync
         private readonly HashSet<uint> _cargoSubscribers = new HashSet<uint>();
         private readonly List<ClassicCargoEntry> _cargoUpdates = new List<ClassicCargoEntry>();
         private float _cargoScan, _cargoFull;
+        private readonly ClassicEconomyReputation _personalFeeReputation = new ClassicEconomyReputation();
+        private readonly Dictionary<uint, byte[]> _sentFeeLevels = new Dictionary<uint, byte[]>();
         private byte[] _classicFeeLevels;
         internal byte[] ClassicFeeLevels => _classicFeeLevels;
         internal void RefreshClassicFeeLevels() { _cargoFull = _cargoScan = 0f; }
@@ -24,6 +26,8 @@ namespace SailwindCoop.Sync
             _cargoUpdates.Clear();
             _cargoScan = _cargoFull = 0f;
             _classicFeeLevels = null;
+            _sentFeeLevels.Clear();
+            _personalFeeReputation.Clear();
         }
 
         partial void TickClassicCargo()
@@ -41,15 +45,10 @@ namespace SailwindCoop.Sync
             }
 
             var ready = _net.ReadyClientIds(ModFeatures.ClassicEconomyBatch);
-            if (ready.Length == 0) { _cargoSubscribers.Clear(); _cargoView.Clear(); return; }
+            if (ready.Length == 0)
+            { _cargoSubscribers.Clear(); _cargoView.Clear(); _sentFeeLevels.Clear(); return; }
             bool full = Time.unscaledTime >= _cargoFull || !_cargoSubscribers.SetEquals(ready);
-            byte[] levels = EconomyOverhaulCompat.ReadClassicFeeLevels();
-            if (levels != null && (full || !SameFeeLevels(levels, _classicFeeLevels)))
-            {
-                var fees = new EconomyStateMsg { ClassicFeeLevels = levels };
-                foreach (uint id in ready) _net.SendToPlayer(id, fees, DeliveryMethod.ReliableOrdered);
-                _classicFeeLevels = levels;
-            }
+            SendClassicFeeLevels(ready, full);
             _cargoUpdates.Clear();
             if (full) _cargoView.Clear();
             if (!EconomyOverhaulCompat.ScanClassicCargo(_cargoView, _cargoUpdates)) return;
@@ -70,6 +69,42 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private void SendClassicFeeLevels(uint[] ready, bool full)
+        {
+            if (full) _sentFeeLevels.Clear();
+            var personal = EconomyOverhaulCompat.ClassicPersonalRepReady
+                ? _net.ReadyClientIds(ModFeatures.ClassicEconomyBatch | ModFeatures.ClassicEconomyPersonalFees)
+                : Array.Empty<uint>();
+            byte[] legacy = null;
+            foreach (uint id in ready)
+            {
+                byte[] levels = Array.IndexOf(personal, id) >= 0
+                    ? ClassicPersonalFeeLevels(id)
+                    : legacy ?? (legacy = EconomyOverhaulCompat.ReadClassicFeeLevels());
+                if (levels == null || (_sentFeeLevels.TryGetValue(id, out var previous) && SameFeeLevels(levels, previous))) continue;
+                if (_net.SendToPlayer(id, new EconomyStateMsg { ClassicFeeLevels = levels }, DeliveryMethod.ReliableOrdered))
+                    _sentFeeLevels[id] = levels;
+            }
+        }
+
+        internal byte[] ClassicPersonalFeeLevels(uint actor) =>
+            EconomyOverhaulCompat.ClassicFeeLevelsForPoints(_personalFeeReputation.Read(GameState.modData,
+                actor, _net.AuthenticatedClassicSteamId(actor), EconomyOverhaulCompat.ClassicFeeAccounts));
+
+        internal void AwardClassicReputation(int[] deltas)
+        {
+            if (deltas == null || !SessionGateway.IsP2PHost(_net) || SessionGateway.IsDedicatedActive) return;
+            try
+            {
+                if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
+                bool changed = false;
+                foreach (uint id in _net.ReadyClientIds(ModFeatures.ClassicEconomyBatch))
+                    changed |= _personalFeeReputation.Add(GameState.modData, id, _net.AuthenticatedClassicSteamId(id), deltas);
+                if (changed) _cargoScan = 0f;
+            }
+            catch (Exception error) { Plugin.Logger.ReportError("[Markets] award Classic reputation", error, ref _failures); }
+        }
+
         private static bool SameFeeLevels(byte[] a, byte[] b)
         {
             if (b == null || a.Length != b.Length) return false;
@@ -87,7 +122,14 @@ namespace SailwindCoop.Sync
                 bool first = _classicFeeLevels == null;
                 if (SameFeeLevels(message.ClassicFeeLevels, _classicFeeLevels)) return;
                 _classicFeeLevels = message.ClassicFeeLevels;
-                if (first) Runtime.CoopBehaviour.Notice("Classic co-op trade books use the host's reputation for currency fees.");
+                if (first)
+                {
+                    bool personal = EconomyOverhaulCompat.ClassicPersonalRepReady &&
+                        (_net.HostModFeatures & ModFeatures.ClassicEconomyPersonalFees) != 0;
+                    Runtime.CoopBehaviour.Notice(personal
+                        ? "Trade book fees use your reputation earned on this host. LAN reputation lasts for this connection."
+                        : "Classic co-op trade books use the host's reputation for currency fees.");
+                }
                 EconomyOverhaulCompat.RefreshTradeBook();
                 return;
             }

@@ -215,6 +215,7 @@ namespace SailwindCoop.Sync
                 {
                     features |= ModFeatures.ClassicEconomyOverhaul124;
                     if (EconomyOverhaulCompat.ClassicBatchReady) features |= ModFeatures.ClassicEconomyBatch;
+                    if (EconomyOverhaulCompat.ClassicPersonalRepReady) features |= ModFeatures.ClassicEconomyPersonalFees;
                 }
 #if !THUNDERSTORE
                 session.Peer.Send(new ModManifestMsg { FilesOffered = HostOffersDownloads, Mods = _hostMods, Settings = _hostSettings, Features = features, HostModApis = ModApiRuntime.BuildHandshakeRecords() },
@@ -630,6 +631,8 @@ namespace SailwindCoop.Sync
                     features |= ModFeatures.ClassicEconomyOverhaul124;
                     if (EconomyOverhaulCompat.ClassicBatchReady)
                         features |= _net.HostModFeatures & ModFeatures.ClassicEconomyBatch;
+                    if (EconomyOverhaulCompat.ClassicPersonalRepReady)
+                        features |= _net.HostModFeatures & ModFeatures.ClassicEconomyPersonalFees;
                 }
                 var resultMsg = new ModSyncResultMsg
                 {

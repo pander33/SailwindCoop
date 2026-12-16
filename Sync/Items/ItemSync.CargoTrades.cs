@@ -275,7 +275,11 @@ namespace SailwindCoop.Sync
                 if (trade.ClassicCurrency >= 0)
                 {
                     if (!EconomyOverhaulCompat.ClassicQuoteReady()) return;
-                    settlement = EconomyOverhaulCompat.QuoteClassic(trade, inputs.Select(input => input.Item).ToArray());
+                    byte[] quoteLevels = EconomyOverhaulCompat.ClassicPersonalRepReady &&
+                        (_net.FeaturesOf(peer) & ModFeatures.ClassicEconomyPersonalFees) != 0
+                        ? MarketSync.Instance.ClassicPersonalFeeLevels(actor)
+                        : null; // older Classic peer receives and uses the legacy host-wide levels
+                    settlement = EconomyOverhaulCompat.QuoteClassic(trade, inputs.Select(input => input.Item).ToArray(), quoteLevels);
                 }
                 if (!PrepareTradePurchases(preparation)) return;
                 RegisterTradePurchases(preparation, actor, settlement);

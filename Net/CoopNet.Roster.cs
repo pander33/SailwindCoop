@@ -297,6 +297,15 @@ namespace SailwindCoop.Net
             return false;
         }
 
+        internal ulong AuthenticatedClassicSteamId(uint netId)
+        {
+            if (Role != Role.Host || !OverSteam || netId == 0) return 0;
+            foreach (var session in _sessions.Values)
+                if (session.HandshakeDone && session.JoinState == MemberJoinState.Ready &&
+                    session.PlayerNetId == netId) return session.SteamId;
+            return 0;
+        }
+
         internal ModFeatures FeaturesOf(NetPeer peer)
             => Role == Role.Client
                 ? (IsHostPeer(peer) ? HostModFeatures : ModFeatures.None)
