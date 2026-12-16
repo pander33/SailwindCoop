@@ -88,7 +88,8 @@ internal static partial class Program
         ModRegistrationRecord[] clientModApis,
         out bool rejected,
         ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "",
-        string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None)
+        string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None,
+        string carrierGame = "", string carrierEo = "", string carrierSettings = "")
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -108,6 +109,7 @@ internal static partial class Program
             ProtocolVersion = Protocol.Version,
             RequestedMode = (byte)(1 | extraMode),
             CoreFeatures = coreFeatures,
+            CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
             WorldId = host.Config.WorldId,
             PlayerName = name,
             GameBuild = gameVersion,

@@ -78,9 +78,15 @@ namespace SailwindCoop.Sync
         internal static bool TryCargoPilotIdentity(out string assembly, out string settings)
         {
             assembly = settings = "";
+            return Present && MarketsOn && _pilotBookReady && TryEconomyOverhaulFingerprint(out assembly, out settings);
+        }
+
+        private static bool TryEconomyOverhaulFingerprint(out string assembly, out string settings)
+        {
+            assembly = settings = "";
             try
             {
-                if (!Present || !MarketsOn || !_pilotBookReady ||
+                if (!Present ||
                     !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
                     info?.Instance == null || info.Metadata.Version?.ToString() != "1.2.4")
                     return false;

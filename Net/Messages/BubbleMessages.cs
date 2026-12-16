@@ -128,6 +128,7 @@ namespace SailwindCoop.Net
         AtomicCargoCredit = 1u << 14,
         StampedNpcBoats = 1u << 15,
         CargoStorageAge = 1u << 16,
+        AuthoritativeCargoCarrierFees = 1u << 17,
     }
 
     [Flags]
@@ -135,6 +136,7 @@ namespace SailwindCoop.Net
     {
         None = 0,
         CargoStorageAge = 1u << 0,
+        AuthoritativeCargoCarrierFees = 1u << 1,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -170,6 +172,7 @@ namespace SailwindCoop.Net
         public string CargoProviderAssembly = "", CargoProviderSettings = "";
         private const uint ClientFeaturesTag = 0x31464353u; // SCF1
         public HelloExtClientFeatures CoreFeatures;
+        public string CarrierGameAssembly = "", CarrierEoAssembly = "", CarrierEoSettings = "";
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -210,7 +213,15 @@ namespace SailwindCoop.Net
             // Only negotiated after the server's mode-zero challenge. Old
             // servers still get the exact pre-extension message shape.
             if (RequestedMode != 0 && CoreFeatures != HelloExtClientFeatures.None)
-            { w.Put(ClientFeaturesTag); w.Put((uint)CoreFeatures); }
+            {
+                w.Put(ClientFeaturesTag); w.Put((uint)CoreFeatures);
+                if ((CoreFeatures & HelloExtClientFeatures.AuthoritativeCargoCarrierFees) != 0)
+                {
+                    BubbleWire.PutBoundedString(w, CarrierGameAssembly, 64);
+                    BubbleWire.PutBoundedString(w, CarrierEoAssembly, 64);
+                    BubbleWire.PutBoundedString(w, CarrierEoSettings, 64);
+                }
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -245,9 +256,15 @@ namespace SailwindCoop.Net
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
             {
-                if (RequestedMode == 0 || r.AvailableBytes != 8 || r.GetUInt() != ClientFeaturesTag)
+                if (RequestedMode == 0 || r.AvailableBytes < 8 || r.GetUInt() != ClientFeaturesTag)
                     throw new InvalidDataException("Invalid core client capability extension.");
                 CoreFeatures = (HelloExtClientFeatures)r.GetUInt();
+                if ((CoreFeatures & HelloExtClientFeatures.AuthoritativeCargoCarrierFees) != 0)
+                {
+                    CarrierGameAssembly = BubbleWire.ReadBoundedString(r, 64);
+                    CarrierEoAssembly = BubbleWire.ReadBoundedString(r, 64);
+                    CarrierEoSettings = BubbleWire.ReadBoundedString(r, 64);
+                }
             }
         }
     }

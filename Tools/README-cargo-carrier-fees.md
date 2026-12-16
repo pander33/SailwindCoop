@@ -1,0 +1,30 @@
+# Recording a managed Dedicated carrier fee profile
+
+**Optional.** Managed carrier checkout requires a new disposable Dedicated world, verified Sailwind **1.0.2**, Steam build **27229928**, and an adapter-capable client cohort. With Economy Overhaul, use the verified **1.2.4** DLL and matching settings. The server pins exact profile bytes before play. Legacy carrier worlds do not change unless explicitly opted in.
+
+## Capture privately on a disposable offline client
+
+1. Use a disposable world in the exact game/EO build. Do not copy a production save. Use either vanilla or Economy Overhaul 1.2.4, not a combination of other mods that change carrier fees, currency, goods, weight, or item value.
+2. Create an empty, absolute reference directory outside the game and save directories. Add `--sailwind-coop-carrier-fee-reference-directory <absolute directory>` as a Steam launch option for that disposable client.
+3. Put the ordinary goods you wish to verify into a **native carrier** and open its storage UI. The capture itself does not move or create cargo, change the calendar, set item ages or change FX, pay a fee, or modify any save. It reads the stored items and compares the pure formula against the native transport price and a native withdrawal read-back at each item's current age. Separate 0-, 1-, 2- and 60-day probes call only the native currency converter with the verified withdrawal inputs; they do not simulate moving the game clock.
+4. Save the resulting `carrier-fee-<native carrier index>.json` files. The index is not the island market port ID. Only captures with the same exact FX snapshot, world observations, game binary, and EO configuration can be packed together. Use a new directory to repeat a capture; existing observations are never overwritten.
+
+The observation records contain public native prefab IDs, carrier position and currency, exact float rates, paired mass/value and amount/health, and fee evidence. They do not include player identities or wallet balances. Do not enable a shape whose mass or value can change from what was observed (for example mutable containers or custom commodities). Preserve the source observations; the pinned digest identifies the data, not its authenticity.
+
+## Pack a profile
+
+~~~powershell
+$evidence = @(Get-ChildItem -LiteralPath 'C:/reference/carriers' -Filter 'carrier-fee-*.json' | ForEach-Object FullName)
+./Tools/New-CargoCarrierFeeCatalog.ps1 -Evidence $evidence -OutputPath 'C:/reference/cargo-carrier-fees-v1.json' -ApproveDisposableReference
+~~~
+
+Place `cargo-carrier-fees-v1.json` in the fresh Dedicated world directory and set `"AuthoritativeCargoCarrierFees": true`. The server validates the evidence and pins it on first activation. A changed or missing profile fails to start the pinned mode. Do not place the profile in a production world's directory or change the file after the first activation. A matching EO profile requires the exact captured EO settings fingerprint from every joining client.
+
+## Quote scope and limits
+
+- Managed carriers only quote listed native indices (0–49), permitted currencies (the four native slots), verified nearby anchors, item shapes and declared storage ages. No quote is extrapolated outside those bounds.
+- Transport uses the observed FX rate and native midpoint-to-even rounding. Withdrawal uses the rounded transport coins, the accrued storage days after the free first day, the native value cap, then converts and rounds again. The server never trusts a client quote, price, rate, or wallet.
+- The observed reference FX rates are **frozen** for the selected profile. `FxDay` records when they were observed, not when the warehouse closes. A later live exchange rate can disagree with the fixed server quote. The storage calendar still advances.
+- The exporter bounds age to 60 days for disposable validation. An out-of-range item cannot be withdrawn through this pilot; do not activate it in a long-lived world. This is not a migration or full Economy Overhaul pricing simulation.
+
+`Tools/Test-CargoCarrierFeeContracts.ps1` verifies the installed assemblies and examines the native/EO fee and FX bindings without opening the game.

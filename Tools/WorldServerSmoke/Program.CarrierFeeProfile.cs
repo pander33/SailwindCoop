@@ -1,0 +1,100 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Text;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+
+internal static partial class Program
+{
+    private static void TestCarrierFeeProfile(string temp)
+    {
+        const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        string game = CargoPriceGridProvider.GameAssemblyDigest;
+        string folder = Path.Combine(temp, "carrier-fee-profile");
+        Directory.CreateDirectory(folder);
+        string file = Path.Combine(folder, CargoCarrierFeeCatalog.FileName);
+        // Synthetic profile, not a distributed Sailwind sample.
+        string json = @"{""Format"":1,""GameBuild"":""27229928"",""GameVersion"":""1.0.2"",
+            ""GameAssemblySha256"":""" + game + @""",""FxMode"":""Vanilla"",""FxDay"":1,""Rates"":[1.25,1,1,1],
+            ""MaximumDays"":30,""Carriers"":[{""CarrierId"":1,""Currency"":0,""X"":-43635,""Y"":2,""Z"":-44085,
+            ""Reach"":10,""TransportMultiplier"":1,""StorageMultiplier"":1,""Items"":[
+            {""Prefab"":53,""Mass"":4,""Value"":10,""Amount"":1,""Health"":100,""ObservedStoreFee"":2,
+            ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":6,""30"":12}}]}]}";
+        CargoCarrierFeeCatalog Parse(string s) => CargoCarrierFeeCatalog.Parse(Encoding.UTF8.GetBytes(s));
+        var catalog = Parse(json);
+        bool Price(bool withdraw, int days, int fee) => catalog.TryQuote(1, 53, days, withdraw, out byte currency, out int coins) &&
+            currency == 0 && coins == fee;
+        Assert(Price(false, 0, 2) && Price(true, 0, 0) && Price(true, 1, 0) && Price(true, 2, 6) &&
+            Price(true, 29, 12) && Price(true, 30, 12), "Native ToEven each time including cap, days zero and single free day");
+        Assert(!catalog.TryQuote(1, 53, -1, true, out _, out _) && !catalog.TryQuote(1, 53, 31, true, out _, out _) &&
+            !catalog.TryQuote(1, 54, 2, true, out _, out _) && !catalog.TryQuote(99, 53, 2, true, out _, out _),
+            "No extrapolated ages, unverified prefab or unknown cart");
+        var item = new ItemRecord { PrefabIndex = 53, Health = 100, Amount = 1 };
+        Assert(catalog.IsEligible(1, item), "paired static prefab/fill/condition shape");
+        item.Amount = 0.5f;
+        Assert(!catalog.IsEligible(1, item), "dynamic contents need separate proof, not another native value supplied by caller");
+        void RejectProfile(string text)
+        {
+            bool refused = false;
+            try { Parse(text); }
+            catch (InvalidDataException) { refused = true; }
+            Assert(refused, "invalid carrier profile must fail closed");
+        }
+        RejectProfile(json.Replace("27229928", "old"));
+        RejectProfile(json.Replace(@"""ObservedStoreFee"":2", @"""ObservedStoreFee"":3"));
+        RejectProfile(json.Replace(@"""30"":12", @"""30"":11"));
+        RejectProfile(json.Replace(@"""2"":6,", ""));
+        RejectProfile(json.Replace(@"""Currency"":0", @"""Currency"":4"));
+        RejectProfile(json.Replace(@"""CarrierId"":1", @"""CarrierId"":50"));
+        RejectProfile(json.Replace(@"""Reach"":10", @"""Reach"":40"));
+        string eo = json.Replace(@"""FxMode"":""Vanilla""", @"""FxMode"":""EconomyOverhaul124"",""EoAssemblySha256"":""" +
+            CargoPriceGridProvider.ReleasedEoDigest + @""",""EoSettingsSha256"":""" + settings + @""",""SmoothFx"":[1.25,1,1,1]");
+        var eoCatalog = Parse(eo);
+        const HelloExtClientFeatures features =
+            HelloExtClientFeatures.CargoStorageAge | HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
+        var hello = new HelloExtMsg { CoreFeatures = features, GameBuild = "1.0.2", CarrierGameAssembly = game };
+        Assert(catalog.MatchesClient(hello) && !eoCatalog.MatchesClient(hello), "vanilla proof cannot join EO profile");
+        hello.CarrierEoAssembly = CargoPriceGridProvider.ReleasedEoDigest;
+        hello.CarrierEoSettings = settings;
+        hello.Capabilities = new[] { new ModCapabilityEntry { Guid = CargoPriceGridProvider.EconomyOverhaulGuid,
+            Version = CargoPriceGridProvider.EconomyOverhaulVersion } };
+        Assert(eoCatalog.MatchesClient(hello) && !catalog.MatchesClient(hello), "EO proof is isolated from vanilla identity");
+        RejectProfile(eo.Replace(@"""SmoothFx"":[1.25", @"""SmoothFx"":[1.26"));
+
+        File.WriteAllText(file, json);
+        var cfg = new ServerConfig { WorldId = "carrier-fee-profile", Port = 0, ShareMods = false, UseRealStarterWorld = true,
+            AuthoritativeCargoCarrierFees = true };
+        var tx = new ModApiSmokeTransport();
+        var player = IdentityCrypto.GenerateIdentity();
+        using (var host = new WorldServerHost(folder, tx, cfg))
+        {
+            Assert(host.CargoCarrierFeesActive &&
+                Encoding.ASCII.GetString(host.Database.Sidecars[CargoCarrierFeeCatalog.PinKey]) == catalog.Digest,
+                "fee profile pinned before admitting players");
+            AuthenticateModClient(host, tx, 80, player, "Legacy", null, out bool rejected);
+            Assert(rejected, "legacy adapter cannot use a managed world");
+            AuthenticateModClient(host, tx, 81, player, "Mismatch", null, out rejected,
+                gameVersion: "1.0.2", coreFeatures: features, carrierGame: settings);
+            Assert(rejected, "wrong game proof cannot use a managed world");
+            AuthenticateModClient(host, tx, 82, player, "Managed", null, out rejected,
+                gameVersion: "1.0.2", coreFeatures: features, carrierGame: game);
+            Assert(!rejected && tx.Sent.Count(s=>s.SessionId==82 && s.Msg is HelloExtAckMsg m &&
+                (m.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees)!=0) == 2,
+                "both challenge and admission advertise the validated managed mode");
+        }
+
+        bool TryStart(ServerConfig config)
+        {
+            try { using var host = new WorldServerHost(folder, new ModApiSmokeTransport(), config); return true; }
+            catch (InvalidDataException) { return false; }
+        }
+        File.WriteAllText(file, json + " ");
+        Assert(!TryStart(cfg), "new bytes require an explicit new world, even when rates match");
+        File.WriteAllText(file, json);
+        cfg.AuthoritativeCargoCarrierFees = false;
+        Assert(!TryStart(cfg), "cannot downgrade a fee-pinned world silently");
+        cfg.AuthoritativeCargoCarrierFees = true;
+        Assert(TryStart(cfg), "exact pinned profile reopens on restart");
+    }
+}

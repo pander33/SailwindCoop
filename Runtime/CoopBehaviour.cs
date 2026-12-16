@@ -318,6 +318,7 @@ namespace SailwindCoop.Runtime
             System.Action<string> patchFault = text => Plugin.Logger.LogError("[Coop] role=initializing " + text);
             if (EconomyOverhaulCompat.Present)
                 PatchHealth.Install("Economy Overhaul", () => EconomyOverhaulCompat.Apply(_harmony), patchFault);
+                PatchHealth.Install("Carrier fee reference", () => EconomyOverhaulCompat.InstallCarrierFeeReference(_harmony), patchFault);
             if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(NpcBoatPatches.TowableBoatsGuid, out var towable) &&
                 towable?.Instance != null)
                 PatchHealth.Install("Towable Boats", () => NpcBoatPatches.ApplyTowableBoats(_harmony), patchFault);

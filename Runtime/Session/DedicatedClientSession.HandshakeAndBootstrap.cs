@@ -422,6 +422,12 @@ namespace SailwindCoop.Runtime
                     requestedMode |= HelloExtMsg.ModeFlagCargoTrade;
                 bool cargoAge = ItemPatches.CargoAgeDayPatchInstalled &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.CargoStorageAge) != 0;
+                string carrierGame = "", carrierEo = "", carrierSettings = "";
+                bool fees = cargoAge && ItemPatches.AuthoritativeCargoCarrierReady &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
+                    EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
+                var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
                 string cargoAssembly = "", cargoSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
                     EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
@@ -430,7 +436,8 @@ namespace SailwindCoop.Runtime
                 {
                     ProtocolVersion = Protocol.Version,
                     RequestedMode = requestedMode,
-                    CoreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None,
+                    CoreFeatures = coreFeatures,
+                    CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     WorldId = ack.WorldId,
                     PlayerName = _playerName,
                     Avatar = _avatar,
@@ -488,6 +495,8 @@ namespace SailwindCoop.Runtime
             SupportsVerifiedCargoCondition = (ack.ServerFlags & (uint)HelloExtServerFlags.VerifiedCargoCondition) != 0;
             SupportsCargoStorageAge = ItemPatches.CargoAgeDayPatchInstalled &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CargoStorageAge) != 0;
+            SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge && ItemPatches.AuthoritativeCargoCarrierReady &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0;
             ItemSync.Instance?.ClearAuthoritativeCargoAge();
             SupportsNativeCargoQuotes = SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.EconomyNativeQuotes124) != 0;

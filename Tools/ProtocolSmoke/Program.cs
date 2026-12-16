@@ -131,6 +131,20 @@ namespace ProtocolSmoke
                     failures.Add("Dedicated HelloExt accepted a partial core-feature footer.");
             if (MessageDirection.AcceptOnWorldServer(MsgType.CargoStorageAge, true, true))
                 failures.Add("Dedicated accepted CargoStorageAge from a client.");
+
+            hello.CoreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
+            hello.CarrierGameAssembly = new string('a',64);
+            hello.CarrierEoAssembly = new string('b',64);
+            hello.CarrierEoSettings = new string('c',64);
+            byte[] carrier = Protocol.Write(hello).CopyData();
+            var decoded = Decode(carrier);
+            if (decoded == null || decoded.CoreFeatures != hello.CoreFeatures ||
+                decoded.CarrierGameAssembly != hello.CarrierGameAssembly ||
+                decoded.CarrierEoAssembly != hello.CarrierEoAssembly || decoded.CarrierEoSettings != hello.CarrierEoSettings)
+                failures.Add("Dedicated managed carrier fingerprints failed to round-trip.");
+            for (int length = baseline.Length + 1; length < carrier.Length; length++)
+                if (Decode(carrier.Take(length).ToArray()) != null)
+                    failures.Add("Dedicated HelloExt accepted a partial carrier fingerprint extension.");
         }
 
         private static void TestCargoAgeReplica(List<string> failures)

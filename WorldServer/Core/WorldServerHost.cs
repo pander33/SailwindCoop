@@ -151,6 +151,8 @@ namespace SailwindCoop.WorldServer
                 // Reject conflicting ownership modes before opening storage or
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
+                if (!offlineMaintenanceMode && Config.AuthoritativeCargoCarrierFees)
+                    _carrierFeeCatalog = CargoCarrierFeeCatalog.Read(Path.Combine(_worldDir, CargoCarrierFeeCatalog.FileName));
                 if (!offlineMaintenanceMode && Config.RequireVerifiedSteamIdentity && steamResolver == null)
                     throw new InvalidOperationException("Verified Steam identity is required but no trusted verification provider is configured.");
                 if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
@@ -299,7 +301,9 @@ namespace SailwindCoop.WorldServer
                 LoadEphemeralWorldSidecar();
                 if (!offlineMaintenanceMode)
                 {
+                    ValidateCargoCarrierFees();
                     PrepareCargoTradeCatalog();
+                    PrepareCargoCarrierFees();
                     Economy.RecoverDiceEscrows(refundOpen: true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 }
                 if (needsCheckpointUpgrade)

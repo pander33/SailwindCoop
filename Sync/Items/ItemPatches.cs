@@ -10,6 +10,7 @@ namespace SailwindCoop.Sync
     public static class ItemPatches
     {
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
+        internal static bool AuthoritativeCargoCarrierReady { get; set; }
         private static FieldInfo _fHeldItem;
         private static FieldInfo _fOarIsRowing;
         private static FieldInfo _fPointedAtButton;

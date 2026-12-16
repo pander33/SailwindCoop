@@ -239,6 +239,7 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            if (CargoCarrierFeesActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
             if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
             if (_cargoTradeCatalog?.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
             if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
@@ -335,6 +336,14 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
+            }
+
+            if (_carrierFeeCatalog != null && !_carrierFeeCatalog.MatchesClient(hello))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "Managed carriers require the approved game assembly, mod settings and cargo fee adapter.");
+                _sessionsById.Remove(session.SessionId);
+                return;
             }
 
             if (_cargoTradeCatalog?.Credit != null && !CargoCreditSchedule.Supports(hello))
@@ -753,6 +762,8 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsHorizonVisual) _horizonVisualPeerCount++;
             session.SupportsCrestVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0;
             session.SupportsCargoStorageAge = (hello.CoreFeatures & HelloExtClientFeatures.CargoStorageAge) != 0;
+            session.SupportsAuthoritativeCargoCarrierFees = _carrierFeeCatalog?.MatchesClient(hello) == true;
+            if (session.SupportsAuthoritativeCargoCarrierFees) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
             if (session.SupportsCargoStorageAge) flags |= (uint)HelloExtServerFlags.CargoStorageAge;
             if (session.SupportsCrestVisual) flags |= (uint)HelloExtServerFlags.CrestVisualPrewarm;
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
