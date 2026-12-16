@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
             {
                 var boat = T("BoatState"); var report = T("ReportState"); var book = T("BookSnapshot");
                 if (_assembly.GetName().Version != new Version(1, 2, 4, 0) || boat == null || report == null || book == null ||
+                    Sha256File(typeof(EconomyUI).Assembly.Location) != WorldServer.CargoPriceGridProvider.GameAssemblyDigest ||
                     !TryEconomyOverhaulFingerprint(out string digest, out _) ||
                     !string.Equals(digest, WorldServer.CargoPriceGridProvider.ReleasedEoDigest, StringComparison.Ordinal)) return false;
                 State = Field("World", "State"); Ready = Field("World", "Ready"); Loading = Field("World", "Loading");
@@ -239,7 +240,7 @@ namespace SailwindCoop.Sync
         }
 
         private static bool LogicalDedicated(CoopNet net) => SessionGateway.IsDedicatedPlaying &&
-            SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature) &&
+            SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124) &&
             CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid != true;
 
         internal static bool AwaitingFleetSeed(CoopNet net) => TraderFleetReady && LogicalDedicated(net) &&
@@ -278,7 +279,8 @@ namespace SailwindCoop.Sync
                 if (SessionGateway.IsEconomyAuthority(net))
                     return !AwaitingFleetSeed(net) && MarketSync.Instance?.PauseNativeMarketProgress == false;
             }
-            else if (SessionGateway.IsP2PHost(net) || LogicalFleet.View == null) return true;
+            else if (SessionGateway.IsP2PHost(net) || SessionGateway.IsDedicatedActive ||
+                !SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature)) return true;
             try
             {
                 if (LogicalFleet.AppliedViewTo == null ||

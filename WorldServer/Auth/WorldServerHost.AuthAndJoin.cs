@@ -695,7 +695,7 @@ namespace SailwindCoop.WorldServer
                 session.EoMarketSettings = hello.EoMarketSettings;
                 flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             }
-            else capsMask &= ~ModFeatures.EoMarketContinuation124;
+            else capsMask &= ~(ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124);
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();

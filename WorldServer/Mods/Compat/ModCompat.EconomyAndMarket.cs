@@ -29,6 +29,7 @@ namespace SailwindCoop.WorldServer
         internal bool CanLeadNativeMarkets(WorldClientSession session) =>
             session != null && !CargoPriceGridActive &&
             (session.ModFeatures & ModFeatures.EoMarketContinuation124) != 0 &&
+            !_eoFleetInvalid && (!HasPairedFleet || (session.ModFeatures & EoTraderFleetMsg.Feature) == EoTraderFleetMsg.Feature) &&
             SettingsMatch(session.EoMarketSettings);
 
         private bool SettingsMatch(string settings) => EoMarketContinuation.ValidSettings(settings) &&

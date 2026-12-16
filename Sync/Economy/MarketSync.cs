@@ -36,7 +36,7 @@ namespace SailwindCoop.Sync
             (_nativeContinuationPending != null && SessionGateway.IsP2PClientOrDedicated(_net)) ||
             ((SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
              SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124) &&
-             (!EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority(_net) ||
+             (EconomyOverhaulCompat.AwaitingFleetSeed(_net) || !EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority(_net) ||
               _unappliedPorts.Count != 0));
         internal bool MirrorsVanilla => Mirrors && !EconomyOverhaulCompat.MarketsOn;
         internal bool TradeInProgress => _tradeDepth != 0;

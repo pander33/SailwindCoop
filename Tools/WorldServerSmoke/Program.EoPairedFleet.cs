@@ -9,6 +9,7 @@ internal static partial class Program
 {
     private static void TestEoPairedFleet(string root)
     {
+        string digest = new string('a', 64);
         const ModFeatures shared = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul;
         const ModFeatures native = shared | ModFeatures.EoMarketContinuation124 | ModFeatures.EoTraderFleet124;
         var cfg = new ServerConfig { WorldId = "eo-paired-fleet", Port = 0, ShareMods = false, UseRealStarterWorld = false };
@@ -16,9 +17,9 @@ internal static partial class Program
         string world = Path.Combine(root, "eo-paired-fleet");
         var transport = new ModApiSmokeTransport();
         var old = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 51, NetId = 2,
-            BubbleId = 1, BubbleEpoch = 5, ModFeatures = native };
+            BubbleId = 1, BubbleEpoch = 5, EoMarketSettings = digest, ModFeatures = native };
         var next = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 52, NetId = 3,
-            BubbleId = 2, BubbleEpoch = 2, ModFeatures = native };
+            BubbleId = 2, BubbleEpoch = 2, EoMarketSettings = digest, ModFeatures = native };
         var legacy = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 53, NetId = 4,
             BubbleId = 3, BubbleEpoch = 4, ModFeatures = shared };
         var peers = new[] { old, next, legacy };
@@ -34,7 +35,7 @@ internal static partial class Program
             Events = new[] { new MarketEvent { Id = id, Demand = 0, Producer = 1, Good = 1, StartDay = day, Amount = 2f, Added = 1f } },
             NativeContinuation = new EoMarketContinuation
             {
-                NextEventId = id + 2, PickedGoods = new[] { 1, 4 }, PickedPorts = new[] { 0, 1 },
+                SettingsSha256 = digest, NextEventId = id + 2, PickedGoods = new[] { 1, 4 }, PickedPorts = new[] { 0, 1 },
                 Heard = new[] { id - 1, id }, NpcPressure = new[] { 0d, day + .125d, -6d, 0d },
                 Clocks = new[] { new EoMarketContinuation.Clock { Port = 0, Production = day + .25d,
                     Warehouse = day + .5d, Pending = 2, Slot = 1, Blocked = true } },
