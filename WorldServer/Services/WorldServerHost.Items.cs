@@ -582,6 +582,7 @@ namespace SailwindCoop.WorldServer
             if (dso.Kind != (byte)NetObjKind.Item || dso.InstanceId <= 0)
                 return true;
             uint iid = unchecked((uint)dso.InstanceId);
+            if (_cargoTradeCatalog?.Credit != null && Economy.IsCargoCreditCollateral(iid)) return false;
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
             {
                 if (!IsItemInBubbleScope(rec, stateBubble))

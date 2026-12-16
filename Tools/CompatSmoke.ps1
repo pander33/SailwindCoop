@@ -85,7 +85,7 @@ namespace SailwindCoop.Net {
 }
 namespace SailwindCoop.Sync {
  public static class SessionGateway {
-  public static bool SupportsTradeBookQuotes, IsDedicatedPlaying;
+  public static bool SupportsTradeBookQuotes, IsDedicatedPlaying, AtomicCargoCredit;
   public static bool DedicatedEconomyAuthority;
   public static bool IsDedicatedCatchingUp => false;
   public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
@@ -126,7 +126,7 @@ namespace SailwindCoop.Sync {
    internal CargoTradeStub CargoTrade;
   }
   internal sealed class CargoTradeStub {
-   internal void Select(EconomyUI ui, bool buy, bool economyOverhaul) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
+   internal void Select(EconomyUI ui, bool buy, bool economyOverhaul, bool borrow = false) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
   }
  }
  public static class ItemOwnership {
@@ -581,6 +581,19 @@ public static class CompatChecks {
  Check(net.Sent.Count==0, "a reconnect cannot re-register restored stale native debt");
  finance.Clear();
  net.HostModFeatures &= ~ModFeatures.DedicatedFinancedCargo124;
+ SessionGateway.AtomicCargoCredit=true;
+ finance=new FinancedCargoSync(net);
+ net.Sent.Clear();
+ nativeRow.loan=true;
+ Check(finance.Blocks(item), "atomic collateral is protected until the first server view");
+ finance.Receive(new FinancedCargoMsg{Enabled=true,InstanceIds=new[]{99}});
+ finance.Tick(true);
+ Check(finance.Blocks(item) && net.Sent.Count==0 && nativeRow.loan,
+    "atomic collateral view blocks even the current leader and never mutates native loans");
+ finance.Receive(new FinancedCargoMsg{Enabled=true,InstanceIds=Array.Empty<int>()});
+ Check(!finance.Blocks(item), "server settlement removes atomic collateral guard");
+ finance.Clear();
+ SessionGateway.AtomicCargoCredit=false;
  var shelfReplay=new ShelfPurchaseReplay();
  var shelfPos=new Vector3{x=12,y=2,z=20};
  shelfReplay.Record(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=45000},10f);

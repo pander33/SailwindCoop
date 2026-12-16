@@ -509,6 +509,8 @@ namespace SailwindCoop.WorldServer
                         normalizedList.RemoveAll(entry => explicitlyRequired?.Contains(entry.Guid) != true &&
                             IsKnownOptionalInventory(entry, hello.ClientModApis));
                         _pinnedCaps = CloneCapabilities(normalizedList);
+                        if (!CargoCreditActive)
+                            foreach (var cap in _pinnedCaps) cap.FeatureFlags &= ~(ulong)ModFeatures.AtomicCargoCredit124;
                         _hasPinnedCaps = true;
                         SavePinnedCapabilities();
                     }
@@ -586,7 +588,7 @@ namespace SailwindCoop.WorldServer
                     StringComparison.OrdinalIgnoreCase);
                 ulong allowedExtras = 0;
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
-                    allowedExtras |= (ulong)ModFeatures.DedicatedFinancedCargo124;
+                    allowedExtras |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.AtomicCargoCredit124);
                 if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
                     allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
                 if ((c.FeatureFlags & p.FeatureFlags) != p.FeatureFlags ||

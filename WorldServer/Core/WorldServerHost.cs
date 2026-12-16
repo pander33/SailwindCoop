@@ -323,8 +323,9 @@ namespace SailwindCoop.WorldServer
                 }
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config)
-                { CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null };
+                { CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null, CargoCreditActive = _cargoTradeCatalog?.Credit != null };
                 if (Config.OwnerBoundFinancedCargo) Economy.CollateralLocked = ModCompat.IsLoanLocked;
+                else if (_cargoTradeCatalog?.Credit != null) Economy.CollateralLocked = Economy.IsCargoCreditCollateral;
                 if (!offlineMaintenanceMode && Config.AddSignalFlaresConsumablesToWorld && ModCompat.ApplySignalFlaresConsumablesMigration())
                 {
                     if (WriteAndPruneCheckpoint(adminBaseline: true) == null)

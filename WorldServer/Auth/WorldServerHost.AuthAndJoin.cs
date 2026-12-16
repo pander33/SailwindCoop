@@ -240,6 +240,7 @@ namespace SailwindCoop.WorldServer
 
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
             if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
+            if (_cargoTradeCatalog?.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
             if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
             flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm);
 
@@ -331,6 +332,14 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
+            }
+
+            if (_cargoTradeCatalog?.Credit != null && !CargoCreditSchedule.Supports(hello))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This world requires the Economy Overhaul atomic cargo credit adapter.");
+                _sessionsById.Remove(session.SessionId);
+                return;
             }
 
             if (_cargoTradeCatalog?.PriceGrid != null && !_cargoTradeCatalog.PriceGrid.Matches(hello))
@@ -602,6 +611,7 @@ namespace SailwindCoop.WorldServer
                     }
                     flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
                 }
+                if (_cargoTradeCatalog.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
                 flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
             }
 
@@ -1324,6 +1334,7 @@ namespace SailwindCoop.WorldServer
             }
 
             ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId, session.PlayerId);
+            if (_cargoTradeCatalog?.Credit != null) SendCargoReply(session, CargoCreditView());
             if (ModApi != null)
             {
                 double joinElapsedHours = 0.0;

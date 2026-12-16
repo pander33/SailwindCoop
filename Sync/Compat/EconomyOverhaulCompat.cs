@@ -24,7 +24,9 @@ namespace SailwindCoop.Sync
     {
         internal const string Guid = "DogEggz.EconomyOverhaul";
         private const string HostOnlyText = "In co-op, loans and ship rentals are the host's.";
-        private const string FinancedText = "In co-op, financed cargo can only be used by the host.";
+        private static string FinancedText => SessionGateway.AtomicCargoCredit ?
+            "Financed cargo must be settled at its original warehouse." :
+            "In co-op, financed cargo can only be used by the host.";
         private const string OfficeText = "In co-op, trade offices are the host's.";
         private const string UninstallText = "In co-op, only the host can prepare to uninstall.";
 
@@ -449,9 +451,10 @@ namespace SailwindCoop.Sync
                     __args[1] is Enum action && __args[2] is int count && count == 1)
                 {
                     int pilotAction = Convert.ToInt32(action);
-                    if (pilotAction == 0 || pilotAction == TradeSell)
+                    bool borrow = pilotAction == TradeLoan && SessionGateway.AtomicCargoCredit;
+                    if (pilotAction == 0 || pilotAction == TradeSell || borrow)
                     {
-                        coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction == 0, economyOverhaul: true);
+                        coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction != TradeSell, economyOverhaul: true, borrow: borrow);
                         return false;
                     }
                 }

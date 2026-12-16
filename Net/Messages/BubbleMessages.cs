@@ -124,6 +124,7 @@ namespace SailwindCoop.Net
         WorldContent = 1u << 7,
         CargoPriceGrid = 1u << 8,
         VerifiedCargoCondition = 1u << 9,
+        AtomicCargoCredit = 1u << 14,
     }
 
     public sealed class HelloExtMsg : INetMessage

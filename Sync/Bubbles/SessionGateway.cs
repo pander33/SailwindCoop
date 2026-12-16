@@ -27,6 +27,7 @@ namespace SailwindCoop.Sync
         }
 
         public static bool IsDedicatedPlaying => CoopBehaviour.Instance?.IsDedicatedPlaying == true;
+        internal static bool AtomicCargoCredit => CoopBehaviour.Instance?.Dedicated?.SupportsAtomicCargoCredit == true;
 
         public static bool IsConnected(CoopNet net) =>
             (net != null && net.State == LinkState.Connected) || IsDedicatedPlaying;

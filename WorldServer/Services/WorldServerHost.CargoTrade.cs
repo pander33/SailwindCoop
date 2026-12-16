@@ -11,6 +11,8 @@ namespace SailwindCoop.WorldServer
         private CargoTradeCatalog _cargoTradeCatalog;
         internal bool CargoTradeActive => _cargoTradeCatalog != null;
 
+        private FinancedCargoMsg CargoCreditView() => new FinancedCargoMsg { Enabled = true, InstanceIds = Economy.CargoCreditCollateral() };
+
         private void PrepareCargoTradeCatalog()
         {
             Database.Sidecars.TryGetValue(CargoTradeCatalog.PinKey, out var pinned);
@@ -68,6 +70,13 @@ namespace SailwindCoop.WorldServer
                     if (applied)
                     {
                         BroadcastWalletStateToCrew(sender.PlayerId);
+                        if (receipt.ChangedCredit)
+                        {
+                            var view = CargoCreditView();
+                            foreach (var peer in _sessionsByNetId.Values)
+                                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                                    SendCargoReply(peer, view);
+                        }
                         foreach (var id in receipt.GrantedIds)
                             if (Database.Items.TryGetValue(id, out var item))
                                 PublishScopedPluginItemSpawn(item, null, BuildDirectItemSpawnMsg(item, null));

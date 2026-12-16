@@ -13,6 +13,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class ServerModCompatCoordinator
     {
         internal bool CargoPriceGridActive { get; set; }
+        internal bool CargoCreditActive { get; set; }
         internal byte[] EconomyAuthorityPayload(bool authority, ModFeatures features)
         {
             const ModFeatures required = ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul;

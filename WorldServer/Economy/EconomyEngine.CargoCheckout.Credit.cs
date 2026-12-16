@@ -1,0 +1,141 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class EconomyEngine
+    {
+        private const byte CreditCheckoutFactsVersion = 3;
+        private const string CreditLedgerKey = "cargo.v1.credit";
+        // Same ceiling as the registered price-grid entities.
+        private const int CreditRowBytes = 33;
+        private byte[] _creditCacheBlob;
+        private SortedDictionary<uint, CargoCreditDebt> _creditCache;
+
+        private sealed class CargoCreditDebt
+        {
+            public Guid Owner;
+            public uint ItemId;
+            public int Port, Principal, Interest;
+            public byte Currency;
+            public int Due => checked(Principal + Interest);
+        }
+
+        private SortedDictionary<uint, CargoCreditDebt> ReadCreditLedger()
+        {
+            if (!_db.Sidecars.TryGetValue(CreditLedgerKey, out byte[] bytes))
+            {
+                if (_creditCacheBlob != null) _creditCache = null;
+                _creditCacheBlob = null;
+                return _creditCache ?? (_creditCache = new SortedDictionary<uint, CargoCreditDebt>());
+            }
+            if (ReferenceEquals(bytes, _creditCacheBlob) && _creditCache != null) return _creditCache;
+            var result = new SortedDictionary<uint, CargoCreditDebt>();
+            if (bytes == null || bytes.Length % CreditRowBytes != 0 || bytes.Length / CreditRowBytes > PriceGridCargoLimit)
+                throw new InvalidDataException("Invalid authoritative cargo credit ledger.");
+            using var reader = new BinaryReader(new MemoryStream(bytes, false));
+            while (reader.BaseStream.Position < reader.BaseStream.Length)
+            {
+                var debt = new CargoCreditDebt { ItemId = reader.ReadUInt32(), Owner = new Guid(reader.ReadBytes(16)),
+                    Port = reader.ReadInt32(), Principal = reader.ReadInt32(), Interest = reader.ReadInt32(),
+                    Currency = reader.ReadByte() };
+                if (debt.ItemId == 0 || debt.ItemId > int.MaxValue || debt.Owner == Guid.Empty || debt.Port < 0 ||
+                    debt.Principal <= 0 || debt.Interest < 0 || debt.Principal > int.MaxValue - debt.Interest ||
+                    debt.Currency > 2 || result.ContainsKey(debt.ItemId))
+                    throw new InvalidDataException("Invalid authoritative cargo credit row.");
+                result.Add(debt.ItemId, debt);
+            }
+            _creditCacheBlob = bytes;
+            return _creditCache = result;
+        }
+
+        private static byte[] EncodeCreditLedger(SortedDictionary<uint, CargoCreditDebt> rows) =>
+            EncodeFacts(w =>
+            {
+                foreach (var row in rows.Values)
+                {
+                    w.Write(row.ItemId); w.Write(row.Owner.ToByteArray()); w.Write(row.Port);
+                    w.Write(row.Principal); w.Write(row.Interest); w.Write(row.Currency);
+                }
+            });
+
+        internal bool IsCargoCreditCollateral(uint itemId)
+        {
+            lock (_txLock) return ReadCreditLedger().ContainsKey(itemId);
+        }
+
+        internal int[] CargoCreditCollateral()
+        {
+            lock (_txLock)
+            {
+                var rows = ReadCreditLedger();
+                var result = new int[rows.Count];
+                int index = 0;
+                foreach (uint itemId in rows.Keys) result[index++] = (int)itemId;
+                return result;
+            }
+        }
+
+        private static bool TryBorrow(CargoTradeCatalog catalog, CargoPlan plan, PlayerRecord player,
+            SortedDictionary<uint, CargoCreditDebt> loans, int price, out string detail)
+        {
+            detail = "No verified credit offer for this player and warehouse.";
+            if (catalog.Credit == null || !catalog.Credit.Ports.TryGetValue(plan.Port.Id, out var profile) ||
+                plan.TreasuryId != Guid.Empty || player.Reputation == null || player.Reputation.Length <= plan.Port.Currency)
+                return false;
+            int points = player.Reputation[plan.Port.Currency];
+            if (points < profile.MinPoints || points > profile.MaxPoints) return false;
+
+            double available = profile.CreditUnits;
+            double lenderRate = catalog.Rates[plan.Port.Currency];
+            foreach (var existing in loans.Values)
+                if (existing.Owner == player.PlayerId && existing.Currency == plan.Port.Currency)
+                    available -= existing.Principal / lenderRate;
+            int principal = (int)Math.Min(price, Math.Max(0.0, Math.Floor(available * lenderRate)));
+            long interest = (long)Math.Ceiling(principal * profile.Interest - 1e-8);
+            if (principal <= 0 || interest < 0 || principal + interest > int.MaxValue)
+            {
+                detail = "No verified remaining cargo credit.";
+                return false;
+            }
+            plan.NewPrincipal = principal;
+            plan.NewInterest = (int)interest;
+            plan.FinanceDetail = "Borrow " + principal + "; total repayment " + (principal + interest) + " local coins.";
+            return true;
+        }
+
+        // Replay the exact committed change, not the current provider inputs or
+        // reputation. Apply wallet, collateral and receipt in the same WAL operation.
+        private byte[] CreditAfterCheckout(Guid actor, Guid treasury, byte currency, int port,
+            IReadOnlyList<ItemRecord> sold, IReadOnlyList<ItemRecord> granted, int principal, int interest, bool creditFacts)
+        {
+            var current = ReadCreditLedger();
+            var rows = creditFacts ? new SortedDictionary<uint, CargoCreditDebt>(current) : current;
+            bool changed = false;
+            foreach (var item in sold)
+            {
+                if (!rows.TryGetValue(item.ItemId, out var loan)) continue;
+                if (!creditFacts || principal != 0 || loan.Owner != actor || treasury != Guid.Empty ||
+                    loan.Currency != currency || loan.Port != port || sold.Count != 1 || granted.Count != 0)
+                    throw new InvalidDataException("Invalid cargo collateral settlement.");
+                rows.Remove(item.ItemId);
+                changed = true;
+            }
+            if (principal != 0 || interest != 0)
+            {
+                if (!creditFacts || treasury != Guid.Empty || currency > 2 || sold.Count != 0 || granted.Count != 1 ||
+                    principal <= 0 || interest < 0 || principal > int.MaxValue - interest || rows.Count >= PriceGridCargoLimit ||
+                    rows.ContainsKey(granted[0].ItemId))
+                    throw new InvalidDataException("Invalid cargo credit grant.");
+                uint id = granted[0].ItemId;
+                rows.Add(id, new CargoCreditDebt { ItemId = id, Owner = actor, Currency = currency, Port = port,
+                    Principal = principal, Interest = interest });
+                changed = true;
+            }
+            if (creditFacts && !changed) throw new InvalidDataException("Cargo credit facts had no loan change.");
+            return changed ? EncodeCreditLedger(rows) : null;
+        }
+    }
+}

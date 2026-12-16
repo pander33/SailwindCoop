@@ -153,6 +153,11 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul) || item == null) return false;
+            if (SessionGateway.AtomicCargoCredit)
+            {
+                var collateral = item.GetComponent<SaveablePrefab>();
+                return !_received || (collateral != null && _ids.Contains(collateral.instanceId));
+            }
             if (OwnerBound)
             {
                 var prefab = item.GetComponent<SaveablePrefab>();
@@ -174,7 +179,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(bool force = false)
         {
-            if (!SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present ||
+            if (SessionGateway.AtomicCargoCredit || !SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present ||
                 !GameState.playing || GameState.currentlyLoading) return;
             if (!force && Time.unscaledTime < _scanAt) return;
             _scanAt = Time.unscaledTime + .25f;
@@ -231,6 +236,13 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul)) return;
+            if (SessionGateway.AtomicCargoCredit)
+            {
+                if (msg.Revision != 0 || !msg.Enabled) return;
+                _received = _enabled = true;
+                _ids.Clear(); _ids.UnionWith(msg.InstanceIds);
+                return;
+            }
             if (msg.Revision != 0) { ReceiveLoanView(msg); return; }
             if (OwnerBound || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net))) return;
             _received = true; _enabled = msg.Enabled;

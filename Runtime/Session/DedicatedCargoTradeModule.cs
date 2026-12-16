@@ -89,7 +89,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal void Select(EconomyUI ui, bool buy, bool economyOverhaul = false)
+        internal void Select(EconomyUI ui, bool buy, bool economyOverhaul = false, bool borrow = false)
         {
             if (!CanTradeNow() || !EnsureIntent())
             {
@@ -108,6 +108,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
+            input.Borrow = borrow;
             float now = Time.unscaledTime;
             if (now < _expires && _ui == ui && _selectedGood == ui.currentSelectedGood && _buy == buy && _economyOverhaul == economyOverhaul && SameSelection(input, _input))
             {
@@ -131,7 +132,7 @@ namespace SailwindCoop.Runtime
                 AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error);
 
         private static bool SameSelection(CargoTradeQuoteRequestMsg a, CargoTradeQuoteRequestMsg b) =>
-            b != null && a.PortId == b.PortId && a.Currency == b.Currency &&
+            b != null && a.PortId == b.PortId && a.Currency == b.Currency && a.Borrow == b.Borrow &&
             a.Buys.SequenceEqual(b.Buys) && a.Sales.SequenceEqual(b.Sales);
 
         private void ReceiveQuote(CargoTradeQuoteMsg msg)
@@ -139,19 +140,20 @@ namespace SailwindCoop.Runtime
             if (!EnsureIntent() || _intent.Pending || _input == null || _input.RequestId != msg.RequestId ||
                 Time.unscaledTime >= _expires) return;
             if (msg.Code != CargoTxCode.Ok || msg.QuoteId == Guid.Empty ||
-                (_buy ? msg.NetCost < 0 : msg.NetCost > 0))
+                (_buy ? msg.NetCost < 0 : msg.NetCost > 0 && !_session.SupportsAtomicCargoCredit))
             {
                 ClearQuote();
                 AuthoritativeCargoTradePatches.Notify("Trade unavailable: " + msg.Detail);
                 return;
             }
             // No background confirmations after closing the book or changing selection.
-            if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, out var current, out var price, out _) ||
-                !SameSelection(current, _input))
+            if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, out var current, out var price, out _))
             {
                 ClearQuote();
                 return;
             }
+            current.Borrow = _input.Borrow;
+            if (!SameSelection(current, _input)) { ClearQuote(); return; }
             if (_economyOverhaul && (_ui.currentSelectedGood != _selectedGood ||
                 (_book.Port == _input.PortId && msg.PortRevision < _book.Revision)))
             {
@@ -164,8 +166,8 @@ namespace SailwindCoop.Runtime
             // require explicit acknowledgement of the exact pilot server amount.
             if (!_economyOverhaul && msg.NetCost == _shownCost && msg.NetCost == price) Commit();
             else AuthoritativeCargoTradePatches.Notify(
-                (_buy ? "Server price: " : "Server payout: ") + Math.Abs((long)msg.NetCost) +
-                " local coins. Press the same trade button again to confirm.");
+                (msg.NetCost >= 0 ? "Pay " : "Receive ") + Math.Abs((long)msg.NetCost) + " local coins. " +
+                (string.IsNullOrEmpty(msg.Detail) ? "" : msg.Detail + " ") + "Press the same trade button again to confirm.");
         }
 
         private void Commit()
@@ -244,7 +246,7 @@ namespace SailwindCoop.Runtime
             _nextQuery = now + (_book.Loaded ? 10f : 2f);
         }
 
-        internal void RenderPilotBook(EconomyUI ui, EconomyUIButton buy, EconomyUIButton sell, string selectionError, TextMesh amounts, Material[] materials)
+        internal void RenderPilotBook(EconomyUI ui, EconomyUIButton buy, EconomyUIButton sell, string selectionError, TextMesh amounts, Material[] materials, GoPointerButton loan, TextMesh loanText)
         {
             var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
             if (market == null || buy == null || sell == null) return;
@@ -272,7 +274,7 @@ namespace SailwindCoop.Runtime
                 // MarketSnapshot only carries float buy prices. Never use a rounded
                 // float as a confirmation or substitute a local sale estimate.
                 if (!active) label += loaded && ready ? " unavailable" : " ...";
-                else if (quoted && _buy == buying) label = "Confirm (" + Math.Abs((long)_quote.NetCost) + ")";
+                else if (quoted && !_input.Borrow && _buy == buying) label = "Confirm (" + Math.Abs((long)_quote.NetCost) + ")";
                 else if (buying && row.CurrentPrice < 16777216f) label += " (" + (int)row.CurrentPrice + ")";
                 else label += " (quote)";
                 button.unclickable = !active;
@@ -282,6 +284,15 @@ namespace SailwindCoop.Runtime
             }
             UpdateButton(buy, true);
             UpdateButton(sell, false);
+            bool lend = _session.SupportsAtomicCargoCredit && allowed && row.CurrentPrice != MarketGoodsDto.UnavailablePrice;
+            bool confirmLoan = lend && quoted && _input.Borrow;
+            if (loan != null)
+            {
+                loan.unclickable = !lend;
+                loan.description = !lend ? "Loan unavailable." : confirmLoan ? _quote.Detail : "Request a cargo credit quote.";
+            }
+            if (loanText != null)
+                loanText.text = !lend ? "Loan unavailable" : confirmLoan ? "Confirm (" + _quote.NetCost + ")" : "Loan (quote)";
         }
 
         public override void OnFrameTick(float dt)

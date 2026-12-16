@@ -23,6 +23,9 @@ namespace SailwindCoop.WorldServer
             public CargoTradeCatalog.Port Port;
             public Guid TreasuryId;
             public int WalletAtQuote, WalletAfter, NetCost;
+            public int NewPrincipal, NewInterest, Repaid;
+            public bool ChangesCredit => NewPrincipal > 0 || Repaid > 0;
+            public string FinanceDetail = "";
             public uint Revision;
             public Dictionary<int, float> Stock = new Dictionary<int, float>();
             public List<CargoTradeCatalog.Good> Buys = new List<CargoTradeCatalog.Good>();
@@ -60,7 +63,7 @@ namespace SailwindCoop.WorldServer
                 _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId,
                     CatalogDigest = catalog.Digest, Expiration = now + CargoQuoteLifetimeMs };
                 return new CargoTradeQuoteMsg { RequestId = request.RequestId, QuoteId = quoteId,
-                    Code = CargoTxCode.Ok, NetCost = plan.NetCost, PortRevision = plan.Revision };
+                    Code = CargoTxCode.Ok, NetCost = plan.NetCost, PortRevision = plan.Revision, Detail = plan.FinanceDetail };
             }
         }
 
@@ -104,7 +107,8 @@ namespace SailwindCoop.WorldServer
                 if (!TryPlanCargo(catalog, actor, position, quote.Plan.Request, out var plan, out var code, out var detail))
                     return Fail(code, detail);
                 if (plan.Revision != quote.Plan.Revision || plan.NetCost != quote.Plan.NetCost ||
-                    plan.TreasuryId != quote.Plan.TreasuryId || plan.WalletAtQuote != quote.Plan.WalletAtQuote)
+                    plan.TreasuryId != quote.Plan.TreasuryId || plan.WalletAtQuote != quote.Plan.WalletAtQuote ||
+                    plan.NewPrincipal != quote.Plan.NewPrincipal || plan.NewInterest != quote.Plan.NewInterest || plan.Repaid != quote.Plan.Repaid)
                     return Fail(CargoTxCode.StaleQuote, "The market or wallet changed; request a new quote.");
                 var sold = new List<ItemRecord>(plan.Sales.Count);
                 foreach (var original in plan.Sales)
@@ -153,7 +157,7 @@ namespace SailwindCoop.WorldServer
                 var result = new CargoTradeReceiptMsg { RequestId = commit.RequestId,
                     WorldEpoch = _db.WorldEpoch, Code = CargoTxCode.Ok,
                     OperationId = Math.Max(_db.LastOperationId, _wal.LastOperationId) + 1,
-                    PortRevision = plan.Revision + 1, NetCost = plan.NetCost,
+                    PortRevision = plan.Revision + 1, NetCost = plan.NetCost, Detail = plan.FinanceDetail, ChangedCredit = plan.ChangesCredit,
                     GrantedIds = granted.ConvertAll(i => i.ItemId).ToArray(),
                     SoldIds = sold.ConvertAll(i => i.ItemId).ToArray() };
                 byte[] receiptBody = EncodeCargoReceipt(result);
@@ -169,7 +173,7 @@ namespace SailwindCoop.WorldServer
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(CargoCheckoutWalTag);
-                    w.Write(catalog.PriceGrid != null ? PriceGridCheckoutFactsVersion : CargoCheckoutFactsVersion);
+                    w.Write(plan.ChangesCredit ? CreditCheckoutFactsVersion : catalog.PriceGrid != null ? PriceGridCheckoutFactsVersion : CargoCheckoutFactsVersion);
                     w.Write(commit.QuoteId.ToByteArray());
                     w.Write(plan.TreasuryId.ToByteArray());
                     w.Write(plan.WalletAfter); w.Write(plan.Port.Currency); w.Write(plan.Port.Id);
@@ -177,10 +181,12 @@ namespace SailwindCoop.WorldServer
                     w.Write(stock.Length); w.Write(stock);
                     w.Write((byte)sold.Count); foreach (var item in sold) WorldDatabase.WriteItem(w, item, 7);
                     w.Write((byte)granted.Count); foreach (var item in granted) WorldDatabase.WriteItem(w, item, 7);
+                    if (plan.ChangesCredit) { w.Write(plan.NewPrincipal); w.Write(plan.NewInterest); }
                 });
                 var committed = CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody,
                     op => ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
-                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null));
+                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
+                        plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit));
                 applied = true;
                 portId = plan.Port.Id;
                 portPosition = plan.Port.Anchor;
@@ -215,6 +221,10 @@ namespace SailwindCoop.WorldServer
 
             bool grid = catalog.PriceGrid != null;
             var paidCargo = grid ? ReadPriceGridCargo() : null;
+            var loans = ReadCreditLedger();
+            if (request.Borrow && (!grid || catalog.Credit == null || request.Buys.Length != 1 || request.Sales.Length != 0 ||
+                request.Buys[0].Quantity != 1 || loans.Count >= PriceGridCargoLimit))
+            { detail = "Cargo credit is unavailable for this request."; return false; }
             if (grid) PruneRetiredPriceGridCargo(paidCargo);
             if (grid && (request.Sales.Length + request.Buys.Length != 1 ||
                 (request.Buys.Length != 0 && request.Buys[0].Quantity != 1)))
@@ -227,8 +237,12 @@ namespace SailwindCoop.WorldServer
             var seen = new HashSet<uint>();
             foreach (var line in request.Sales)
             {
+                loans.TryGetValue(line.ItemId, out var credit);
                 if (grid && !paidCargo.Contains(line.ItemId))
-                { detail = "Only cargo bought outright in this pilot can be sold here."; return false; }
+                { detail = "Only cargo acquired in this pilot can be sold here."; return false; }
+                if (credit != null && (catalog.Credit == null || credit.Port != port.Id || credit.Currency != port.Currency ||
+                    credit.Owner != actor || result.TreasuryId != Guid.Empty || request.Buys.Length != 0 || request.Sales.Length != 1))
+                { detail = "Only the borrower can settle this cargo credit at its originating warehouse."; return false; }
                 if (!seen.Add(line.ItemId) || !_db.Items.TryGetValue(line.ItemId, out var item) ||
                     item.ItemId == 0 || item.ItemId > int.MaxValue || line.Revision != item.ItemRevision ||
                     !item.IsSold || item.MissionIndex >= 0 || item.Placement != ItemPlacementKind.WorldShore ||
@@ -240,7 +254,7 @@ namespace SailwindCoop.WorldServer
                     !port.TryGoodForPrefab(item.PrefabIndex, out var good) ||
                     !CargoTradeCatalog.IsFinite(item.Amount) || !CargoTradeCatalog.IsFinite(item.Health) ||
                     item.Amount < good.MinAmount || item.Health < good.MinHealth ||
-                    !CanSellCargo(player, item))
+                    !(credit == null ? CanSellCargo(player, item) : ItemAccessPolicyEngine.CanSellCargo(_db, OwnershipPolicy, player, item)))
                 { detail = "Cargo changed, is incomplete or cannot be sold at this warehouse."; return false; }
                 if (grid)
                 {
@@ -256,6 +270,12 @@ namespace SailwindCoop.WorldServer
                 float next = state[good.Id] + 1f;
                 if (!port.TryPrice(good, grid ? state[good.Id] : next, buy: false, out int price))
                 { detail = "This item cannot be priced at the current stock."; return false; }
+                if (credit != null)
+                {
+                    result.Repaid = credit.Due;
+                    net += credit.Due;
+                    result.FinanceDetail = "Repays cargo credit of " + credit.Due + " local coins.";
+                }
                 state[good.Id] = next; net -= price; result.Sales.Add(item);
             }
             foreach (var line in request.Buys)
@@ -268,6 +288,11 @@ namespace SailwindCoop.WorldServer
                     float supply = state[good.Id];
                     if (supply < good.PurchaseLimit || !port.TryPrice(good, supply, buy: true, out int price))
                     { detail = "The market cannot supply the entire basket."; return false; }
+                    if (request.Borrow)
+                    {
+                        if (!TryBorrow(catalog, result, player, loans, price, out detail)) return false;
+                        net -= result.NewPrincipal;
+                    }
                     state[good.Id] = supply - 1f; net += price; result.Buys.Add(good);
                 }
             }
@@ -371,10 +396,12 @@ namespace SailwindCoop.WorldServer
 
         private void ApplyCargoCheckout(Guid actor, ulong op, Guid quote, Guid treasury, byte currency, int port,
             int after, byte[] stock, List<ItemRecord> sold, List<ItemRecord> granted,
-            CargoTradeReceiptMsg receipt, byte[] receiptBody, bool priceGrid)
+            CargoTradeReceiptMsg receipt, byte[] receiptBody, bool priceGrid,
+            int principal, int interest, bool creditFacts)
         {
             if (receipt.OperationId != op || receipt.WorldEpoch != _db.WorldEpoch)
                 throw new InvalidDataException("Cargo receipt does not match the world transaction.");
+            byte[] updatedLoans = CreditAfterCheckout(actor, treasury, currency, port, sold, granted, principal, interest, creditFacts);
             var wallet = treasury == Guid.Empty ? _db.Players[actor].Currencies : _db.Crews[treasury].Treasury;
             string shard = CargoShardKey(receipt.RequestId);
             _db.Sidecars.TryGetValue(shard, out var old);
@@ -398,6 +425,7 @@ namespace SailwindCoop.WorldServer
                 var sorted = new List<uint>(paid); sorted.Sort();
                 _db.Sidecars[PriceGridCargoIndex] = EncodeFacts(w => { foreach (uint id in sorted) w.Write(id); });
             }
+            if (updatedLoans != null) _db.Sidecars[CreditLedgerKey] = updatedLoans;
             wallet[currency] = after;
             foreach (var item in sold) _db.Items[item.ItemId] = item;
             foreach (var item in granted)
@@ -431,7 +459,7 @@ namespace SailwindCoop.WorldServer
         private void ReplayCargoCheckout(BinaryReader r, WalRecord entry)
         {
             byte version = r.ReadByte();
-            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || (version != CargoCheckoutFactsVersion && version != PriceGridCheckoutFactsVersion))
+            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || (version != CargoCheckoutFactsVersion && version != PriceGridCheckoutFactsVersion && version != CreditCheckoutFactsVersion))
                 throw new InvalidDataException("Unsupported cargo checkout WAL record.");
             Guid quote = new Guid(r.ReadBytes(16)), treasury = new Guid(r.ReadBytes(16));
             int after = r.ReadInt32(); byte currency = r.ReadByte(); int port = r.ReadInt32();
@@ -450,6 +478,10 @@ namespace SailwindCoop.WorldServer
                 return items;
             }
             var sold = ReadItems(); var granted = ReadItems();
+            bool credit = version == CreditCheckoutFactsVersion;
+            int principal = credit ? r.ReadInt32() : 0, interest = credit ? r.ReadInt32() : 0;
+            if (intent.Borrow != (credit && principal > 0) || (credit && after < 0))
+                throw new InvalidDataException("Invalid cargo credit intent.");
             var receipt = new CargoTradeReceiptMsg(); receipt.Deserialize(new NetDataReader(entry.Receipt));
             if (r.BaseStream.Position != r.BaseStream.Length || quote == Guid.Empty ||
                 intent.RequestId != entry.ClientRequestGuid || receipt.RequestId != entry.ClientRequestGuid ||
@@ -463,7 +495,7 @@ namespace SailwindCoop.WorldServer
                 if (granted[i].ItemId != receipt.GrantedIds[i] || granted[i].Placement != ItemPlacementKind.WorldShore)
                     throw new InvalidDataException("Invalid granted cargo record.");
             ApplyCargoCheckout(entry.PlayerId, entry.OperationId, quote, treasury, currency, port,
-                after, stock, sold, granted, receipt, entry.Receipt, version == PriceGridCheckoutFactsVersion);
+                after, stock, sold, granted, receipt, entry.Receipt, version != CargoCheckoutFactsVersion, principal, interest, credit);
         }
     }
 }

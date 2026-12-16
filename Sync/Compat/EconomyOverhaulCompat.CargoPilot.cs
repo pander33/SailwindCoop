@@ -55,11 +55,9 @@ namespace SailwindCoop.Sync
                     ___cart.unclickable = !___cartSelected;
                     ___cart.description = ___cartSelected ? "Switch to the warehouse." : "Cart delivery unavailable.";
                 }
-                if (___loan != null) { ___loan.unclickable = true; ___loan.description = "Loan unavailable."; }
-                if (___loanText != null) ___loanText.text = "Loan unavailable";
                 string error = ___cartSelected ? "Switch to the warehouse." : PilotSelectionError(___ui);
                 CoopBehaviour.Instance.Dedicated.CargoTrade.RenderPilotBook(___ui, ___buy, ___sell, error,
-                    _pilotAmounts.GetValue(___ui) as UnityEngine.TextMesh, _pilotMaterials.GetValue(___ui) as UnityEngine.Material[]);
+                    _pilotAmounts.GetValue(___ui) as UnityEngine.TextMesh, _pilotMaterials.GetValue(___ui) as UnityEngine.Material[], ___loan, ___loanText);
             }
             catch (Exception ex) { Fault("cargo pilot labels", ex); }
         }
@@ -162,7 +160,7 @@ namespace SailwindCoop.Sync
                 // Don't ask EO to validate a transaction against its local stock,
                 // gold or cached UI prices. Only the server can quote/settle the grid.
                 return AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out displayedPrice, out error,
-                    readDisplayedPrice: false, saleFilter: item => !LocalFinanced(item) && !(FinancedCargoSync.Instance?.Blocks(item) ?? false));
+                    readDisplayedPrice: false, saleFilter: item => !LocalFinanced(item) && (SessionGateway.AtomicCargoCredit || !(FinancedCargoSync.Instance?.Blocks(item) ?? false)));
             }
             catch (Exception ex) { Fault("cargo pilot selection", ex); return false; }
         }

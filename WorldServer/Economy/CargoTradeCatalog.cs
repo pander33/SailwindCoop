@@ -19,6 +19,7 @@ namespace SailwindCoop.WorldServer
         public string GameVersion;
         public double[] Rates;
         internal CargoPriceGridProvider PriceGrid;
+        internal CargoCreditSchedule Credit;
         public readonly Dictionary<int, Port> Ports = new Dictionary<int, Port>();
 
         internal sealed class Good
@@ -158,6 +159,13 @@ namespace SailwindCoop.WorldServer
                     if (port.Goods.Count != 1) throw new InvalidDataException("Price grid pilots require exactly one good.");
             }
             if (result.Ports.Count == 0) throw new InvalidDataException("No cargo ports in the catalog.");
+            if (root.TryGetValue("CargoCredit", out var credit))
+            {
+                if (!(descriptor is Dictionary<string, object> provider) ||
+                    SimpleJson.GetString(provider, "Kind", "") != CargoPriceGridProvider.Kind)
+                    throw new InvalidDataException("Cargo credit requires the pinned fixed-grid provider.");
+                result.Credit = CargoCreditSchedule.Read(result, credit);
+            }
             return result;
         }
 

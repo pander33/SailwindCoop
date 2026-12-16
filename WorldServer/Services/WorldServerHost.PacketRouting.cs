@@ -132,7 +132,7 @@ namespace SailwindCoop.WorldServer
                 {
                     // Ownership applies to market/contract settlement below, not physical use.
                     // Keep scope and live custody checks separate from the item's economic owner.
-                    if (type == MsgType.ItemRequest && !session.Routing.IsBubbleLeader)
+                    if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader || _cargoTradeCatalog?.Credit != null))
                     {
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
@@ -143,6 +143,8 @@ namespace SailwindCoop.WorldServer
                                 (item.HolderPlayerId != Guid.Empty && item.HolderPlayerId != session.PlayerId &&
                                  (item.Placement == ItemPlacementKind.PlayerHand || item.Placement == ItemPlacementKind.PlayerBelt)))
                                 return;
+                            if (_cargoTradeCatalog?.Credit != null && Economy.IsCargoCreditCollateral((uint)action.InstanceId) &&
+                                (action.Action == ItemAction.Consume || action.Action == ItemAction.Unseal)) return;
                             // A holder-generated use is distinct from the legacy one-way removal
                             // used by fallback sales and belt claims. The simulator checks its actual type.
                             if (action.Action == ItemAction.Consume && !action.IsPhysicalConsumption &&
@@ -412,6 +414,16 @@ namespace SailwindCoop.WorldServer
                         {
                             var operationReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result)) return;
+                            if (_cargoTradeCatalog?.Credit != null)
+                            {
+                                foreach (int id in result.Consumed)
+                                    if (Economy.IsCargoCreditCollateral((uint)id)) return;
+                                foreach (var changed in result.Changed)
+                                    if (Economy.IsCargoCreditCollateral((uint)changed.InstanceId) &&
+                                        ((result.WorldEffects & ItemOperationBody.SealCrate) != 0 ||
+                                         (Database.Items.TryGetValue((uint)changed.InstanceId, out var collateral) &&
+                                          changed.Amount < collateral.Amount))) return;
+                            }
                             InheritOperationOwnership(stateBubble, session, result);
                         }
                         else if (type == MsgType.SpawnObject)

@@ -45,6 +45,7 @@ namespace SailwindCoop.Net
         public Guid RequestId;
         public int PortId;
         public byte Currency;
+        public bool Borrow;
         public CargoBuyLine[] Buys = Array.Empty<CargoBuyLine>();
         public CargoSellLine[] Sales = Array.Empty<CargoSellLine>();
         public MsgType Type => MsgType.CargoTradeQuoteRequest;
@@ -56,14 +57,20 @@ namespace SailwindCoop.Net
             foreach (var b in Buys) { w.Put(b.Good); w.Put(b.Quantity); }
             w.Put(CargoTxWire.Count(Sales.Length));
             foreach (var s in Sales) { w.Put(s.ItemId); w.Put(s.Revision); }
+            if (Borrow) w.Put((byte)1); // negotiated extension; default payload is unchanged
         }
         public void Deserialize(NetDataReader r)
         {
-            RequestId = CargoTxWire.ReadGuid(r); PortId = r.GetInt(); Currency = r.GetByte();
+            RequestId = CargoTxWire.ReadGuid(r); PortId = r.GetInt(); Currency = r.GetByte(); Borrow = false;
             Buys = new CargoBuyLine[CargoTxWire.ReadCount(r)];
             for (int i = 0; i < Buys.Length; i++) Buys[i] = new CargoBuyLine { Good = r.GetInt(), Quantity = r.GetUShort() };
             Sales = new CargoSellLine[CargoTxWire.ReadCount(r)];
             for (int i = 0; i < Sales.Length; i++) Sales[i] = new CargoSellLine { ItemId = r.GetUInt(), Revision = r.GetUInt() };
+            if (r.AvailableBytes != 0)
+            {
+                if (r.GetByte() != 1) throw new FormatException("Invalid cargo credit action.");
+                Borrow = true;
+            }
             CargoTxWire.End(r);
         }
     }
@@ -128,6 +135,7 @@ namespace SailwindCoop.Net
         public uint[] GrantedIds = Array.Empty<uint>();
         public uint[] SoldIds = Array.Empty<uint>();
         public string Detail = "";
+        internal bool ChangedCredit; // transient server fanout marker, not a wire field
         public MsgType Type => MsgType.CargoTradeReceipt;
         public void Serialize(NetDataWriter w)
         {

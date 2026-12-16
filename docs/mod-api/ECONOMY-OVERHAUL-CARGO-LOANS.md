@@ -16,7 +16,7 @@ Start with a fresh, disposable Dedicated starter world and add these server sett
 
 All players must have EO **1.2.4**, active shared-market hooks and a compatible SailwindCoop finance adapter. The server refuses legacy collateral lists, existing player worlds and imported saves instead of guessing who owes the debt. Once a world contains the owner-bound ledger, it cannot silently revert to ID-only mode. Do not edit the sidecar to migrate it.
 
-This mode is incompatible with the [server cargo price pilot](ECONOMY-OVERHAUL-PRICE-GRID-PILOT.md) and other authoritative cargo checkout configurations. They cannot settle EO debt and the wallet together. Classic P2P keeps its host-owned finance model.
+Do not combine this delegated mode with authoritative cargo checkout. Its loan rows are not a server wallet ledger and cannot be migrated automatically. The price-grid pilot has a separate [atomic warehouse credit mode](ECONOMY-OVERHAUL-ATOMIC-CARGO-CREDIT.md) for loans newly originated by the server. Classic P2P keeps its host-owned finance model.
 
 ## What changes
 
