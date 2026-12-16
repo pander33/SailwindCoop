@@ -1261,6 +1261,74 @@ namespace ProtocolSmoke
                 failures.Add("VittlesActionMsg: accepted an unknown action");
         }
 
+        private static void TestClassicPersonalEscrow(List<string> failures)
+        {
+            const ulong host = 76561197934567890UL, actor = host + 1, other = host + 2;
+            var offer = new ClassicCarrierMessage
+            {
+                Step = ClassicCarrierStep.Offer, World = Guid.NewGuid(), Order = Guid.NewGuid(),
+                Token = Guid.NewGuid(), Item = 417, Prefab = 5, Carrier = 39, Withdraw = true, Coin = 2,
+                Fee = 50, Personal = true,
+            };
+            var envelope = offer.Encode();
+            if (envelope.Payload.Length != 71 || !offer.SamePayment(ClassicCarrierMessage.Decode(envelope)))
+                failures.Add("Classic private cart: private mode cannot round-trip");
+            envelope.Payload[70] = 2;
+            if (ClassicCarrierMessage.Decode(envelope) != null)
+                failures.Add("Classic private cart: ambiguous personal discriminator");
+            envelope = offer.Copy(ClassicCarrierStep.Refunded).Encode();
+            envelope.Payload = envelope.Payload.Take(70).ToArray();
+            if (ClassicCarrierMessage.Decode(envelope) != null)
+                failures.Add("Classic private cart: a private cancellation cannot be a legacy result");
+
+            var ledger = new Dictionary<string, string>();
+            if (SailwindCoop.Sync.ClassicCarrierJournal.CanTransitionPersonal(ledger, actor, offer, ClassicCarrierStep.Refunded))
+                failures.Add("Classic private cart: cancellation was authorized without saved offer");
+            SailwindCoop.Sync.ClassicCarrierJournal.RecordPersonal(ledger, actor, offer, ClassicCarrierStep.Offer);
+            var pendingHost = new Dictionary<string, string>(ledger);
+            if (SailwindCoop.Sync.ClassicCarrierJournal.CanTransitionPersonal(pendingHost, other, offer, ClassicCarrierStep.Refunded))
+                failures.Add("Classic private cart: different Steam actor acquired durable offer");
+            SailwindCoop.Sync.ClassicCarrierJournal.RecordPersonal(pendingHost, actor, offer, ClassicCarrierStep.Committed);
+            if (SailwindCoop.Sync.ClassicCarrierJournal.CanTransitionPersonal(pendingHost, actor, offer, ClassicCarrierStep.Refunded))
+                failures.Add("Classic private cart: a committed placement could be refunded");
+            var terminal = SailwindCoop.Sync.ClassicCarrierJournal.Find(pendingHost, offer.World, actor, offer.Order);
+            if (!offer.SamePayment(terminal) || terminal.Step != ClassicCarrierStep.Committed ||
+                !SailwindCoop.Sync.ClassicCarrierJournal.StripFromGuestSnapshot(pendingHost) || pendingHost.Count != 0)
+                failures.Add("Classic private cart: saved terminal replay or snapshot privacy failed");
+            SailwindCoop.Sync.ClassicCarrierJournal.RecordPersonal(ledger, actor, offer, ClassicCarrierStep.Refunded);
+            var refund = SailwindCoop.Sync.ClassicCarrierJournal.Find(ledger, offer.World, actor, offer.Order);
+
+            var escrow = new SailwindCoop.Sync.ClassicCarrierEscrow();
+            var wallet = new[] { 0, 0, 100 };
+            if (escrow.Reserve(host, actor, offer, wallet, () => false) || wallet[2] != 100 ||
+                escrow.Find(host, actor, offer.World) != null)
+                failures.Add("Classic private cart: failed initial profile write debited wallet");
+            if (!escrow.Reserve(host, actor, offer, wallet, () => true) || wallet[2] != 50 ||
+                escrow.Reserve(host, actor, offer, wallet, () => true))
+                failures.Add("Classic private cart: reservation did not debit exactly once");
+            var profile = new Dictionary<string, string>();
+            escrow.SaveProfile(profile);
+            var restored = new SailwindCoop.Sync.ClassicCarrierEscrow();
+            restored.LoadProfile(profile);
+            var wrongFee = refund.Copy(ClassicCarrierStep.Refunded);
+            wrongFee.Fee++;
+            if (restored.Find(other, actor, offer.World) != null || restored.Find(host, other, offer.World) != null ||
+                restored.Finish(other, actor, refund, wallet, () => true) ||
+                restored.Finish(host, other, refund, wallet, () => true) ||
+                restored.Finish(host, actor, offer.Copy(ClassicCarrierStep.Declined), wallet, () => true) ||
+                restored.Finish(host, actor, wrongFee, wallet, () => true) ||
+                restored.Finish(host, actor, refund, wallet, () => false) || wallet[2] != 50)
+                failures.Add("Classic private cart: scope/price/deferred or failed write released escrow");
+            if (!restored.Finish(host, actor, refund, wallet, () => true) || wallet[2] != 100 ||
+                restored.Finish(host, actor, refund, wallet, () => true))
+                failures.Add("Classic private cart: recovered authoritative cancellation did not refund exactly once");
+            restored.LoadProfile(profile);
+            wallet[2] = 50;
+            if (!restored.Finish(host, actor, terminal, wallet, () => true) || wallet[2] != 50 ||
+                !SailwindCoop.Sync.ClassicCarrierEscrow.StripFromGuestSnapshot(profile) || profile.Count != 0)
+                failures.Add("Classic private cart: successful fulfillment refunded or leaked its escrow");
+        }
+
         private static void TestClassicCarrierJournal(List<string> failures)
         {
             const ulong first = 76561197934567890UL, second = first + 1;
@@ -1313,6 +1381,7 @@ namespace ProtocolSmoke
         private static void TestCargoTradeJournal(List<string> failures)
         {
             TestClassicCarrierJournal(failures);
+            TestClassicPersonalEscrow(failures);
             var order = new TradePurchaseMsg
             {
                 Trade = Guid.NewGuid(), World = Guid.NewGuid(), ClassicCurrency = 3, ClassicCart = 2, ClassicOffice = 18,

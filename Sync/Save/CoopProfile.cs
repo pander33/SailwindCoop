@@ -31,6 +31,7 @@ namespace SailwindCoop.Sync
         private static readonly object SaveGate = new object();
         private static bool _saving;
         private static bool _preserveBackup;
+        internal static readonly ClassicCarrierEscrow CarrierPayments = new ClassicCarrierEscrow();
         internal static readonly ConsumableEscrow ConsumablePayments = new ConsumableEscrow();
         internal static readonly DogPurchaseJournal DogPurchases = new DogPurchaseJournal();
         internal static readonly TradeSaleJournal TradeSales = new TradeSaleJournal();
@@ -51,6 +52,7 @@ namespace SailwindCoop.Sync
             {
                 _preserveBackup = false;
                 ConsumablePayments.LoadProfile(null);
+                CarrierPayments.LoadProfile(null);
                 DogPurchases.LoadProfile(null);
                 TradeSales.LoadProfile(null);
                 CargoTrades.LoadProfile(null);
@@ -78,6 +80,7 @@ namespace SailwindCoop.Sync
                     FillCharacterFromGame(c);
                     DogPurchases.SaveProfile(c.modData);
                     ConsumablePayments.SaveProfile(c.modData);
+                    CarrierPayments.SaveProfile(c.modData);
                     TradeSales.SaveProfile(c.modData);
                     CargoTrades.SaveProfile(c.modData);
                     VirtualCrewCompat.SaveProfile(c.modData);
@@ -211,6 +214,7 @@ namespace SailwindCoop.Sync
             int stripped = StripPersonalBelt(host);
 
             ConsumablePayments.LoadProfile(null);
+            CarrierPayments.LoadProfile(null);
             DogPurchases.LoadProfile(null);
             TradeSales.LoadProfile(null);
             CargoTrades.LoadProfile(null);
@@ -234,6 +238,7 @@ namespace SailwindCoop.Sync
                 }
                 DogPurchases.LoadProfile(profile.modData);
                 ConsumablePayments.LoadProfile(profile.modData);
+                CarrierPayments.LoadProfile(profile.modData);
                 TradeSales.LoadProfile(profile.modData);
                 CargoTrades.LoadProfile(profile.modData);
                 VirtualCrewCompat.LoadProfile(profile.modData);

@@ -116,6 +116,36 @@ internal static class HandoffProductionTests
                     "host checkout completion is not tied to placement and the written checkpoint");
             }
         });
+        test("Classic private cart reserves the profile before confirm and replays only the bound Steam receipt", () =>
+        {
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+                var net = plugin.MainModule.GetType("SailwindCoop.Net.CoopNet");
+                var tunnel = plugin.MainModule.GetType("SailwindCoop.Net.DatagramTunnel");
+                var handle = items.Methods.Single(m => m.Name == "HandleClassicCarrierClick");
+                var handleCalls = handle.Body.Instructions.Where(i => i.Operand is MethodReference &&
+                    (i.OpCode.Code == Mono.Cecil.Cil.Code.Call || i.OpCode.Code == Mono.Cecil.Cil.Code.Callvirt))
+                    .Select(i => ((MethodReference)i.Operand).Name).ToList();
+                assert(handleCalls.IndexOf("Reserve") >= 0 && handleCalls.IndexOf("Reserve") < handleCalls.IndexOf("SaveFromGame") &&
+                    handleCalls.IndexOf("SaveFromGame") < handleCalls.IndexOf("Send"),
+                    "client can confirm a private fee without saving both profile copies");
+                var clientTick = items.Methods.Single(m => m.Name == "TickClassicCarrier");
+                var ingress = items.Methods.Single(m => m.Name == "OnClassicCarrier");
+                var reply = items.Methods.Single(m => m.Name == "ReceiveClassicCarrierReply");
+                var stage = items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave");
+                assert(Calls(ingress, "AuthenticatedClassicSteamId") && Calls(ingress, "IsFromServerOrHost") &&
+                    Calls(net.Methods.Single(m => m.Name == "get_AuthenticatedClassicSteamHost"), "get_ClientHostAccount") &&
+                    tunnel.Methods.Single(m => m.Name == "get_ClientHostAccount").Body.Instructions.Any(i =>
+                        i.Operand is FieldReference f && f.Name == "_hostPeer") &&
+                    Calls(reply, "get_AuthenticatedClassicSteamHost") && Calls(reply, "Finish") &&
+                    Calls(clientTick, "FindPersonalCarrierEscrow"), "receipt validation lost the account, host, or persisted recovery binding");
+                assert(Calls(stage, "RecordPersonal") &&
+                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "SamePayment") &&
+                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "RecordPersonal"),
+                    "an offer/approval/refund can escape the host's checkpoint");
+            }
+        });
         test("Installed GoPointer sends an empty-hand loose-crate deposit through verified settlement", () =>
         {
             using (var vanilla = AssemblyDefinition.ReadAssembly(gamePath))

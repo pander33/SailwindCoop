@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
             (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
 
         private bool PeerTrades(NetPeer peer) => SessionGateway.IsDedicatedPlaying ||
-            (_net.FeaturesOf(peer) & (ModFeatures.VirtualCrewTrade | ClassicCarrierMessage.Feature)) != 0 ||
+            (_net.FeaturesOf(peer) & (ModFeatures.VirtualCrewTrade | ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.PersonalRecovery)) != 0 ||
             (EconomyOverhaulCompat.TradeSalesOn && (_net.FeaturesOf(peer) & ModFeatures.EconomyTradeSales) != 0);
 
         private static Guid HostTradeWorld()
@@ -282,8 +282,9 @@ namespace SailwindCoop.Sync
         {
             bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
                 (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0);
-            if (!SessionGateway.IsBubbleMember(_net) || msg.World == Guid.Empty ||
-                (!HostCargoTrade && !allowEconomyOverhaul && (_net.HostModFeatures & ClassicCarrierMessage.Feature) == 0)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, fromPeer) ||
+                msg.World == Guid.Empty || (!HostCargoTrade && !allowEconomyOverhaul &&
+                (_net.HostModFeatures & (ClassicCarrierMessage.AnyCheckout | ClassicCarrierMessage.PersonalRecovery)) == 0)) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {

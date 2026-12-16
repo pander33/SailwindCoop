@@ -206,8 +206,8 @@ namespace SailwindCoop.Sync
             if (!SavePatches.CargoSaveReady || !SavePatches.StagedLoadReady ||
                 (trade.Purchases.Length == 0 && trade.Sales.Length == 0) ||
                 (trade.BetterTradeBook && !BetterTradeBookCompat.Ready) ||
-                (trade.ClassicCart >= 0 && AdvertiseClassicCarrier(_net) &&
-                 (_net.FeaturesOf(peer) & ClassicCarrierMessage.Feature) != 0) ||
+                (trade.ClassicCart >= 0 && BlocksClassicNativeCartBulk &&
+                 (_net.FeaturesOf(peer) & ClassicCarrierMessage.AnyCheckout) != 0) ||
                 (trade.Overhaul != null && !EconomyOverhaulCompat.MarketsOn))
             {
                 RejectCargoTrade(trade);

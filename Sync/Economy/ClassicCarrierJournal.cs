@@ -37,6 +37,24 @@ namespace SailwindCoop.Sync
             return key;
         }
 
+        internal static bool CanTransitionPersonal(Dictionary<string, string> save, ulong steam,
+            ClassicCarrierMessage terms, ClassicCarrierStep step)
+        {
+            if (terms?.Personal != true || !terms.Valid) return false;
+            if (step == ClassicCarrierStep.Offer) return CanAppend(save, steam, terms);
+            if (step != ClassicCarrierStep.Committed && step != ClassicCarrierStep.Refunded) return false;
+            var prior = Find(save, terms.World, steam, terms.Order);
+            return prior?.Step == ClassicCarrierStep.Offer && terms.SamePayment(prior);
+        }
+
+        internal static void RecordPersonal(Dictionary<string, string> save, ulong steam,
+            ClassicCarrierMessage terms, ClassicCarrierStep step)
+        {
+            if (!CanTransitionPersonal(save, steam, terms, step))
+                throw new InvalidOperationException("Invalid personal carrier receipt transition.");
+            save[Key(terms.World, steam, terms.Order)] = Convert.ToBase64String(terms.Copy(step).Encode().Payload);
+        }
+
         internal static bool IsSaved(Dictionary<string, string> saved, string key) => saved != null && saved.ContainsKey(key);
         internal static ClassicCarrierMessage Find(Dictionary<string, string> save, Guid world, ulong steam, Guid order) =>
             steam != 0 && save != null && save.TryGetValue(Key(world, steam, order), out var raw) ? Read(raw, world, order) : null;
@@ -56,7 +74,9 @@ namespace SailwindCoop.Sync
                 {
                     SubType = (ushort)WorldAdminSubType.ClassicCarrierTransactions, Payload = Convert.FromBase64String(raw),
                 });
-                return result?.Step == ClassicCarrierStep.Committed && result.World == world && result.Order == order ? result : null;
+                return result != null && result.World == world && result.Order == order &&
+                    (result.Step == ClassicCarrierStep.Committed || (result.Personal &&
+                    (result.Step == ClassicCarrierStep.Offer || result.Step == ClassicCarrierStep.Refunded))) ? result : null;
             }
             catch (FormatException) { return null; }
         }

@@ -224,6 +224,8 @@ namespace SailwindCoop.Net
         EconomyOfficeReceipts124 = 1UL << 44,
         AtomicCargoCredit124 = 1UL << 42,
         ClassicCarrierTransactions = 1UL << 43,
+        ClassicCarrierPersonalRecovery = 1UL << 49,
+        ClassicCarrierPersonalCheckout = 1UL << 50,
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,
         EconomyNativeQuotes124 = 1UL << 40,
