@@ -131,6 +131,19 @@ internal static partial class Program
                 seed.Lease != oldLease && seed.Data.SequenceEqual(view.Data) &&
                 !host.ModCompat.HandleModMessage(Pair(oldLease, 3, 1, 21), old, transport, peers),
                 "CAS rejection orders revoke, stock/FX, pressure and matching routes; old lease cannot continue");
+            int sentBeforeMissing = transport.Sent.Count;
+            Assert(!host.ModCompat.HandleModMessage(new EconomyDeltaMsg
+            {
+                Seq = 17, Changes = new[] { new MarketChange { Port = 0, Good = 1, Delta = -1 },
+                    new MarketChange { Port = 1, Good = 1, Delta = -1 } },
+                Cargo = new[] { 1d },
+            }, next, transport, peers), "mixed delta cannot be partially accepted at an unloaded port");
+            var missing = transport.Sent.Skip(sentBeforeMissing).ToArray();
+            Assert(Read(host, native).MarketRevision == 1 && Read(host, native).Ports[0].Supply[1] == 12.5f &&
+                missing.Length == 2 && missing[0].SessionId == next.SessionId &&
+                missing[0].Msg is GameplayNoticeMsg m && m.Detail.Contains("not recorded") &&
+                missing[1].SessionId == next.SessionId && missing[1].Msg is EconomyStateMsg correction && correction.AckSeq == 17,
+                "refusal leaves all stock unchanged and explicitly rejects the acknowledged overlay");
             // Stage the exact market half of checkout; real payment remains disabled.
             var challenge = host.ModCompat.CaptureNativeMarketQuoteBasis(1, 0, 1, 2);
             var stock = host.ModCompat.PrepareNativeMarketStock(challenge, old);

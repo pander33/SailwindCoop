@@ -274,6 +274,23 @@ namespace SailwindCoop.WorldServer
         private bool HandleEconomyDelta(EconomyDeltaMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
             bool isVanilla = _hasMarket ? _marketVanillaStock : (sender.ModFeatures & ModFeatures.SharedMarkets) == 0;
+            if (!isVanilla && (_marketContinuation != null ||
+                (sender.ModFeatures & ModFeatures.EoMarketContinuation124) != 0) &&
+                msg.Changes != null && msg.Changes.Length <= EconomyStateMsg.MaxPorts * 4)
+            {
+                foreach (var change in msg.Changes)
+                {
+                    if (_marketPorts.TryGetValue(change.Port, out var port) && port.Supply != null &&
+                        change.Good >= 0 && change.Good < port.Supply.Length) continue;
+                    // Do not partially mutate stock/FX then acknowledge the whole
+                    // sequence. The compatibility dispatcher still sends the
+                    // corrective baseline to clear the actor's optimistic overlay.
+                    transport?.SendToPeer(sender.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                        new GameplayNoticeMsg { Kind = GameplayNoticeKind.ActionUnavailable, ActorNetId = sender.NetId,
+                            Detail = "Market adjustment not recorded. Wait for the port's shared stock to load." });
+                    return false;
+                }
+            }
             if (!isVanilla && (sender.ModFeatures & ModFeatures.SharedMarkets) == 0) return false;
             if (_eoFleetInvalid) return false;
             if (isVanilla && (!_hasMarket || RequiresEconomyOverhaulAdapter(_config))) return false;

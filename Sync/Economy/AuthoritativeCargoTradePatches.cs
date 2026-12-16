@@ -58,7 +58,7 @@ namespace SailwindCoop.Sync
                 Notify("Waiting for the server trading session to sync.");
                 return false;
             }
-            if (!RequiresAuthoritativeCargo) return true; // Legacy server has not negotiated the feature.
+            if (!RequiresAuthoritativeCargo) return EconomyOverhaulCompat.AllowLiveMarketTrade(ui);
             bool eo = EconomyOverhaulCompat.Present;
             if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
             {

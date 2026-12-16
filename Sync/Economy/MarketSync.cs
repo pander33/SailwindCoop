@@ -562,6 +562,11 @@ namespace SailwindCoop.Sync
             return IsLiveStock(market.GetPortIndex(), market);
         }
 
+        // Ordinary EO purchases still use Unity's native book. Do not let it
+        // change cargo or coins while this port has no canonical server stock.
+        internal bool CanTradeAtCanonicalPort(IslandMarket market) => market != null &&
+            _hostPorts.ContainsKey(market.GetPortIndex()) && IsLiveStock(market.GetPortIndex(), market);
+
         private bool MatchesAcknowledgedPort(MarketPort current)
         {
             if (!_hostPorts.TryGetValue(current.Port, out var saved) || !SameBits(saved.Bonus, current.Bonus) ||

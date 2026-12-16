@@ -66,6 +66,17 @@ namespace SailwindCoop.Sync
 
         private static bool CargoPilotActive => CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true;
 
+        internal static bool AllowLiveMarketTrade(EconomyUI ui)
+        {
+            var net = CoopBehaviour.Instance?.Net;
+            if (!MarketsOn || !SessionGateway.IsDedicatedPlaying ||
+                !SessionGateway.HasRemoteModFeature(net, ModFeatures.EoMarketContinuation124)) return true;
+            if (MarketSync.Instance?.CanTradeAtCanonicalPort(AuthoritativeCargoTradePatches.ReadSelectedMarket(ui)) == true)
+                return true;
+            Notify("Wait for this port's shared stock to load before trading.");
+            return false;
+        }
+
         private static bool AllowOutsideCargoPilot()
         {
             if (!CargoPilotActive) return true;

@@ -479,6 +479,7 @@ namespace SailwindCoop.Sync
                 Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
                 return false;
             }
+            if (!AllowLiveMarketTrade(__args?.Length > 0 ? __args[0] as EconomyUI : null)) return false;
             bool ecoFollower = IsClient;
             bool bubbleFollower = IsBubbleFollower;
             if (!ecoFollower && !bubbleFollower && !SessionGateway.IsDedicatedPlaying) return true;
