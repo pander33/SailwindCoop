@@ -40,6 +40,16 @@ internal static class HandoffProductionTests
                 field.Name == "PendingHandoverBoatIndices") && Calls(Find(bubbles, "Tick"), "get_SupportsDeckHandoverFence"),
                 "legacy timeout could release a negotiated pending vessel");
         });
+        test("Dedicated vanilla NPC source change releases the old puppets before accepting the next producer", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var npc = plugin.MainModule.Types.Single(t => t.Name == "NpcBoatSync");
+            var assign = plugin.MainModule.Types.Single(t => t.Name == "BubblesDedicatedModule");
+            var dispatch = assign.Methods.Single(m => m.HasBody && Calls(m, "OnDedicatedProducerChanged"));
+            assert(Calls(dispatch, "ProducerChanged") &&
+                Calls(npc.Methods.Single(m => m.Name == "OnDedicatedProducerChanged"), "ReleaseSlavedBoats"),
+                "legacy nonproducer would leave the last modern writer's native NPCs frozen");
+        });
         test("instrument handoff restores the full snapshot before discarding it and before native simulation", () =>
         {
             string pluginPath = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN") ??

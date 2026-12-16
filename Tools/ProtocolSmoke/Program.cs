@@ -338,6 +338,10 @@ namespace ProtocolSmoke
             handoverAssign.PendingHandoverBoatIndices = new ushort[] { 1022 };
             try { Protocol.Write(handoverAssign); failures.Add("Deck fence named an unassigned vessel."); }
             catch (System.IO.InvalidDataException) { }
+            if (!NpcBoatRouting.ProducerChanged(7, 42, 7, 43) ||
+                !NpcBoatRouting.ProducerChanged(7, 42, 8, 42) ||
+                NpcBoatRouting.ProducerChanged(7, 42, 7, 42))
+                failures.Add("NPC mirror must retire on source change, not ordinary same-source traffic.");
             int populated = 0, truncated = 0;
             TestChannelRouting(failures);
             TestVoiceProtocol(failures);

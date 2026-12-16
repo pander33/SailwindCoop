@@ -281,6 +281,16 @@ namespace SailwindCoop.Sync
             _pendingClassicBaselines[peer] = 0;
         }
 
+        internal void OnDedicatedProducerChanged()
+        {
+            // Previous kinematic replicas belong to another producer. A modern
+            // observer deliberately receives no unstamped legacy samples, so
+            // retaining those replicas here would suppress native AI forever.
+            ReleaseSlavedBoats();
+            _sent.Clear();
+            _dedicatedBaselineCursor = -1;
+        }
+
         internal void QueueDedicatedBaseline() => _dedicatedBaselineCursor = 0;
 
         private void FlushNpcBaselines(NPCBoatController[] boats)

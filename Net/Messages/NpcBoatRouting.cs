@@ -11,6 +11,9 @@ namespace SailwindCoop.Net
         internal const int MaxBodyBytes = BodyHeader + NpcBoatStateMsg.MaxPerPacket * EntryBytes;
         internal const int EnvelopeHeaderBytes = 3 * sizeof(uint) + sizeof(byte) + sizeof(int);
 
+        internal static bool ProducerChanged(uint previousBubble, uint previousLeader, uint bubble, uint leader) =>
+            previousBubble != bubble || previousLeader != leader;
+
         internal static bool MatchesRoute(RelayStampedEnvelopeMsg env, uint bubble, uint epoch, uint leader) =>
             env != null && env.InnerMsgType == MsgType.NpcBoatState &&
             bubble != 0 && epoch != 0 && leader != 0 &&
