@@ -109,8 +109,10 @@ internal static class HandoffProductionTests
                     Calls(quote, "GetTransportPrice") && Calls(quote, "GetWithdrawPrice") &&
                     Calls(receive, "Find") && Calls(receive, "TryQuoteClassicCarrier") && Calls(receive, "CommitClassicCarrier"),
                     "host could trust supplied client price, identity, or route a Dedicated payment through Classic");
-                assert(Calls(commit, "TryApplyCargoMembership") && Calls(commit, "Put") &&
-                    Calls(items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave"), "ClassicCarrierSnapshotMatches"),
+                var stage = items.Methods.Single(m => m.Name == "ValidateClassicCarrierSave");
+                assert(Calls(commit, "TryApplyCargoMembership") && !Calls(commit, "Put") && Calls(stage, "Put") &&
+                    Calls(stage, "ClassicCarrierSnapshotMatches") &&
+                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "Find"),
                     "host checkout completion is not tied to placement and the written checkpoint");
             }
         });
