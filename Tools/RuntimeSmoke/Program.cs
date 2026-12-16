@@ -2769,6 +2769,12 @@ internal static partial class Program
             if (!Directory.Exists(dir)) continue;
             foreach (string cs in Directory.GetFiles(dir, "*.cs", SearchOption.AllDirectories))
             {
+                // SailwindCoop.csproj excludes these nested SDK outputs. The
+                // server smoke can regenerate them after a valid client build.
+                if (folder == "ServerContracts" &&
+                    (cs.StartsWith(Path.Combine(dir, "obj") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
+                     cs.StartsWith(Path.Combine(dir, "bin") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
+                    continue;
                 DateTime mtime = File.GetLastWriteTimeUtc(cs);
                 if (mtime > newestUtc) { newestUtc = mtime; newestFile = cs; }
             }
