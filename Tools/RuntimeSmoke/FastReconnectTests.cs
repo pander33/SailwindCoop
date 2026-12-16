@@ -5,7 +5,6 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Formatters.Binary;
-using SailwindCoop.Sync;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using SailwindCoop.Net;
@@ -13,7 +12,8 @@ using SailwindCoop.Runtime;
 
 internal static class FastReconnectTests
 {
-    internal static void Run(Action<string, Action> test, Func<string> findRepoRoot, Func<string, string> resolveGameRootDir)
+    internal static void Run(Action<string, Action> test, Func<string> findRepoRoot,
+        Func<string, string> resolveGameRootDir, Action<Action<Assembly>> withRuntime)
     {
         test("fast reconnect policy validates resume tokens, versions, hosts, and 300 s window", () => {
             var worldA = new Guid("11223344556677889900aabbccddeeff");
@@ -100,17 +100,24 @@ internal static class FastReconnectTests
                 true, false, false, false, true, false, false, false, 5.0, recovering: true), "recovering allowed");
         });
 
-        test("Classic guest snapshots redact private reputation from disk bytes before transfer", VerifyClassicGuestSnapshot);
+        test("Classic guest snapshots redact private reputation from disk bytes before transfer",
+            () => withRuntime(VerifyClassicGuestSnapshot));
         test("fast in-place reconnect host, fallback, handshake, and reconciliation paths are wired", VerifyFastReconnectWiring);
         test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
             () => VerifyWorldPortCatalog(findRepoRoot(), resolveGameRootDir(findRepoRoot())));
     }
 
-    private static void VerifyClassicGuestSnapshot()
+    private static void VerifyClassicGuestSnapshot(Assembly plugin)
     {
         const string key = "SailwindCoop.LiveHostSession";
         const string privateKey = "SailwindCoop.EO.FeeReputation.Steam.76561234567890123";
         var token = Guid.NewGuid();
+        var type = plugin.GetType("SailwindCoop.Sync.SaveTransferSync", true);
+        var stamp = type.GetMethod("StampLiveSessionToken", BindingFlags.Static | BindingFlags.NonPublic);
+        var native = Assembly.Load(plugin.GetReferencedAssemblies().Single(refId => refId.Name == "Assembly-CSharp"));
+        var save = native.GetType("SaveContainer", true);
+        var modData = save.GetField("modData");
+        byte[] Sanitize(byte[] data, Guid active) => (byte[])stamp.Invoke(null, new object[] { data, active });
         byte[] Serialize(object value)
         {
             using (var stream = new MemoryStream())
@@ -119,39 +126,39 @@ internal static class FastReconnectTests
                 return stream.ToArray();
             }
         }
-        SaveContainer Read(byte[] data)
+        Dictionary<string, string> Read(byte[] data)
         {
             using (var stream = new MemoryStream(data))
-                return (SaveContainer)new BinaryFormatter().Deserialize(stream);
+                return (Dictionary<string, string>)modData.GetValue(new BinaryFormatter().Deserialize(stream));
         }
-        var disk = (SaveContainer)FormatterServices.GetUninitializedObject(typeof(SaveContainer));
-        disk.modData = new Dictionary<string, string>
+        var disk = FormatterServices.GetUninitializedObject(save);
+        modData.SetValue(disk, new Dictionary<string, string>
         {
             [privateKey] = "30,40,50,100",
             [key] = token.ToString("N"),
             ["test.ordinary"] = "untouched",
-        };
+        });
         byte[] original = Serialize(disk);
         foreach (var active in new[] { Guid.Empty, token })
         {
-            var clean = Read(ClassicGuestSnapshot.Sanitize(original, key, active));
-            Assert(!clean.modData.ContainsKey(privateKey) && clean.modData["test.ordinary"] == "untouched",
+            var clean = Read(Sanitize(original, active));
+            Assert(!clean.ContainsKey(privateKey) && clean["test.ordinary"] == "untouched",
                 "actual disk ledger must be stripped even with no token or a matching token");
-            Assert(clean.modData.ContainsKey(key) == (active != Guid.Empty), "resume token presence mismatch");
+            Assert(clean.ContainsKey(key) == (active != Guid.Empty), "resume token presence mismatch");
         }
-        Assert(Read(original).modData.ContainsKey(privateKey), "source disk bytes were modified");
-        disk.modData = null;
+        Assert(Read(original).ContainsKey(privateKey), "source disk bytes were modified");
+        modData.SetValue(disk, null);
         byte[] legacy = Serialize(disk);
-        Assert(ReferenceEquals(legacy, ClassicGuestSnapshot.Sanitize(legacy, key, Guid.Empty)),
+        Assert(ReferenceEquals(legacy, Sanitize(legacy, Guid.Empty)),
             "valid clean legacy snapshot can be forwarded unchanged only after successful parsing");
-        Assert(Read(ClassicGuestSnapshot.Sanitize(legacy, key, token)).modData[key] == token.ToString("N"),
+        Assert(Read(Sanitize(legacy, token))[key] == token.ToString("N"),
             "legacy snapshot did not get live-session token");
         foreach (byte[] invalid in new[] { Array.Empty<byte>(), new byte[] { 1, 2, 3 }, Serialize("not a SaveContainer") })
         {
             bool refused = false;
-            try { ClassicGuestSnapshot.Sanitize(invalid, key, Guid.Empty); }
-            catch (SerializationException) { refused = true; }
-            catch (InvalidDataException) { refused = true; }
+            try { Sanitize(invalid, Guid.Empty); }
+            catch (TargetInvocationException error) when (error.InnerException is SerializationException ||
+                    error.InnerException is InvalidDataException) { refused = true; }
             Assert(refused, "invalid or unparseable disk contents could fall back to raw bytes");
         }
     }
