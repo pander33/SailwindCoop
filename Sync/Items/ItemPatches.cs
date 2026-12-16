@@ -11,7 +11,9 @@ namespace SailwindCoop.Sync
     {
         internal static bool ClassicCarrierFenceReady { get; private set; }
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
-        internal static bool AuthoritativeCargoCarrierReady { get; set; }
+        private static bool _authoritativeCarrierBaseReady;
+        internal static bool AuthoritativeCargoCarrierReady => _authoritativeCarrierBaseReady &&
+            (!EconomyOverhaulCompat.Present || EconomyOverhaulCompat.ManagedCarrierTradeGuardReady);
         private static FieldInfo _fHeldItem;
         private static FieldInfo _fOarIsRowing;
         private static FieldInfo _fPointedAtButton;

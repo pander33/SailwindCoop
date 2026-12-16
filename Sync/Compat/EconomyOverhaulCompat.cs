@@ -30,7 +30,7 @@ namespace SailwindCoop.Sync
         private const string OfficeText = "In co-op, trade offices are the host's.";
         private const string UninstallText = "In co-op, only the host can prepare to uninstall.";
 
-        private static bool _resolved;
+        // Cache successful discovery only: Awake can observe an incomplete Chainloader.
         private static bool _tradeSalesOn;
         private static Assembly _assembly;
         private static MethodInfo _boughtBack;
@@ -42,8 +42,7 @@ namespace SailwindCoop.Sync
 
         private static bool Resolve()
         {
-            if (_resolved) return _assembly != null;
-            _resolved = true;
+            if (_assembly != null) return true;
             try
             {
                 if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out BepInEx.PluginInfo info) && info?.Instance != null)

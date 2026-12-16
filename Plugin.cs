@@ -11,6 +11,7 @@ namespace SailwindCoop
     /// <see cref="Runtime.CoopBehaviour"/> that owns the network loop.
     /// </summary>
     [BepInPlugin(Guid, "Sailwind LAN Co-op", Version)]
+    [BepInDependency(Sync.EconomyOverhaulCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.VikingHornCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.MusicModCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]
     [BepInDependency(Sync.HooksHangMoreCompat.Guid, BepInDependency.DependencyFlags.SoftDependency)]

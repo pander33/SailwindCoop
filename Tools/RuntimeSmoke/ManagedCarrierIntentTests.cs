@@ -70,9 +70,20 @@ internal static partial class Program
         }
         finally { harmony.UnpatchSelf(); }
 
-        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        using var resolver = new DefaultAssemblyResolver();
+        resolver.AddSearchDirectory(Path.GetDirectoryName(typeof(BepInEx.BepInDependency).Assembly.Location));
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath(),
+            new ReaderParameters { AssemblyResolver = resolver });
         var item = plugin.MainModule.GetType("SailwindCoop.Sync.ItemPatches");
         var eo = plugin.MainModule.GetType("SailwindCoop.Sync.EconomyOverhaulCompat");
+        var entry = plugin.MainModule.GetType("SailwindCoop.Plugin");
+        Assert(entry.CustomAttributes.Any(a => a.AttributeType.FullName == "BepInEx.BepInDependency" &&
+            a.ConstructorArguments.Count == 2 && a.ConstructorArguments[0].Value as string == "DogEggz.EconomyOverhaul" &&
+            a.ConstructorArguments[1].Type.Name == "DependencyFlags" &&
+            Convert.ToInt32(a.ConstructorArguments[1].Value) == (int)BepInEx.BepInDependency.DependencyFlags.SoftDependency),
+            "BepInEx must load EO ahead of Coop when installed, without requiring it");
+        Assert(!eo.Fields.Any(x => x.Name == "_resolved"),
+            "an early unsuccessful EO lookup must not poison later detection");
         var installer = item.Methods.Single(x => x.Name == "InstallAuthoritativeCarrier");
         bool Calls(MethodDefinition m, string name) =>
             m.Body.Instructions.Any(x => (x.Operand as MethodReference)?.Name == name);
@@ -88,6 +99,10 @@ internal static partial class Program
                 .Where(x => x.HasBody).Any(x => Calls(x, "HasAuthoritativeCarrierPrefix")) &&
             Calls(eo.Methods.Single(x => x.Name == "ApplyManagedCarrierTradeGuard"), "HasAuthoritativeCarrierPrefix"),
             "all advertised modes verify the actual Harmony registration, not just signatures");
+        var ready = item.Methods.Single(x => x.Name == "get_AuthoritativeCargoCarrierReady");
+        Assert(Calls(ready, "get_Present") && Calls(ready, "get_ManagedCarrierTradeGuardReady") &&
+            !Calls(installer, "get_Present"),
+            "handshake readiness observes EO's final guard, not the state captured during Awake");
         var bulk = eo.Methods.Single(x => x.Name == "GuardManagedCarrierTrade");
         Assert(Calls(bulk, "get_SupportsAuthoritativeCargoCarrierFees") && Calls(bulk, "UsesManagedCarrier") &&
             !Calls(bulk, "Stage") && !Calls(bulk, "Detach"),

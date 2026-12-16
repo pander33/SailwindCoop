@@ -34,8 +34,8 @@ namespace SailwindCoop.Sync
             bool insert = Hook(typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, prefix: nameof(GuardManagedCarrierStore));
             bool withdraw = Hook(typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefix: nameof(GuardManagedCarrierWithdraw));
             bool pickup = Hook(typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, prefix: nameof(GuardCarrierPendingPickup));
-            AuthoritativeCargoCarrierReady = insert && withdraw && pickup &&
-                (!EconomyOverhaulCompat.Present || EconomyOverhaulCompat.ManagedCarrierTradeGuardReady);
+            // EO installs its additional native guard later, in CoopBehaviour.Start.
+            _authoritativeCarrierBaseReady = insert && withdraw && pickup;
             _managedCarrierUiCarrier = AccessTools.Field(typeof(CargoStorageUI), "currentCarrier");
             _managedCarrierUiButtons = AccessTools.Field(typeof(CargoStorageUI), "buttons");
             _managedCarrierPage = AccessTools.Field(typeof(CargoStorageUI), "currentPage");
