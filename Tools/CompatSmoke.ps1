@@ -254,27 +254,41 @@ public static class CompatChecks {
       ItemSync.CanDispatchCargoTrade(3,true,false),"Classic pending order pauses on legacy host without blocking vanilla/virtual crew queue");
  var stat=new ClassicEconomyReputation();
  var worldFees=new Dictionary<string,string>{{"unrelated","keep"}};
- var earned=new int[4];
- ClassicEconomyReputation.RecordAward(earned,0,45);
- ClassicEconomyReputation.RecordAward(earned,3,200);
- ClassicEconomyReputation.RecordAward(earned,-1,88);
- ClassicEconomyReputation.RecordAward(earned,4,88);
- Check(stat.Add(worldFees,90,76561234567890123ul,earned) && stat.Read(worldFees,91,76561234567890124ul,4).All(x=>x==0),
+ var earned=new List<ClassicReputationDelta>();
+ ClassicEconomyReputation.RecordAward(earned,4,0,45);
+ ClassicEconomyReputation.RecordAward(earned,4,3,200);
+ ClassicEconomyReputation.RecordAward(earned,4,-1,88);
+ ClassicEconomyReputation.RecordAward(earned,4,4,88);
+ Check(stat.Add(worldFees,90,76561234567890123ul,4,earned) && stat.Read(worldFees,91,76561234567890124ul,4).All(x=>x==0),
       "Classic tariff reputation uses separately earned accounts, not the host's reputation");
  var restarted=new ClassicEconomyReputation();
  Check(restarted.Read(worldFees,7,76561234567890123ul,4).SequenceEqual(new[]{45,0,0,200}) &&
       restarted.Read(new Dictionary<string,string>(),7,76561234567890123ul,4).All(x=>x==0),
       "Classic Steam reputation survives reconnect/reload only in the same host world");
- Check(stat.Add(worldFees,90,0,earned) && stat.Read(worldFees,91,0,4).All(x=>x==0) &&
+ Check(stat.Add(worldFees,90,0,4,earned) && stat.Read(worldFees,91,0,4).All(x=>x==0) &&
       restarted.Read(worldFees,90,0,4).All(x=>x==0),"Classic LAN reputation cannot be claimed by an unauthenticated reconnect");
  stat.Clear();
  Check(stat.Read(worldFees,90,0,4).All(x=>x==0),"Classic LAN tariff ledger expires with the session");
- stat.Add(worldFees,90,76561234567890123ul,new[]{int.MaxValue,0,0,int.MinValue});
+ stat.Add(worldFees,90,76561234567890123ul,4,new[]{
+      new ClassicReputationDelta(0,int.MaxValue),new ClassicReputationDelta(3,int.MinValue)});
+ var ordered=new List<ClassicReputationDelta>();
+ var abandoned=new List<ClassicReputationDelta>{new ClassicReputationDelta(0,-1000000)};
+ var callbacks=0;
+ ClassicEconomyReputation.CompleteAwardScope(ordered,abandoned,true,_=>callbacks++);
+ ClassicEconomyReputation.CompleteAwardScope(ordered,
+      new List<ClassicReputationDelta>{new ClassicReputationDelta(0,int.MaxValue)},false,_=>callbacks++);
+ ClassicEconomyReputation.RecordAward(ordered,4,0,100);
+ ClassicEconomyReputation.CompleteAwardScope(null,ordered,true,awards=>{
+     callbacks++;
+     stat.Add(worldFees,7,76561234567890124ul,4,awards);
+ });
+ Check(callbacks==1 && stat.Read(worldFees,7,76561234567890124ul,4)[0]==100,
+     "Classic nested mission penalties apply exactly once before later rewards; failed scopes do not affect standings");
  Check(stat.Read(worldFees,90,76561234567890123ul,4).SequenceEqual(new[]{999999,0,0,0}),
       "Native Classic award is capped against recipient rather than capped host points");
  var guestView=new Dictionary<string,string>(worldFees);
  Check(ClassicEconomyReputation.StripFromGuestSnapshot(guestView) && guestView.Count==1 && guestView["unrelated"]=="keep" &&
-      worldFees.Count==2,"Classic save transfer keeps personal tariff history on the host");
+      worldFees.Count==3,"Classic save transfer keeps personal tariff history on the host");
  var feeLevels=new byte[]{9,1,4,10};
  Check(EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,1,3,out int level) && level==10 &&
       !EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,0,3,out _) &&

@@ -140,6 +140,7 @@ try
     Method("Fx", "Quote", E + "MoneyQuote", D, "IslandMarket", I, B, D, B);
     Method("Fx", "Reputation", I, I);
     Method("Reputations", "Change", V, I, I);
+    Method("game:Mission", "EndMission", V);
     Method("Reputations", "LevelAt", I, I, I);
     var chronos = eo.GetType(E + "Reputations")?.Fields.SingleOrDefault(f => f.Name == "Chronos");
     Check(chronos?.IsStatic == true && chronos.FieldType.FullName == I, "EO Chronos reputation account");

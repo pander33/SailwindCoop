@@ -4,6 +4,12 @@ using System.Globalization;
 
 namespace SailwindCoop.Sync
 {
+    internal readonly struct ClassicReputationDelta
+    {
+        internal readonly int Account, Amount;
+        internal ClassicReputationDelta(int account, int amount) { Account = account; Amount = amount; }
+    }
+
     /// <summary>
     /// Tariff reputation is earned only in this host world. Steam reconnects use the
     /// identity bound to the transport; unauthenticated LAN endpoints use a session ledger.
@@ -47,14 +53,17 @@ namespace SailwindCoop.Sync
             return points;
         }
 
-        internal bool Add(Dictionary<string, string> save, uint actor, ulong steamId, int[] deltas)
+        internal bool Add(Dictionary<string, string> save, uint actor, ulong steamId, int accounts,
+            IReadOnlyList<ClassicReputationDelta> awards)
         {
-            if (actor == 0 || (steamId != 0 && save == null)) return false;
-            var points = Read(save, actor, steamId, deltas.Length);
+            if (actor == 0 || awards == null || awards.Count == 0 || (steamId != 0 && save == null)) return false;
+            var points = Read(save, actor, steamId, accounts);
             bool changed = false;
-            for (int i = 0; i < points.Length; i++)
+            foreach (var award in awards)
             {
-                int next = (int)Math.Max(0, Math.Min(PointsCap, (long)points[i] + deltas[i]));
+                int i = award.Account;
+                if (i < 0 || i >= points.Length) continue;
+                int next = (int)Math.Max(0, Math.Min(PointsCap, (long)points[i] + award.Amount));
                 changed |= next != points[i];
                 points[i] = next;
             }
@@ -68,10 +77,18 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal static void RecordAward(int[] awards, int account, int amount)
+        internal static void RecordAward(List<ClassicReputationDelta> awards, int accounts, int account, int amount)
         {
-            if (awards == null || account < 0 || account >= awards.Length) return;
-            awards[account] = (int)Math.Max(int.MinValue, Math.Min(int.MaxValue, (long)awards[account] + amount));
+            if (awards == null || account < 0 || account >= accounts || amount == 0) return;
+            awards.Add(new ClassicReputationDelta(account, amount));
+        }
+
+        internal static void CompleteAwardScope(List<ClassicReputationDelta> previous,
+            List<ClassicReputationDelta> current, bool success, Action<List<ClassicReputationDelta>> award)
+        {
+            if (!success || current == null || current.Count == 0) return;
+            if (previous != null) previous.AddRange(current);
+            else award(current);
         }
 
         private static string Key(ulong steamId) => Prefix + steamId.ToString(CultureInfo.InvariantCulture);

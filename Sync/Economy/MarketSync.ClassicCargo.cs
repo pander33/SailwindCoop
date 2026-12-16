@@ -91,7 +91,7 @@ namespace SailwindCoop.Sync
             EconomyOverhaulCompat.ClassicFeeLevelsForPoints(_personalFeeReputation.Read(GameState.modData,
                 actor, _net.AuthenticatedClassicSteamId(actor), EconomyOverhaulCompat.ClassicFeeAccounts));
 
-        internal void AwardClassicReputation(int[] deltas)
+        internal void AwardClassicReputation(IReadOnlyList<ClassicReputationDelta> deltas)
         {
             if (deltas == null || !SessionGateway.IsP2PHost(_net) || SessionGateway.IsDedicatedActive) return;
             try
@@ -99,7 +99,8 @@ namespace SailwindCoop.Sync
                 if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
                 bool changed = false;
                 foreach (uint id in _net.ReadyClientIds(ModFeatures.ClassicEconomyBatch))
-                    changed |= _personalFeeReputation.Add(GameState.modData, id, _net.AuthenticatedClassicSteamId(id), deltas);
+                    changed |= _personalFeeReputation.Add(GameState.modData, id, _net.AuthenticatedClassicSteamId(id),
+                        EconomyOverhaulCompat.ClassicFeeAccounts, deltas);
                 if (changed) _cargoScan = 0f;
             }
             catch (Exception error) { Plugin.Logger.ReportError("[Markets] award Classic reputation", error, ref _failures); }
