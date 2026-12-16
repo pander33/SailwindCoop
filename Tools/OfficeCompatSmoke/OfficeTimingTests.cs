@@ -69,9 +69,9 @@ namespace SailwindCoop.Net
 
     public sealed class CoopNet
     {
-        public uint[] ReadyClientIds(ModFeatures feature) => Array.Empty<uint>();
+        public uint[] ReadyClientIds(ModFeatures feature) => SessionGateway.ModeClassic ? new uint[] { 7 } : Array.Empty<uint>();
         public uint PlayerNetIdForPeer(NetPeer peer) => 7;
-        public void SendToPlayer(uint id, OfficeStateMsg msg, DeliveryMethod method) => throw new NotSupportedException();
+        public void SendToPlayer(uint id, OfficeStateMsg msg, DeliveryMethod method) => SessionGateway.Sent = msg;
     }
 
     internal static partial class SessionGateway

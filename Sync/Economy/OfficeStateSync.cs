@@ -16,6 +16,7 @@ namespace SailwindCoop.Sync
         private readonly CoopNet _net;
         private byte[] _sent, _pending;
         private float _checkAt;
+        private bool _baselineRejected;
 
         public OfficeStateSync(CoopNet net) { _net = net; Instance = this; }
 
@@ -24,30 +25,37 @@ namespace SailwindCoop.Sync
             if (!GameState.playing || GameState.currentlyLoading) return;
             // A dedicated catch-up may promote us before EO has created its World.State.
             // Apply the accepted baseline first, never publish our empty local office over it.
-            if (_pending != null && !ApplyPending()) return;
+            if (!ApplyPending()) return;
             if (!SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present) return;
             if (Time.unscaledTime < _checkAt) return;
+            PublishOfficeState();
+        }
+
+        // Called inline after a native guest payment as well as by the regular tick.
+        // MarketChannel orders these snapshots with dedicated authority handovers.
+        private void PublishOfficeState()
+        {
             _checkAt = Time.unscaledTime + CheckSeconds;
             if (SessionGateway.IsDedicatedPlaying)
             {
                 var data = Read();
                 if (data == null || Same(data, _sent)) return;
-                _sent = data;
                 SessionGateway.SendMod(_net, new OfficeStateMsg { Data = data }, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
+                _sent = data;
                 return;
             }
             var ready = _net.ReadyClientIds(ModFeatures.EconomyOverhaul);
             if (ready.Length == 0) return;
             var p2pData = Read();
             if (p2pData == null || Same(p2pData, _sent)) return;
-            _sent = p2pData;
             var msg = new OfficeStateMsg { Data = p2pData };
             foreach (uint id in ready) _net.SendToPlayer(id, msg, DeliveryMethod.ReliableOrdered);
+            _sent = p2pData;
         }
 
         public void SendBaseline(NetPeer peer)
         {
-            if (!SessionGateway.IsP2PHost(_net) || peer == null || !EconomyOverhaulCompat.Present ||
+            if (!SessionGateway.IsP2PHost(_net) || peer == null || _baselineRejected || _pending != null || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasPeerModFeature(_net, peer, ModFeatures.EconomyOverhaul)) return;
             var data = Read();
             if (data == null) return;
@@ -76,11 +84,14 @@ namespace SailwindCoop.Sync
 
         private bool ApplyPending()
         {
+            if (_pending == null) return !_baselineRejected;
             if (!EconomyOverhaulCompat.OfficeWorldReady) return false;
             var data = _pending;
             _pending = null;
-            EconomyOverhaulCompat.WriteOffice(data);
-            return true;
+            _baselineRejected = !EconomyOverhaulCompat.WriteOffice(data);
+            // Do not operate on or republish stale local office data after a
+            // rejected authoritative snapshot. A newer valid baseline clears this.
+            return !_baselineRejected;
         }
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
@@ -89,7 +100,7 @@ namespace SailwindCoop.Sync
             _checkAt = 0f;
         }
 
-        public void Clear() { _sent = _pending = null; _checkAt = 0; }
+        public void Clear() { _sent = _pending = null; _baselineRejected = false; _checkAt = 0; }
 
         private static byte[] Read()
         {

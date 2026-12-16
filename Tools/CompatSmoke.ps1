@@ -166,7 +166,7 @@ namespace SailwindCoop.Sync {
  public static byte[] Office;
  public static bool OfficeWorldReady=>true;
  public static byte[] ReadOffice()=>Office;
- public static void WriteOffice(byte[] data){Office=data;}
+ public static bool WriteOffice(byte[] data){Office=data;return true;}
  public static int[] Loans=new int[0]; public static double[] Fx={1,2,3,4};
  public static bool LocalFinanced(ShipItem item)=>item.Save!=null && item.Save.instanceId==7;
  public sealed class LoanRecord { public bool loan; public int id; }

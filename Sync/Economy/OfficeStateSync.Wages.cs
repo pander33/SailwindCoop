@@ -10,7 +10,7 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsP2PClientOrDedicated(_net) || SessionGateway.IsEconomyAuthority(_net) ||
                 !SessionGateway.HasRemoteModFeature(_net, OfficeWagesRequest.Feature))
                 return "Ask the economy host to pay the clerk.";
-            if (_pending != null || !EconomyOverhaulCompat.TryOfficeDebt(house, out var debt, out int funds))
+            if (_baselineRejected || _pending != null || !EconomyOverhaulCompat.TryOfficeDebt(house, out var debt, out int funds))
                 return "The office's wages are not available.";
             if (funds < debt.Amount) return "Ask the economy host to cover the treasury shortfall.";
             SessionGateway.Send(_net, debt.Encode(), DeliveryMethod.ReliableOrdered);
@@ -20,7 +20,7 @@ namespace SailwindCoop.Sync
         internal void ReceivePayWages(WorldAdminEnvelopeMsg msg, NetPeer peer)
         {
             if (!SessionGateway.IsEconomyAuthority(_net) || !GameState.playing || GameState.currentlyLoading ||
-                !OfficeWagesRequest.TryRead(msg, out var debt) || (_pending != null && !ApplyPending())) return;
+                !OfficeWagesRequest.TryRead(msg, out var debt)) return;
             if (SessionGateway.IsDedicatedPlaying)
             {
                 if (!SessionGateway.IsServerPushInDedicated(_net, peer) ||
@@ -35,7 +35,8 @@ namespace SailwindCoop.Sync
                     !players.TryGetModPlayerInfo(actor, out var avatar, out _, out _) ||
                     !EconomyOverhaulCompat.NearOffice(debt.House, avatar)) return;
             }
-            if (EconomyOverhaulCompat.PayOfficeWages(debt)) _checkAt = 0f;
+            if (!ApplyPending()) return;
+            if (EconomyOverhaulCompat.PayOfficeWages(debt)) PublishOfficeState();
         }
     }
 }

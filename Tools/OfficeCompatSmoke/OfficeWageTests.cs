@@ -13,6 +13,8 @@ internal static class OfficeWageTests
 
     internal static void Run()
     {
+        var data = new NewOffice { treasuryRegions = 1, treasury = new[] { 50 }, earned = new[] { 120 } };
+        NewWorld.State.office = data;
         Current = new OfficeWagesRequest(110, 30, 25, 50, 1);
         Treasury = 49;
         var sync = new OfficeStateSync(new CoopNet());
@@ -35,20 +37,60 @@ internal static class OfficeWageTests
         if (Payments != 0) throw new Exception("A distant Classic guest cannot charge an office");
 
         Near = true;
+        SessionGateway.Sent = null;
         sync.ReceivePayWages(msg, null);
         sync.ReceivePayWages(msg, null);
-        if (Payments != 1 || Treasury != 0) throw new Exception("The nearby Classic guest's debt must settle once");
+        if (Payments != 1 || Treasury != 0 || data.treasury[0] != 0 || SessionGateway.Sent == null ||
+            !Equal(SessionGateway.Sent.Data, EconomyOverhaulCompat.ReadOffice()))
+            throw new Exception("The nearby Classic guest's debt must settle once and publish immediately");
 
         SessionGateway.ModeClassic = false;
         Current = new OfficeWagesRequest(110, 31, 31, 50, 1);
         Treasury = 50;
+        data.treasury[0] = 50;
+        byte[] payable = EconomyOverhaulCompat.ReadOffice();
+        data.treasury[0] = 130; // stale local copy
+        QueueBaseline(sync, payable);
+        SessionGateway.Sent = null;
         sync.ReceivePayWages(Current.Encode(), null);
-        if (Payments != 1) throw new Exception("Dedicated authority must ignore an untrusted forward");
+        if (Payments != 1 || data.treasury[0] != 130 || SessionGateway.Sent != null)
+            throw new Exception("Untrusted Dedicated forward must not apply the queued baseline");
         SessionGateway.TrustedServerOfficeWages = true;
         sync.ReceivePayWages(Current.Encode(), null);
-        if (Payments != 2 || Treasury != 0) throw new Exception("Server-stamped forward must use the same treasury-only guard");
-        Console.WriteLine("Office wages: Classic proximity and replay; Dedicated server-only execution");
+        if (Payments != 2 || Treasury != 0 || data.treasury[0] != 0 || SessionGateway.Sent == null ||
+            !Equal(SessionGateway.Sent.Data, EconomyOverhaulCompat.ReadOffice()))
+            throw new Exception("Trusted Dedicated payment must apply pending state and publish without waiting for Tick");
+
+        Current = new OfficeWagesRequest(110, 32, 32, 50, 1);
+        Treasury = 50;
+        data.treasury[0] = 130;
+        var corrupt = (byte[])payable.Clone();
+        corrupt[0] = 255; // unsupported wire version
+        QueueBaseline(sync, corrupt);
+        SessionGateway.Sent = null;
+        sync.ReceivePayWages(Current.Encode(), null);
+        sync.ReceivePayWages(Current.Encode(), null);
+        sync.Tick();
+        if (Payments != 2 || data.treasury[0] != 130 || SessionGateway.Sent != null)
+            throw new Exception("Rejected baseline must not permit settlement or republishment of stale state");
+        QueueBaseline(sync, payable);
+        sync.ReceivePayWages(Current.Encode(), null);
+        if (Payments != 3 || Treasury != 0 || SessionGateway.Sent == null)
+            throw new Exception("A newer valid baseline must restore office actions");
+        Console.WriteLine("Office wages: Classic proximity and replay; Dedicated sender validation, rejected baselines and immediate publication");
     }
+
+    private static void QueueBaseline(OfficeStateSync sync, byte[] snapshot)
+    {
+        SessionGateway.Authority = false;
+        GameState.currentlyLoading = true;
+        sync.Receive(new OfficeStateMsg { Data = snapshot });
+        GameState.currentlyLoading = false;
+        SessionGateway.Authority = true;
+        sync.OnEconomyAuthorityChanged(true);
+    }
+
+    private static bool Equal(byte[] a, byte[] b) => a != null && b != null && a.AsSpan().SequenceEqual(b);
 }
 
 namespace UnityEngine
@@ -112,6 +154,7 @@ namespace SailwindCoop.Sync
             if (!request.CanPay(OfficeWageTests.Current, OfficeWageTests.Treasury)) return false;
             OfficeWageTests.Payments++;
             OfficeWageTests.Treasury -= request.Amount;
+            NewWorld.State.office.treasury[0] -= request.Amount;
             OfficeWageTests.Current = default;
             return true;
         }

@@ -150,30 +150,33 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Client: the host's office state over the local copy, then the offices redrawn.</summary>
-        internal static void WriteOffice(byte[] data)
+        internal static bool WriteOffice(byte[] data)
         {
-            if (data == null || !ResolveOffice()) return;
+            if (data == null || !OfficeWorldReady) return false;
             try
             {
                 var state = _state.GetValue(null);
-                if (state == null) return;
+                if (state == null) return false;
                 if (data.Length == 0)
                 {
-                    if (_officeField.GetValue(state) == null) return;
+                    if (_officeField.GetValue(state) == null) return true;
                     _officeField.SetValue(state, null);
                     AccessTools.Method(T("OfficeSites"), "Clear")?.Invoke(null, null);
                     AccessTools.Method(T("OfficeCarts"), "Restore")?.Invoke(null, null);
-                    return;
+                    return true;
                 }
                 var r = new NetDataReader(data);
-                if (r.GetByte() != OfficeWireVersion) return;
+                if (r.GetByte() != OfficeWireVersion) return false;
                 int count = r.GetByte();
+                if (count == 0) return false;
                 // Read whole before touching the state: a malformed packet leaves the copy as it was.
                 var values = new List<KeyValuePair<FieldInfo, object>>(count);
+                var names = new HashSet<string>(StringComparer.Ordinal);
                 int? treasuryRegions = null;
                 for (int i = 0; i < count; i++)
                 {
                     string name = r.GetString();
+                    if (!names.Add(name)) throw new FormatException("Duplicate office field " + name);
                     byte kind = r.GetByte();
                     int length = r.GetInt();
                     if (length < -1 || length > r.AvailableBytes) throw new FormatException("office field " + name + " length " + length);
@@ -198,10 +201,17 @@ namespace SailwindCoop.Sync
                         treasuryRegions = regions[0];
                         continue;
                     }
-                    // A field this EO build does not have, or has with another type, is skipped.
-                    if (_officeByName.TryGetValue(name, out var field) && (value == null || field.FieldType == value.GetType()))
+                    // Unknown names stay extensible. A mistyped known field must not
+                    // leave the previous office balance in an apparently applied snapshot.
+                    if (_officeByName.TryGetValue(name, out var field))
+                    {
+                        byte expected = field.FieldType == typeof(int[]) ? KindInts :
+                            field.FieldType == typeof(float[]) ? KindFloats : KindStrings;
+                        if (kind != expected) throw new FormatException("Wrong office field type for " + name);
                         values.Add(new KeyValuePair<FieldInfo, object>(field, value));
+                    }
                 }
+                if (r.AvailableBytes != 0 || values.Count == 0) return false;
                 if (treasuryRegions.GetValueOrDefault() > 0)
                 {
                     // EO treats a partial row as unusable. Reject before applying
@@ -229,8 +239,9 @@ namespace SailwindCoop.Sync
                     if (houses != null)
                         foreach (int house in houses) _officeRefresh.Invoke(null, new object[] { house });
                 }
+                return true;
             }
-            catch (Exception e) { Fault("write offices", e); }
+            catch (Exception e) { Fault("write offices", e); return false; }
         }
     }
 }
