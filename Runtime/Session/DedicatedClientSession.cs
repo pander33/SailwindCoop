@@ -120,6 +120,8 @@ namespace SailwindCoop.Runtime
         internal bool SupportsCargoPriceGrid { get; private set; }
         internal bool SupportsAtomicCargoCredit { get; private set; }
         internal bool SupportsNativeCargoQuotes { get; private set; }
+        internal bool SupportsCreditPayoff => SupportsNativeCargoQuotes && SupportsAtomicCargoCredit &&
+            (EffectiveModFeatures & ModFeatures.EconomyCreditPayoff124) != 0;
         internal bool SupportsVerifiedCargoCondition { get; private set; }
         internal DedicatedCargoTradeModule CargoTrade { get; }
         internal DedicatedCarrierModule Carrier { get; }

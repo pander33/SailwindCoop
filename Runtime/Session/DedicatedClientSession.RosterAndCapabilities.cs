@@ -61,7 +61,7 @@ namespace SailwindCoop.Runtime
                     {
                         baseFlags |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.AtomicCargoCredit124);
                         if (EconomyOverhaulCompat.NativeCargoQuotesReady)
-                            baseFlags |= (ulong)ModFeatures.EconomyNativeCredit124;
+                            baseFlags |= (ulong)(ModFeatures.EconomyNativeCredit124 | ModFeatures.EconomyCreditPayoff124);
                     }
                     if (EconomyOverhaulCompat.MarketsOn)
                         baseFlags |= (ulong)ModFeatures.SharedMarkets;

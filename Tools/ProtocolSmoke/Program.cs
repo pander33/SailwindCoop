@@ -23,6 +23,43 @@ namespace ProtocolSmoke
             },
         };
 
+        private static void TestPayoffWire(List<string> failures)
+        {
+            byte[] Encode(CargoTradeQuoteRequestMsg request)
+            {
+                var writer = new NetDataWriter();
+                request.Serialize(writer);
+                return writer.CopyData();
+            }
+            var empty = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = -1, Currency = byte.MaxValue };
+            var plain = Encode(empty);
+            empty.Borrow = true;
+            if (plain.Length != 23 || !Encode(empty).SequenceEqual(plain.Concat(new byte[] { 1 })))
+                failures.Add("Legacy cargo quote or borrow framing changed");
+            empty.Borrow = false;
+            empty.PayoffItemId = 170;
+            var payload = Encode(empty);
+            var decoded = new CargoTradeQuoteRequestMsg();
+            decoded.Deserialize(new NetDataReader(payload));
+            if (payload.Length != 28 || payload[23] != 2 || !decoded.IsStandalonePayoff ||
+                decoded.PayoffItemId != 170 || decoded.RequestId != empty.RequestId)
+                failures.Add("Payoff must carry only tag and collateral id");
+            decoded.Deserialize(new NetDataReader(plain));
+            if (decoded.PayoffItemId != 0 || decoded.Borrow) failures.Add("Reused request retained payable state");
+            empty.PayoffItemId = 0;
+            empty.Buys = new[] { new CargoBuyLine { Good = 1, Quantity = 1 } };
+            foreach (var malformed in new[] {
+                payload.Take(27).ToArray(), payload.Concat(new byte[] { 0 }).ToArray(),
+                plain.Concat(new byte[] { 2, 0, 0, 0, 0 }).ToArray(),
+                plain.Concat(new byte[] { 2, 0, 0, 0, 128 }).ToArray(),
+                Encode(empty).Concat(payload.Skip(23)).ToArray()
+            })
+            {
+                try { decoded.Deserialize(new NetDataReader(malformed)); failures.Add("Invalid payoff accepted"); }
+                catch (FormatException) { }
+            }
+        }
+
         private static void TestHorizonVisualWire(List<string> failures)
         {
             INetMessage RoundTrip(INetMessage msg)
@@ -214,6 +251,7 @@ namespace ProtocolSmoke
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
             TestHorizonVisualWire(failures);
+            TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
             TestCargoAgeReplica(failures);
             TestCargoAgeRetirement(failures);

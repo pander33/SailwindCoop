@@ -69,7 +69,9 @@ The server checks each player's recorded regional reputation and personal
 wallet, calculates the native currency principal and interest, and commits
 the cargo and debt together. Borrowing and selling collateral each use one
 unit. The borrower can settle at the originating warehouse in the same currency
-when the gross sale and any shortfall are available. Treasury, cross-currency
+when the gross sale and any shortfall are available. An updated client can
+also [repay without selling](../docs/mod-api/ECONOMY-OVERHAUL-ATOMIC-CARGO-CREDIT.md#repay-without-selling-native-format-2-only)
+with Shift + Unseal at that warehouse, including for damaged cargo. Treasury, cross-currency
 settlement, sinking/default penalties and imported native debts are not
 supported. This pilot does not allow balances to go negative.
 

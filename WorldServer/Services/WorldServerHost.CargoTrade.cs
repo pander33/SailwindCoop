@@ -61,6 +61,12 @@ namespace SailwindCoop.WorldServer
                     SendCargoReply(sender, Economy.CargoStatus(sender.PlayerId, status.WorldEpoch, status.RequestId));
                     return;
                 case CargoTradeQuoteRequestMsg request:
+                    if (request.PayoffItemId != 0 && (sender.ModFeatures & ModFeatures.EconomyCreditPayoff124) == 0)
+                    {
+                        SendCargoReply(sender, new CargoTradeQuoteMsg { RequestId = request.RequestId,
+                            Code = CargoTxCode.Rejected, Detail = "Standalone repayment was not negotiated." });
+                        return;
+                    }
                     SendCargoReply(sender, Economy.QuoteCargo(IsPaused ? null : _cargoTradeCatalog,
                         sender.PlayerId, sender.Routing.RealPos, request, context.WallNowMs));
                     return;
@@ -88,7 +94,8 @@ namespace SailwindCoop.WorldServer
                                     { Kind = (byte)NetObjKind.Item, InstanceId = (int)id }, null), includeJoiningPeers: true);
                         // Publish canonical stock near the merchant on the same
                         // ordered channel. Queries can recover the current view.
-                        var snapshot = QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = portId });
+                        var snapshot = receipt.GrantedIds.Length == 0 && receipt.SoldIds.Length == 0 ? null :
+                            QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = portId });
                         if (snapshot != null)
                             Replication.SendWithinHorizontalRadius(portPosition, 4000f,
                                 peer => SendItemMessageToPeer(peer, snapshot, null), includeJoiningPeers: true);

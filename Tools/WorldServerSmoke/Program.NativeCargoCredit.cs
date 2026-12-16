@@ -7,11 +7,11 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestNativeCargoCredit(string temp)
+    private static void TestNativeCargoCredit(string temp, bool standalone = false)
     {
         const string assembly = CargoPriceGridProvider.ReleasedEoDigest;
         const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
-        string world = Path.Combine(temp, "native-cargo-credit");
+        string world = Path.Combine(temp, standalone ? "native-payoff" : "native-cargo-credit");
         Directory.CreateDirectory(world);
         string file = Path.Combine(world, CargoTradeCatalog.FileName);
         // Synthetic exact-format EO 1.2.4 terms. Near a rounding boundary the
@@ -71,6 +71,8 @@ internal static partial class Program
         CargoTradeCommitMsg borrow, settle;
         ulong borrowOp, settleOp;
         uint collateral;
+        byte[] stock = null;
+        settle = null; settleOp = 0;
 
         var server = new WorldServerHost(world, tx, cfg);
         try
@@ -78,14 +80,23 @@ internal static partial class Program
             AuthenticateModClient(server, tx, 80, first, "Legacy", null, out bool rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
             Assert(rejected, "native checkout plus old fixed credit support alone is not admitted");
             cap.FeatureFlags |= (ulong)ModFeatures.EconomyNativeCredit124;
+            if (standalone) cap.FeatureFlags |= (ulong)ModFeatures.EconomyCreditPayoff124;
             uint a = AuthenticateModClient(server, tx, 81, first, "Borrower", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
             Assert(!rejected && tx.Sent.Any(s=>s.SessionId==81 && s.Msg is HelloExtAckMsg m && m.Mode==1 &&
                 ((HelloExtServerFlags)m.ServerFlags & (HelloExtServerFlags.EconomyNativeQuotes124 | HelloExtServerFlags.AtomicCargoCredit)) ==
                     (HelloExtServerFlags.EconomyNativeQuotes124 | HelloExtServerFlags.AtomicCargoCredit) &&
                 (((ModFeatures)m.EffectiveModFeatures) & ModFeatures.EconomyNativeCredit124) != 0),
                 "native prices and canonical credit are explicitly co-negotiated");
+            Assert(tx.Sent.Any(s=>s.SessionId==81 && s.Msg is HelloExtAckMsg m &&
+                (((ModFeatures)m.EffectiveModFeatures & ModFeatures.EconomyCreditPayoff124) != 0) == standalone),
+                "standalone payoff is negotiated for this peer only");
+            cap = new ModCapabilityEntry { Guid = cap.Guid, Version = cap.Version,
+                FeatureFlags = cap.FeatureFlags & ~(ulong)ModFeatures.EconomyCreditPayoff124 };
             uint b = AuthenticateModClient(server, tx, 82, second, "Other", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
             Assert(!rejected, "further native credit peers join without rewriting provider pin");
+            Assert(tx.Sent.Any(s=>s.SessionId==82 && s.Msg is HelloExtAckMsg m &&
+                ((ModFeatures)m.EffectiveModFeatures & ModFeatures.EconomyCreditPayoff124) == 0),
+                "payoff is not inherited from the first player's pin");
             SendModWireMsg(server, 81, new PlayerStateMsg { NetId = a, Frame = CoordFrame.World, Pos = port.Anchor, Rot = Quaternion.identity });
             SendModWireMsg(server, 82, new PlayerStateMsg { NetId = b, Frame = CoordFrame.World, Pos = port.Anchor, Rot = Quaternion.identity });
             server.Tick(server.ClockMs + 500L);
@@ -130,8 +141,78 @@ internal static partial class Program
             Assert(server.Economy.QuoteCargo(catalog, first.PlayerId, port.Anchor, Buy(true), 530).Code != CargoTxCode.Ok &&
                 server.Economy.QuoteCargo(catalog, second.PlayerId, port.Anchor, Buy(true), 530).Code == CargoTxCode.Ok,
                 "native reservations remain isolated per borrower");
+            if (standalone)
+            {
+                CargoTradeQuoteRequestMsg Pay() => new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(),
+                    PortId = -1, Currency = byte.MaxValue, PayoffItemId = collateral };
+                var item = server.Database.Items[collateral];
+                item.LocalPos = port.Warehouse;
+                item.Health = 0.4f; // not eligible for sale; no price/condition evidence needed
+                stock = server.Database.Sidecars["cargo.v1.stock.0"].ToArray();
+                var paid = server.Database.Sidecars["cargo.v1.pricegrid.items"].ToArray();
+                server.WriteEmbeddedCheckpoint();
+                tx.Sent.Clear();
+                SendModWireMsg(server, 82, Pay());
+                Assert(tx.Sent.Any(s=>s.SessionId==82 && s.Msg is CargoTradeQuoteMsg m &&
+                    m.Code == CargoTxCode.Rejected && m.Detail.Contains("negotiated")), "unnegotiated payment refused");
+                Assert(server.Economy.QuoteCargo(catalog, second.PlayerId, port.Anchor, Pay(), 600).Code != CargoTxCode.Ok &&
+                    server.Economy.QuoteCargo(catalog, first.PlayerId, Vector3.zero, Pay(), 600).Code != CargoTxCode.Ok,
+                    "only present borrower can request repayment");
+                var stale = server.Economy.QuoteCargo(catalog, first.PlayerId, port.Anchor, Pay(), 610);
+                Assert(stale.Code == CargoTxCode.Ok && stale.NetCost == 8499, "damaged collateral can be repaid intact");
+                Wallet(server, first)[0]--;
+                var denied = server.Economy.CommitCargo(catalog, first.PlayerId, port.Anchor, Confirm(server, stale), 615,
+                    out bool changed, out _, out _);
+                Assert(!changed && denied.Code == CargoTxCode.StaleQuote, "wallet change invalidates payoff");
+                Wallet(server, first)[0] = 8498;
+                Assert(server.Economy.QuoteCargo(catalog, first.PlayerId, port.Anchor, Pay(), 620).Code != CargoTxCode.Ok,
+                    "no overdraft for payoff");
+                Wallet(server, first)[0] = 8999;
+                stale = server.Economy.QuoteCargo(catalog, first.PlayerId, port.Anchor, Pay(), 625);
+                item.LocalPos = Vector3.zero;
+                denied = server.Economy.CommitCargo(catalog, first.PlayerId, port.Anchor, Confirm(server, stale), 630,
+                    out changed, out _, out _);
+                Assert(!changed && denied.Code == CargoTxCode.Rejected && server.Economy.IsCargoCreditCollateral(collateral),
+                    "crate must remain in the warehouse at confirmation");
+                item.LocalPos = port.Warehouse;
+                uint revision = item.ItemRevision;
+                tx.Sent.Clear();
+                SendModWireMsg(server, 81, Pay());
+                var pay = tx.Sent.Where(s=>s.SessionId==81).Select(s=>s.Msg).OfType<CargoTradeQuoteMsg>().Single();
+                Assert(pay.Code == CargoTxCode.Ok && pay.NetCost == 8499 && pay.Detail.Contains("4999") &&
+                    pay.Detail.Contains("3500") && Wallet(server, first)[0] == 8999, "quote displays both components before debit");
+                settle = Confirm(server, pay);
+                SendModWireMsg(server, 81, settle);
+                var result = tx.Sent.Where(s=>s.SessionId==81).Select(s=>s.Msg).OfType<CargoTradeReceiptMsg>().Single();
+                settleOp = result.OperationId;
+                Assert(result.Code == CargoTxCode.Ok && result.NetCost == 8499 && settleOp > borrowOp &&
+                    Wallet(server, first)[0] == 500 && Wallet(server, second)[0] == 10000 &&
+                    tx.Sent.Any(s=>s.SessionId==82 && s.Msg is FinancedCargoMsg m && m.InstanceIds.Length == 0) &&
+                    !tx.Sent.Any(s=>s.Msg is DespawnObjectMsg || s.Msg is MarketSnapshotMsg) &&
+                    result.SoldIds.Length == 0 && result.GrantedIds.Length == 0 &&
+                    !server.Economy.IsCargoCreditCollateral(collateral) && ReferenceEquals(item, server.Database.Items[collateral]) &&
+                    item.ItemRevision == revision && item.Health == 0.4f &&
+                    stock.SequenceEqual(server.Database.Sidecars["cargo.v1.stock.0"]) &&
+                    paid.SequenceEqual(server.Database.Sidecars["cargo.v1.pricegrid.items"]),
+                    "standalone debit and public release without cargo, condition, stock or paid index changes");
+            }
         }
         finally { server.SimulateCrashDispose(); }
+
+        if (standalone)
+        {
+            using var restored = new WorldServerHost(world, new ModApiSmokeTransport(), cfg);
+            var duplicate = restored.Economy.CommitCargo(catalog, first.PlayerId, port.Anchor, settle, 1150,
+                out bool debited, out _, out _);
+            Assert(!debited && duplicate.OperationId == settleOp && Wallet(restored, first)[0] == 500 &&
+                !restored.Economy.IsCargoCreditCollateral(collateral) && restored.Database.Items[collateral].Health == 0.4f &&
+                restored.Database.Items[collateral].Placement == ItemPlacementKind.WorldShore &&
+                restored.Database.Items[collateral].OwnerPlayerId == first.PlayerId &&
+                stock.SequenceEqual(restored.Database.Sidecars["cargo.v1.stock.0"]) &&
+                restored.Economy.CargoStatus(first.PlayerId, restored.Database.WorldEpoch, settle.RequestId).OperationId == settleOp,
+                "standalone WAL replay, duplicate confirmation and journal status preserve precise debit and damaged cargo");
+            return;
+        }
 
         server = new WorldServerHost(world, new ModApiSmokeTransport(), cfg);
         try

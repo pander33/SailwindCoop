@@ -7,7 +7,7 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class EconomyEngine
     {
-        private const byte CreditCheckoutFactsVersion = 3;
+        private const byte CreditCheckoutFactsVersion = 3, CreditPayoffFactsVersion = 4;
         private const string CreditLedgerKey = "cargo.v1.credit";
         // Same ceiling as the registered price-grid entities.
         private const int CreditRowBytes = 33;
@@ -120,14 +120,59 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // Loans.Collect charges the recorded principal plus interest. Unlike a
+        // sale, neither condition nor the current market price changes that sum.
+        private bool TryPlanPayoff(CargoTradeCatalog catalog, Guid actor, UnityEngine.Vector3 position,
+            CargoTradeQuoteRequestMsg request, out CargoPlan plan, out CargoTxCode code, out string detail)
+        {
+            plan = null; code = CargoTxCode.Rejected;
+            detail = "Only the borrower can repay a verified loan at its original warehouse.";
+            uint id = request.PayoffItemId;
+            if (!request.IsStandalonePayoff || request.RequestId == Guid.Empty || actor == Guid.Empty ||
+                catalog.PriceGrid?.NativeQuotes != true || catalog.Credit?.Native != true ||
+                !ReadCreditLedger().TryGetValue(id, out var debt) || debt.Owner != actor ||
+                !catalog.Credit.Ports.ContainsKey(debt.Port) || !catalog.Ports.TryGetValue(debt.Port, out var port) ||
+                debt.Currency != port.Currency || !_db.Players.TryGetValue(actor, out var player) ||
+                !ReadPriceGridCargo().Contains(id)) return false;
+
+            detail = "Place your pledged crate in the original warehouse and stand next to it.";
+            if (!_db.Items.TryGetValue(id, out var item) || item.ItemId != id || !item.IsSold ||
+                item.OwnerPlayerId != actor || item.AccessMode != ItemAccessMode.Personal || item.MissionIndex >= 0 ||
+                item.Placement != ItemPlacementKind.WorldShore || item.HolderPlayerId != Guid.Empty ||
+                item.ParentItemId != 0 || item.Nailed || item.VesselId != Guid.Empty ||
+                WorldServerHost.HasNonWorldSceneMetadata(item.SceneKey) || !port.TryGoodForPrefab(item.PrefabIndex, out _) ||
+                !IsFiniteVec3(position) || !IsFiniteVec3(item.LocalPos) || !port.ContainsSaleCargo(item.LocalPos) ||
+                (position - port.Anchor).sqrMagnitude > 35f * 35f || (position - item.LocalPos).sqrMagnitude > 4f * 4f)
+                return false;
+
+            var wallet = ResolveActiveWallet(player, out var treasury);
+            detail = "Repayment requires enough personal coins in the lender's currency.";
+            if (treasury != null || wallet == null || debt.Currency >= wallet.Length || wallet[debt.Currency] < debt.Due)
+                return false;
+            plan = new CargoPlan { Request = request, Port = port, Repaid = debt.Due, NetCost = debt.Due,
+                WalletAtQuote = wallet[debt.Currency], WalletAfter = wallet[debt.Currency] - debt.Due,
+                FinanceDetail = "Principal " + debt.Principal + " + interest " + debt.Interest + ". Keep the crate sealed." };
+            code = CargoTxCode.Ok; detail = "";
+            return true;
+        }
+
         // Replay the exact committed change, not the current provider inputs or
         // reputation. Apply wallet, collateral and receipt in the same WAL operation.
         private byte[] CreditAfterCheckout(Guid actor, Guid treasury, byte currency, int port,
-            IReadOnlyList<ItemRecord> sold, IReadOnlyList<ItemRecord> granted, int principal, int interest, bool creditFacts)
+            IReadOnlyList<ItemRecord> sold, IReadOnlyList<ItemRecord> granted, int principal, int interest, bool creditFacts, uint payoff, int netCost)
         {
             var current = ReadCreditLedger();
             var rows = creditFacts ? new SortedDictionary<uint, CargoCreditDebt>(current) : current;
             bool changed = false;
+            if (payoff != 0)
+            {
+                if (!creditFacts || principal != 0 || interest != 0 || sold.Count != 0 || granted.Count != 0 ||
+                    treasury != Guid.Empty || !rows.TryGetValue(payoff, out var debt) || debt.Owner != actor ||
+                    debt.Currency != currency || debt.Port != port || debt.Due != netCost)
+                    throw new InvalidDataException("Invalid standalone cargo repayment.");
+                rows.Remove(payoff);
+                changed = true;
+            }
             foreach (var item in sold)
             {
                 if (!rows.TryGetValue(item.ItemId, out var loan)) continue;

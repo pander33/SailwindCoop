@@ -1,6 +1,6 @@
 #Requires -Version 7.3
 [CmdletBinding()]
-param([string]$GameDir = 'D:/SteamLibrary/steamapps/common/Sailwind')
+param([string]$GameDir = 'D:/SteamLibrary/steamapps/common/Sailwind', [string]$PluginPath)
 
 $ErrorActionPreference = 'Stop'
 $root = (Get-Item -LiteralPath $GameDir).FullName
@@ -57,6 +57,34 @@ try {
     $settle = Method $e 'EconomyOverhaul.Rules' 'Settle'
     Need ((Ref $settle 'Settlement::Shortfall$') -and (Ref $settle 'Settlement::Payout$') -and
           (Ref $settle 'System.Math::Floor\(') -and (Ref $settle 'System.Math::Ceiling\(')) 'native settlement rounding'
-    Write-Output 'Verified installed native EO regional thresholds, credit limits, interest, double reservation and same-currency settlement.'
+    $collect = Method $e 'EconomyOverhaul.Loans' 'Collect'
+    $p = Ref $collect 'CargoState::principal$'
+    $i = Ref $collect 'CargoState::interest$'
+    $debit = Ref $collect 'Loans::Debit\('
+    $close = Ref $collect 'Loans::Close\('
+    Need ($p -and $i -and $p.Offset -lt $i.Offset -and $i.Next.OpCode.Name -eq 'add.ovf' -and
+          $debit -and $close -and $i.Offset -lt $debit.Offset -and $debit.Offset -lt $close.Offset) 'standalone principal plus interest before close'
+    $guard = Method $e 'EconomyOverhaul.UnsealDebtPatch' 'Prefix'
+    Need ($guard.Parameters[1].Name -eq '__runOriginal' -and $guard.Body.Instructions[0].OpCode.Name -eq 'ldarg.1' -and
+          $guard.Body.Instructions[1].OpCode.Name -like 'brfalse*' -and
+          $guard.Body.Instructions[1].Operand.Offset -gt (Ref $guard 'Loans::Use\(').Offset) 'native unseal honors prior cancellation'
+    if ($PluginPath) {
+        $plugin = [Mono.Cecil.ModuleDefinition]::ReadModule((Get-Item -LiteralPath $PluginPath).FullName)
+        try {
+            $entry = Method $plugin 'SailwindCoop.Sync.EconomyOverhaulCompat' 'RefuseFinancedUnseal'
+            $module = 'SailwindCoop.Runtime.DedicatedCargoTradeModule'
+            $select = Method $plugin $module 'SelectPayoff'
+            $receive = Method $plugin $module 'ReceiveQuote'
+            $commit = Method $plugin $module 'Commit'
+            Need ((Ref $entry '::get_SupportsCreditPayoff\(') -and (Ref $entry '::get_PayoffModifier\(') -and
+                  (Ref $entry '::SelectPayoff\(') -and (Ref $entry '::get_Suppressed\(')) 'unseal gated physical entry point'
+            Need ((Ref $select '::_modifierReleased$') -and (Ref $select '::PayoffStillValid\(') -and
+                  (Ref $select '::Commit\(') -and (Ref $select '::PayoffItemId$') -and
+                  (Ref $receive '::get_IsStandalonePayoff\(') -and
+                  (Ref $commit 'CargoTradeIntent::Record\(').Offset -lt (Ref $commit '::Send\(').Offset) 'separate confirmation and journal before commit'
+            Write-Output 'Verified staged standalone payoff entry and journal bindings (metadata only).'
+        } finally { $plugin.Dispose() }
+    }
+    Write-Output 'Verified installed native EO regional thresholds, credit limits, interest, double reservation, standalone payoff and same-currency settlement.'
 }
 finally { $v.Dispose(); $e.Dispose() }

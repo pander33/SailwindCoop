@@ -47,6 +47,11 @@ namespace SailwindCoop.Net
         public int PortId;
         public byte Currency;
         public bool Borrow;
+        // A payoff names only a collateral object. The lender and currency come
+        // from the server ledger, never from a client-side market selection.
+        public uint PayoffItemId;
+        internal bool IsStandalonePayoff => PayoffItemId > 0 && PayoffItemId <= int.MaxValue &&
+            !Borrow && PortId == -1 && Currency == byte.MaxValue && Buys.Length == 0 && Sales.Length == 0;
         public CargoBuyLine[] Buys = Array.Empty<CargoBuyLine>();
         public CargoSellLine[] Sales = Array.Empty<CargoSellLine>();
         public MsgType Type => MsgType.CargoTradeQuoteRequest;
@@ -58,19 +63,30 @@ namespace SailwindCoop.Net
             foreach (var b in Buys) { w.Put(b.Good); w.Put(b.Quantity); }
             w.Put(CargoTxWire.Count(Sales.Length));
             foreach (var s in Sales) { w.Put(s.ItemId); w.Put(s.Revision); }
-            if (Borrow) w.Put((byte)1); // negotiated extension; default payload is unchanged
+            if (PayoffItemId != 0)
+            {
+                if (!IsStandalonePayoff) throw new FormatException("Invalid standalone repayment.");
+                w.Put((byte)2); w.Put(PayoffItemId);
+            }
+            else if (Borrow) w.Put((byte)1); // negotiated extension; default payload is unchanged
         }
         public void Deserialize(NetDataReader r)
         {
-            RequestId = CargoTxWire.ReadGuid(r); PortId = r.GetInt(); Currency = r.GetByte(); Borrow = false;
+            RequestId = CargoTxWire.ReadGuid(r); PortId = r.GetInt(); Currency = r.GetByte(); Borrow = false; PayoffItemId = 0;
             Buys = new CargoBuyLine[CargoTxWire.ReadCount(r)];
             for (int i = 0; i < Buys.Length; i++) Buys[i] = new CargoBuyLine { Good = r.GetInt(), Quantity = r.GetUShort() };
             Sales = new CargoSellLine[CargoTxWire.ReadCount(r)];
             for (int i = 0; i < Sales.Length; i++) Sales[i] = new CargoSellLine { ItemId = r.GetUInt(), Revision = r.GetUInt() };
             if (r.AvailableBytes != 0)
             {
-                if (r.GetByte() != 1) throw new FormatException("Invalid cargo credit action.");
-                Borrow = true;
+                byte action = r.GetByte();
+                if (action == 1) Borrow = true;
+                else if (action == 2 && r.AvailableBytes == 4)
+                {
+                    PayoffItemId = r.GetUInt();
+                    if (!IsStandalonePayoff) throw new FormatException("Invalid standalone repayment.");
+                }
+                else throw new FormatException("Invalid cargo credit action.");
             }
             CargoTxWire.End(r);
         }

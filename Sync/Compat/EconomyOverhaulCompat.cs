@@ -390,10 +390,18 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!(FinancedCargoSync.Instance?.Blocks(__instance) ?? false)) return true;
+                var session = CoopBehaviour.Instance?.Dedicated;
+                if (session?.SupportsCreditPayoff == true && !InteractionContext.Suppressed)
+                {
+                    if (DedicatedCargoTradeModule.PayoffModifier)
+                        session.CargoTrade.SelectPayoff(__instance);
+                    else Notify("At the original warehouse, Shift + Unseal requests a repayment quote. The crate stays sealed.");
+                    return false;
+                }
                 Notify(FinancedText);
                 return false;
             }
-            catch (Exception e) { Fault("financed unseal", e); return true; }
+            catch (Exception e) { Fault("financed unseal", e); return !SessionGateway.AtomicCargoCredit; }
         }
 
         private static bool RefuseFinancedSacrifice(Collider other)

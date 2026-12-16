@@ -19,6 +19,9 @@ namespace SailwindCoop.Runtime
         private CargoTradeQuoteRequestMsg _input;
         private CargoTradeQuoteMsg _quote;
         private EconomyUI _ui;
+        private ShipItemCrate _pledge;
+        private bool _modifierReleased;
+        internal static bool PayoffModifier => Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
         private bool _buy, _economyOverhaul;
         private int _shownCost;
         private float _expires;
@@ -108,6 +111,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
+            if (_input?.IsStandalonePayoff == true) ClearQuote();
             input.Borrow = borrow;
             float now = Time.unscaledTime;
             if (now < _expires && _ui == ui && _selectedGood == ui.currentSelectedGood && _buy == buy && _economyOverhaul == economyOverhaul && SameSelection(input, _input))
@@ -127,6 +131,34 @@ namespace SailwindCoop.Runtime
             _session.Send(input, DeliveryMethod.ReliableOrdered);
         }
 
+        // A separate physical action, never an empty sale or a trade-book
+        // confirmation. Holding the unseal key cannot accept the resulting quote.
+        internal void SelectPayoff(ShipItemCrate crate)
+        {
+            if (!_session.SupportsCreditPayoff || !CanTradeNow() || !EnsureIntent() || _intent.Pending)
+            {
+                AuthoritativeCargoTradePatches.Notify("Waiting for server trading or a previous receipt.");
+                return;
+            }
+            int id = crate != null ? crate.GetComponent<SaveablePrefab>()?.instanceId ?? 0 : 0;
+            if (id <= 0) { ClearQuote(); return; }
+            if (_pledge == crate && _input?.PayoffItemId == (uint)id && Time.unscaledTime < _expires)
+            {
+                if (_quote != null && _modifierReleased && PayoffStillValid()) Commit();
+                return;
+            }
+            ClearQuote();
+            _pledge = crate;
+            _input = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = -1,
+                Currency = byte.MaxValue, PayoffItemId = (uint)id };
+            _expires = Time.unscaledTime + 8f;
+            _session.Send(_input, DeliveryMethod.ReliableOrdered);
+        }
+
+        private bool PayoffStillValid() => _session.SupportsCreditPayoff && Connected && CanTradeNow() &&
+            _pledge != null && _pledge.GetComponent<SaveablePrefab>()?.instanceId == (int)_input.PayoffItemId &&
+            FinancedCargoSync.Instance?.Blocks(_pledge) == true;
+
         private static bool ReadSelection(EconomyUI ui, bool buy, bool eo, out CargoTradeQuoteRequestMsg request,
             out int price, out string error) => eo ? EconomyOverhaulCompat.ReadCargoPilotSelection(ui, buy, out request, out price, out error) :
                 AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error);
@@ -139,6 +171,21 @@ namespace SailwindCoop.Runtime
         {
             if (!EnsureIntent() || _intent.Pending || _input == null || _input.RequestId != msg.RequestId ||
                 Time.unscaledTime >= _expires) return;
+            if (_input.IsStandalonePayoff)
+            {
+                if (msg.Code != CargoTxCode.Ok || msg.QuoteId == Guid.Empty || msg.NetCost <= 0 || !PayoffStillValid())
+                {
+                    ClearQuote();
+                    AuthoritativeCargoTradePatches.Notify("Repayment unavailable. " + msg.Detail);
+                    return;
+                }
+                _quote = msg;
+                _expires = Time.unscaledTime + 8f;
+                _modifierReleased = !PayoffModifier;
+                AuthoritativeCargoTradePatches.Notify("Repay " + msg.NetCost + " local coins? " + msg.Detail +
+                    " Release Shift, then Shift + Unseal the same crate again within 8 seconds.");
+                return;
+            }
             if (msg.Code != CargoTxCode.Ok || msg.QuoteId == Guid.Empty ||
                 (_buy ? msg.NetCost < 0 : msg.NetCost > 0 && !_session.SupportsAtomicCargoCredit))
             {
@@ -226,7 +273,8 @@ namespace SailwindCoop.Runtime
             // A receipt confirms the outcome only. Normal server wallet, market and item
             // snapshots project all state, including after reconnect. Never run the vanilla action.
             AuthoritativeCargoTradePatches.Notify(msg.Code == CargoTxCode.Ok
-                ? "Trade confirmed by the server."
+                ? (msg.GrantedIds.Length == 0 && msg.SoldIds.Length == 0
+                    ? "Loan repaid. Your crate is still sealed." : "Trade confirmed by the server.")
                 : msg.Code == CargoTxCode.NotFound ? "No completed trade was found. Request a fresh quote if needed."
                 : "Trade not completed: " + msg.Detail);
             if (EconomyUI.instance != null && EconomyUI.instance.uiActive)
@@ -303,7 +351,12 @@ namespace SailwindCoop.Runtime
         {
             if (_session.SupportsCargoPriceGrid) TickMarketBook();
             else if (_book.Port >= 0) _book.Close();
-            if (_input != null && (Time.unscaledTime >= _expires || _ui == null || !_ui.uiActive)) ClearQuote();
+            if (_input?.IsStandalonePayoff == true)
+            {
+                if (Time.unscaledTime >= _expires || !PayoffStillValid()) ClearQuote();
+                else if (_quote != null && !PayoffModifier) _modifierReleased = true;
+            }
+            else if (_input != null && (Time.unscaledTime >= _expires || _ui == null || !_ui.uiActive)) ClearQuote();
             if (!EnsureIntent() || !_intent.Pending || Time.unscaledTime < _nextStatus) return;
             _nextStatus = Time.unscaledTime + 3f;
             _statusRequested = true;
@@ -318,6 +371,9 @@ namespace SailwindCoop.Runtime
             _input = null;
             _quote = null;
             _ui = null;
+            _pledge = null;
+            _modifierReleased = false;
+            _buy = _economyOverhaul = false;
             _expires = 0f;
         }
 
