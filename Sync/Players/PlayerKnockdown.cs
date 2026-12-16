@@ -100,6 +100,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _loose.Count; i++)
             {
                 var item = _loose[i];
+                if (item == null || !ReferenceEquals(item.held, null) || InPersonalBelt(item)) continue;
                 Transform t = item.transform;
                 Vector3 now = t.position;
                 if ((now - playerPos).sqrMagnitude > watchSqr) continue;
@@ -443,6 +444,17 @@ namespace SailwindCoop.Sync
             _moved = false;
             if (_movedCamera != null) { _movedCamera.transform.localPosition = _savedPosition; _movedCamera.transform.localRotation = _savedRotation; }
             _movedCamera = null;
+        }
+
+        private static bool InPersonalBelt(ShipItem item)
+        {
+            if (item == null) return false;
+            try
+            {
+                int slot = item.GetCurrentInventorySlot();
+                return slot >= 0 && slot < 100;
+            }
+            catch { return false; }
         }
 
         private static Quaternion Rot(Transform t) => t != null ? t.rotation : Quaternion.identity;

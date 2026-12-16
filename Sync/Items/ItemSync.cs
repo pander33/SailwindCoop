@@ -586,7 +586,8 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < _looseFrameCache.Count; i++)
                 {
                     var cached = _looseFrameCache[i];
-                    if (cached != null && ReferenceEquals(cached.held, null) && cached.gameObject.activeInHierarchy)
+                    if (cached != null && ReferenceEquals(cached.held, null) && cached.gameObject.activeInHierarchy &&
+                        !InPersonalInventory(cached))
                         into.Add(cached);
                 }
                 return;
@@ -606,6 +607,7 @@ namespace SailwindCoop.Sync
                 if (isHost && !e.HostMoving && now >= e.HostMovingUntil) continue;
                 if (e.Item == null || !ReferenceEquals(e.Item.held, null)) continue;
                 if (!e.Item.gameObject.activeInHierarchy) continue;
+                if (InPersonalInventory(e.Item)) continue;
                 _looseFrameCache.Add(e.Item);
                 into.Add(e.Item);
             }
@@ -1999,6 +2001,13 @@ namespace SailwindCoop.Sync
                     e.ClientFloatingOnCrest = false;
                     if (wasSettled || wasFloating) looseStateChanged = true;
                     continue;   // rides its stove
+                }
+                if (InPersonalInventory(e.Item))
+                {
+                    e.PuppetSettled = false;
+                    e.ClientFloatingOnCrest = false;
+                    if (wasSettled || wasFloating) looseStateChanged = true;
+                    continue;   // in local player's belt → the game drives it locally
                 }
 
                 // Every other item (free OR held by a remote player) is a kinematic PUPPET driven purely

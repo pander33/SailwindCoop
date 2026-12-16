@@ -757,8 +757,9 @@ namespace SailwindCoop.Sync
                     e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
                 return ItemApplyStatus.Applied;
             }
-            bool locallyBelted = msg.HolderNetId == myNetId && msg.InventorySlot >= 0 && InPersonalInventory(e.Item);
-            bool locallyHeld = msg.HolderNetId == myNetId && (HeldItem() == e.Item || locallyBelted);
+            int localBeltSlot = PersonalInventorySlotOf(e.Item);
+            bool locallyBelted = localBeltSlot >= 0;
+            bool locallyHeld = locallyBelted || (msg.HolderNetId == myNetId && HeldItem() == e.Item);
             if (!operationResult && !semantic && !locallyHeld && msg.HolderNetId != myNetId &&
                 e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
@@ -775,8 +776,8 @@ namespace SailwindCoop.Sync
             // The writes below can partially succeed before a container or binding fails.
             e.AppliedRemoteState = null;
             e.PuppetSettled = false;
-            SetHolder(e, msg.HolderNetId);
-            e.InventorySlot = msg.InventorySlot;
+            SetHolder(e, locallyBelted ? myNetId : msg.HolderNetId);
+            e.InventorySlot = locallyBelted ? localBeltSlot : msg.InventorySlot;
             // Every accepted revision is complete; no individual metadata field bypasses ordering.
             // The one exception is an item this hand reports (SendHolderReport), for as long as the
             // host has nothing newer than the report: the hand has gone on since, and the host's
@@ -1233,8 +1234,9 @@ namespace SailwindCoop.Sync
             {
                 state.PoseTick = long.MinValue;
             }
-            uint holder = e.HolderNetId != 0 ? e.HolderNetId : (LocalHand(e.Item) ? SessionGateway.LocalNetId(_net) : 0);
             ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
+            uint holder = e.HolderNetId != 0 ? e.HolderNetId
+                : ((LocalHand(e.Item) || personalSlot >= 0) ? SessionGateway.LocalNetId(_net) : 0);
             int inventorySlot = personalSlot >= 0 ? personalSlot : e.InventorySlot;
             state.Requester = e.AckRequester;
             state.RequestId = e.AckRequest;
