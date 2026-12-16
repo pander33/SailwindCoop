@@ -189,7 +189,7 @@ namespace SailwindCoop.Sync
         }
 
         internal bool DeckAuthorityHeld(ushort boatIndex) =>
-            boatIndex != BoatLocator.NoBoat && SessionGateway.IsDedicatedPlaying &&
+            boatIndex != BoatLocator.NoBoat && SessionGateway.IsDedicatedActive &&
             SessionGateway.IsBubbleLeader(_net) && BoatSync.IsHandoverAwaitingSnapshot(boatIndex);
 
         private bool DeckAuthorityHeld(ItemEntry entry) => entry?.Item != null &&
@@ -205,7 +205,7 @@ namespace SailwindCoop.Sync
         private bool HandoverManifestHeld()
         {
             var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
-            return SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader(_net) && dedicated != null &&
+            return SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader(_net) && dedicated != null &&
                 (dedicated.Bubbles.HasPendingVesselHandover || dedicated.Handovers.HasPendingVesselHandover);
         }
     }
