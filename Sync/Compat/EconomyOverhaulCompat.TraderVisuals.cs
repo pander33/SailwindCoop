@@ -1,0 +1,354 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    internal static partial class EconomyOverhaulCompat
+    {
+        internal static bool TraderVisualsReady { get; private set; }
+
+        private static class TraderView
+        {
+            internal static FieldInfo Shown, WorldReady, WorldLoading, Boat, Key, Copy, Placed, Rot, Tx, Tz, Target, Id;
+            internal static FieldInfo Go, Body, CopyBoat, CopyShown, Lit, Cargo, Colliders;
+            internal static MethodInfo Release, Center, Take, Give, Looks, Enabled, Template, SetLit, SetCargo, ShowStep, ShowSteps;
+            internal static Type BoatType;
+            internal static readonly Dictionary<int, Puppet> Puppets = new Dictionary<int, Puppet>();
+            internal static readonly List<object> Retire = new List<object>();
+            internal static readonly List<int> Remove = new List<int>();
+            internal static readonly List<EoTraderVisualMsg.Entry> Capture = new List<EoTraderVisualMsg.Entry>(EoTraderVisualMsg.Limit);
+            internal static readonly EoTraderVisualLease Remote = new EoTraderVisualLease();
+            internal static EoTraderVisualMsg LastSent, ValidatedView;
+            internal static bool Mirroring;
+            internal static float SendAt;
+            internal static ulong Sequence;
+
+            internal sealed class Puppet
+            {
+                internal object Copy;
+                internal GameObject GameObject;
+                internal Vector3 RealPos;
+                internal Quaternion Rot;
+                internal string Rig;
+                internal Collider[] Colliders;
+                internal bool[] ColliderOn;
+                internal int Step, Steps, Good = -1;
+                internal bool Lit;
+            }
+
+            internal static bool Bind()
+            {
+                if (_assembly.GetName().Version != new Version(1, 2, 4, 0)) return false;
+                var visual = T("VisibleTraders")?.GetNestedType("Visual", BindingFlags.Public | BindingFlags.NonPublic);
+                var pool = T("TraderPool"); var copy = T("TraderCopy"); BoatType = T("BoatState");
+                if (visual == null || pool == null || copy == null || BoatType == null ||
+                    BoatType.GetConstructor(Type.EmptyTypes) == null) return false;
+                Shown = Field("VisibleTraders", "shown"); WorldReady = Field("World", "Ready"); WorldLoading = Field("World", "Loading");
+                Boat = AccessTools.Field(visual, "Boat"); Key = AccessTools.Field(visual, "Key");
+                Copy = AccessTools.Field(visual, "Copy"); Placed = AccessTools.Field(visual, "Placed");
+                Rot = AccessTools.Field(visual, "TargetRot"); Tx = AccessTools.Field(visual, "TX"); Tz = AccessTools.Field(visual, "TZ");
+                Target = AccessTools.Field(visual, "TargetReal"); Id = Field("BoatState", "id"); Go = Field("TraderCopy", "Go");
+                Body = Field("TraderCopy", "Body"); CopyBoat = Field("TraderCopy", "Boat"); CopyShown = Field("TraderCopy", "Shown");
+                Lit = Field("TraderCopy", "Lit"); Cargo = Field("TraderCopy", "CargoGood");
+                Colliders = Field("TraderCopy", "Colliders");
+                Release = AccessTools.Method(T("VisibleTraders"), "Release", new[] { visual });
+                Center = AccessTools.Method(T("VisibleTraders"), "PlayerReal", Type.EmptyTypes);
+                Take = AccessTools.Method(pool, "Take", new[] { typeof(string) });
+                Give = AccessTools.Method(pool, "Give", new[] { copy });
+                Looks = AccessTools.PropertyGetter(pool, "LooksReady");
+                Enabled = AccessTools.PropertyGetter(T("Settings"), "VisibleTradersEnabled");
+                Template = AccessTools.Method(T("TraderHulls"), "Template", new[] { typeof(string) });
+                SetLit = AccessTools.Method(pool, "SetLit", new[] { copy, typeof(bool) });
+                SetCargo = AccessTools.Method(pool, "SetCargo", new[] { copy, typeof(int) });
+                ShowStep = AccessTools.Method(pool, "ShowStep", new[] { copy, typeof(int) });
+                ShowSteps = AccessTools.Method(pool, "ShowSteps", new[] { copy });
+                return Shown?.IsStatic == true && typeof(IDictionary).IsAssignableFrom(Shown.FieldType) &&
+                    WorldReady?.IsStatic == true && WorldReady.FieldType == typeof(bool) &&
+                    WorldLoading?.IsStatic == true && WorldLoading.FieldType == typeof(bool) &&
+                    Boat?.FieldType == BoatType && Key?.FieldType == typeof(string) &&
+                    Copy?.FieldType == copy && Placed?.FieldType == typeof(bool) && Rot?.FieldType == typeof(Quaternion) &&
+                    Tx?.FieldType == typeof(double) && Tz?.FieldType == typeof(double) && Target?.FieldType == typeof(Vector3) &&
+                    Id?.FieldType == typeof(int) && Go?.FieldType == typeof(GameObject) && Body?.FieldType == typeof(Rigidbody) &&
+                    CopyBoat?.FieldType == BoatType && CopyShown?.FieldType == typeof(bool) &&
+                    Lit?.FieldType == typeof(bool) && Cargo?.FieldType == typeof(int) && Colliders?.FieldType == typeof(Collider[]) &&
+                    Release != null && Center?.ReturnType == typeof(Vector2) && Take?.ReturnType == copy &&
+                    Give != null && Looks?.ReturnType == typeof(bool) && Enabled?.ReturnType == typeof(bool) &&
+                    Template != null && SetLit != null && SetCargo != null && ShowStep != null && ShowSteps?.ReturnType == typeof(int);
+            }
+
+            internal static bool DrawingReady => GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready &&
+                (bool)WorldReady.GetValue(null) && !(bool)WorldLoading.GetValue(null) &&
+                (bool)Enabled.Invoke(null, null) && (bool)Looks.Invoke(null, null);
+
+            internal static bool TryCenter(out Vector3 position)
+            {
+                var native = (Vector2)Center.Invoke(null, null);
+                position = new Vector3(native.x, 0, native.y);
+                return EoTraderVisualMsg.ValidPoint(position);
+            }
+        }
+
+        private static void ApplyTraderVisuals(Harmony harmony, ref int ok, ref int total)
+        {
+            try
+            {
+                if (!TraderView.Bind()) return;
+                total += 2;
+                bool begin = Patch(harmony, "VisibleTraders", "Begin", prefix: nameof(BeforeTraderBegin));
+                bool update = Patch(harmony, "VisibleTraders", "Update", postfix: nameof(AfterTraderUpdate));
+                if (begin) ok++;
+                if (update) ok++;
+                TraderVisualsReady = begin && update;
+            }
+            catch (Exception ex) { Fault("trader projection binding", ex); }
+        }
+
+        private static bool BeforeTraderBegin(object __0)
+        {
+            // Keep EO office-owned fleet copies on their native path. The scope
+            // of this adapter is the NPC portion of EO's visible traffic only.
+            return !TraderView.Mirroring || !EoTraderVisualMsg.RegularId((int)TraderView.Id.GetValue(__0));
+        }
+
+        internal static void ReceiveTraderVisuals(CoopNet net, EoTraderVisualMsg message, NetPeer fromPeer)
+        {
+            if (!TraderVisualsReady || !SessionGateway.CanReceiveClientModState(net) ||
+                !SessionGateway.HasRemoteModFeature(net, EoTraderVisualMsg.Feature) ||
+                !SessionGateway.IsFromServerOrHost(net, fromPeer) || SessionGateway.IsEconomyAuthority(net) ||
+                SessionGateway.IsDedicatedActive && (!SessionGateway.IsServerPushInDedicated(net, fromPeer) ||
+                    CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true))
+                return;
+            TraderView.Remote.Receive(message, Time.realtimeSinceStartup);
+        }
+
+        private static void AfterTraderUpdate()
+        {
+            if (!TraderVisualsReady) return;
+            var net = CoopBehaviour.Instance?.Net;
+            try
+            {
+                if (!SessionGateway.IsGameplayConnected(net) || CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true)
+                {
+                    StopMirroring();
+                    return;
+                }
+                bool authority = SessionGateway.IsEconomyAuthority(net);
+                if (!(authority ? SessionGateway.HasAnyModPeer(net, EoTraderVisualMsg.Feature) :
+                      TraderView.Remote.Current(Time.realtimeSinceStartup) != null) ||
+                    !TraderView.DrawingReady || !TraderView.TryCenter(out var at))
+                {
+                    StopMirroring();
+                    return;
+                }
+                if (authority)
+                {
+                    StopMirroring();
+                    TraderView.Remote.Clear();
+                    if (Time.unscaledTime >= TraderView.SendAt)
+                    {
+                        TraderView.SendAt = Time.unscaledTime + 0.5f;
+                        var view = ReadTraderVisuals(at, SessionGateway.IsDedicatedPlaying ? 0u : SessionGateway.LocalNetId(net));
+                        if (view == null) return;
+                        TraderView.LastSent = view;
+                        SessionGateway.SendMod(net, view, EoTraderVisualMsg.Feature, DeliveryMethod.ReliableOrdered);
+                    }
+                    return;
+                }
+
+                TraderView.LastSent = null;
+                var observed = TraderView.Remote.Current(Time.realtimeSinceStartup);
+                if (observed == null || !observed.Covers(at))
+                {
+                    StopMirroring();
+                    return;
+                }
+                if (!ReferenceEquals(observed, TraderView.ValidatedView))
+                {
+                    // Verify every advertised key is a real local native template
+                    // before replacing any local NPC models.
+                    foreach (var actor in observed.Actors)
+                        if (TraderView.Template.Invoke(null, new object[] { actor.Rig }) == null)
+                        {
+                            StopMirroring();
+                            return;
+                        }
+                    TraderView.ValidatedView = observed;
+                }
+                if (!TraderView.Mirroring)
+                {
+                    ReleaseNativeTraders();
+                    TraderView.Mirroring = true;
+                }
+                PaintTraders(observed);
+            }
+            catch (Exception ex)
+            {
+                StopMirroring();
+                Fault("trader projection", ex);
+            }
+        }
+
+        private static EoTraderVisualMsg ReadTraderVisuals(Vector3 at, uint source)
+        {
+            if (!(TraderView.Shown.GetValue(null) is IDictionary shown)) return null;
+            var rows = TraderView.Capture;
+            rows.Clear();
+            foreach (DictionaryEntry pair in shown)
+            {
+                if (!(pair.Key is int id) || !EoTraderVisualMsg.RegularId(id) || pair.Value == null) continue;
+                object visual = pair.Value, copy = TraderView.Copy.GetValue(visual);
+                if (copy == null || !(bool)TraderView.Placed.GetValue(visual) || !(bool)TraderView.CopyShown.GetValue(copy)) continue;
+                var go = (GameObject)TraderView.Go.GetValue(copy);
+                if (go == null || !go.activeInHierarchy) continue;
+                var row = new EoTraderVisualMsg.Entry
+                {
+                    Id = id, Rig = (string)TraderView.Key.GetValue(visual),
+                    Rotation = (Quaternion)TraderView.Rot.GetValue(visual),
+                    RealPos = new Vector3((float)(double)TraderView.Tx.GetValue(visual),
+                        ((Vector3)TraderView.Target.GetValue(visual)).y, (float)(double)TraderView.Tz.GetValue(visual)),
+                    Lit = (bool)TraderView.Lit.GetValue(copy),
+                    Good = (ushort)Math.Min(4095, Math.Max(0, (int)TraderView.Cargo.GetValue(copy)))
+                };
+                if (EoTraderVisualMsg.ValidEntry(row, at)) rows.Add(row);
+                // Don't silently truncate a complete view after a content expansion.
+                if (rows.Count > EoTraderVisualMsg.Limit) return null;
+            }
+            if (rows.Count == 0 && (TraderView.LastSent == null || TraderView.LastSent.Actors.Length == 0)) return null;
+            rows.Sort((a, b) => a.Id.CompareTo(b.Id));
+            if (++TraderView.Sequence == 0) ++TraderView.Sequence;
+            return new EoTraderVisualMsg { Center = at, Source = source, Sequence = TraderView.Sequence, Actors = rows.ToArray() };
+        }
+
+        internal static void SendTraderVisualBaseline(CoopNet net, NetPeer peer)
+        {
+            if (!TraderVisualsReady || !SessionGateway.IsP2PHost(net) || peer == null ||
+                !SessionGateway.HasPeerModFeature(net, peer, EoTraderVisualMsg.Feature)) return;
+            try
+            {
+                if (!TraderView.DrawingReady || !TraderView.TryCenter(out var at)) return;
+                var view = ReadTraderVisuals(at, SessionGateway.LocalNetId(net));
+                if (view != null) peer.Send(view, DeliveryMethod.ReliableOrdered);
+            }
+            catch (Exception ex) { Fault("trader baseline", ex); }
+        }
+
+        private static void ReleaseNativeTraders()
+        {
+            if (!(TraderView.Shown.GetValue(null) is IDictionary shown)) return;
+            var retire = TraderView.Retire;
+            retire.Clear();
+            foreach (DictionaryEntry pair in shown)
+                if (pair.Key is int id && EoTraderVisualMsg.RegularId(id)) retire.Add(pair.Value);
+            foreach (var visual in retire) TraderView.Release.Invoke(null, new[] { visual });
+            retire.Clear();
+        }
+
+        private static void PaintTraders(EoTraderVisualMsg view)
+        {
+            var puppets = TraderView.Puppets;
+            var remove = TraderView.Remove;
+            remove.Clear();
+            foreach (var pair in puppets)
+            {
+                bool keep = false;
+                foreach (var row in view.Actors)
+                    if (row.Id == pair.Key && row.Rig == pair.Value.Rig && pair.Value.GameObject != null)
+                    { keep = true; break; }
+                if (!keep) remove.Add(pair.Key);
+            }
+            foreach (int id in remove)
+            {
+                ReturnPuppet(puppets[id]);
+                puppets.Remove(id);
+            }
+
+            int create = 2;  // bound costly pool activation across frames
+            int show = 4;
+            foreach (var row in view.Actors)
+            {
+                if (!puppets.TryGetValue(row.Id, out var puppet))
+                {
+                    if (create <= 0) continue;
+                    object copy = TraderView.Take.Invoke(null, new object[] { row.Rig });
+                    if (copy == null) continue;
+                    var go = (GameObject)TraderView.Go.GetValue(copy);
+                    if (go == null) { ReturnTraderCopy(copy); continue; }
+                    --create;
+                    var booking = Activator.CreateInstance(TraderView.BoatType);
+                    // Reserve the pool object without adding any record to
+                    // World.State.fleet, VisibleTraders.shown or TraderContacts.
+                    TraderView.Id.SetValue(booking, row.Id);
+                    TraderView.CopyBoat.SetValue(copy, booking);
+                    var rb = (Rigidbody)TraderView.Body.GetValue(copy);
+                    if (rb != null) { rb.isKinematic = true; rb.detectCollisions = false; }
+                    puppets.Add(row.Id, puppet = new TraderView.Puppet
+                    {
+                        Copy = copy, GameObject = go, Rig = row.Rig, RealPos = row.RealPos, Rot = row.Rotation,
+                        Steps = Math.Max(1, Math.Min(64, (int)TraderView.ShowSteps.Invoke(null, new[] { copy })))
+                    });
+                    var colliders = (Collider[])TraderView.Colliders.GetValue(copy);
+                    if (colliders != null && colliders.Length > 0)
+                    {
+                        puppet.Colliders = colliders;
+                        puppet.ColliderOn = new bool[colliders.Length];
+                        for (int i = 0; i < colliders.Length; i++)
+                            if (colliders[i] != null)
+                            {
+                                puppet.ColliderOn[i] = colliders[i].enabled;
+                                colliders[i].enabled = false;
+                            }
+                    }
+                }
+
+                float alpha = (puppet.RealPos - row.RealPos).sqrMagnitude > 10000f ? 1f : Mathf.Clamp01(Time.unscaledDeltaTime * 8f);
+                puppet.RealPos = Vector3.Lerp(puppet.RealPos, row.RealPos, alpha);
+                puppet.Rot = Quaternion.Slerp(puppet.Rot, row.Rotation, alpha);
+                puppet.GameObject.transform.SetPositionAndRotation(CoordSpace.RealToLocal(puppet.RealPos), puppet.Rot);
+                if (puppet.Good != row.Good) { TraderView.SetCargo.Invoke(null, new[] { puppet.Copy, (object)(int)row.Good }); puppet.Good = row.Good; }
+                if (puppet.Lit != row.Lit) { TraderView.SetLit.Invoke(null, new[] { puppet.Copy, (object)row.Lit }); puppet.Lit = row.Lit; }
+                if (show > 0 && puppet.Step < puppet.Steps)
+                {
+                    TraderView.ShowStep.Invoke(null, new[] { puppet.Copy, (object)puppet.Step++ });
+                    --show;
+                }
+            }
+        }
+
+        private static void ReturnTraderCopy(object copy)
+        {
+            try { TraderView.Give?.Invoke(null, new[] { copy }); }
+            catch (Exception ex) { Fault("trader pool return", ex); }
+        }
+
+        private static void ReturnPuppet(TraderView.Puppet puppet)
+        {
+            if (puppet.Colliders != null)
+                for (int i = 0; i < puppet.Colliders.Length; i++)
+                    if (puppet.Colliders[i] != null) puppet.Colliders[i].enabled = puppet.ColliderOn[i];
+            ReturnTraderCopy(puppet.Copy);
+        }
+
+        private static void StopMirroring()
+        {
+            TraderView.Mirroring = false;
+            TraderView.ValidatedView = null;
+            foreach (var puppet in TraderView.Puppets.Values) ReturnPuppet(puppet);
+            TraderView.Puppets.Clear();
+        }
+
+        internal static void ClearTraderVisuals()
+        {
+            StopMirroring();
+            TraderView.LastSent = null; TraderView.SendAt = 0;
+            TraderView.Remote.Clear();
+            // The sequence stays monotone across authority changes in this process.
+        }
+    }
+}

@@ -166,7 +166,8 @@ namespace SailwindCoop.Net
         PaintingImageRequest = 171,// both : request compressed picture bytes by SHA-256 hash (Channel 3)
         PaintingImageChunk = 172,  // both : 8 KB chunk of compressed picture bytes (Channel 3)
 
-        // 173..199 reserved for parallel development on main.
+        EoTraderVisual = 173,  // optional EO 1.2.4 visual actors; not gameplay fleets
+        // 174..199 reserved for parallel development on main.
 
         // Protocol 200+: unified WorldServer + Bubble Authority
         HelloExt = 200,

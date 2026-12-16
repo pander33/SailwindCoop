@@ -399,8 +399,8 @@ Domain notes:
   (`BulkTrade.Execute`, `Shopkeeper.TryToSellItem`/`TryToBuyItem` at `Priority.First`,
   `FxBooth.Confirm`) is measured from before to after and sent as a delta with a sequence number; the
   host adds it and acknowledges it in the next state, and the client shows unacknowledged deltas on
-  top (the shared wallet's pattern). Price reports of other ports, EO's trader fleet and cargo
-  condition stay per machine. Protocol 105 closes review R1–R4: `FinancedCargoSync` publishes new
+  top (the shared wallet's pattern). This historical market adapter by itself did not
+  synchronize distant price reports, trader fleets or cargo condition. Protocol 105 closes review R1–R4: `FinancedCargoSync` publishes new
   host loans before their item stream, market acknowledgements recompute the saved host base plus
   remaining trades, and unowned purchasable hulls reject late poses. The host immediately refreshes
   its streamed fleet on ownership changes, even when the last owned boat is removed.
@@ -427,6 +427,15 @@ Domain notes:
   sale carries the authoring ID. The guest saves unconfirmed sales with the profile and replays
   them when rejoining the same world. The host stores author identities and sale receipts with
   the world save and applies each sale once.
+- **EO 1.2.4 NPC traders in a shared area:** With matching updated adapters, the Classic host
+  or Dedicated economy authority publishes the native trader hulls it is actually drawing.
+  Within 1.2 km of that observer, other players see those same actors via EO's own hull pool.
+  The projections have no physical collisions, never enter the fleet scheduler and do not trade.
+  The server caches a live baseline for late joins and removes it on authority loss. Silence
+  times out in four seconds. An empty view is a withdrawal, not proof the harbour is empty:
+  EO also culls by its observer and pool availability. Outside coverage, without usable templates,
+  or on the fixed price-grid pilot, this adapter leaves EO's native behavior alone. It does not
+  synchronize traffic on the other side of the map, captain outfits, or the fleet's schedule.
 - **Optional crew mods (protocol 108):** MusicMod and Viking Horn use reliable `CrewNote` events
   addressed by player and shared item ID. HooksHangMore sends the hook and the attached item
   or the anchor's boat index. The host commits the attachment once the carry transition has

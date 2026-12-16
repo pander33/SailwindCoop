@@ -202,6 +202,7 @@ namespace SailwindCoop.Sync
 
             FinanceReady = ClassicP2PReady && InstallFinanceGuards(harmony);
             ApplyPhysical(harmony, ref ok, ref total);
+            ApplyTraderVisuals(harmony, ref ok, ref total);
             _offers = Field("Missions", "offerModifiers");
             _sources = Field("Missions", "sources");
             _offeredCounts = Field("Missions", "offered");   // 1.2.0

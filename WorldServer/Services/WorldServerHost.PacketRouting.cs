@@ -737,6 +737,8 @@ namespace SailwindCoop.WorldServer
                     return ModFeatures.RandomEncounters;
                 case MsgType.FishingBoatState:
                     return ModFeatures.BetterNpcBoats;
+                case MsgType.EoTraderVisual:
+                    return ModFeatures.EoTraderVisual124;
                 case MsgType.FinancedCargo:
                 case MsgType.OfficeState:
                     return ModFeatures.EconomyOverhaul;
@@ -818,6 +820,7 @@ namespace SailwindCoop.WorldServer
                 PlayerId = session.PlayerId,
                 BubbleId = session.Routing.BubbleId,
                 BubbleEpoch = session.Routing.BubbleEpoch,
+                RealPos = session.Routing.RealPos,
                 IsBubbleLeader = bubble != null && bubble.LeaderNetId == session.NetId && session.Routing.IsBubbleLeader,
                 IsPlaying = session.Stage == PeerJoinStage.Playing,
                 ModFeatures = session.ModFeatures,

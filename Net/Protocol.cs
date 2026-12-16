@@ -293,6 +293,7 @@ namespace SailwindCoop.Net
                 case MsgType.EconomyDelta: return new EconomyDeltaMsg();
                 case MsgType.FinancedCargo: return new FinancedCargoMsg();
                 case MsgType.OfficeState: return new OfficeStateMsg();
+                case MsgType.EoTraderVisual: return new EoTraderVisualMsg();
                 case MsgType.CrewNote: return new CrewNoteMsg();
                 case MsgType.HookAttachment: return new HookAttachmentMsg();
                 case MsgType.SailDamage: return new SailDamageMsg();

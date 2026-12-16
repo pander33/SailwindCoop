@@ -45,6 +45,8 @@ namespace SailwindCoop.Runtime
                         baseFlags |= (ulong)ModFeatures.EconomyOfficeActions124;
                     if (EconomyOverhaulCompat.NativeCargoQuotesReady)
                         baseFlags |= (ulong)ModFeatures.EconomyNativeQuotes124;
+                    if (EconomyOverhaulCompat.TraderVisualsReady)
+                        baseFlags |= (ulong)ModFeatures.EoTraderVisual124;
                     if (EconomyOverhaulCompat.CargoConditionReady)
                         baseFlags |= (ulong)ModFeatures.EconomyCargoCondition124;
                     if (EconomyOverhaulCompat.TradeSalesOn)

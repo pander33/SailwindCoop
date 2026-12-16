@@ -2374,6 +2374,7 @@ namespace SailwindCoop.Runtime
             Markets?.Clear();
             FinancedCargo?.Clear();
             Offices?.Clear();
+            EconomyOverhaulCompat.ClearTraderVisuals();
             CrewMusic.Clear();
             CargoTradeCapture.Reset();
             HooksHangMoreCompat.Reset();

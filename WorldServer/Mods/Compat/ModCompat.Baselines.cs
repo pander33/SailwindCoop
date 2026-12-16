@@ -209,6 +209,10 @@ namespace SailwindCoop.WorldServer
                 AddBaseline(list, new PetStateMsg { Data = (byte[])_petDogPurchaseWorldData.Clone() });
             }
 
+            if ((peerFeatures & EoTraderVisualMsg.Feature) == EoTraderVisualMsg.Feature &&
+                CurrentEoTraders() is EoTraderVisualMsg traders)
+                AddBaseline(list, traders);
+
             ModFeatures marketFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade;
             if (_hasMarket && (_marketVanillaStock || (peerFeatures & marketFeatures) != 0))
                 AddBaseline(list, BuildMarketSnapshotMsg(0u));

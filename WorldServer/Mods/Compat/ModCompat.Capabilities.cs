@@ -428,12 +428,12 @@ namespace SailwindCoop.WorldServer
             }
 
             if (clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var physical) &&
-                (physical.FeatureFlags & (ulong)ModFeatures.EconomyCargoCondition124) != 0 &&
+                (physical.FeatureFlags & (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EoTraderVisual124)) != 0 &&
                 ((physical.FeatureFlags & (ulong)ModFeatures.EconomyOverhaul) == 0 ||
                  (physical.Version != "1.2.4" && physical.Version != "1.2.4.0")))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "Cargo condition synchronization requires Economy Overhaul 1.2.4.";
+                detail = "Cargo condition and trader visuals require Economy Overhaul 1.2.4.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -596,8 +596,11 @@ namespace SailwindCoop.WorldServer
                     allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
                 if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
                     allowedExtras |= (ulong)ModFeatures.EconomyNativeQuotes124;
-                if ((c.FeatureFlags & p.FeatureFlags) != p.FeatureFlags ||
-                    ((c.FeatureFlags ^ p.FeatureFlags) & ~allowedExtras) != 0)
+                // Visual observers cannot change gameplay authority. Negotiate
+                // their stream per peer without making it mandatory in old pins.
+                ulong optionalVisual = isEconomyOverhaul ? (ulong)ModFeatures.EoTraderVisual124 : 0;
+                if (((c.FeatureFlags & p.FeatureFlags) | optionalVisual) != (p.FeatureFlags | optionalVisual) ||
+                    ((c.FeatureFlags ^ p.FeatureFlags) & ~(allowedExtras | optionalVisual)) != 0)
                 {
                     detail = $"Pinned mod feature flags mismatch for {p.Guid}: expected 0x{p.FeatureFlags:X16}, client has 0x{c.FeatureFlags:X16}.";
                     return false;

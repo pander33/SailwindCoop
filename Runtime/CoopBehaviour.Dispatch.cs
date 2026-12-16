@@ -381,6 +381,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.WorldAdminEnvelope:
                     Offices?.ReceivePayWages((WorldAdminEnvelopeMsg)msg, fromPeer);
                     break;
+                case MsgType.EoTraderVisual:
+                    EconomyOverhaulCompat.ReceiveTraderVisuals(Net, (EoTraderVisualMsg)msg, fromPeer);
+                    break;
                 case MsgType.OfficeState:
                     Offices.Receive((OfficeStateMsg)msg);
                     break;
@@ -487,6 +490,7 @@ namespace SailwindCoop.Runtime
                         {
                             Shipyard.SendBaseline(fromPeer);
                             FinancedCargo.SendBaseline(fromPeer);
+                            EconomyOverhaulCompat.SendTraderVisualBaseline(Net, fromPeer);
                             Offices.SendBaseline(fromPeer);
                             Items.SendTradeSaleBaseline(fromPeer);
                             HooksHangMoreCompat.ResyncTo(fromPeer);
