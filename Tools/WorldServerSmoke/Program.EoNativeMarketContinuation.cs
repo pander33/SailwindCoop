@@ -72,6 +72,12 @@ internal static partial class Program
             noStock.Ports = Array.Empty<MarketPort>();
             host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
             Assert(!host.ModCompat.HandleModMessage(noStock, old, transport, peers), "native market clock needs matching stock");
+            var duplicateStock = Make(0,20,101,12f);
+            duplicateStock.Ports = new[] { duplicateStock.Ports[0], duplicateStock.Ports[0] };
+            Assert(!host.ModCompat.HandleModMessage(duplicateStock, old, transport, peers), "a port may only be quoted once per snapshot");
+            var emptyStock = Make(0,20,101,12f);
+            emptyStock.Ports[0].Supply = Array.Empty<float>();
+            Assert(!host.ModCompat.HandleModMessage(emptyStock, old, transport, peers), "a production clock cannot reference empty stock");
             host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
             Assert(!host.ModCompat.HandleModMessage(Make(0, 21, 101, 12f), old, transport, peers),
                 "authority cannot publish FX from a future dedicated world day");
@@ -82,6 +88,9 @@ internal static partial class Program
             var observer = transport.Sent.Where(x => x.SessionId == legacy.SessionId).Select(x => x.Msg).OfType<EconomyStateMsg>().Single();
             Assert(observer.NativeContinuation == null && observer.Ports[0].Supply[1] == 12f,
                 "old observers receive the same public stock, not an unrecognized extension");
+            var shapeChanged = Make(1,20,101,12f);
+            shapeChanged.Ports[0].Supply = new[] { 1f };
+            Assert(!host.ModCompat.HandleModMessage(shapeChanged, old, transport, peers), "a running native stock layout is immutable");
             var advanced = Roundtrip(Make(1, 21, 105, 19.5f));
             host.Database.GameDay = 21;
             Assert(host.ModCompat.HandleModMessage(advanced, old, transport, peers), "native FX, production and demand move together at midnight");

@@ -145,8 +145,22 @@ namespace SailwindCoop.WorldServer
             if (continuation != null)
             {
                 // A timer without the canonical stock would start from local defaults on handoff.
+                // Validate the post-merge view. A provider switch clears the old
+                // markets and cannot inherit stock just because a port ID matches.
+                if (msg.Ports == null) return false;
+                var incoming = new HashSet<short>();
+                int count = transition ? 0 : _marketPorts.Count;
+                foreach (var port in msg.Ports)
+                {
+                    if (port.Port < 0 || !incoming.Add(port.Port) || port.Supply == null || port.Supply.Length == 0)
+                        return false;
+                    if (transition || !_marketPorts.TryGetValue(port.Port, out var saved)) count++;
+                    else if (_marketContinuation != null && saved.Supply?.Length != port.Supply.Length) return false;
+                }
+                if (count > EconomyStateMsg.MaxPorts) return false;
                 foreach (var clock in continuation.Clocks)
-                    if (!_marketPorts.ContainsKey(clock.Port) && !Array.Exists(msg.Ports, p => p.Port == clock.Port))
+                    if (!incoming.Contains(clock.Port) && (transition ||
+                        !_marketPorts.TryGetValue(clock.Port, out var saved) || saved.Supply == null || saved.Supply.Length == 0))
                         return false;
             }
             if (msg.HasFx && !IsValidPositiveRates(msg.Rates)) return false;
