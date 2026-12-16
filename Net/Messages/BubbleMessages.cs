@@ -121,6 +121,7 @@ namespace SailwindCoop.Net
         HorizonVisual = 1u << 5,
         CrestVisualPrewarm = 1u << 6,
         AuthoritativeCargoTrade = 1u << 4,
+        WorldContent = 1u << 7,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -133,6 +134,7 @@ namespace SailwindCoop.Net
         public const byte ModeFlagHorizonVisual = 0x08;
         public const byte ModeFlagCrestVisual = 0x10;
         public const byte ModeFlagCargoTrade = 0x04;
+        public const byte ModeFlagWorldContent = 0x20;
 
         public int ProtocolVersion;
         public byte RequestedMode;

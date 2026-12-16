@@ -733,7 +733,9 @@ namespace SailwindCoop.ModApi
                         Requirement = h.Spec.Requirement,
                         ConfigFingerprint = h.Spec.ConfigFingerprint,
                         PrefabFingerprint = h.Spec.PrefabFingerprint,
-                        Flags = h.Spec.Flags,
+                        // Never let an unapproved content package look like an ordinary
+                        // WorldCritical registration to a new world's first-pin policy.
+                        Flags = h.Spec.Flags | (ContentMods.ContainsKey(h.ModId) ? ModConsumable.WorldContentRegistrationFlag : 0u),
                     };
                 }
                 return arr;

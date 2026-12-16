@@ -18,6 +18,49 @@ namespace SailwindCoop.WorldServer
         // Set only by the embedding client; never persisted or inferred from an address or token.
         internal Guid EmbeddedOwnerPlayerId { private get; set; }
 
+        // Read-only: report contracts, never raw values, addresses, identities or per-client state.
+        private string ExplainModApi(string guid)
+        {
+            if (!ModIdHasher.IsValidModGuid(guid)) return "Usage: modapi explain <modGuid>";
+            uint id = ModIdHasher.ComputeModId(guid);
+            ModRegistrationRecord pin = ModCompat == null ? null : Array.Find(ModCompat.GetPinnedModApisSnapshot(),
+                p => p.ModId == id && string.Equals(p.ModGuid, guid, StringComparison.OrdinalIgnoreCase));
+            bool inventoryPin = ModCompat != null && Array.Exists(ModCompat.GetPinnedCapabilitiesSnapshot(),
+                p => p != null && string.Equals(p.Guid, guid, StringComparison.OrdinalIgnoreCase));
+            ushort endpoint = 0;
+            if (PluginHost != null) PluginHost.HasEndpoint(id, out endpoint);
+            int online = 0, negotiated = 0, content = 0, incompatible = 0;
+            var schemas = new SortedSet<ushort>();
+            var policies = new SortedSet<ModRequirementPolicy>();
+            foreach (WorldClientSession session in _sessionsByNetId.Values)
+            {
+                if (session.Stage != PeerJoinStage.Playing) continue;
+                online++;
+                ModRegistrationRecord declared = Array.Find(session.ModApis ?? Array.Empty<ModRegistrationRecord>(),
+                    r => r != null && r.ModId == id && string.Equals(r.ModGuid, guid, StringComparison.OrdinalIgnoreCase));
+                if (declared == null) continue;
+                NegotiatedModApiEntry active = Array.Find(session.EffectiveModApis ?? Array.Empty<NegotiatedModApiEntry>(),
+                    e => e != null && e.ModId == id && e.SchemaVersion == declared.SchemaVersion &&
+                        e.Requirement == declared.Requirement);
+                if (active == null) { incompatible++; continue; }
+                negotiated++;
+                schemas.Add(active.SchemaVersion);
+                policies.Add(active.Requirement);
+                if ((active.NegotiatedFlags & ModConsumable.WorldContentNegotiatedFlag) != 0u) content++;
+                if ((endpoint != 0 && endpoint != active.SchemaVersion) ||
+                    (pin != null && (pin.SchemaVersion != active.SchemaVersion || pin.Requirement != active.Requirement)))
+                    incompatible++;
+            }
+            string status = incompatible > 0 || schemas.Count > 1 || (pin != null && endpoint != 0 && pin.SchemaVersion != endpoint)
+                ? "Mismatch" : negotiated > 0 ? "Negotiated" : pin != null ? "Pinned" : endpoint != 0 ? "EndpointOnly" : "NotRegistered";
+            return "ModApi " + guid + ": " + status + " protocol=" + Protocol.Version +
+                " serverAPI=" + Server.Contracts.PluginMetadata.CurrentApiVersion +
+                " inventoryPin=" + inventoryPin + " apiPin=" + (pin == null ? "none" : pin.Requirement + "/" + pin.SchemaVersion) +
+                " schemas=" + (schemas.Count == 0 ? "none" : string.Join(",", schemas)) +
+                " policies=" + (policies.Count == 0 ? "none" : string.Join(",", policies)) +
+                " endpointSchema=" + endpoint + " negotiated=" + negotiated + "/" + online + " worldContent=" + content;
+        }
+
         private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
         {
             string raw = msg.Payload != null && msg.Payload.Length > 0 ? Encoding.UTF8.GetString(msg.Payload) : "";
@@ -149,7 +192,7 @@ namespace SailwindCoop.WorldServer
                 case "help":
                 case "?":
                 {
-                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|prune <guid>], plugins" +
+                    string baseHelp = "Commands: status, players (list), crew [list|create|join|leave|leader|treasury|assign-boat|rename-boat], save, pause [on|off], kick <netId|name>, reset-player <netId|name|playerId|pubKeyHex>, ban <netId|playerId>, unban <playerId>, bans, op <netId|playerId>, deop <id>, ops, whitelist [list|add|remove] [id], modapi [status|explain <guid>|prune <guid>], plugins" +
 #if !THUNDERSTORE
                            ", reload-mods" +
 #endif
@@ -185,6 +228,7 @@ namespace SailwindCoop.WorldServer
                                " droppedAuth=" + (ModRouter?.DroppedByAuthorityCount ?? 0) +
                                " rejectedStreams=" + (ModRouter?.RejectedStreamsCount ?? 0);
                     }
+                    if (action == "explain") return ExplainModApi(param);
                     if (action == "prune")
                     {
                         if (string.IsNullOrWhiteSpace(param))
@@ -192,7 +236,7 @@ namespace SailwindCoop.WorldServer
                         int removed = ModApi != null ? ModApi.PruneMod(param) : 0;
                         return "Pruned " + removed + " mod state entries for " + param + ".";
                     }
-                    return "Usage: modapi [status|prune <modGuid|0xModId>]";
+                    return "Usage: modapi [status|explain <modGuid>|prune <modGuid|0xModId>]";
                 }
 
                 case "plugins":

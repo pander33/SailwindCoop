@@ -380,6 +380,14 @@ namespace SailwindCoop.Runtime
                     return;
                 }
 
+                if (SailwindCoop.ModApi.ModApiRuntime.RequiresWorldContent &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) == 0)
+                {
+                    LastError = "This server has no world content catalog. Disable the content mod or join a compatible world.";
+                    Stop("world-content-unsupported", failed: true);
+                    OnDisconnected?.Invoke(LastError);
+                    return;
+                }
                 WorldId = ack.WorldId;
                 _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
                 // The server waits for TemplateRequest after the final ack. Verify the cache
@@ -402,6 +410,8 @@ namespace SailwindCoop.Runtime
                 if (Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagCrestVisual;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) != 0u)
+                    requestedMode |= HelloExtMsg.ModeFlagWorldContent;
                 if (AuthoritativeCargoTradePatches.Installed &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagCargoTrade;
@@ -475,6 +485,7 @@ namespace SailwindCoop.Runtime
 
             Bootstrap.OnHelloExtAck(ack, Send);
             if (StopOnTransferError()) return;
+            SailwindCoop.ModApi.ModApiRuntime.OnWorldContentHandshake(ack.EffectiveModApis, ack.ServerFlags);
             SailwindCoop.ModApi.ModApiRuntime.OnDedicatedHandshakeAck(ack.EffectiveModApis, AssignedNetId, PlayerId);
             State = Bootstrap.TemplateReady ? DedicatedClientState.LoadingBootstrap : DedicatedClientState.FetchingTemplate;
 

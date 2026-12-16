@@ -3528,6 +3528,8 @@ internal static partial class Program
             {
                 "com.sailwind.coop",
                 "com.sailwind.coop.devconsole",
+                "com.sailwind.helmvr",
+                "com.skeptic043.sailwind.helmvr",
                 "com.skeptic043.sailwind.voyagerecorder",
                 "com.skeptic043.sailwind.newbeginnings",
                 "com.nandbrew.boatcolors",
@@ -3548,8 +3550,10 @@ internal static partial class Program
             Assert(!guids.Contains("com.sailwind.coop") && !guids.Contains("com.sailwind.coop.devconsole") &&
                    !guids.Contains("com.skeptic043.sailwind.voyagerecorder") &&
                    !guids.Contains("com.skeptic043.sailwind.newbeginnings") &&
-                   !guids.Contains("custom.excluded.mod"),
+                   !guids.Contains("com.sailwind.helmvr") && !guids.Contains("custom.excluded.mod"),
                 "Built-in or excluded GUID escaped filtering");
+            Assert(guids.Contains("com.skeptic043.sailwind.helmvr"),
+                "Canonical HelmVR stays visible for explicit requirements and older pinned servers");
             Assert(guids.Contains("com.nandbrew.boatcolors") && guids.Contains("fluffyjesus.sailwind.sailemblems") &&
                    guids.Contains("local.sailwind.radio") && guids.Contains("com.skeptic043.sailwind.custompaintings"),
                 "Expected mapped mod GUIDs missing");

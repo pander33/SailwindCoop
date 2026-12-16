@@ -239,6 +239,7 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
             flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm);
 
             if (hello.RequestedMode == 0)
@@ -329,6 +330,14 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
+            }
+
+            if (_worldContent != null && (hello.RequestedMode & HelloExtMsg.ModeFlagWorldContent) == 0)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This world requires a client with World Content v1 support.");
+                _sessionsById.Remove(session.SessionId);
+                return;
             }
 
             if ((hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0 && ModSharing != null)
@@ -574,6 +583,18 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            }
+
+            if (_worldContent != null)
+            {
+                if ((hello.RequestedMode & HelloExtMsg.ModeFlagWorldContent) == 0)
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This world requires a client with World Content v1 support.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                flags |= (uint)HelloExtServerFlags.WorldContent;
             }
 
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(

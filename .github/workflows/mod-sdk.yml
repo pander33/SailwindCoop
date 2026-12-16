@@ -1,0 +1,47 @@
+name: Check author SDK
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mod-sdk.yml'
+      - 'Tools/ModApiSdk/**'
+      - 'Tools/ModApiSamples/LanternCrate/**'
+      - 'Tools/ServerPluginTemplate/**'
+      - 'ServerContracts/**'
+      - 'ModApi/**'
+      - 'Net/Protocol.cs'
+      - 'docs/mod-api/VERSIONS.md'
+      - 'Plugin.cs'
+      - 'manifest.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Check published SDK version table
+        shell: pwsh
+        run: ./Tools/ModApiSdk/Get-SdkVersions.ps1 -Check
+      - name: Pack and verify the standalone SDK without proprietary game files
+        shell: pwsh
+        run: |
+          $out = Join-Path $env:RUNNER_TEMP 'mod-api-sdk'
+          ./Tools/ModApiSdk/Pack-Sdk.ps1 -SkipClientBuild -OutputDirectory $out
+          $archive = Get-ChildItem -LiteralPath $out -Filter '*.zip'
+          $expanded = Join-Path $out 'extracted'
+          if (@($archive).Count -ne 1) { throw 'Expected exactly one SDK zip.' }
+          Expand-Archive -LiteralPath $archive.FullName -DestinationPath $expanded
+          & pwsh -NoLogo -NoProfile -File (Join-Path $expanded 'Test-Sdk.ps1') -Json
+          if ($LASTEXITCODE -ne 0) { throw 'SDK integrity check failed.' }
+          Add-Content -LiteralPath (Join-Path $expanded 'CoopModBridge.cs') -Value '// CI hash check'
+          $report = & pwsh -NoLogo -NoProfile -File (Join-Path $expanded 'Test-Sdk.ps1') -Json | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 1 -or 'SDK_HASH_MISMATCH' -notin $report.issues.code) {
+            throw 'The SDK integrity checker accepted a modified file.'
+          }

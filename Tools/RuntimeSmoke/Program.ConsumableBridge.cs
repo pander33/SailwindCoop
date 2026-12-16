@@ -85,6 +85,15 @@ internal static partial class Program
                        Calls(route, "OnP2PClientReady", route, "SendClassicConsumableWorld") &&
                        Calls(route, "OnSessionTeardown", route, "ClearConsumableSession"),
                     "the feature must not leak receipts across transports or across sessions");
+                Assert(Calls("CoopModApiBridgeEntry", "DeclareWorldContent", route, "DeclareWorldContent") &&
+                       Calls(route, "DeclareWorldContent", "ModConsumable", "WorldContentPrefabFingerprint") &&
+                       Calls(route, "DeclareWorldContent", "SharedPrefabRegistry", "ReserveWorldContent") &&
+                       Calls("DedicatedClientSession", "HandleHelloExtAck", route, "OnWorldContentHandshake") &&
+                       Calls(route, "IsConsumableSessionReady", route, "IsWorldContentReady") &&
+                       Calls(route, "TryRequestConsumable", route, "ResolveWorldContent") &&
+                       Calls(route, "HandleConsumablePacket", "ModConsumable", "TryReadWorldContent") &&
+                       Calls("ItemSync", "IsConsumableItem", route, "IsWorldContentItem"),
+                    "world content needs an authorized layout, per-mod negotiation and a real item projection");
                 Assert(Calls(route, "TryRequestConsumable", "ConsumableEscrow", "Reserve") &&
                        Calls(route, "ExecuteClassicSupply", "ItemSync", "TryApplyHostedConsumable") &&
                        Calls(route, "FinishConsumable", "ItemSync", "ApplyConsumableReceipt") &&

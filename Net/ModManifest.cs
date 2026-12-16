@@ -224,6 +224,9 @@ namespace SailwindCoop.Net
     /// </summary>
     public static class ModCapabilityMap
     {
+        internal const string HelmVrGuid = "com.skeptic043.sailwind.helmvr";
+        internal const string LegacyHelmVrGuid = "com.sailwind.helmvr";
+
         private static readonly Dictionary<string, ModFeatures> KnownFeatureMap =
             new Dictionary<string, ModFeatures>(StringComparer.OrdinalIgnoreCase)
             {

@@ -1,30 +1,30 @@
-# SailwindCoop Server Plugin API v4 — Starter Template
+# SailwindCoop dedicated server plugin starter
 
-This folder contains a minimal, standalone `.NET 10` server plugin referencing **only** `SailwindCoop.Server.Contracts` (no dependency on `SailwindCoop.Server.dll`, `LiteNetLib.dll`, or Unity).
+This .NET 10 starter references only `SailwindCoop.Server.Contracts` (not the server
+runtime, Unity or LiteNetLib). Try `myplugin` in the server console to show sample
+statistics. The sample does not mutate world state or write files.
 
 ## Build
 
+In the unpacked SDK:
+
 ```powershell
-dotnet build Tools\ServerPluginTemplate\MySailwindPlugin.csproj -c Release
+dotnet build ServerPluginTemplate/MySailwindPlugin.csproj -c Release
 ```
 
-## Deploy
+In a SailwindCoop checkout, use path `Tools/ServerPluginTemplate/MySailwindPlugin.csproj`
+instead. If neither source project nor SDK layout is available, pass
+`-p:ContractsPath=PATH_TO_CONTRACTS_DLL`. Use the version matching your target server.
 
-1. Copy `bin\Release\MySailwindPlugin.dll` and `bin\Release\MySailwindPlugin.plugin.json` into your dedicated server's `server_plugins/` directory.
-2. Enable plugins in `server.config.json`:
-   ```json
-   {
-     "EnableServerPlugins": true,
-     "ServerPluginsDirectory": "server_plugins"
-   }
-   ```
-3. (Optional) Restrict permissions per plugin in `server.config.json`:
-   ```json
-   {
-     "ServerPluginPermissions": {
-       "com.example.mysailwindplugin": ["WorldRead", "CustomCommands", "PanelRpc"]
-     }
-   }
-   ```
+## Deploy to a test server
 
-See [`docs/mod-api/04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md`](../../docs/mod-api/04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) for the complete API v4 reference.
+1. Set a unique plugin GUID and match its version/permissions in source and its manifest.
+2. Copy only `MySailwindPlugin.dll` and `MySailwindPlugin.plugin.json` from
+   `bin/Release/` to the server's configured `server_plugins` directory. Do not copy
+   `SailwindCoop.Server.Contracts.dll`; the server provides the runtime Contracts.
+3. Enable loading in `server.config.json` with `"EnableServerPlugins": true`. If
+   restricting permissions with `ServerPluginPermissions`, this starter needs only
+   `WorldRead` and `CustomCommands`.
+
+For additional privileges, typed RPC and lifecycle guidance, see the
+[server plugin API reference](https://github.com/pander33/SailwindCoop/blob/develop/docs/mod-api/04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md).

@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net46</TargetFramework>
+    <LangVersion>5</LangVersion>
+    <GameDir Condition="'$(GameDir)' == ''">$(SAILWIND_GAME_DIR)</GameDir>
+    <UnityManagedDir Condition="'$(UnityManagedDir)' == ''">$(GameDir)/Sailwind_Data/Managed</UnityManagedDir>
+    <BepInExCoreDir Condition="'$(BepInExCoreDir)' == ''">$(GameDir)/BepInEx/core</BepInExCoreDir>
+    <Deterministic>true</Deterministic>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <Reference Include="BepInEx"><HintPath>$(BepInExCoreDir)/BepInEx.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine"><HintPath>$(UnityManagedDir)/UnityEngine.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.CoreModule"><HintPath>$(UnityManagedDir)/UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="../CoopModBridge.cs" Link="Sdk/CoopModBridge.cs" />
+  </ItemGroup>
+  <Target Name="CheckLocalSailwindReferences" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="!Exists('$(BepInExCoreDir)/BepInEx.dll')" Text="BepInEx.dll is missing. Set -p:GameDir=&quot;PATH_TO_SAILWIND&quot; or -p:BepInExCoreDir. Build never installs BepInEx." />
+    <Error Condition="!Exists('$(UnityManagedDir)/UnityEngine.dll') Or !Exists('$(UnityManagedDir)/UnityEngine.CoreModule.dll')" Text="Unity references are missing. Set -p:GameDir=&quot;PATH_TO_SAILWIND&quot; or -p:UnityManagedDir." />
+  </Target>
+</Project>

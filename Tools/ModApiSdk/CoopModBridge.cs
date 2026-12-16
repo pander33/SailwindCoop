@@ -115,7 +115,12 @@ namespace SailwindCoop.ModBridge
         private delegate void NotifyKeybindChangedDel(string modGuid);
 
         private static readonly object BindLock = new object();
-        private static bool _bindAttempted;
+        private static volatile bool _bindAttempted;
+        private static string _bindFailure = "AbiTooOld";
+        private delegate string SessionCapabilitiesDel(string modGuid, out string reason, out string version,
+            out int protocol, out byte topology, out ushort schema, out uint features);
+        private static SessionCapabilitiesDel _sessionCapabilities;
+        private static Func<string, uint, string[], int[], int[], int[], bool> _declareWorldContent;
         private static bool _bound;
         private static int _bridgeVersion;
         private static bool _hasBridgeV2;
@@ -257,6 +262,92 @@ namespace SailwindCoop.ModBridge
             }
         }
 
+        // Additive extension: the ABI version alone does not imply support on either end.
+        public sealed class SessionCapabilities
+        {
+            public readonly string Status, Reason, CoopVersion;
+            public readonly int BridgeVersion, ProtocolVersion;
+            public readonly byte Topology;
+            public readonly ushort SchemaVersion;
+            public readonly bool HasServerEndpoint, HasCompatiblePeer, ConsumablesReady, WorldContentReady;
+            public bool IsReady { get { return Status == "Ready"; } }
+            public bool CanRunSolo { get { return Status == "MissingCoop" || Status == "Offline"; } }
+
+            internal SessionCapabilities(string status, string reason, string version = "", int protocol = 0,
+                byte topology = TopologyOffline, ushort schema = 0, uint features = 0)
+            {
+                Status = status;
+                Reason = reason;
+                CoopVersion = version;
+                BridgeVersion = _bridgeVersion;
+                ProtocolVersion = protocol;
+                Topology = topology;
+                SchemaVersion = schema;
+                HasServerEndpoint = IsReady && (features & 1u) != 0;
+                HasCompatiblePeer = IsReady && (features & 2u) != 0;
+                ConsumablesReady = IsReady && (features & 4u) != 0;
+                WorldContentReady = IsReady && (features & 8u) != 0;
+            }
+        }
+
+        public SessionCapabilities GetSessionCapabilities()
+        {
+            return GetSessionCapabilities(ModGuid);
+        }
+
+        // A missing method or failed bind is never proof of a solo world.
+        public static SessionCapabilities GetSessionCapabilities(string modGuid)
+        {
+            if (!EnsureBound()) return new SessionCapabilities(_bindFailure, _bindFailure);
+            if (_sessionCapabilities == null)
+                return new SessionCapabilities("MissingCapability", "DiagnosticsUnavailable");
+            try
+            {
+                string version, reason;
+                int protocol;
+                byte topology;
+                ushort schema;
+                uint features;
+                string status = _sessionCapabilities(modGuid, out reason, out version, out protocol,
+                    out topology, out schema, out features);
+                return new SessionCapabilities(status, reason, version, protocol, topology, schema, features);
+            }
+            catch
+            {
+                return new SessionCapabilities("MissingCapability", "DiagnosticsFailed");
+            }
+        }
+
+        // Keep the original constructor's throwing contract for existing integrations.
+        public static bool TryCreate(string modGuid, string displayName, string modVersion,
+            out CoopModBridge bridge, out SessionCapabilities capabilities, ushort schemaVersion = 1,
+            byte requirementPolicy = PolicySessionSymmetric, uint configFingerprint = 0u)
+        {
+            bridge = null;
+            if (!EnsureBound() && _bindFailure != "MissingCoop")
+            {
+                capabilities = GetSessionCapabilities(modGuid);
+                return false;
+            }
+            try
+            {
+                bridge = new CoopModBridge(modGuid, displayName, modVersion, schemaVersion, requirementPolicy, configFingerprint);
+                capabilities = bridge.GetSessionCapabilities();
+                return true;
+            }
+            catch (ArgumentException) { }
+            catch (InvalidOperationException) { }
+            capabilities = new SessionCapabilities("RegistrationRejected", "CheckGuidSchemaAndRegistrationTime");
+            return false;
+        }
+
+        public bool DeclareWorldContent(uint prefabFingerprint, string[] productKeys, int[] boxPrefabs,
+            int[] unitPrefabs, int[] capacities)
+        {
+            return EnsureBound() && _declareWorldContent != null &&
+                _declareWorldContent(ModGuid, prefabFingerprint, productKeys, boxPrefabs, unitPrefabs, capacities);
+        }
+
         public static bool IsCoopLoaded
         {
             get { return EnsureBound(); }
@@ -317,6 +408,7 @@ namespace SailwindCoop.ModBridge
             if (EnsureBound())
                 return _tryGetState(ModGuid, scope, keyId, boatIndex, itemId, playerId, sceneKey ?? "", out value, out revision);
 
+            if (_bindFailure != "MissingCoop") { value = null; revision = 0u; return false; }
             lock (_soloLock)
             {
                 SoloStateEntry entry;
@@ -338,6 +430,7 @@ namespace SailwindCoop.ModBridge
             if (EnsureBound())
                 return _setState(ModGuid, scope, keyId, boatIndex, itemId, playerId, sceneKey ?? "", value, visibility);
 
+            if (_bindFailure != "MissingCoop") return false;
             uint newRev;
             bool deleted = value == null;
             byte[] copy = deleted ? null : CloneBytes(value);
@@ -366,6 +459,11 @@ namespace SailwindCoop.ModBridge
             if (EnsureBound())
                 return _submitSingleCas(ModGuid, scope, keyId, boatIndex, itemId, playerId, sceneKey ?? "", value, expectedRevision, onReceipt);
 
+            if (_bindFailure != "MissingCoop")
+            {
+                if (onReceipt != null) onReceipt(Guid.Empty, 0UL, ReceiptRejected, new uint[0], _bindFailure);
+                return Guid.Empty;
+            }
             Guid reqId = Guid.NewGuid();
             uint newRev = 0u;
             bool conflict = false;
@@ -404,12 +502,12 @@ namespace SailwindCoop.ModBridge
 
         public bool SimulatesBoat(ushort boatIndex)
         {
-            return EnsureBound() ? _simulatesBoat(ModGuid, boatIndex) : true;
+            return EnsureBound() ? _simulatesBoat(ModGuid, boatIndex) : _bindFailure == "MissingCoop";
         }
 
         public bool CanControlItem(uint itemId)
         {
-            return EnsureBound() ? _canControlItem(ModGuid, itemId) : true;
+            return EnsureBound() ? _canControlItem(ModGuid, itemId) : _bindFailure == "MissingCoop";
         }
 
         public bool TryGetBoatIndex(Transform boatOrChild, out ushort boatIndex)
@@ -442,8 +540,12 @@ namespace SailwindCoop.ModBridge
 
         public bool IsNetworkWorld
         {
-            get { return IsInSession || Topology != TopologyOffline ||
-                (EnsureBound() && _consumableNetworkGame != null && _consumableNetworkGame(ModGuid)); }
+            get
+            {
+                if (!EnsureBound()) return _bindFailure != "MissingCoop";
+                return IsInSession || Topology != TopologyOffline || _consumableNetworkGame == null ||
+                    _consumableNetworkGame(ModGuid);
+            }
         }
 
         public bool RequestConsumable(string requestId, byte op, uint sourceId, int prefabIndex,
@@ -559,7 +661,7 @@ namespace SailwindCoop.ModBridge
 
         public bool IsWorldAuthority()
         {
-            if (!EnsureBound()) return true;
+            if (!EnsureBound()) return _bindFailure == "MissingCoop";
             if (_isWorldAuthority != null) return _isWorldAuthority(ModGuid);
             if (!_isInSession()) return true;
             byte topo = _getTopology();
@@ -721,25 +823,34 @@ namespace SailwindCoop.ModBridge
             lock (BindLock)
             {
                 if (_bindAttempted) return _bound;
-                _bindAttempted = true;
                 try
                 {
                     Type entryType = FindBridgeEntryType();
                     if (entryType == null)
                     {
+                        _bindFailure = "MissingCoop";
+                        foreach (Assembly assembly in AppDomain.CurrentDomain.GetAssemblies())
+                            if (string.Equals(assembly.GetName().Name, "SailwindCoop", StringComparison.OrdinalIgnoreCase))
+                            {
+                                _bindFailure = "AbiTooOld";
+                                break;
+                            }
                         _bound = false;
                         return false;
                     }
 
                     Func<int> getVer = Bind<Func<int>>(entryType, "GetApiVersion");
                     int ver = getVer();
+                    _bridgeVersion = ver;
                     if (ver < RequiredBridgeApiVersion)
                     {
                         _bound = false;
                         return false;
                     }
 
-                    _bridgeVersion = ver;
+                    _bindFailure = "MissingCapability";
+                    _sessionCapabilities = TryBindOptional<SessionCapabilitiesDel>(entryType, "GetSessionCapabilities");
+                    _declareWorldContent = TryBindOptional<Func<string, uint, string[], int[], int[], int[], bool>>(entryType, "DeclareWorldContent");
                     _isInSession = Bind<Func<bool>>(entryType, "IsInSession");
                     _getTopology = Bind<Func<byte>>(entryType, "GetTopology");
                     _requestConsumable = TryBindOptional<RequestConsumableDel>(entryType, "TryRequestConsumable");
@@ -812,6 +923,10 @@ namespace SailwindCoop.ModBridge
                 catch
                 {
                     _bound = false;
+                }
+                finally
+                {
+                    _bindAttempted = true;
                 }
                 return _bound;
             }

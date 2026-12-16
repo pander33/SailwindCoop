@@ -308,8 +308,8 @@ namespace SailwindCoop.WorldServer
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
-            if ((ModConsumable.IsPrefab(sp.PrefabIndex) || existing != null && ModConsumable.IsPrefab(existing.PrefabIndex)) &&
-                UsesConsumableCatalog(leaderSess))
+            if (IsManagedConsumablePrefab(leaderSess, sp.PrefabIndex) ||
+                existing != null && IsManagedConsumablePrefab(leaderSess, existing.PrefabIndex))
             {
                 // In a physical-items world only the journal can mint an item or
                 // change its amount. A leader may still forward its existing baseline.
@@ -498,9 +498,8 @@ namespace SailwindCoop.WorldServer
                     return false; // Belt identity belongs to the durable holder, not the current leader's scene.
                 // A stale local destruction must not retire an unspent product or
                 // overwrite the authoritative consume tombstone. Empty boxes may go.
-                if (ModConsumable.IsPrefab(rec.PrefabIndex) &&
-                    (rec.Amount > 0 || rec.Placement == ItemPlacementKind.Tombstone) &&
-                    _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && UsesConsumableCatalog(leader))
+                if ((rec.Amount > 0 || rec.Placement == ItemPlacementKind.Tombstone) &&
+                    _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && IsManagedConsumablePrefab(leader, rec.PrefabIndex))
                     return false;
                 rec.Placement = ItemPlacementKind.Tombstone;
                 rec.TombstoneReason = "BubbleDespawn";
@@ -532,10 +531,12 @@ namespace SailwindCoop.WorldServer
 
             uint iid = unchecked((uint)st.InstanceId);
             if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
-            if (ModConsumable.IsPrefab(st.PrefabIndex) && UsesConsumableCatalog(leaderSess) &&
-                (!Database.Items.TryGetValue(iid, out var product) || product.PrefabIndex != st.PrefabIndex ||
-                 !st.Sold || product.Amount != st.Amount || st.Details?.RecipeKind > 0)) return false;
-            if (!Database.Items.TryGetValue(iid, out ItemRecord rec) || rec == null)
+            Database.Items.TryGetValue(iid, out ItemRecord rec);
+            if ((IsManagedConsumablePrefab(leaderSess, st.PrefabIndex) ||
+                    rec != null && IsManagedConsumablePrefab(leaderSess, rec.PrefabIndex)) &&
+                (rec == null || rec.PrefabIndex != st.PrefabIndex || !st.Sold || rec.Amount != st.Amount ||
+                    st.Details?.RecipeKind > 0)) return false;
+            if (rec == null)
                 return true;
             if (rec.Placement == ItemPlacementKind.Tombstone || Math.Max(1u, st.Revision) < rec.ItemRevision)
                 return false;

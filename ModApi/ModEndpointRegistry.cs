@@ -73,6 +73,22 @@ namespace SailwindCoop.ModApi
         public bool TryIdentifyServerBerth(Vector3 pos, out WorldDatabase.StarterPierBerth berth)
             => VesselSpawnService.TryIdentifyPierBerth(pos, out berth, _serverBerths);
 
+        internal bool TryGetNegotiated(uint modId, out NegotiatedModApiEntry entry)
+            => _negotiatedServerEndpoints.TryGetValue(modId, out entry);
+
+        // A server endpoint and a remote player are distinct capabilities (P2P host = player 1).
+        internal void CheckPeerSchemas(uint modId, ushort schemaVersion, uint selfNetId,
+            out bool compatible, out bool mismatch)
+        {
+            compatible = mismatch = false;
+            foreach (var peer in _peerModSchemasByNetId)
+            {
+                if (peer.Key == selfNetId || !peer.Value.TryGetValue(modId, out ushort remote)) continue;
+                if (remote == schemaVersion) compatible = true;
+                else mismatch = true;
+            }
+        }
+
         public bool HasActiveRemotePeer(uint modId, ushort schemaVersion, uint selfNetId)
         {
             foreach (KeyValuePair<uint, Dictionary<uint, ushort>> kv in _peerModSchemasByNetId)

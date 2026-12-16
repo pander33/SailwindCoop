@@ -166,6 +166,9 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(6f);
         }
 
+        private bool _modApiDetailsOpen;
+        private string _modApiDetails;
+
         private void DrawSettings()
         {
             if (GUILayout.Button(_viewSettings ? "Settings   (hide)" : "Settings   (show)", _ghostButton, GUILayout.Height(26f)))
@@ -282,6 +285,11 @@ namespace SailwindCoop.Runtime
 #endif
             GUILayout.EndHorizontal();
             GUILayout.Label(string.IsNullOrEmpty(_modView.Text) ? "Mods are compared with the host when you join." : _modView.Text, _muted);
+            if (Event.current.type == EventType.Layout)
+                _modApiDetails = _modApiDetailsOpen ? ModApi.ModApiRuntime.DescribeSession() : null;
+            if (GUILayout.Button(_modApiDetails != null ? "Hide Mod API" : "Show Mod API", _ghostButton, GUILayout.Height(24f)))
+                _modApiDetailsOpen = !_modApiDetailsOpen;
+            if (_modApiDetails != null) GUILayout.Label(_modApiDetails, _muted);
             GUILayout.EndVertical();
 
             GUILayout.BeginVertical(_card);

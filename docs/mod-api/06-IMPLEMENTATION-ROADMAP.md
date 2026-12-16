@@ -16,7 +16,7 @@ SailwindCoop/
       ModApiMessages.cs                # ModRegistrationRecord + DTOs 223..228 + ModStreamInspector
       BubbleMessages.cs                # HelloExtMsg.ClientModApis / HelloExtAckMsg.EffectiveModApis
     MessageDirection.cs                # Direction + AcceptOnWorldServer for 223..228
-    Protocol.cs                        # Version 137, ReadBody / WriteShared / ChannelForSend (no reliable upgrade for 224)
+    Protocol.cs                        # Current versions in VERSIONS.md; no reliable upgrade for 224
 
   WorldServer/                         # Shared pure .NET (net46 + net10.0)
     Storage/
@@ -40,7 +40,7 @@ SailwindCoop/
     ModApiRuntime.cs                   # Registry, tick drain, StateCache, P2P/Dedicated/Embedded routing, Channel 3 streams
     ModApiEntityAdapter.cs             # CoordSpace, NetTransform, ShipItem proxy moves, custom prefabs
     ModApiBubbleAdapter.cs             # Auto-renewed ModBubbleLinkLease handles
-    ModApiBridgeEntry.cs               # Reflection entry point for CoopModBridge (BridgeApiVersion = 1)
+    ModApiBridgeEntry.cs               # Reflection entry point for CoopModBridge (see VERSIONS.md)
     ModFaultTracker.cs                 # Exception isolation + circuit breaker (> 50 faults / 5 s)
 
   Runtime/
@@ -57,7 +57,7 @@ SailwindCoop/
 
 ---
 
-## 2. Incremental Implementation Stages (`M1`–`M5`) — Implemented on `main` (`Protocol 137`)
+## 2. Incremental Implementation Stages (`M1`–`M5`) — Historical milestones; see [current versions](VERSIONS.md)
 
 All stages `M1`–`M5` are implemented and merged on `main` (`Protocol.Version = 137`); automated headless smoke suites pass (`ProtocolSmoke`, `WorldServerSmoke`, `RuntimeSmoke`, `CompatSmoke.ps1`), while live multi-instance Unity verification (Section 3.2 below) remains open.
 

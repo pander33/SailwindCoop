@@ -4,24 +4,27 @@
     <LangVersion>9.0</LangVersion>
     <AssemblyName>MySailwindPlugin</AssemblyName>
     <RootNamespace>MySailwindPlugin</RootNamespace>
-    <OutputPath>bin\$(Configuration)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
+    <ContractsPath Condition="'$(ContractsPath)' == '' And Exists('$(MSBuildProjectDirectory)/../ref/net10.0/SailwindCoop.Server.Contracts.dll')">$(MSBuildProjectDirectory)/../ref/net10.0/SailwindCoop.Server.Contracts.dll</ContractsPath>
+    <ContractsProject>../../ServerContracts/SailwindCoop.Server.Contracts.csproj</ContractsProject>
   </PropertyGroup>
-
-  <ItemGroup>
-    <!-- Reference ONLY SailwindCoop.Server.Contracts (zero SailwindCoop.Server or LiteNetLib refs). -->
-    <ProjectReference Include="..\..\ServerContracts\SailwindCoop.Server.Contracts.csproj">
+  <ItemGroup Condition="'$(ContractsPath)' != ''">
+    <!-- The host resolves Contracts; a reference assembly may never be deployed. -->
+    <Reference Include="SailwindCoop.Server.Contracts">
+      <HintPath>$(ContractsPath)</HintPath>
       <Private>false</Private>
-      <ExcludeAssets>runtime</ExcludeAssets>
-    </ProjectReference>
+    </Reference>
   </ItemGroup>
-
+  <ItemGroup Condition="'$(ContractsPath)' == '' And Exists('$(ContractsProject)')">
+    <ProjectReference Include="$(ContractsProject)" Private="false" />
+  </ItemGroup>
   <ItemGroup>
-    <Compile Include="MySailwindPlugin.cs" />
-    <None Include="MySailwindPlugin.plugin.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="MySailwindPlugin.plugin.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
+  <Target Name="CheckServerContracts" BeforeTargets="ResolveAssemblyReferences">
+    <Error Condition="'$(ContractsPath)' != '' And !Exists('$(ContractsPath)')" Text="ContractsPath must point to a compatible SailwindCoop.Server.Contracts.dll." />
+    <Error Condition="'$(ContractsPath)' == '' And !Exists('$(ContractsProject)')" Text="Use the packaged author SDK or set -p:ContractsPath to SailwindCoop.Server.Contracts.dll." />
+  </Target>
 </Project>

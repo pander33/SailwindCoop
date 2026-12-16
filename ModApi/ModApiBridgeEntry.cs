@@ -10,7 +10,7 @@ namespace SailwindCoop.ModApi
     /// Exposes only BCL and UnityEngine types in method signatures so third-party mods can bind via
     /// Delegate.CreateDelegate without referencing SailwindCoop.dll.
     /// </summary>
-    public static class CoopModApiBridgeEntry
+    public static partial class CoopModApiBridgeEntry
     {
         private static readonly object BridgeLeaseSync = new object();
         private static readonly Dictionary<uint, ModBubbleLinkLease> BridgeLeases = new Dictionary<uint, ModBubbleLinkLease>();

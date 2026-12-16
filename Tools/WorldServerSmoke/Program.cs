@@ -103,6 +103,7 @@ internal static partial class Program
         Test("Dedicated SignalFlares opt-in world migration", () => TestSignalFlareWorldMigration(tempRoot));
         Test("Dedicated consumable box transactions, replay and restock", () => TestModConsumableTransactions(tempRoot));
         Test("Dedicated consumable two-client packet flow", () => TestModConsumableRoute(tempRoot));
+        Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
@@ -196,6 +197,7 @@ internal static partial class Program
             Test("Panel readiness (.NET 10): checkpoint/WAL pruning, panel-snapshot telemetry, --inspect-save-json, and server.status.json", () => TestPanelTelemetryAndPruning(tempRoot));
             Test("Smoothness & visual sync fixes: BubbleControlEnvelope sender exclusion, ServerDiceEngine roll/clock fields, and PollNetwork", () => TestSmoothnessRelayDiceAndNetworkPoll(tempRoot));
             Test("ModApi M1/M2: SMC3 pinning, WorldCritical/SessionSymmetric/ClientOptional matrix, collision guard, and SMC2 migration", () => TestModApiHandshakeAndSmc3Pinning(tempRoot));
+            Test("Dedicated first-client pins exclude known optional inventory and preserve explicit and legacy pins", TestOptionalCapabilityInventoryPins);
             Test("ModApi M2: 5 state scopes, OwnerOnly/BubbleOnly privacy, batch quotas/rollback, SMA1 CRC, GC, Parked hours, and WAL OpKind 18", () => TestModApiStoreScopesQuotasWalAndParked(tempRoot));
             Test("ModApi M2/M4: ModApiRouter anti-spoof, proximity filter, quotas, PNG vs MZ/ELF/PK streams, and VesselLinkLease > 1350m", () => TestModApiRouterStreamsAndBubbleLeases(tempRoot));
             Test("ModApi M4 (.NET 10): ServerPluginLoader ALC isolation, traversal guard, endpoint/state/economy hooks, circuit breaker, and unload", () => TestDynamicNet10ServerPluginLoader(tempRoot));

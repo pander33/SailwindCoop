@@ -637,6 +637,15 @@ internal static partial class Program
             Assert(hostWake.ModApi.TryGetPlayer(id1.PlayerId, modB.ModId, 81, out _, out _) &&
                    hostWake.ModApi.TryGetScene("bub_priv", modB.ModId, 82, out _, out _),
                 "Expected modB live entries (Player 81 + Scene 82) before modapi prune");
+            int beforeExplain = hostWake.ModApi.EntryCount;
+            string explanation = hostWake.ExecuteAdminCommand("modapi explain " + modA.ModGuid);
+            Assert(explanation.Contains("Negotiated") && explanation.Contains("negotiated=1/1") &&
+                   explanation.Contains("protocol=" + Protocol.Version) && !explanation.Contains("bub_priv") &&
+                   !explanation.Contains(id1.PlayerId.ToString()) && hostWake.ModApi.EntryCount == beforeExplain,
+                "Expected read-only, scoped modapi explain result, got: " + explanation);
+            Assert(hostWake.ExecuteAdminCommand("modapi explain com.smoke.notregistered").Contains("NotRegistered") &&
+                   hostWake.ExecuteAdminCommand("modapi explain invalid guid").StartsWith("Usage:"),
+                "Expected distinct unknown and invalid Mod API lookups");
             string pruneReply = hostWake.ExecuteAdminCommand("modapi prune " + modB.ModGuid);
             Assert(pruneReply.Contains("Pruned 2 "), "Expected modapi prune admin command to prune 2 entries, got: " + pruneReply);
             Assert(!hostWake.ModApi.TryGetPlayer(id1.PlayerId, modB.ModId, 81, out _, out _) &&

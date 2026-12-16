@@ -4,6 +4,19 @@ This folder contains the zero-dependency drop-in bridge ([`CoopModBridge.cs`](Co
 
 > For full reference documentation, server plugin details, and engine pitfalls, see [`docs/MOD_API_GUIDE.md`](../../docs/MOD_API_GUIDE.md) and the full [Mod Network API Specification & Cookbook](../../docs/mod-api/README.md).
 
+## Build and verify the author SDK
+
+Start with the packaged [author SDK walkthrough](README-SDK-PACKAGE.md) and
+[generated compatibility table](../../docs/mod-api/VERSIONS.md). From a checkout,
+run the packager from the repository root:
+
+    pwsh -File Tools/ModApiSdk/Pack-Sdk.ps1 -GameDir "PATH_TO_SAILWIND"
+
+Use the same archive for the C# 5 source bridge and standalone server starter.
+Use the archive's Test-Sdk.ps1 to check its hashes and local build prerequisites.
+For world-changing mods, require the specific capability and initial baseline before
+writes. Never substitute a local action for a rejected or unavailable multiplayer operation.
+
 ## Physical SignalFlares (optional API 3 extension)
 
 This is a fixed product contract, not an arbitrary currency or spawn API. Use matching
@@ -41,12 +54,21 @@ the purchase. This does not let the host independently verify a remote debit.
 Classic receipt and shelf records in `GameState.modData` share ordinary host save
 and rollback boundaries, not a crash-atomic transaction with the guest profile.
 
+## Dedicated world content (new mods)
+
+For server-validated boxes and consumable items, follow the
+[LanternCrate example](../ModApiSamples/LanternCrate/README.md) and its
+[operator manifest](../ModApiSamples/LanternCrate/world-content.v1.json).
+It is a separate capability; the fixed SignalFlares layout and its Classic behavior
+are not the contract for new mods.
+
+
 ## Choose Your Integration Tier
 
 ### Tier 1 — Drop-in `CoopModBridge.cs` (No Reference Required)
 Copy [`CoopModBridge.cs`](CoopModBridge.cs) directly into your C# mod project (compatible with `net46` / C# 5.0+ and `UnityEngine`). Add `[BepInDependency("com.sailwind.coop", BepInDependency.DependencyFlags.SoftDependency)]` to your plugin class so BepInEx initializes SailwindCoop before your mod when installed (with zero DLL reference required).
 - **Single-player safe:** When `SailwindCoop.dll` is absent, your mod compiles and runs unchanged (`IsCoopLoaded == false`, `SimulatesBoat == true`, `CanControlItem == true`, packet sends are no-ops, state writes use an in-memory local cache).
-- **Zero per-frame reflection cost:** Reflection (`Delegate.CreateDelegate`) runs once on construction against `SailwindCoop.ModApi.CoopModApiBridgeEntry` (`BridgeApiVersion = 2`, backward-compatible with v1 hosts via `RequiredBridgeApiVersion = 1` and `CoopModBridge.HasBridgeV2`). Bridge v2 adds official zero-reflection input capture (`SetInputCapture`, `GetExternalUiBlocks`), `ShowToast`, `PickRenderCamera`, `GetLocalBoat`, `IsPeerCompatible`, `GetLocalNetId`, `IsWorldAuthority`, `TryGetPlayerRealPos`, `TryGetPlayerName`, and `GetSessionPeerNetIds`.
+- **Zero per-frame reflection cost:** the source bridge binds on startup. See the [version table](../../docs/mod-api/VERSIONS.md) and check optional capabilities separately.
 - **Both editions supported:** Works identically against `Full` and `Thunderstore` builds of `SailwindCoop.dll`.
 
 ```csharp
@@ -95,10 +117,13 @@ Reference `SailwindCoop.dll` as `<Private>false</Private>` and mark `[BepInDepen
 - `IModInputService` (`handle.Input.SetInputCapture`, `GetExternalUiBlocks`, `ShowToast`) for conflict-free mod UI typing/input suppression without Harmony hooks on SailwindCoop
 - Multi-operation `ModStateTransactionBuilder` with `OperationReceiptStatus` and `ExpectedRevision` CAS
 
-### Tier 3 — Authoritative `.NET 10` Dedicated Server Plugins (`SailwindCoop.WorldServer` / `ISailwindServerPlugin`)
-Build a `.NET 10` class library referencing `SailwindCoop.Server.dll` (`<Private>false</Private>`) using `SailwindCoop.WorldServer` (`ISailwindServerPlugin` with `TargetServerPluginApiVersion => 3`, accepting `1..3`, plus `SailwindCoop.Net` wire enums), place the compiled `.dll` into the dedicated server's configured `ServerPluginsDirectory` (`server_plugins`), and set `"EnableServerPlugins": true` in `server.config.json`.
-- Isolated inside a collectible `AssemblyLoadContext` (`ServerPluginLoader`).
-- Receives `IServerModEndpoint` packets (`ToWorldServer`), `IServerModStateAccessor` reads/writes, `ISailwindServerWorldView` (`IsSingleCrewMode`, `GetItems`, `TryGetItem`, `GetNearbyItems`, `CrewWorldSnapshot.IsGlobalSingleCrew`/`IsExplicitTeam`), optional `ISailwindServerCrewObserver` (`OnPlayerCrewChanged`) and `ISailwindServerEconomyObserver`, plus `OnPeerAuthenticating`, `OnBeforeEconomyOp`, `OnBeforeItemOp`, `OnBeforeModStateWrite`, `OnBeforeModPacketRelay`, and `OnConsoleOrAdminCommand`.
+### Tier 3 - Authoritative .NET 10 Dedicated Server Plugins
+
+Start from [ServerPluginTemplate](../ServerPluginTemplate/README.md) with the compile-only
+SailwindCoop.Server.Contracts reference. Deploy only the plugin DLL and its manifest;
+the server supplies Contracts. Legacy API v1–v3 plugins are not the starter path for new mods.
+Server operators control plugin loading and permissions. Dedicated server plugins are not shipped
+through the game or run on players' computers.
 
 ## Quick Rules Checklist
 1. Never reference `SailwindCoop.WorldServer` server internals or `ServerPluginLoader` from client BepInEx mods.

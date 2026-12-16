@@ -6,7 +6,7 @@ This document details `namespace SailwindCoop.ModApi`, safe wrappers over Sailwi
 
 ---
 
-## 1. Public `namespace SailwindCoop.ModApi` (`ApiVersion = 1`)
+## 1. Public `namespace SailwindCoop.ModApi` ([current version](VERSIONS.md))
 
 ### 1.1. Entry Point (`CoopModApi`)
 ```csharp
@@ -255,6 +255,6 @@ Many modders prefer zero compile-time coupling so their mod stays optional for s
 
 **[`Tools/ModApiSdk/CoopModBridge.cs`](../../Tools/ModApiSdk/CoopModBridge.cs)** is a self-contained drop-in `.cs` file compatible with **C# 5.0+ / `net46`**:
 - Uses **only BCL and `UnityEngine` types** (`byte`, `uint`, `ushort`, `Guid`, `byte[]`, `Vector3`, `Quaternion`, `GameObject`, `Component`).
-- Binds once on construction against `SailwindCoop.ModApi.CoopModApiBridgeEntry` (`BridgeApiVersion == 1`) via `Delegate.CreateDelegate`.
+- Binds once on construction against `SailwindCoop.ModApi.CoopModApiBridgeEntry` ([bridge versions](VERSIONS.md)) via `Delegate.CreateDelegate`.
 - In single-player without `SailwindCoop.dll`, `IsCoopLoaded == false`, `IsInSession == false`, `SimulatesBoat == true`, `CanControlItem == true`, packet sends act as safe no-ops, and `SetState`/`TryGetState`/`SubmitSingleCas` fall back to an in-memory cache.
 - Executes per-frame calls via cached delegates with **zero per-tick reflection allocations**.

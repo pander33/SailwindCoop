@@ -254,7 +254,12 @@ namespace SailwindCoop.WorldServer
                 Economy.PluginHooks = PluginHost;
                 ModApi = new ModStateStore(Database, Economy, Wal, Receipts, Config, PluginHost);
                 ModApi.ServerPluginDeltaEmitted += BroadcastServerPluginDelta;
-                ModRouter = new ModApiRouter(_transport, PluginHost) { ConsumableRequest = HandleConsumableRequest };
+                ModRouter = new ModApiRouter(_transport, PluginHost)
+                {
+                    ConsumableRequest = HandleConsumableRequest,
+                    IsWorldContentMod = modId => _worldContent != null && _worldContent.Mods.ContainsKey(modId),
+                    WorldContentRequest = HandleWorldContentRequest,
+                };
                 foreach (VesselRecord kv in Database.Vessels.Values)
                 {
                     if (kv != null && kv.ParkedAtUtcMs > 0L && !ModApi.HasParkedVessel(kv.VesselId))
@@ -324,6 +329,7 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidOperationException("Could not save the Signal Flares consumables world requirement.");
                     EmitLog("[Mods] Added Signal Flares consumables to the required world mods. Rollback requires the pre-migration backup.");
                 }
+                if (!offlineMaintenanceMode) PrepareWorldContentCatalog();
                 Services.Register(ModCompat);
                 ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
                 if (!offlineMaintenanceMode && !deferModSharingScan)

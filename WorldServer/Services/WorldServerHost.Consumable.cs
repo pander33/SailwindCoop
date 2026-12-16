@@ -11,18 +11,28 @@ namespace SailwindCoop.WorldServer
         private static bool UsesConsumableCatalog(WorldClientSession session) =>
             session?.ModApis != null && Array.Exists(session.ModApis, ModConsumable.IsCompatible);
 
-        private void HandleConsumableRequest(WorldClientSession sender, ModConsumable.Request request)
+        private void HandleConsumableRequest(WorldClientSession sender, ModConsumable.Request request) =>
+            HandleBoxedProductRequest(sender, ModConsumable.ModId, request, false);
+
+        private void HandleWorldContentRequest(WorldClientSession sender, uint modId, ModConsumable.Request request) =>
+            HandleBoxedProductRequest(sender, modId, request, true);
+
+        private void HandleBoxedProductRequest(WorldClientSession sender, uint modId, ModConsumable.Request request, bool worldContent)
         {
             if (sender == null || sender.Stage != PeerJoinStage.Playing || request == null ||
-                !UsesConsumableCatalog(sender)) return;
+                !(worldContent ? UsesWorldContentCatalog(sender, modId) : UsesConsumableCatalog(sender))) return;
             bool applied = false;
             ModConsumable.Reply result;
             if (IsPaused || !Clusterer.CurrentBubbles.TryGetValue(sender.Routing.BubbleId, out ActiveBubble bubble) ||
-                !bubble.MemberNetIds.Contains(sender.NetId) || !Array.Exists(ModCompat.GetPinnedModApisSnapshot(), ModConsumable.IsCompatible))
+                !bubble.MemberNetIds.Contains(sender.NetId) ||
+                (!worldContent && !Array.Exists(ModCompat.GetPinnedModApisSnapshot(), ModConsumable.IsCompatible)))
                 result = new ModConsumable.Reply { Id = request.Id, Reason = "World or item catalog is not ready." };
             else if (request.Op == 2 && Database.Items.TryGetValue(request.SourceId, out var item) &&
                 !IsItemInBubbleScope(item, bubble))
                 result = new ModConsumable.Reply { Id = request.Id, Reason = "The box is outside your area." };
+            else if (worldContent)
+                result = Economy.TransactWorldContent(sender.PlayerId, sender.Routing.RealPos, _worldContent, modId, request,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out applied);
             else
                 result = Economy.TransactConsumable(sender.PlayerId, sender.Routing.RealPos, request,
                     DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out applied);
@@ -31,7 +41,7 @@ namespace SailwindCoop.WorldServer
             // server-authored replies after a successful durable transaction.
             _transport.SendToPeer(sender.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 new ModPacketReliableMsg { RoutingTarget = ModRoutingTarget.ToSpecificPlayer, PeerNetId = 1u,
-                    ModId = ModConsumable.ModId, MessageId = ModConsumable.ResponseId,
+                    ModId = modId, MessageId = ModConsumable.ResponseId,
                     Payload = ModConsumable.Encode(result) });
             if (!applied || !result.Success) return;
 
@@ -49,8 +59,17 @@ namespace SailwindCoop.WorldServer
             }
             if (request.Op == 1)
             {
-                ModConsumable.TryGetShelfPosition(request, out var shelf);
-                sourceChange = new ShopTakenMsg { PrefabIndex = request.PrefabIndex, Pos = shelf, RemainingMs = ModConsumable.RestockMs };
+                if (worldContent)
+                {
+                    var offer = _worldContent.Mods[modId].Offers[request.OfferKey];
+                    sourceChange = new ShopTakenMsg { PrefabIndex = offer.Product.Box, Pos = offer.Position, RemainingMs = offer.RestockMs };
+                    SendItemMessageToPeer(sender, sourceChange, null);
+                }
+                else
+                {
+                    ModConsumable.TryGetShelfPosition(request, out var shelf);
+                    sourceChange = new ShopTakenMsg { PrefabIndex = request.PrefabIndex, Pos = shelf, RemainingMs = ModConsumable.RestockMs };
+                }
             }
             else if (request.Op == 2)
             {
@@ -71,7 +90,8 @@ namespace SailwindCoop.WorldServer
 
             foreach (var other in new List<WorldClientSession>(_sessionsById.Values))
             {
-                if (other.SessionId == sender.SessionId || !UsesConsumableCatalog(other) ||
+                if (other.SessionId == sender.SessionId ||
+                    !(worldContent ? UsesWorldContentCatalog(other, modId) : UsesConsumableCatalog(other)) ||
                     other.Routing.BubbleId != sender.Routing.BubbleId) continue;
                 SendItemMessageToPeer(other, sourceChange, null);
                 if (spawn != null) SendItemMessageToPeer(other, spawn, BuildOwnershipMessage(grant));
@@ -82,9 +102,16 @@ namespace SailwindCoop.WorldServer
         // live-shop cache. Never trust a stale shelf that appeared after reconnect.
         private void ReplayConsumableShelves(WorldClientSession session)
         {
-            if (!UsesConsumableCatalog(session)) return;
-            foreach (var shelf in Economy.PendingConsumableShelves(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-                if ((shelf.Pos - session.Routing.RealPos).sqrMagnitude <= 3000f * 3000f)
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            if (UsesConsumableCatalog(session))
+                foreach (var shelf in Economy.PendingConsumableShelves(now))
+                    if ((shelf.Pos - session.Routing.RealPos).sqrMagnitude <= 3000f * 3000f)
+                        SendItemMessageToPeer(session, shelf, null);
+            if (_worldContent == null) return;
+            foreach (var shelf in Economy.PendingWorldContentShelves(_worldContent, now))
+                if ((shelf.Pos - session.Routing.RealPos).sqrMagnitude <= 3000f * 3000f &&
+                    _worldContent.Prefabs.TryGetValue(shelf.PrefabIndex, out var product) &&
+                    UsesWorldContentCatalog(session, product.Mod.Registration.ModId))
                     SendItemMessageToPeer(session, shelf, null);
         }
     }

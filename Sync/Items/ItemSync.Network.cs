@@ -795,7 +795,7 @@ namespace SailwindCoop.Sync
                 // A server-approved Take may arrive before an older bubble pose for this
                 // same box. Units never go back in; a later purchase has a different ID.
                 float amount = msg.Amount;
-                if (amount > e.Item.amount && e.PrefabIndex < ModConsumable.FirstUnit &&
+                if (amount > e.Item.amount && ConsumableBoxCapacity(e.PrefabIndex) > 0 &&
                     IsConsumableItem(e.Item, e.PrefabIndex)) amount = e.Item.amount;
                 ApplyScalarState(e.Item, amount, msg.Health, msg.Sold, msg.Nailed);
                 ItemComponents.Apply(e.Item, msg.Details, stoveTargets);

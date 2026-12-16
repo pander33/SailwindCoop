@@ -69,7 +69,9 @@ internal static class ModApiSmokeTests
         AuditSingleAssembly(activePath);
 
         string repoRoot = findRepoRoot();
-        string tsDll = Path.Combine(repoRoot, "bin", "Thunderstore", "SailwindCoop.dll");
+        string tsDll = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_THUNDERSTORE");
+        if (string.IsNullOrWhiteSpace(tsDll)) tsDll = Path.Combine(repoRoot, "bin", "Thunderstore", "SailwindCoop.dll");
+        else Assert(File.Exists(tsDll), "Explicit Thunderstore DLL missing: " + tsDll);
         if (File.Exists(tsDll))
         {
             AuditSingleAssembly(tsDll);
@@ -474,6 +476,23 @@ public static class BridgeSmokeProgram
             VerifySoloOffline();
             return 0;
         }
+        if (args.Length == 1 && (args[0] == ""AbiTooOld"" || args[0] == ""MissingCapability""))
+        {
+            var asm = AppDomain.CurrentDomain.DefineDynamicAssembly(new AssemblyName(""TestBridge""),
+                System.Reflection.Emit.AssemblyBuilderAccess.Run);
+            var entry = asm.DefineDynamicModule(""TestBridge"").DefineType(
+                ""SailwindCoop.ModApi.CoopModApiBridgeEntry"", TypeAttributes.Public);
+            var getVer = entry.DefineMethod(""GetApiVersion"", MethodAttributes.Static | MethodAttributes.Public,
+                typeof(int), Type.EmptyTypes).GetILGenerator();
+            getVer.Emit(System.Reflection.Emit.OpCodes.Ldc_I4, args[0] == ""AbiTooOld"" ? 0 : 3);
+            getVer.Emit(System.Reflection.Emit.OpCodes.Ret);
+            entry.CreateType();
+            var blocked = new CoopModBridge(""com.smoke.incomplete"", ""Incomplete"", ""1.0"");
+            if (blocked.GetSessionCapabilities().Status != args[0] || blocked.GetSessionCapabilities().CanRunSolo ||
+                !blocked.IsNetworkWorld || blocked.IsWorldAuthority() || blocked.SetState(0, 1, new byte[] { 1 }))
+                throw new Exception(""An incompatible bridge must not enable Solo: "" + args[0]);
+            return 0;
+        }
         if (args.Length >= 5 && args[0] == ""bound"")
         {
             VerifyBoundToSailwindCoop(args[1], args[2], args[3], args[4]);
@@ -491,6 +510,9 @@ public static class BridgeSmokeProgram
             throw new Exception(""Topology constants swapped in CoopModBridge"");
 
         var bridge = new CoopModBridge(""com.smoke.solobridge"", ""SoloBridge"", ""1.0.0"");
+        if (bridge.GetSessionCapabilities().Status != ""MissingCoop"" || !bridge.GetSessionCapabilities().CanRunSolo ||
+            bridge.GetSessionCapabilities().IsReady || bridge.IsNetworkWorld)
+            throw new Exception(""MissingCoop must remain distinguishable from an incompatible runtime"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Solo SimulatesBoat(1) must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Solo CanControlItem(55) must return true"");
 
@@ -574,8 +596,41 @@ public static class BridgeSmokeProgram
         if (!CoopModBridge.HasBridgeV3) throw new Exception(""Expected HasBridgeV3=true with SailwindCoop v3 loaded"");
         if (CoopModBridge.IsInSession) throw new Exception(""Expected IsInSession=false before session"");
 
+        if (CoopModBridge.GetSessionCapabilities(""com.smoke.boundbridge"").Status != ""NotRegistered"")
+            throw new Exception(""Lookup must not register the mod"");
+        CoopModBridge invalid;
+        CoopModBridge.SessionCapabilities rejected;
+        if (CoopModBridge.TryCreate(""invalid guid"", ""bad"", ""1"", out invalid, out rejected) ||
+            rejected.Status != ""RegistrationRejected"" || rejected.CanRunSolo)
+            throw new Exception(""Invalid registration must fail closed"");
         var bridge = new CoopModBridge(""com.smoke.boundbridge"", ""BoundBridge"", ""1.0.0"");
+        var beforeStartup = bridge.GetSessionCapabilities();
+        if (beforeStartup.Status != ""Pending"" || beforeStartup.CanRunSolo || beforeStartup.BridgeVersion != 3 ||
+            beforeStartup.SchemaVersion != 1 || string.IsNullOrEmpty(beforeStartup.CoopVersion) ||
+            beforeStartup.ProtocolVersion != 0 || beforeStartup.WorldContentReady)
+            throw new Exception(""Unexpected pre-start bridge capabilities: "" + beforeStartup.Status);
         if (bridge.ModId == 0u) throw new Exception(""Bound bridge RegisterMod returned ModId=0"");
+
+        // No scene and no server: allow declaration, but never a transaction or synthetic grant.
+        var keys = new[] { ""lantern-crate"" };
+        var boxes = new[] { 24570 };
+        var units = new[] { 24571 };
+        var capacities = new[] { 8 };
+        const uint lanternLayout = 0xa699734bu;
+        var lanterns = new CoopModBridge(""examples.sailwind.lanterncrate"", ""Lantern Crate"", ""1.0.0"",
+            1, CoopModBridge.PolicyWorldCritical, 0xebd35d16u);
+        if (bridge.DeclareWorldContent(lanternLayout, keys, boxes, units, capacities) ||
+            lanterns.DeclareWorldContent(lanternLayout, keys, boxes, units, new[] { 7 }) ||
+            lanterns.DeclareWorldContent(lanternLayout, keys, boxes, boxes, capacities) ||
+            !lanterns.DeclareWorldContent(lanternLayout, keys, boxes, units, capacities))
+            throw new Exception(""World content declarations require WorldCritical, valid slots and the correct layout fingerprint"");
+        var duplicate = new CoopModBridge(""com.smoke.anothercrate"", ""Other Crate"", ""1.0.0"",
+            1, CoopModBridge.PolicyWorldCritical, 0xebd35d16u);
+        if (duplicate.DeclareWorldContent(lanternLayout, keys, boxes, units, capacities) ||
+            lanterns.ConsumablesReady || lanterns.GetSessionCapabilities().WorldContentReady ||
+            lanterns.RequestConsumable(Guid.NewGuid().ToString(""N""), 1, 0, 24570, 8, ""lantern-crate-gold-rock"",
+                delegate { throw new Exception(""Unexpected receipt""); }))
+            throw new Exception(""Reserved slots and pre-session grants must fail closed"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
         if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");
@@ -583,6 +638,18 @@ public static class BridgeSmokeProgram
         // Verify Bridge v2 input capture: self-exclusion, cross-mod visibility, Escape frame expiry, and teardown reset
         var otherBridge = new CoopModBridge(""com.smoke.otherbridge"", ""OtherBridge"", ""1.0.0"");
         Type rtCheck = pluginAsm.GetType(""SailwindCoop.ModApi.ModApiRuntime"");
+        var declarations = (Array)rtCheck.GetMethod(""BuildHandshakeRecords"", BindingFlags.Public | BindingFlags.Static)
+            .Invoke(null, null);
+        int markedPackages = 0;
+        foreach (object declaration in declarations)
+        {
+            uint flags = (uint)declaration.GetType().GetField(""Flags"").GetValue(declaration);
+            if ((flags & 0x80u) == 0) continue;
+            uint id = (uint)declaration.GetType().GetField(""ModId"").GetValue(declaration);
+            if (id != lanterns.ModId) throw new Exception(""Only declared packages may advertise world content"");
+            markedPackages++;
+        }
+        if (markedPackages != 1) throw new Exception(""World content package marker missing"");
         PropertyInfo anyTypingProp = rtCheck.GetProperty(""AnyModTypingText"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo anySuppressMi = rtCheck.GetMethod(""AnyModSuppressingGameplayInput"", BindingFlags.NonPublic | BindingFlags.Static);
         MethodInfo safeFrameMi = rtCheck.GetMethod(""SafeFrameCount"", BindingFlags.NonPublic | BindingFlags.Static);
@@ -782,6 +849,8 @@ public static class BridgeSmokeProgram
         Guid smokePid = Guid.NewGuid();
         ackMi.Invoke(null, new object[] { null, 5u, smokePid });
 
+        if (lcBridge.GetSessionCapabilities().Status != ""Pending"" || lcBridge.GetSessionCapabilities().IsReady)
+            throw new Exception(""HelloAck alone must never enable gameplay"");
         object assignJoin = Activator.CreateInstance(assignType);
         assignType.GetField(""LeaderNetId"").SetValue(assignJoin, 5u);
         assignType.GetField(""SimulatedBoatIndices"").SetValue(assignJoin, new ushort[] { 3 });
@@ -1069,6 +1138,13 @@ public static class BridgeSmokeProgram
         finally
         {
             AppDomain.Unload(soloDomain);
+        }
+
+        foreach (string status in new[] { "AbiTooOld", "MissingCapability" })
+        {
+            var partialDomain = AppDomain.CreateDomain("ModBridge" + status, null, soloSetup);
+            try { Assert(partialDomain.ExecuteAssembly(outExe, new[] { status }) == 0, "Failed " + status); }
+            finally { AppDomain.Unload(partialDomain); }
         }
 
         // Run Bound domain with active SailwindCoop.dll

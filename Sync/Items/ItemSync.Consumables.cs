@@ -1,4 +1,5 @@
 using System;
+using SailwindCoop.ModApi;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
@@ -9,13 +10,18 @@ namespace SailwindCoop.Sync
     {
         // The numeric range alone never opts an unrelated prefab into this integration.
         private static bool IsConsumableItem(ShipItem item, int prefab) =>
-            ModConsumable.IsPrefab(prefab) && item != null &&
-            item.GetType().FullName == "SailwindSignalFlares.FlareSupply" && PrefabIndexOf(item) == prefab;
+            item != null && ((ModConsumable.IsPrefab(prefab) &&
+            item.GetType().FullName == "SailwindSignalFlares.FlareSupply") ||
+            ModApiRuntime.IsWorldContentItem(prefab, item)) && PrefabIndexOf(item) == prefab;
+
+        private static int ConsumableBoxCapacity(int prefab) =>
+            ModConsumable.IsPrefab(prefab) && prefab < ModConsumable.FirstUnit
+                ? ModConsumable.Capacity : ModApiRuntime.WorldContentBoxCapacity(prefab);
 
         internal static bool HasConsumableTemplate(int prefab)
         {
             var directory = PrefabsDirectory.instance?.directory;
-            return ModConsumable.IsPrefab(prefab) && directory != null && prefab < directory.Length &&
+            return prefab >= 0 && directory != null && prefab < directory.Length &&
                    directory[prefab] != null && IsConsumableItem(directory[prefab].GetComponent<ShipItem>(), prefab);
         }
 
@@ -46,7 +52,7 @@ namespace SailwindCoop.Sync
             var save = obj.GetComponent<SaveablePrefab>();
             int id = (int)grantedId;
             if (!IsConsumableItem(item, expectedPrefab) || save == null || !item.sold ||
-                item.amount != (expectedPrefab < ModConsumable.FirstUnit ? ModConsumable.Capacity : 1) ||
+                item.amount != Math.Max(1, ConsumableBoxCapacity(expectedPrefab)) ||
                 save.instanceId != 0 || _byItem.ContainsKey(item) || _byInstanceId.ContainsKey(id) ||
                 _tombstones.Contains(id) || _localClaimed.Contains(id) ||
                 SaveablePrefab.existingInstanceIds?.Contains(id) == true) return false;
@@ -63,12 +69,16 @@ namespace SailwindCoop.Sync
 
         // Dedicated actor receives a receipt; all other recipients receive native lifecycle
         // messages. Replaying a receipt must not consume again or replenish a partially used box.
-        internal void ApplyConsumableReceipt(ModConsumable.Request request, ModConsumable.Reply reply)
+        internal void ApplyConsumableReceipt(uint modId, ModConsumable.Request request, ModConsumable.Reply reply)
         {
             if (!SessionGateway.IsDedicatedPlaying || request == null || reply == null || !reply.Success ||
-                request.Id != reply.Id || !ModConsumable.TryValidate(request, out _, out _)) return;
+                request.Id != reply.Id) return;
+            bool legacy = modId == ModConsumable.ModId;
+            if (legacy ? !ModConsumable.TryValidate(request, out _, out _) :
+                !ModApiRuntime.ResolveWorldContent(modId, request, out _)) return;
             if (request.Op == 1)
             {
+                if (!legacy) return; // Server sends the buyer and observers the same authoritative ShopTaken.
                 // The buyer gets only a receipt. Start the same real-time shelf replay
                 // as the other clients before retiring the display in the mod callback.
                 if (ModConsumable.TryGetShelfPosition(request, out var shelf))
@@ -117,14 +127,15 @@ namespace SailwindCoop.Sync
         {
             if (msg.AuthorRequester == 0 || msg.AuthorRequestId != 0 ||
                 (msg.Frame != CoordFrame.World && !(msg.Frame == CoordFrame.Boat && msg.HolderNetId == 0 &&
-                  msg.PrefabIndex < ModConsumable.FirstUnit && msg.BoatIndex != 0)) ||
+                  ConsumableBoxCapacity(msg.PrefabIndex) > 0 && msg.BoatIndex != 0)) ||
                 !HasConsumableTemplate(msg.PrefabIndex)) return false;
             if (!_baselineReady || !CoordSpace.Ready) return false;
             int id = msg.InstanceId;
             if (_byInstanceId.TryGetValue(id, out var existing))
             {
                 if (!IsConsumableItem(existing.Item, msg.PrefabIndex)) return true;
-                if (msg.PrefabIndex < ModConsumable.FirstUnit && msg.Amount >= 0 && msg.Amount <= ModConsumable.Capacity)
+                int capacity = ConsumableBoxCapacity(msg.PrefabIndex);
+                if (capacity > 0 && msg.Amount >= 0 && msg.Amount <= capacity)
                     existing.Item.amount = Mathf.Min(existing.Item.amount, msg.Amount);
                 existing.Revision = Math.Max(existing.Revision, msg.Revision);
                 return true;

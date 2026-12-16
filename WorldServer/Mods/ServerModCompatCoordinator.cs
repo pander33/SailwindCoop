@@ -95,7 +95,7 @@ namespace SailwindCoop.WorldServer
         {
             "com.sailwind.coop",
             "com.sailwind.coop.devconsole",
-            "com.sailwind.helmvr",
+            ModCapabilityMap.LegacyHelmVrGuid,
             "com.skeptic043.sailwind.dropsafety",
             "com.skeptic043.sailwind.easysweeper",
             "skeptic043.sailwind.receiptalert",

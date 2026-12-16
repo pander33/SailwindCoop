@@ -51,6 +51,8 @@ namespace SailwindCoop.WorldServer
     public sealed class ModApiRouter
     {
         internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
+        internal Func<uint, bool> IsWorldContentMod;
+        internal Action<WorldClientSession, uint, ModConsumable.Request> WorldContentRequest;
         public const int ReliablePktsPerSec = 30;
         public const int ReliableBytesPerSec = 128 * 1024;
         public const int UnreliablePktsPerSec = 60;
@@ -387,6 +389,17 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (IsWorldContentMod?.Invoke(msg.ModId) == true &&
+                (msg.MessageId == ModConsumable.RequestId || msg.MessageId == ModConsumable.ResponseId))
+            {
+                if (msg.MessageId == ModConsumable.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
+                    sender.Stage == PeerJoinStage.Playing && WorldContentRequest != null &&
+                    ModConsumable.TryReadWorldContent(msg.Payload, out ModConsumable.Request operation))
+                    WorldContentRequest(sender, msg.ModId, operation);
+                else DroppedByAuthorityCount++;
+                return;
+            }
+
             if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer)
             {
                 if (_plugins != null && _plugins.HasEndpoint(msg.ModId, out ushort epSchema) && epSchema == senderSchema)
@@ -487,6 +500,13 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (!TryGetNegotiatedSchema(senderMods, msg.ModId, out ushort senderSchema))
+            {
+                DroppedByAuthorityCount++;
+                return;
+            }
+
+            if ((msg.ModId == ModConsumable.ModId || IsWorldContentMod?.Invoke(msg.ModId) == true) &&
+                (msg.MessageId == ModConsumable.RequestId || msg.MessageId == ModConsumable.ResponseId))
             {
                 DroppedByAuthorityCount++;
                 return;

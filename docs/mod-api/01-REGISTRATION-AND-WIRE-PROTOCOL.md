@@ -98,6 +98,8 @@ To avoid consuming bits in the 64-bit `ModFeatures` enum (which remains reserved
    - Carry `HostModApis` and `ClientModApis` (`ModRegistrationRecord[]`) for identical validation rules in classic P2P sessions.
    - Live availability of `ClientOptional` peers is propagated via internal `ModStateBaseline`/`ModStateDelta` entries on `ModStateStore.SystemPeerDirectoryModId`, powering `ICoopModHandle.HasActiveRemotePeer` and `IsPeerCompatible(netId)`.
 
+**Dedicated inventory pins are separate from ModApi registration pins.** For a new inventory pinned with `PinFirstClientMods`, the server skips HelmVR (`com.skeptic043.sailwind.helmvr`) and known client-optional releases Sailwind Herald Chat `0.1.0` and New Year Fireworks `1.0.0`. This exception does not apply when the operator explicitly requires the mod in `RequiredModGuids` or the mod registers a shared policy. An arbitrary `ClientOptional` declaration cannot disable inventory pinning. Existing inventory pins are enforced as saved; this change does not migrate an existing world.
+
 ---
 
 ## 4. `MsgType 223..228` Allocation & LiteNetLib Channels

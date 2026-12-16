@@ -4,6 +4,7 @@ using System.Linq.Expressions;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using UnityEngine;
 
@@ -12,7 +13,7 @@ namespace SailwindCoop.Sync
     /// <summary>Lets HelmVR's hand input use the existing item and rotary-control channels.</summary>
     internal static class HelmVRCompat
     {
-        internal const string Guid = "com.skeptic043.sailwind.helmvr";
+        internal const string Guid = ModCapabilityMap.HelmVrGuid;
         private static IDictionary _rotaryGrabs;
         private static PropertyInfo _rigInstance, _vrActive, _interactor;
         private static FieldInfo _left, _right, _pointer;

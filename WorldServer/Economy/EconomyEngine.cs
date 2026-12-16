@@ -163,7 +163,7 @@ namespace SailwindCoop.WorldServer
                     bool strictTransferReplay = WalTx?.StrictTransferReplay == true;
                     if (record.OpKind == (ushort)WalOpKind.CargoCheckout && tag != CargoCheckoutWalTag)
                         throw new InvalidDataException("Invalid cargo checkout WAL tag.");
-                    if (record.OpKind == (ushort)WalOpKind.ModConsumable && tag != ConsumableWalTag)
+                    if (record.OpKind == (ushort)WalOpKind.ModConsumable && tag != ConsumableWalTag && tag != WorldContentWalTag)
                         throw new InvalidDataException("Invalid consumable WAL tag.");
                     if (record.OpKind == (ushort)WalOpKind.DiceEscrow && tag != DiceEscrowWalTag && tag != LegacyDiceEscrowWalTag)
                         throw new InvalidDataException("Invalid dice escrow WAL tag.");
@@ -313,6 +313,11 @@ namespace SailwindCoop.WorldServer
                         case ConsumableWalTag:
                         {
                             ReplayConsumable(br, record);
+                            break;
+                        }
+                        case WorldContentWalTag:
+                        {
+                            ReplayConsumable(br, record, worldContent: true);
                             break;
                         }
                         case LegacyDiceEscrowWalTag:

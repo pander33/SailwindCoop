@@ -47,10 +47,13 @@ namespace SailwindCoop.WorldServer
         {
             lock (_modApiLock)
             {
-                var copy = new ModRegistrationRecord[_pinnedModApis.Length];
-                for (int i = 0; i < _pinnedModApis.Length; i++)
-                    copy[i] = _pinnedModApis[i].Clone();
-                return copy;
+                var copy = new List<ModRegistrationRecord>(_pinnedModApis.Length);
+                foreach (var row in _pinnedModApis) copy.Add(row.Clone());
+                if (WorldContent != null)
+                    foreach (var package in WorldContent.Mods.Values)
+                        if (!copy.Exists(row => row.ModId == package.Registration.ModId))
+                            copy.Add(package.Registration.Clone());
+                return copy.ToArray();
             }
         }
 
@@ -154,6 +157,25 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
+                foreach (var row in validatedList)
+                    if ((row.Flags & ModConsumable.WorldContentRegistrationFlag) != 0 && !IsWorldContentRegistration(row))
+                    {
+                        reason = RejectReason.ModVersionMismatch;
+                        detail = FormatRequiredModProblem("World Content package not approved by the operator's catalog", row);
+                        return false;
+                    }
+
+                if (WorldContent != null)
+                {
+                    foreach (var package in WorldContent.Mods.Values)
+                        if (!incomingByGuid.TryGetValue(package.Registration.ModGuid, out var row) || !package.Matches(row))
+                        {
+                            reason = RejectReason.ModVersionMismatch;
+                            detail = FormatRequiredModProblem("Missing or incompatible World Content catalog package", package.Registration);
+                            return false;
+                        }
+                }
+
                 // 1. Check world-pinned ModApi entries first (WorldCritical, or SessionSymmetric when PinFirstClientMods is set)
                 if (_hasPinnedModApis)
                 {
@@ -189,7 +211,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < validatedList.Count; i++)
                     {
                         ModRegistrationRecord c = validatedList[i];
-                        if (pinnedByGuid.ContainsKey(c.ModGuid)) continue;
+                        if (pinnedByGuid.ContainsKey(c.ModGuid) || IsWorldContentRegistration(c)) continue;
                         if (c.Requirement == ModRequirementPolicy.WorldCritical ||
                             (cfg != null && cfg.PinFirstClientMods && c.Requirement == ModRequirementPolicy.SessionSymmetric))
                         {
@@ -287,6 +309,7 @@ namespace SailwindCoop.WorldServer
                     nFlags |= 1u;
                 // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
                 if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
+                if (IsWorldContentRegistration(c)) nFlags |= ModConsumable.WorldContentNegotiatedFlag;
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,
@@ -374,6 +397,7 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            HashSet<string> explicitlyRequired = null;
             if (cfg.RequiredModGuids != null && cfg.RequiredModGuids.Count > 0)
             {
                 List<string> missingSpecs = null;
@@ -384,6 +408,7 @@ namespace SailwindCoop.WorldServer
                     if (string.IsNullOrWhiteSpace(rawReq)) continue;
                     ParseRequiredSpec(rawReq, out string reqGuid, out string reqVersion);
                     if (string.IsNullOrEmpty(reqGuid) || IsNonRequirableClientExcludedGuid(reqGuid)) continue;
+                    (explicitlyRequired ?? (explicitlyRequired = new HashSet<string>(StringComparer.OrdinalIgnoreCase))).Add(reqGuid);
 
                     if (!clientMap.TryGetValue(reqGuid, out ModCapabilityEntry clientEntry))
                     {
@@ -429,6 +454,9 @@ namespace SailwindCoop.WorldServer
                 {
                     if (commitPins)
                     {
+                        // Filter only newly created inventory pins, not historical SMC3 records.
+                        normalizedList.RemoveAll(entry => explicitlyRequired?.Contains(entry.Guid) != true &&
+                            IsKnownOptionalInventory(entry, hello.ClientModApis));
                         _pinnedCaps = CloneCapabilities(normalizedList);
                         _hasPinnedCaps = true;
                         SavePinnedCapabilities();
@@ -449,6 +477,33 @@ namespace SailwindCoop.WorldServer
             reason = RejectReason.None;
             detail = "";
             pinnedMods = GetPinnedCapabilities();
+            return true;
+        }
+
+        private static bool IsKnownOptionalInventory(ModCapabilityEntry entry, ModRegistrationRecord[] registrations)
+        {
+            if (entry.FeatureFlags != 0UL || IsWorldCriticalOrFeatureMod(entry.Guid))
+                return false;
+
+            // This classification is owned by the server, not by an arbitrary ClientOptional
+            // registration. Limit external mods to known releases with no shared simulation.
+            bool knownOptional = string.Equals(entry.Guid, ModCapabilityMap.HelmVrGuid, StringComparison.OrdinalIgnoreCase) ||
+                (string.Equals(entry.Guid, "com.pander33.sailwind.heraldchat", StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(entry.Version, "0.1.0", StringComparison.Ordinal)) ||
+                (string.Equals(entry.Guid, "com.pander33.sailwind.newyearfireworks", StringComparison.OrdinalIgnoreCase) &&
+                 string.Equals(entry.Version, "1.0.0", StringComparison.Ordinal));
+            if (!knownOptional) return false;
+
+            // A joint installation may have a different contract. Do not waive pins
+            // when the registration explicitly requires either kind of shared state.
+            if (registrations != null)
+                for (int i = 0; i < registrations.Length; i++)
+                {
+                    ModRegistrationRecord registration = registrations[i];
+                    if (registration != null && registration.Requirement != ModRequirementPolicy.ClientOptional &&
+                        string.Equals(entry.Guid, registration.ModGuid?.Trim(), StringComparison.OrdinalIgnoreCase))
+                        return false;
+                }
             return true;
         }
 

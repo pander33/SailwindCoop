@@ -67,8 +67,7 @@ namespace SailwindCoop.WorldServer
         private void HandleShopTaken(WorldClientSession session, ShopTakenMsg shopTaken, long logicNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing || !WorldServerHost.IsFiniteInternal(shopTaken.Pos)) return;
-            if (ModConsumable.IsPrefab(shopTaken.PrefabIndex) && session.ModApis != null &&
-                Array.Exists(session.ModApis, ModConsumable.IsCompatible)) return;
+            if (_host.IsManagedConsumablePrefab(session, shopTaken.PrefabIndex)) return;
             shopTaken.RemainingMs = ShopTakenMsg.RespawnMs;
             _host.RecordRecentShopTakenExternal(shopTaken, logicNowMs);
             _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);

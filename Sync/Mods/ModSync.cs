@@ -1071,6 +1071,8 @@ namespace SailwindCoop.Sync
             ModRegistrationRecord[] localRecords,
             bool remoteIsHost)
         {
+            if (ModApiRuntime.RequiresWorldContent)
+                return "World content boxes require a Dedicated server with a matching catalog. Disable these mods to play Classic.";
             ModRegistrationRecord[] remote = remoteRecords ?? Array.Empty<ModRegistrationRecord>();
             ModRegistrationRecord[] local = localRecords ?? Array.Empty<ModRegistrationRecord>();
 

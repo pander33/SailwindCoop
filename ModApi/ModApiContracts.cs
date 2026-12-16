@@ -799,6 +799,9 @@ namespace SailwindCoop.ModApi
         public static bool IsInSession => ModApiRuntime.IsInSession;
         public static SessionTopology Topology => ModApiRuntime.CurrentTopology;
 
+        public static ModSessionCapabilities GetSessionCapabilities(string modGuid)
+            => ModApiRuntime.GetSessionCapabilities(modGuid);
+
         public static ICoopModHandle RegisterMod(ModRegistrationSpec spec)
             => ModApiRuntime.RegisterMod(spec);
 

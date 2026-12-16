@@ -1,0 +1,139 @@
+using System;
+using System.Text;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.ModApi
+{
+    /// <summary>A point-in-time view. Query again after session, peer, or plugin changes.</summary>
+    public sealed class ModSessionCapabilities
+    {
+        internal ModSessionCapabilities() { }
+        public string CoopVersion => Plugin.Version;
+        public int BridgeVersion => CoopModApiBridgeEntry.BridgeApiVersion;
+        public SessionTopology Topology { get; internal set; }
+        public int ProtocolVersion => Topology == SessionTopology.Offline ? 0 :
+            Protocol.VersionForHost(Topology != SessionTopology.LegacyP2P);
+        public ushort SchemaVersion { get; internal set; }
+        public string Status { get; internal set; }
+        public string Reason { get; internal set; }
+        public bool IsReady => Status == "Ready";
+        public bool CanRunSolo => Status == "Offline";
+        public bool HasCompatiblePeer { get; internal set; }
+        public bool HasServerEndpoint { get; internal set; }
+        public bool ConsumablesReady { get; internal set; }
+        public bool WorldContentReady { get; internal set; }
+
+        internal ModSessionCapabilities Result(string status, string reason)
+        {
+            Status = status;
+            Reason = reason;
+            return this;
+        }
+    }
+
+    public static partial class CoopModApiBridgeEntry
+    {
+        // These are bridge-local readiness bits, not HelloExt flags or a new wire ABI.
+        public static string GetSessionCapabilities(string modGuid, out string reason, out string version,
+            out int protocol, out byte topology, out ushort schema, out uint features)
+        {
+            ModSessionCapabilities view = CoopModApi.GetSessionCapabilities(modGuid);
+            reason = view.Reason;
+            version = view.CoopVersion;
+            protocol = view.ProtocolVersion;
+            topology = (byte)view.Topology;
+            schema = view.SchemaVersion;
+            features = (view.HasServerEndpoint ? 1u : 0u) | (view.HasCompatiblePeer ? 2u : 0u) |
+                       (view.ConsumablesReady ? 4u : 0u) | (view.WorldContentReady ? 8u : 0u);
+            return view.Status;
+        }
+    }
+
+    internal static partial class ModApiRuntime
+    {
+        internal static ModSessionCapabilities GetSessionCapabilities(string modGuid)
+        {
+            lock (Sync)
+            {
+                var view = new ModSessionCapabilities { Topology = CurrentTopology };
+                if (string.IsNullOrWhiteSpace(modGuid) || !HandlesByGuid.TryGetValue(modGuid.Trim(), out ModHandle h))
+                    return view.Result("NotRegistered", "RegisterBeforeJoining");
+                view.SchemaVersion = h.SchemaVersion;
+                if (h.Faults.IsTripped) return view.Result("Disabled", "CallbackErrors");
+                if (!_sessionActiveFlag && !CoopModApiBridgeEntry.IsConsumableNetworkGame(h.ModGuid))
+                    return view.Result("Offline", "Solo");
+                if (!_sessionStartedEmitted || !IsInSession || view.Topology == SessionTopology.Offline)
+                    return view.Result("Pending", "AwaitSessionStart");
+
+                bool dedicated = view.Topology != SessionTopology.LegacyP2P;
+                if (dedicated)
+                {
+                    if (!Endpoints.TryGetNegotiated(h.ModId, out NegotiatedModApiEntry effective))
+                        return view.Result("MissingCapability", "NotNegotiated");
+                    if (effective.SchemaVersion != h.SchemaVersion)
+                        return view.Result("Mismatch", "SessionSchema");
+                    if (effective.Requirement != h.Spec.Requirement)
+                        return view.Result("Mismatch", "SessionPolicy");
+                }
+                ushort endpoint = dedicated ? Endpoints.GetServerEndpointSchemaVersion(h.ModId) : (ushort)0;
+                Endpoints.CheckPeerSchemas(h.ModId, h.SchemaVersion, CurrentLocalNetId(), out bool compatible, out bool mismatch);
+                if (mismatch && h.Spec.Requirement != ModRequirementPolicy.ClientOptional)
+                    return view.Result("Mismatch", "PeerSchema");
+                if (endpoint != 0 && endpoint != h.SchemaVersion && !compatible)
+                    return view.Result("Mismatch", "EndpointSchema");
+
+                // Content declarations require both server approval and hydrated local templates.
+                // A negotiated transport on its own must not turn a missing shop into a green light.
+                if (ContentMods.TryGetValue(h.ModId, out ContentPackage package))
+                {
+                    if (!dedicated || !package.Negotiated)
+                        return view.Result("MissingCapability", "WorldContentNotNegotiated");
+                    if (!IsWorldContentReady(h.ModGuid))
+                        return view.Result("Pending", "AwaitWorldContent");
+                    view.WorldContentReady = view.ConsumablesReady = true;
+                }
+                else if (HasConsumableRegistration(h.ModGuid))
+                {
+                    if (dedicated && !_dedicatedSupply)
+                        return view.Result("MissingCapability", "ConsumablesNotNegotiated");
+                    if (!IsConsumableSessionReady(h.ModGuid))
+                        return view.Result("Pending", "AwaitConsumables");
+                    view.ConsumablesReady = true;
+                }
+                view.HasCompatiblePeer = compatible;
+                view.HasServerEndpoint = endpoint == h.SchemaVersion;
+                return view.Result("Ready", endpoint != 0 && !view.HasServerEndpoint ? "EndpointSchema" :
+                    mismatch ? "OptionalPeerSchema" : compatible || view.HasServerEndpoint ? "Connected" : "NoCompatiblePeer");
+            }
+        }
+
+        // F8 reads this only at layout time. No payloads, player identities or config values.
+        internal static string DescribeSession()
+        {
+            lock (Sync)
+            {
+                var session = new ModSessionCapabilities { Topology = CurrentTopology };
+                var text = new StringBuilder("Coop ").Append(session.CoopVersion).Append(" | Bridge ")
+                    .Append(session.BridgeVersion).Append(" | ");
+                if (session.ProtocolVersion != 0)
+                    text.Append(session.Topology).Append(" ").Append(session.ProtocolVersion);
+                else
+                    text.Append("No session (P2P ").Append(Protocol.ClassicP2PVersion)
+                        .Append(", Dedicated ").Append(Protocol.Version).Append(')');
+                if (OrderedHandles.Count == 0) text.Append("\nNo registered mods.");
+                foreach (ModHandle handle in OrderedHandles)
+                {
+                    ModSessionCapabilities view = GetSessionCapabilities(handle.ModGuid);
+                    text.Append('\n').Append(handle.ModGuid).Append(" schema ").Append(view.SchemaVersion)
+                        .Append(" (").Append(handle.Spec.Requirement).Append("): ").Append(view.Status)
+                        .Append(" / ").Append(view.Reason);
+                    if (view.HasCompatiblePeer) text.Append(" | peer");
+                    if (view.HasServerEndpoint) text.Append(" | server");
+                    if (view.ConsumablesReady) text.Append(" | consumables");
+                    if (view.WorldContentReady) text.Append(" | world content");
+                }
+                return text.ToString();
+            }
+        }
+    }
+}

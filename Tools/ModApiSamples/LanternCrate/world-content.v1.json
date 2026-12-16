@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "mods": [
+    {
+      "guid": "examples.sailwind.lanterncrate",
+      "version": "1.0.0",
+      "schema": 1,
+      "configFingerprint": "ebd35d16",
+      "prefabFingerprint": "a699734b",
+      "products": [
+        { "key": "lantern-crate", "boxPrefab": 24570, "unitPrefab": 24571, "capacity": 8 }
+      ],
+      "offers": [
+        {
+          "key": "lantern-crate-gold-rock",
+          "product": "lantern-crate",
+          "port": 0, "currency": 0, "price": 80, "restockMs": 120000,
+          "x": -43645.439, "y": 2.797, "z": -44054.786
+        }
+      ]
+    }
+  ]
+}

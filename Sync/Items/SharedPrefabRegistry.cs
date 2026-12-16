@@ -150,6 +150,17 @@ namespace SailwindCoop.Sync
         private static readonly Dictionary<int, GameObject> CustomPrefabsByIndex =
             new Dictionary<int, GameObject>();
 
+        // Reserve the entire package atomically, before scene templates exist.
+        private static readonly Dictionary<int, string> WorldContentOwners = new Dictionary<int, string>();
+
+        internal static bool ReserveWorldContent(string guid, ICollection<int> indices)
+        {
+            foreach (int id in indices)
+                if (WorldContentOwners.ContainsKey(id) || CustomPrefabsByIndex.ContainsKey(id)) return false;
+            foreach (int id in indices) WorldContentOwners.Add(id, guid);
+            return true;
+        }
+
         private static void ApplyCustomPrefabsToDirectory(PrefabsDirectory dir)
         {
             if (dir == null || CustomPrefabsByIndex.Count == 0) return;
@@ -167,18 +178,24 @@ namespace SailwindCoop.Sync
                 currentDir = resized;
                 dir.directory = currentDir;
             }
+            if (WorldContentOwners.Count > 0 && dir.shipItems != null && dir.shipItems.Length < neededLen)
+                Array.Resize(ref dir.shipItems, neededLen);
             foreach (KeyValuePair<int, GameObject> kv in CustomPrefabsByIndex)
             {
                 if (kv.Value != null && currentDir[kv.Key] == null)
                     currentDir[kv.Key] = kv.Value;
+                if (WorldContentOwners.ContainsKey(kv.Key) && dir.shipItems != null && dir.shipItems[kv.Key] == null &&
+                    kv.Value != null && currentDir[kv.Key] == kv.Value)
+                    dir.shipItems[kv.Key] = kv.Value.GetComponent<ShipItem>();
             }
         }
 
-        internal static uint RegisterCustomModPrefabs(string modGuid, IEnumerable<GameObject> prefabs)
+        internal static uint RegisterCustomModPrefabs(string modGuid, IEnumerable<GameObject> prefabs, bool worldContent = false)
         {
             if (string.IsNullOrWhiteSpace(modGuid) || prefabs == null)
                 return 0u;
 
+            var slots = new Dictionary<int, GameObject>();
             var names = new SortedSet<string>(StringComparer.Ordinal);
             if (CustomPrefabNamesByMod.TryGetValue(modGuid, out List<string> prev))
             {
@@ -193,9 +210,12 @@ namespace SailwindCoop.Sync
                 if (name.Length > 0) names.Add(name);
 
                 SaveablePrefab sav = go.GetComponent<SaveablePrefab>();
-                if (sav != null && sav.prefabIndex > 0)
-                    CustomPrefabsByIndex[sav.prefabIndex] = go;
+                if (sav == null || sav.prefabIndex <= 0) continue;
+                bool reserved = WorldContentOwners.TryGetValue(sav.prefabIndex, out string owner);
+                if (reserved != worldContent || (reserved && owner != modGuid)) return 0u;
+                slots[sav.prefabIndex] = go;
             }
+            foreach (var slot in slots) CustomPrefabsByIndex[slot.Key] = slot.Value;
 
             PrefabsDirectory dir = PrefabsDirectory.instance;
             if (dir != null)

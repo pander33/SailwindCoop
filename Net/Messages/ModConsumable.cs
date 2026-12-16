@@ -1,5 +1,6 @@
 using System;
 using System.Globalization;
+using System.Collections.Generic;
 using System.IO;
 using System.Text;
 using UnityEngine;
@@ -17,7 +18,10 @@ namespace SailwindCoop.Net
         public static readonly uint ModId = ModIdHasher.ComputeModId(ModGuid);
         public const int FirstBox = 24560, FirstUnit = 24564, Capacity = 8, Price = 80;
         public const int RestockMs = 120000;
+        internal const int FirstWorldContentPrefab = FirstUnit + 4, MaxWorldContentCapacity = 64;
         public const uint NegotiatedFlag = 0x40u;
+        internal const uint WorldContentNegotiatedFlag = 0x80u;
+        internal const uint WorldContentRegistrationFlag = 0x80u;
         internal static Vector3 MerchantAnchor(int port) =>
             port == 0 ? new Vector3(-43645.439f, 2.797f, -44054.786f) :
             port == 9 ? new Vector3(42932.872f, 4.093f, -41931.315f) :
@@ -116,7 +120,38 @@ namespace SailwindCoop.Net
             }
         }
 
-        public static bool TryRead(byte[] data, out Request request)
+        public static bool TryRead(byte[] data, out Request request) => ReadRequest(data, false, out request);
+
+        internal static bool TryReadWorldContent(byte[] data, out Request request) => ReadRequest(data, true, out request);
+
+        internal static uint WorldContentPrefabFingerprint(IEnumerable<string> productRows) => WorldContentFingerprint(productRows);
+
+        internal static uint WorldContentFingerprint(IEnumerable<string> rows)
+        {
+            var sorted = new List<string>(rows);
+            sorted.Sort(StringComparer.Ordinal);
+            uint crc = Crc32.Compute(Encoding.UTF8.GetBytes(string.Join("\n", sorted) + "\n"));
+            return crc == 0 ? 1u : crc;
+        }
+
+        internal static bool IsWorldContentKey(string key)
+        {
+            if (string.IsNullOrEmpty(key) || key.Length > 48) return false;
+            foreach (char c in key)
+                if (c != '-' && c != '_' && (c < 'a' || c > 'z') && (c < '0' || c > '9')) return false;
+            return true;
+        }
+
+        internal static bool ValidWorldContentRequest(Request value)
+        {
+            if (value == null || value.Id == Guid.Empty || value.PrefabIndex < FirstWorldContentPrefab || value.PrefabIndex > short.MaxValue ||
+                value.ExpectedAmount <= 0 || value.ExpectedAmount > MaxWorldContentCapacity) return false;
+            if (value.Op == 1) return value.SourceId == 0 && IsWorldContentKey(value.OfferKey);
+            return value.SourceId > 0 && value.SourceId <= int.MaxValue && string.IsNullOrEmpty(value.OfferKey) &&
+                (value.Op == 2 || (value.Op == 3 && value.ExpectedAmount == 1));
+        }
+
+        private static bool ReadRequest(byte[] data, bool worldContent, out Request request)
         {
             request = null;
             if (data == null || data.Length < 30 || data.Length > 128) return false;
@@ -127,7 +162,8 @@ namespace SailwindCoop.Net
                     var value = new Request { Id = new Guid(reader.ReadBytes(16)), Op = reader.ReadByte(),
                         SourceId = reader.ReadUInt32(), PrefabIndex = reader.ReadInt32(), ExpectedAmount = reader.ReadInt32(),
                         OfferKey = reader.ReadString() };
-                    if (reader.BaseStream.Position != data.Length || !TryValidate(value, out _, out _)) return false;
+                    if (reader.BaseStream.Position != data.Length ||
+                        !(worldContent ? ValidWorldContentRequest(value) : TryValidate(value, out _, out _))) return false;
                     request = value;
                     return true;
                 }
@@ -135,7 +171,11 @@ namespace SailwindCoop.Net
             catch (Exception ex) when (ex is IOException || ex is ArgumentException || ex is FormatException) { return false; }
         }
 
-        public static bool TryRead(byte[] data, out Reply reply)
+        public static bool TryRead(byte[] data, out Reply reply) => ReadReply(data, Capacity, out reply);
+
+        internal static bool TryReadWorldContent(byte[] data, out Reply reply) => ReadReply(data, MaxWorldContentCapacity, out reply);
+
+        private static bool ReadReply(byte[] data, int maxCapacity, out Reply reply)
         {
             reply = null;
             if (data == null || data.Length < 26 || data.Length > 400) return false;
@@ -146,7 +186,7 @@ namespace SailwindCoop.Net
                     var value = new Reply { Id = new Guid(reader.ReadBytes(16)), Success = reader.ReadBoolean(),
                         GrantedId = reader.ReadUInt32(), Remaining = reader.ReadInt32(), Reason = reader.ReadString() };
                     if (reader.BaseStream.Position != data.Length || value.Id == Guid.Empty || value.Reason.Length > 120 ||
-                        value.Remaining < 0 || value.Remaining > Capacity || value.GrantedId > int.MaxValue) return false;
+                        value.Remaining < 0 || value.Remaining > maxCapacity || value.GrantedId > int.MaxValue) return false;
                     reply = value;
                     return true;
                 }

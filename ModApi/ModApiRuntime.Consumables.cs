@@ -16,6 +16,8 @@ namespace SailwindCoop.ModApi
         private sealed class ConsumableAction
         {
             public ModConsumable.Request Request;
+            public uint ModId;
+            public int GrantPrefab;
             public Action<bool, uint, int, string> Completed;
             public float Deadline;
             public Guid EscrowWorld;
@@ -24,6 +26,7 @@ namespace SailwindCoop.ModApi
         private static ConsumableAction _consumable;
         private static GameObject[] _consumableTemplates;
         private static uint _bindGrant;
+        private static string _bindGuid;
         private static int _bindPrefab;
         private static Guid _classicSupplyWorld;
         private static float _nextEscrowQuery;
@@ -36,7 +39,8 @@ namespace SailwindCoop.ModApi
         private const string UnknownOutcome = "Unknown outcome. Check inventory and reconnect before trying again.";
 
         private static bool ReservedConsumableMessage(uint mod, ushort id) =>
-            mod == ModConsumable.ModId && (id == ModConsumable.RequestId || id == ModConsumable.ResponseId);
+            (id == ModConsumable.RequestId || id == ModConsumable.ResponseId) &&
+            (mod == ModConsumable.ModId || ContentMods.ContainsKey(mod));
 
         internal static uint ConsumableFingerprint(string guid, string version, ushort schema, ModRequirementPolicy policy, uint config) =>
             string.Equals(version, ModConsumable.ModVersion, StringComparison.Ordinal) &&
@@ -51,6 +55,7 @@ namespace SailwindCoop.ModApi
 
         internal static bool RegisterConsumablePrefabs(string guid, GameObject[] prefabs)
         {
+            if (guid != ModConsumable.ModGuid) return RegisterWorldContentTemplates(guid, prefabs);
             if (!HasConsumableRegistration(guid) || prefabs == null || prefabs.Length != 8) return false;
             var directory = PrefabsDirectory.instance;
             for (int i = 0; i < prefabs.Length; i++)
@@ -71,6 +76,7 @@ namespace SailwindCoop.ModApi
 
         internal static bool IsConsumableSessionReady(string guid)
         {
+            if (guid != ModConsumable.ModGuid) return IsWorldContentReady(guid);
             if (!HasConsumableRegistration(guid) || _consumableTemplates == null ||
                 !_sessionStartedEmitted || !IsInSession || !GameState.playing || GameState.currentlyLoading) return false;
             var dir = PrefabsDirectory.instance;
@@ -88,7 +94,7 @@ namespace SailwindCoop.ModApi
 
         internal static bool TryBindConsumable(string guid, uint granted, GameObject item)
         {
-            if (granted == 0 || granted != _bindGrant || item == null || !IsConsumableSessionReady(guid)) return false;
+            if (granted == 0 || granted != _bindGrant || guid != _bindGuid || item == null || !IsConsumableSessionReady(guid)) return false;
             _bindGrant = 0;
             var coop = CoopBehaviour.Instance;
             return coop != null && coop.Items != null && coop.Items.TryBindConsumable(granted, item, _bindPrefab);
@@ -101,15 +107,25 @@ namespace SailwindCoop.ModApi
                 !Guid.TryParse(requestId, out Guid id) || SubmittedSupplyActions.Contains(id)) return false;
             var request = new ModConsumable.Request { Id = id, Op = op, SourceId = sourceId,
                 PrefabIndex = prefab, ExpectedAmount = amount, OfferKey = offer ?? "" };
-            if (!ModConsumable.TryValidate(request, out _, out int currency)) return false;
+            if (!TryGetModHandle(guid, out var owner)) return false;
+            int currency = -1;
+            int grantPrefab;
+            if (owner.ModId == ModConsumable.ModId)
+            {
+                if (!ModConsumable.TryValidate(request, out _, out currency)) return false;
+                grantPrefab = op == 2 ? prefab + ModConsumable.FirstUnit - ModConsumable.FirstBox : prefab;
+            }
+            else if (!ResolveWorldContent(owner.ModId, request, out grantPrefab)) return false;
             var coop = CoopBehaviour.Instance;
             if (coop == null || coop.WorldGameplayPaused) return false;
             var classic = CurrentTopology == SessionTopology.LegacyP2P;
             bool host = classic && coop.Net.Role == Role.Host;
-            var action = new ConsumableAction { Request = request, Completed = callback, Deadline = SafeRealtime() + 15f };
+            if (classic && owner.ModId != ModConsumable.ModId) return false;
+            var action = new ConsumableAction { Request = request, ModId = owner.ModId, GrantPrefab = grantPrefab,
+                Completed = callback, Deadline = SafeRealtime() + 15f };
             var envelope = new ModPacketReliableMsg
             {
-                ModId = ModConsumable.ModId, MessageId = ModConsumable.RequestId, PeerNetId = CurrentLocalNetId(),
+                ModId = owner.ModId, MessageId = ModConsumable.RequestId, PeerNetId = CurrentLocalNetId(),
                 RoutingTarget = ModRoutingTarget.ToWorldServer, Payload = ModConsumable.Encode(request)
             };
             if (classic && op == 1)
@@ -134,7 +150,7 @@ namespace SailwindCoop.ModApi
             SubmittedSupplyActions.Add(id);
             try
             {
-                if (host) FinishConsumable(ExecuteClassicSupply(1u, request, envelope.ScopeRef));
+                if (host) FinishConsumable(owner.ModId, ExecuteClassicSupply(1u, request, envelope.ScopeRef));
                 else if (classic) coop.Net.Broadcast(envelope, DeliveryMethod.ReliableOrdered);
                 else coop.Dedicated.Send(envelope, DeliveryMethod.ReliableOrdered);
             }
@@ -150,40 +166,42 @@ namespace SailwindCoop.ModApi
         {
             var action = _consumable;
             _consumable = null;
-            if (action != null && TryGetHandleById(ModConsumable.ModId, out var handle))
+            if (action != null && TryGetHandleById(action.ModId, out var handle))
                 RunGuarded(handle, () => action.Completed(false, 0, 0, UnknownOutcome));
         }
 
-        private static void FinishConsumable(ModConsumable.Reply reply)
+        private static void FinishConsumable(uint modId, ModConsumable.Reply reply)
         {
             var pending = _consumable;
-            if (pending == null || reply == null || pending.Request.Id != reply.Id) return;
+            if (pending == null || pending.ModId != modId || reply == null || pending.Request.Id != reply.Id) return;
             var request = pending.Request;
             if (reply.Success && ((request.Op == 3) != (reply.GrantedId == 0) ||
-                reply.Remaining != (request.Op == 1 ? ModConsumable.Capacity : request.ExpectedAmount - 1))) return;
+                reply.Remaining != (request.Op == 1 ? request.ExpectedAmount : request.ExpectedAmount - 1))) return;
             _consumable = null;
             if (pending.EscrowWorld != Guid.Empty)
                 CoopProfile.ConsumablePayments.Complete(pending.EscrowWorld, reply.Id, reply.Success,
                     WalletSync.WalletForProfile, CoopProfile.SaveFromGame);
-            if (!TryGetHandleById(ModConsumable.ModId, out var handle)) return;
+            if (!TryGetHandleById(modId, out var handle)) return;
             try
             {
                 var coop = CoopBehaviour.Instance;
                 if (coop == null || coop.Items == null) return;
                 if (reply.Success && CurrentTopology != SessionTopology.LegacyP2P)
-                    coop.Items.ApplyConsumableReceipt(request, reply);
+                    coop.Items.ApplyConsumableReceipt(modId, request, reply);
                 _bindGrant = reply.Success ? reply.GrantedId : 0u;
-                _bindPrefab = request.Op == 2 ? request.PrefabIndex + ModConsumable.FirstUnit - ModConsumable.FirstBox
-                    : request.PrefabIndex;
+                _bindPrefab = pending.GrantPrefab;
+                _bindGuid = handle.ModGuid;
                 RunGuarded(handle, () => pending.Completed(reply.Success, reply.GrantedId, reply.Remaining, reply.Reason));
             }
-            finally { _bindGrant = 0; _bindPrefab = 0; }
+            finally { _bindGrant = 0; _bindPrefab = 0; _bindGuid = null; }
         }
 
         private static void ClearConsumableSession()
         {
             _classicSupplyWorld = Guid.Empty;
             _dedicatedSupply = false;
+            OnWorldContentHandshake(null, 0);
+            _bindGuid = null;
             _bindGrant = 0;
             _nextEscrowQuery = 0;
             SubmittedSupplyActions.Clear();
@@ -247,8 +265,18 @@ namespace SailwindCoop.ModApi
         private static void HandleConsumablePacket(ModPacketReliableMsg msg, NetPeer fromPeer)
         {
             var coop = CoopBehaviour.Instance;
-            if (coop == null || !HasConsumableRegistration(ModConsumable.ModGuid) || msg.Payload == null) return;
+            if (coop == null || msg.Payload == null) return;
             bool classic = coop.Dedicated == null || !coop.Dedicated.IsActive;
+            if (msg.ModId != ModConsumable.ModId)
+            {
+                if (!classic && msg.PeerNetId == 1 && msg.MessageId == ModConsumable.ResponseId &&
+                    msg.RoutingTarget == ModRoutingTarget.ToSpecificPlayer && msg.ScopeRef == 0 &&
+                    ContentMods.TryGetValue(msg.ModId, out var package) && package.Negotiated && IsInSession &&
+                    ModConsumable.TryReadWorldContent(msg.Payload, out ModConsumable.Reply result))
+                    FinishConsumable(msg.ModId, result);
+                return;
+            }
+            if (!HasConsumableRegistration(ModConsumable.ModGuid)) return;
             if (classic && coop.Net != null && coop.Net.Role == Role.Host)
             {
                 if (fromPeer == null || msg.MessageId != ModConsumable.RequestId ||
@@ -309,7 +337,7 @@ namespace SailwindCoop.ModApi
                         WalletSync.WalletForProfile, CoopProfile.SaveFromGame);
                 return;
             }
-            if (msg.ScopeRef == 0 && IsInSession) FinishConsumable(receipt);
+            if (msg.ScopeRef == 0 && IsInSession) FinishConsumable(msg.ModId, receipt);
         }
 
         private static string ShelfKey(int port, int prefab) =>
