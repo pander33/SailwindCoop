@@ -119,7 +119,7 @@ namespace SailwindCoop.Sync
             public bool PendingDropHandover;
             public Vector3 PendingDropHandoverWorld;
             public uint Revision, LastLocalRequest, AckRequester, AckRequest;
-            public uint LastLocalCargoWithdrawal;
+            public LocalCargoWithdrawalIntent CargoWithdrawal;
             public InstrumentRequestEpoch InstrumentEpoch;
             public uint AuthorRequester, AuthorRequestId;
             public bool SemanticActive;

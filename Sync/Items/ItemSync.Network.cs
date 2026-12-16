@@ -778,6 +778,7 @@ namespace SailwindCoop.Sync
                     PushRemoteItemPose(e, msg);
                 _pendingBootstrapMemberships.Remove(msg.InstanceId);
                 e.Gate.Commit(accepted);
+                CompleteCargoWithdrawal(e, msg, myNetId);
                 return ItemApplyStatus.Applied;
             }
             if (!ItemComponents.BindingsReady(e.Item, msg.Details, out var stoveTargets))
@@ -865,6 +866,7 @@ namespace SailwindCoop.Sync
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
             e.Gate.Commit(accepted);
+            CompleteCargoWithdrawal(e, msg, myNetId);
             return ItemApplyStatus.Applied;
         }
 
@@ -1133,8 +1135,10 @@ namespace SailwindCoop.Sync
         private ItemRequestMsg BuildRequest(ItemEntry e, ItemAction action, long tick)
         {
             ResolveComponents(e);
+            uint previousPending = 0;
             if (action != ItemAction.Pose && action != ItemAction.AltHeld)
             {
+                previousPending = e.Gate.PendingRequest;
                 if (++_nextRequest == 0) ++_nextRequest;
                 e.LastLocalRequest = _nextRequest;
                 e.Gate.Begin(_nextRequest);
@@ -1156,8 +1160,15 @@ namespace SailwindCoop.Sync
                     vel = ProxyToWireAxes(e.Item, frame, rbVel);
             }
             ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
-            if (action == ItemAction.Cargo)
-                e.LastLocalCargoWithdrawal = cargoPort < 0 ? e.LastLocalRequest : 0;
+            if (action != ItemAction.Pose && action != ItemAction.AltHeld)
+            {
+                CargoWithdrawalLease(out uint bubble, out uint epoch);
+                CargoPredictionInput prediction = action == ItemAction.Cargo && cargoPort < 0
+                    ? CargoPredictionInput.BeginWithdrawal : action == ItemAction.Pickup || action == ItemAction.Drop
+                    ? CargoPredictionInput.CompanionMove : CargoPredictionInput.Supersede;
+                e.CargoWithdrawal.Observe(prediction, previousPending, e.LastLocalRequest,
+                    SessionGateway.LocalNetId(_net), bubble, epoch);
+            }
             return new ItemRequestMsg
             {
                 Action = action,

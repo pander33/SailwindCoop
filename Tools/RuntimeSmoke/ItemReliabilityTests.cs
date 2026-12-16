@@ -45,6 +45,29 @@ internal static class ItemReliabilityTests
             Assert(ItemCargoMembershipPolicy.CompetingActor(7, 8) &&
                 !ItemCargoMembershipPolicy.CompetingActor(7, 7), "another actor may not replace an accepted cargo request");
         });
+        test("refused withdrawal follows the latest same-item drop and repick in the same authority lease", () => {
+            var intent = new LocalCargoWithdrawalIntent();
+            intent.Observe(CargoPredictionInput.BeginWithdrawal, 0, 40, 7, 2, 8);
+            intent.Observe(CargoPredictionInput.CompanionMove, 40, 41, 7, 2, 8);
+            intent.Observe(CargoPredictionInput.Ignore, 41, 41, 7, 2, 8);
+            intent.Observe(CargoPredictionInput.CompanionMove, 41, 42, 7, 2, 8);
+            uint exact = intent.Current(42, 7, 2, 8);
+            Assert(exact == 42 && ItemCargoMembershipPolicy.IsRejectedWithdrawal(exact, 42, 42, 7, 7, 0, 4, -1, 0, true),
+                "a refused withdrawal after a drop/re-pick did not return the same item to its cart");
+            Assert(!ItemCargoMembershipPolicy.IsRejectedWithdrawal(exact, 42, 40, 7, 7, 0, 4, -1, 0, true) &&
+                intent.Current(42, 7, 2, 9) == 0 && intent.Current(42, 8, 2, 8) == 0 &&
+                intent.Current(42, 7, 3, 8) == 0, "earlier acknowledgement, actor or authority change crossed the binding");
+            intent.Complete(42, 7, 7, 2, 8);
+            Assert(intent.Current(42, 7, 2, 8) == 0, "the completion could release the pointer twice");
+            intent.Observe(CargoPredictionInput.BeginWithdrawal, 0, 43, 7, 2, 8);
+            intent.Observe(CargoPredictionInput.CompanionMove, 0, 44, 7, 2, 8);
+            Assert(intent.Current(44, 7, 2, 8) == 0, "a drop after the local timeout inherited an abandoned request");
+            intent.Observe(CargoPredictionInput.BeginWithdrawal, 0, uint.MaxValue, 7, 0, 0);
+            intent.Observe(CargoPredictionInput.CompanionMove, uint.MaxValue, 1, 7, 0, 0);
+            Assert(intent.Current(1, 7, 0, 0) == 1, "request sequence wrap lost the active companion");
+            intent.Observe(CargoPredictionInput.Supersede, 1, 2, 7, 0, 0);
+            Assert(intent.Current(2, 7, 0, 0) == 0, "a new deposit inherited a prior withdrawal");
+        });
         test("cart companion movement waits for confirmation and replays in accepted order once", () => {
             var pending = new OrderedCargoCompanions<string>();
             var observed = new List<string>();
@@ -428,7 +451,9 @@ internal static class ItemReliabilityTests
                 Calls(Method(items, "RejectCargoRequest"), "NotifyActor") &&
                 Calls(Method(items, "BeginCargoRequest"), "CompetingActor") &&
                 Calls(Method(items, "TryApplyItemState"), "ReleaseRejectedCargoHand") &&
-                Calls(Method(items, "ReleaseRejectedCargoHand"), "ReleaseHeldFromPointer"),
+                Calls(Method(items, "ReleaseRejectedCargoHand"), "ReleaseHeldFromPointer") &&
+                Calls(Method(items, "BuildRequest"), "Observe") &&
+                Calls(Method(items, "TryApplyItemState"), "CompleteCargoWithdrawal"),
                 "ordinary cargo is no longer wired through bounded retry, ordered companions, and distinct failure notice");
         }
     }

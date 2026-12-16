@@ -32,6 +32,43 @@ namespace SailwindCoop.Sync
 
     }
 
+    internal enum CargoPredictionInput { Ignore, BeginWithdrawal, CompanionMove, Supersede }
+
+    internal struct LocalCargoWithdrawalIntent
+    {
+        private uint _reply, _actor, _bubble, _epoch;
+
+        internal void Observe(CargoPredictionInput input, uint previousPending, uint next, uint actor, uint bubble, uint epoch)
+        {
+            if (input == CargoPredictionInput.Ignore) return;
+            if (input == CargoPredictionInput.BeginWithdrawal)
+            {
+                _reply = actor != 0 ? next : 0;
+                _actor = actor;
+                _bubble = bubble;
+                _epoch = epoch;
+                return;
+            }
+
+            // Only later ordered actions that the authority itself treats as
+            // companions can inherit the refusal correlation. The previous
+            // local ID must still be awaiting that very outcome.
+            if (input == CargoPredictionInput.CompanionMove &&
+                Current(previousPending, actor, bubble, epoch) != 0 && next != 0 &&
+                unchecked((int)(next - previousPending)) > 0)
+                _reply = next;
+            else _reply = 0;
+        }
+
+        internal uint Current(uint pending, uint actor, uint bubble, uint epoch) =>
+            _reply != 0 && _reply == pending && _actor == actor && _bubble == bubble && _epoch == epoch ? _reply : 0;
+
+        internal void Complete(uint ack, uint requester, uint actor, uint bubble, uint epoch)
+        {
+            if (ack == _reply && requester == actor && Current(ack, actor, bubble, epoch) != 0) _reply = 0;
+        }
+    }
+
     internal sealed class OrderedCargoCompanions<T> where T : class
     {
         private readonly List<T> _steps = new List<T>(2);

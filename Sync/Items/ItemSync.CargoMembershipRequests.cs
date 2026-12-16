@@ -161,11 +161,27 @@ namespace SailwindCoop.Sync
             Remember("in cargo #" + entry.Index + "->" + msg.CargoPort + " actor=" + pending.Actor);
         }
 
+        private static void CargoWithdrawalLease(out uint bubble, out uint epoch)
+        {
+            var auth = SessionGateway.IsDedicatedPlaying ? Runtime.CoopBehaviour.Instance?.Authority : null;
+            bubble = auth?.ActiveBubbleId ?? 0;
+            epoch = auth?.ActiveBubbleEpoch ?? 0;
+        }
+
+        private static void CompleteCargoWithdrawal(ItemEntry entry, ItemStateMsg ack, uint local)
+        {
+            if (ack.RequestId == 0 || ack.Requester != local) return;
+            CargoWithdrawalLease(out uint bubble, out uint epoch);
+            entry.CargoWithdrawal.Complete(ack.RequestId, ack.Requester, local, bubble, epoch);
+        }
+
         private bool ReleaseRejectedCargoHand(ItemEntry entry, ItemStateMsg state, uint local)
         {
             var pointer = entry.Item.held;
-            if (!ItemCargoMembershipPolicy.IsRejectedWithdrawal(entry.LastLocalCargoWithdrawal,
-                entry.Gate.PendingRequest, state.RequestId, state.Requester, local, state.HolderNetId,
+            CargoWithdrawalLease(out uint bubble, out uint epoch);
+            uint pending = entry.Gate.PendingRequest;
+            if (!ItemCargoMembershipPolicy.IsRejectedWithdrawal(entry.CargoWithdrawal.Current(pending, local, bubble, epoch),
+                pending, state.RequestId, state.Requester, local, state.HolderNetId,
                 state.CargoPort, state.InventorySlot, state.CrateId,
                 pointer != null && pointer.GetHeldItem() == entry.Item)) return true;
 
