@@ -17,6 +17,7 @@
     <Compile Include="..\..\Net\BoatGenerationBook.cs" Link="Net\BoatGenerationBook.cs" />
     <Compile Include="..\..\Net\Messages\RefitMessages.cs" Link="Net\Messages\RefitMessages.cs" />
     <Compile Include="..\..\Net\Messages\EoTraderVisual.cs" Link="Net\Messages\EoTraderVisual.cs" />
+    <Compile Include="..\..\Net\Messages\CargoStorageAgeMessages.cs" Link="Net\Messages\CargoStorageAgeMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemDetails.cs" Link="Net\Messages\ItemDetails.cs" />
     <Compile Include="..\..\Net\Messages\ChartMessages.cs" Link="Net\Messages\ChartMessages.cs" />
     <Compile Include="..\..\Net\Messages\DirtMessages.cs" Link="Net\Messages\DirtMessages.cs" />

@@ -407,6 +407,7 @@ namespace SailwindCoop.Net
                 case MsgType.CrewMissionRequest: return new CrewMissionRequestMsg();
                 case MsgType.CrewMissionState: return new CrewMissionStateMsg();
                 case MsgType.WorldClockState: return new WorldClockStateMsg();
+                case MsgType.CargoStorageAge: return new CargoStorageAgeMsg();
                 case MsgType.PlayerCharacterState: return new PlayerCharacterStateMsg();
                 case MsgType.RecoverVesselRequest: return new RecoverVesselRequestMsg();
                 case MsgType.VesselPurchaseOrHouseRequest: return new VesselPurchaseOrHouseRequestMsg();

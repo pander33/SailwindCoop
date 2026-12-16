@@ -113,6 +113,7 @@ namespace SailwindCoop.Runtime
         public long ServerTick { get; private set; }
         public bool SupportsTradeBookQuotes { get; private set; }
         public bool SupportsCrestVisual { get; private set; }
+        internal bool SupportsCargoStorageAge { get; private set; }
         internal bool SupportsAuthoritativeCargoTrade { get; private set; }
         internal bool SupportsCargoPriceGrid { get; private set; }
         internal bool SupportsAtomicCargoCredit { get; private set; }
@@ -338,6 +339,7 @@ namespace SailwindCoop.Runtime
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
             SupportsVerifiedCargoCondition = false;
+            SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
             AllowSteamFriendJoin = false;
             PendingSpawnGrant = null;
@@ -566,6 +568,7 @@ namespace SailwindCoop.Runtime
                 SupportsTradeBookQuotes = false;
                 SupportsAuthoritativeCargoTrade = false;
                 SupportsVerifiedCargoCondition = false;
+                SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
                 AllowSteamFriendJoin = false;
 

@@ -202,6 +202,12 @@ namespace SailwindCoop.WorldServer
                 if (second != null)
                     EnqueueCatchUp(peer, PeerExt.InteractiveChannel, second);
             }
+            if (peer.SupportsCargoStorageAge && first is SpawnObjectMsg spawn && spawn.CargoPort >= 0 &&
+                Database.Items.TryGetValue((uint)spawn.InstanceId, out var item))
+            {
+                int carrier = CargoCarrierIndex(item);
+                if (carrier >= 0) SendCargoAge(peer, new CargoStorageAgeMsg { Rows = new[] { CargoAgeRow(item, carrier) } });
+            }
         }
 
         private void FlushPendingCargoChanges()
@@ -463,6 +469,8 @@ namespace SailwindCoop.WorldServer
             bool isNew = rec == null;
             if (isNew)
                 rec = new ItemRecord { ItemId = iid, MissionIndex = sp.MissionIndex, Placement = ItemPlacementKind.WorldShore };
+            int previousCarrier = CargoCarrierIndex(rec);
+            Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
 
             if (placement == ItemPlacementKind.PlayerBelt)
             {
@@ -550,6 +558,7 @@ namespace SailwindCoop.WorldServer
                     rec.ExtraValues[i] = sp.Extras[i];
             }
             SaveItemDetails(rec, sp.Details);
+            CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
 
             if (rec.MissionIndex >= 0)
                 _liveMissionCargoItemIds.Add(iid);
@@ -676,6 +685,8 @@ namespace SailwindCoop.WorldServer
             if (delivery == DeliveryMethod.Unreliable && sameLooseStream && sample < rec.LastLoosePose.SampleTick)
                 return false;
 
+            int previousCarrier = CargoCarrierIndex(rec);
+            Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
             if (st.InventorySlot >= 0)
             {
                 Guid beltHolderId = holderSess?.PlayerId ?? rec.HolderPlayerId;
@@ -802,6 +813,7 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedPos = st.Pos;
                 rec.LastConfirmedRot = st.Rot;
             }
+            CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
             if (loosePose && (!sameLooseStream || sample > rec.LastLoosePose.SampleTick))
                 rec.LastLoosePose = new ItemRecord.LoosePoseClock { BubbleId = stateBubble.BubbleId,
                     Epoch = stateBubble.BubbleEpoch, Leader = leaderSess.NetId, Revision = revision, SampleTick = sample };

@@ -162,6 +162,7 @@ namespace SailwindCoop.Net
                 case MsgType.CrewRosterState:
                 case MsgType.CrewMissionState:
                 case MsgType.WorldClockState:
+                case MsgType.CargoStorageAge:
                 case MsgType.VesselLifecycleState:
                 case MsgType.CargoTradeQuote:
                 case MsgType.CargoTradeReceipt:

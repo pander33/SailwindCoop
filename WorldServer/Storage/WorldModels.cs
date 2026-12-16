@@ -177,6 +177,7 @@ namespace SailwindCoop.WorldServer
         public int MissionIndex = -1;
         public bool IsSold = true;
         public int DaysInStorage;
+        internal int CargoStorageLastCountedDay; // persisted by the cargo calendar sidecar, not the item codec
         public uint LifecycleRevision = 1;
         public uint ItemRevision = 1;
 

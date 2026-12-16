@@ -199,7 +199,9 @@ namespace SailwindCoop.WorldServer
                 double total = Database.GameDay * 24.0 + Database.TimeOfDay + hours;
                 if (total < 24.0) return "Time cannot go before day 1.";
                 int day = (int)Math.Floor(total / 24.0);
+                int previousDay = Database.GameDay;
                 Database.GameDay = day;
+                AdvanceCargoStorageAge(previousDay);
                 Database.TimeOfDay = (float)(total - day * 24.0);
                 BroadcastWorldClockState(CurrentLogicMs());
                 EmitLog("[Admin] Debug time " + (hours >= 0.0 ? "+" : "") + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.");

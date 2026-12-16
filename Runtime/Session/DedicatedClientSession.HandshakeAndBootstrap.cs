@@ -415,6 +415,8 @@ namespace SailwindCoop.Runtime
                 if (AuthoritativeCargoTradePatches.Installed &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagCargoTrade;
+                bool cargoAge = ItemPatches.CargoAgeDayPatchInstalled &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.CargoStorageAge) != 0;
                 string cargoAssembly = "", cargoSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
                     EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
@@ -423,6 +425,7 @@ namespace SailwindCoop.Runtime
                 {
                     ProtocolVersion = Protocol.Version,
                     RequestedMode = requestedMode,
+                    CoreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None,
                     WorldId = ack.WorldId,
                     PlayerName = _playerName,
                     Avatar = _avatar,
@@ -477,6 +480,9 @@ namespace SailwindCoop.Runtime
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0;
             SupportsCargoPriceGrid = SupportsAuthoritativeCargoTrade && (ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0;
             SupportsVerifiedCargoCondition = (ack.ServerFlags & (uint)HelloExtServerFlags.VerifiedCargoCondition) != 0;
+            SupportsCargoStorageAge = ItemPatches.CargoAgeDayPatchInstalled &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.CargoStorageAge) != 0;
+            ItemSync.Instance?.ClearAuthoritativeCargoAge();
             SupportsNativeCargoQuotes = SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.EconomyNativeQuotes124) != 0;
             SupportsAtomicCargoCredit = !SupportsNativeCargoQuotes && SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&

@@ -403,6 +403,7 @@ namespace SailwindCoop.WorldServer
                     int prevDay = Database.GameDay;
                     Database.TimeOfDay -= 24f;
                     Database.GameDay++;
+                    AdvanceCargoStorageAge(prevDay);
                     double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
                     var expiredSpots = new List<int>();
                     foreach (var spot in _forageRespawnHours)

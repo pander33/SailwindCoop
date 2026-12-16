@@ -649,6 +649,7 @@ namespace SailwindCoop.WorldServer
                         (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))
                     {
                         ModCompat?.SendBubbleScopedSidecars(_transport, sess.SessionId, sess.ModFeatures, tr.BubbleId);
+                        SendCargoAgeBaseline(sess);
                     }
 
                     if (ModApi != null && tr.SimulatedBoatIndices != null && tr.SimulatedBoatIndices.Length > 0)

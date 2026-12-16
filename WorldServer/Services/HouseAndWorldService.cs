@@ -111,7 +111,11 @@ namespace SailwindCoop.WorldServer
             if (wrapped < 0f) wrapped += 24f;
             _host.Database.TimeOfDay = wrapped;
             if (gameDay.HasValue && gameDay.Value >= 1)
+            {
+                int previousDay = _host.Database.GameDay;
                 _host.Database.GameDay = gameDay.Value;
+                _host.AdvanceCargoStorageAge(previousDay);
+            }
             _host.BroadcastWorldClockExternal();
         }
 

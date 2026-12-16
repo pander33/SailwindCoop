@@ -9,6 +9,7 @@ namespace SailwindCoop.Sync
 {
     public static class ItemPatches
     {
+        internal static bool CargoAgeDayPatchInstalled { get; private set; }
         private static FieldInfo _fHeldItem;
         private static FieldInfo _fOarIsRowing;
         private static FieldInfo _fPointedAtButton;
@@ -57,6 +58,8 @@ namespace SailwindCoop.Sync
             // in a prefix (it isn't an argument) and forwards it in the postfix.
             TryPatch(harmony, hooks, typeof(CargoCarrier), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCargoInsert));
             TryPatch(harmony, hooks, typeof(CargoCarrier), "WithdrawItem", new[] { typeof(GoPointer), typeof(int) }, prefixName: nameof(PreCargoWithdraw), postfixName: nameof(PostCargoWithdraw));
+            CargoAgeDayPatchInstalled = TryPatch(harmony, hooks, typeof(CargoCarrier), "RegisterDayPassed",
+                Type.EmptyTypes, prefixName: nameof(PreCargoStorageDay));
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostInventoryInsert));
             TryPatch(harmony, hooks, typeof(GPButtonInventorySlot), "WithdrawItem", Type.EmptyTypes, prefixName: nameof(PreInventoryWithdraw), postfixName: nameof(PostInventoryWithdraw));
             TryPatch(harmony, hooks, typeof(IslandMarket), "SpawnGood", new[] { typeof(GameObject) },
@@ -713,6 +716,10 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { WarnPatch("[ItemPatches] PostRefreshCrateButtons: " + e.Message); }
         }
+
+        // The negotiated Dedicated server publishes accrued days. Native
+        // midnight must not add another day to the same carrier or replay a rebase.
+        private static bool PreCargoStorageDay() => !ItemSync.UsesAuthoritativeCargoAge;
 
         // Cargo load/unload runs locally (own wallet); we only mirror the resulting membership.
         // After InsertItem the item's CargoPort is the carrier's port — forward it.

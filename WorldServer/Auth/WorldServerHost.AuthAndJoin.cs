@@ -247,6 +247,7 @@ namespace SailwindCoop.WorldServer
 
             if (hello.RequestedMode == 0)
             {
+                flags |= (uint)HelloExtServerFlags.CargoStorageAge;
                 if (!string.IsNullOrEmpty(hello.WorldId) &&
                     !string.IsNullOrEmpty(Config.WorldId) &&
                     !string.Equals(hello.WorldId, Config.WorldId, StringComparison.Ordinal))
@@ -750,6 +751,8 @@ namespace SailwindCoop.WorldServer
             session.SupportsHorizonVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagHorizonVisual) != 0;
             if (session.SupportsHorizonVisual) _horizonVisualPeerCount++;
             session.SupportsCrestVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0;
+            session.SupportsCargoStorageAge = (hello.CoreFeatures & HelloExtClientFeatures.CargoStorageAge) != 0;
+            if (session.SupportsCargoStorageAge) flags |= (uint)HelloExtServerFlags.CargoStorageAge;
             if (session.SupportsCrestVisual) flags |= (uint)HelloExtServerFlags.CrestVisualPrewarm;
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
             session.Stage = PeerJoinStage.Handshaked;
@@ -1342,6 +1345,7 @@ namespace SailwindCoop.WorldServer
 
             ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId, session.PlayerId);
             if (_cargoTradeCatalog?.Credit != null) SendCargoReply(session, CargoCreditView());
+            SendCargoAgeBaseline(session);
             if (ModApi != null)
             {
                 double joinElapsedHours = 0.0;

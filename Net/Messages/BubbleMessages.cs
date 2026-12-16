@@ -126,6 +126,14 @@ namespace SailwindCoop.Net
         VerifiedCargoCondition = 1u << 9,
         EconomyNativeQuotes124 = 1u << 12,
         AtomicCargoCredit = 1u << 14,
+        CargoStorageAge = 1u << 16,
+    }
+
+    [Flags]
+    public enum HelloExtClientFeatures : uint
+    {
+        None = 0,
+        CargoStorageAge = 1u << 0,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -158,6 +166,8 @@ namespace SailwindCoop.Net
         public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
         public bool SupportsInteractiveSpawn;
         public string CargoProviderAssembly = "", CargoProviderSettings = "";
+        private const uint ClientFeaturesTag = 0x31464353u; // SCF1
+        public HelloExtClientFeatures CoreFeatures;
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -195,6 +205,10 @@ namespace SailwindCoop.Net
                 BubbleWire.PutBoundedString(w, CargoProviderAssembly, 64);
                 BubbleWire.PutBoundedString(w, CargoProviderSettings, 64);
             }
+            // Only negotiated after the server's mode-zero challenge. Old
+            // servers still get the exact pre-extension message shape.
+            if (RequestedMode != 0 && CoreFeatures != HelloExtClientFeatures.None)
+            { w.Put(ClientFeaturesTag); w.Put((uint)CoreFeatures); }
         }
 
         public void Deserialize(NetDataReader r)
@@ -225,6 +239,13 @@ namespace SailwindCoop.Net
             {
                 CargoProviderAssembly = BubbleWire.ReadBoundedString(r, 64);
                 CargoProviderSettings = BubbleWire.ReadBoundedString(r, 64);
+            }
+            CoreFeatures = HelloExtClientFeatures.None;
+            if (r.AvailableBytes != 0)
+            {
+                if (RequestedMode == 0 || r.AvailableBytes != 8 || r.GetUInt() != ClientFeaturesTag)
+                    throw new InvalidDataException("Invalid core client capability extension.");
+                CoreFeatures = (HelloExtClientFeatures)r.GetUInt();
             }
         }
     }

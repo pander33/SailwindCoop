@@ -342,6 +342,9 @@ namespace SailwindCoop.Runtime
                 case MsgType.WorldClockState:
                     Env?.OnWorldClockState((WorldClockStateMsg)msg);
                     break;
+                case MsgType.CargoStorageAge:
+                    Items?.OnCargoStorageAge((CargoStorageAgeMsg)msg, fromPeer);
+                    break;
                 case MsgType.SleepState:
                     Sleep.OnSleepState((SleepStateMsg)msg, fromPeer);
                     break;

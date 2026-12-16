@@ -886,6 +886,7 @@ namespace SailwindCoop.WorldServer
             if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
             PersistSpawnSidecar();
             PersistHousesSidecar();
+            CargoStorageCalendar.Save(this);
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
@@ -1032,6 +1033,7 @@ namespace SailwindCoop.WorldServer
                 RestoreSpawnSidecar();
                 RestoreHousesSidecar();
                 EoCargoConditions.Load(this);
+                CargoStorageCalendar.Load(this);
                 if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
             }
         }

@@ -113,6 +113,26 @@ namespace ProtocolSmoke
                 failures.Add("FX refresh must keep unchanged currency quotes");
         }
 
+        private static void TestCargoAgeNegotiationWire(List<string> failures)
+        {
+            var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, RequestedMode = 1 };
+            byte[] baseline = Protocol.Write(hello).CopyData();
+            hello.CoreFeatures = HelloExtClientFeatures.CargoStorageAge;
+            byte[] extended = Protocol.Write(hello).CopyData();
+            if (extended.Length != baseline.Length + 8 || !extended.Take(baseline.Length).SequenceEqual(baseline))
+                failures.Add("Dedicated cargo age capability disturbed the legacy HelloExt prefix.");
+            HelloExtMsg Decode(byte[] frame) =>
+                Protocol.ReadBody(MsgType.HelloExt, new NetDataReader(frame, 1, frame.Length)) as HelloExtMsg;
+            if (Decode(baseline)?.CoreFeatures != HelloExtClientFeatures.None ||
+                Decode(extended)?.CoreFeatures != HelloExtClientFeatures.CargoStorageAge)
+                failures.Add("Dedicated optional cargo age capability did not round-trip.");
+            for (int length = baseline.Length + 1; length < extended.Length; length++)
+                if (Decode(extended.Take(length).ToArray()) != null)
+                    failures.Add("Dedicated HelloExt accepted a partial core-feature footer.");
+            if (MessageDirection.AcceptOnWorldServer(MsgType.CargoStorageAge, true, true))
+                failures.Add("Dedicated accepted CargoStorageAge from a client.");
+        }
+
         private static int Main(string[] args)
         {
             var failures = new List<string>();
@@ -120,6 +140,7 @@ namespace ProtocolSmoke
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
             TestHorizonVisualWire(failures);
+            TestCargoAgeNegotiationWire(failures);
             if (args.Contains("--dedicated-parity-only"))
             {
                 TestDirection(failures);
@@ -359,6 +380,8 @@ namespace ProtocolSmoke
                     Actors = new[] { new EoTraderVisualMsg.Entry { Id = 0, Rig = "Al'Ankh:rig", Good = 22,
                         RealPos = new UnityEngine.Vector3(10, 0, -13), Rotation = UnityEngine.Quaternion.identity, Lit = true } } },
                 new EoTraderVisualMsg { Source = 2, Sequence = 5, Center = UnityEngine.Vector3.zero },
+                new CargoStorageAgeMsg { Rows = new[] { new CargoStorageAgeMsg.Row
+                { ItemId = 1021, PrefabIndex = 53, Carrier = 1, Days = 6, Revision = 20 } } },
                 new MissionDeliverMsg { InstanceId = 781, PrefabIndex = 499, PortIndex = 13, PostalDropOff = true, RequestId = 57 },
                 new MissionDeliverResultMsg { Delivered = false, Text = "Closed", RequestId = 57 },
                 new PetStateMsg { Data = new byte[] { 0, 230, 33, 0, 0, 0, 0, 0, 0, 12, 255 } },

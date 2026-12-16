@@ -273,7 +273,7 @@ namespace SailwindCoop.Sync
             if (item == null) return ItemApplyStatus.Pending;
             var carriers = CargoCarrier.carriers;
             var target = port >= 0 && carriers != null && port < carriers.Length ? carriers[port] : null;
-            return _cargoMembership.Apply(item,
+            var result = _cargoMembership.Apply(item,
                 () => ItemComponents.Read<CargoCarrier>(item, "currentCargoCarrier") == target &&
                     CargoListsMatch(item, target) && (port < 0 || (target != null && target.cargo.Contains(item))),
                 () => item.itemRigidbodyC != null && (port < 0 || (target != null && target.cargo != null)),
@@ -300,6 +300,8 @@ namespace SailwindCoop.Sync
                     }
                     finally { ApplyingCargo = false; }
                 }, error => Plugin.Logger.LogWarning("[ItemSync] ApplyCargoMembership id=" + InstanceIdOf(item) + " port=" + port + ": " + error));
+            if (result == ItemApplyStatus.Applied) ApplyAuthoritativeCargoAge(item);
+            return result;
         }
         private static bool CargoListsMatch(ShipItem item, CargoCarrier target)
         {
