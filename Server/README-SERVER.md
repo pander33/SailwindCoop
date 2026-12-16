@@ -135,8 +135,23 @@ To smoke-test the archive before deployment, extract it to a separate directory 
    - `"StartRegion": "alankh"` (`0`, default): Gold Rock City starter dock + **Dhow** (`sceneIndex = 10`)
    - `"StartRegion": "emerald"` (`1`): Dragon Cliffs starter dock + **Kakham** (`sceneIndex = 80`)
    - `"StartRegion": "aestrin"` (`2`): Fort Aestrin starter dock + **Cog** (`sceneIndex = 40`)
-2. **Load an existing single-player or co-op save dropped onto the server/VPS (no export tool required):**
-   Copy any vanilla Sailwind `slot*.save` file (from `%USERPROFILE%\AppData\LocalLow\Raw Lion Workshop\Sailwind\` on Windows) **right next to `server.config.json`** or into `WorldDirectory/` before first boot — or set `"ImportSave": "slot0.save"` in `server.config.json` (or pass `--import-save /path/to/slot0.save`). The built-in pure-.NET MS-NRBF parser (`VanillaSaveImporter`) imports owned vessels, world/deck items, day/time, currency rates, and spawn coordinates with zero Unity dependencies, stores `template.save`, and writes generation `1`. (Pre-exported `WorldServerPack` folders from F8 → Settings → `Export World Pack` also load directly when placed in `WorldDirectory`.)
+2. **Load an existing single-player or Classic co-op world using a World Pack:**
+   Load a trusted local copy in Sailwind and choose **F8 > Settings > Export World Pack**. Install that complete private pack in a fresh, stopped world directory. New raw `slot*.save` imports on the server are refused: the headless NRBF inspector does not produce a verified privacy-safe guest template. Removing the raw save from the import location is required when starting a blank world. Already initialized worlds are unchanged.
+
+### Portable world-only handoff
+
+The offline `--export-transfer` action requires the normal world lock file and the effective server
+configuration. It verifies the current checkpoint, template checksum and complete contiguous WAL;
+it does not repair or write to the source or silently fall back to a previous checkpoint. Use a new
+JSON path outside the source directory. Stop and save the server normally first; a damaged checkpoint,
+incomplete journal, missing lock or unsettled escrow blocks export.
+
+The JSON contains recognized active public vessels, supported public loose/deck/container objects,
+clock and recorded vanilla market quantities where applicable, plus checkpoint/operation identity
+and explicit omissions. It excludes accounts, private inventory, raw template/sidecars, custom and
+stored boats, and authoritative cargo-market state. It's not a game save, and cannot replace a full
+world backup. Keep the Hosted pack for full fidelity. For a trusted local Embedded world, use the
+existing owner's **Sync World to Save** action; standalone native output is not yet available.
 
 ## How Players Join (No F8 Required)
 
@@ -154,7 +169,8 @@ Flags defined in `Server/Program.cs`:
 |---|---|
 | `--config <file>` | Path to `server.config.json` (default: `server.config.json` next to `SailwindCoop.Server`). Resolves `WorldDirectory` relative to the config file unless `--world` is also passed. |
 | `--world <dir>` | Override the world directory directly (when passed without `--config`, loads/creates `<world>/server.config.json`, matching Docker and legacy CLI scripts). |
-| `--import-save <file>` | Import a specific vanilla Sailwind `slot*.save` file on first boot when the target world has no checkpoint manifest yet. |
+| `--import-save <file>` | Legacy argument. New raw vanilla import is refused; use **Export World Pack**. |
+| `--world <dir> --export-transfer <new-file.json> --world-only` | Read a stopped world or complete immutable backup and publish a partial world-only JSON handoff. Pass `--config <file>` if the effective configuration is outside the chosen world. Not a playable save. |
 | `--region <name>` | Starting region when creating a new world: `alankh` (`0`, default), `emerald` (`1`), or `aestrin` (`2`). |
 | `--name <worldName>` | Override `WorldName` shown in the in-game server list and bookmarks. |
 | `--passcode <code>` | Set or override `Passcode` (`""` disables passcode protection). |
@@ -226,7 +242,7 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 
 | Key | Type | Default | Description |
 |---|---|---|---|
-| `ImportSave` | string | `""` | Optional vanilla `slot*.save` path (relative to `server.config.json` or absolute) imported automatically on first world creation. |
+| `ImportSave` | string | `""` | Legacy import setting. Leave empty; raw vanilla import into a new world is refused. |
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
@@ -316,7 +332,7 @@ For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*
 1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings -> Export World Pack** (under **DIAGNOSTICS**).
 2. Use the exact path reported by F8. The first export normally uses `BepInEx/WorldServerPack`; if that name already exists, the verified export uses a new `WorldServerPack-<timestamp>-<suffix>` directory without replacing the old pack. It contains `server.config.json`, `template.save`, and generation 1.
 3. Keep the pack private. Transfer it as a unit into a new, empty server world directory while the server is stopped. Do not copy it over an existing directory or merge checkpoint pointers, generations, or the operation log. Start with `--world <new-directory>` (or point `WorldDirectory` in the selected config at the new directory), after reviewing `PublicEndpoint`, `Port`, `Passcode`, and `AdminIds`.
-4. To restore the imported owner's private profile and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data. Personal missions stay pending in `single_crew`; conflicting slots are not overwritten.
+4. To restore the imported owner's private profile, wallet and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data, wallet, boats or houses. Personal balances are not credited to a shared crew treasury. Personal missions stay pending in `single_crew`; conflicting slots are not overwritten.
 
 ## Server & World Directory Layout
 

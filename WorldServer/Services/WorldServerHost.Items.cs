@@ -736,7 +736,7 @@ namespace SailwindCoop.WorldServer
                    sceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0;
         }
 
-        private static bool TryExtractCargoInventorySlot(string sceneKey, out int invSlot)
+        internal static bool TryExtractCargoInventorySlot(string sceneKey, out int invSlot)
         {
             invSlot = -1;
             if (string.IsNullOrEmpty(sceneKey))

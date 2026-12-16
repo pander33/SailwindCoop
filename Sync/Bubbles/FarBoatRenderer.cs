@@ -37,6 +37,7 @@ namespace SailwindCoop.Sync
 
         private static System.Type _physSwitcherType;
         private readonly IAuthorityContext _authority;
+        private readonly HorizonVisualProxy _visual;
         private readonly Dictionary<ushort, FarEntry> _entries = new Dictionary<ushort, FarEntry>();
         private readonly Dictionary<ushort, float> _nextCloneInstantiateRetry = new Dictionary<ushort, float>();
         private readonly List<ushort> _stale = new List<ushort>();
@@ -44,9 +45,14 @@ namespace SailwindCoop.Sync
         public FarBoatRenderer(IAuthorityContext authority)
         {
             _authority = authority;
+            if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value) _visual = new HorizonVisualProxy(authority);
         }
 
-        public int ActiveCount => _entries.Count;
+        public int ActiveCount => _visual != null ? _visual.Count : _entries.Count;
+
+        internal void OnAssignment() => _visual?.OnAssignment();
+
+        internal void OnHorizonVisual(FarBoatVisualMsg msg) => _visual?.ReceiveLamps(msg);
 
         public bool DrivesBody(Transform body)
         {
@@ -61,6 +67,7 @@ namespace SailwindCoop.Sync
 
         public void OnFarBoatState(FarBoatStateMsg msg)
         {
+            if (_visual != null) { _visual.Receive(msg); return; }
             if (msg == null) return;
             if (_authority != null && (_authority.SimulatesBoat(msg.BoatIndex) || _authority.DrivesRemoteBoat(msg.BoatIndex)))
             {
@@ -97,6 +104,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
+            if (_visual != null) { _visual.Tick(dt); return; }
             if (_entries.Count == 0 || !CoordSpace.Ready) return;
             float now = Time.unscaledTime;
             _stale.Clear();
@@ -199,6 +207,7 @@ namespace SailwindCoop.Sync
 
         public void Remove(ushort boatIndex)
         {
+            if (_visual != null) { _visual.Remove(boatIndex); return; }
             _nextCloneInstantiateRetry.Remove(boatIndex);
             if (_entries.TryGetValue(boatIndex, out FarEntry existing))
             {
@@ -209,6 +218,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            if (_visual != null) { _visual.Clear(); return; }
             foreach (var entry in _entries.Values)
                 RestorePhysics(entry);
             _entries.Clear();

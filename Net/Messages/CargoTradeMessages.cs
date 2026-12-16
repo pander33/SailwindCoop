@@ -1,0 +1,149 @@
+using System;
+using LiteNetLib.Utils;
+
+namespace SailwindCoop.Net
+{
+    // Dedicated/Embedded capability only. These packets are independent of
+    // Classic's trade effects and the general Mod API operation receipt channel.
+    public enum CargoTxCode : byte { Ok, Disabled, Invalid, StaleQuote, NotFound, Conflict, Rejected, Busy }
+    public struct CargoBuyLine { public int Good; public ushort Quantity; }
+    public struct CargoSellLine { public uint ItemId, Revision; }
+
+    internal static class CargoTxWire
+    {
+        public const int Limit = 12;
+        public static void End(NetDataReader r)
+        {
+            if (r.AvailableBytes != 0) throw new FormatException("Unexpected cargo data.");
+        }
+        public static byte ReadCount(NetDataReader r)
+        {
+            var n = r.GetByte();
+            if (n > Limit) throw new FormatException("Too many cargo lines.");
+            return n;
+        }
+        public static byte Count(int n)
+        {
+            if (n > Limit) throw new ArgumentOutOfRangeException(nameof(n));
+            return (byte)n;
+        }
+        public static CargoTxCode ReadCode(NetDataReader r)
+        {
+            byte value = r.GetByte();
+            if (value > (byte)CargoTxCode.Busy) throw new FormatException("Unknown cargo status.");
+            return (CargoTxCode)value;
+        }
+        public static Guid ReadGuid(NetDataReader r) => TradeSaleMsg.ReadId(r);
+        public static void PutGuid(NetDataWriter w, Guid g) => w.Put(g.ToByteArray());
+        public static void Detail(NetDataWriter w, string value)
+            => BubbleWire.PutBoundedString(w, value ?? "", 160);
+        public static string ReadDetail(NetDataReader r) => BubbleWire.ReadBoundedString(r, 160);
+    }
+
+    public sealed class CargoTradeQuoteRequestMsg : INetMessage
+    {
+        public Guid RequestId;
+        public int PortId;
+        public byte Currency;
+        public CargoBuyLine[] Buys = Array.Empty<CargoBuyLine>();
+        public CargoSellLine[] Sales = Array.Empty<CargoSellLine>();
+        public MsgType Type => MsgType.CargoTradeQuoteRequest;
+        public void Serialize(NetDataWriter w)
+        {
+            CargoTxWire.PutGuid(w, RequestId);
+            w.Put(PortId); w.Put(Currency);
+            w.Put(CargoTxWire.Count(Buys.Length));
+            foreach (var b in Buys) { w.Put(b.Good); w.Put(b.Quantity); }
+            w.Put(CargoTxWire.Count(Sales.Length));
+            foreach (var s in Sales) { w.Put(s.ItemId); w.Put(s.Revision); }
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            RequestId = CargoTxWire.ReadGuid(r); PortId = r.GetInt(); Currency = r.GetByte();
+            Buys = new CargoBuyLine[CargoTxWire.ReadCount(r)];
+            for (int i = 0; i < Buys.Length; i++) Buys[i] = new CargoBuyLine { Good = r.GetInt(), Quantity = r.GetUShort() };
+            Sales = new CargoSellLine[CargoTxWire.ReadCount(r)];
+            for (int i = 0; i < Sales.Length; i++) Sales[i] = new CargoSellLine { ItemId = r.GetUInt(), Revision = r.GetUInt() };
+            CargoTxWire.End(r);
+        }
+    }
+
+    public sealed class CargoTradeQuoteMsg : INetMessage
+    {
+        public Guid RequestId, QuoteId;
+        public CargoTxCode Code;
+        public int NetCost;
+        public uint PortRevision;
+        public string Detail = "";
+        public MsgType Type => MsgType.CargoTradeQuote;
+        public void Serialize(NetDataWriter w)
+        {
+            CargoTxWire.PutGuid(w, RequestId); CargoTxWire.PutGuid(w, QuoteId);
+            w.Put((byte)Code); w.Put(NetCost); w.Put(PortRevision);
+            CargoTxWire.Detail(w, Detail);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            RequestId = CargoTxWire.ReadGuid(r); QuoteId = CargoTxWire.ReadGuid(r);
+            Code = CargoTxWire.ReadCode(r); NetCost = r.GetInt(); PortRevision = r.GetUInt();
+            Detail = CargoTxWire.ReadDetail(r); CargoTxWire.End(r);
+        }
+    }
+
+    public sealed class CargoTradeCommitMsg : INetMessage
+    {
+        public Guid RequestId, QuoteId;
+        public ulong WorldEpoch;
+        public MsgType Type => MsgType.CargoTradeCommit;
+        public void Serialize(NetDataWriter w)
+        {
+            CargoTxWire.PutGuid(w, RequestId); CargoTxWire.PutGuid(w, QuoteId); w.Put(WorldEpoch);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            RequestId = CargoTxWire.ReadGuid(r); QuoteId = CargoTxWire.ReadGuid(r); WorldEpoch = r.GetULong();
+            CargoTxWire.End(r);
+        }
+    }
+
+    public sealed class CargoTradeStatusMsg : INetMessage
+    {
+        public Guid RequestId;
+        public ulong WorldEpoch;
+        public MsgType Type => MsgType.CargoTradeStatus;
+        public void Serialize(NetDataWriter w) { CargoTxWire.PutGuid(w, RequestId); w.Put(WorldEpoch); }
+        public void Deserialize(NetDataReader r)
+        {
+            RequestId = CargoTxWire.ReadGuid(r); WorldEpoch = r.GetULong(); CargoTxWire.End(r);
+        }
+    }
+
+    public sealed class CargoTradeReceiptMsg : INetMessage
+    {
+        public Guid RequestId;
+        public ulong WorldEpoch, OperationId;
+        public CargoTxCode Code;
+        public int NetCost;
+        public uint PortRevision;
+        public uint[] GrantedIds = Array.Empty<uint>();
+        public uint[] SoldIds = Array.Empty<uint>();
+        public string Detail = "";
+        public MsgType Type => MsgType.CargoTradeReceipt;
+        public void Serialize(NetDataWriter w)
+        {
+            CargoTxWire.PutGuid(w, RequestId); w.Put(WorldEpoch); w.Put(OperationId);
+            w.Put((byte)Code); w.Put(NetCost); w.Put(PortRevision);
+            w.Put(CargoTxWire.Count(GrantedIds.Length)); foreach (var id in GrantedIds) w.Put(id);
+            w.Put(CargoTxWire.Count(SoldIds.Length)); foreach (var id in SoldIds) w.Put(id);
+            CargoTxWire.Detail(w, Detail);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            RequestId = CargoTxWire.ReadGuid(r); WorldEpoch = r.GetULong(); OperationId = r.GetULong();
+            Code = CargoTxWire.ReadCode(r); NetCost = r.GetInt(); PortRevision = r.GetUInt();
+            GrantedIds = new uint[CargoTxWire.ReadCount(r)]; for (int i = 0; i < GrantedIds.Length; i++) GrantedIds[i] = r.GetUInt();
+            SoldIds = new uint[CargoTxWire.ReadCount(r)]; for (int i = 0; i < SoldIds.Length; i++) SoldIds[i] = r.GetUInt();
+            Detail = CargoTxWire.ReadDetail(r); CargoTxWire.End(r);
+        }
+    }
+}

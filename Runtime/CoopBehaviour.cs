@@ -637,6 +637,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Climate", () => Storms.InstallClimatePatches(_harmony), patchFault);
             PatchHealth.Install("Alarm Clock", () => AlarmClockCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Economic Events", () => EconomicEventsCompat.Install(_harmony), patchFault);
+            PatchHealth.Install("Dedicated cargo trade book", () => AuthoritativeCargoTradePatches.Install(_harmony), patchFault);
             PatchHealth.Install("Better Trade Book", () => BetterTradeBookCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Virtual Crew", () => VirtualCrewCompat.Install(_harmony), patchFault);
             PatchHealth.Install("Throwing Hooks", () => ThrowingHooksCompat.Init(_harmony), patchFault);

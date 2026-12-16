@@ -38,7 +38,9 @@ namespace SailwindCoop.Sync
 
             // Never replace an existing pack or read its config. A fresh identity
             // and epoch one are correct for each independently distributable world.
-            GenerationManifest written = ExportSaveToWorldDirectory(sourceSaveBytes, stage, worldName);
+            SaveContainer trustedLocal = ReadTrustedLocalSave(sourceSaveBytes);
+            GenerationManifest written = ExportSaveContainerToWorldDirectoryAtEpoch(
+                trustedLocal, sourceSaveBytes, stage, worldName, Guid.Empty, 1UL, privateOwnerTransfer: true);
             string configPath = Path.Combine(stage, "server.config.json");
             if (!CheckpointWriter.TryLoadLatestValidReadOnly(stage, out WorldDatabase state, out _, out GenerationManifest read) ||
                 read.Generation != 1 || read.Generation != written.Generation || state.WorldEpoch != 1UL ||
@@ -115,7 +117,8 @@ namespace SailwindCoop.Sync
             => ExportSaveContainerToWorldDirectoryAtEpoch(source, rawSourceBytes, targetWorldDir, worldName, ownerPlayerId, 1UL);
 
         internal static GenerationManifest ExportSaveContainerToWorldDirectoryAtEpoch(
-            SaveContainer source, byte[] rawSourceBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch)
+            SaveContainer source, byte[] rawSourceBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch,
+            bool privateOwnerTransfer = false)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (string.IsNullOrWhiteSpace(targetWorldDir))
@@ -148,6 +151,8 @@ namespace SailwindCoop.Sync
 
             var boatByScene = new Dictionary<int, Guid>();
             bool hasPlayerObject = false;
+            UnityEngine.Vector3 sourcePlayerPos = UnityEngine.Vector3.zero;
+            UnityEngine.Quaternion sourcePlayerRot = UnityEngine.Quaternion.identity;
             if (source.savedObjects != null)
             {
                 bool anyCustomizationSeen = false;
@@ -159,8 +164,13 @@ namespace SailwindCoop.Sync
                     if (obj.sceneIndex == 0)
                     {
                         hasPlayerObject = true;
-                        db.DefaultSpawnPos = obj.position;
-                        db.DefaultSpawnRot = obj.rotation;
+                        sourcePlayerPos = obj.position;
+                        sourcePlayerRot = obj.rotation;
+                        if (!privateOwnerTransfer)
+                        {
+                            db.DefaultSpawnPos = sourcePlayerPos;
+                            db.DefaultSpawnRot = sourcePlayerRot;
+                        }
                         continue;
                     }
                     if (obj.customization != null) anyCustomizationSeen = true;
@@ -246,9 +256,16 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (source.playerCurrency != null)
+            if (!privateOwnerTransfer && source.playerCurrency != null)
                 Array.Copy(source.playerCurrency, db.ImportedPlayerCurrency, Math.Min(db.ImportedPlayerCurrency.Length, source.playerCurrency.Length));
-            db.ImportedCurrencyClaimed = ownerPlayerId != Guid.Empty;
+            db.ImportedCurrencyClaimed = privateOwnerTransfer || ownerPlayerId != Guid.Empty;
+            if (privateOwnerTransfer)
+            {
+                // Spawn newcomers at the regional starter dock, not the source profile's position.
+                var starter = WorldDatabase.CreateStarterWorld(db.WorldId, db.StartRegion);
+                db.DefaultSpawnPos = starter.DefaultSpawnPos;
+                db.DefaultSpawnRot = starter.DefaultSpawnRot;
+            }
 
             PlayerRecord ownerRecord = ownerPlayerId != Guid.Empty ? db.GetOrCreatePlayer(ownerPlayerId, "", "") : null;
             var ownerState = ownerRecord ?? new PlayerRecord();
@@ -272,13 +289,13 @@ namespace SailwindCoop.Sync
             ownerState.LastVisitedPort = (source.lastVisitedPort >= -1 && source.lastVisitedPort <= short.MaxValue)
                 ? (short)source.lastVisitedPort : (short)-1;
             var ownerJournal = ReadSavedMissions(source.savedMissions);
+            if (hasPlayerObject)
+            {
+                ownerState.SupportPos = sourcePlayerPos;
+                ownerState.SupportRot = sourcePlayerRot;
+            }
             if (ownerRecord != null)
             {
-                if (hasPlayerObject)
-                {
-                    ownerRecord.SupportPos = db.DefaultSpawnPos;
-                    ownerRecord.SupportRot = db.DefaultSpawnRot;
-                }
                 ownerRecord.HasCompletedInitialSpawn = true;
                 if (db.Crews.TryGetValue(ownerRecord.CrewId, out CrewRecord ownerCrew))
                 {
@@ -295,11 +312,26 @@ namespace SailwindCoop.Sync
                     }
                 }
             }
+            var pendingAssetCrew = privateOwnerTransfer ? new CrewRecord
+            {
+                CrewId = Guid.NewGuid(), Name = "Pending import", JoinPolicy = CrewJoinPolicy.InviteOnly, IsExplicitTeam = true,
+            } : null;
+            if (pendingAssetCrew != null)
+            {
+                db.Crews.Add(pendingAssetCrew.CrewId, pendingAssetCrew);
+                foreach (var vessel in db.Vessels.Values)
+                {
+                    vessel.OwnerCrewId = pendingAssetCrew.CrewId;
+                    vessel.OriginalOwnerPlayerId = pendingAssetCrew.CrewId;
+                    vessel.PrivateControls = true;
+                    pendingAssetCrew.OwnedVesselIds.Add(vessel.VesselId);
+                }
+            }
             db.PersistSpawnSidecar();
 
             if (source.savedObjects != null)
             {
-                Guid importedHouseCrewId = ownerRecord != null ? ownerRecord.CrewId : Guid.Empty;
+                Guid importedHouseCrewId = ownerRecord?.CrewId ?? pendingAssetCrew?.CrewId ?? Guid.Empty;
                 bool importedAnyHouse = false;
                 for (int i = 0; i < source.savedObjects.Count; i++)
                 {
@@ -445,7 +477,9 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (ownerRecord == null) VanillaOwnerImport.Capture(db, ownerState, ownerJournal);
+            if (ownerRecord == null)
+                VanillaOwnerImport.Capture(db, ownerState, ownerJournal, privateWallet: privateOwnerTransfer,
+                    pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty);
             cp.EnsureTemplate(neutralTemplate);
             return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
         }
@@ -504,28 +538,10 @@ namespace SailwindCoop.Sync
 
         public static void ExportWorldDirectoryToSave(string sourceWorldDir, string outputSavePath)
         {
-            if (string.IsNullOrWhiteSpace(sourceWorldDir))
-                throw new ArgumentException("Source world directory must not be empty.", nameof(sourceWorldDir));
-            if (string.IsNullOrWhiteSpace(outputSavePath))
-                throw new ArgumentException("Output save path must not be empty.", nameof(outputSavePath));
-
-            using (var cp = new CheckpointWriter(sourceWorldDir))
-            using (var wal = new WalJournal(sourceWorldDir))
-            {
-                cp.AcquireWorldLock();
-                cp.EnsureTemplate();
-                if (!cp.TryLoadLatestValid(out WorldDatabase db, out _, out GenerationManifest manifest))
-                    throw new InvalidDataException("No valid checkpoint found in " + sourceWorldDir);
-
-                var receipts = new ReceiptCache();
-                var econ = new EconomyEngine(db, wal, receipts);
-                wal.OpenAndScan(manifest.LastOperationId, out List<WalRecord> replay);
-                for (int i = 0; i < replay.Count; i++)
-                    econ.ApplyWalReplay(replay[i]);
-
-                byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, cp.TemplateBytes, Guid.Empty);
-                WriteSaveBytes(outputSavePath, saveBytes, preserveBackup: false);
-            }
+            // Kept for binary compatibility; this former path repaired the source WAL
+            // and picked an arbitrary player's private inventory. Do neither.
+            throw new NotSupportedException(
+                "Direct world-directory to vanilla save conversion is not supported. Use an Embedded owner's Sync World to Save or the headless --export-transfer world-only handoff.");
         }
 
         public static string ExportDatabaseToSave(

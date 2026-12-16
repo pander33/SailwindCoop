@@ -76,6 +76,7 @@ namespace SailwindCoop.WorldServer
         }
 
         public bool IsReadOnly { get; }
+        internal bool StrictTransferReplay { get; set; }
         public WorldDatabase Database => _db;
         public WalJournal Wal => _wal;
         public ReceiptCache Receipts => _receipts;

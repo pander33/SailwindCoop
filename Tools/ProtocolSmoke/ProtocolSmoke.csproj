@@ -30,7 +30,10 @@
     <Compile Include="..\..\Net\Messages\BoatMessages.cs" Link="Net\Messages\BoatMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemMessages.cs" Link="Net\Messages\ItemMessages.cs" />
     <Compile Include="..\..\Net\Messages\WorldMessages.cs" Link="Net\Messages\WorldMessages.cs" />
+    <Compile Include="..\..\Net\Messages\HorizonVisualMessages.cs" Link="Net\Messages\HorizonVisualMessages.cs" />
+    <Compile Include="..\..\Net\Messages\CrestPrewarmVisualMessage.cs" Link="Net\Messages\CrestPrewarmVisualMessage.cs" />
     <Compile Include="..\..\Net\Messages\EconomyMessages.cs" Link="Net\Messages\EconomyMessages.cs" />
+    <Compile Include="..\..\Net\Messages\CargoTradeMessages.cs" Link="Net\Messages\CargoTradeMessages.cs" />
     <Compile Include="..\..\Net\Messages\DiceMessages.cs" Link="Net\Messages\DiceMessages.cs" />
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />

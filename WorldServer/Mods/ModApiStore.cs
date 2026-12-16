@@ -650,11 +650,14 @@ namespace SailwindCoop.WorldServer
                     using (var br = new BinaryReader(ms, Encoding.UTF8, true))
                     {
                         byte version = br.ReadByte();
+                        bool strictTransferReplay = _walTx?.StrictTransferReplay == true;
+                        if (strictTransferReplay && version != 1)
+                            throw new InvalidDataException("Unsupported ModStateTransaction facts version.");
                         if (version == 1)
                         {
                             uint modId = br.ReadUInt32();
                             int count = br.ReadUInt16();
-                            for (int i = 0; i < count && ms.Position < ms.Length; i++)
+                            for (int i = 0; i < count && (strictTransferReplay || ms.Position < ms.Length); i++)
                             {
                                 var scope = (ModStateScope)br.ReadByte();
                                 ushort keyId = br.ReadUInt16();
@@ -683,6 +686,8 @@ namespace SailwindCoop.WorldServer
                                 };
                                 ApplyExactRevisionLocked(key, schemaVer, vis, pol, persistent, delete, fromPlugin: false, val, record.UtcMs, newRev);
                             }
+                            if (strictTransferReplay && ms.Position != ms.Length)
+                                throw new InvalidDataException("A mod operation contains unconsumed facts.");
                         }
                     }
                 }

@@ -50,6 +50,7 @@ internal static partial class Program
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
         RunDedicatedSteamInviteTests();
         RunConsumableBridgeTests();
+        RunAuthoritativeCargoTests(dir);
         Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));
         Test("Native Embedded save keeps unresolved dice funds in hosted state", VerifyNativeEmbeddedDiceSaveGuard);
     }
@@ -78,6 +79,12 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--authoritative-cargo-only"))
+            {
+                RunAuthoritativeCargoTests(dir);
+                Console.WriteLine("Runtime authoritative cargo: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--consumables-only"))
             {
                 RunConsumableBridgeTests();

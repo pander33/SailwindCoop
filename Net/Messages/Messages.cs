@@ -213,7 +213,14 @@ namespace SailwindCoop.Net
         ItemOwnership = 243,
         MarketQuotes = 244, // optional dedicated map telemetry, economy authority -> server
         TradeBookQuotes = 245, // per-currency offers and local availability
-        // 246..253 unassigned (250 asserted unknown in ProtocolSmoke).
+        CargoTradeQuoteRequest = 246,
+        CargoTradeQuote = 247,
+        CargoTradeCommit = 248,
+        CargoTradeStatus = 249,
+        // 250 remains unassigned (asserted unknown in ProtocolSmoke).
+        CargoTradeReceipt = 251,
+        FarBoatVisual = 252, // optional, server -> render-only horizon clients
+        CrestPrewarmVisual = 253, // optional, leader sample and scoped prewarm
         BubbleControlEnvelope = 254,
         WorldAdminEnvelope = 255,
     }

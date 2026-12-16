@@ -396,6 +396,15 @@ namespace SailwindCoop.Runtime
                 byte requestedMode = 1;
                 if (!InPlaceReconnectMode && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner)
                     requestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
+                if (Plugin.Cfg != null && Plugin.Cfg.RenderOnlyHorizon.Value &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.HorizonVisual) != 0u)
+                    requestedMode |= HelloExtMsg.ModeFlagHorizonVisual;
+                if (Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u)
+                    requestedMode |= HelloExtMsg.ModeFlagCrestVisual;
+                if (AuthoritativeCargoTradePatches.Installed &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0u)
+                    requestedMode |= HelloExtMsg.ModeFlagCargoTrade;
                 Send(new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,
@@ -446,6 +455,10 @@ namespace SailwindCoop.Runtime
             _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
+            SupportsCrestVisual = Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;
+            SupportsAuthoritativeCargoTrade = AuthoritativeCargoTradePatches.Installed &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
             EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
             ServerPublicEndpoint = ack.PublicEndpoint ?? "";

@@ -227,14 +227,10 @@ namespace SailwindCoop.WorldServer
                     }
                     if (droppedSave != null)
                     {
-                        byte[] rawSaveBytes = File.ReadAllBytes(droppedSave);
-                        if (!VanillaSaveImporter.TryImportToDatabase(rawSaveBytes, Config.WorldId, out WorldDatabase importedDb, out _, out string importErr))
-                            throw new InvalidDataException("Failed to import save '" + droppedSave + "': " + importErr);
-
-                        importedDb.PersistSpawnSidecar();
-                        Checkpoints.EnsureTemplate(rawSaveBytes, overwrite: true);
-                        Database = importedDb;
-                        WorldBootstrapOrigin = "imported:" + Path.GetFileName(droppedSave);
+                        // Raw NRBF is useful for typed inspection but neither its fidelity nor
+                        // its safety as a guest bootstrap template is established. Never publish it.
+                        throw new InvalidDataException(
+                            "Raw vanilla save import is disabled for new worlds. Use Sailwind's F8 > Settings > Export World Pack on a trusted local copy, then use a new world directory. The source save was not modified.");
                     }
                     else
                     {
@@ -286,14 +282,17 @@ namespace SailwindCoop.WorldServer
                     });
                 }
                 ReplayedWalRecords = WalTx.ReplayAll(replayRecords);
-                if (!offlineMaintenanceMode)
-                    Economy.RecoverDiceEscrows(refundOpen: true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
                 foreach (var item in Database.Items.Values)
                     if (item.MissionIndex >= 0) _liveMissionCargoItemIds.Add(item.ItemId);
                 LoadUnlockedOnsenSidecar();
                 LoadEphemeralWorldSidecar();
+                if (!offlineMaintenanceMode)
+                {
+                    PrepareCargoTradeCatalog();
+                    Economy.RecoverDiceEscrows(refundOpen: true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+                }
                 if (needsCheckpointUpgrade)
                 {
                     WriteAndPruneCheckpoint(adminBaseline: true);

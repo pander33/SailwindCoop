@@ -92,6 +92,8 @@ internal static partial class Program
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
         Test("Explicit owner imports private profile, belt and crew mission once through WAL", () => TestVanillaOwnerImportClaim(tempRoot));
+        Test("Portable world transfer exact replay and no source writes", () => TestPortableWorldTransfer(tempRoot));
+        Test("Vanilla import fresh private wallet and fail-closed raw boot", () => TestPrivateVanillaImportTransfer(tempRoot));
         Test("Interrupted Embedded replacement blocks Dedicated configuration writes", () => TestDedicatedStartupReplacementGuard(tempRoot));
         Test("Embedded manual checkpoint preserves sidecar state", () => TestEmbeddedManualCheckpointSidecar(tempRoot));
         Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));
@@ -101,13 +103,22 @@ internal static partial class Program
         Test("Dedicated SignalFlares opt-in world migration", () => TestSignalFlareWorldMigration(tempRoot));
         Test("Dedicated consumable box transactions, replay and restock", () => TestModConsumableTransactions(tempRoot));
         Test("Dedicated consumable two-client packet flow", () => TestModConsumableRoute(tempRoot));
+        Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 
     private static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--cargo-catalog-only")
+        {
+            var catalog = CargoTradeCatalog.Read(args[1]);
+            Console.WriteLine("Cargo catalog " + catalog.GameBuild + " / " + catalog.GameVersion + ": " +
+                catalog.Ports.Count + " ports, " + catalog.Ports.Values.Sum(p => p.Goods.Count) + " offers");
+            return 0;
+        }
         if (args.Contains("--tick-cadence")) return RunTickCadence(args.Contains("--wall"));
         if (args.Contains("--server-perf")) return RunServerPerf();
+        if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");

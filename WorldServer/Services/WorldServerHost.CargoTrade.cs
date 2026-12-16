@@ -1,0 +1,91 @@
+using System;
+using System.IO;
+using System.Text;
+using LiteNetLib;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private CargoTradeCatalog _cargoTradeCatalog;
+        internal bool CargoTradeActive => _cargoTradeCatalog != null;
+
+        private void PrepareCargoTradeCatalog()
+        {
+            Database.Sidecars.TryGetValue(CargoTradeCatalog.PinKey, out var pinned);
+            if (!Config.AuthoritativeCargoTrade)
+            {
+                if (pinned != null) throw new InvalidDataException(
+                    "This world already uses authoritative cargo trading. Do not disable it without restoring a pre-migration backup.");
+                return;
+            }
+
+            var catalog = CargoTradeCatalog.Read(Path.Combine(_worldDir, CargoTradeCatalog.FileName));
+            if (pinned == null)
+            {
+                if (!Config.AllowCargoMarketReseed &&
+                    !string.Equals(WorldBootstrapOrigin, "new-world", StringComparison.Ordinal))
+                    throw new InvalidDataException("This existing world must explicitly accept a new cargo stock ledger with AllowCargoMarketReseed.");
+                // Commit the provider identity before admitting clients. Current
+                // legacy telemetry is not suitable for initializing authoritative stock.
+                Database.Sidecars.Add(CargoTradeCatalog.PinKey, Encoding.ASCII.GetBytes(catalog.Digest));
+                if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
+                    throw new IOException("Unable to checkpoint authoritative cargo catalog activation.");
+                EmitLog("[Cargo] Activated pinned server cargo catalog " + catalog.Digest + ".");
+            }
+            else if (!string.Equals(Encoding.ASCII.GetString(pinned), catalog.Digest, StringComparison.Ordinal))
+                throw new InvalidDataException("Cargo catalog differs from the pinned world provider. Restore the original catalog.");
+            _cargoTradeCatalog = catalog;
+        }
+
+        internal MarketSnapshotMsg QueryAuthoritativeCargoMarket(MarketQueryMsg query)
+            => Economy.CargoMarketSnapshot(_cargoTradeCatalog, query);
+
+        internal void CargoTradePacket(in PacketDispatchContext context)
+        {
+            var sender = context.Session;
+            if (sender == null || sender.Stage != PeerJoinStage.Playing || sender.PlayerId == Guid.Empty ||
+                context.Method != DeliveryMethod.ReliableOrdered)
+                return;
+            switch (context.Message)
+            {
+                case CargoTradeStatusMsg status:
+                    SendCargoReply(sender, Economy.CargoStatus(sender.PlayerId, status.WorldEpoch, status.RequestId));
+                    return;
+                case CargoTradeQuoteRequestMsg request:
+                    SendCargoReply(sender, Economy.QuoteCargo(IsPaused ? null : _cargoTradeCatalog,
+                        sender.PlayerId, sender.Routing.RealPos, request, context.WallNowMs));
+                    return;
+                case CargoTradeCommitMsg commit:
+                {
+                    var receipt = Economy.CommitCargo(IsPaused ? null : _cargoTradeCatalog, sender.PlayerId,
+                        sender.Routing.RealPos, commit, context.WallNowMs, out bool applied, out int portId, out var portPosition);
+                    if (applied)
+                    {
+                        BroadcastWalletStateToCrew(sender.PlayerId);
+                        foreach (var id in receipt.GrantedIds)
+                            if (Database.Items.TryGetValue(id, out var item))
+                                PublishScopedPluginItemSpawn(item, null, BuildDirectItemSpawnMsg(item, null));
+                        foreach (var id in receipt.SoldIds)
+                            if (Database.Items.TryGetValue(id, out var item))
+                                Replication.SendWithinHorizontalRadius(item.LocalPos, ScopedReplicationService.DefaultShoreItemRadiusMeters,
+                                    peer => SendItemMessageToPeer(peer, new DespawnObjectMsg
+                                    { Kind = (byte)NetObjKind.Item, InstanceId = (int)id }, null), includeJoiningPeers: true);
+                        // Publish canonical stock near the merchant on the same
+                        // ordered channel. Queries can recover the current view.
+                        var snapshot = QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = portId });
+                        if (snapshot != null)
+                            Replication.SendWithinHorizontalRadius(portPosition, 4000f,
+                                peer => SendItemMessageToPeer(peer, snapshot, null), includeJoiningPeers: true);
+                    }
+                    SendCargoReply(sender, receipt);
+                    return;
+                }
+            }
+        }
+
+        private void SendCargoReply(WorldClientSession session, INetMessage reply)
+            => _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, reply);
+    }
+}

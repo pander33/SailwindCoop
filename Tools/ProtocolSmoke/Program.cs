@@ -10,6 +10,48 @@ namespace ProtocolSmoke
 {
     internal static class Program
     {
+        private static CrestPrewarmVisualMsg NewCrestFixture() => new CrestPrewarmVisualMsg
+        {
+            SourceBubble = 2, SourceEpoch = 5, SourceLeader = 7, ReceiverBubble = 4,
+            ReceiverEpoch = 9, ServerTick = 8000, OriginX = -12000f, OriginZ = 25000f,
+            OceanTime = 500f, Rate = 1f,
+            Sets = new[]
+            {
+                new CrestPrewarmVisualMsg.Set { Layout = 10, Weight = .2f, Active = true, Phases = new[] { .1f } },
+                new CrestPrewarmVisualMsg.Set { Layout = 11, Weight = .45f, Active = true, Direction = 15f, Phases = new[] { .2f, .3f } },
+                new CrestPrewarmVisualMsg.Set { Layout = 12, Weight = .1f, Active = false, Direction = -20f, Phases = new[] { .4f } },
+            },
+        };
+
+        private static void TestHorizonVisualWire(List<string> failures)
+        {
+            INetMessage RoundTrip(INetMessage msg)
+            {
+                var bytes = Protocol.Write(msg);
+                var reader = new NetDataReader(bytes.Data, 0, bytes.Length);
+                return Protocol.ReadBody((MsgType)reader.GetByte(), reader);
+            }
+            var lamps = new FarBoatVisualMsg
+            {
+                BoatIndex = 42, Generation = 3, Tick = 100, ReceiverBubble = 56, ReceiverEpoch = 4,
+                LitPoints = new[] { new UnityEngine.Vector3(1f, 2f, -3f) },
+            };
+            var read = RoundTrip(lamps) as FarBoatVisualMsg;
+            if (read == null || read.Generation != 3 || read.ReceiverBubble != 56 || read.ReceiverEpoch != 4 ||
+                read.LitPoints.Length != 1 || read.LitPoints[0].z != -3f ||
+                MessageDirection.AcceptOnWorldServer(MsgType.FarBoatVisual, true, true))
+                failures.Add("Dedicated horizon lamp wire did not preserve the scoped marker");
+            lamps.LitPoints = Array.Empty<UnityEngine.Vector3>();
+            if ((RoundTrip(lamps) as FarBoatVisualMsg)?.LitPoints.Length != 0)
+                failures.Add("Dedicated horizon lamp extinction was not preserved");
+
+            var decoded = RoundTrip(NewCrestFixture()) as CrestPrewarmVisualMsg;
+            if (decoded == null || decoded.ReceiverEpoch != 9 || decoded.SourceEpoch != 5 ||
+                decoded.OriginZ != 25000f || decoded.Sets.Length != 3 || decoded.Sets[1].Weight != .45f ||
+                decoded.Sets[1].Phases.Length != 2 || decoded.Sets[2].Active)
+                failures.Add("Dedicated Crest sample did not preserve independent phase sets and weights");
+        }
+
         private static void TestMarketQuotes(List<string> failures)
         {
             var port = new MarketPort { Port = 7, Supply = new[] { 0f, 4f, -2f } };
@@ -77,6 +119,7 @@ namespace ProtocolSmoke
             if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
+            TestHorizonVisualWire(failures);
             if (args.Contains("--dedicated-parity-only"))
             {
                 TestDirection(failures);
@@ -95,7 +138,8 @@ namespace ProtocolSmoke
             {
                 try
                 {
-                    var msg = (INetMessage)Activator.CreateInstance(type);
+                    var msg = type == typeof(CrestPrewarmVisualMsg)
+                        ? NewCrestFixture() : (INetMessage)Activator.CreateInstance(type);
                     var writer = Protocol.Write(msg);
                     var reader = new NetDataReader(writer.Data, 0, writer.Length);
                     var wireType = (MsgType)reader.GetByte();

@@ -1,0 +1,415 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class EconomyEngine
+    {
+        private const byte CargoCheckoutWalTag = 16;
+        private const byte CargoCheckoutFactsVersion = 1;
+        private const int CargoReceiptShardMaxBytes = 1 << 16;
+        private const int CargoQuoteLifetimeMs = 30_000;
+
+        private sealed class CargoPlan
+        {
+            public CargoTradeQuoteRequestMsg Request;
+            public CargoTradeCatalog.Port Port;
+            public Guid TreasuryId;
+            public int WalletAtQuote, WalletAfter, NetCost;
+            public uint Revision;
+            public Dictionary<int, float> Stock = new Dictionary<int, float>();
+            public List<CargoTradeCatalog.Good> Buys = new List<CargoTradeCatalog.Good>();
+            public List<ItemRecord> Sales = new List<ItemRecord>();
+        }
+
+        private sealed class LiveCargoQuote
+        {
+            public Guid QuoteId;
+            public string CatalogDigest;
+            public long Expiration;
+            public CargoPlan Plan;
+        }
+
+        // At most one outstanding quote per authenticated actor; quote/status
+        // are not themselves durable economy events.
+        private readonly Dictionary<Guid, LiveCargoQuote> _cargoQuotes = new Dictionary<Guid, LiveCargoQuote>();
+
+        internal void ClearCargoQuote(Guid actor)
+        {
+            lock (_txLock) _cargoQuotes.Remove(actor);
+        }
+
+        internal CargoTradeQuoteMsg QuoteCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
+            CargoTradeQuoteRequestMsg request, long now)
+        {
+            lock (_txLock)
+            {
+                if (TryReadCargoReceipt(actor, request.RequestId, out _, out _))
+                    return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = CargoTxCode.Conflict,
+                        Detail = "This trade already has a server receipt." };
+                if (!TryPlanCargo(catalog, actor, position, request, out var plan, out var code, out var detail))
+                    return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = code, Detail = detail };
+                Guid quoteId = Guid.NewGuid();
+                _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId,
+                    CatalogDigest = catalog.Digest, Expiration = now + CargoQuoteLifetimeMs };
+                return new CargoTradeQuoteMsg { RequestId = request.RequestId, QuoteId = quoteId,
+                    Code = CargoTxCode.Ok, NetCost = plan.NetCost, PortRevision = plan.Revision };
+            }
+        }
+
+        internal CargoTradeReceiptMsg CargoStatus(Guid actor, ulong epoch, Guid request)
+        {
+            lock (_txLock)
+            {
+                if (epoch != _db.WorldEpoch || actor == Guid.Empty || request == Guid.Empty)
+                    return CargoFailure(epoch, request, CargoTxCode.Conflict, "This trade belongs to a different world.");
+                return TryReadCargoReceipt(actor, request, out _, out var receipt) ? receipt :
+                    CargoFailure(epoch, request, CargoTxCode.NotFound, "No committed server receipt for this trade.");
+            }
+        }
+
+        internal CargoTradeReceiptMsg CommitCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
+            CargoTradeCommitMsg commit, long now, out bool applied, out int portId, out Vector3 portPosition)
+        {
+            applied = false;
+            portId = -1;
+            portPosition = default;
+            lock (_txLock)
+            {
+                if (actor == Guid.Empty || commit.RequestId == Guid.Empty || commit.QuoteId == Guid.Empty)
+                    return CargoFailure(commit.WorldEpoch, commit.RequestId, CargoTxCode.Invalid, "Invalid trade request.");
+                if (commit.WorldEpoch != _db.WorldEpoch)
+                    return CargoFailure(commit.WorldEpoch, commit.RequestId, CargoTxCode.Conflict, "This trade belongs to a different world.");
+                if (TryReadCargoReceipt(actor, commit.RequestId, out Guid originalQuote, out var receipt))
+                    return originalQuote == commit.QuoteId ? receipt :
+                        CargoFailure(commit.WorldEpoch, commit.RequestId, CargoTxCode.Conflict, "Trade identity is already in use.");
+                CargoTradeReceiptMsg Fail(CargoTxCode reason, string detail) =>
+                    CargoFailure(commit.WorldEpoch, commit.RequestId, reason, detail);
+                if (catalog == null || WalTx.IsReadOnly)
+                    return Fail(CargoTxCode.Disabled, "Authoritative cargo trading is unavailable.");
+                if (!_cargoQuotes.TryGetValue(actor, out var quote) || quote.QuoteId != commit.QuoteId ||
+                    quote.Plan.Request.RequestId != commit.RequestId || now >= quote.Expiration ||
+                    !string.Equals(quote.CatalogDigest, catalog.Digest, StringComparison.Ordinal))
+                    return Fail(CargoTxCode.StaleQuote, "This quote expired; request a new quote.");
+                // Consume each quote even on an explicit denial. Retrying an expired or
+                // denied confirmation cannot invent a new checkout later.
+                _cargoQuotes.Remove(actor);
+                if (!TryPlanCargo(catalog, actor, position, quote.Plan.Request, out var plan, out var code, out var detail))
+                    return Fail(code, detail);
+                if (plan.Revision != quote.Plan.Revision || plan.NetCost != quote.Plan.NetCost ||
+                    plan.TreasuryId != quote.Plan.TreasuryId || plan.WalletAtQuote != quote.Plan.WalletAtQuote)
+                    return Fail(CargoTxCode.StaleQuote, "The market or wallet changed; request a new quote.");
+                var sold = new List<ItemRecord>(plan.Sales.Count);
+                foreach (var original in plan.Sales)
+                {
+                    if (original.ItemRevision == uint.MaxValue || original.LifecycleRevision == uint.MaxValue)
+                        return Fail(CargoTxCode.Conflict, "Cargo revision limit has been reached.");
+                    var tombstone = original.Clone();
+                    tombstone.Placement = ItemPlacementKind.Tombstone;
+                    tombstone.HolderPlayerId = Guid.Empty;
+                    tombstone.LifecycleRevision++;
+                    tombstone.ItemRevision++;
+                    tombstone.LastTickUtcMs = now;
+                    tombstone.TombstoneReason = "CargoCheckout";
+                    sold.Add(tombstone);
+                }
+
+                var granted = new List<ItemRecord>(plan.Buys.Count);
+                foreach (var good in plan.Buys)
+                {
+                    uint id = granted.Count == 0 ? PeekNextItemId() : granted[granted.Count - 1].ItemId + 1u;
+                    while (id <= int.MaxValue && _db.Items.ContainsKey(id)) id++;
+                    if (id == 0 || id > int.MaxValue)
+                        return Fail(CargoTxCode.Rejected, "No available world item identifiers.");
+                    Vector3 at = plan.Port.Spawn;
+                    var item = new ItemRecord { ItemId = id, PrefabIndex = good.Prefab,
+                        Placement = ItemPlacementKind.WorldShore, LocalPos = at, LastConfirmedPos = at,
+                        LocalRot = plan.Port.Rotation, LastConfirmedRot = plan.Port.Rotation,
+                        Amount = good.Amount, Health = good.Health, LastTickUtcMs = now };
+                    AssignPurchase(item, actor, mission: false);
+                    granted.Add(item);
+                }
+
+                if (PluginHooks != null)
+                {
+                    var veto = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        PlayerId = actor, ActorNetId = GetPlayerNetIdLocked(actor),
+                        OpKind = WalOpKind.CargoCheckout, PortId = plan.Port.Id,
+                        TotalCostOrDelta = -(long)plan.NetCost, CurrencyIndex = plan.Port.Currency,
+                        TargetItemId = sold.Count > 0 ? sold[0].ItemId : 0,
+                    });
+                    if (veto.IsDenied)
+                        return Fail(CargoTxCode.Rejected, "Cargo transaction declined by server policy.");
+                }
+
+                var result = new CargoTradeReceiptMsg { RequestId = commit.RequestId,
+                    WorldEpoch = _db.WorldEpoch, Code = CargoTxCode.Ok,
+                    OperationId = Math.Max(_db.LastOperationId, _wal.LastOperationId) + 1,
+                    PortRevision = plan.Revision + 1, NetCost = plan.NetCost,
+                    GrantedIds = granted.ConvertAll(i => i.ItemId).ToArray(),
+                    SoldIds = sold.ConvertAll(i => i.ItemId).ToArray() };
+                byte[] receiptBody = EncodeCargoReceipt(result);
+                string shard = CargoShardKey(commit.RequestId);
+                _db.Sidecars.TryGetValue(shard, out var old);
+                if ((old?.Length ?? 0) + receiptBody.Length + 34 > CargoReceiptShardMaxBytes)
+                    return Fail(CargoTxCode.Busy, "Cargo receipt storage reached its limit. Contact the server operator.");
+                byte[] stock = EncodeCargoStock(plan.Port.Id, result.PortRevision, plan.Stock);
+                byte[] requestBody;
+                var writer = new NetDataWriter();
+                plan.Request.Serialize(writer);
+                requestBody = writer.CopyData();
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(CargoCheckoutWalTag); w.Write(CargoCheckoutFactsVersion);
+                    w.Write(commit.QuoteId.ToByteArray());
+                    w.Write(plan.TreasuryId.ToByteArray());
+                    w.Write(plan.WalletAfter); w.Write(plan.Port.Currency); w.Write(plan.Port.Id);
+                    w.Write((ushort)requestBody.Length); w.Write(requestBody);
+                    w.Write(stock.Length); w.Write(stock);
+                    w.Write((byte)sold.Count); foreach (var item in sold) WorldDatabase.WriteItem(w, item, 7);
+                    w.Write((byte)granted.Count); foreach (var item in granted) WorldDatabase.WriteItem(w, item, 7);
+                });
+                var committed = CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody,
+                    op => ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
+                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody));
+                applied = true;
+                portId = plan.Port.Id;
+                portPosition = plan.Port.Anchor;
+                NotifyCommittedEconomyOp(committed, WalOpKind.CargoCheckout, actor, plan.Port.Id,
+                    -(long)plan.NetCost, plan.Port.Currency, sold.Count + granted.Count, 0, now);
+                return result;
+            }
+        }
+
+        private bool TryPlanCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
+            CargoTradeQuoteRequestMsg request, out CargoPlan plan, out CargoTxCode code, out string detail)
+        {
+            plan = null; code = CargoTxCode.Rejected;
+            if (catalog == null || WalTx.IsReadOnly)
+            { code = CargoTxCode.Disabled; detail = "Authoritative cargo trading is unavailable."; return false; }
+            if (actor == Guid.Empty || request.RequestId == Guid.Empty ||
+                (request.Sales.Length == 0 && request.Buys.Length == 0) ||
+                request.Sales.Length > CargoTxWire.Limit || request.Buys.Length > CargoTxWire.Limit)
+            { code = CargoTxCode.Invalid; detail = "Invalid cargo basket."; return false; }
+            if (!catalog.Ports.TryGetValue(request.PortId, out var port) || port.Currency != request.Currency)
+            { detail = "This port or currency is not in the server cargo catalog."; return false; }
+            if (!IsFiniteVec3(position) || (position - port.Anchor).sqrMagnitude > 35f * 35f)
+            { detail = "Move closer to the cargo merchant."; return false; }
+            if (!_db.Players.TryGetValue(actor, out var player))
+            { detail = "Player not available."; return false; }
+            var wallet = ResolveActiveWallet(player, out var treasury);
+            if (wallet == null || port.Currency >= wallet.Length)
+            { detail = "Wallet not available."; return false; }
+            var state = ReadCargoStock(port, out uint revision);
+            if (revision == uint.MaxValue)
+            { detail = "Market revision limit has been reached."; return false; }
+
+            var result = new CargoPlan { Request = request, Port = port, Revision = revision, Stock = state,
+                TreasuryId = treasury?.CrewId ?? Guid.Empty, WalletAtQuote = wallet[port.Currency] };
+            long net = 0;
+            var seen = new HashSet<uint>();
+            foreach (var line in request.Sales)
+            {
+                if (!seen.Add(line.ItemId) || !_db.Items.TryGetValue(line.ItemId, out var item) ||
+                    item.ItemId == 0 || item.ItemId > int.MaxValue || line.Revision != item.ItemRevision ||
+                    !item.IsSold || item.MissionIndex >= 0 || item.Placement != ItemPlacementKind.WorldShore ||
+                    item.HolderPlayerId != Guid.Empty || item.ParentItemId != 0 || item.Nailed ||
+                    item.VesselId != Guid.Empty || !IsFiniteVec3(item.LocalPos) ||
+                    !port.ContainsSaleCargo(item.LocalPos) ||
+                    (WorldServerHost.HasNonWorldSceneMetadata(item.SceneKey) &&
+                        (!WorldServerHost.TryExtractCargoInventorySlot(item.SceneKey, out int slot) || slot != 100 + port.Id)) ||
+                    !port.TryGoodForPrefab(item.PrefabIndex, out var good) ||
+                    !CargoTradeCatalog.IsFinite(item.Amount) || !CargoTradeCatalog.IsFinite(item.Health) ||
+                    item.Amount < good.MinAmount || item.Health < good.MinHealth ||
+                    !CanSellCargo(player, item))
+                { detail = "Cargo changed, is incomplete or cannot be sold at this warehouse."; return false; }
+                foreach (var child in _db.Items.Values)
+                    if (child.ParentItemId == item.ItemId && child.Placement != ItemPlacementKind.Tombstone)
+                    { detail = "A nonempty container cannot be sold."; return false; }
+                float next = state[good.Id] + 1f;
+                if (!port.TryPrice(good, next, buy: false, out int price))
+                { detail = "This item cannot be priced at the current stock."; return false; }
+                state[good.Id] = next; net -= price; result.Sales.Add(item);
+            }
+            foreach (var line in request.Buys)
+            {
+                if (line.Quantity == 0 || line.Quantity + result.Buys.Count > CargoTxWire.Limit ||
+                    !port.Goods.TryGetValue(line.Good, out var good) || !good.CanBuy)
+                { detail = "Requested cargo is not available."; return false; }
+                for (int i = 0; i < line.Quantity; i++)
+                {
+                    float supply = state[good.Id];
+                    if (supply < good.PurchaseLimit || !port.TryPrice(good, supply, buy: true, out int price))
+                    { detail = "The market cannot supply the entire basket."; return false; }
+                    state[good.Id] = supply - 1f; net += price; result.Buys.Add(good);
+                }
+            }
+            long after = result.WalletAtQuote - net;
+            if (after > int.MaxValue || after < 0 || net < int.MinValue || net > int.MaxValue)
+            { detail = "Insufficient funds or wallet limit reached."; return false; }
+            result.WalletAfter = (int)after; result.NetCost = (int)net;
+            plan = result; code = CargoTxCode.Ok; detail = "";
+            return true;
+        }
+
+        internal MarketSnapshotMsg CargoMarketSnapshot(CargoTradeCatalog catalog, MarketQueryMsg query)
+        {
+            if (catalog == null || query == null || !catalog.Ports.TryGetValue(query.PortId, out var port)) return null;
+            lock (_txLock)
+            {
+                var current = ReadCargoStock(port, out uint rev);
+                var goods = new List<MarketGoodsDto>(port.Goods.Count);
+                foreach (var entry in port.Goods.Values)
+                {
+                    port.TryPrice(entry, current[entry.Id], true, out int cost);
+                    goods.Add(new MarketGoodsDto { GoodId = entry.Id, BasePrice = entry.BasePrice,
+                        CurrentPrice = cost, Supply = current[entry.Id] });
+                }
+                return new MarketSnapshotMsg
+                {
+                    RequestId = query.RequestId, PortId = query.PortId, PortRevision = rev, Goods = goods.ToArray(),
+                    CurrencyRates = new CurrencyRatesDto { Rates = (double[])catalog.Rates.Clone(), FxDay = 0 },
+                    Events = Array.Empty<ActiveEventsDto>(),
+                };
+            }
+        }
+
+        private static CargoTradeReceiptMsg CargoFailure(ulong epoch, Guid request, CargoTxCode code, string detail) =>
+            new CargoTradeReceiptMsg { WorldEpoch = epoch, RequestId = request, Code = code, Detail = detail };
+
+        private static string CargoStockKey(int port) => "cargo.v1.stock." + port.ToString(CultureInfo.InvariantCulture);
+        private Dictionary<int, float> ReadCargoStock(CargoTradeCatalog.Port port, out uint revision)
+        {
+            revision = 1;
+            var stock = new Dictionary<int, float>(port.Goods.Count);
+            foreach (var good in port.Goods.Values) stock.Add(good.Id, good.Production);
+            if (!_db.Sidecars.TryGetValue(CargoStockKey(port.Id), out var blob)) return stock;
+            using (var r = new BinaryReader(new MemoryStream(blob, false)))
+            {
+                if (r.ReadInt32() != port.Id) throw new InvalidDataException("Cargo stock belongs to another port.");
+                revision = r.ReadUInt32();
+                int count = r.ReadUInt16();
+                if (revision < 2 || count != stock.Count || r.BaseStream.Length - r.BaseStream.Position != count * 8)
+                    throw new InvalidDataException("Invalid cargo stock checkpoint.");
+                var recorded = new HashSet<int>();
+                for (int i = 0; i < count; i++)
+                {
+                    int good = r.ReadInt32();
+                    float amount = r.ReadSingle();
+                    if (!recorded.Add(good) || !stock.ContainsKey(good) || !CargoTradeCatalog.IsFinite(amount))
+                        throw new InvalidDataException("Cargo stock does not match the catalog.");
+                    stock[good] = amount;
+                }
+            }
+            return stock;
+        }
+
+        private byte[] EncodeCargoStock(int port, uint revision, Dictionary<int, float> amounts) =>
+            EncodeFacts(w =>
+            {
+                w.Write(port); w.Write(revision); w.Write((ushort)amounts.Count);
+                var goods = new List<int>(amounts.Keys); goods.Sort();
+                foreach (int id in goods) { w.Write(id); w.Write(amounts[id]); }
+            });
+
+        private static string CargoShardKey(Guid request) =>
+            "cargo.v1.receipt." + request.ToByteArray()[0].ToString("x2", CultureInfo.InvariantCulture);
+        private static byte[] EncodeCargoReceipt(CargoTradeReceiptMsg receipt)
+        {
+            var w = new NetDataWriter(); receipt.Serialize(w); return w.CopyData();
+        }
+
+        private bool TryReadCargoReceipt(Guid actor, Guid request, out Guid quote, out CargoTradeReceiptMsg receipt)
+        {
+            quote = default; receipt = null;
+            if (!_db.Sidecars.TryGetValue(CargoShardKey(request), out var bytes)) return false;
+            using (var r = new BinaryReader(new MemoryStream(bytes, false)))
+            while (r.BaseStream.Position < r.BaseStream.Length)
+            {
+                Guid owner = new Guid(r.ReadBytes(16));
+                Guid token = new Guid(r.ReadBytes(16));
+                int len = r.ReadUInt16();
+                if (len < 48 || len > 1024 || len > r.BaseStream.Length - r.BaseStream.Position)
+                    throw new InvalidDataException("Invalid cargo receipt index.");
+                if (owner != actor) { r.BaseStream.Seek(len, SeekOrigin.Current); continue; }
+                var found = new CargoTradeReceiptMsg();
+                found.Deserialize(new NetDataReader(r.ReadBytes(len)));
+                if (found.RequestId != request || found.WorldEpoch != _db.WorldEpoch) continue;
+                quote = token; receipt = found; return true;
+            }
+            return false;
+        }
+
+        private void ApplyCargoCheckout(Guid actor, ulong op, Guid quote, Guid treasury, byte currency, int port,
+            int after, byte[] stock, List<ItemRecord> sold, List<ItemRecord> granted,
+            CargoTradeReceiptMsg receipt, byte[] receiptBody)
+        {
+            if (receipt.OperationId != op || receipt.WorldEpoch != _db.WorldEpoch)
+                throw new InvalidDataException("Cargo receipt does not match the world transaction.");
+            var wallet = treasury == Guid.Empty ? _db.Players[actor].Currencies : _db.Crews[treasury].Treasury;
+            string shard = CargoShardKey(receipt.RequestId);
+            _db.Sidecars.TryGetValue(shard, out var old);
+            if ((old?.Length ?? 0) + receiptBody.Length + 34 > CargoReceiptShardMaxBytes)
+                throw new InvalidDataException("Cargo receipt exceeds the durable shard limit.");
+            byte[] updated = EncodeFacts(w =>
+            {
+                if (old != null) w.Write(old);
+                w.Write(actor.ToByteArray()); w.Write(quote.ToByteArray());
+                w.Write((ushort)receiptBody.Length); w.Write(receiptBody);
+            });
+            wallet[currency] = after;
+            foreach (var item in sold) _db.Items[item.ItemId] = item;
+            foreach (var item in granted)
+            {
+                _db.Items[item.ItemId] = item;
+                if (_db.NextItemId <= item.ItemId) _db.NextItemId = item.ItemId + 1;
+            }
+            _db.Sidecars[CargoStockKey(port)] = stock;
+            _db.Sidecars[shard] = updated;
+            AdvanceOp(op);
+        }
+
+        private void ReplayCargoCheckout(BinaryReader r, WalRecord entry)
+        {
+            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || r.ReadByte() != CargoCheckoutFactsVersion)
+                throw new InvalidDataException("Unsupported cargo checkout WAL record.");
+            Guid quote = new Guid(r.ReadBytes(16)), treasury = new Guid(r.ReadBytes(16));
+            int after = r.ReadInt32(); byte currency = r.ReadByte(); int port = r.ReadInt32();
+            int requestLen = r.ReadUInt16();
+            if (requestLen < 23 || requestLen > 256) throw new InvalidDataException("Invalid cargo checkout intent.");
+            var intent = new CargoTradeQuoteRequestMsg(); intent.Deserialize(new NetDataReader(r.ReadBytes(requestLen)));
+            int stockLen = r.ReadInt32();
+            if (stockLen < 10 || stockLen > 4096) throw new InvalidDataException("Invalid cargo stock length.");
+            byte[] stock = r.ReadBytes(stockLen);
+            List<ItemRecord> ReadItems()
+            {
+                int count = r.ReadByte();
+                if (count > CargoTxWire.Limit) throw new InvalidDataException("Invalid cargo checkout item count.");
+                var items = new List<ItemRecord>(count);
+                for (int i = 0; i < count; i++) items.Add(WorldDatabase.ReadItem(r, 7));
+                return items;
+            }
+            var sold = ReadItems(); var granted = ReadItems();
+            var receipt = new CargoTradeReceiptMsg(); receipt.Deserialize(new NetDataReader(entry.Receipt));
+            if (r.BaseStream.Position != r.BaseStream.Length || quote == Guid.Empty ||
+                intent.RequestId != entry.ClientRequestGuid || receipt.RequestId != entry.ClientRequestGuid ||
+                receipt.Code != CargoTxCode.Ok || port != intent.PortId || currency != intent.Currency || currency > 3 ||
+                stock.Length != stockLen || sold.Count != receipt.SoldIds.Length || granted.Count != receipt.GrantedIds.Length)
+                throw new InvalidDataException("Invalid cargo checkout record.");
+            for (int i = 0; i < sold.Count; i++)
+                if (sold[i].ItemId != receipt.SoldIds[i] || sold[i].Placement != ItemPlacementKind.Tombstone)
+                    throw new InvalidDataException("Invalid sold cargo record.");
+            for (int i = 0; i < granted.Count; i++)
+                if (granted[i].ItemId != receipt.GrantedIds[i] || granted[i].Placement != ItemPlacementKind.WorldShore)
+                    throw new InvalidDataException("Invalid granted cargo record.");
+            ApplyCargoCheckout(entry.PlayerId, entry.OperationId, quote, treasury, currency, port,
+                after, stock, sold, granted, receipt, entry.Receipt);
+        }
+    }
+}

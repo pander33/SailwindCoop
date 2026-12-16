@@ -1,0 +1,141 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using HarmonyLib;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+
+namespace SailwindCoop.Sync
+{
+    // Adapter for the installed game's native trade book. Capture only the player's
+    // current selection. Never simulate a purchase, destroy cargo or change balances.
+    internal static class AuthoritativeCargoTradePatches
+    {
+        private static FieldInfo _market, _currency, _warehouseGoods;
+        private static MethodInfo _validGood, _buyPrice, _sellPrice;
+        internal static bool Installed { get; private set; }
+
+        internal static void Install(Harmony harmony)
+        {
+            _market = AccessTools.DeclaredField(typeof(EconomyUI), "currentIsland");
+            _currency = AccessTools.DeclaredField(typeof(EconomyUI), "currentPlayerCurrency");
+            _warehouseGoods = AccessTools.DeclaredField(typeof(IslandMarketWarehouseArea), "goodsInArea");
+            _validGood = AccessTools.DeclaredMethod(typeof(IslandMarketWarehouseArea), "IsGoodValid", new[] { typeof(Good) });
+            var indices = new[] { typeof(int), typeof(int) };
+            _buyPrice = AccessTools.DeclaredMethod(typeof(EconomyUI), "GetBuyPrice", indices);
+            _sellPrice = AccessTools.DeclaredMethod(typeof(EconomyUI), "GetSellPrice", indices);
+            if (_market == null || _currency == null || _warehouseGoods == null ||
+                _validGood == null || _buyPrice == null || _sellPrice == null)
+                throw new MissingMemberException("Native cargo trade selection");
+            Patch(harmony, nameof(EconomyUI.BuyGood), nameof(BeforeBuy));
+            Patch(harmony, nameof(EconomyUI.SellGood), nameof(BeforeSell));
+            Installed = true;
+        }
+
+        private static void Patch(Harmony harmony, string method, string prefix) =>
+            harmony.Patch(AccessTools.DeclaredMethod(typeof(EconomyUI), method, Type.EmptyTypes),
+                prefix: new HarmonyMethod(typeof(AuthoritativeCargoTradePatches), prefix) { priority = Priority.First });
+
+        internal static bool RequiresAuthoritativeCargo
+        {
+            get
+            {
+                var coop = CoopBehaviour.Instance;
+                return coop != null && coop.IsDedicatedWorldContext &&
+                    (!coop.IsDedicatedPlaying || coop.Dedicated?.SupportsAuthoritativeCargoTrade == true);
+            }
+        }
+
+        private static bool BeforeBuy(EconomyUI __instance) => BeforeTrade(__instance, true);
+        private static bool BeforeSell(EconomyUI __instance) => BeforeTrade(__instance, false);
+
+        private static bool BeforeTrade(EconomyUI ui, bool buy)
+        {
+            var coop = CoopBehaviour.Instance;
+            if (coop == null || !coop.IsDedicatedWorldContext) return true; // Classic and solo are unchanged.
+            if (!coop.IsDedicatedPlaying)
+            {
+                Notify("Waiting for the server trading session to sync.");
+                return false;
+            }
+            if (!RequiresAuthoritativeCargo) return true; // Legacy server has not negotiated the feature.
+            if (EconomyOverhaulCompat.Present)
+            {
+                Notify("This server's cargo trading requires the vanilla economy.");
+                return false;
+            }
+            try { coop.Dedicated.CargoTrade.Select(ui, buy); }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Cargo trade] Could not read the vanilla selection: " + e.Message);
+                Notify("This cargo selection is not available for server trading.");
+            }
+            return false;
+        }
+
+        internal static bool TryRead(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
+            out int displayedPrice, out string error)
+        {
+            request = null;
+            displayedPrice = 0;
+            error = "This cargo selection is not available for server trading.";
+            if (ui == null || !ui.uiActive) return false;
+            var market = _market.GetValue(ui) as IslandMarket;
+            if (market == null) return false;
+            int local = market.GetPortRegion();
+            int currency = Convert.ToInt32(_currency.GetValue(ui));
+            if (local < 0 || local > 2 || currency != local)
+            {
+                error = "Select the port's local currency for server trading.";
+                return false;
+            }
+
+            int good = ui.currentSelectedGood;
+            int port = market.GetPortIndex();
+            if (port < 0 || good <= 0 || market.currentSupply == null || good >= market.currentSupply.Length ||
+                PrefabsDirectory.instance == null || PrefabsDirectory.instance.GetGood(good) == null)
+                return false;
+
+            var input = new CargoTradeQuoteRequestMsg { PortId = port, Currency = (byte)local };
+            if (buy)
+            {
+                input.Buys = new[] { new CargoBuyLine { Good = good, Quantity = 1 } };
+            }
+            else
+            {
+                var warehouse = market.GetWarehouseArea();
+                if (warehouse == null || !(_warehouseGoods.GetValue(warehouse) is List<Good> candidates)) return false;
+                foreach (var offered in candidates)
+                {
+                    if (offered == null) continue;
+                    var save = offered.GetComponent<SaveablePrefab>();
+                    if (save == null || PrefabsDirectory.ItemToGoodIndex(save.prefabIndex) != good ||
+                        !((bool)_validGood.Invoke(warehouse, new object[] { offered }))) continue;
+                    var item = offered.GetComponent<ShipItem>();
+                    if (item == null || !item.sold || offered.GetMissionIndex() != -1) continue;
+                    if (ItemSync.Instance == null || !ItemSync.Instance.TryGetAuthoritativeCargoIdentity(item, out uint id, out uint rev))
+                    {
+                        error = "Waiting for this cargo to sync before selling.";
+                        return false;
+                    }
+                    input.Sales = new[] { new CargoSellLine { ItemId = id, Revision = rev } };
+                    break;
+                }
+                if (input.Sales.Length == 0)
+                {
+                    error = "No eligible full cargo is in the warehouse.";
+                    return false;
+                }
+            }
+
+            // This is the exact read-only price the vanilla UI displays, including local conversion rounding.
+            int price = (int)(buy ? _buyPrice : _sellPrice).Invoke(ui, new object[] { port, good });
+            if (price < 0) return false;
+            displayedPrice = buy ? price : -price;
+            request = input;
+            return true;
+        }
+
+        internal static void Notify(string msg) => NotificationUi.instance?.ShowNotification(msg);
+    }
+}

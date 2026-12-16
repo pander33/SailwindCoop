@@ -28,6 +28,21 @@ namespace SailwindCoop.Sync
             return stableSec >= 0.75f;
         }
 
+        internal static uint VisualLayoutFingerprint(float[] wavelengths, float[] angles, int count)
+        {
+            if (count <= 0 || wavelengths == null || angles == null ||
+                wavelengths.Length < count || angles.Length < count) return 0u;
+            uint h = unchecked((2166136261u ^ (uint)count) * 16777619u);
+            for (int i = 0; i < count; i++)
+            {
+                float w = wavelengths[i], a = angles[i];
+                if (!(w > 0f && w <= 100000f) || !(Math.Abs(a) <= 1440f)) return 0u;
+                h = unchecked((h ^ (uint)(int)Math.Round(w * 10000d)) * 16777619u);
+                h = unchecked((h ^ (uint)(int)Math.Round(a * 10000d)) * 16777619u);
+            }
+            return h == 0u ? 1u : h;
+        }
+
         public static float RepeatPositive(float value, float length)
         {
             if (length <= 0f) return 0f;

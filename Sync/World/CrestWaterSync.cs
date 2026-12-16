@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using SailwindCoop.Net;
 using Crest;
 using UnityEngine;
 
@@ -495,6 +496,47 @@ namespace SailwindCoop.Sync
             var inertia = GetInertiaWaves(updater);
             if (inertia == null || inertia.Length < 2) return null;
             return new[] { wind, inertia[0], inertia[1] };
+        }
+
+        internal CrestPrewarmVisualMsg CaptureVisualPrewarm(IAuthorityContext authority, uint leader, long tick)
+        {
+            if (authority == null || !authority.HasBubbleAssignment || leader == 0u || tick <= 0 ||
+                !GameState.playing || GameState.currentlyLoading || GameState.waitingForShift || CoordSpace.ShiftingThisFrame)
+                return null;
+            var ocean = OceanRenderer.Instance;
+            var origin = FloatingOriginManager.instance;
+            var source = TryGetWaveSets();
+            if (ocean == null || origin == null || source == null || source.Length != CrestPrewarmVisualMsg.SetCount)
+                return null;
+            Vector3 offset = origin.outCurrentOffset;
+            float time = ocean.CurrentTime;
+            if (!(time >= 0f && time <= 100000000f && Mathf.Abs(offset.x) < 10000000f && Mathf.Abs(offset.z) < 10000000f))
+                return null;
+            var sets = new CrestPrewarmVisualMsg.Set[source.Length];
+            for (int i = 0; i < source.Length; i++)
+            {
+                var set = source[i];
+                if (set == null || set._phases == null || set._phases.Length == 0 ||
+                    set._phases.Length > CrestPrewarmVisualMsg.MaxPhasesPerSet) return null;
+                sets[i] = new CrestPrewarmVisualMsg.Set
+                {
+                    Layout = CrestPhaseMath.VisualLayoutFingerprint(set._wavelengths, set._angleDegs, set._phases.Length),
+                    Direction = set._windDirectionAngle,
+                    Weight = set._weight,
+                    Active = set.isActiveAndEnabled,
+                    Phases = (float[])set._phases.Clone(),
+                };
+                if (!CrestPrewarmVisualMsg.ValidSet(sets[i])) return null;
+            }
+            var coop = Runtime.CoopBehaviour.Instance;
+            float rate = coop != null && coop.HostPause != null && coop.HostPause.Frozen ? 0f : Time.timeScale;
+            if (!(rate >= 0f && rate <= 2000f)) return null;
+            return new CrestPrewarmVisualMsg
+            {
+                SourceBubble = authority.ActiveBubbleId, SourceEpoch = authority.ActiveBubbleEpoch,
+                SourceLeader = leader, ServerTick = tick, OriginX = offset.x, OriginZ = offset.z,
+                OceanTime = time, Rate = rate, Sets = sets,
+            };
         }
 
         internal ShapeGerstnerBatched[] TryGetWaveSets()

@@ -19,7 +19,8 @@ namespace SailwindCoop.Sync
         private Guid _dedicatedTradePlayerId;
         private int _dedicatedTradeSlot = -1;
 
-        private bool CanSendTradeSales => IsClientSession && TradeProfileReady() &&
+        private bool CanSendTradeSales => !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo &&
+            IsClientSession && TradeProfileReady() &&
             _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
             (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
 

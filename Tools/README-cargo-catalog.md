@@ -1,0 +1,22 @@
+# Exporting the Dedicated Cargo V1 market catalog
+
+Cargo V1 uses a server-owned catalog. Export it on a machine that has a legitimate Steam install of Sailwind; the dedicated server itself does not need the game or Python.
+
+Supported input: **Sailwind 1.0.2**, Steam app 1764530 build **27229928**. Use Python 3.11+ with **UnityPy 1.25.4** in an isolated environment. The exporter checks the SHA-256 of every source it reads against this build. It never runs the game and does not read player saves, credentials, or client-reported markets.
+
+From the SailwindCoop repository:
+
+```powershell
+py .\Tools\export-vanilla-cargo-catalog.py --game-dir "D:\SteamLibrary\steamapps\common\Sailwind" --output "$env:TEMP\cargo-market-v1.json"
+Get-FileHash "$env:TEMP\cargo-market-v1.json" -Algorithm SHA256
+```
+
+Choose a new output file in an existing folder outside the game install. The exporter refuses to overwrite an existing file or to read a changed asset build. Copy the generated catalog, not the Unity assets or managed assembly, to the Dedicated server's world directory as `cargo-market-v1.json`, before intentionally enabling Cargo V1. Keep the sum with the deployment backup. Never replace the catalog of a running world with one exported from a different game build. Follow the main Dedicated guide for activation and migration.
+
+## Content and limits
+
+- All 32 market IDs tie to the vanilla port registry. Position, actual spawn, rotation and the warehouse trigger come from the installed scene and the transform chain. Their X/Z positions agreed with this repository's independently surveyed port data to within 0.06 m.
+- The 62 payable goods use native Good IDs and verified SaveablePrefab indices. The missing good slot 45 and the zero-price good 51 are excluded from this payable lane. Buyability incorporates the port restrictions; the server must still apply the current supply threshold. Serialized thresholds can be negative.
+- Supply coefficients, local currency defaults, formulas' constants, and prefab health/amount are initial inputs, **not** a snapshot of a live world's prices, wallets, or stock. No market should reseed over an existing committed state after restart.
+- For a vanilla purchase, quote the current supply and then decrease supply by one. For a sale, quote at current supply plus one before increasing supply. Both apply the local currency rate even with no exchange fee.
+- Exporting proves neither the live Unity UI behavior nor full economy parity for mods or daily economy. This is the data source for the explicitly supported Dedicated path.

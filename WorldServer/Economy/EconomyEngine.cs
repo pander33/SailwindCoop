@@ -160,6 +160,9 @@ namespace SailwindCoop.WorldServer
                 using (var br = new BinaryReader(ms, Encoding.UTF8, true))
                 {
                     byte tag = br.ReadByte();
+                    bool strictTransferReplay = WalTx?.StrictTransferReplay == true;
+                    if (record.OpKind == (ushort)WalOpKind.CargoCheckout && tag != CargoCheckoutWalTag)
+                        throw new InvalidDataException("Invalid cargo checkout WAL tag.");
                     if (record.OpKind == (ushort)WalOpKind.ModConsumable && tag != ConsumableWalTag)
                         throw new InvalidDataException("Invalid consumable WAL tag.");
                     if (record.OpKind == (ushort)WalOpKind.DiceEscrow && tag != DiceEscrowWalTag && tag != LegacyDiceEscrowWalTag)
@@ -302,6 +305,11 @@ namespace SailwindCoop.WorldServer
                             ReplayCrewMutation(br, ms, record.OperationId);
                             break;
                         }
+                        case CargoCheckoutWalTag:
+                        {
+                            ReplayCargoCheckout(br, record);
+                            break;
+                        }
                         case ConsumableWalTag:
                         {
                             ReplayConsumable(br, record);
@@ -318,7 +326,13 @@ namespace SailwindCoop.WorldServer
                             ReplayCrewMissionMutation(br, record.OperationId);
                             break;
                         }
+                        default:
+                            if (strictTransferReplay)
+                                throw new InvalidDataException("A world operation uses an unsupported facts format.");
+                            break;
                     }
+                    if (strictTransferReplay && ms.Position != ms.Length)
+                        throw new InvalidDataException("A world operation contains unconsumed facts.");
                 }
                 }
                 finally

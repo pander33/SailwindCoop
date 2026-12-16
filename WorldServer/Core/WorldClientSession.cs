@@ -53,6 +53,8 @@ namespace SailwindCoop.WorldServer
         public long JoinedPlayingAtMs;
         public long SpawnChoiceStartedMs;
         public bool SupportsInteractiveSpawn;
+        public bool SupportsHorizonVisual;
+        public bool SupportsCrestVisual;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
         public ushort PendingTeleportTargetBoatIndex;

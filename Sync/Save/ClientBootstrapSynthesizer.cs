@@ -1278,7 +1278,7 @@ namespace SailwindCoop.Sync
             container.marketsSupply = supply;
         }
 
-        private static byte[] SerializeContainer(SaveContainer container)
+        internal static byte[] SerializeContainer(SaveContainer container)
         {
             using (var ms = new MemoryStream(4096))
             {

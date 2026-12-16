@@ -165,6 +165,8 @@ namespace SailwindCoop
         // Debug.
         public readonly ConfigEntry<bool> EnableLogging;
         public readonly ConfigEntry<bool> EnableDebugPanel;
+        public readonly ConfigEntry<bool> RenderOnlyHorizon;
+        public readonly ConfigEntry<bool> CrestExtendedPrewarm;
         public readonly ConfigEntry<KeyCode> MenuKey;
         public readonly ConfigEntry<KeyCode> EmoteKey;
         public readonly ConfigEntry<bool> EmoteHintShown;
@@ -259,6 +261,8 @@ namespace SailwindCoop
             LastJoinPlayerName = c.Bind("Join", "LastPlayerName", "", "Steam display name of the last successfully joined Steam host, shown on the Join again button.");
             EnableLogging = c.Bind("Debug", "EnableLogging", false, "Write this mod's diagnostics to BepInEx/LogOutput.log. Off by default: a normal session stays silent and costs no disk I/O. Hard errors are still written even when this is off, but only a handful of lines - just enough to show that something broke. Toggle in-game from the co-op menu (F8 -> Logging); turn it on BEFORE reproducing a problem, otherwise the log will contain nothing useful about the mod.");
             EnableDebugPanel = c.Bind("Debug", "EnableDebugPanel", false, "Opt in to the developer panel in your own world or as a dedicated server operator.");
+            RenderOnlyHorizon = c.Bind("Visuals", "RenderOnlyHorizon", false, "Experimental Dedicated horizon silhouettes without gameplay hulls or physics. Requires restarting Sailwind after changing.");
+            CrestExtendedPrewarm = c.Bind("Visuals", "CrestExtendedPrewarm", false, "Experimental Dedicated multiset wave prewarm. Enabled only among compatible participating crews. Reconnect after changing.");
             MenuKey = c.Bind("UI", "MenuKey", KeyCode.F8, "Show/hide the co-op menu.");
             EmoteKey = c.Bind("UI", "EmoteKey", KeyCode.G, "Hold to open the emote wheel, move the mouse to a gesture and release. Works only in a co-op session. Change it if the key is bound to something else in the game.");
             SharedWallet = c.Bind("Economy", "SharedWallet", false, "Host: the whole crew uses the host's money. Every purchase, sale and reward of any player changes the host's wallet, and everyone sees the same balance. Guests' own money stays in their profiles and comes back when they leave or when this is turned off. Off: every player has a personal wallet and mission rewards are divided equally. Toggle it in the co-op menu (F8) while hosting.");

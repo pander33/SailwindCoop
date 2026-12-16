@@ -118,6 +118,9 @@ namespace SailwindCoop.Net
         AllowSleepFastForward = 1u << 1,
         ReadOnlyAccess = 1u << 2,
         TradeBookQuotes = 1u << 3,
+        HorizonVisual = 1u << 5,
+        CrestVisualPrewarm = 1u << 6,
+        AuthoritativeCargoTrade = 1u << 4,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -127,6 +130,9 @@ namespace SailwindCoop.Net
         public const int MaxSteamTicketBytes = 2048;
         public const int MaxClientModApis = 64;
         public const byte ModeFlagModCheck = 0x02;
+        public const byte ModeFlagHorizonVisual = 0x08;
+        public const byte ModeFlagCrestVisual = 0x10;
+        public const byte ModeFlagCargoTrade = 0x04;
 
         public int ProtocolVersion;
         public byte RequestedMode;

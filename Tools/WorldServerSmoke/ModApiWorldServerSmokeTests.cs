@@ -87,7 +87,7 @@ internal static partial class Program
         string name,
         ModRegistrationRecord[] clientModApis,
         out bool rejected,
-        ModCapabilityEntry[] capabilities = null)
+        ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "")
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -105,9 +105,10 @@ internal static partial class Program
         SendModWireMsg(host, sid, new HelloExtMsg
         {
             ProtocolVersion = Protocol.Version,
-            RequestedMode = 1,
+            RequestedMode = (byte)(1 | extraMode),
             WorldId = host.Config.WorldId,
             PlayerName = name,
+            GameBuild = gameVersion,
             IdentityPubKey = id.PublicKey,
             AuthSignature = sig,
             CachedTemplateSha256 = host.Checkpoints.TemplateSha256,

@@ -99,6 +99,11 @@ namespace SailwindCoop.Sync
             {
                 var items = ItemSync.Instance;
                 if (!_salesReady || InteractionContext.Suppressed || CargoTradeCapture.Active) return true;
+                if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
+                {
+                    __result = false;
+                    return false;
+                }
                 var net = CoopBehaviour.Instance?.Net;
                 if (SessionGateway.IsHostOrBubbleLeader(net))
                 {

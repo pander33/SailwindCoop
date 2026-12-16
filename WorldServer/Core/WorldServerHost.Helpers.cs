@@ -35,6 +35,8 @@ namespace SailwindCoop.WorldServer
             public uint WaveTargetLeaderNetId;
             public bool WaveHasCycle;
             public int WavePhaseCount;
+            public uint VisualSource, VisualSourceEpoch, VisualDestinationEpoch;
+            public long VisualTick;
         }
 
         private const float MaxTelemetryWindMps = 250f;

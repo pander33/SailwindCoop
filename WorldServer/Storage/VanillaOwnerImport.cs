@@ -11,27 +11,33 @@ namespace SailwindCoop.WorldServer
     internal static class VanillaOwnerImport
     {
         private const string Key = "vanilla_owner";
-        private const byte Version = 2;
+        private const byte LegacyVersion = 2;
+        private const byte PrivateWalletVersion = 3;
 
         private sealed class Pending
         {
             public PlayerRecord Profile;
             public bool RestoreProfile;
+            public bool PrivateWallet;
+            public Guid PendingAssetCrewId;
             public readonly List<MissionEntry> Journal = new List<MissionEntry>(5);
         }
 
         internal static bool HasPending(WorldDatabase db) => db.Sidecars.ContainsKey(Key);
 
-        internal static void Capture(WorldDatabase db, PlayerRecord imported, IReadOnlyList<MissionEntry> missions)
-            => Store(db, imported, restoreProfile: true, missions);
+        internal static void Capture(WorldDatabase db, PlayerRecord imported, IReadOnlyList<MissionEntry> missions,
+            bool privateWallet = false, Guid pendingAssetCrewId = default)
+            => Store(db, imported, restoreProfile: true, missions, privateWallet, pendingAssetCrewId);
 
-        private static void Store(WorldDatabase db, PlayerRecord imported, bool restoreProfile, IReadOnlyList<MissionEntry> missions)
+        private static void Store(WorldDatabase db, PlayerRecord imported, bool restoreProfile,
+            IReadOnlyList<MissionEntry> missions, bool privateWallet, Guid pendingAssetCrewId)
         {
             using (var stream = new MemoryStream(512))
             using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
             {
-                writer.Write(Version);
+                writer.Write(privateWallet ? PrivateWalletVersion : LegacyVersion);
                 writer.Write(restoreProfile);
+                if (privateWallet) writer.Write(pendingAssetCrewId.ToByteArray());
                 WorldDatabase.WritePlayer(writer, imported, version: 5);
                 int count = Math.Min(5, missions?.Count ?? 0);
                 writer.Write((byte)count);
@@ -53,8 +59,13 @@ namespace SailwindCoop.WorldServer
                 using (var reader = new BinaryReader(stream, Encoding.UTF8, true))
                 {
                     byte version = reader.ReadByte();
-                    if (version != 1 && version != Version) return null;
-                    var pending = new Pending { RestoreProfile = version == 1 || reader.ReadBoolean() };
+                    if (version != 1 && version != LegacyVersion && version != PrivateWalletVersion) return null;
+                    var pending = new Pending
+                    {
+                        RestoreProfile = version == 1 || reader.ReadBoolean(),
+                        PrivateWallet = version == PrivateWalletVersion,
+                    };
+                    if (pending.PrivateWallet) pending.PendingAssetCrewId = new Guid(reader.ReadBytes(16));
                     pending.Profile = WorldDatabase.ReadPlayer(reader, version: 5);
                     if (pending.Profile.PlayerId != Guid.Empty && pending.Profile.PlayerId != owner.PlayerId)
                         return null;
@@ -94,7 +105,8 @@ namespace SailwindCoop.WorldServer
         {
             Pending pending = Read(db, owner, crew);
             if (pending == null) return false;
-            if (pending.RestoreProfile) return true;
+            if (pending.RestoreProfile || pending.PendingAssetCrewId != Guid.Empty || (pending.PrivateWallet &&
+                CanRestoreWallet(pending.Profile.Currencies, PrivateWallet(owner, crew)))) return true;
             if (CanRestoreJournal(owner, crew))
             {
                 foreach (MissionEntry mission in pending.Journal)
@@ -136,6 +148,9 @@ namespace SailwindCoop.WorldServer
                     Array.Clear(db.ImportedPlayerReputation, 0, db.ImportedPlayerReputation.Length);
                 db.PersistSpawnSidecar();
             }
+            if (pending.PendingAssetCrewId != Guid.Empty)
+                ReleaseAssets(db, owner, crew, pending.PendingAssetCrewId);
+            bool retainedBalance = pending.PrivateWallet && ApplyPrivateWallet(imported.Currencies, PrivateWallet(owner, crew));
             imported.PlayerId = owner.PlayerId;
             var unresolved = new List<MissionEntry>(5);
             bool canRestoreJournal = CanRestoreJournal(owner, crew);
@@ -168,10 +183,69 @@ namespace SailwindCoop.WorldServer
                 owner.BeltItemIds[slot] = imported.BeltItemIds[slot];
                 imported.BeltItemIds[slot] = 0;
             }
-            if (unresolved.Count != 0 || retainedBelt)
-                Store(db, imported, restoreProfile: false, unresolved);
+            if (unresolved.Count != 0 || retainedBelt || retainedBalance)
+                Store(db, imported, restoreProfile: false, unresolved, pending.PrivateWallet, Guid.Empty);
             else
                 db.Sidecars.Remove(Key);
+        }
+
+        private static void ReleaseAssets(WorldDatabase db, PlayerRecord owner, CrewRecord crew, Guid escrowId)
+        {
+            if (escrowId == crew.CrewId ||
+                !db.Crews.TryGetValue(escrowId, out var escrow) || escrow.MemberPlayerIds.Count != 0 ||
+                escrow.LeaderPlayerId != Guid.Empty || escrow.IsGlobalSingleCrew)
+                return;
+            foreach (VesselRecord vessel in db.Vessels.Values)
+            {
+                if (vessel == null || vessel.OwnerCrewId != escrowId || vessel.OriginalOwnerPlayerId != escrowId)
+                    continue;
+                vessel.OwnerCrewId = crew.CrewId;
+                vessel.OriginalOwnerPlayerId = owner.PlayerId;
+                vessel.PrivateControls = false;
+                if (!crew.OwnedVesselIds.Contains(vessel.VesselId)) crew.OwnedVesselIds.Add(vessel.VesselId);
+            }
+            bool housesChanged = false;
+            foreach (ushort house in new List<ushort>(db.OwnedHouses.Keys))
+            {
+                if (db.OwnedHouses[house] != escrowId) continue;
+                db.OwnedHouses[house] = crew.CrewId;
+                db.OwnedHouseOriginalBuyers[house] = owner.PlayerId;
+                housesChanged = true;
+            }
+            if (housesChanged) db.PersistHousesSidecar();
+            db.Crews.Remove(escrowId);
+        }
+
+        private static int[] PrivateWallet(PlayerRecord owner, CrewRecord crew)
+            => crew.UseSharedTreasury &&
+               (crew.IsGlobalSingleCrew || crew.IsExplicitTeam || crew.MemberPlayerIds.Count > 1)
+                ? owner.PersonalReserve // Never credit or debit the team's active balance.
+                : owner.Currencies;
+
+        private static bool CanRestoreWallet(int[] pending, int[] wallet)
+        {
+            if (wallet == null) return false;
+            for (int i = 0; i < Math.Min(pending.Length, wallet.Length); i++)
+                if ((pending[i] > 0 && wallet[i] < int.MaxValue) ||
+                    (pending[i] < 0 && wallet[i] > int.MinValue))
+                    return true;
+            return false;
+        }
+
+        private static bool ApplyPrivateWallet(int[] pending, int[] wallet)
+        {
+            bool remaining = false;
+            for (int i = 0; i < pending.Length; i++)
+            {
+                if (wallet != null && i < wallet.Length)
+                {
+                    long next = Math.Max((long)int.MinValue, Math.Min((long)int.MaxValue, (long)wallet[i] + pending[i]));
+                    pending[i] = (int)(pending[i] - (next - wallet[i]));
+                    wallet[i] = (int)next;
+                }
+                remaining |= pending[i] != 0;
+            }
+            return remaining;
         }
 
         internal static float FiniteOr(float value, float fallback)

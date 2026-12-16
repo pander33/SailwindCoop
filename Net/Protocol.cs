@@ -328,6 +328,11 @@ namespace SailwindCoop.Net
                 case MsgType.SeaLife: return new SeaLifeMsg();
                 case MsgType.EconomicEventsState: return new EconomicEventsStateMsg();
                 case MsgType.TradePurchase: return new TradePurchaseMsg();
+                case MsgType.CargoTradeQuoteRequest: return new CargoTradeQuoteRequestMsg();
+                case MsgType.CargoTradeQuote: return new CargoTradeQuoteMsg();
+                case MsgType.CargoTradeCommit: return new CargoTradeCommitMsg();
+                case MsgType.CargoTradeStatus: return new CargoTradeStatusMsg();
+                case MsgType.CargoTradeReceipt: return new CargoTradeReceiptMsg();
                 case MsgType.PlayerSound: return new PlayerSoundMsg();
                 case MsgType.SailPaint: return new SailPaintMsg();
                 case MsgType.ShopTaken: return new ShopTakenMsg();
@@ -376,6 +381,8 @@ namespace SailwindCoop.Net
                 case MsgType.CatchUpAck: return new CatchUpAckMsg();
                 case MsgType.BubbleAssign: return new BubbleAssignMsg();
                 case MsgType.FarBoatState: return new FarBoatStateMsg();
+                case MsgType.FarBoatVisual: return new FarBoatVisualMsg();
+                case MsgType.CrestPrewarmVisual: return new CrestPrewarmVisualMsg();
                 case MsgType.BubblePrewarm: return new BubblePrewarmMsg();
                 case MsgType.VesselHandoverFreeze: return new VesselHandoverFreezeMsg();
                 case MsgType.VesselHandoverSnapshot: return new VesselHandoverSnapshotMsg();
@@ -496,6 +503,8 @@ namespace SailwindCoop.Net
                 case MsgType.JoinBootstrapChunk:
                 case MsgType.JoinBootstrapEnd:
                 case MsgType.FarBoatState:
+                case MsgType.FarBoatVisual:
+                case MsgType.CrestPrewarmVisual:
                 case MsgType.BubbleCheckpoint:
                 case MsgType.ModStateDelta:
                 case MsgType.ModStateBaseline:

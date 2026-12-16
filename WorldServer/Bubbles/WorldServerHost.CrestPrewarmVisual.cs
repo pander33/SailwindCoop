@@ -1,0 +1,80 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private sealed class CrestSample
+        {
+            public long Arrived;
+            public CrestPrewarmVisualMsg Frame;
+        }
+
+        private readonly Dictionary<uint, CrestSample> _crestVisualSamples = new Dictionary<uint, CrestSample>();
+        private readonly List<uint> _staleCrestSampleKeys = new List<uint>();
+        private const long CrestSampleAgeMs = 3500;
+
+        private void ObserveCrestVisual(WorldClientSession session, ArraySegment<byte> payload)
+        {
+            if (session.Stage != PeerJoinStage.Playing || !session.SupportsCrestVisual ||
+                !session.Routing.IsBubbleLeader || payload.Array == null ||
+                !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble bubble) ||
+                bubble.LeaderNetId != session.NetId) return;
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            if (!(Protocol.ReadBody(MsgType.CrestPrewarmVisual, reader) is CrestPrewarmVisualMsg frame) ||
+                frame.ReceiverBubble != 0u || frame.SourceBubble != bubble.BubbleId ||
+                frame.SourceEpoch != bubble.BubbleEpoch || frame.SourceLeader != session.NetId) return;
+            long nowMs = CurrentLogicMs();
+            if (_crestVisualSamples.TryGetValue(bubble.BubbleId, out CrestSample prior) &&
+                prior.Frame.SourceEpoch == frame.SourceEpoch && prior.Frame.SourceLeader == frame.SourceLeader &&
+                (prior.Frame.ServerTick >= frame.ServerTick || nowMs - prior.Arrived < 500)) return;
+            _crestVisualSamples[bubble.BubbleId] = new CrestSample { Arrived = nowMs, Frame = frame };
+        }
+
+        private void PruneCrestVisual(long nowMs)
+        {
+            _staleCrestSampleKeys.Clear();
+            foreach (var kv in _crestVisualSamples)
+                if (nowMs - kv.Value.Arrived > CrestSampleAgeMs ||
+                    !Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble bubble) ||
+                    kv.Value.Frame.SourceEpoch != bubble.BubbleEpoch || kv.Value.Frame.SourceLeader != bubble.LeaderNetId)
+                    _staleCrestSampleKeys.Add(kv.Key);
+            for (int i = 0; i < _staleCrestSampleKeys.Count; i++) _crestVisualSamples.Remove(_staleCrestSampleKeys[i]);
+            _staleCrestSampleKeys.Clear();
+        }
+
+        private bool AllMembersSupportCrest(ActiveBubble bubble)
+        {
+            if (bubble == null || bubble.MemberNetIds.Count == 0) return false;
+            foreach (uint netId in bubble.MemberNetIds)
+                if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) ||
+                    peer.Stage != PeerJoinStage.Playing || !peer.SupportsCrestVisual)
+                    return false;
+            return true;
+        }
+
+        private void SendCrestVisualIfCompatible(WorldClientSession receiver, ActiveBubble dst, uint srcId, long nowMs,
+            PeerPrewarmState state)
+        {
+            if (!receiver.SupportsCrestVisual || receiver.NetId != dst.LeaderNetId ||
+                !_crestVisualSamples.TryGetValue(srcId, out CrestSample sample) ||
+                nowMs - sample.Arrived > CrestSampleAgeMs ||
+                !Clusterer.CurrentBubbles.TryGetValue(srcId, out ActiveBubble src) ||
+                sample.Frame.SourceEpoch != src.BubbleEpoch || sample.Frame.SourceLeader != src.LeaderNetId ||
+                !AllMembersSupportCrest(src) || !AllMembersSupportCrest(dst)) return;
+
+            if (state.VisualSource == srcId && state.VisualSourceEpoch == src.BubbleEpoch &&
+                state.VisualDestinationEpoch == dst.BubbleEpoch && state.VisualTick == sample.Frame.ServerTick) return;
+            state.VisualSource = srcId;
+            state.VisualSourceEpoch = src.BubbleEpoch;
+            state.VisualDestinationEpoch = dst.BubbleEpoch;
+            state.VisualTick = sample.Frame.ServerTick;
+            _transport.SendToPeer(receiver.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                sample.Frame.ForReceiver(dst.BubbleId, dst.BubbleEpoch));
+        }
+    }
+}

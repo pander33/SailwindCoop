@@ -509,6 +509,8 @@ namespace SailwindCoop.WorldServer
         public bool PinFirstClientMods;
         /// <summary>Startup-only opt-in for adding the exact Signal Flares consumables catalog to a pinned world.</summary>
         public bool AddSignalFlaresConsumablesToWorld;
+        public bool AuthoritativeCargoTrade;
+        public bool AllowCargoMarketReseed;
 #if !THUNDERSTORE
         public bool ShareMods = true;
         public string ClientModsDirectory = "";
@@ -626,6 +628,8 @@ namespace SailwindCoop.WorldServer
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
+            if (AuthoritativeCargoTrade) dict["AuthoritativeCargoTrade"] = true;
+            if (AllowCargoMarketReseed) dict["AllowCargoMarketReseed"] = true;
 #if !THUNDERSTORE
             if (ShareMods != defaults.ShareMods) dict["ShareMods"] = ShareMods;
             if (!string.IsNullOrWhiteSpace(ClientModsDirectory)) dict["ClientModsDirectory"] = ClientModsDirectory.Trim();
@@ -740,6 +744,8 @@ namespace SailwindCoop.WorldServer
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
+            cfg.AuthoritativeCargoTrade = SimpleJson.GetBool(map, "AuthoritativeCargoTrade", false);
+            cfg.AllowCargoMarketReseed = SimpleJson.GetBool(map, "AllowCargoMarketReseed", false);
 #if !THUNDERSTORE
             cfg.ShareMods = SimpleJson.GetBool(map, "ShareMods", cfg.ShareMods);
             cfg.ClientModsDirectory = (SimpleJson.GetString(map, "ClientModsDirectory", cfg.ClientModsDirectory) ?? "").Trim();

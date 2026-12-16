@@ -16,11 +16,32 @@ namespace SailwindCoop.Runtime
         public WaveSlewerDedicatedModule(DedicatedClientSession session) => _session = session;
         public override string ModuleId => "core.wave_slewer";
 
+        private float _nextCrestSample;
+        public override void RegisterPackets(DedicatedPacketRouter router)
+        {
+            router.Register(MsgType.CrestPrewarmVisual, (msg, _) =>
+            {
+                if (_session.SupportsCrestVisual && _session.State == DedicatedClientState.Playing)
+                    _session.WaveSlewer.AddVisualTarget((CrestPrewarmVisualMsg)msg, _session.AuthorityInternal);
+            });
+        }
+
         public override void OnFrameTick(float dt)
-            => _session.WaveSlewer.Tick(dt, _session.CrestWaterInternal);
+        {
+            _session.WaveSlewer.Tick(dt, _session.CrestWaterInternal);
+            if (!_session.SupportsCrestVisual || _session.State != DedicatedClientState.Playing ||
+                !_session.AuthorityInternal.IsBubbleLeader || UnityEngine.Time.unscaledTime < _nextCrestSample) return;
+            _nextCrestSample = UnityEngine.Time.unscaledTime + 1.5f;
+            CrestPrewarmVisualMsg sample = _session.CrestWaterInternal?.CaptureVisualPrewarm(
+                _session.AuthorityInternal, _session.AssignedNetId, _session.ServerTick);
+            if (sample != null) _session.Send(sample, DeliveryMethod.ReliableUnordered);
+        }
 
         public override void OnTeardown()
-            => _session.WaveSlewer.Clear();
+        {
+            _nextCrestSample = 0f;
+            _session.WaveSlewer.Clear();
+        }
     }
 
     internal sealed class FarBoatsDedicatedModule : DedicatedSyncModuleBase
@@ -34,6 +55,8 @@ namespace SailwindCoop.Runtime
         {
             router.Register(MsgType.FarBoatState, (msg, _) =>
                 _session.FarBoats.OnFarBoatState((FarBoatStateMsg)msg));
+            router.Register(MsgType.FarBoatVisual, (msg, _) =>
+                _session.FarBoats.OnHorizonVisual((FarBoatVisualMsg)msg));
         }
 
         public override void OnFrameTick(float dt)
@@ -86,6 +109,7 @@ namespace SailwindCoop.Runtime
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
                 if (_session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true) || promoted)
                     _session.WaveSlewer.Clear();
+                _session.FarBoats.OnAssignment();
                 SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, _session.AssignedNetId);
                 _session.Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
             });

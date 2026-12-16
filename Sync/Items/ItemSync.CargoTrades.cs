@@ -38,7 +38,8 @@ namespace SailwindCoop.Sync
         }
 
         private bool HostCargoTrade => SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0;
-        internal bool CanQueueCargoTrade => IsClientSession && TradeProfileReady() && _tradeWorld != Guid.Empty && HostCargoTrade;
+        internal bool CanQueueCargoTrade => !AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo &&
+            IsClientSession && TradeProfileReady() && _tradeWorld != Guid.Empty && HostCargoTrade;
         internal IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches =>
             TradeProfileReady() && ActiveCargoTrades != null ? ActiveCargoTrades.Pending : (IReadOnlyList<TradePurchaseMsg>)Array.Empty<TradePurchaseMsg>();
         internal Guid CargoTradeWorld => TradeProfileReady() ? _tradeWorld : Guid.Empty;

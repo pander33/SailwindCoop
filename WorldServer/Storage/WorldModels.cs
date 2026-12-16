@@ -55,6 +55,7 @@ namespace SailwindCoop.WorldServer
         CrewMissionMutation = 21,
         DiceEscrow = 22,
         ModConsumable = 23,
+        CargoCheckout = 24,
     }
 
     public sealed class VesselRecord

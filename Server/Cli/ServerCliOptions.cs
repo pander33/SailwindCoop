@@ -23,6 +23,8 @@ namespace SailwindCoop.Server
         public string InspectSaveJsonPath;
         public string InspectWorldJsonDir;
         public string ResetPlayerArg;
+        public string ExportTransferPath;
+        public bool TransferWorldOnly;
         public string RpcId;
         public string StatusFileArg;
         public int? RegionOverride;
@@ -106,6 +108,14 @@ namespace SailwindCoop.Server
                         { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-world-json."); exitCode = ReturnError(2, options.SmokeBoot, options.NoPause); return false; }
                         options.InspectWorldJsonDir = Path.GetFullPath(args[++i]);
                     }
+                    else if (string.Equals(arg, "--export-transfer", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("Missing value for --export-transfer."); exitCode = 2; return false; }
+                        options.ExportTransferPath = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--world-only", StringComparison.OrdinalIgnoreCase))
+                        options.TransferWorldOnly = true;
                     else if (string.Equals(arg, "--world-rpc-file", StringComparison.OrdinalIgnoreCase))
                     {
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -247,7 +257,8 @@ namespace SailwindCoop.Server
             Console.WriteLine("         (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>)");
             Console.WriteLine("         (--inspect-save <slot.save>) (--inspect-save-json <slot.save>) (--inspect-world-json <worldDir>)");
             Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
-            Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion/ImportSave in server.config.json and run start-server.bat or ./start-server.sh.");
+            Console.WriteLine("         --world <stopped-world-dir> --export-transfer <new-file.json> --world-only");
+            Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off],");
             Console.WriteLine("                              kick <netId|name>, ban <netId|id>, unban <id>, bans, op <netId|id>, deop <id>, ops, whitelist, modapi, plugins, drain, stop");

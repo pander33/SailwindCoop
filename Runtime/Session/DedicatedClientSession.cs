@@ -112,6 +112,9 @@ namespace SailwindCoop.Runtime
         public Guid PlayerId { get; private set; }
         public long ServerTick { get; private set; }
         public bool SupportsTradeBookQuotes { get; private set; }
+        public bool SupportsCrestVisual { get; private set; }
+        internal bool SupportsAuthoritativeCargoTrade { get; private set; }
+        internal DedicatedCargoTradeModule CargoTrade { get; }
         public bool AllowSteamFriendJoin { get; private set; }
         public ModFeatures EffectiveModFeatures { get; private set; }
         public string ServerPublicEndpoint { get; private set; } = "";
@@ -192,6 +195,8 @@ namespace SailwindCoop.Runtime
             Modules.Register(new FarBoatsDedicatedModule(this));
             Modules.Register(new HandoversDedicatedModule(this));
             Modules.Register(new BubblesDedicatedModule(this));
+            CargoTrade = new DedicatedCargoTradeModule(this);
+            Modules.Register(CargoTrade);
         }
 
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
@@ -327,6 +332,7 @@ namespace SailwindCoop.Runtime
             AssignedNetId = 0u;
             ServerTick = 0L;
             SupportsTradeBookQuotes = false;
+            SupportsAuthoritativeCargoTrade = false;
             AllowSteamFriendJoin = false;
             PendingSpawnGrant = null;
             PendingSpawnOptions = null;
@@ -552,6 +558,7 @@ namespace SailwindCoop.Runtime
             {
                 ReleaseSteamInvite();
                 SupportsTradeBookQuotes = false;
+                SupportsAuthoritativeCargoTrade = false;
                 AllowSteamFriendJoin = false;
 
                 if (_net != null)

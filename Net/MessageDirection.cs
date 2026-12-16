@@ -74,6 +74,9 @@ namespace SailwindCoop.Net
                 case MsgType.PlayerCharacterState:
                 case MsgType.RecoverVesselRequest:
                 case MsgType.VesselPurchaseOrHouseRequest:
+                case MsgType.CargoTradeQuoteRequest:
+                case MsgType.CargoTradeCommit:
+                case MsgType.CargoTradeStatus:
                     return MsgFlow.ToHost;
 
                 case MsgType.HelloAck:
@@ -137,6 +140,7 @@ namespace SailwindCoop.Net
                 case MsgType.RadioState:
                 case MsgType.RadioAudio:
                 case MsgType.HelloExtAck:
+                case MsgType.FarBoatVisual:
                 case MsgType.TemplateChunk:
                 case MsgType.TemplateEnd:
                 case MsgType.JoinBootstrapBegin:
@@ -158,6 +162,8 @@ namespace SailwindCoop.Net
                 case MsgType.CrewMissionState:
                 case MsgType.WorldClockState:
                 case MsgType.VesselLifecycleState:
+                case MsgType.CargoTradeQuote:
+                case MsgType.CargoTradeReceipt:
                     return MsgFlow.ToClient;
 
                 // Relayed by the host to the other clients, or genuinely sent by either side.
@@ -195,6 +201,7 @@ namespace SailwindCoop.Net
                 case MsgType.PaintingImageRequest:
                 case MsgType.PaintingImageChunk:
                 case MsgType.FarBoatState:
+                case MsgType.CrestPrewarmVisual:
                 case MsgType.VesselHandoverSnapshot:
                 case MsgType.VesselHandoverCommit:
                 case MsgType.BubbleControlEnvelope:

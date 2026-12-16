@@ -10,11 +10,33 @@ internal static partial class Program
 {
     private static void VerifyDedicatedClientParity()
     {
+        uint visualLayout = CrestPhaseMath.VisualLayoutFingerprint(new[] { 1f, 4f }, new[] { -30f, 18f }, 2);
+        Assert(visualLayout != 0u &&
+               visualLayout != CrestPhaseMath.VisualLayoutFingerprint(new[] { 4f, 1f }, new[] { -30f, 18f }, 2) &&
+               visualLayout != CrestPhaseMath.VisualLayoutFingerprint(new[] { 1f, 4f }, new[] { -40f, 18f }, 2) &&
+               CrestPhaseMath.VisualLayoutFingerprint(new[] { 1f }, new[] { 0f, 18f }, 2) == 0u,
+            "Crest visual compatibility must preserve wave set basis and component order");
         Assert(CrestPhaseMath.HasCompletePrewarmPhaseLayout(126, 126, missingBoundary: false),
             "complete wind and inertia phase coverage must permit alignment");
         Assert(!CrestPhaseMath.HasCompletePrewarmPhaseLayout(84, 126, missingBoundary: false) &&
                !CrestPhaseMath.HasCompletePrewarmPhaseLayout(84, 84, missingBoundary: true),
             "one missing wave set must block convergence even when all other phase slices match");
+        Assert(HorizonVisualPolicy.IsNewer(4, 101, 4, 100) &&
+               !HorizonVisualPolicy.IsNewer(4, 100, 4, 100) &&
+               !HorizonVisualPolicy.IsNewer(4, 99, 4, 100) &&
+               !HorizonVisualPolicy.IsNewer(3, 900, 4, 100) &&
+               HorizonVisualPolicy.IsNewer(5, 1, 4, 100) &&
+               HorizonVisualPolicy.IsNewer(1, 1, uint.MaxValue, 100),
+            "horizon freshness must order generations, ticks and wrap");
+        Assert(HorizonVisualPolicy.Prediction(-1f) == 0f &&
+               HorizonVisualPolicy.Prediction(70f) == 1.5f &&
+               HorizonVisualPolicy.Opacity(7.9f) == 1f &&
+               HorizonVisualPolicy.Opacity(10f) == .5f &&
+               HorizonVisualPolicy.Opacity(12f) == 0f && HorizonVisualPolicy.Retired(12f),
+            "horizon extrapolation must freeze before the stale fade and retirement");
+        Assert(HorizonVisualPolicy.MaxVisible < HorizonVisualPolicy.MaxTracked &&
+               HorizonVisualPolicy.MaxTracked < HorizonVisualPolicy.MaxFences,
+            "presentation, memory and stale-fence budgets must stay bounded");
         float stable = 0f;
         bool Settled(float dt, float phases, float weight, float clock)
             => CrestPhaseMath.PrewarmConverged(ref stable, dt, phases, weight, clock);
@@ -121,6 +143,16 @@ internal static partial class Program
             Assert(Calls("FarBoatRenderer", "Tick").Contains("HoldStaleGhost") &&
                    !Calls("FarBoatRenderer", "HoldStaleGhost").Contains("RestorePhysics"),
                 "a stale horizon packet must not return physics to a distant ghost");
+            var proxy = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.HorizonVisualProxy");
+            var proxyCalls = proxy.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand as MethodReference).Where(m => m != null).ToArray();
+            Assert(Calls("FarBoatRenderer", "Tick").Contains("Tick") &&
+                   Calls("FarBoatRenderer", "OnAssignment").Contains("OnAssignment") &&
+                   proxyCalls.All(m => m.DeclaringType.Name != "Rigidbody" &&
+                       m.DeclaringType.Name != "DynamicBoatCloneManager" &&
+                       m.DeclaringType.Name != "SaveableObject" &&
+                       m.DeclaringType.Name != "ShipItem" && m.DeclaringType.Name != "Light"),
+                "opt-in horizon rendering must never manipulate real boats, items, or physical lighting");
             Assert(Calls("CrestPhaseSlewer", "Tick").Contains("PrewarmConverged") &&
                    Calls("CrestPhaseSlewer", "Tick").Contains("Clear"),
                 "Crest must leave prewarm after sustained convergence");

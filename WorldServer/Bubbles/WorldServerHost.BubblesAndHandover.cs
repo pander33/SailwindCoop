@@ -791,6 +791,7 @@ namespace SailwindCoop.WorldServer
                 transitionedBubbles.Add(step.Transitions[t].BubbleId);
 
             long logicNowMs = CurrentLogicMs();
+            PruneCrestVisual(logicNowMs);
             for (int b = 0; b < step.Bubbles.Count; b++)
             {
                 ActiveBubble bubble = step.Bubbles[b];
@@ -988,6 +989,8 @@ namespace SailwindCoop.WorldServer
                             SendModBaselines(sess, ModApi.BuildVesselScopeBaselines(ModBaselineReason.BubblePrewarm, sess.ModApis, newBoats.ToArray(), 0.0, 0.0), PeerExt.InteractiveChannel);
                         }
                     }
+
+                    SendCrestVisualIfCompatible(sess, bubble, currentWaveSrcBubbleId, logicNowMs, state);
 
                     state.SentBoats.Clear();
                     foreach (ushort boatIdx in activePrewarmSet)

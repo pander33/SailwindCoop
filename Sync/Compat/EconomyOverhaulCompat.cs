@@ -419,6 +419,11 @@ namespace SailwindCoop.Sync
 
         private static bool TradeBegin(object[] __args)
         {
+            if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
+            {
+                Notify("Economy Overhaul bulk trading is not supported by this server's cargo market.");
+                return false;
+            }
             bool ecoFollower = IsClient;
             bool bubbleFollower = IsBubbleFollower;
             if (!ecoFollower && !bubbleFollower && !SessionGateway.IsDedicatedPlaying) return true;

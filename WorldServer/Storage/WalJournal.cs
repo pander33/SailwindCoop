@@ -262,6 +262,51 @@ namespace SailwindCoop.WorldServer
             return allValid;
         }
 
+        internal static List<WalRecord> ScanReadOnlyForTransfer(string worldDir, ulong checkpointLastOpId)
+        {
+            var replay = new List<WalRecord>();
+            string operationsDir = Path.Combine(worldDir, "operations");
+            if (!Directory.Exists(operationsDir))
+                throw new InvalidDataException("A verified operation directory is required. Keep the complete world backup.");
+            if ((File.GetAttributes(operationsDir) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Operation journal directory must not be a link.");
+            const long maximumScanBytes = 512L * 1024 * 1024;
+            long remainingBytes = maximumScanBytes;
+            ulong previous = 0, through = checkpointLastOpId;
+            int previousSegment = 0;
+            foreach (var segment in DiscoverSegments(operationsDir))
+            {
+                if (segment.Key <= previousSegment || (previousSegment != 0 && segment.Key != previousSegment + 1))
+                    throw new InvalidDataException("Operation journal segments are duplicated, missing or unordered.");
+                previousSegment = segment.Key;
+                var segmentInfo = new FileInfo(segment.Value);
+                if ((segmentInfo.Attributes & FileAttributes.ReparsePoint) != 0)
+                    throw new InvalidDataException("An operation journal segment must not be a link.");
+                remainingBytes -= segmentInfo.Length;
+                if (remainingBytes < 0)
+                    throw new InvalidDataException("Operation journal exceeds the transfer limit. Checkpoint and stop the server normally first.");
+                // Fail closed on any damaged tail; only regular server recovery may classify/repair it.
+                var records = new List<WalRecord>();
+                if (!ScanSegmentCore(segment.Value, truncateOnBadTail: false, records, out _))
+                    throw new InvalidDataException("Operation journal is incomplete or damaged. No source files were repaired.");
+                foreach (var record in records)
+                {
+                    if (record.OperationId == 0 || (previous != 0 && record.OperationId <= previous))
+                        throw new InvalidDataException("Operation journal records are duplicated or unordered.");
+                    previous = record.OperationId;
+                    if (previous <= checkpointLastOpId) continue;
+                    if (through == ulong.MaxValue || record.OperationId != through + 1)
+                        throw new InvalidDataException("An operation is missing after the current checkpoint.");
+                    if (record.OpKind == 0 || !Enum.IsDefined(typeof(WalOpKind), record.OpKind) ||
+                        record.Facts == null || record.Facts.Length == 0)
+                        throw new InvalidDataException("Operation journal contains an unsupported record after the current checkpoint.");
+                    through = record.OperationId;
+                    replay.Add(record);
+                }
+            }
+            return replay;
+        }
+
         private List<KeyValuePair<int, string>> DiscoverSegments() => DiscoverSegments(_operationsDir);
 
         private static List<KeyValuePair<int, string>> DiscoverSegments(string operationsDir)

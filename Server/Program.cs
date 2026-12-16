@@ -26,6 +26,16 @@ namespace SailwindCoop.Server
                 return 0;
             }
 
+            if (options.ExportTransferPath != null || options.TransferWorldOnly)
+            {
+                if (options.ExportTransferPath == null)
+                {
+                    Console.Error.WriteLine("--world-only requires --export-transfer.");
+                    return 2;
+                }
+                return PortableWorldTransferCli.Run(options);
+            }
+
             if (!string.IsNullOrEmpty(options.InspectSavePath))
                 return ServerCliOptions.ReturnError(OfflineMaintenanceCli.InspectSaveFile(options.InspectSavePath), options.SmokeBoot, options.NoPause);
             if (!string.IsNullOrEmpty(options.InspectSaveJsonPath))

@@ -45,6 +45,11 @@ namespace SailwindCoop.Sync
             try
             {
                 if (!Ready || InteractionContext.Suppressed) return true;
+                if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
+                {
+                    AuthoritativeCargoTradePatches.Notify("Bulk trading is not supported on this server. Use the vanilla trade book.");
+                    return false;
+                }
                 if (SessionGateway.IsDedicatedPlaying) ItemOwnership.Refresh();
                 if (ItemSync.Instance?.IsClientSession != true)
                 {

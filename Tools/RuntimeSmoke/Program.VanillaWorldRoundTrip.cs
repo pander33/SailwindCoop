@@ -68,6 +68,7 @@ internal static partial class Program
                 ["SEboatSails.1000"] = "stale-clone",
             };
             var source = MakeSave(data, initialFx);
+            save.GetField("playerCurrency").SetValue(source, new[] { 777, 5, 0, 0 });
             string[] vitalFields = { "food", "water", "sleep", "vitamins", "protein", "alcohol" };
             float[] originalVitals = { 71f, 62f, 84f, 53f, 79f, 0.3f };
             for (int i = 0; i < vitalFields.Length; i++)
@@ -174,8 +175,15 @@ internal static partial class Program
             var pendingBelt = (System.Collections.IDictionary)db.GetField("Items").GetValue(secondState);
             Assert(pending.Contains("vanilla_owner") && pendingBelt.Contains(721u) &&
                    !((System.Collections.IDictionary)db.GetField("Players").GetValue(secondState)).Contains(player) &&
-                   ((int[])db.GetField("ImportedPlayerReputation").GetValue(secondState)).All(r => r == 0),
-                "A UUID-free F8 export must preserve an unissued owner profile rather than issue it or share the reputation");
+                   ((int[])db.GetField("ImportedPlayerCurrency").GetValue(secondState)).All(r => r == 0) &&
+                   ((int[])db.GetField("ImportedPlayerReputation").GetValue(secondState)).All(r => r == 0) &&
+                   (bool)db.GetField("ImportedCurrencyClaimed").GetValue(secondState) &&
+                   !sourcePos.Equals(db.GetField("DefaultSpawnPos").GetValue(secondState)),
+                "A UUID-free F8 export must not share the owner's balance, reputation or exact spawn position");
+            var authoredVessels = (System.Collections.IDictionary)db.GetField("Vessels").GetValue(secondState);
+            foreach (object v in authoredVessels.Values)
+                Assert((Guid)model.GetField("OwnerCrewId").GetValue(v) != Guid.Empty &&
+                    (bool)model.GetField("PrivateControls").GetValue(v), "Imported vessels must await the designated owner");
             pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null, new[] { source, bytes, worldDir, "Roundtrip", (object)player });
             string template = Path.Combine(worldDir, "template.save");
             object neutral = ReadSave(template);
@@ -226,10 +234,12 @@ internal static partial class Program
                 "Legacy raw templates must drop the stale live-host identity on export");
 
             string offline = Path.Combine(tempRoot, "fx-moddata-offline-roundtrip.save");
-            pack.GetMethod("ExportWorldDirectoryToSave").Invoke(null, new object[] { worldDir, offline });
-            object offlineSave = ReadSave(offline);
-            Assert(((Dictionary<string, string>)modField.GetValue(offlineSave))[privateKey] == data[privateKey] &&
-                ((float[])fxField.GetValue(offlineSave)).SequenceEqual(initialFx), "Offline export missed checkpoint state");
+            bool directExportRefused = false;
+            try { pack.GetMethod("ExportWorldDirectoryToSave").Invoke(null, new object[] { worldDir, offline }); }
+            catch (TargetInvocationException ex) when (ex.InnerException is NotSupportedException)
+            { directExportRefused = true; }
+            Assert(directExportRefused && !File.Exists(offline),
+                "Direct export must not mutate the source or guess the recipient's private state");
             File.WriteAllBytes(vanilla, Bytes(MakeSave(new Dictionary<string, string>
             {
                 ["disk-wins"] = "disk", ["live-wins"] = "disk",

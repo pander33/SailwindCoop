@@ -49,6 +49,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (CargoTradeActive && (type == MsgType.TradePurchase || type == MsgType.TradeSale))
+                return; // Old packets carry post-mutation effects, never an authoritative intent.
+
+            if (type == MsgType.CrestPrewarmVisual)
+            {
+                ObserveCrestVisual(session, payload);
+                return;
+            }
+
             // Voice fast-path without decoding full envelope on control path
             if (type == MsgType.VoiceData)
             {
@@ -404,6 +413,7 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg) ||
                                 !HandleBubbleLeaderItemState(stateBubble, session, isMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
+                            ObserveHorizonLamp(stateBubble, session, isMsg);
                         }
                         else if (type == MsgType.ItemExtra)
                         {
@@ -445,6 +455,7 @@ namespace SailwindCoop.WorldServer
                         vr.RealPos = fb.RealPos;
                         vr.Rot = fb.Rot;
                         vr.LinearVel = fb.RealVel;
+                        RelayHorizonVisual(fbBubble, session, fb, vr);
                         UpdateStarterHarbourLeftFlag(vr);
                         foreach (var s in _sessionsById.Values)
                         {

@@ -341,12 +341,63 @@ namespace SailwindCoop.Runtime
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
+            DrawWorldTransfer();
+
             GUILayout.Label(_logging
                 ? "Logging is ON. Reproduce the problem, then send BepInEx/LogOutput.log."
                 : "Logging is off. Turn it on BEFORE reproducing a problem - nothing is written to the log until you do.",
                 _muted);
             GUILayout.Label(_debugTools ? "Debug tools are enabled." : "Debug tools require local opt-in and host or server operator access.", _muted);
             GUILayout.EndVertical();
+        }
+
+        private string _transferDigest;
+        private string _transferSummary;
+        private float _transferUntil;
+        private bool _viewTransferLocal, _viewTransferConfirm;
+
+        private void DrawWorldTransfer()
+        {
+            bool local = _net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting &&
+                !_coop.LeavingWorld && !_coop.SavingBeforeJoin && GameState.playing && !GameState.currentlyLoading &&
+                !CoopSettingsLogic.IsDedicatedCoopSlot(SaveSlots.currentSlot);
+            if (!local || Time.realtimeSinceStartup >= _transferUntil) _transferDigest = null;
+            if (Event.current.type == EventType.Layout)
+            {
+                _viewTransferLocal = local;
+                _viewTransferConfirm = _transferDigest != null;
+            }
+            if (!_viewTransferLocal) return;
+            bool confirm = _viewTransferConfirm;
+            if (confirm)
+            {
+                GUILayout.Label(_transferSummary, _muted);
+                GUILayout.Label("New pilot at Neverdin, empty wallet. Ships become owned. No profiles, missions, houses, " +
+                    "mods, contracts, item extras, drawings, scene state, weather, logs or dock tension. No slot is replaced.", _muted);
+            }
+            if (!GUILayout.Button(confirm ? "Create partial .save copy" : "Preview BepInEx/WorldTransfer.json",
+                _button, GUILayout.Height(ButtonHeight))) return;
+            if (!local || confirm != (_transferDigest != null)) return;
+            try
+            {
+                if (!confirm)
+                {
+                    _transferSummary = PortableTransferAuthoring.Preview(out _transferDigest);
+                    _transferUntil = Time.realtimeSinceStartup + 45f;
+                    _status = "Review partial transfer before creating a copy.";
+                }
+                else
+                {
+                    string approved = _transferDigest;
+                    _transferDigest = null;
+                    _status = PortableTransferAuthoring.Publish(approved);
+                }
+            }
+            catch (Exception ex)
+            {
+                _transferDigest = null;
+                _status = "Transfer refused: " + ex.Message;
+            }
         }
 
         private void DrawVolumeSlider(string label, float current, BepInEx.Configuration.ConfigEntry<float> entry,

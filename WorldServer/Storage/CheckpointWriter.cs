@@ -382,12 +382,18 @@ namespace SailwindCoop.WorldServer
             return TryLoadFromManifestPointerCore(worldDir, prevPath, out db, out receipts, out loadedManifest);
         }
 
+        internal static bool TryLoadCurrentValidReadOnly(
+            string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest)
+            => TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"),
+                out db, out receipts, out manifest, allowPointerBackup: false);
+
         private static bool TryLoadFromManifestPointerCore(
             string worldDir,
             string pointerPath,
             out WorldDatabase db,
             out List<OperationReceiptRecord> receipts,
-            out GenerationManifest manifest)
+            out GenerationManifest manifest,
+            bool allowPointerBackup = true)
         {
             db = null;
             receipts = new List<OperationReceiptRecord>();
@@ -397,7 +403,9 @@ namespace SailwindCoop.WorldServer
 
             try
             {
-                manifest = ReadManifestShared(pointerPath);
+                manifest = allowPointerBackup
+                    ? ReadManifestShared(pointerPath)
+                    : GenerationManifest.FromJson(Encoding.UTF8.GetString(ReadAllBytesShared(pointerPath, maximumBytes: 64 * 1024)));
                 if (manifest == null || manifest.Generation <= 0) return false;
                 string genDir = Path.Combine(worldDir, "generations", manifest.Generation.ToString("D6", CultureInfo.InvariantCulture));
                 string worldPath = Path.Combine(genDir, "world-state.bin");
@@ -406,9 +414,13 @@ namespace SailwindCoop.WorldServer
                 if (!File.Exists(worldPath) || !File.Exists(profilesPath) || !File.Exists(marketsPath))
                     return false;
 
-                byte[] worldBytes = ReadAllBytesShared(worldPath);
-                byte[] profilesBytes = ReadAllBytesShared(profilesPath);
-                byte[] marketsBytes = ReadAllBytesShared(marketsPath);
+                int perFileLimit = allowPointerBackup ? int.MaxValue : 128 * 1024 * 1024;
+                if (!allowPointerBackup && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
+                    File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
+                    return false;
+                byte[] worldBytes = ReadAllBytesShared(worldPath, perFileLimit);
+                byte[] profilesBytes = ReadAllBytesShared(profilesPath, perFileLimit);
+                byte[] marketsBytes = ReadAllBytesShared(marketsPath, perFileLimit);
 
                 if (!string.Equals(ComputeSha256Hex(worldBytes), manifest.WorldStateSha256, StringComparison.OrdinalIgnoreCase) ||
                     !string.Equals(ComputeSha256Hex(profilesBytes), manifest.ProfilesSha256, StringComparison.OrdinalIgnoreCase) ||
@@ -421,7 +433,10 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!File.Exists(sidecarPackPath))
                         return false;
-                    byte[] sidecarsBytes = ReadAllBytesShared(sidecarPackPath);
+                    if (!allowPointerBackup &&
+                        (File.GetAttributes(Path.GetDirectoryName(sidecarPackPath)) & FileAttributes.ReparsePoint) != 0)
+                        return false;
+                    byte[] sidecarsBytes = ReadAllBytesShared(sidecarPackPath, perFileLimit);
                     if (!string.Equals(ComputeSha256Hex(sidecarsBytes), manifest.SidecarsSha256, StringComparison.OrdinalIgnoreCase))
                         return false;
                     loadedSidecars = DeserializeSidecars(sidecarsBytes);
@@ -472,11 +487,14 @@ namespace SailwindCoop.WorldServer
             return primary != null ? GenerationManifest.FromJson(Encoding.UTF8.GetString(primary)) : null;
         }
 
-        private static byte[] ReadAllBytesShared(string path)
+        private static byte[] ReadAllBytesShared(string path, int maximumBytes = int.MaxValue)
         {
+            if (maximumBytes != int.MaxValue && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("A world snapshot file must not be a link.");
             using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             using (var ms = new MemoryStream())
             {
+                if (fs.Length > maximumBytes) throw new InvalidDataException("A checkpoint file exceeds transfer bounds.");
                 fs.CopyTo(ms);
                 return ms.ToArray();
             }

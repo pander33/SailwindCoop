@@ -104,6 +104,8 @@ namespace SailwindCoop.WorldServer
             long logicNowMs = CurrentLogicMs();
 
             _sessionsById.Remove(sessionId);
+            if (session.SupportsHorizonVisual) _horizonVisualPeerCount--;
+            if (session.PlayerId != Guid.Empty) Economy.ClearCargoQuote(session.PlayerId);
 #if !THUNDERSTORE
             ModSharing?.DropSession(sessionId);
             session.OfferedModCatalog = null;
@@ -235,6 +237,9 @@ namespace SailwindCoop.WorldServer
 
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
+
+            if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm);
 
             if (hello.RequestedMode == 0)
             {
@@ -558,6 +563,19 @@ namespace SailwindCoop.WorldServer
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
+            if (CargoTradeActive)
+            {
+                if ((hello.RequestedMode & HelloExtMsg.ModeFlagCargoTrade) == 0 ||
+                    !string.Equals(hello.GameBuild, _cargoTradeCatalog.GameVersion, StringComparison.Ordinal))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This world requires the authoritative cargo adapter for Sailwind " + _cargoTradeCatalog.GameVersion + ".");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            }
+
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
                     out RejectReason modApiReject, out string modApiDetail, out _))
@@ -664,6 +682,11 @@ namespace SailwindCoop.WorldServer
             session.IdentityPubKeyHex = IdentityCrypto.ToHex(hello.IdentityPubKey);
             session.PlayerName = pr.Name;
             session.SupportsInteractiveSpawn = hello.SupportsInteractiveSpawn;
+            session.SupportsHorizonVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagHorizonVisual) != 0;
+            if (session.SupportsHorizonVisual) _horizonVisualPeerCount++;
+            session.SupportsCrestVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0;
+            if (session.SupportsCrestVisual) flags |= (uint)HelloExtServerFlags.CrestVisualPrewarm;
+            if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
             session.Stage = PeerJoinStage.Handshaked;
             session.SubscriptionId = _nextSubscriptionId++;
             session.AboardBoatIndex = pr.SupportKind == SupportAnchorKind.Vessel ? pr.SupportBoatIndex : (ushort)0;
