@@ -64,6 +64,13 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (HasCanonicalCargoCredit && session.Stage == PeerJoinStage.Playing &&
+                (type == MsgType.MissionAccept || type == MsgType.MissionDeliver))
+            {
+                SendNativeCreditMissionUnavailable(session);
+                return; // Refuse before the bubble leader can spawn/consume native cargo.
+            }
+
             if (CargoTradeActive && (type == MsgType.TradePurchase || type == MsgType.TradeSale))
                 return; // Old packets carry post-mutation effects, never an authoritative intent.
 

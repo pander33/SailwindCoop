@@ -347,10 +347,11 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (_cargoTradeCatalog?.Credit is CargoCreditSchedule credit && !credit.Supports(hello))
+            if (_cargoTradeCatalog?.Credit is CargoCreditSchedule credit && (!credit.Supports(hello) ||
+                (hello.CoreFeatures & HelloExtClientFeatures.CreditNativeMissionFence) == 0))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This world requires the Economy Overhaul atomic cargo credit adapter.");
+                    "This world requires the updated Economy Overhaul cargo credit and native mission safeguards.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }

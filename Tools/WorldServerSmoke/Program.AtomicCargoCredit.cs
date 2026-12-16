@@ -70,11 +70,12 @@ internal static partial class Program
             AuthenticateModClient(host, transport, 81, first, "Legacy", null, out bool rejected, new[] { cap }, mode, "fixture1", assembly, settings);
             Assert(rejected, "credit cohort requires exact protocol capability");
             cap.FeatureFlags |= (ulong)ModFeatures.AtomicCargoCredit124;
-            uint n = AuthenticateModClient(host, transport, 82, first, "Borrower", null, out rejected, new[] { cap }, mode, "fixture1", assembly, settings);
+            uint n = AuthenticateModClient(host, transport, 82, first, "Borrower", null, out rejected, new[] { cap }, mode,
+                "fixture1", assembly, settings, HelloExtClientFeatures.CreditNativeMissionFence);
             Assert(!rejected && transport.Sent.Any(s=>s.SessionId==82 && s.Msg is HelloExtAckMsg m && m.Mode==1 &&
                 (m.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit)!=0), "credit adapter negotiated");
             uint peer = AuthenticateModClient(host, transport, 83, second, "Other", null, out rejected,
-                new[] { cap }, mode, "fixture1", assembly, settings);
+                new[] { cap }, mode, "fixture1", assembly, settings, HelloExtClientFeatures.CreditNativeMissionFence);
             Assert(!rejected, "second borrower can join");
             SendModWireMsg(host, 82, new PlayerStateMsg { NetId = n, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
             SendModWireMsg(host, 83, new PlayerStateMsg { NetId = peer, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });

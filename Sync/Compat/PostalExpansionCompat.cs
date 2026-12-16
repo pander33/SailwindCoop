@@ -288,6 +288,7 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeDropOff(Component __instance)
         {
+            if (MissionPatches.RefuseNativeCreditMission()) return false;
             var sync = MissionSync.Instance;
             if (sync?.IsConnectedClient != true) return true;
             if (!GuestBoard) return false;

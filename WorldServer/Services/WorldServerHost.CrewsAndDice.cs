@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
+using System.Linq;
 using System.Security.Cryptography;
 using LiteNetLib;
 using LiteNetLib.Utils;
@@ -883,6 +884,10 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private void SendNativeCreditMissionUnavailable(WorldClientSession session) =>
+            SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
+                "Native missions are disabled in this cargo-credit world. Use server-authorized contracts.");
+
         private void HandleMissionReward(WorldClientSession session, MissionRewardMsg reward, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing ||
@@ -892,8 +897,7 @@ namespace SailwindCoop.WorldServer
             if (HasCanonicalCargoCredit)
             {
                 SendPersonalWalletSnapshot(session);
-                SendGameplayNoticeExternal(session.NetId, 0u, GameplayNoticeKind.ActionUnavailable,
-                    "Native mission payout was not recorded. This cargo-credit world requires server-authorized contracts.");
+                SendNativeCreditMissionUnavailable(session);
                 return;
             }
 
@@ -1002,6 +1006,20 @@ namespace SailwindCoop.WorldServer
             if (req.Op > CrewMissionOp.DeliverCargo || req.SourceCrewId != crew.CrewId || req.Slot >= CrewMissionRequestMsg.MaxMissions ||
                 !TryMergeJournal(crew.SavedMissions, req, out var merged, out bool refresh))
             {
+                SendCrewMissionsToSession(session);
+                return;
+            }
+
+            // Native journal changes alone cannot prove a server-authorized reward
+            // and must never complete, create or advance a mission in credit mode.
+            // Read/abandon remain available for earlier saved native missions.
+            if (HasCanonicalCargoCredit &&
+                (req.Op == CrewMissionOp.AcceptOrUpdateSlot || req.Op == CrewMissionOp.DeliverCargo ||
+                 (req.Op == CrewMissionOp.SyncSnapshot && !crew.SavedMissions.SequenceEqual(merged)) ||
+                 (req.Op == CrewMissionOp.AbandonSlot && !crew.SavedMissions
+                    .Where(m => m.MissionIndex != req.Slot).SequenceEqual(merged))))
+            {
+                SendNativeCreditMissionUnavailable(session);
                 SendCrewMissionsToSession(session);
                 return;
             }

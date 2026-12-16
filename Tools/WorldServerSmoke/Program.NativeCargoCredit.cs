@@ -77,11 +77,14 @@ internal static partial class Program
         var server = new WorldServerHost(world, tx, cfg);
         try
         {
-            AuthenticateModClient(server, tx, 80, first, "Legacy", null, out bool rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
+            const HelloExtClientFeatures fence = HelloExtClientFeatures.CreditNativeMissionFence;
+            AuthenticateModClient(server, tx, 80, first, "Legacy", null, out bool rejected, new[] { cap }, mode, "1.0.2", assembly, settings, fence);
             Assert(rejected, "native checkout plus old fixed credit support alone is not admitted");
             cap.FeatureFlags |= (ulong)ModFeatures.EconomyNativeCredit124;
             if (standalone) cap.FeatureFlags |= (ulong)ModFeatures.EconomyCreditPayoff124;
-            uint a = AuthenticateModClient(server, tx, 81, first, "Borrower", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
+            AuthenticateModClient(server, tx, 84, first, "Without mission safeguard", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
+            Assert(rejected, "an older client must not enter a profile in which native mission payouts are unavailable");
+            uint a = AuthenticateModClient(server, tx, 81, first, "Borrower", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings, fence);
             Assert(!rejected && tx.Sent.Any(s=>s.SessionId==81 && s.Msg is HelloExtAckMsg m && m.Mode==1 &&
                 ((HelloExtServerFlags)m.ServerFlags & (HelloExtServerFlags.EconomyNativeQuotes124 | HelloExtServerFlags.AtomicCargoCredit)) ==
                     (HelloExtServerFlags.EconomyNativeQuotes124 | HelloExtServerFlags.AtomicCargoCredit) &&
@@ -92,7 +95,7 @@ internal static partial class Program
                 "standalone payoff is negotiated for this peer only");
             cap = new ModCapabilityEntry { Guid = cap.Guid, Version = cap.Version,
                 FeatureFlags = cap.FeatureFlags & ~(ulong)ModFeatures.EconomyCreditPayoff124 };
-            uint b = AuthenticateModClient(server, tx, 82, second, "Other", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings);
+            uint b = AuthenticateModClient(server, tx, 82, second, "Other", null, out rejected, new[] { cap }, mode, "1.0.2", assembly, settings, fence);
             Assert(!rejected, "further native credit peers join without rewriting provider pin");
             Assert(tx.Sent.Any(s=>s.SessionId==82 && s.Msg is HelloExtAckMsg m &&
                 ((ModFeatures)m.EffectiveModFeatures & ModFeatures.EconomyCreditPayoff124) == 0),
@@ -123,6 +126,24 @@ internal static partial class Program
             Assert(tx.Sent.Any(s=>s.SessionId==81 && s.Msg is WalletStateMsg m &&
                 m.AckSeq == 2 && m.Currency[0] == 10000 && m.Currency[1] == 99) && Wallet(server, first)[1] == 99,
                 "mixed delta reconciles blocked income without rolling back ordinary expenses");
+            var crew = server.Database.Crews[actor.CrewId];
+            var priorMission = new MissionEntry { MissionIndex = 0, OriginPort = 0, DestinationPort = 1, GoodCount = 1,
+                GoodPrefabIndex = 10, TotalPrice = 120, DueDay = 20 };
+            var finished = priorMission;
+            finished.DeliveredGoods = 1;
+            crew.SavedMissions.Add(priorMission);
+            tx.Sent.Clear();
+            SendModWireMsg(server, 81, new MissionDeliverMsg { InstanceId = 2, PrefabIndex = 10, PortIndex = 1 });
+            Assert(tx.Sent.Any(s=>s.SessionId==81 && s.Msg is GameplayNoticeMsg n && n.Detail.Contains("Native missions")) &&
+                !tx.Sent.Any(s=>s.Msg is MissionDeliverMsg), "native delivery is refused before forwarding to bubble authority");
+            SendModWireMsg(server, 81, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = 0,
+                Op = CrewMissionOp.DeliverCargo, BaseMissions = new[] { priorMission }, Missions = new[] { finished },
+                DeliveredIncrement = 1, MissionCompleted = true, RewardAmount = 120 });
+            Assert(crew.SavedMissions.Single().DeliveredGoods == 0,
+                "delivery refusal preserves the journal and does not record an unpaid completion");
+            SendModWireMsg(server, 81, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = 0,
+                Op = CrewMissionOp.AbandonSlot, BaseMissions = new[] { priorMission } });
+            Assert(crew.SavedMissions.Count == 0, "preexisting native missions can still be abandoned");
             SendModWireMsg(server, 81, new MissionRewardMsg { Region = 0, Amount = 10, LocalDelivery = true });
             Assert(Wallet(server, first)[0] == 10000, "a native mission display is not a recorded server payout");
             server.WriteEmbeddedCheckpoint();

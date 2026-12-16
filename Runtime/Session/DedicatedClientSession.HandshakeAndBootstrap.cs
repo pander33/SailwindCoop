@@ -430,6 +430,8 @@ namespace SailwindCoop.Runtime
                 if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0)
                     coreFeatures |= HelloExtClientFeatures.DeckHandoverFence;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0 && MissionPatches.CreditMissionFenceReady)
+                    coreFeatures |= HelloExtClientFeatures.CreditNativeMissionFence;
                 string marketSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) != 0 &&
                     EconomyOverhaulCompat.TryBindMarketSettings(out marketSettings))

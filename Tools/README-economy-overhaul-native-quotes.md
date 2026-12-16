@@ -79,7 +79,10 @@ In any pinned cargo-credit world, legacy client-reported earnings and native
 mission reward notices do not credit the wallet. Use server-authorized sales,
 transfers and server contracts. Character snapshots do not overwrite lending
 reputation. The server notifies a player when it declines an unverified deposit
-or payout. This restriction is part of the pilot, not transparent vanilla
+or payout. Native mission acceptance and delivery are blocked before mutating
+cargo or journal progress; older clients without those guards cannot join a
+cargo-credit world. Existing native missions may still be abandoned. This
+restriction is part of the pilot, not transparent vanilla
 mission compatibility.
 
 ## Limits

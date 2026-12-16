@@ -483,6 +483,7 @@ namespace SailwindCoop.Sync
             bool stagedCargo = false)
         {
             if (!IsConnectedClient || item == null) return false;
+            if (MissionPatches.RefuseNativeCreditMission()) return false;
             if (!ItemOwnership.Allowed(item, delivery: true)) return true;
             var items = ItemSync.Instance;
             if (items == null) return false;
@@ -528,6 +529,7 @@ namespace SailwindCoop.Sync
         public void OnMissionDeliver(MissionDeliverMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (!SessionGateway.IsBubbleLeader(_net)) return;
+            if (MissionPatches.RefuseNativeCreditMission()) return;
             if (msg.StagedCargo && (msg.PostalDropOff || (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(fromPeer) & ModFeatures.MissionRework) == 0))) return;
             if (!msg.PostalDropOff && msg.StagedCargo != MissionReworkCompat.HostUsesStaging) return;
             try
@@ -615,7 +617,7 @@ namespace SailwindCoop.Sync
 
         public void OnMissionDeliverResult(MissionDeliverResultMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!SessionGateway.IsBubbleMember(_net)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || SessionGateway.AtomicCargoCredit) return;
             try
             {
                 if (msg.RequestId != 0 && !PostalExpansionCompat.CompleteLetterDelivery(msg.RequestId, msg.Delivered)) return;
@@ -1047,9 +1049,12 @@ namespace SailwindCoop.Sync
             public bool PostalLetter;
         }
 
+        internal static bool CreditMissionFenceReady { get; private set; }
+
         public static void Apply(Harmony harmony)
         {
             bool deliver = TryPatch(harmony, "DeliverGood", nameof(PreDeliver), nameof(PostDeliver));
+            bool good = TryPatchCreditCargoDelivery(harmony);
             bool registerGood = TryPatchMissionMethod(harmony, "RegisterGood", new[] { typeof(GameObject) }, nameof(PostRegisterGood));
             // Accept/abandon are host-authoritative: a connected client forwards the request and skips the
             // local effect (which would spawn phantom goods and diverge the journal).
@@ -1059,6 +1064,7 @@ namespace SailwindCoop.Sync
             bool sellGood = TryPatchEconomy(harmony, "SellGood", nameof(PostEconomyChanged));
             bool receipt = TryPatchEconomy(harmony, "PrintReceipt", nameof(PostEconomyChanged));
             bool portDude = TryPatchPortDude(harmony);
+            CreditMissionFenceReady = deliver && good && accept && portDude;
             bool journalUi = TryPatchJournalUi(harmony);
             Plugin.Logger.LogInfo("[MissionPatches] Mission patch: DeliverGood=" + deliver + ", RegisterGood=" + registerGood +
                                   ", Accept=" + accept + ", Abandon=" + abandon + ", BuyGood=" + buyGood +
@@ -1069,6 +1075,37 @@ namespace SailwindCoop.Sync
                 (buyGood ? 1 : 0) + (sellGood ? 1 : 0) + (receipt ? 1 : 0) +
                 (portDude ? 1 : 0) + (journalUi ? 1 : 0), 9);
         }
+
+        internal static bool RefuseNativeCreditMission()
+        {
+            if (!SessionGateway.AtomicCargoCredit) return false;
+            if (Time.unscaledTime >= _nextCreditNoticeAt)
+            {
+                _nextCreditNoticeAt = Time.unscaledTime + 4f;
+                NotificationUi.instance?.ShowNotification(
+                    "Native missions are disabled in this cargo-credit world. Use server-authorized contracts.");
+            }
+            return true;
+        }
+
+        private static float _nextCreditNoticeAt;
+
+        private static bool TryPatchCreditCargoDelivery(Harmony harmony)
+        {
+            try
+            {
+                var target = AccessTools.DeclaredMethod(typeof(Good), "Deliver", Type.EmptyTypes);
+                if (target == null) return false;
+                var prefix = new HarmonyMethod(typeof(MissionPatches), nameof(PreCreditCargoDelivery)) { priority = Priority.First };
+                harmony.Patch(target, prefix: prefix);
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] Good.Deliver: " + e.Message); return false; }
+        }
+
+        // Good.Deliver clears the tag before invoking Mission.DeliverGood and then
+        // destroys its ShipItem, even if a Mission.DeliverGood prefix skipped payout.
+        private static bool PreCreditCargoDelivery() => !RefuseNativeCreditMission();
 
         private static FieldInfo _fPortDudePort;
 
@@ -1093,6 +1130,7 @@ namespace SailwindCoop.Sync
         private static bool PrePortDudeTrigger(PortDude __instance, Collider other)
         {
             var s = MissionSync.Instance;
+            if (other != null && other.CompareTag("Good") && RefuseNativeCreditMission()) return false;
             if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
             if (s == null || !s.IsConnectedClient) return true;
             try
@@ -1190,6 +1228,7 @@ namespace SailwindCoop.Sync
         // Return false to skip the local accept/abandon (forwarded to host). Host/offline runs vanilla.
         private static bool PreAcceptMission(Mission mission)
         {
+            if (RefuseNativeCreditMission()) return false;
             try { var s = MissionSync.Instance; if (s != null && s.RequestAccept(mission)) return false; }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PreAcceptMission: " + e.Message); }
             return true;
@@ -1203,15 +1242,16 @@ namespace SailwindCoop.Sync
         }
 
         // Capture region + wallet before, so the postfix can forward the delta the payout added.
-        private static void PreDeliver(Mission __instance, out DeliveryState __state)
+        private static bool PreDeliver(Mission __instance, out DeliveryState __state)
         {
             __state = null;
+            if (RefuseNativeCreditMission()) return false;
             try
             {
-                if (__instance == null || __instance.destinationPort == null) return;
+                if (__instance == null || __instance.destinationPort == null) return true;
                 bool letter = PostalExpansionCompat.IsLetterMission(__instance);
                 int region = letter ? (int)Currency.gold : (int)__instance.destinationPort.region;
-                if (PlayerGold.currency == null || region < 0 || region >= PlayerGold.currency.Length) return;
+                if (PlayerGold.currency == null || region < 0 || region >= PlayerGold.currency.Length) return true;
                 var data = __instance.PrepareSaveData();
                 int originRegion = __instance.originPort != null ? (int)__instance.originPort.region : -1;
                 int destinationRegion = __instance.destinationPort != null ? (int)__instance.destinationPort.region : -1;
@@ -1230,6 +1270,7 @@ namespace SailwindCoop.Sync
                 };
             }
             catch { __state = null; }
+            return true;
         }
 
         private static void PostDeliver(DeliveryState __state)

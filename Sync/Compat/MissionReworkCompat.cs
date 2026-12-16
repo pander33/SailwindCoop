@@ -65,7 +65,7 @@ namespace SailwindCoop.Sync
         {
             __state = default;
             var sync = MissionSync.Instance;
-            if (!Ready || sync?.IsConnectedClient != true || !___clickable || ___mapZoomedIn ||
+            if (!Ready || sync == null || (!sync.IsConnectedClient && !SessionGateway.AtomicCargoCredit) || !___clickable || ___mapZoomedIn ||
                 ___currentMission == null || ___currentMission.missionIndex < 0) return true;
 
             try
@@ -84,13 +84,14 @@ namespace SailwindCoop.Sync
                     var assigned = good.GetAssignedMission();
                     if (assigned == null || assigned.missionIndex != missionSlot) continue;
                     hasDelivery = true;
-                    if (HostUsesStaging)
+                    if (HostUsesStaging && !SessionGateway.AtomicCargoCredit)
                         sentAny |= sync.RequestDeliver(good.GetComponent<ShipItem>(), port.portIndex, stagedCargo: true);
                 }
                 if (!hasDelivery) return true;
 
                 bool closedUi = false;
-                if (HostUsesStaging)
+                bool creditBlocked = MissionPatches.RefuseNativeCreditMission();
+                if (!creditBlocked && HostUsesStaging)
                 {
                     if (sentAny && _detailsUi?.GetValue(__instance) is UnityEngine.GameObject ui)
                     {
@@ -98,7 +99,7 @@ namespace SailwindCoop.Sync
                         closedUi = true;
                     }
                 }
-                else
+                else if (!creditBlocked)
                 {
                     NotificationUi.instance?.ShowNotification("The host does not use Mission Rework.");
                 }
