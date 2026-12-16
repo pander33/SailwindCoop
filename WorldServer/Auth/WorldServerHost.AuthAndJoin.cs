@@ -16,6 +16,10 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
+        // Entries written by later item operations can be recovered via WAL without a normal
+        // checkpoint. The first matching physical catalog must therefore be durable before play.
+        private bool _pendingSignalFlaresPinCheckpoint;
+
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
             if (_draining)
@@ -613,9 +617,34 @@ namespace SailwindCoop.WorldServer
             NegotiatedModApiEntry[] effectiveModApis = Array.Empty<NegotiatedModApiEntry>();
             if (ModCompat != null)
             {
-                ModCompat.EvaluateClientModApis(
+                bool firstPhysicalPin = !ModCompat.HasPinnedModApis && hello.ClientModApis != null &&
+                    Array.Exists(hello.ClientModApis, ModConsumable.IsCompatible);
+                if (!ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: true,
-                    out _, out _, out effectiveModApis);
+                    out RejectReason commitReject, out string commitDetail, out effectiveModApis))
+                {
+                    _transport.DisconnectPeer(session.SessionId, commitReject, commitDetail);
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                if (firstPhysicalPin || _pendingSignalFlaresPinCheckpoint)
+                {
+                    _pendingSignalFlaresPinCheckpoint = true;
+                    try
+                    {
+                        if (WriteAndPruneCheckpoint(adminBaseline: true) == null)
+                            throw new IOException("No checkpoint was written.");
+                        _pendingSignalFlaresPinCheckpoint = false;
+                    }
+                    catch (Exception ex)
+                    {
+                        EmitLog("[Mods] Failed to save Signal Flares world requirements: " + ex.Message);
+                        ModCompat.OnSessionPeerDisconnected(playerId);
+                        _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Could not save required world mods.");
+                        _sessionsById.Remove(session.SessionId);
+                        return;
+                    }
+                }
             }
             session.ModApis = SanitizeSessionModApis(hello.ClientModApis);
             session.EffectiveModApis = effectiveModApis ?? Array.Empty<NegotiatedModApiEntry>();

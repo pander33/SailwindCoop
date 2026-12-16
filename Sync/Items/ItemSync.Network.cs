@@ -655,7 +655,7 @@ namespace SailwindCoop.Sync
             }
 
             bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
-                !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision);
+                !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision) && !IsConsumableItem(e.Item, e.PrefabIndex);
             bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
             bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
             bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
@@ -792,7 +792,12 @@ namespace SailwindCoop.Sync
             if (ownReport) ApplyWorldOwned(e, msg);
             else
             {
-                ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                // A server-approved Take may arrive before an older bubble pose for this
+                // same box. Units never go back in; a later purchase has a different ID.
+                float amount = msg.Amount;
+                if (amount > e.Item.amount && e.PrefabIndex < ModConsumable.FirstUnit &&
+                    IsConsumableItem(e.Item, e.PrefabIndex)) amount = e.Item.amount;
+                ApplyScalarState(e.Item, amount, msg.Health, msg.Sold, msg.Nailed);
                 ItemComponents.Apply(e.Item, msg.Details, stoveTargets);
                 if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
             }

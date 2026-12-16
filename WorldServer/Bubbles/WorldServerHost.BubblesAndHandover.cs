@@ -185,7 +185,8 @@ namespace SailwindCoop.WorldServer
                 ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, si.ItemRevision);
                 ir.Nailed = si.Nailed;
                 ir.Health = si.Health;
-                ir.Amount = si.Amount;
+                if (!ModConsumable.IsPrefab(ir.PrefabIndex) || !UsesConsumableCatalog(session))
+                    ir.Amount = si.Amount;
             }
         }
 

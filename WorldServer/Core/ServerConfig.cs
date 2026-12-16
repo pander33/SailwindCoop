@@ -507,6 +507,8 @@ namespace SailwindCoop.WorldServer
         public bool RequireVerifiedSteamIdentity;
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
+        /// <summary>Startup-only opt-in for adding the exact Signal Flares consumables catalog to a pinned world.</summary>
+        public bool AddSignalFlaresConsumablesToWorld;
 #if !THUNDERSTORE
         public bool ShareMods = true;
         public string ClientModsDirectory = "";
@@ -623,6 +625,7 @@ namespace SailwindCoop.WorldServer
             if (RequireVerifiedSteamIdentity) dict["RequireVerifiedSteamIdentity"] = true;
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
+            if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
 #if !THUNDERSTORE
             if (ShareMods != defaults.ShareMods) dict["ShareMods"] = ShareMods;
             if (!string.IsNullOrWhiteSpace(ClientModsDirectory)) dict["ClientModsDirectory"] = ClientModsDirectory.Trim();
@@ -736,6 +739,7 @@ namespace SailwindCoop.WorldServer
             cfg.RequireVerifiedSteamIdentity = SimpleJson.GetBool(map, "RequireVerifiedSteamIdentity", cfg.RequireVerifiedSteamIdentity);
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
+            cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
 #if !THUNDERSTORE
             cfg.ShareMods = SimpleJson.GetBool(map, "ShareMods", cfg.ShareMods);
             cfg.ClientModsDirectory = (SimpleJson.GetString(map, "ClientModsDirectory", cfg.ClientModsDirectory) ?? "").Trim();

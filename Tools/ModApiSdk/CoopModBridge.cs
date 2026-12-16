@@ -120,6 +120,13 @@ namespace SailwindCoop.ModBridge
         private static int _bridgeVersion;
         private static bool _hasBridgeV2;
         private static bool _hasBridgeV3;
+        private delegate bool RequestConsumableDel(string modGuid, string requestId, byte op, uint sourceId,
+            int prefabIndex, int expectedAmount, string offerKey, Action<bool, uint, int, string> completed);
+        private static RequestConsumableDel _requestConsumable;
+        private static Func<string, GameObject[], bool> _registerConsumables;
+        private static Func<string, uint, GameObject, bool> _bindConsumable;
+        private static Func<string, bool> _consumablesReady;
+        private static Func<string, bool> _consumableNetworkGame;
 
         private static Func<bool> _isInSession;
         private static Func<byte> _getTopology;
@@ -421,6 +428,36 @@ namespace SailwindCoop.ModBridge
             return false;
         }
 
+        public bool RegisterConsumables(GameObject[] prefabs)
+        {
+            return EnsureBound() && _registerConsumables != null && _requestConsumable != null &&
+                _bindConsumable != null && _consumablesReady != null && _consumableNetworkGame != null &&
+                _registerConsumables(ModGuid, prefabs);
+        }
+
+        public bool ConsumablesReady
+        {
+            get { return IsInSession && _consumablesReady != null && _consumablesReady(ModGuid); }
+        }
+
+        public bool IsNetworkWorld
+        {
+            get { return IsInSession || Topology != TopologyOffline ||
+                (EnsureBound() && _consumableNetworkGame != null && _consumableNetworkGame(ModGuid)); }
+        }
+
+        public bool RequestConsumable(string requestId, byte op, uint sourceId, int prefabIndex,
+            int expectedAmount, string offerKey, Action<bool, uint, int, string> completed)
+        {
+            return ConsumablesReady && _requestConsumable != null &&
+                _requestConsumable(ModGuid, requestId, op, sourceId, prefabIndex, expectedAmount, offerKey, completed);
+        }
+
+        public bool BindConsumable(uint grantedId, GameObject item)
+        {
+            return ConsumablesReady && _bindConsumable != null && _bindConsumable(ModGuid, grantedId, item);
+        }
+
         public bool TryGetItemId(Component itemOrSaveable, out uint itemId)
         {
             if (EnsureBound())
@@ -705,6 +742,11 @@ namespace SailwindCoop.ModBridge
                     _bridgeVersion = ver;
                     _isInSession = Bind<Func<bool>>(entryType, "IsInSession");
                     _getTopology = Bind<Func<byte>>(entryType, "GetTopology");
+                    _requestConsumable = TryBindOptional<RequestConsumableDel>(entryType, "TryRequestConsumable");
+                    _registerConsumables = TryBindOptional<Func<string, GameObject[], bool>>(entryType, "RegisterConsumablePrefabs");
+                    _bindConsumable = TryBindOptional<Func<string, uint, GameObject, bool>>(entryType, "TryBindConsumable");
+                    _consumablesReady = TryBindOptional<Func<string, bool>>(entryType, "IsConsumableSessionReady");
+                    _consumableNetworkGame = TryBindOptional<Func<string, bool>>(entryType, "IsConsumableNetworkGame");
                     _registerMod = Bind<RegisterModDel>(entryType, "RegisterMod");
                     _setLifecycleCallbacks = Bind<SetLifecycleCallbacksDel>(entryType, "SetLifecycleCallbacks");
                     _registerPacketHandler = Bind<RegisterPacketHandlerDel>(entryType, "RegisterPacketHandler");

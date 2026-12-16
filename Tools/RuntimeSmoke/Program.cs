@@ -49,6 +49,7 @@ internal static partial class Program
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
         RunDedicatedSteamInviteTests();
+        RunConsumableBridgeTests();
         Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));
         Test("Native Embedded save keeps unresolved dice funds in hosted state", VerifyNativeEmbeddedDiceSaveGuard);
     }
@@ -77,6 +78,12 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--consumables-only"))
+            {
+                RunConsumableBridgeTests();
+                Console.WriteLine("Runtime consumables: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--dedicated-parity-only"))
             {
                 RunDedicatedParityTests(dir);

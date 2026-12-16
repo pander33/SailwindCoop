@@ -50,6 +50,7 @@ namespace SailwindCoop.ModApi
             bool includeSelf,
             Action<ModPayloadWriter> write)
         {
+            if (ReservedConsumableMessage(owner.ModId, messageId)) return;
             byte[] payload = SerializeModPayload(owner, write);
             if (payload.Length > ModPacketReliableMsg.MaxPayloadBytes)
             {
@@ -129,6 +130,7 @@ namespace SailwindCoop.ModApi
             bool includeSelf,
             Action<ModPayloadWriter> write)
         {
+            if (ReservedConsumableMessage(owner.ModId, messageId)) return;
             byte[] payload = SerializeModPayload(owner, write);
             if (payload.Length > ModPacketUnreliableMsg.MaxPayloadBytes)
             {

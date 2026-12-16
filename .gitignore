@@ -110,6 +110,10 @@ BepInEx/
 plugins/
 !/Server/Plugins/
 !/Server/Plugins/**
+# Include the v4 server contract source, not local plugin files.
+!/ServerContracts/Plugins/
+/ServerContracts/Plugins/*
+!/ServerContracts/Plugins/IServerPlugin.cs
 doorstop_config.ini
 winhttp.dll
 dobby.*

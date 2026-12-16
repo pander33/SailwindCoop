@@ -160,6 +160,8 @@ namespace SailwindCoop.WorldServer
                 using (var br = new BinaryReader(ms, Encoding.UTF8, true))
                 {
                     byte tag = br.ReadByte();
+                    if (record.OpKind == (ushort)WalOpKind.ModConsumable && tag != ConsumableWalTag)
+                        throw new InvalidDataException("Invalid consumable WAL tag.");
                     if (record.OpKind == (ushort)WalOpKind.DiceEscrow && tag != DiceEscrowWalTag && tag != LegacyDiceEscrowWalTag)
                         throw new InvalidDataException("Invalid dice escrow WAL tag.");
                     switch (tag)
@@ -298,6 +300,11 @@ namespace SailwindCoop.WorldServer
                         case 11:
                         {
                             ReplayCrewMutation(br, ms, record.OperationId);
+                            break;
+                        }
+                        case ConsumableWalTag:
+                        {
+                            ReplayConsumable(br, record);
                             break;
                         }
                         case LegacyDiceEscrowWalTag:

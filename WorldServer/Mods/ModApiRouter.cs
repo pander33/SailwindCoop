@@ -50,6 +50,7 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class ModApiRouter
     {
+        internal Action<WorldClientSession, ModConsumable.Request> ConsumableRequest;
         public const int ReliablePktsPerSec = 30;
         public const int ReliableBytesPerSec = 128 * 1024;
         public const int UnreliablePktsPerSec = 60;
@@ -370,6 +371,20 @@ namespace SailwindCoop.WorldServer
                     PayloadBytes = msg.Payload?.Length ?? 0,
                 });
                 if (v.IsDenied) return;
+            }
+
+            // Consume only the reserved opcodes of this negotiated product. Never relay
+            // client-supplied acknowledgements or forward requests to another player.
+            if (msg.ModId == ModConsumable.ModId &&
+                (msg.MessageId == ModConsumable.RequestId || msg.MessageId == ModConsumable.ResponseId))
+            {
+                if (msg.MessageId == ModConsumable.RequestId && msg.RoutingTarget == ModRoutingTarget.ToWorldServer &&
+                    sender.Stage == PeerJoinStage.Playing && senderMods != null &&
+                    Array.Exists(senderMods, ModConsumable.IsCompatible) && ConsumableRequest != null &&
+                    ModConsumable.TryRead(msg.Payload, out ModConsumable.Request operation))
+                    ConsumableRequest(sender, operation);
+                else DroppedByAuthorityCount++;
+                return;
             }
 
             if (msg.RoutingTarget == ModRoutingTarget.ToWorldServer)

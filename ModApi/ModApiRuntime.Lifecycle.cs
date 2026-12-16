@@ -22,6 +22,9 @@ namespace SailwindCoop.ModApi
             {
                 _sessionActiveFlag = true;
                 Endpoints.ResetForDedicatedHandshake(effectiveModApis, localNetId, localPlayerId);
+                _dedicatedSupply = effectiveModApis != null && Array.Exists(effectiveModApis, e =>
+                    e != null && e.ModId == ModConsumable.ModId && e.SchemaVersion == ModConsumable.Schema &&
+                    e.Requirement == ModRequirementPolicy.WorldCritical && (e.NegotiatedFlags & ModConsumable.NegotiatedFlag) != 0);
             }
         }
 
@@ -280,6 +283,7 @@ namespace SailwindCoop.ModApi
                 dirEntries.Add(BuildLocalPeerDirectoryEntry(1u, CurrentLocalPlayerId(), BuildHandshakeRecords(), deleted: false));
             }
 
+            SendClassicConsumableWorld(peer, clientMods);
             if (store != null)
             {
                 List<ModStateBaselineMsg> baselines = store.BuildWorldJoinBaselines(playerId, clientMods, p2pBubble, dirEntries);
@@ -406,6 +410,7 @@ namespace SailwindCoop.ModApi
             for (int i = 0; i < abortedStreams.Count; i++)
                 try { abortedStreams[i].Dispose(); } catch { }
 
+            ClearConsumableSession();
             CoopModApiBridgeEntry.ClearBridgeLeases();
 
             foreach (QueuedCallback callback in transactionCompletions)
@@ -423,6 +428,7 @@ namespace SailwindCoop.ModApi
 
         public static void Tick(float dt)
         {
+            TickConsumables();
             ModHandle[] snapshot;
             QueuedCallback[] callbacks;
             PendingVesselAcquiredSnapshot(out VesselSimAcquiredContext[] flushAcquired);

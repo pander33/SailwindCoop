@@ -44,9 +44,35 @@ namespace SailwindCoop.ModApi
                 SchemaVersion = schemaVersion,
                 Requirement = req,
                 ConfigFingerprint = configFingerprint,
+                PrefabFingerprint = ModApiRuntime.ConsumableFingerprint(modGuid, modVersion, schemaVersion, req, configFingerprint),
             });
             return handle.ModId;
         }
+
+        // Additive extension to API 3. Older clients need not expose these optional methods.
+        public static bool RegisterConsumablePrefabs(string modGuid, GameObject[] prefabs)
+            => ModApiRuntime.RegisterConsumablePrefabs(modGuid, prefabs);
+
+        public static bool IsConsumableNetworkGame(string modGuid)
+        {
+            // Session readiness is deliberately narrower than "must not run solo".
+            // Keep the latter true during reconnect, paused scenes and hosted world copies.
+            var coop = Runtime.CoopBehaviour.Instance;
+            return coop == null || coop.Net == null || (IsInSession() || coop.IsDedicatedWorldContext || coop.PendingJoinLeavesHostCopy ||
+                coop.ClientAwaitingWorldSync || coop.IsBubbleHosting || coop.HasPendingWorldJoin ||
+                coop.Reconnect?.Active == true || coop.Net.State != LinkState.Idle || coop.Net.Role != Role.None);
+        }
+
+        public static bool IsConsumableSessionReady(string modGuid)
+            => ModApiRuntime.IsConsumableSessionReady(modGuid);
+
+        public static bool TryBindConsumable(string modGuid, uint grantedId, GameObject item)
+            => ModApiRuntime.TryBindConsumable(modGuid, grantedId, item);
+
+        public static bool TryRequestConsumable(string modGuid, string requestId, byte op, uint sourceId,
+            int prefabIndex, int expectedAmount, string offerKey, Action<bool, uint, int, string> completed)
+            => ModApiRuntime.TryRequestConsumable(modGuid, requestId, op, sourceId, prefabIndex,
+                expectedAmount, offerKey, completed);
 
         public static bool SetLifecycleCallbacks(
             string modGuid,

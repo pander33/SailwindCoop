@@ -148,6 +148,12 @@ namespace SailwindCoop.WorldServer
 
             lock (_modApiLock)
             {
+                if (!ValidateSignalFlaresRegistration(incomingByGuid, out detail))
+                {
+                    reason = RejectReason.ModVersionMismatch;
+                    return false;
+                }
+
                 // 1. Check world-pinned ModApi entries first (WorldCritical, or SessionSymmetric when PinFirstClientMods is set)
                 if (_hasPinnedModApis)
                 {
@@ -279,6 +285,8 @@ namespace SailwindCoop.WorldServer
                 uint nFlags = 0u;
                 if (plugins != null && plugins.HasEndpoint(c.ModId, out ushort epSchema) && epSchema == c.SchemaVersion)
                     nFlags |= 1u;
+                // Older protocol-143 builds can pin an arbitrary mod but cannot settle its purchases.
+                if (ModConsumable.IsCompatible(c)) nFlags |= ModConsumable.NegotiatedFlag;
                 negotiated[i] = new NegotiatedModApiEntry
                 {
                     ModId = c.ModId,
@@ -488,12 +496,11 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        /// <summary>
-        /// Builds all persisted sidecar baseline messages for a joining or bubble-entering client,
-        /// guaranteed to be emitted before SpawnGrant / BaselineEnd boundaries.
-        /// </summary>
+        // SMC3 snapshot shared by checkpoint persistence and the explicit startup migration.
 
-        private void SavePinnedCapabilities()
+        private void SavePinnedCapabilities() => _db.Sidecars[SidecarPinnedCaps] = SerializePinnedCapabilities();
+
+        private byte[] SerializePinnedCapabilities()
         {
             using var ms = new MemoryStream();
             using var w = new BinaryWriter(ms, Encoding.UTF8);
@@ -525,7 +532,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             w.Flush();
-            _db.Sidecars[SidecarPinnedCaps] = ms.ToArray();
+            return ms.ToArray();
         }
 
         private void LoadPinnedCapabilities()

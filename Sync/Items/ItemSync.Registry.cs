@@ -189,7 +189,7 @@ namespace SailwindCoop.Sync
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))
                     return;
                 _tombstones.Remove(msg.InstanceId);
-                QueueRestoredItem(msg);
+                if (!ApplyDedicatedConsumableSnapshot(msg)) QueueRestoredItem(msg);
                 return;
             }
             if (!SessionGateway.IsBubbleMember(_net) || msg.Kind != (byte)NetObjKind.Item) return;
@@ -1125,11 +1125,11 @@ namespace SailwindCoop.Sync
             return bound != null && bound.PrefabIndex == prefabIndex ? bound : null;
         }
 
-        private ItemEntry BindClientSpawn(ShipItem item, int id, int prefab, bool allowIncremental = true)
+        private ItemEntry BindClientSpawn(ShipItem item, int id, int prefab, bool allowIncremental = true, bool confirmedGrant = false)
         {
             // Bind the identity now so the next packet can reference it. The batch only delays
             // sorting the local index, which does not identify the item on the wire.
-            if (_receivingClientLifecycle && allowIncremental && _items.Count <= ushort.MaxValue &&
+            if ((_receivingClientLifecycle || confirmedGrant) && allowIncremental && _items.Count <= ushort.MaxValue &&
                 item.gameObject.activeInHierarchy && !_destroyingItems.Contains(item) &&
                 !_byInstanceId.ContainsKey(id) && !_byItem.ContainsKey(item))
             {

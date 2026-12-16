@@ -711,6 +711,8 @@ namespace SailwindCoop.Sync
             // (unseal, insert/withdraw) are mediated by their own relays (PreUnseal, OnLocalCrate), so the
             // UI-opening alt must stay local.
             if (item is ShipItemCrate || item is ShipItemFoldable || item is ShipItemChipLog || item is ShipItemFishingRod) return;
+            // Managed use is a separate, receipted transaction, not a second click on the host.
+            if (IsConsumableItem(item, PrefabIndexOf(item))) return;
             ForwardHeldAction(item, ItemAction.AltActivate, reliable: true);
         }
 
@@ -829,6 +831,7 @@ namespace SailwindCoop.Sync
         private void ReplayHeldAction(ItemEntry e, ItemAction action, uint actor)
         {
             if (e == null || e.Item == null) return;
+            if (IsConsumableItem(e.Item, e.PrefabIndex)) return;
             // Treat the actor as the holder so subsequent state carries the right owner.
             SetHolder(e, actor);
             _localHeld[e.Item] = actor;

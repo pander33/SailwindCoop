@@ -1,0 +1,253 @@
+using System;
+using System.IO;
+using System.Globalization;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class EconomyEngine
+    {
+        private const byte ConsumableWalTag = 15;
+
+        internal static Vector3 MerchantAnchor(int port) => ModConsumable.MerchantAnchor(port);
+
+        // A shelf per port/colour. Position is only a display hint, never a stock key.
+        private static string ShelfKey(int port, int prefab) =>
+            "consumable_" + ModConsumable.ModId.ToString("x8", CultureInfo.InvariantCulture) + "_" +
+            port.ToString(CultureInfo.InvariantCulture) + "_" + prefab.ToString(CultureInfo.InvariantCulture);
+
+        internal bool CanReachConsumable(ItemRecord box, Vector3 actor, out Vector3 position)
+        {
+            position = default;
+            if (box == null || box.ParentItemId != 0 || box.HolderPlayerId != Guid.Empty ||
+                WorldServerHost.HasNonWorldSceneMetadata(box.SceneKey)) return false;
+            if (box.Placement == ItemPlacementKind.WorldShore && box.VesselId == Guid.Empty)
+                position = box.LocalPos;
+            else if (box.Placement == ItemPlacementKind.VesselDeck &&
+                     _db.Vessels.TryGetValue(box.VesselId, out var vessel) && !vessel.IsStored)
+                position = vessel.RealPos + WorldPortCatalog.NormalizeOrIdentity(vessel.Rot) * box.LocalPos;
+            else return false;
+            // Small tolerance for a vessel moving between the last checkpoint and the click.
+            return IsFiniteVec3(position) && (actor - position).sqrMagnitude <= 8f * 8f;
+        }
+
+        // All mutations, including a paid grant's stock lock and exact wallet destination,
+        // are persisted in the same journal record. Replay never re-runs gameplay checks.
+        internal ModConsumable.Reply TransactConsumable(Guid actorId, Vector3 position,
+            ModConsumable.Request request, long now, out bool applied)
+        {
+            applied = false;
+            ModConsumable.Reply Deny(string reason) => new ModConsumable.Reply { Id = request?.Id ?? Guid.Empty, Reason = reason };
+            if (!ModConsumable.TryValidate(request, out var portId, out var currency) ||
+                actorId == Guid.Empty || !IsFiniteVec3(position)) return Deny("Invalid item request.");
+            lock (_txLock)
+            {
+                if (_receipts.TryGet(actorId, request.Id, now, out var cache))
+                {
+                    if (cache.OpKind != (ushort)WalOpKind.ModConsumable ||
+                        !TryReadConsumableReceipt(cache.ResultPayload, request, out var past))
+                        return Deny("Request identity conflict.");
+                    return past;
+                }
+                if (!_db.Players.TryGetValue(actorId, out var actor)) return Deny("Player not found.");
+                var purchase = request.Op == 1;
+                var consume = request.Op == 3;
+                if (!consume)
+                    foreach (var existing in _db.Items.Values)
+                        if (existing.Placement == ItemPlacementKind.PlayerHand && existing.HolderPlayerId == actorId)
+                            return Deny("Free your hand first.");
+
+                ItemRecord changed = null;
+                Guid walletCrew = Guid.Empty;
+                int balanceAfter = 0;
+                long restock = 0;
+                Vector3 shelfPosition = default;
+                if (purchase)
+                {
+                    if (!WorldPortCatalog.TryGetPort(portId, out var port) ||
+                        !ModConsumable.TryGetShelfPosition(request, out shelfPosition) ||
+                        (shelfPosition - position).sqrMagnitude > 12f * 12f ||
+                        (new Vector3(port.X, 0, port.Z) - shelfPosition).sqrMagnitude > 450f * 450f ||
+                        (MerchantAnchor(portId) - shelfPosition).sqrMagnitude > 3f * 3f)
+                        return Deny("Move closer to the merchant.");
+                    if (_db.Sidecars.TryGetValue(ShelfKey(portId, request.PrefabIndex), out var stock) &&
+                        (stock == null || stock.Length != 20 || BitConverter.ToInt64(stock, 0) > now))
+                        return Deny("This box is out of stock.");
+                    int[] wallet = ResolveActiveWallet(actor, out var treasury);
+                    if (wallet == null || wallet.Length <= currency || wallet[currency] < ModConsumable.Price)
+                        return Deny("Not enough money.");
+                    walletCrew = treasury == null ? Guid.Empty : actor.CrewId;
+                    balanceAfter = wallet[currency] - ModConsumable.Price;
+                    restock = checked(now + ModConsumable.RestockMs);
+                }
+                else
+                {
+                    if (!_db.Items.TryGetValue(request.SourceId, out var source) || source.PrefabIndex != request.PrefabIndex ||
+                        !source.IsSold || source.MissionIndex >= 0 || source.Amount != request.ExpectedAmount)
+                        return Deny("The item has changed.");
+                    if (consume ? source.Placement != ItemPlacementKind.PlayerHand || source.HolderPlayerId != actorId :
+                        !CanReachConsumable(source, position, out _))
+                        return Deny(consume ? "Hold the signal first." : "Move closer to a free box.");
+                    // Physical access is independent of economic ownership. A teammate may take one.
+                    changed = source.Clone();
+                    changed.Amount--;
+                    changed.ItemRevision++;
+                    changed.LastTickUtcMs = now;
+                    if (consume)
+                    {
+                        changed.Placement = ItemPlacementKind.Tombstone;
+                        changed.HolderPlayerId = Guid.Empty;
+                        changed.TombstoneReason = "ModConsumable";
+                        changed.LifecycleRevision++;
+                    }
+                }
+
+                ItemRecord grant = null;
+                if (!consume)
+                {
+                    uint id = PeekNextItemId();
+                    if (id > int.MaxValue) return Deny("No available item ID.");
+                    grant = new ItemRecord
+                    {
+                        ItemId = id,
+                        PrefabIndex = purchase ? request.PrefabIndex : request.PrefabIndex + ModConsumable.FirstUnit - ModConsumable.FirstBox,
+                        Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = actorId,
+                        LastConfirmedKind = SupportAnchorKind.Shore, LocalPos = position, LastConfirmedPos = position,
+                        Health = 1f, Amount = purchase ? ModConsumable.Capacity : 1, LastTickUtcMs = now,
+                    };
+                    if (purchase) AssignPurchase(grant, actorId, false);
+                    else
+                    {
+                        grant.AccessMode = changed.AccessMode;
+                        grant.OwnerPlayerId = changed.OwnerPlayerId;
+                        grant.OwnerCrewId = changed.OwnerCrewId;
+                        grant.LastConfirmedKind = changed.LastConfirmedKind;
+                        grant.LastConfirmedVesselId = changed.LastConfirmedVesselId;
+                        grant.LastConfirmedSceneKey = changed.LastConfirmedSceneKey;
+                        grant.LastConfirmedPos = changed.LastConfirmedPos;
+                        grant.LastConfirmedRot = changed.LastConfirmedRot;
+                    }
+                }
+                if (PluginHooks != null)
+                {
+                    var veto = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
+                    {
+                        PlayerId = actorId, ActorNetId = actor.CurrentNetId,
+                        OpKind = purchase ? WalOpKind.ShopBuy : WalOpKind.CompoundItemOp,
+                        PortId = portId, TotalCostOrDelta = purchase ? -ModConsumable.Price : 0,
+                        CurrencyIndex = currency, TargetItemId = purchase ? grant.ItemId : request.SourceId,
+                    });
+                    if (veto.IsDenied) return Deny(veto.Reason);
+                }
+                var answer = new ModConsumable.Reply { Id = request.Id, Success = true,
+                    GrantedId = grant?.ItemId ?? 0u, Remaining = purchase ? ModConsumable.Capacity : (int)changed.Amount };
+                var facts = EncodeFacts(w =>
+                {
+                    w.Write(ConsumableWalTag);
+                    w.Write(portId);
+                    if (purchase)
+                    {
+                        w.Write(walletCrew.ToByteArray());
+                        w.Write(currency);
+                        w.Write(balanceAfter);
+                        w.Write(restock);
+                        w.Write(shelfPosition.x); w.Write(shelfPosition.y); w.Write(shelfPosition.z);
+                    }
+                    w.Write(changed != null);
+                    if (changed != null) WorldDatabase.WriteItem(w, changed, 7);
+                    w.Write(grant != null);
+                    if (grant != null) WorldDatabase.WriteItem(w, grant, 7);
+                });
+                byte[] operation = ModConsumable.Encode(request);
+                var result = EncodeFacts(w => { w.Write(operation.Length); w.Write(operation); w.Write(ModConsumable.Encode(answer)); });
+                var receipt = CommitAndReceipt(WalOpKind.ModConsumable, actorId, request.Id, now, facts, result,
+                    opId => ApplyConsumable(actorId, opId, portId, walletCrew, currency, balanceAfter,
+                        restock, shelfPosition, changed, grant));
+                applied = true;
+                if (purchase)
+                    NotifyCommittedEconomyOp(receipt, WalOpKind.ShopBuy, actorId, portId, -ModConsumable.Price, currency, 1, 0, now);
+                return answer;
+            }
+        }
+
+        private static bool TryReadConsumableReceipt(byte[] payload, ModConsumable.Request request, out ModConsumable.Reply reply)
+        {
+            reply = null;
+            byte[] fingerprint = ModConsumable.Encode(request);
+            if (payload == null || payload.Length < 4 + fingerprint.Length || BitConverter.ToInt32(payload, 0) != fingerprint.Length)
+                return false;
+            for (int i = 0; i < fingerprint.Length; i++)
+                if (payload[i + 4] != fingerprint[i]) return false;
+            var raw = new byte[payload.Length - 4 - fingerprint.Length];
+            Buffer.BlockCopy(payload, 4 + fingerprint.Length, raw, 0, raw.Length);
+            return ModConsumable.TryRead(raw, out reply) && reply.Id == request.Id && reply.Success;
+        }
+
+        private void ApplyConsumable(Guid actor, ulong op, int port, Guid crew, int currency, int after,
+            long restock, Vector3 shelf, ItemRecord changed, ItemRecord grant)
+        {
+            if (port >= 0)
+            {
+                int[] wallet = crew == Guid.Empty ? _db.Players[actor].Currencies : _db.Crews[crew].Treasury;
+                wallet[currency] = after;
+                _db.Sidecars[ShelfKey(port, grant.PrefabIndex)] = EncodeFacts(w =>
+                {
+                    w.Write(restock);
+                    w.Write(shelf.x); w.Write(shelf.y); w.Write(shelf.z);
+                });
+            }
+            if (changed != null) _db.Items[changed.ItemId] = changed;
+            if (grant != null)
+            {
+                _db.Items[grant.ItemId] = grant;
+                if (_db.NextItemId <= grant.ItemId) _db.NextItemId = grant.ItemId + 1;
+            }
+            AdvanceOp(op);
+        }
+
+        internal ShopTakenMsg[] PendingConsumableShelves(long now)
+        {
+            var result = new System.Collections.Generic.List<ShopTakenMsg>();
+            foreach (int port in new[] { 0, 9, 15 })
+            for (int prefab = ModConsumable.FirstBox; prefab < ModConsumable.FirstUnit; prefab++)
+            {
+                if (!_db.Sidecars.TryGetValue(ShelfKey(port, prefab), out var blob) || blob?.Length != 20) continue;
+                long remaining = BitConverter.ToInt64(blob, 0) - now;
+                if (remaining <= 0) continue;
+                var pos = new Vector3(BitConverter.ToSingle(blob, 8), BitConverter.ToSingle(blob, 12), BitConverter.ToSingle(blob, 16));
+                if (!IsFiniteVec3(pos)) continue;
+                result.Add(new ShopTakenMsg { PrefabIndex = prefab, Pos = pos, RemainingMs = (int)Math.Min(remaining, ModConsumable.RestockMs) });
+            }
+            return result.ToArray();
+        }
+
+        private void ReplayConsumable(BinaryReader reader, WalRecord entry)
+        {
+            if (entry.OpKind != (ushort)WalOpKind.ModConsumable) throw new InvalidDataException("Invalid consumable WAL record");
+            int port = reader.ReadInt32();
+            Guid crew = Guid.Empty;
+            int currency = -1, after = 0;
+            long restock = 0;
+            Vector3 position = default;
+            if (port >= 0)
+            {
+                crew = new Guid(reader.ReadBytes(16));
+                currency = reader.ReadInt32();
+                after = reader.ReadInt32();
+                restock = reader.ReadInt64();
+                position = new Vector3(reader.ReadSingle(), reader.ReadSingle(), reader.ReadSingle());
+            }
+            var changed = reader.ReadBoolean() ? WorldDatabase.ReadItem(reader, 7) : null;
+            var grant = reader.ReadBoolean() ? WorldDatabase.ReadItem(reader, 7) : null;
+            if (reader.BaseStream.Position != reader.BaseStream.Length ||
+                (port >= 0 && (grant == null || currency < 0 || currency > 3 || changed != null)) ||
+                (port < 0 && changed == null))
+                throw new InvalidDataException("Incomplete consumable WAL record");
+            ApplyConsumable(entry.PlayerId, entry.OperationId, port, crew, currency, after, restock, position, changed, grant);
+            _receipts.Add(new OperationReceiptRecord { OperationId = entry.OperationId, PlayerId = entry.PlayerId,
+                ClientRequestGuid = entry.ClientRequestGuid, UtcMs = entry.UtcMs, OpKind = entry.OpKind,
+                DomainRevision = _db.DomainRevision, Status = (byte)OperationReceiptStatus.Applied, ResultPayload = entry.Receipt });
+        }
+    }
+}

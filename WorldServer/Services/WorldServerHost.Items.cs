@@ -308,6 +308,15 @@ namespace SailwindCoop.WorldServer
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if ((ModConsumable.IsPrefab(sp.PrefabIndex) || existing != null && ModConsumable.IsPrefab(existing.PrefabIndex)) &&
+                UsesConsumableCatalog(leaderSess))
+            {
+                // In a physical-items world only the journal can mint an item or
+                // change its amount. A leader may still forward its existing baseline.
+                return existing != null && existing.Placement != ItemPlacementKind.Tombstone &&
+                    existing.PrefabIndex == sp.PrefabIndex && sp.Amount == existing.Amount &&
+                    IsItemInBubbleScope(existing, stateBubble);
+            }
             if (sp.IsSnapshot) return true;
             if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))
                 return false;
@@ -487,6 +496,12 @@ namespace SailwindCoop.WorldServer
                     return false;
                 if (rec.Placement == ItemPlacementKind.PlayerBelt)
                     return false; // Belt identity belongs to the durable holder, not the current leader's scene.
+                // A stale local destruction must not retire an unspent product or
+                // overwrite the authoritative consume tombstone. Empty boxes may go.
+                if (ModConsumable.IsPrefab(rec.PrefabIndex) &&
+                    (rec.Amount > 0 || rec.Placement == ItemPlacementKind.Tombstone) &&
+                    _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && UsesConsumableCatalog(leader))
+                    return false;
                 rec.Placement = ItemPlacementKind.Tombstone;
                 rec.TombstoneReason = "BubbleDespawn";
                 rec.LifecycleRevision++;
@@ -517,6 +532,9 @@ namespace SailwindCoop.WorldServer
 
             uint iid = unchecked((uint)st.InstanceId);
             if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
+            if (ModConsumable.IsPrefab(st.PrefabIndex) && UsesConsumableCatalog(leaderSess) &&
+                (!Database.Items.TryGetValue(iid, out var product) || product.PrefabIndex != st.PrefabIndex ||
+                 !st.Sold || product.Amount != st.Amount || st.Details?.RecipeKind > 0)) return false;
             if (!Database.Items.TryGetValue(iid, out ItemRecord rec) || rec == null)
                 return true;
             if (rec.Placement == ItemPlacementKind.Tombstone || Math.Max(1u, st.Revision) < rec.ItemRevision)
@@ -833,6 +851,7 @@ namespace SailwindCoop.WorldServer
         private void ReplayBubbleWorldState(WorldClientSession session, long logicNowMs)
         {
             ReplayRecentShopTakenToSession(session, logicNowMs);
+            ReplayConsumableShelves(session);
             foreach (var door in _houseDoorStates)
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                     new HouseDoorMsg { Door = door.Key, Open = door.Value });

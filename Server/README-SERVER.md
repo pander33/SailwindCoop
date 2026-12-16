@@ -251,6 +251,23 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `ModApiMaxBytesPerMod` | int | `2097152` | Maximum `ModStateStore` byte budget per mod (`2 MiB`, clamped `65536..15728640`). |
 | `ModApiMaxTotalBytes` | int | `15728640` | Maximum total `ModStateStore` byte budget across all mods (`15 MiB`, clamped `65536..15728640`). |
 
+### Adding boxed Signal Flares to an existing world
+
+A world already pinned to a mod set (even an empty one) rejects extra world-critical items by default.
+To add Signal Flares 1.1.0, stop the server, back up the **complete world directory**, config and plugins,
+and use matching updated SailwindCoop clients and server. **Older protocol 143 servers without
+the boxed-item handler are not sufficient.** Install Signal Flares 1.1.0 on every client.
+If using a mod-sharing catalog, replace its old optional version too. Update any explicit
+`RequiredModGuids` version constraint for this mod to `1.1.0`.
+
+Set `"AddSignalFlaresConsumablesToWorld": true` in the active `server.config.json` and **restart**; hot reload
+does not apply this option. On an intact SMC3 baseline, the server adds only this catalog, preserves
+unrelated pins, updates an existing 1.0.0 Signal Flares capability and checkpoints before accepting
+players. An uninitialized world instead requires Signal Flares 1.1.0 on its first join and pins the rest
+of that client's world-critical mods normally. Keep the setting enabled until a successful join and save.
+Restarting with it again is safe. Removing the option does **not** remove the saved requirement.
+To roll back, restore the complete pre-migration backup and matching binaries together.
+
 ## Logs, Console & Remote Admin Commands
 
 The in-game **F8 → Settings → Debug** panel requires an operator identity in `AdminIds` and `[Debug] EnableDebugPanel = true` in that player's BepInEx config. `op` and `deop` update this access during play. A shared `AdminToken` only authorizes the supported remote commands below.
