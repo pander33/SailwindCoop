@@ -195,6 +195,15 @@ namespace SailwindCoop.Sync
                     if (_officeByName.TryGetValue(name, out var field) && (value == null || field.FieldType == value.GetType()))
                         values.Add(new KeyValuePair<FieldInfo, object>(field, value));
                 }
+                if (treasuryRegions.GetValueOrDefault() > 0)
+                {
+                    // EO treats a partial row as unusable. Reject before applying
+                    // anything rather than allow Refresh to zero the received arrays.
+                    foreach (var pair in values)
+                        if ((pair.Key.Name == "treasury" || pair.Key.Name == "earned") &&
+                            pair.Value is int[] entries && entries.Length % treasuryRegions.Value != 0)
+                            throw new FormatException("Invalid office " + pair.Key.Name + " layout");
+                }
                 var existing = _officeField.GetValue(state);
                 var office = existing ?? Activator.CreateInstance(_officeType);
                 // EO may reshape treasury and earnings as soon as the office is read.

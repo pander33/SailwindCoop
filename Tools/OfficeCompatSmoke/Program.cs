@@ -7,7 +7,7 @@ using SailwindCoop.Sync;
 
 internal static class Program
 {
-    internal static int RegionsAtRefresh;
+    internal static int HouseAtRefresh, RegionsAtRefresh;
     internal static int[] TreasuryAtRefresh;
     internal static Exception RejectedPacket;
 
@@ -39,21 +39,23 @@ internal static class Program
             EconomyOverhaulCompat.WriteOffice(snapshot);
             Check(NewWorld.State.office.treasuryRegions == newerRegions &&
                 NewWorld.State.office.earned.SequenceEqual(earned) &&
-                RegionsAtRefresh == newerRegions && TreasuryAtRefresh.SequenceEqual(treasury),
+                HouseAtRefresh == 117 && RegionsAtRefresh == newerRegions && TreasuryAtRefresh.SequenceEqual(treasury),
                 "First or late-joining follower must have the full treasury layout before refresh");
         }
 
         // Old EO has no scalar; its exact v1 payload is still accepted in both
         // native layouts. A missing scalar is not evidence of its sender's count.
-        EconomyOverhaulCompat.UseWorld<OldWorld>(typeof(OldOffice));
+        EconomyOverhaulCompat.UseWorld<OldWorld>(typeof(OldOffice), useLegacyHouseField: true);
         OldWorld.State.office = new OldOffice { treasury = treasury, earned = earned };
         byte[] oldSnapshot = EconomyOverhaulCompat.ReadOffice();
         var r = new NetDataReader(oldSnapshot);
         Check(r.GetByte() == 1 && r.GetByte() == 2, "Old EO must not send an extra field");
         OldWorld.State = new OldWorld();
+        HouseAtRefresh = -1;
         EconomyOverhaulCompat.WriteOffice(snapshot);
         Check(OldWorld.State.office.treasury.SequenceEqual(treasury),
             "New Coop attached to old EO must ignore a layout marker it cannot represent");
+        Check(HouseAtRefresh == 219, "Legacy static Houses field must still refresh its office");
 
         EconomyOverhaulCompat.UseWorld<NewWorld>(typeof(NewOffice));
         NewWorld.State = new NewWorld { office = new NewOffice { treasuryRegions = newerRegions } };
@@ -71,7 +73,45 @@ internal static class Program
             ReferenceEquals(NewWorld.State.office, existing) &&
             NewWorld.State.office.treasuryRegions == newerRegions,
             "An invalid region marker must reject the entire snapshot before applying fields");
-        Console.WriteLine("Office compatibility: first creation, late join, native layouts and mixed v1 readers passed");
+        byte[] SnapshotWith(int regions, int[] coins, int[] income)
+        {
+            NewWorld.State.office = new NewOffice { treasuryRegions = regions, treasury = coins, earned = income };
+            try { return EconomyOverhaulCompat.ReadOffice(); }
+            finally { NewWorld.State.office = existing; }
+        }
+
+        foreach (bool badTreasury in new[] { true, false })
+        {
+            var partialRow = new[] { 777, 888, 999 };
+            byte[] badLayout = SnapshotWith(newerRegions,
+                badTreasury ? partialRow : treasury, badTreasury ? earned : partialRow);
+            var priorTreasury = existing.treasury;
+            var priorEarned = existing.earned;
+            RejectedPacket = null;
+            HouseAtRefresh = -1;
+            EconomyOverhaulCompat.WriteOffice(badLayout);
+            Check(RejectedPacket is FormatException &&
+                ReferenceEquals(NewWorld.State.office, existing) &&
+                ReferenceEquals(existing.treasury, priorTreasury) &&
+                ReferenceEquals(existing.earned, priorEarned) &&
+                existing.treasuryRegions == newerRegions && HouseAtRefresh == -1,
+                "A positive marker incompatible with either array must leave all state and refresh unchanged");
+        }
+
+        RejectedPacket = null;
+        EconomyOverhaulCompat.WriteOffice(SnapshotWith(newerRegions, null, Array.Empty<int>()));
+        Check(RejectedPacket == null && existing.treasury == null && existing.earned.Length == 0,
+            "A positive marker can accompany absent or empty amounts");
+
+        EconomyOverhaulCompat.WriteOffice(SnapshotWith(0, treasury, earned));
+        Check(RejectedPacket == null && existing.treasuryRegions == 0 && existing.treasury.SequenceEqual(treasury),
+            "EO's explicit zero legacy sentinel must not be interpreted as a positive row count");
+
+        EconomyOverhaulCompat.WriteOffice(SnapshotWith(newerRegions, treasury, new int[8]));
+        Check(RejectedPacket == null && existing.treasuryRegions == newerRegions &&
+                existing.treasury.Length == 16 && existing.earned.Length == 8,
+            "Different coin counts are valid when each array contains complete region rows");
+        Console.WriteLine("Office compatibility: first creation, late join, mixed v1 readers, native layouts and validation passed");
         return 0;
     }
 
@@ -156,12 +196,14 @@ namespace SailwindCoop.Sync
     {
         private static FieldInfo _state;
         private static Type _fixtureType;
+        private static bool _useLegacyHouseField;
         private static bool Present => true;
 
-        internal static void UseWorld<T>(Type office)
+        internal static void UseWorld<T>(Type office, bool useLegacyHouseField = false)
         {
             _state = typeof(T).GetField("State");
             _fixtureType = office;
+            _useLegacyHouseField = useLegacyHouseField;
             _officeResolved = false;
             _officeTreasuryRegions = null;
         }
@@ -169,7 +211,8 @@ namespace SailwindCoop.Sync
         private static void Fault(string site, Exception error) => Program.RejectedPacket = error;
 
         private static Type T(string name) =>
-            name == "OfficeState" ? _fixtureType : name == "Office" ? typeof(Office) :
+            name == "OfficeState" ? _fixtureType :
+            name == "Office" ? (_useLegacyHouseField ? typeof(LegacyOffice) : typeof(Office)) :
             name == "OfficeSites" ? typeof(OfficeSites) : null;
 
         private static class Office
@@ -177,10 +220,16 @@ namespace SailwindCoop.Sync
             private static int[] Houses => new[] { 117 };
         }
 
+        private static class LegacyOffice
+        {
+            internal static readonly int[] Houses = { 219 };
+        }
+
         private static class OfficeSites
         {
             private static void Refresh(int house)
             {
+                Program.HouseAtRefresh = house;
                 if (NewWorld.State.office != null)
                 {
                     Program.RegionsAtRefresh = NewWorld.State.office.treasuryRegions;
