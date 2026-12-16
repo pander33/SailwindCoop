@@ -122,10 +122,11 @@ namespace SailwindCoop.Sync
             var emb = Embarker();
             CharacterController cc = Refs.charController;
             if (emb == null || cc == null) return;
-            Transform boat = emb.debugOutCurrentBoat;
             // Standing, and boarded as far as the game is concerned: a fall past the rail or a climb
-            // up the rigging must not become the place to come back to.
-            if (boat == null || GameState.currentBoat != boat || !cc.enabled || !cc.isGrounded) return;
+            // up the rigging must not become the place to come back to. Not debugOutCurrentBoat: it
+            // goes stale when another boat's embark trigger brushes past (LocalEmbark).
+            Transform boat = LocalEmbark.Hull();
+            if (boat == null || !cc.enabled || !cc.isGrounded) return;
             _deckBoat = boat;
             _deckPos = cc.transform.localPosition;
         }

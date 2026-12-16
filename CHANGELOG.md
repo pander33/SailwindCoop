@@ -47,6 +47,7 @@ Update all clients and dedicated servers to wire protocol **142**. Supports Sail
 - **Client bilge water visual level (`BilgeWaterVisualMath`):** smoothly slews guest bilge water levels and aligns `BoatDamageWater` rotation to the world horizon.
 - **Crest float offload & item AOI hysteresis:** offloads calm ocean-floating item bobbing to clients' synchronized Crest sea (`ClientFloatingOnCrest`) and applies distance-based AOI hysteresis (`<= 30 m`, `30–90 m`, `> 90 m`) on host item updates to cut bandwidth and CPU overhead.
 - **Mission journal & UI/physics fixes:** fixed 5-slot mission journal synchronization (`MissionSync.Slots = 5`), restored cursor and `MouseLook` state cleanly across native 3D/F8 menu transitions, and fixed multi-instance vessel body pose/slot isolation.
+- **Sitting and leaning on a sailing boat:** sitting down, leaning, the deck-return point of boat recovery, dice-table placement and the Debug panel port teleport no longer break after another boat sails close by.
 
 ## [0.13.0] - 2026-12-06
 

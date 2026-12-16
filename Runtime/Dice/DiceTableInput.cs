@@ -479,7 +479,9 @@ namespace SailwindCoop.Runtime
 		{
 			placementFailure = "Look down at a supported surface within 3 metres.";
 			var embarker = Embarker();
-			boat = embarker != null ? embarker.debugOutCurrentBoat : null;
+			// Embarked hull first: debugOutCurrentBoat goes stale when another boat sails past.
+			boat = Sync.LocalEmbark.Hull();
+			if (boat == null) boat = embarker != null ? embarker.debugOutCurrentBoat : null;
 			if (boat == null) boat = CoopBehaviour.Instance.Players.ResolveLocalBoatNow();
 			local = default; index = BoatLocator.NoBoat;
 			Ray physicsRay = PhysicsRay(ray, boat, out Transform physicsBoat);

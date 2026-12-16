@@ -513,7 +513,9 @@ namespace SailwindCoop.Runtime
                 var emb = Embarker();
                 // debugOutCurrentBoat is the hull; the rigidbody and the saved position belong to its
                 // parent, and moving the hull alone leaves them behind.
-                Transform hull = emb != null ? emb.debugOutCurrentBoat : null;
+                // Embarked hull first: debugOutCurrentBoat goes stale when another boat sails past.
+                Transform hull = Sync.LocalEmbark.Hull();
+                if (hull == null) hull = emb != null ? emb.debugOutCurrentBoat : null;
                 if (hull != null && Sync.SessionGateway.IsConnected(_net) &&
                     CoopBehaviour.Instance?.Authority?.HasBubbleAssignment == true)
                 {

@@ -20,7 +20,9 @@ namespace SailwindCoop.Sync
                 renderFrame = embark.worldBoat;
                 return true;
             }
-            return false;
+            // The embarker's currentBoat goes stale whenever the observer brushes the embark trigger
+            // of another boat sailing nearby; the player is still embarked on GameState.currentBoat.
+            return LocalEmbark.TryGetFrame(ctrl, out renderFrame, out physicsFrame);
         }
 
         private static float MeasureFeetOffset(CharacterController cc, Transform ctrl)
