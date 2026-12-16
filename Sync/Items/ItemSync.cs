@@ -644,7 +644,10 @@ namespace SailwindCoop.Sync
 
         private static bool IsServerBeltIdentity(int id)
             => id > 0 && SessionGateway.IsDedicatedActive &&
-               (ItemOwnership.HasRecord(id) || Instance?._serverBeltIds.Contains(id) == true);
+               (ItemOwnership.HasRecord(id) ||
+                Instance?._serverBeltIds.Contains(id) == true ||
+                ItemDedicatedBridge.IsAuthoritativeLiveItem(id) ||
+                (Instance != null && (Instance._hostIds.Contains(id) || Instance._byInstanceId.ContainsKey(id))));
 
         internal void SeedServerBeltIds(IList<SailwindCoop.WorldServer.ItemRecord> items, Guid holder)
         {

@@ -1029,8 +1029,9 @@ namespace SailwindCoop.Sync
                     _droppedBeforeBind.Remove(pending);
                     RemapLocalItem(pending, instanceId);
                     _pendingClientItems.Bind(authorRequestId, instanceId);
-                    if (IsServerBeltIdentity(instanceId))
+                    if (SessionGateway.IsDedicatedPlaying || IsServerBeltIdentity(instanceId))
                     {
+                        _serverBeltIds.Add(instanceId);
                         RecordHostSharedId(instanceId);
                         var boundBelt = BindClientSpawn(pending, instanceId, prefabIndex);
                         if (boundBelt != null)

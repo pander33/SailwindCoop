@@ -776,38 +776,117 @@ namespace SailwindCoop.Sync
             }
 
             if (_clientSimulationProblem != null)
-                lines.Add(ClipScrollLine("Required: " + _clientSimulationProblem, maxWidth));
+            {
+                string problem = FormatRequiredProblemForScroll(_clientSimulationProblem);
+                AppendWrappedScrollLines(lines, problem, maxWidth, maxLines: 2);
+            }
             else
+            {
                 lines.Add(ClipScrollLine("Optional on " + ActiveHostLabel + " (F8: list)", maxWidth));
+            }
 
+            bool twoFooterLines = lines.Count <= 2;
 #if THUNDERSTORE
-            lines.Add("Install missing mods, restart, and rejoin.");
-            lines.Add(canJoinAnyway
-                ? "\"Join anyway\" uses your current mods."
-                : "Press F8 for full mod details.");
+            if (twoFooterLines)
+            {
+                lines.Add("Install missing mods, restart, and rejoin.");
+                lines.Add(canJoinAnyway
+                    ? "\"Join anyway\" uses your current mods."
+                    : "Press F8 for full mod details.");
+            }
+            else
+            {
+                lines.Add("Install missing mods manually (F8: details).");
+            }
 #else
             if (canDownload)
             {
-                lines.Add("Mods run code on your PC; trust host only.");
-                lines.Add("Restart Sailwind after install (F8: details).");
+                if (twoFooterLines)
+                {
+                    lines.Add("Mods run code on your PC; trust host only.");
+                    lines.Add("Restart Sailwind after install (F8: details).");
+                }
+                else
+                {
+                    lines.Add("Trust host only; restart after (F8: details).");
+                }
             }
             else if (installableMods > 0 && !_downloadAllowed)
             {
-                lines.Add("Host does not offer mod downloads.");
-                lines.Add("Install manually or press F8 for full list.");
+                if (twoFooterLines)
+                {
+                    lines.Add("Host does not offer mod downloads.");
+                    lines.Add("Install manually or press F8 for full list.");
+                }
+                else
+                {
+                    lines.Add("Host offers no downloads (F8: full list).");
+                }
             }
             else if (installableMods > 0)
             {
-                lines.Add("Downloads off in config (AllowModDownload).");
-                lines.Add("Enable in config or press F8 for full list.");
+                if (twoFooterLines)
+                {
+                    lines.Add("Downloads off in config (AllowModDownload).");
+                    lines.Add("Enable in config or press F8 for full list.");
+                }
+                else
+                {
+                    lines.Add("Enable AllowModDownload or press F8.");
+                }
             }
             else
             {
-                lines.Add("Install or update differing mods manually.");
-                lines.Add("Press F8 for full versions and SHA-256 list.");
+                if (twoFooterLines)
+                {
+                    lines.Add("Install or update differing mods manually.");
+                    lines.Add("Press F8 for full versions and SHA-256 list.");
+                }
+                else
+                {
+                    lines.Add("Install manually; press F8 for full list.");
+                }
             }
 #endif
             return string.Join("\n", lines.ToArray());
+        }
+
+        private static string FormatRequiredProblemForScroll(string problem)
+        {
+            string flat = (problem ?? "").Replace('\r', ' ').Replace('\n', ' ').Trim();
+            if (flat.StartsWith("Missing required mod: ", StringComparison.OrdinalIgnoreCase))
+                return "Missing: " + flat.Substring("Missing required mod: ".Length).Trim();
+            if (flat.StartsWith("Missing required mods: ", StringComparison.OrdinalIgnoreCase))
+                return "Missing: " + flat.Substring("Missing required mods: ".Length).Trim();
+            if (flat.StartsWith("Required:", StringComparison.OrdinalIgnoreCase) ||
+                flat.StartsWith("Missing", StringComparison.OrdinalIgnoreCase))
+                return flat;
+            return "Required: " + flat;
+        }
+
+        private static void AppendWrappedScrollLines(List<string> into, string text, int maxWidth, int maxLines)
+        {
+            if (string.IsNullOrEmpty(text) || maxLines <= 0) return;
+            string remaining = text.Trim();
+            for (int lineIdx = 0; lineIdx < maxLines && remaining.Length > 0; lineIdx++)
+            {
+                if (remaining.Length <= maxWidth)
+                {
+                    into.Add(remaining);
+                    return;
+                }
+                if (lineIdx == maxLines - 1)
+                {
+                    into.Add(ClipScrollLine(remaining, maxWidth));
+                    return;
+                }
+                int split = remaining.LastIndexOf(' ', maxWidth);
+                int dotSplit = remaining.LastIndexOf('.', maxWidth - 1);
+                if (split <= 0 || (split < maxWidth / 2 && dotSplit > split))
+                    split = dotSplit > 0 ? dotSplit + 1 : (split > 0 ? split : maxWidth);
+                into.Add(remaining.Substring(0, split).TrimEnd());
+                remaining = remaining.Substring(split).TrimStart();
+            }
         }
 
         private static string FormatCompactList(string prefix, List<string> items, int maxWidth)

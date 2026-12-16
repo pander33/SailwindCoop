@@ -553,7 +553,9 @@ namespace SailwindCoop.Sync
             if (!IsConnectedSession || item == null) return;
             int slot = PersonalInventorySlotOf(item);
 
-            if (IsServerBeltIdentity(InstanceIdOf(item)))
+            int id = InstanceIdOf(item);
+            if (IsServerBeltIdentity(id) ||
+                (SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold && !IsGuestOnlyPrefab(PrefabIndexOf(item))))
             {
                 if (slot >= 0) ClaimItemToBelt(item, slot);
                 else SyncServerBeltTransition(item, -1);
@@ -637,10 +639,21 @@ namespace SailwindCoop.Sync
         private bool SyncServerBeltTransition(ShipItem item, int slot)
         {
             int id = InstanceIdOf(item);
-            if (!SessionGateway.IsDedicatedPlaying || !IsServerBeltIdentity(id))
+            bool adoptDedicatedBelt = SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold &&
+                !IsGuestOnlyPrefab(PrefabIndexOf(item));
+            if (!SessionGateway.IsDedicatedPlaying || (!IsServerBeltIdentity(id) && !adoptDedicatedBelt))
                 return false;
             if (slot < -1 || slot >= 5)
                 return true;
+            if (_pendingClientItems.Contains(item))
+                return true;
+            bool wasTracked = _byItem.ContainsKey(item);
+            if (SessionGateway.IsBubbleMember(_net) && !wasTracked && !_hostIds.Contains(id))
+            {
+                if (slot >= 0)
+                    NotifyClientAuthored(item);
+                return true;
+            }
             if (slot >= 0)
             {
                 var slots = GPButtonInventorySlot.inventorySlots;
@@ -668,6 +681,8 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsBubbleLeader(_net))
             {
                 e.Revision = Math.Max(e.Revision, GetTrackedRevision(id));
+                if (slot >= 0 && !wasTracked)
+                    BroadcastSpawn(e, snapshot: true);
                 var state = BuildState(e, _net.Clock.ServerTick);
                 RecordHostSentPose(e, state, clearDeferredFar: true);
                 SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -1026,7 +1041,13 @@ namespace SailwindCoop.Sync
             if (CargoTradeCapture.Active) return;
             if (InteractionContext.Suppressed) return;
             if (ItemOperationCapture.Absorb()) return;
-            if (!IsClientSession || item == null) return;
+            if (item == null) return;
+            if (SessionGateway.IsDedicatedPlaying && SessionGateway.IsBubbleLeader(_net))
+            {
+                RefreshItems(force: true);
+                return;
+            }
+            if (!IsClientSession) return;
             if (!CanAuthorSharedPrefab(PrefabIndexOf(item))) return;
             if (_pendingClientItems.Contains(item)) return;
             int currentId = InstanceIdOf(item);

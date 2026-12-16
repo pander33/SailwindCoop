@@ -378,9 +378,24 @@ namespace SailwindCoop.WorldServer
             }
 
             ItemRecord rec = existing;
-            if (rec == null)
+            bool isNew = rec == null;
+            if (isNew)
+                rec = new ItemRecord { ItemId = iid, MissionIndex = sp.MissionIndex, Placement = ItemPlacementKind.WorldShore };
+
+            if (placement == ItemPlacementKind.PlayerBelt)
             {
-                rec = new ItemRecord { ItemId = iid, MissionIndex = sp.MissionIndex };
+                if (!TrySetBeltPlacement(Database, rec, holderId, slotKey, allowLooseLeader: true))
+                    return false;
+            }
+            else if (!isNew && rec.Placement == ItemPlacementKind.PlayerBelt)
+            {
+                if (!CanWithdrawBelt(rec, holderSess?.PlayerId ?? Guid.Empty, Math.Max(1u, sp.Revision)))
+                    return false;
+                ClearBeltSlot(Database, rec);
+            }
+
+            if (isNew)
+            {
                 Database.Items[iid] = rec;
                 if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
                 {
@@ -406,12 +421,15 @@ namespace SailwindCoop.WorldServer
                 : "";
 
             rec.PrefabIndex = sp.PrefabIndex;
-            rec.Placement = placement;
-            rec.VesselId = vesselId;
-            rec.ParentItemId = parentItemId;
-            rec.HolderPlayerId = holderId;
-            rec.SlotKey = slotKey;
-            rec.SceneKey = liveSceneKey;
+            if (placement != ItemPlacementKind.PlayerBelt)
+            {
+                rec.Placement = placement;
+                rec.VesselId = vesselId;
+                rec.ParentItemId = parentItemId;
+                rec.HolderPlayerId = holderId;
+                rec.SlotKey = slotKey;
+                rec.SceneKey = liveSceneKey;
+            }
             rec.LocalPos = storedPos;
             rec.LocalRot = storedRot;
             rec.Nailed = sp.Nailed;

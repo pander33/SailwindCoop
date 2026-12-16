@@ -2139,7 +2139,6 @@ namespace SailwindCoop.Runtime
             var list = new List<Entry>();
             LanHost[] hosts = _window.ViewLanHosts ?? Array.Empty<LanHost>();
             SteamFriendInfo[] liveFriends = _window.SteamReady ? _window.SteamFriends : null;
-            SavedHostEntry[] bookmarks = _window.ViewBookmarks ?? Array.Empty<SavedHostEntry>();
 
             // 1. Live discovered LAN & bookmarked remote servers (Dedicated and P2P)
             for (int i = 0; i < hosts.Length; i++)
@@ -2172,31 +2171,7 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            // 3. Offline / unprobed pinned and recent bookmarks not already shown live above
-            for (int i = 0; i < bookmarks.Length; i++)
-            {
-                SavedHostEntry entry = bookmarks[i];
-                if (entry == null || IsBookmarkAlreadyShownLive(entry, hosts, _coop.LanSearch, liveFriends))
-                    continue;
-                SavedHostEntry chosen = entry;
-                list.Add(new Entry(FormatBookmarkRow(chosen), () => _window.JoinBookmark(chosen), canJoin));
-            }
-
-            // 4. Last joined server fallback if it is not already in live hosts, friends, or bookmarks
-            if (_window.ViewSavedTarget.Length > 0 && !IsSavedTargetAlreadyListed(hosts, _coop.LanSearch, liveFriends, bookmarks))
-                list.Add(new Entry("Last: " + _window.ViewSavedTarget, _window.JoinSaved, canJoin));
-
             return list;
-        }
-
-        private static string FormatBookmarkRow(SavedHostEntry entry)
-        {
-            string prefix = entry.IsDedicated ? "[Server] " : (entry.Pinned ? "* " : "Saved: ");
-            string suffix = entry.IsDedicated ? (entry.Pinned ? " *" : " (saved)") : "";
-            string rawName = !string.IsNullOrWhiteSpace(entry.HostName) ? entry.HostName.Trim() : entry.ShortEndpoint;
-            int maxName = Math.Max(6, RowWidth - prefix.Length - suffix.Length);
-            string clipped = rawName.Length > maxName ? rawName.Substring(0, maxName - 1) + "." : rawName;
-            return prefix + clipped + suffix;
         }
 
         private static bool IsEndpointLive(string address, int port, LanHost[] liveHosts, LanSearch lanSearch)
@@ -2213,49 +2188,6 @@ namespace SailwindCoop.Runtime
                     return true;
                 if (LanHostList.IsLoopback(address) && LanHostList.IsLoopback(h.Address))
                     return true;
-            }
-            return false;
-        }
-
-        private static bool IsSavedTargetAlreadyListed(
-            LanHost[] liveHosts,
-            LanSearch lanSearch,
-            SteamFriendInfo[] liveFriends,
-            SavedHostEntry[] bookmarks)
-        {
-            if (bookmarks != null)
-            {
-                for (int i = 0; i < bookmarks.Length; i++)
-                    if (IsSameAsSavedTarget(bookmarks[i])) return true;
-            }
-            bool savedSteam = Plugin.Cfg.LastJoinWasSteam.Value;
-            bool savedDedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
-            if (savedSteam)
-            {
-                if (liveFriends == null) return false;
-                string savedId = Plugin.Cfg.LastJoinSteamId.Value;
-                for (int i = 0; i < liveFriends.Length; i++)
-                {
-                    SteamFriendInfo f = liveFriends[i];
-                    if (f.Hosting && f.IsDedicated == savedDedicated &&
-                        string.Equals(f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), savedId, StringComparison.Ordinal))
-                        return true;
-                }
-                return false;
-            }
-            string savedAddr = Plugin.Cfg.LastJoinAddress.Value;
-            int savedPort = Plugin.Cfg.LastJoinPort.Value;
-            if (IsEndpointLive(savedAddr, savedPort, liveHosts, lanSearch))
-                return true;
-            if (savedDedicated && liveFriends != null && !string.IsNullOrWhiteSpace(savedAddr) && savedPort > 0)
-            {
-                for (int i = 0; i < liveFriends.Length; i++)
-                {
-                    SteamFriendInfo f = liveFriends[i];
-                    if (f.Hosting && f.IsDedicated && f.DedicatedPort == savedPort &&
-                        string.Equals(f.DedicatedHost, savedAddr, StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
             }
             return false;
         }
@@ -2283,61 +2215,6 @@ namespace SailwindCoop.Runtime
             int maxName = Math.Max(6, RowWidth - prefix.Length - suffix.Length);
             string clipped = rawName.Length > maxName ? rawName.Substring(0, maxName - 1) + "." : rawName;
             return prefix + clipped + suffix;
-        }
-
-        private static bool IsSameAsSavedTarget(SavedHostEntry entry)
-        {
-            if (entry == null) return false;
-            bool savedSteam = Plugin.Cfg.LastJoinWasSteam.Value;
-            bool savedDedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
-            if (entry.IsDedicated != savedDedicated) return false;
-            if (savedSteam)
-            {
-                if (entry.Transport != JoinTransport.Steam) return false;
-                if (!string.Equals(entry.Address, Plugin.Cfg.LastJoinSteamId.Value, StringComparison.Ordinal))
-                    return false;
-                return !savedDedicated || entry.Port <= 0 || entry.Port == Plugin.Cfg.LastJoinPort.Value;
-            }
-            if (entry.Transport != JoinTransport.Lan) return false;
-            string savedAddr = Plugin.Cfg.LastJoinAddress.Value;
-            int savedPort = Plugin.Cfg.LastJoinPort.Value;
-            if (string.IsNullOrWhiteSpace(savedAddr) || entry.Port != savedPort) return false;
-            return string.Equals(entry.Address, savedAddr, StringComparison.OrdinalIgnoreCase) ||
-                   (LanHostList.IsLoopback(entry.Address) && LanHostList.IsLoopback(savedAddr));
-        }
-
-        private static bool IsBookmarkAlreadyShownLive(
-            SavedHostEntry entry,
-            LanHost[] liveHosts,
-            LanSearch lanSearch,
-            SteamFriendInfo[] liveFriends)
-        {
-            if (entry.Transport == JoinTransport.Steam)
-            {
-                if (liveFriends == null) return false;
-                for (int i = 0; i < liveFriends.Length; i++)
-                {
-                    SteamFriendInfo f = liveFriends[i];
-                    if (f.Hosting && f.IsDedicated == entry.IsDedicated &&
-                        string.Equals(f.Id.ToString(System.Globalization.CultureInfo.InvariantCulture), entry.Address, StringComparison.Ordinal))
-                        return true;
-                }
-                return false;
-            }
-            if (entry.Transport != JoinTransport.Lan) return false;
-            if (IsEndpointLive(entry.Address, entry.Port, liveHosts, lanSearch))
-                return true;
-            if (entry.IsDedicated && liveFriends != null)
-            {
-                for (int i = 0; i < liveFriends.Length; i++)
-                {
-                    SteamFriendInfo f = liveFriends[i];
-                    if (f.Hosting && f.IsDedicated && f.DedicatedPort == entry.Port &&
-                        string.Equals(f.DedicatedHost, entry.Address, StringComparison.OrdinalIgnoreCase))
-                        return true;
-                }
-            }
-            return false;
         }
 
         private Entry HostStandaloneWorldEntry(bool canJoin)
