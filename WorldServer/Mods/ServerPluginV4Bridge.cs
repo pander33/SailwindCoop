@@ -881,7 +881,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private sealed class ItemMutationAdapter : IItemMutationService
+        private sealed class ItemMutationAdapter : IItemMutationService, IVesselItemFixtureService
         {
             private readonly WorldServerHost _host;
             private readonly RegisteredV4Plugin _entry;
@@ -910,6 +910,28 @@ namespace SailwindCoop.WorldServer
                     ownerCrewId,
                     out itemId,
                     out error);
+            }
+
+            public bool TryCaptureScope(uint senderNetId, ulong worldEpoch, uint bubbleId, uint bubbleEpoch, Guid vesselId,
+                uint vesselGeneration, out VesselItemFixtureScope scope, out string error)
+            {
+                _ctx.Require(PluginPermission.ItemMutate | PluginPermission.ModNetwork, nameof(TryCaptureScope));
+                return _host.TryCaptureItemFixtureScope(_entry.Metadata.Guid, senderNetId, worldEpoch, bubbleId,
+                    bubbleEpoch, vesselId, vesselGeneration, out scope, out error);
+            }
+
+            public bool TryReadNailState(VesselItemFixtureScope scope, uint itemId, out uint revision, out bool nailed, out string error)
+            {
+                _ctx.Require(PluginPermission.ItemMutate | PluginPermission.ModNetwork, nameof(TryReadNailState));
+                return _host.TryGetFixtureNailState(_entry.Metadata.Guid, scope, itemId, out revision, out nailed, out error);
+            }
+
+            public bool TrySetNailed(VesselItemFixtureScope scope, uint itemId, uint expectedRevision, bool nailed,
+                out uint revision, out string error)
+            {
+                _ctx.Require(PluginPermission.ItemMutate | PluginPermission.ModNetwork, nameof(TrySetNailed));
+                return _host.TrySetItemFixtureNailed(_entry.Metadata.Guid, scope, itemId, expectedRevision, nailed,
+                    out revision, out error);
             }
 
             public bool DespawnItem(uint itemId, out string error)

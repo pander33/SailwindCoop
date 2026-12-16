@@ -372,6 +372,24 @@ namespace SailwindCoop.WorldServer
             return $"{label} ({rec.ModGuid}{ver}, schema {rec.SchemaVersion})";
         }
 
+        internal bool RequiresEconomyOverhaulAdapter(ServerConfig config)
+        {
+            var cfg = config ?? _config;
+            if (cfg?.RequiredModGuids != null)
+                foreach (string spec in cfg.RequiredModGuids)
+                {
+                    if (string.IsNullOrWhiteSpace(spec)) continue;
+                    ParseRequiredSpec(spec, out string guid, out _);
+                    if (string.Equals(guid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase)) return true;
+                }
+            if (cfg?.PinFirstClientMods == true && _hasPinnedCaps)
+                foreach (var cap in _pinnedCaps)
+                    if (cap != null && string.Equals(cap.Guid, CargoPriceGridProvider.EconomyOverhaulGuid,
+                        StringComparison.OrdinalIgnoreCase) && (cap.FeatureFlags & (ulong)ModFeatures.SharedMarkets) != 0)
+                        return true;
+            return false;
+        }
+
         public bool EvaluateCapabilities(
             HelloExtMsg hello,
             ServerConfig config,
@@ -393,6 +411,16 @@ namespace SailwindCoop.WorldServer
             {
                 reason = RejectReason.ModVersionMismatch;
                 detail = malformed;
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+
+            if (RequiresEconomyOverhaulAdapter(cfg) &&
+                (!clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var eo) ||
+                    (eo.FeatureFlags & (ulong)ModFeatures.SharedMarkets) == 0))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "This world requires Economy Overhaul with the shared-market adapter active.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }

@@ -87,12 +87,15 @@ namespace SailwindCoop.Sync
             _stopsComplete = stops == 3;
 
             // A client's trades. The trade book is measured in TradeBegin/TradeEnd.
-            total++; if (members && Patch(harmony, "FxBooth", "Confirm", prefix: nameof(MarketTradeBegin), finalizer: nameof(MarketTradeEnd))) ok++;
+            total++; if (members && Patch(harmony, "FxBooth", "Confirm", prefix: nameof(MarketFxBegin), finalizer: nameof(MarketFxEnd))) ok++;
+            total++; if (members && Patch(harmony, "FxShops", "Trade", prefix: nameof(AllowOutsideCargoPilot))) ok++;
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToSellItem")) ok++;
             total++; if (members && PatchFirst(harmony, typeof(Shopkeeper), "TryToBuyItem")) ok++;
 
             MarketsOn = members && _stopsComplete;
             Plugin.Logger.LogInfo("[EconomyOverhaul] shared markets " + (MarketsOn ? "on" : "off (members missing)"));
+            if (TryCargoPilotIdentity(out var assembly, out var settings))
+                Plugin.Logger.LogInfo("[EconomyOverhaul] Cargo pilot AssemblySha256=" + assembly + " SettingsSha256=" + settings);
         }
 
         private static bool _stopsComplete;
@@ -112,7 +115,17 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Plugin.Logger.LogWarning("[EconomyOverhaul] " + type.Name + "." + method + ": " + e.Message); return false; }
         }
 
-        private static bool SkipWhenMirrored() => !(MarketSync.Instance?.Mirrors ?? false);
+        private static bool SkipWhenMirrored() => !CargoPilotActive && !(MarketSync.Instance?.Mirrors ?? false);
+
+        private static bool MarketFxBegin(out bool __state)
+        {
+            __state = AllowOutsideCargoPilot();
+            if (__state) MarketTradeBegin();
+            return __state;
+        }
+
+        private static Exception MarketFxEnd(bool __state, Exception __exception) =>
+            __state ? MarketTradeEnd(__exception) : __exception;
 
         private static void MarketTradeBegin()
         {

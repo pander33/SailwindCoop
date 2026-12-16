@@ -415,6 +415,10 @@ namespace SailwindCoop.Runtime
                 if (AuthoritativeCargoTradePatches.Installed &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0u)
                     requestedMode |= HelloExtMsg.ModeFlagCargoTrade;
+                string cargoAssembly = "", cargoSettings = "";
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
+                    EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
+                    requestedMode |= HelloExtMsg.ModeFlagCargoPriceGrid;
                 Send(new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,
@@ -429,6 +433,8 @@ namespace SailwindCoop.Runtime
                     ClientModApis = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
                     GameBuild = Application.version ?? "",
                     SupportsInteractiveSpawn = true,
+                    CargoProviderAssembly = cargoAssembly,
+                    CargoProviderSettings = cargoSettings,
                 }, DeliveryMethod.ReliableOrdered);
                 return;
             }
@@ -469,6 +475,7 @@ namespace SailwindCoop.Runtime
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;
             SupportsAuthoritativeCargoTrade = AuthoritativeCargoTradePatches.Installed &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0;
+            SupportsCargoPriceGrid = SupportsAuthoritativeCargoTrade && (ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
             EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
             ServerPublicEndpoint = ack.PublicEndpoint ?? "";

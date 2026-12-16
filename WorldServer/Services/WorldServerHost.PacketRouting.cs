@@ -745,12 +745,14 @@ namespace SailwindCoop.WorldServer
             uint prevId = ModCompat.PrimaryEconomyNetId;
             uint nextId = 0u;
             int bestRank = -1;
+            bool requiresReadyEconomy = ModCompat.RequiresEconomyOverhaulAdapter(Config);
             foreach (var sess in _sessionsByNetId.Values)
             {
                 if (sess.Stage != PeerJoinStage.Playing || !sess.Routing.IsBubbleLeader || sess.NetId == 0u)
                     continue;
-                int rank = 0;
-                if ((sess.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets)) != 0) rank += 2;
+                bool ready = (sess.ModFeatures & ModFeatures.SharedMarkets) != 0;
+                if (requiresReadyEconomy && !ready) continue;
+                int rank = ready ? 4 : (sess.ModFeatures & ModFeatures.EconomyOverhaul) != 0 ? 2 : 0;
                 if ((sess.ModFeatures & ModFeatures.EconomicEvents) != 0) rank++;
                 if (rank > bestRank || (rank == bestRank &&
                     (sess.NetId == prevId || (nextId != prevId && sess.NetId < nextId))))
@@ -761,20 +763,20 @@ namespace SailwindCoop.WorldServer
             }
             if (nextId == prevId) return;
 
+            const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
+                ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents;
             ModCompat.SetPrimaryEconomyLeader(nextId);
             if (prevId != 0u && _sessionsByNetId.TryGetValue(prevId, out WorldClientSession oldEco) &&
                 oldEco.Stage == PeerJoinStage.Playing)
             {
                 SendEconomyAuthorityToSession(oldEco);
-                var baseline = ModCompat.BuildBaselineMessages(oldEco.ModFeatures & ModFeatures.EconomicEvents);
+                var baseline = ModCompat.BuildBaselineMessages(oldEco.ModFeatures & economyFeatures);
                 foreach (var item in baseline)
                     _transport.SendToPeer(oldEco.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, item.Message);
             }
             if (nextId != 0u && _sessionsByNetId.TryGetValue(nextId, out WorldClientSession newEco) &&
                 newEco.Stage == PeerJoinStage.Playing)
             {
-                const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
-                    ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents;
                 var baselines = ModCompat.BuildBaselineMessages(newEco.ModFeatures & economyFeatures);
                 foreach (var baseline in baselines)
                     _transport.SendToPeer(newEco.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, baseline.Message);

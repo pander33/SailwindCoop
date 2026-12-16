@@ -344,7 +344,9 @@ namespace SailwindCoop.WorldServer
             _compatEconomyRevision++;
         }
         private bool IsEconomyAuthoritySender(ModCompatSenderContext sender) =>
-            sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u || sender.NetId == _primaryEconomyNetId);
+            sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u
+                ? !RequiresEconomyOverhaulAdapter(_config)
+                : sender.NetId == _primaryEconomyNetId);
 
         private sealed class KeepsakeRackEntry
         {
@@ -523,6 +525,7 @@ namespace SailwindCoop.WorldServer
                 case OfficeStateMsg office:
                     return HandleOfficeState(office, sender, transport, activePeers);
                 case MarketQuotesMsg quotes:
+                    if (CargoPriceGridActive) return false;
                     // A concurrent trade elsewhere does not invalidate this port's prices.
                     _quotes.TryGetValue(quotes.Port, out var current);
                     if (_primaryEconomyNetId == 0 || !IsEconomyAuthoritySender(sender) ||
@@ -553,6 +556,7 @@ namespace SailwindCoop.WorldServer
                 case EconomyStateMsg marketState:
                     return HandleEconomyState(marketState, sender, transport, activePeers);
                 case EconomyDeltaMsg marketDelta:
+                    if (CargoPriceGridActive) return false;
                     bool applied = HandleEconomyDelta(marketDelta, sender, transport, activePeers);
                     if (!applied && marketDelta.Seq != 0u)
                     {

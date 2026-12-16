@@ -122,6 +122,7 @@ namespace SailwindCoop.Net
         CrestVisualPrewarm = 1u << 6,
         AuthoritativeCargoTrade = 1u << 4,
         WorldContent = 1u << 7,
+        CargoPriceGrid = 1u << 8,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -135,6 +136,7 @@ namespace SailwindCoop.Net
         public const byte ModeFlagCrestVisual = 0x10;
         public const byte ModeFlagCargoTrade = 0x04;
         public const byte ModeFlagWorldContent = 0x20;
+        public const byte ModeFlagCargoPriceGrid = 0x40;
 
         public int ProtocolVersion;
         public byte RequestedMode;
@@ -152,6 +154,7 @@ namespace SailwindCoop.Net
         public string GameBuild = "";
         public ModRegistrationRecord[] ClientModApis = Array.Empty<ModRegistrationRecord>();
         public bool SupportsInteractiveSpawn;
+        public string CargoProviderAssembly = "", CargoProviderSettings = "";
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -184,6 +187,11 @@ namespace SailwindCoop.Net
             // both directions can report a version mismatch before authentication.
             if (ProtocolVersion >= Protocol.DedicatedFieldsVersion && RequestedMode != 0)
                 BubbleWire.PutBytesInt(w, System.Text.Encoding.UTF8.GetBytes(Passcode ?? ""), MaxPasscodeBytes);
+            if ((RequestedMode & ModeFlagCargoPriceGrid) != 0)
+            {
+                BubbleWire.PutBoundedString(w, CargoProviderAssembly, 64);
+                BubbleWire.PutBoundedString(w, CargoProviderSettings, 64);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -210,6 +218,11 @@ namespace SailwindCoop.Net
             Passcode = ProtocolVersion >= Protocol.DedicatedFieldsVersion && RequestedMode != 0
                 ? System.Text.Encoding.UTF8.GetString(BubbleWire.ReadBytesInt(r, MaxPasscodeBytes))
                 : "";
+            if ((RequestedMode & ModeFlagCargoPriceGrid) != 0)
+            {
+                CargoProviderAssembly = BubbleWire.ReadBoundedString(r, 64);
+                CargoProviderSettings = BubbleWire.ReadBoundedString(r, 64);
+            }
         }
     }
 
@@ -1405,6 +1418,7 @@ namespace SailwindCoop.Net
 
     public sealed class MarketGoodsDto
     {
+        public const int UnavailablePrice = -1;
         public int GoodId;
         public float Supply;
         public float BasePrice;

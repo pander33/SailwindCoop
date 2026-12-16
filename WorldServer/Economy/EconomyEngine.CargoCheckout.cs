@@ -11,7 +11,9 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         private const byte CargoCheckoutWalTag = 16;
-        private const byte CargoCheckoutFactsVersion = 1;
+        private const byte CargoCheckoutFactsVersion = 1, PriceGridCheckoutFactsVersion = 2;
+        private const string PriceGridCargoIndex = "cargo.v1.pricegrid.items";
+        private const int PriceGridCargoLimit = 4096;
         private const int CargoReceiptShardMaxBytes = 1 << 16;
         private const int CargoQuoteLifetimeMs = 30_000;
 
@@ -166,7 +168,8 @@ namespace SailwindCoop.WorldServer
                 requestBody = writer.CopyData();
                 byte[] facts = EncodeFacts(w =>
                 {
-                    w.Write(CargoCheckoutWalTag); w.Write(CargoCheckoutFactsVersion);
+                    w.Write(CargoCheckoutWalTag);
+                    w.Write(catalog.PriceGrid != null ? PriceGridCheckoutFactsVersion : CargoCheckoutFactsVersion);
                     w.Write(commit.QuoteId.ToByteArray());
                     w.Write(plan.TreasuryId.ToByteArray());
                     w.Write(plan.WalletAfter); w.Write(plan.Port.Currency); w.Write(plan.Port.Id);
@@ -177,7 +180,7 @@ namespace SailwindCoop.WorldServer
                 });
                 var committed = CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody,
                     op => ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
-                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody));
+                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null));
                 applied = true;
                 portId = plan.Port.Id;
                 portPosition = plan.Port.Anchor;
@@ -210,12 +213,22 @@ namespace SailwindCoop.WorldServer
             if (revision == uint.MaxValue)
             { detail = "Market revision limit has been reached."; return false; }
 
+            bool grid = catalog.PriceGrid != null;
+            var paidCargo = grid ? ReadPriceGridCargo() : null;
+            if (grid) PruneRetiredPriceGridCargo(paidCargo);
+            if (grid && (request.Sales.Length + request.Buys.Length != 1 ||
+                (request.Buys.Length != 0 && request.Buys[0].Quantity != 1)))
+            { detail = "This pilot supports a single ordinary cargo per transaction."; return false; }
+            if (grid && request.Buys.Length != 0 && paidCargo.Count >= PriceGridCargoLimit)
+            { detail = "The cargo pilot has reached its outstanding item limit."; return false; }
             var result = new CargoPlan { Request = request, Port = port, Revision = revision, Stock = state,
                 TreasuryId = treasury?.CrewId ?? Guid.Empty, WalletAtQuote = wallet[port.Currency] };
             long net = 0;
             var seen = new HashSet<uint>();
             foreach (var line in request.Sales)
             {
+                if (grid && !paidCargo.Contains(line.ItemId))
+                { detail = "Only cargo bought outright in this pilot can be sold here."; return false; }
                 if (!seen.Add(line.ItemId) || !_db.Items.TryGetValue(line.ItemId, out var item) ||
                     item.ItemId == 0 || item.ItemId > int.MaxValue || line.Revision != item.ItemRevision ||
                     !item.IsSold || item.MissionIndex >= 0 || item.Placement != ItemPlacementKind.WorldShore ||
@@ -233,7 +246,7 @@ namespace SailwindCoop.WorldServer
                     if (child.ParentItemId == item.ItemId && child.Placement != ItemPlacementKind.Tombstone)
                     { detail = "A nonempty container cannot be sold."; return false; }
                 float next = state[good.Id] + 1f;
-                if (!port.TryPrice(good, next, buy: false, out int price))
+                if (!port.TryPrice(good, grid ? state[good.Id] : next, buy: false, out int price))
                 { detail = "This item cannot be priced at the current stock."; return false; }
                 state[good.Id] = next; net -= price; result.Sales.Add(item);
             }
@@ -267,7 +280,9 @@ namespace SailwindCoop.WorldServer
                 var goods = new List<MarketGoodsDto>(port.Goods.Count);
                 foreach (var entry in port.Goods.Values)
                 {
-                    port.TryPrice(entry, current[entry.Id], true, out int cost);
+                    bool available = port.TryPrice(entry, current[entry.Id], true, out int cost);
+                    if (entry.PriceGrid != null && (!available || !entry.CanBuy || current[entry.Id] < entry.PurchaseLimit))
+                        cost = MarketGoodsDto.UnavailablePrice;
                     goods.Add(new MarketGoodsDto { GoodId = entry.Id, BasePrice = entry.BasePrice,
                         CurrentPrice = cost, Supply = current[entry.Id] });
                 }
@@ -348,7 +363,7 @@ namespace SailwindCoop.WorldServer
 
         private void ApplyCargoCheckout(Guid actor, ulong op, Guid quote, Guid treasury, byte currency, int port,
             int after, byte[] stock, List<ItemRecord> sold, List<ItemRecord> granted,
-            CargoTradeReceiptMsg receipt, byte[] receiptBody)
+            CargoTradeReceiptMsg receipt, byte[] receiptBody, bool priceGrid)
         {
             if (receipt.OperationId != op || receipt.WorldEpoch != _db.WorldEpoch)
                 throw new InvalidDataException("Cargo receipt does not match the world transaction.");
@@ -363,6 +378,18 @@ namespace SailwindCoop.WorldServer
                 w.Write(actor.ToByteArray()); w.Write(quote.ToByteArray());
                 w.Write((ushort)receiptBody.Length); w.Write(receiptBody);
             });
+            if (priceGrid)
+            {
+                var paid = ReadPriceGridCargo();
+                foreach (var item in sold)
+                    if (!paid.Remove(item.ItemId)) throw new InvalidDataException("Pilot sale lacks a paid cargo grant.");
+                PruneRetiredPriceGridCargo(paid);
+                foreach (var item in granted)
+                    if (!paid.Add(item.ItemId)) throw new InvalidDataException("Duplicate paid cargo grant.");
+                if (paid.Count > PriceGridCargoLimit) throw new InvalidDataException("Pilot cargo index exceeded its bound.");
+                var sorted = new List<uint>(paid); sorted.Sort();
+                _db.Sidecars[PriceGridCargoIndex] = EncodeFacts(w => { foreach (uint id in sorted) w.Write(id); });
+            }
             wallet[currency] = after;
             foreach (var item in sold) _db.Items[item.ItemId] = item;
             foreach (var item in granted)
@@ -375,9 +402,28 @@ namespace SailwindCoop.WorldServer
             AdvanceOp(op);
         }
 
+        private void PruneRetiredPriceGridCargo(HashSet<uint> ids) =>
+            ids.RemoveWhere(id => !_db.Items.TryGetValue(id, out var item) || item.Placement == ItemPlacementKind.Tombstone);
+
+        private HashSet<uint> ReadPriceGridCargo()
+        {
+            var result = new HashSet<uint>();
+            if (!_db.Sidecars.TryGetValue(PriceGridCargoIndex, out var raw)) return result;
+            if (raw == null || raw.Length % 4 != 0 || raw.Length / 4 > PriceGridCargoLimit)
+                throw new InvalidDataException("Invalid paid cargo index.");
+            using (var reader = new BinaryReader(new MemoryStream(raw, false)))
+                while (reader.BaseStream.Position < reader.BaseStream.Length)
+                {
+                    uint id = reader.ReadUInt32();
+                    if (id == 0 || id > int.MaxValue || !result.Add(id)) throw new InvalidDataException("Invalid paid cargo item ID.");
+                }
+            return result;
+        }
+
         private void ReplayCargoCheckout(BinaryReader r, WalRecord entry)
         {
-            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || r.ReadByte() != CargoCheckoutFactsVersion)
+            byte version = r.ReadByte();
+            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || (version != CargoCheckoutFactsVersion && version != PriceGridCheckoutFactsVersion))
                 throw new InvalidDataException("Unsupported cargo checkout WAL record.");
             Guid quote = new Guid(r.ReadBytes(16)), treasury = new Guid(r.ReadBytes(16));
             int after = r.ReadInt32(); byte currency = r.ReadByte(); int port = r.ReadInt32();
@@ -409,7 +455,7 @@ namespace SailwindCoop.WorldServer
                 if (granted[i].ItemId != receipt.GrantedIds[i] || granted[i].Placement != ItemPlacementKind.WorldShore)
                     throw new InvalidDataException("Invalid granted cargo record.");
             ApplyCargoCheckout(entry.PlayerId, entry.OperationId, quote, treasury, currency, port,
-                after, stock, sold, granted, receipt, entry.Receipt);
+                after, stock, sold, granted, receipt, entry.Receipt, version == PriceGridCheckoutFactsVersion);
         }
     }
 }

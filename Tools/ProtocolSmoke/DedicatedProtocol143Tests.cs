@@ -41,6 +41,19 @@ namespace ProtocolSmoke
             var auth = Decode(Protocol.Write(probe).CopyData()) as HelloExtMsg;
             Assert(auth != null && auth.Passcode == probe.Passcode && auth.SteamTicketOpt.Length == 0,
                 "signed hello must keep passcode and Steam evidence separate");
+            byte[] ordinary = Protocol.Write(probe).CopyData();
+            probe.CargoProviderAssembly = new string('a', 64);
+            probe.CargoProviderSettings = new string('b', 64);
+            Assert(ordinary.SequenceEqual(Protocol.Write(probe).CopyData()), "ordinary auth emits no pilot bytes");
+            probe.RequestedMode |= HelloExtMsg.ModeFlagCargoPriceGrid;
+            byte[] pilot = Protocol.Write(probe).CopyData();
+            var proof = Decode(pilot) as HelloExtMsg;
+            Assert(proof?.CargoProviderAssembly == probe.CargoProviderAssembly && proof.CargoProviderSettings == probe.CargoProviderSettings &&
+                proof.Passcode == probe.Passcode, "negotiated proof round-trips separately from authentication");
+            bool rejectedTruncatedProof = false;
+            try { rejectedTruncatedProof = Decode(pilot.Take(pilot.Length - 1).ToArray()) == null; }
+            catch (Exception) { rejectedTruncatedProof = true; }
+            Assert(rejectedTruncatedProof, "truncated pilot proof does not decode as a valid hello");
 
             var challenge = Decode(Protocol.Write(new HelloExtAckMsg { Mode = 0, WorldEpoch = 5 }).CopyData()) as HelloExtAckMsg;
             var joined = Decode(Protocol.Write(new HelloExtAckMsg { Mode = 1, WorldEpoch = 5 }).CopyData()) as HelloExtAckMsg;

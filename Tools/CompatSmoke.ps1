@@ -113,6 +113,19 @@ namespace SailwindCoop.Sync {
  }
  public class TradePurchaseMsg { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; }
  internal static class BetterTradeBookCompat { internal static bool Ready; }
+ // Native Classic and legacy-market fixtures do not negotiate the Dedicated cargo pilot.
+ internal static class AuthoritativeCargoTradePatches { internal static bool RequiresAuthoritativeCargo; }
+ internal sealed class CoopBehaviour {
+  internal static CoopBehaviour Instance;
+  internal DedicatedCargoPilotStub Dedicated;
+  internal sealed class DedicatedCargoPilotStub {
+   internal bool SupportsCargoPriceGrid;
+   internal CargoTradeStub CargoTrade;
+  }
+  internal sealed class CargoTradeStub {
+   internal void Select(EconomyUI ui, bool buy, bool economyOverhaul) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
+  }
+ }
  public static class ItemOwnership {
     public static bool Allowed(Good item) => true;
     public static bool CanUseLocal(object item, string deny = null) => true;

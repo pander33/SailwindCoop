@@ -36,6 +36,7 @@ namespace SailwindCoop.Sync
 
         internal static bool Present => Resolve();
         internal static bool TradeSalesOn => Resolve() && _tradeSalesOn;
+        internal static bool ClassicP2PReady { get; private set; }
 
         private static bool Resolve()
         {
@@ -62,7 +63,7 @@ namespace SailwindCoop.Sync
             get
             {
                 var net = CoopBehaviour.Instance?.Net;
-                return SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net);
+                return CargoPilotActive || (SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net));
             }
         }
 
@@ -106,6 +107,7 @@ namespace SailwindCoop.Sync
             Prefix("Bottomry", "RepayAtBox", nameof(RefuseVoid));
             Prefix("Loans", "Use", nameof(RefuseFinancedUse));
             Prefix("Uninstall", "Refusal", nameof(RefuseUninstall));
+            bool financeHooksReady = ok == total;
 
             // Trade offices (1.2.0): the host's, as finance is. Without them (1.1.5) not counted.
             if (T("Office") != null)
@@ -128,7 +130,7 @@ namespace SailwindCoop.Sync
                 Prefix("OfficeFleet", "Trade", nameof(SkipOnClient));
                 Prefix("ClerkPlacer", "Begin", nameof(RefuseOfficeVoid));
                 Prefix("ClerkLook", "Edit", nameof(RefuseOffice));
-                total++; if (Patch(harmony, "OfficeItems", "Buy", postfix: nameof(OfficeItemBought))) ok++;
+                total++; if (Patch(harmony, "OfficeItems", "Buy", prefix: nameof(AllowOutsideCargoPilot), postfix: nameof(OfficeItemBought))) ok++;
             }
             if (T("WoodPoles") != null && AccessTools.Method(T("WoodPoles"), "ResizeAttached") != null)
             {
@@ -141,6 +143,7 @@ namespace SailwindCoop.Sync
                 if (_boughtBack == null) Plugin.Logger.LogWarning("[EconomyOverhaul] not found: Bottomry.BoughtBack");
             }
             catch (Exception e) { Fault("find buyback", e); }
+            int beforeGuards = ok;
             total += 3;
             try
             {
@@ -155,12 +158,14 @@ namespace SailwindCoop.Sync
                 ok++;
             }
             catch (Exception e) { Fault("finance action guards", e); }
+            bool financeGuardsReady = ok - beforeGuards == 3;
             _tradeQuote = AccessTools.Method(T("BulkTrade"), "Quote");
             _tradeUnits = Field("TradeBatch", "Units");
             _tradeCargo = Field("TradeUnit", "Cargo");
 
             // The trade book's own goods.
-            total++; if (Patch(harmony, "BulkTrade", "Execute", prefix: nameof(TradeBegin), finalizer: nameof(TradeEnd))) ok++;
+            bool tradeHookReady = Patch(harmony, "BulkTrade", "Execute", prefix: nameof(TradeBegin), finalizer: nameof(TradeEnd));
+            total++; if (tradeHookReady) ok++;
             total++;
             try
             {
@@ -175,10 +180,19 @@ namespace SailwindCoop.Sync
             total++; if (Patch(harmony, "PoleBrace", "Push", transpiler: nameof(PoleForces))) ok++;
 
             // One set of markets (MarketSync).
+            int beforeMarkets = total - ok;
             ApplyMarkets(harmony, ref ok, ref total);
             total++;
             if (ShopPatches.PatchPurchaseDebit(harmony, T("FxShops"), "Trade",
                 new[] { typeof(Shopkeeper), typeof(ShipItem), typeof(bool) })) ok++;
+
+            var cargo = Field("World", "Cargo");
+            var loan = Field("CargoState", "loan");
+            ClassicP2PReady = MarketsOn && TradeSalesOn && total - ok == beforeMarkets &&
+                financeHooksReady && financeGuardsReady && tradeHookReady &&
+                _tradeQuote != null && _tradeUnits != null && _tradeCargo != null &&
+                cargo != null && cargo.IsStatic && typeof(IDictionary).IsAssignableFrom(cargo.FieldType) &&
+                loan != null && !loan.IsStatic && loan.FieldType == typeof(bool);
 
             _offers = Field("Missions", "offerModifiers");
             _sources = Field("Missions", "sources");
@@ -222,6 +236,7 @@ namespace SailwindCoop.Sync
         // A guest purchase bypasses EO's local purchase-button finalizer on the host.
         internal static void CompleteRemoteBuyback(PurchasableBoat boat)
         {
+            if (CargoPilotActive) return;
             try { _boughtBack?.Invoke(null, new object[] { boat }); }
             catch (Exception e) { Fault("complete remote buyback", e); }
         }
@@ -421,7 +436,18 @@ namespace SailwindCoop.Sync
         {
             if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
             {
-                Notify("Economy Overhaul bulk trading is not supported by this server's cargo market.");
+                var coop = CoopBehaviour.Instance;
+                if (coop?.Dedicated?.SupportsCargoPriceGrid == true && __args?.Length == 3 && __args[0] is EconomyUI ui &&
+                    __args[1] is Enum action && __args[2] is int count && count == 1)
+                {
+                    int pilotAction = Convert.ToInt32(action);
+                    if (pilotAction == 0 || pilotAction == TradeSell)
+                    {
+                        coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction == 0, economyOverhaul: true);
+                        return false;
+                    }
+                }
+                Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
                 return false;
             }
             bool ecoFollower = IsClient;

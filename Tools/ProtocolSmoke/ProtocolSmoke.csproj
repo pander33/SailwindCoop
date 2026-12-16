@@ -36,6 +36,7 @@
     <Compile Include="..\..\Net\Messages\CargoTradeMessages.cs" Link="Net\Messages\CargoTradeMessages.cs" />
     <Compile Include="..\..\Net\Messages\DiceMessages.cs" Link="Net\Messages\DiceMessages.cs" />
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
+    <Compile Include="..\..\Sync\Mods\ModCatalog.cs" Link="Sync\Mods\ModCatalog.cs" />
     <Compile Include="..\..\Net\ModVersions.cs" Link="Net\ModVersions.cs" />
     <Compile Include="..\..\Net\Messages\ModMessages.cs" Link="Net\Messages\ModMessages.cs" />
     <Compile Include="..\..\Net\Messages\ModApiMessages.cs" Link="Net\Messages\ModApiMessages.cs" />

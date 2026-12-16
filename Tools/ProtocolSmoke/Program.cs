@@ -188,6 +188,7 @@ namespace ProtocolSmoke
             TestSaveSnapshotFastResumeSentinel(failures);
             TestRadioAndPaintingsProtocol(failures);
             TestModApiProtocol(failures);
+            ClassicEconomyGateTests.Run(failures);
             TestWorldGameplayProtocol(failures, ref populated, ref truncated);
             foreach (PlayerSoundKind kind in Enum.GetValues(typeof(PlayerSoundKind)))
                 CheckPopulatedMessage(new PlayerSoundMsg { ActorNetId = 3, Kind = kind, Flags = 1, Param = 42 },

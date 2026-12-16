@@ -239,6 +239,7 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
+            if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
             if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
             flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm);
 
@@ -330,6 +331,14 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
+            }
+
+            if (_cargoTradeCatalog?.PriceGrid != null && !_cargoTradeCatalog.PriceGrid.Matches(hello))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This pilot requires the approved Economy Overhaul 1.2.4 DLL and matching settings.");
+                _sessionsById.Remove(session.SessionId);
+                return;
             }
 
             if (_worldContent != null && (hello.RequestedMode & HelloExtMsg.ModeFlagWorldContent) == 0)
@@ -581,6 +590,17 @@ namespace SailwindCoop.WorldServer
                         "This world requires the authoritative cargo adapter for Sailwind " + _cargoTradeCatalog.GameVersion + ".");
                     _sessionsById.Remove(session.SessionId);
                     return;
+                }
+                if (_cargoTradeCatalog.PriceGrid != null)
+                {
+                    if (!_cargoTradeCatalog.PriceGrid.Matches(hello))
+                    {
+                        _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                            "This pilot requires the approved Economy Overhaul 1.2.4 DLL and matching settings.");
+                        _sessionsById.Remove(session.SessionId);
+                        return;
+                    }
+                    flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
                 }
                 flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
             }

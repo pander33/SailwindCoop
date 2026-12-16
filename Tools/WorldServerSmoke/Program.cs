@@ -108,7 +108,10 @@ internal static partial class Program
         Test("Dedicated non-leader admin debug commands", () => TestNonLeaderAdminDebugCommands(tempRoot));
         Test("Dedicated disconnected player needs stay frozen", () => TestDisconnectedPlayerNeedsFrozen(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
+        Test("Dedicated vessel item fixture, authoritative scope and restart", () => TestVesselItemFixture(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
+        Test("Dedicated opt-in cargo price grid, strict admission, quote and settlement", () => TestCargoPriceGrid(tempRoot));
+        Test("Dedicated Economy Overhaul adapter admission and market continuity", () => TestDedicatedEconomyOverhaulContinuity(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 

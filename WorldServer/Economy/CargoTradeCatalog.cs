@@ -18,6 +18,7 @@ namespace SailwindCoop.WorldServer
         public string GameBuild;
         public string GameVersion;
         public double[] Rates;
+        internal CargoPriceGridProvider PriceGrid;
         public readonly Dictionary<int, Port> Ports = new Dictionary<int, Port>();
 
         internal sealed class Good
@@ -25,6 +26,7 @@ namespace SailwindCoop.WorldServer
             public int Id, Prefab;
             public float Production, PurchaseLimit, BasePrice, Variation, Health, Amount, MinHealth, MinAmount;
             public bool CanBuy;
+            internal CargoPriceGridProvider.PriceSteps PriceGrid;
         }
 
         internal sealed class Port
@@ -51,6 +53,7 @@ namespace SailwindCoop.WorldServer
             public bool TryPrice(Good good, float supply, bool buy, out int price)
             {
                 price = 0;
+                if (good.PriceGrid != null) return good.PriceGrid.CanTrade(supply, buy, out price);
                 if (!IsFinite(supply) || Math.Abs(supply) > 1_000_000f) return false;
                 float norm = supply >= 0f
                     ? Clamp01((supply - PriceCap) / -PriceCap)
@@ -85,6 +88,7 @@ namespace SailwindCoop.WorldServer
             if (build.Length == 0 || gameVersion.Length == 0 || assemblyHash.Length != 64 || !IsHex(assemblyHash))
                 throw new InvalidDataException("Cargo catalog lacks the game build and assembly provenance.");
             var result = new CargoTradeCatalog { GameBuild = build, GameVersion = gameVersion };
+            if (root.TryGetValue("Provider", out var descriptor)) result.PriceGrid = CargoPriceGridProvider.Read(descriptor);
             using (var sha = SHA256.Create()) result.Digest = IdentityCrypto.ToHex(sha.ComputeHash(raw));
             float cap = RequiredNumber(root, "PriceCap", 0.001f, 100000f);
             float positive = RequiredNumber(root, "PositivePriceMult", 0f, 10f);
@@ -137,13 +141,20 @@ namespace SailwindCoop.WorldServer
                         MinHealth = RequiredNumber(g, "MinHealth", 0f, 1_000_000f),
                         MinAmount = RequiredNumber(g, "MinAmount", 0f, 1_000_000f),
                         CanBuy = SimpleJson.GetBool(g, "Buyable", false) };
+                    if (result.PriceGrid != null) offer.PriceGrid = CargoPriceGridProvider.PriceSteps.Read(g, offer.Production);
                     if (offer.MinAmount > offer.Amount || offer.MinHealth > offer.Health ||
-                        !port.TryPrice(offer, offer.Production, buy: true, out _))
+                        (result.PriceGrid == null && !port.TryPrice(offer, offer.Production, buy: true, out _)))
                         throw new InvalidDataException("Invalid condition or price in cargo catalog.");
                     port.Goods.Add(good, offer); port.ByPrefab.Add(prefab, offer);
                 }
                 if (port.Goods.Count == 0) throw new InvalidDataException("Empty cargo catalog port.");
                 result.Ports.Add(id, port);
+            }
+            if (result.PriceGrid != null)
+            {
+                if (result.Ports.Count != 1) throw new InvalidDataException("Price grid pilots require exactly one port.");
+                foreach (var port in result.Ports.Values)
+                    if (port.Goods.Count != 1) throw new InvalidDataException("Price grid pilots require exactly one good.");
             }
             if (result.Ports.Count == 0) throw new InvalidDataException("No cargo ports in the catalog.");
             return result;
@@ -154,7 +165,7 @@ namespace SailwindCoop.WorldServer
                 RequiredNumber(row, prefix + "Y", -10_000f, 10_000f),
                 RequiredNumber(row, prefix + "Z", -4_000_000f, 4_000_000f));
 
-        private static float RequiredNumber(Dictionary<string, object> values, string key, float min, float max) =>
+        internal static float RequiredNumber(Dictionary<string, object> values, string key, float min, float max) =>
             RequiredNumber(values.TryGetValue(key, out var v) ? v : null, key, min, max);
         private static float RequiredNumber(object value, string key, float min, float max)
         {
@@ -163,7 +174,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Invalid cargo catalog value: " + key + ".");
             return (float)number;
         }
-        private static bool IsHex(string value)
+        internal static bool IsHex(string value)
         {
             foreach (char ch in value)
                 if (!(ch >= '0' && ch <= '9') && !(ch >= 'a' && ch <= 'f') && !(ch >= 'A' && ch <= 'F')) return false;

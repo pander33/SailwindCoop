@@ -87,7 +87,8 @@ internal static partial class Program
         string name,
         ModRegistrationRecord[] clientModApis,
         out bool rejected,
-        ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "")
+        ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "",
+        string cargoAssembly = "", string cargoSettings = "")
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -109,6 +110,8 @@ internal static partial class Program
             WorldId = host.Config.WorldId,
             PlayerName = name,
             GameBuild = gameVersion,
+            CargoProviderAssembly = cargoAssembly,
+            CargoProviderSettings = cargoSettings,
             IdentityPubKey = id.PublicKey,
             AuthSignature = sig,
             CachedTemplateSha256 = host.Checkpoints.TemplateSha256,

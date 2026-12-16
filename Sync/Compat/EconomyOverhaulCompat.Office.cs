@@ -14,7 +14,8 @@ namespace SailwindCoop.Sync
     /// this mirror. EO redraws offices, clerks and cart prices from the state once a second
     /// (<c>OfficeSites.Poll</c>); a received state also asks it to redraw at once.
     ///
-    /// <para>The fields travel by name: arrays of int, float and string. Left out: the trade fleet's
+    /// <para>The fields travel by name: arrays of int, float and string, plus the layout of the
+    /// treasury arrays. Left out: the trade fleet's
     /// per-ship arrays (<c>fleet*</c>, indexed like the save's <c>playerFleet</c>, which is not
     /// mirrored) and <c>playerLook</c> (the local player's own look while Player Model edits a clerk).</para>
     /// </summary>
@@ -22,14 +23,15 @@ namespace SailwindCoop.Sync
     {
         private const byte OfficeWireVersion = 1;
         private const byte KindInts = 1, KindFloats = 2, KindStrings = 3;
+        private const string TreasuryRegionsField = "treasuryRegions";
 
         private static bool _officeResolved;
-        private static FieldInfo _officeField;
+        private static FieldInfo _officeField, _officeTreasuryRegions;
         private static Type _officeType;
         private static FieldInfo[] _officeFields;
         private static Dictionary<string, FieldInfo> _officeByName;
         private static MethodInfo _officeRefresh;
-        private static int[] _officeHouses;
+        private static Func<int[]> _readOfficeHouses;
 
         internal static bool OfficesOn => ResolveOffice();
 
@@ -44,8 +46,12 @@ namespace SailwindCoop.Sync
                 var stateType = _state?.FieldType;
                 _officeField = stateType != null ? AccessTools.Field(stateType, "office") : null;
                 if (_officeType == null || _officeField == null) return false;
+                const BindingFlags fields = BindingFlags.Public | BindingFlags.Instance;
+                var treasuryRegions = _officeType.GetField(TreasuryRegionsField, fields);
+                if (treasuryRegions?.FieldType == typeof(int) && !treasuryRegions.IsInitOnly)
+                    _officeTreasuryRegions = treasuryRegions;
                 var list = new List<FieldInfo>();
-                foreach (var f in _officeType.GetFields(BindingFlags.Public | BindingFlags.Instance))
+                foreach (var f in _officeType.GetFields(fields))
                 {
                     if (f.Name.StartsWith("fleet", StringComparison.Ordinal) || f.Name == "playerLook") continue;
                     if (f.FieldType == typeof(int[]) || f.FieldType == typeof(float[]) || f.FieldType == typeof(string[])) list.Add(f);
@@ -55,7 +61,7 @@ namespace SailwindCoop.Sync
                 foreach (var f in _officeFields) _officeByName[f.Name] = f;
                 var office = T("Office");
                 _officeRefresh = AccessTools.Method(T("OfficeSites"), "Refresh", new[] { typeof(int) });
-                _officeHouses = office != null ? AccessTools.Field(office, "Houses")?.GetValue(null) as int[] : null;
+                _readOfficeHouses = ResolveOfficeHouses(office);
                 Plugin.Logger.LogInfo("[EconomyOverhaul] trade offices mirrored: " + _officeFields.Length + " fields");
                 return true;
             }
@@ -65,6 +71,24 @@ namespace SailwindCoop.Sync
                 _officeFields = null;
                 return false;
             }
+        }
+
+        private static Func<int[]> ResolveOfficeHouses(Type office)
+        {
+            if (office == null) return null;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            // EO 1.2.4 exposes a lazy property. Resolve the member now, but do not
+            // read the catalog until applying a freshly received office snapshot.
+            var property = office.GetProperty("Houses", flags, null, typeof(int[]), Type.EmptyTypes, null);
+            var getter = property?.GetGetMethod(nonPublic: true);
+            if (getter != null && getter.IsStatic)
+                return () => (int[])getter.Invoke(null, null);
+
+            // Older EO releases expose the same list as a static field.
+            var field = office.GetField("Houses", flags);
+            if (field != null && field.FieldType == typeof(int[]))
+                return () => (int[])field.GetValue(null);
+            return null;
         }
 
         /// <summary>Host: empty bytes clear the office mirror. Null means no state could be read.</summary>
@@ -77,9 +101,10 @@ namespace SailwindCoop.Sync
                 if (state == null) return null;
                 var office = _officeField.GetValue(state);
                 if (office == null) return Array.Empty<byte>();
+                int treasuryRegions = _officeTreasuryRegions != null ? (int)_officeTreasuryRegions.GetValue(office) : -1;
                 var w = new NetDataWriter();
                 w.Put(OfficeWireVersion);
-                w.Put((byte)_officeFields.Length);
+                w.Put(checked((byte)(_officeFields.Length + (treasuryRegions >= 0 ? 1 : 0))));
                 foreach (var f in _officeFields)
                 {
                     w.Put(f.Name);
@@ -102,6 +127,15 @@ namespace SailwindCoop.Sync
                         var a = (string[])value; w.Put(a != null ? a.Length : -1);
                         if (a != null) foreach (string v in a) { w.Put(v != null); if (v != null) w.Put(v); }
                     }
+                }
+                // V1 already skips unrecognized named arrays. Older Coop readers can
+                // continue to apply the other fields, and the server stores this blob unchanged.
+                if (treasuryRegions >= 0)
+                {
+                    w.Put(TreasuryRegionsField);
+                    w.Put(KindInts);
+                    w.Put(1);
+                    w.Put(treasuryRegions);
                 }
                 return w.CopyData();
             }
@@ -129,6 +163,7 @@ namespace SailwindCoop.Sync
                 int count = r.GetByte();
                 // Read whole before touching the state: a malformed packet leaves the copy as it was.
                 var values = new List<KeyValuePair<FieldInfo, object>>(count);
+                int? treasuryRegions = null;
                 for (int i = 0; i < count; i++)
                 {
                     string name = r.GetString();
@@ -149,15 +184,39 @@ namespace SailwindCoop.Sync
                         if (length >= 0) { var a = new string[length]; for (int k = 0; k < length; k++) a[k] = r.GetBool() ? r.GetString() : null; value = a; }
                     }
                     else throw new FormatException("office field " + name + " kind " + kind);
+                    if (_officeTreasuryRegions != null && name == TreasuryRegionsField)
+                    {
+                        if (treasuryRegions.HasValue || !(value is int[] regions) || regions.Length != 1 || regions[0] < 0)
+                            throw new FormatException("Invalid office treasury region count");
+                        treasuryRegions = regions[0];
+                        continue;
+                    }
                     // A field this EO build does not have, or has with another type, is skipped.
                     if (_officeByName.TryGetValue(name, out var field) && (value == null || field.FieldType == value.GetType()))
                         values.Add(new KeyValuePair<FieldInfo, object>(field, value));
                 }
-                var office = _officeField.GetValue(state);
-                if (office == null) { office = Activator.CreateInstance(_officeType); _officeField.SetValue(state, office); }
+                if (treasuryRegions.GetValueOrDefault() > 0)
+                {
+                    // EO treats a partial row as unusable. Reject before applying
+                    // anything rather than allow Refresh to zero the received arrays.
+                    foreach (var pair in values)
+                        if ((pair.Key.Name == "treasury" || pair.Key.Name == "earned") &&
+                            pair.Value is int[] entries && entries.Length % treasuryRegions.Value != 0)
+                            throw new FormatException("Invalid office " + pair.Key.Name + " layout");
+                }
+                var existing = _officeField.GetValue(state);
+                var office = existing ?? Activator.CreateInstance(_officeType);
+                // EO may reshape treasury and earnings as soon as the office is read.
+                // Apply the sender's row count before publishing or refreshing the snapshot.
+                if (treasuryRegions.HasValue) _officeTreasuryRegions.SetValue(office, treasuryRegions.Value);
                 foreach (var pair in values) pair.Key.SetValue(office, pair.Value);
-                if (_officeRefresh != null && _officeHouses != null)
-                    foreach (int house in _officeHouses) _officeRefresh.Invoke(null, new object[] { house });
+                if (existing == null) _officeField.SetValue(state, office);
+                if (_officeRefresh != null && _readOfficeHouses != null)
+                {
+                    var houses = _readOfficeHouses();
+                    if (houses != null)
+                        foreach (int house in houses) _officeRefresh.Invoke(null, new object[] { house });
+                }
             }
             catch (Exception e) { Fault("write offices", e); }
         }
