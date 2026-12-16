@@ -110,7 +110,8 @@ internal static class HandoffProductionTests
                     "handshake or authenticated ingress missing");
                 assert(Calls(hook.Methods.Single(m => m.Name == "BeginInsert"), "HandleClassicCarrierClick") &&
                     Calls(click, "get_PairedHost") && Calls(click, "Reserve") && Calls(click, "SendLanCart") &&
-                    Calls(items.Methods.Single(m => m.Name == "SendLanCart"), "TrySeal") &&
+                    Calls(items.Methods.Single(m => m.Name == "SendLanCart"), "CanSendClassicLanCart") &&
+                    Calls(items.Methods.Single(m => m.Name == "SendLanCart"), "TrySend") &&
                     Calls(items.Methods.Single(m => m.Name == "ClearClassicCarrier"), "ClearLanCart"),
                     "native insert bypasses paired checkout or disconnect does not retire session");
             }

@@ -246,6 +246,25 @@ namespace SailwindCoop.Net
             }
         }
 
+        // Classic LAN signing must not spend an ordered sequence while the
+        // normal gameplay route is suppressed. A false result means no enqueue.
+        internal bool CanSendClassicLanCart(NetPeer peer) =>
+            !OverSteam && State == LinkState.Connected && peer != null &&
+            peer.ConnectionState == ConnectionState.Connected &&
+            (Role == Role.Host ? CanPeerExchangeItems(peer) :
+             IsHostPeer(peer) && !ClientGameplaySendSuppressed(MsgType.WorldAdminEnvelope));
+
+        internal bool TrySendClassicLanCart(NetPeer peer, WorldAdminEnvelopeMsg message)
+        {
+            if (!CanSendClassicLanCart(peer)) return false;
+            peer.Send(message, DeliveryMethod.ReliableOrdered);
+            // LiteNetLib has no synchronous enqueue acknowledgement. A route
+            // lost during the call makes the result uncertain, never reusable.
+            if (peer.ConnectionState != ConnectionState.Connected)
+                throw new InvalidOperationException("The LAN cart route changed during send.");
+            return true;
+        }
+
         /// <summary>Host: send to every handshaked client. Client: send to host.</summary>
         public void Broadcast(INetMessage msg, DeliveryMethod method)
         {

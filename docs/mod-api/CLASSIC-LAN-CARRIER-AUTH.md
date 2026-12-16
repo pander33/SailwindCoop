@@ -30,6 +30,8 @@ checkout, Steam identity, LAN shared wallets or other LAN messages.
 
 Reconnect with the same two identities, same guest profile and original
 host world. Keep both key pins even if the host disables new transactions.
+If a send is interrupted, temporary loading does not consume a cart
+message sequence. An interrupted connection may require rejoining.
 Recovery asks the host for an existing result or a saved cancellation. It
 does not repeat the purchase, trust a timeout or refund an unknown order.
 Do not rotate keys, restore an older world or reset a profile while a fee is

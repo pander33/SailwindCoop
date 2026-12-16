@@ -583,6 +583,8 @@ namespace SailwindCoop.Sync
         private void TickClassicCarrier()
         {
             if (SessionGateway.IsDedicatedActive) return;
+            if (_lanPendingHost != null && _net.CanSendClassicLanCart(_lanPendingHost))
+                BeginLanCart(_lanPendingHost);
             if (IsClientSession && Time.unscaledTime >= _nextClassicCarrierStatus &&
                 (_net.HostModFeatures & ClassicCarrierMessage.AnyRecovery) != 0 &&
                 FindPersonalCarrierEscrow() is ClassicCarrierMessage reserved)

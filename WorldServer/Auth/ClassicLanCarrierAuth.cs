@@ -279,7 +279,25 @@ namespace SailwindCoop.Net
             : step == ClassicCarrierStep.Quote || step == ClassicCarrierStep.Confirm ||
               step == ClassicCarrierStep.Status || step == ClassicCarrierStep.Cancel;
 
-        internal bool TrySeal(ClassicCarrierMessage order, out byte[] frame)
+        // false from enqueue is reserved for a definite no-send. If any bytes
+        // might have been queued, never reuse that sequence on this channel.
+        internal bool TrySend(ClassicCarrierMessage order, Func<byte[], bool> enqueue)
+        {
+            if (enqueue == null || !TrySeal(order, out var frame)) return false;
+            try
+            {
+                if (!enqueue(frame)) return false;
+                _sent++;
+                return true;
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        private bool TrySeal(ClassicCarrierMessage order, out byte[] frame)
         {
             frame = null;
             if (!Authenticated || _sent == ulong.MaxValue || order == null || !order.Valid || !order.Personal ||
@@ -298,7 +316,6 @@ namespace SailwindCoop.Net
             frame = new byte[body.Length + SignatureBytes];
             Buffer.BlockCopy(body, 0, frame, 0, body.Length);
             Buffer.BlockCopy(seal, 0, frame, body.Length, SignatureBytes);
-            _sent++;
             return true;
         }
 

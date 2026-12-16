@@ -20,6 +20,7 @@ namespace SailwindCoop.Sync
         // a routing hint and is never part of a persistent key or signature.
         private readonly Dictionary<uint, LanCartLink> _lanGuests = new Dictionary<uint, LanCartLink>();
         private LanCartLink _lanHost;
+        private NetPeer _lanPendingHost;
 
         internal static bool AdvertiseLanCartRecovery(CoopNet net) =>
             net != null && !net.OverSteam && !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
@@ -48,13 +49,20 @@ namespace SailwindCoop.Sync
             _lanHost?.Dispose();
             _lanHost = null;
             _classicCarrierClient = null;
+            _lanPendingHost = peer;
+            if (!_net.CanSendClassicLanCart(peer)) return;
             try
             {
                 if (!Plugin.LanCartPair.Start(_tradeWorld, null, out var session, out var hello)) return;
+                if (!SendLanCartProof(session, peer, hello)) return;
                 _lanHost = new LanCartLink { Peer = peer, Session = session };
-                SessionGateway.Send(_net, LanPacket(hello), DeliveryMethod.ReliableOrdered);
+                _lanPendingHost = null;
             }
-            catch (Exception error) { Plugin.Logger.LogWarning("[LAN cart] " + error.Message); }
+            catch (Exception error)
+            {
+                _lanPendingHost = null;
+                Plugin.Logger.LogWarning("[LAN cart] " + error.Message);
+            }
         }
 
         internal void OnClassicLanCart(WorldAdminEnvelopeMsg envelope, NetPeer peer)
@@ -74,21 +82,21 @@ namespace SailwindCoop.Sync
                     {
                         if (bytes.Length != ClassicLanCarrierAuth.HelloBytes ||
                             !Plugin.LanCartPair.Start(HostTradeWorld(), bytes, out var session, out var challenge)) return;
-                        _lanGuests.Add(actor, new LanCartLink { Session = session, Peer = peer });
-                        SessionGateway.Send(_net, peer, LanPacket(challenge), DeliveryMethod.ReliableOrdered);
+                        if (SendLanCartProof(session, peer, challenge))
+                            _lanGuests.Add(actor, new LanCartLink { Session = session, Peer = peer });
                         return;
                     }
                     if (link.Peer != peer || link.Session.World != HostTradeWorld()) return;
                     if (!link.Session.Authenticated)
                     {
                         if (!link.Session.FinishHost(bytes, out var ack)) return;
-                        foreach (var other in _lanGuests.Values)
-                            if (other != link && other.Account.Scope == link.Account.Scope)
-                            {
-                                link.Dispose();
-                                return;
-                            }
-                        SessionGateway.Send(_net, peer, LanPacket(ack), DeliveryMethod.ReliableOrdered);
+                        if (HasOtherLanCartLink(link))
+                        {
+                            link.Dispose();
+                            _lanGuests.Remove(actor);
+                            return;
+                        }
+                        if (!SendLanCartProof(link.Session, peer, ack)) _lanGuests.Remove(actor);
                         return;
                     }
                     if (!link.Session.TryOpen(bytes, out var order)) return;
@@ -107,27 +115,63 @@ namespace SailwindCoop.Sync
                         if (auth.TryOpen(bytes, out var reply)) ReceiveClassicCarrierReply(reply);
                     }
                     else if (auth.ProveActor(bytes, out var proof))
-                        SessionGateway.Send(_net, LanPacket(proof), DeliveryMethod.ReliableOrdered);
-                    else auth.FinishActor(bytes);
+                    {
+                        if (!SendLanCartProof(auth, peer, proof)) ReportLanCartReconnect();
+                    }
+                    else if (auth.FinishActor(bytes)) _nextClassicCarrierStatus = 0f;
                 }
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[LAN cart] " + error.Message); }
         }
 
+        private bool HasOtherLanCartLink(LanCartLink link)
+        {
+            foreach (var other in _lanGuests.Values)
+                if (other != link && other.Account.Scope == link.Account.Scope) return true;
+            return false;
+        }
+
+        private bool SendLanCartProof(ClassicLanCarrierAuth session, NetPeer peer, byte[] payload)
+        {
+            try
+            {
+                if (_net.TrySendClassicLanCart(peer, LanPacket(payload))) return true;
+                session.Dispose();
+                return false;
+            }
+            catch
+            {
+                session.Dispose();
+                throw;
+            }
+        }
+
         private void SendLanCart(LanCartLink link, ClassicCarrierMessage message)
         {
-            if (link == null || _net.OverSteam || SessionGateway.IsDedicatedActive ||
-                !link.Session.TrySeal(message, out var payload)) return;
-            if (IsClientSession && _net.IsHostPeer(link.Peer))
-                SessionGateway.Send(_net, LanPacket(payload), DeliveryMethod.ReliableOrdered);
-            else if (SessionGateway.IsP2PHost(_net) && _net.CanPeerExchangeItems(link.Peer))
-                SessionGateway.Send(_net, link.Peer, LanPacket(payload), DeliveryMethod.ReliableOrdered);
+            if (link == null || SessionGateway.IsDedicatedActive || !_net.CanSendClassicLanCart(link.Peer)) return;
+            try
+            {
+                // Both directions use an explicit connection, not Broadcast,
+                // and recheck eligibility immediately before enqueueing.
+                link.Session.TrySend(message, payload => _net.TrySendClassicLanCart(link.Peer, LanPacket(payload)));
+            }
+            catch (Exception error)
+            {
+                // The exact receipt/escrow remains durable even if the live
+                // channel was lost. Rejoin instead of replaying a confirmation.
+                Plugin.Logger.LogWarning("[LAN cart] " + error.Message);
+                if (IsClientSession) ReportLanCartReconnect();
+            }
         }
+
+        private static void ReportLanCartReconnect() =>
+            Runtime.CoopBehaviour.Notice("LAN cart connection interrupted. Rejoin to recover any pending fee.");
 
         private void ClearLanCart()
         {
             _lanHost?.Dispose();
             _lanHost = null;
+            _lanPendingHost = null;
             foreach (var link in _lanGuests.Values) link.Dispose();
             _lanGuests.Clear();
         }

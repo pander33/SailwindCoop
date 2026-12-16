@@ -8,6 +8,14 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
+    private static bool Seal(ClassicLanCarrierAuth auth, ClassicCarrierMessage message, out byte[] frame)
+    {
+        byte[] captured = null;
+        bool sent = auth.TrySend(message, payload => { captured = payload; return true; });
+        frame = captured;
+        return sent;
+    }
+
     private static void TestClassicLanCartPayments(string root)
     {
         string hostFile = Path.Combine(root, "paired-lan", "host.key");
@@ -60,16 +68,16 @@ internal static partial class Program
             offer.Token = Guid.NewGuid();
             offer.Fee = 20;
             int initialBalance = wallet[0];
-            Assert(guest.TrySeal(quote, out var quoted) && host.TryOpen(quoted, out var request) &&
+            Assert(Seal(guest, quote, out var quoted) && host.TryOpen(quoted, out var request) &&
                 request.SameOrder(offer), "guest cannot request a signed quote");
             ClassicCarrierJournal.RecordPersonal(ledger, party, offer, ClassicCarrierStep.Offer);
-            Assert(host.TrySeal(offer, out var bytes), "host cannot send saved offer");
+            Assert(Seal(host, offer, out var bytes), "host cannot send saved offer");
             Assert(guest.TryOpen(bytes, out var received), "guest rejected authenticated offer");
             Assert(!escrow.Reserve(party, received, wallet, () => false) && wallet[0] == initialBalance &&
                 escrow.Reserve(party, received, wallet, Save) && !escrow.Reserve(party, received, wallet, Save) &&
                 wallet[0] == initialBalance - offer.Fee, "failed reservation, rollback or duplicate debit");
             var pending = escrow.Find(party, world);
-            Assert(pending.SamePayment(offer) && guest.TrySeal(pending, out var confirm) &&
+            Assert(pending.SamePayment(offer) && Seal(guest, pending, out var confirm) &&
                 host.TryOpen(confirm, out var approved) && approved.SamePayment(offer) &&
                 !host.TryOpen(confirm, out _), "confirmation lost terms or replay accepted");
             if (!refund) ClassicCarrierJournal.RecordPersonal(ledger, party, offer, ClassicCarrierStep.Committed);
@@ -88,14 +96,16 @@ internal static partial class Program
                 ClassicCarrierJournal.Find(ledger, world, wrongHost, quote.Order) == null &&
                 !escrow.Reserve(party, offer, wallet, Save), "actor, host or pending order crossed on reconnect");
             var cancel = escrow.Find(party, world).Copy(ClassicCarrierStep.Cancel);
-            Assert(guest.TrySeal(cancel, out var poll) && host.TryOpen(poll, out var recovery) &&
+            Assert(!guest.TrySend(cancel, payload => false), "suppressed recovery request reported as sent");
+            Assert(Seal(guest, cancel, out var poll) && host.TryOpen(poll, out var recovery) &&
                 offer.SamePayment(recovery), "exact reconciliation request lost");
             if (refund) ClassicCarrierJournal.RecordPersonal(ledger, party, offer, ClassicCarrierStep.Refunded);
             var saved = ClassicCarrierJournal.Find(ledger, world, party, offer.Order);
             Assert(!ClassicCarrierJournal.CanTransitionPersonal(ledger, party, offer, ClassicCarrierStep.Refunded) &&
                 !ClassicCarrierJournal.CanTransitionPersonal(ledger, party, offer, ClassicCarrierStep.Committed),
                 "terminal can change after commit");
-            Assert(host.TrySeal(saved, out var result), "terminal could not be signed on new channel");
+            Assert(!host.TrySend(saved, payload => false), "suppressed terminal reported as sent");
+            Assert(Seal(host, saved, out var result), "terminal could not be signed after transport recovered");
             Assert(guest.TryOpen(result, out var answer), "terminal did not arrive on new channel");
             var altered = answer.Copy(answer.Step);
             altered.Fee++;
@@ -103,6 +113,14 @@ internal static partial class Program
                 !escrow.Finish(party, answer, wallet, () => false) && wallet[0] == initialBalance - offer.Fee &&
                 escrow.Finish(party, answer, wallet, Save) && !escrow.Finish(party, answer, wallet, Save) &&
                 wallet[0] == initialBalance - (refund ? 0 : offer.Fee), "terminal mismatch, repeat refund or lost debit");
+            try
+            {
+                host.TrySend(saved, payload => throw new IOException("Synthetic uncertain send."));
+                throw new Exception("Uncertain send was not reported.");
+            }
+            catch (IOException) { }
+            Assert(!host.Authenticated && !Seal(host, saved, out _),
+                "uncertain send left the signed channel usable");
             escrow.LoadProfile(profile);
             Assert(escrow.Find(party, world) == null && !escrow.Finish(party, answer, wallet, Save),
                 "cleared reservation resurrected");
@@ -185,7 +203,7 @@ internal static partial class Program
                     Step = ClassicCarrierStep.Confirm, World = world, Order = Guid.NewGuid(), Token = Guid.NewGuid(),
                     Item = 219, Prefab = 5, Carrier = 6, Coin = 2, Fee = 35, Personal = true,
                 };
-                Assert(!actor.TrySeal(order, out _) && !host.TrySeal(order.Copy(ClassicCarrierStep.Offer), out _),
+                Assert(!Seal(actor, order, out _) && !Seal(host, order.Copy(ClassicCarrierStep.Offer), out _),
                     "order traffic was accepted before mutual authentication");
                 var badHostProof = (byte[])challenge.Clone();
                 badHostProof[0] ^= 1;
@@ -198,27 +216,27 @@ internal static partial class Program
                     actor.HostKey == IdentityCrypto.ToHex(hostKey.PublicKey) &&
                     actor.ActorKey == IdentityCrypto.ToHex(actorKey.PublicKey),
                     "durable scope was shortened or derived from unverified transport metadata");
-                Assert(!actor.TrySeal(order.Copy(ClassicCarrierStep.Refunded), out _) &&
-                    !host.TrySeal(order, out _), "an actor can sign a host result or vice versa");
+                Assert(!Seal(actor, order.Copy(ClassicCarrierStep.Refunded), out _) &&
+                    !Seal(host, order, out _), "an actor can sign a host result or vice versa");
                 var offer = order.Copy(ClassicCarrierStep.Offer);
                 var wrongWorld = order.Copy(ClassicCarrierStep.Confirm);
                 wrongWorld.World = Guid.NewGuid();
                 var legacy = order.Copy(ClassicCarrierStep.Confirm);
                 legacy.Personal = false;
-                Assert(!actor.TrySeal(wrongWorld, out _) && !actor.TrySeal(legacy, out _), "wrong world or legacy lane was accepted");
-                Assert(actor.TrySeal(order, out byte[] first), "cannot sign confirm");
+                Assert(!Seal(actor, wrongWorld, out _) && !Seal(actor, legacy, out _), "wrong world or legacy lane was accepted");
+                Assert(Seal(actor, order, out byte[] first), "cannot sign confirm");
                 var edited = (byte[])first.Clone();
                 edited[8 + 61] ^= 1;
                 Assert(!host.TryOpen(edited, out _) && !host.TryOpen(first.Take(first.Length - 1).ToArray(), out _) &&
                     !actor.TryOpen(first, out _), "changed terms, truncated packet or wrong direction accepted");
-                Assert(actor.TrySeal(order.Copy(ClassicCarrierStep.Cancel), out byte[] second) &&
+                Assert(Seal(actor, order.Copy(ClassicCarrierStep.Cancel), out byte[] second) &&
                     !host.TryOpen(second, out _) && host.TryOpen(first, out var decoded) &&
                     decoded.SamePayment(order) && !host.TryOpen(first, out _) && host.TryOpen(second, out _),
                     "ordered channel accepts replay/gap or corrupts exact terms");
-                Assert(host.TrySeal(offer, out byte[] offered) && actor.TryOpen(offered, out _),
+                Assert(Seal(host, offer, out byte[] offered) && actor.TryOpen(offered, out _),
                     "host could not send a signed receipt to the paired actor");
                 var terminal = order.Copy(ClassicCarrierStep.Refunded);
-                Assert(host.TrySeal(terminal, out byte[] obsolete), "could not sign terminal fixture");
+                Assert(Seal(host, terminal, out byte[] obsolete), "could not sign terminal fixture");
 
                 Assert(ClassicLanCarrierAuth.StartActor(actorKey, world, restoredHost.PublicKey, out var freshActor, out byte[] freshHello),
                     "reconnected actor could not start");
@@ -232,12 +250,12 @@ internal static partial class Program
                             !freshHost.FinishHost(actorProof, out _) && freshHost.FinishHost(freshProof, out var freshAck) &&
                             freshActor.FinishActor(freshAck), "old handshake replayed across reconnect");
                         Assert(!freshActor.TryOpen(obsolete, out _) && !freshHost.TryOpen(first, out _) &&
-                            freshHost.TrySeal(terminal, out byte[] freshTerminal) &&
+                            Seal(freshHost, terminal, out byte[] freshTerminal) &&
                             freshActor.TryOpen(freshTerminal, out var recovered) && recovered.SamePayment(terminal),
                             "old session refund replayed or authenticated host cannot reissue exact durable result");
                     }
                 }
-                Assert(!freshActor.TrySeal(order, out _), "closed actor still signs frames");
+                Assert(!Seal(freshActor, order, out _), "closed actor still signs frames");
             }
         }
     }
