@@ -21,7 +21,7 @@ internal static class HandoffProductionTests
             var spawn = Find(items, "BroadcastSpawn");
             var build = Find(items, "BuildStateInto");
             var prepare = Find(takeover, "ApplyTakeover");
-            var tick = Find(takeover, "Tick");
+            var tick = Find(takeover, "TickInWorld");
             assert(Calls(Find(items, "IsLeaderManifestReady"), "HandoverManifestHeld") &&
                 Calls(Find(items, "SendManifest"), "HandoverManifestHeld") &&
                 CallIndex(spawn, "DeckAuthorityHeld") >= 0 &&

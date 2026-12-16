@@ -168,64 +168,71 @@ namespace SailwindCoop.Sync
                     _pendingTakeovers.RemoveAt(i);
                     continue;
                 }
-                if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
-                    continue;
-                item.WaitElapsed += dt;
-                if (item.CommitSent) continue;
-                if (Time.unscaledTime < item.RetryAt) continue;
-                item.RetryAt = Time.unscaledTime + (item.Reported ? 1f : 0.25f);
+                TickInWorld(i, item, boatIndex, dt, serverTick);
+            }
+        }
 
-                bool closed = ShipyardSync.CloseForHandover(boatIndex);
-                // Closing the editor can install a deferred refit synchronously.
-                GenerationOrder order = BoatGenerationBook.Session.Compare(boatIndex, item.Generation);
-                if (order == GenerationOrder.Past)
-                {
-                    _pendingTakeovers.RemoveAt(i);
-                    continue;
-                }
-                Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
-                var items = ItemSync.Instance;
-                bool strict = UsesDeckFence;
-                bool grace = item.WaitElapsed < MaxItemsWaitSec;
-                bool hullReady = closed && !ShipyardSync.Suspended(boatIndex) && order == GenerationOrder.Current &&
-                    boat != null && (!strict || BoatSync.FindBody(boat) != null) &&
-                    (!(strict || grace) || !BoatSync.WaitingForCargo(boat));
-                if (hullReady && strict && item.ReconciledBoat != boat && items != null &&
-                    _bubbles != null && _bubbles.TryGetKnownVesselState(boatIndex, out VesselManifestDto manifest) &&
-                    manifest.Generation == item.Generation && items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems))
-                    item.ReconciledBoat = boat;
-                if (!hullReady || (strict && item.ReconciledBoat != boat) ||
-                    (strict && item.Snapshot.LiveItems?.Length > 0 && (items == null ||
-                        !items.HandoverDeckReady(boat, item.Snapshot.LiveItems))))
-                {
-                    if (!strict && !grace)
-                    {
-                        _pendingTakeovers.RemoveAt(i); // Legacy servers expire rather than renew the proposal.
-                        continue;
-                    }
-                    if (!grace && !item.Reported)
-                    {
-                        item.Reported = true;
-                        Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
-                            boatIndex + "; item simulation remains frozen.");
-                    }
-                    continue;
-                }
+        // Keep native scene and Unity clock calls out of the route/layout invalidation path.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void TickInWorld(int i, PendingTakeover item, ushort boatIndex, float dt, long serverTick)
+        {
+            if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
+                return;
+            item.WaitElapsed += dt;
+            if (item.CommitSent) return;
+            if (Time.unscaledTime < item.RetryAt) return;
+            item.RetryAt = Time.unscaledTime + (item.Reported ? 1f : 0.25f);
 
-                if (ApplyTakeover(item.Snapshot, boat))
+            bool closed = ShipyardSync.CloseForHandover(boatIndex);
+            // Closing the editor can install a deferred refit synchronously.
+            GenerationOrder order = BoatGenerationBook.Session.Compare(boatIndex, item.Generation);
+            if (order == GenerationOrder.Past)
+            {
+                _pendingTakeovers.RemoveAt(i);
+                return;
+            }
+            Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
+            var items = ItemSync.Instance;
+            bool strict = UsesDeckFence;
+            bool grace = item.WaitElapsed < MaxItemsWaitSec;
+            bool hullReady = closed && !ShipyardSync.Suspended(boatIndex) && order == GenerationOrder.Current &&
+                boat != null && (!strict || BoatSync.FindBody(boat) != null) &&
+                (!(strict || grace) || !BoatSync.WaitingForCargo(boat));
+            if (hullReady && strict && item.ReconciledBoat != boat && items != null &&
+                _bubbles != null && _bubbles.TryGetKnownVesselState(boatIndex, out VesselManifestDto manifest) &&
+                manifest.Generation == item.Generation && items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems))
+                item.ReconciledBoat = boat;
+            if (!hullReady || (strict && item.ReconciledBoat != boat) ||
+                (strict && item.Snapshot.LiveItems?.Length > 0 && (items == null ||
+                    !items.HandoverDeckReady(boat, item.Snapshot.LiveItems))))
+            {
+                if (!strict && !grace)
                 {
-                    item.CommitSent = true;
-                    item.Send(new VesselHandoverCommitMsg
-                    {
-                        HandoverId = item.Snapshot.HandoverId,
-                        NewEpoch = item.Snapshot.NewEpoch,
-                        BoatIndex = boatIndex,
-                        EngagedAtTick = serverTick,
-                    }, DeliveryMethod.ReliableOrdered);
-                    if (!strict) FinishDeckTakeover(i, item.Snapshot);
-                    Plugin.Logger?.LogInfo("[Handover] Promotion staged for boat #" + boatIndex +
-                        " HandoverId=" + item.Snapshot.HandoverId + " Epoch=" + item.Snapshot.NewEpoch);
+                    _pendingTakeovers.RemoveAt(i); // Legacy servers expire rather than renew the proposal.
+                    return;
                 }
+                if (!grace && !item.Reported)
+                {
+                    item.Reported = true;
+                    Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
+                        boatIndex + "; item simulation remains frozen.");
+                }
+                return;
+            }
+
+            if (ApplyTakeover(item.Snapshot, boat))
+            {
+                item.CommitSent = true;
+                item.Send(new VesselHandoverCommitMsg
+                {
+                    HandoverId = item.Snapshot.HandoverId,
+                    NewEpoch = item.Snapshot.NewEpoch,
+                    BoatIndex = boatIndex,
+                    EngagedAtTick = serverTick,
+                }, DeliveryMethod.ReliableOrdered);
+                if (!strict) FinishDeckTakeover(i, item.Snapshot);
+                Plugin.Logger?.LogInfo("[Handover] Promotion staged for boat #" + boatIndex +
+                    " HandoverId=" + item.Snapshot.HandoverId + " Epoch=" + item.Snapshot.NewEpoch);
             }
         }
 

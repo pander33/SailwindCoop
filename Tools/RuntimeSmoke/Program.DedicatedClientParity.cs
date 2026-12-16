@@ -130,7 +130,7 @@ internal static partial class Program
                 .Body.Instructions.Select(i => i.Operand as MethodReference).Where(m => m != null)
                 .Select(m => m.Name).ToArray();
             var handoverTick = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VesselHandoverClient")
-                .Methods.Single(m => m.Name == "Tick").Body.Instructions.ToList();
+                .Methods.Single(m => m.Name == "TickInWorld").Body.Instructions.ToList();
             int advance = handoverTick.FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stfld &&
                 i.Operand is FieldReference field && field.Name == "WaitElapsed");
             int close = handoverTick.FindIndex(i => i.Operand is MethodReference call && call.Name == "CloseForHandover");
