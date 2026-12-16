@@ -19,12 +19,32 @@ and optionally the game assembly path. Exit codes: **0** contract matches,
 **1** mismatches (see the JSON failure list), **2** input/inspection failure.
 To exercise rejection, supply a different valid managed library as either input.
 
-The check pins the official EO DLL SHA-256, assembly and plugin identity. It checks
-named reflection targets, types, key Harmony argument names, trade enums and pole
-force call sites. It compares all 15 Classic rules with EO's actual configuration
+The check pins the official EO DLL and the Sailwind DLL supported by the native
+cart fee guard. It checks assembly/plugin identity, named reflection targets,
+types, Harmony argument names, trade enums and pole force call sites. It checks
+that ordinary cart use has one native selected-currency debit before physical
+placement, while EO bulk checkout directly stages cart membership without
+charging the vanilla cart and then debits its own aggregate cart fee separately. It compares all 15 Classic rules with EO's actual configuration
 bindings, then runs the production admission logic with synthetic values. For
 example, `Join side by side` belongs to `Wood plank`, even when used on poles.
 The hash pin is a test baseline, not a new network restriction.
+
+## Combined offline carrier acceptance
+
+On Windows with both assemblies installed, run the focused client, protocol and
+Dedicated suites together with the preflight:
+
+```powershell
+pwsh -File Tools/EoCarrierAcceptance.ps1 -GameDir 'D:\SteamLibrary\steamapps\common\Sailwind'
+```
+
+Add `-EconomyOverhaulDll` if EO lives outside its default plugin directory. The
+script builds Full into a fresh ignored checkout-local output and points client
+smoke at that exact DLL, never the active BepInEx plugin. It uses temporary fixture
+worlds and checks both nearby Dedicated recipients, out-of-area exclusion, native
+cart age and reboot continuity. It does not launch Unity or alter real profiles,
+saves, or installed files. Compiled wiring and stub-based behavior are not a
+claim that native Harmony or live billing succeeded.
 
 ## What still needs behavioral checks
 

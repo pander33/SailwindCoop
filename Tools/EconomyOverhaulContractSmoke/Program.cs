@@ -8,6 +8,7 @@ using SailwindCoop.Sync;
 
 // Read managed metadata only: no Assembly.Load of the game/mod, Unity, Harmony or player files.
 const string pin = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
+const string gamePin = "218c096056c1838ac54bd9fa1a059b8bdd83549fa5ed3d5060739bcb134c6ec4";
 const string E = "EconomyOverhaul.", I = "System.Int32", D = "System.Double", B = "System.Boolean",
     V = "System.Void", F = "System.Single", S = "System.String", U = "UnityEngine.",
     ListOf = "System.Collections.Generic.List`1<", Map = "System.Collections.Generic.Dictionary`2<";
@@ -34,8 +35,12 @@ try
     string digest = Convert.ToHexStringLower(SHA256.HashData(stream));
     stream.Position = 0;
     using var eo = ModuleDefinition.ReadModule(stream);
-    using var native = ModuleDefinition.ReadModule(nativePath);
+    using var nativeStream = File.OpenRead(nativePath);
+    string gameDigest = Convert.ToHexStringLower(SHA256.HashData(nativeStream));
+    nativeStream.Position = 0;
+    using var native = ModuleDefinition.ReadModule(nativeStream);
     Check(digest == pin, "EO release DLL SHA-256");
+    Check(gameDigest == gamePin, "Sailwind DLL SHA-256 for the guarded native carrier payer");
     Check(eo.Assembly.Name.Name == "EconomyOverhaul" && eo.Assembly.Name.Version == new Version(1, 2, 4, 0), "EO assembly");
     Check(native.Assembly.Name.Name == "Assembly-CSharp", "Sailwind assembly");
     var plugin = eo.GetType(E + "Plugin")?.CustomAttributes.SingleOrDefault(a => a.AttributeType.FullName == "BepInEx.BepInPlugin");
@@ -67,6 +72,96 @@ try
     void EnumValue(string owner, string name, int value) =>
         Check(eo.GetType(E + owner)?.Fields.Any(f => f.Name == name && f.IsLiteral && Equals(f.Constant, value)) == true,
             $"{owner}.{name} = {value}");
+
+    void VerifyNativeCarrierPayers()
+    {
+        const string wallet = "System.Int32[] PlayerGold::currency";
+        const string carrierCurrency = "Currency CargoCarrier::currency";
+        const string journal = "System.Void DayLog::LogTransaction(System.Int32,TransactionCategory)";
+        const string sound = "System.Void UISoundPlayer::PlayGoldSound()";
+        const string notice = "System.Void MoneyNotification::PlayNotif(System.Int32,System.Int32)";
+        const string deposit = "System.Void CargoCarrier::InsertItem(ShipItem)";
+        const string withdraw = "System.Void CargoCarrier::WithdrawItem(GoPointer,System.Int32)";
+        const string enter = "System.Void ItemRigidbody::EnterInventorySlot(UnityEngine.Transform)";
+        const string exit = "System.Void ItemRigidbody::ExitInventorySlot()";
+        const string store = "System.Void ShipItem::InsertIntoCargoCarrier(CargoCarrier)";
+        const string clear = "System.Void ShipItem::WithdrawFromCarrier()";
+        const string pickUp = "System.Void GoPointer::PickUpItem(PickupableItem)";
+        const string cartCargo = "System.Collections.Generic.List\u00601<ShipItem> CargoCarrier::cargo";
+        const string add = "System.Void System.Collections.Generic.List\u00601<ShipItem>::Add(!0)";
+        const string remove = "System.Void System.Collections.Generic.List\u00601<ShipItem>::RemoveAt(System.Int32)";
+        const string transport = "System.Int32 CargoCarrier::GetTransportPrice(ShipItem)";
+        const string storage = "System.Int32 CargoCarrier::GetWithdrawPrice(System.Int32)";
+        const string stage = "System.Void EconomyOverhaul.CartDelivery::Stage(EconomyOverhaul.TradeBatch,System.Collections.Generic.List\u00601<Good>)";
+        const string fee = "System.Int32 EconomyOverhaul.CartDelivery::Fee(CargoCarrier,ShipItem,System.Int32)";
+        const string cartCoin = "System.Int32 EconomyOverhaul.TradeBatch::CartCurrency";
+        const string cartCharge = "System.Int64 EconomyOverhaul.TradeBatch::get_CartCharge()";
+        const string age = "System.Int32 ShipItem::daysInStorage";
+
+        static bool Calls(Instruction i, string method) => i.Operand is MethodReference m && m.FullName == method;
+        static bool Field(Instruction i, string field) => i.Operand is FieldReference f && f.FullName == field;
+        static int SingleCall(Instruction[] body, string method)
+        {
+            var indices = Enumerable.Range(0, body.Length).Where(i => Calls(body[i], method)).ToArray();
+            return indices.Length == 1 ? indices[0] : -1;
+        }
+        static bool Ordered(params int[] indices) =>
+            indices.All(i => i >= 0) && indices.Zip(indices.Skip(1), (a, b) => a < b).All(x => x);
+        static Instruction[] Instructions(MethodDefinition target) =>
+            target?.HasBody == true ? target.Body.Instructions.ToArray() : Array.Empty<Instruction>();
+        static int MemberWrite(Instruction[] body, string member) =>
+            Array.FindIndex(body, i => i.OpCode == OpCodes.Stfld && Field(i, member));
+
+        var insert = Instructions(Method("game:CargoCarrier", "InsertItem", V, "ShipItem"));
+        var take = Instructions(Method("game:CargoCarrier", "WithdrawItem", V, "GoPointer", I));
+        var transportPrice = Instructions(Method("game:CargoCarrier", "GetTransportPrice", I, "ShipItem"));
+        var storagePrice = Instructions(Method("game:CargoCarrier", "GetWithdrawPrice", I, I));
+        bool NativePayer(Instruction[] body, string quote, params int[] placement)
+        {
+            // Validate the same typed subtraction site that the native Harmony hook replaces, without loading Unity.
+            var debit = Enumerable.Range(0, body.Length).Where(i => i >= 9 &&
+                body[i].OpCode == OpCodes.Stind_I4 && body[i - 1].OpCode == OpCodes.Sub &&
+                body[i - 3].OpCode == OpCodes.Ldind_I4 && body[i - 4].OpCode == OpCodes.Dup &&
+                body[i - 5].OpCode == OpCodes.Ldelema && body[i - 5].Operand is TypeReference coin && coin.FullName == I &&
+                body[i - 6].OpCode == OpCodes.Ldfld && Field(body[i - 6], carrierCurrency) && body[i - 7].OpCode == OpCodes.Ldarg_0 &&
+                body[i - 8].OpCode == OpCodes.Ldsfld && Field(body[i - 8], wallet)).ToArray();
+            return debit.Length == 1 && Ordered(new[]
+            {
+                SingleCall(body, quote), debit[0], SingleCall(body, journal), SingleCall(body, sound), SingleCall(body, notice)
+            }.Concat(placement).ToArray());
+        }
+        Check(NativePayer(insert, transport, SingleCall(insert, enter), SingleCall(insert, store),
+                MemberWrite(insert, age), SingleCall(insert, add)),
+            "Vanilla cart deposit: unique selected-currency debit and feedback before physical membership");
+        Check(NativePayer(take, storage, MemberWrite(take, age), SingleCall(take, clear), SingleCall(take, pickUp),
+                SingleCall(take, exit), SingleCall(take, remove)),
+            "Vanilla cart withdrawal: unique selected-currency debit and feedback before hand/slot/list changes");
+        Check(transportPrice.Any(i => Field(i, carrierCurrency)) &&
+            Ordered(SingleCall(storagePrice, transport), Array.FindIndex(storagePrice, i => Field(i, age))) &&
+            storagePrice.Any(i => Field(i, "System.Single CargoCarrier::storagePriceMult")) &&
+            storagePrice.Any(i => Field(i, carrierCurrency)),
+            "Vanilla quote uses the carrier currency and withdrawal includes native storage age");
+
+        var eoFee = Instructions(Method("CartDelivery", "Fee", I, "CargoCarrier", "ShipItem", I));
+        var eoStage = Instructions(Method("CartDelivery", "Stage", V, E + "TradeBatch", ListOf + "Good>"));
+        var eoExecute = Instructions(Method("BulkTrade", "Execute", V, "EconomyUI", E + "TradeAction", I));
+        Check(SingleCall(eoFee, transport) >= 0 &&
+            Ordered(SingleCall(eoStage, fee), SingleCall(eoStage, enter), SingleCall(eoStage, store),
+                MemberWrite(eoStage, age), SingleCall(eoStage, add)) &&
+            eoStage.Any(i => Field(i, cartCargo)) &&
+            !eoStage.Any(i => Field(i, wallet) || Calls(i, deposit) || Calls(i, withdraw)),
+            "EO cart staging uses vanilla transport quote but places cargo without a vanilla cart debit");
+        var eoDebits = Enumerable.Range(0, eoExecute.Length).Where(i => i >= 11 &&
+            eoExecute[i].OpCode == OpCodes.Stelem_I4 && eoExecute[i - 1].OpCode == OpCodes.Sub_Ovf &&
+            eoExecute[i - 2].OpCode == OpCodes.Conv_Ovf_I4 && Calls(eoExecute[i - 3], cartCharge) &&
+            eoExecute[i - 5].OpCode == OpCodes.Ldelem_I4 && Field(eoExecute[i - 6], cartCoin) &&
+            Field(eoExecute[i - 8], wallet) && Field(eoExecute[i - 9], cartCoin) && Field(eoExecute[i - 11], wallet)).ToArray();
+        Check(eoDebits.Length == 1 && Ordered(SingleCall(eoExecute, stage), eoDebits[0]) &&
+            !eoExecute.Any(i => Calls(i, deposit) || Calls(i, withdraw)),
+            "EO bulk checkout stages first, then performs one separate selected-currency aggregate cart debit");
+    }
+
+    VerifyNativeCarrierPayers();
 
     // Classic and dedicated sale/finance guards depend on Harmony argument names as well as types.
     Method("game:ShipItemCrate", "UnsealCrate", V);
@@ -147,7 +242,6 @@ try
     Check(native.GetType("SaveablePrefab")?.Fields.Any(f => !f.IsStatic && f.Name == "parentObject" &&
         f.FieldType.FullName == I) == true, "Native saveable parent scope distinguishes loose and stored cargo");
     Method("WharfGoods", "AtPort", "System.Collections.Generic.IEnumerable`1<Good>", "IslandMarket");
-    Method("CartDelivery", "Fee", I, "CargoCarrier", "ShipItem", I);
     Method("CargoCondition", "Track", E + "CargoState", "ShipItem");
     Method("CargoCondition", "Factor", F, "ShipItem");
     Method("Rules", "Spread", D, D);
