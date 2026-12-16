@@ -34,6 +34,48 @@ namespace SailwindCoop.Sync
                 catch (Exception ex) { _nativeQuoteBinaryReady = false; Fault("native cargo binary fingerprint", ex); return false; }
             }
         }
+        private static MethodInfo _ordinaryFxCurrency, _ordinarySpread, _ordinaryOrigin, _ordinaryQuote;
+        private static FieldInfo _ordinaryQuoteTotal;
+        private static bool _ordinaryQuoteResolved;
+        internal static bool NativeOrdinaryMarketQuotes
+        {
+            get
+            {
+                if (!NativeMarketContinuationReady) return false;
+                if (!_ordinaryQuoteResolved)
+                {
+                    _ordinaryQuoteResolved = true;
+                    _ordinaryFxCurrency = AccessTools.DeclaredMethod(T("Fx"), "Currency", new[] { typeof(IslandMarket) });
+                    _ordinarySpread = AccessTools.DeclaredMethod(T("Rules"), "Spread", new[] { typeof(double) });
+                    _ordinaryOrigin = AccessTools.DeclaredMethod(T("Rules"), "PurchaseOriginAllowed", new[] { typeof(int), typeof(int) });
+                    _ordinaryQuote = AccessTools.DeclaredMethod(T("Fx"), "Quote",
+                        new[] { typeof(double), typeof(IslandMarket), typeof(int), typeof(bool), typeof(double), typeof(bool) });
+                    _ordinaryQuoteTotal = _ordinaryQuote == null ? null : AccessTools.Field(_ordinaryQuote.ReturnType, "Total");
+                }
+                return _ordinaryFxCurrency?.ReturnType == typeof(int) && _ordinarySpread?.ReturnType == typeof(double) &&
+                    _ordinaryOrigin?.ReturnType == typeof(bool) && _ordinaryQuoteTotal?.FieldType == typeof(int);
+            }
+        }
+
+        internal static int NativeOrdinaryMarketCurrency(IslandMarket market) =>
+            (int)_ordinaryFxCurrency.Invoke(null, new object[] { market });
+
+        internal static bool NativeOrdinaryPurchaseAllowed(IslandMarket market, int good) =>
+            (bool)_ordinaryOrigin.Invoke(null, new object[] { market.GetPortIndex(), good });
+
+        internal static int NativeOrdinaryMarketUnit(IslandMarket market, int good, float supply, int currency, bool buy)
+        {
+            // Read-only, pristine ordinary warehouse unit: not a player-specific
+            // checkout, damaged cargo, credit, an office book, or a cart fee.
+            float @base = market.GetGoodPriceAtSupply(good, buy ? supply : supply + 1f);
+            float margin = (float)(double)_ordinarySpread.Invoke(null, new object[] { (double)@base });
+            int raw = Mathf.RoundToInt(@base * (1f + (buy ? margin : -margin)));
+            var quote = _ordinaryQuote.Invoke(null, new object[] { (double)raw, market, currency, buy, 1d, false });
+            int total = (int)_ordinaryQuoteTotal.GetValue(quote);
+            if (total < 0 || total > 100000000) throw new InvalidDataException("Invalid ordinary EO market price.");
+            return total;
+        }
+
         private const string ReferenceExportOption = "--sailwind-coop-eo-reference-directory";
         private static string _referenceDirectory;
         private static bool _referenceOptionRead;

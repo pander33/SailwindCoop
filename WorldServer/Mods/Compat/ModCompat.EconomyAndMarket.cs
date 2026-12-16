@@ -26,6 +26,14 @@ namespace SailwindCoop.WorldServer
 
         private EoMarketContinuation _marketContinuation;
         internal bool HasNativeMarketContinuation => _marketContinuation != null && !CargoPriceGridActive;
+        internal bool CanLeadNativeMarkets(WorldClientSession session) =>
+            session != null && !CargoPriceGridActive &&
+            (session.ModFeatures & ModFeatures.EoMarketContinuation124) != 0 &&
+            SettingsMatch(session.EoMarketSettings);
+
+        private bool SettingsMatch(string settings) => EoMarketContinuation.ValidSettings(settings) &&
+            (_marketContinuation == null || _marketContinuation.SettingsSha256 == settings);
+
         private const uint MarketRevisionFooter = 0x31564D45; // EMV1
 
         private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
@@ -124,9 +132,17 @@ namespace SailwindCoop.WorldServer
             var continuation = msg.NativeContinuation;
             if (continuation != null &&
                 ((sender.ModFeatures & ModFeatures.EoMarketContinuation124) == 0 || !continuation.IsValid(msg) ||
+                 !SettingsMatch(sender.EoMarketSettings) || continuation.SettingsSha256 != sender.EoMarketSettings ||
                  !IsValidPositiveRates(msg.Basis) || !IsValidPositiveRates(msg.Smooth) ||
                  msg.FxDay > Math.Max(_db.GameDay, 0))) return false;
-            if (_marketContinuation != null && !msg.VanillaStock && continuation == null) return false;
+            if (_marketContinuation != null && continuation == null) return false;
+            if (continuation != null)
+            {
+                // A timer without the canonical stock would start from local defaults on handoff.
+                foreach (var clock in continuation.Clocks)
+                    if (!_marketPorts.ContainsKey(clock.Port) && !Array.Exists(msg.Ports, p => p.Port == clock.Port))
+                        return false;
+            }
             if (msg.HasFx && !IsValidPositiveRates(msg.Rates)) return false;
             if (msg.MarketRevision != _marketRevision || _marketRevision == ulong.MaxValue ||
                 (!transition && !msg.VanillaStock && _marketHasFx && msg.HasFx && msg.FxDay < _marketFxDay))

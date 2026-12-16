@@ -428,6 +428,10 @@ namespace SailwindCoop.Runtime
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
+                string marketSettings = "";
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) != 0 &&
+                    EconomyOverhaulCompat.TryBindMarketSettings(out marketSettings))
+                    coreFeatures |= HelloExtClientFeatures.EoMarketSettings;
                 string cargoAssembly = "", cargoSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u &&
                     EconomyOverhaulCompat.TryCargoPilotIdentity(out cargoAssembly, out cargoSettings))
@@ -437,6 +441,7 @@ namespace SailwindCoop.Runtime
                     ProtocolVersion = Protocol.Version,
                     RequestedMode = requestedMode,
                     CoreFeatures = coreFeatures,
+                    EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     WorldId = ack.WorldId,
                     PlayerName = _playerName,
@@ -507,6 +512,8 @@ namespace SailwindCoop.Runtime
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
             EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;
+            if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) == 0)
+                EffectiveModFeatures &= ~ModFeatures.EoMarketContinuation124;
             ServerPublicEndpoint = ack.PublicEndpoint ?? "";
             _lastKnownTemplateSha = ack.TemplateSha256 ?? "";
 

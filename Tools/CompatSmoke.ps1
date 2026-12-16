@@ -75,7 +75,7 @@ namespace SailwindCoop.Net {
  public struct MissionEntry {}
  public class MarketQuotesMsg { public ulong MarketRevision; public short Port; public byte CurrencyIndex; public int[] Buy,Sell; }
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
- public sealed class EoMarketContinuation { public bool IsValid(EconomyStateMsg message)=>message!=null; }
+ public sealed class EoMarketContinuation { public struct Clock {public short Port;} public Clock[] Clocks=Array.Empty<Clock>(); public bool IsValid(EconomyStateMsg message)=>message!=null; }
  public class EconomyStateMsg { public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  internal static class CargoTxWire { internal const int NativeLimit=20; }
@@ -194,7 +194,7 @@ namespace SailwindCoop.Sync {
  public static int LoanScans, FxScans, PriceRefreshes;
  public static bool ReadFinanced(HashSet<int> ids){LoanScans++;ids.Clear();ids.UnionWith(Loans);return true;}
  public static double[] ReadFx(out int day,out double[] rates,out double[] basis,out double[] smooth,out double[] closes){FxScans++;day=5; rates=(double[])Fx.Clone();basis=smooth=(double[])rates.Clone();closes=new double[0];return rates;}
- public static MarketEvent[] ReadDemand(out double[] view){view=null;return new MarketEvent[0];}
+ public static MarketEvent[] ReadDemand(out double[] view){view=Continuation==null?null:new double[]{0};return new MarketEvent[0];}
  public static float MarketBonus(int p)=>0;
  public static bool RefreshMarket(IslandMarket m){PriceRefreshes++;int port=Array.FindIndex(Port.ports,p=>p.Market==m);if(m.knownPrices==null)m.knownPrices=new PriceReport[Port.ports.Length]; if(m.knownPrices[port]==null)m.knownPrices[port]=new PriceReport();m.knownPrices[port].day=GameState.day;m.knownPrices[port].approved=true;return true;}
  public static void CheckDemand(int p,int g){} public static void RefreshTradeBook(){} public static void AddFx(double[] a,double[] b,double[] c){}
@@ -206,9 +206,15 @@ namespace SailwindCoop.Sync {
   return grant.Replace(NativeFxDay,CargoPressure,ShopPressure);
  }
  public static bool SetMarketBonus(int p,float b)=>false;
- public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){Fx=a;NativeFxDay=d;PreservedFxPressure=preservePressure;return true;}
+ public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){if(Continuation!=null && preservePressure && d<NativeFxDay)return false;Fx=a;NativeFxDay=d;PreservedFxPressure=preservePressure;return true;}
  public static void WriteDemand(MarketEvent[] e){}
- public static EoMarketContinuation ReadMarketContinuation()=>null;
+ public static bool NativeOrdinaryMarketQuotes=true, BoundMarketSettingsReady=true;
+ public static int NativeOrdinaryMarketCurrency(IslandMarket market)=>market.GetPortRegion();
+ public static bool NativeOrdinaryPurchaseAllowed(IslandMarket market,int good)=>true;
+ public static int NativeOrdinaryMarketUnit(IslandMarket market,int good,float stock,int currency,bool buy)=>
+    buy? market.GetBuyPrice(good):market.GetSellPrice(good);
+ public static EoMarketContinuation Continuation;
+ public static EoMarketContinuation ReadMarketContinuation()=>Continuation;
  public static bool RestoreMarketContinuation(EoMarketContinuation state,int day,MarketEvent[] events)=>state!=null;
  public static void ReadFxQueues(out double[] a,out double[] b,out double[] c){a=b=new double[0];c=(double[])Fx.Clone();}
  }
@@ -658,6 +664,31 @@ public static class CompatChecks {
  Check(EconomyOverhaulCompat.PriceRefreshes==68,"stock already applied locally invalidates an older price report");
  net.HostModFeatures=ModFeatures.None;full.Ports[0].Supply[0]=100;sync.OnEconomyState(full);
  Check(Port.ports[0].Market.currentSupply[0]==10,"guest ignores market state without a negotiated host feature");
+ // Exercise the real network receive, promotion, deferred paint and publish paths.
+ SessionGateway.IsDedicatedPlaying=true; SessionGateway.DedicatedEconomyAuthority=false;
+ var clockNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.SharedMarkets|ModFeatures.EoMarketContinuation124|ModFeatures.EconomyOverhaul};
+ var clockSync=new MarketSync(clockNet);
+ var late=new Port();Port.ports=new[]{late};
+ var clocks=new EoMarketContinuation{Clocks=new[]{new EoMarketContinuation.Clock{Port=0}}};
+ EconomyOverhaulCompat.Continuation=clocks;
+ clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=5,Ports=new[]{new MarketPort{Port=0,Supply=new[]{8f}}},
+     NativeContinuation=clocks,HasFx=true,FxDay=4,Rates=new[]{1d,2d,3d,4d},HasDemand=true,Events=Array.Empty<MarketEvent>()});
+ SessionGateway.DedicatedEconomyAuthority=true;clockSync.OnEconomyAuthorityChanged(true);
+ clockSync.Tick();
+ Check(clockSync.PauseNativeMarketProgress && clockNet.Sent.Count==0,"promoted leader waits for actual IslandMarket stock");
+ late.Market=new IslandMarket{currentSupply=new[]{1f,2f}};Time.unscaledTime+=2;clockSync.Tick();
+ Check(clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==1f,"incompatible stock shape cannot unblock clocks");
+ late.Market.currentSupply=new[]{1f};Time.unscaledTime+=2;clockSync.Tick();
+ Check(!clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==8f,"deferred stock applied before production resumes");
+ EconomyOverhaulCompat.BoundMarketSettingsReady=false;
+ Check(clockSync.PauseNativeMarketProgress,"config changes suspend an active native lease");
+ EconomyOverhaulCompat.BoundMarketSettingsReady=true;
+ clockNet.Sent.Clear();EconomyOverhaulCompat.NativeFxDay=5;
+ clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=6,HasFx=true,FxDay=4,Rates=new[]{1d,2d,3d,4d}});
+ Time.unscaledTime+=22;clockSync.Tick();
+ Check(clockNet.Sent.OfType<EconomyStateMsg>().Any(m=>m.MarketRevision==6 && m.FxDay==5 && m.HasFx && m.NativeContinuation!=null),
+    "leader publishes the settled day despite a late previous-day ACK");
+ EconomyOverhaulCompat.Continuation=null;SessionGateway.IsDedicatedPlaying=false;SessionGateway.DedicatedEconomyAuthority=false;
  var boatNet=new CoopNet{Role=Role.Client};var boats=new BoatSync(boatNet);
  var save=new SaveableObject{extraSetting=true};var root=new Transform{Purchase=new PurchasableBoat{Save=save}};BoatLocator.Boat=root;
  var pose=new BoatStateMsg{BoatIndex=10,NetId=12,Tick=1};boats.OnBoatState(pose,null);

@@ -25,6 +25,7 @@ namespace SailwindCoop.WorldServer
         public bool IsBubbleLeader;
         public bool IsPlaying;
         public ModFeatures ModFeatures = ~ModFeatures.None;
+        public string EoMarketSettings = "";
     }
 
     /// <summary>

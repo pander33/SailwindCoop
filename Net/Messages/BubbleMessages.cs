@@ -129,6 +129,7 @@ namespace SailwindCoop.Net
         StampedNpcBoats = 1u << 15,
         CargoStorageAge = 1u << 16,
         AuthoritativeCargoCarrierFees = 1u << 17,
+        EoMarketSettings = 1u << 18,
     }
 
     [Flags]
@@ -137,6 +138,7 @@ namespace SailwindCoop.Net
         None = 0,
         CargoStorageAge = 1u << 0,
         AuthoritativeCargoCarrierFees = 1u << 1,
+        EoMarketSettings = 1u << 2,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -172,6 +174,7 @@ namespace SailwindCoop.Net
         public string CargoProviderAssembly = "", CargoProviderSettings = "";
         private const uint ClientFeaturesTag = 0x31464353u; // SCF1
         public HelloExtClientFeatures CoreFeatures;
+        public string EoMarketSettings = "";
         public string CarrierGameAssembly = "", CarrierEoAssembly = "", CarrierEoSettings = "";
 
         public MsgType Type => MsgType.HelloExt;
@@ -221,6 +224,8 @@ namespace SailwindCoop.Net
                     BubbleWire.PutBoundedString(w, CarrierEoAssembly, 64);
                     BubbleWire.PutBoundedString(w, CarrierEoSettings, 64);
                 }
+                if ((CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0)
+                    BubbleWire.PutBoundedString(w, EoMarketSettings, 64);
             }
         }
 
@@ -253,6 +258,7 @@ namespace SailwindCoop.Net
                 CargoProviderAssembly = BubbleWire.ReadBoundedString(r, 64);
                 CargoProviderSettings = BubbleWire.ReadBoundedString(r, 64);
             }
+            EoMarketSettings = "";
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
             {
@@ -265,6 +271,8 @@ namespace SailwindCoop.Net
                     CarrierEoAssembly = BubbleWire.ReadBoundedString(r, 64);
                     CarrierEoSettings = BubbleWire.ReadBoundedString(r, 64);
                 }
+                if ((CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0)
+                    EoMarketSettings = BubbleWire.ReadBoundedString(r, 64);
             }
         }
     }

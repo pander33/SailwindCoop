@@ -12,6 +12,17 @@ namespace SailwindCoop.Net
         internal const byte Marker = 0xEE;
         internal const int MaxHistory = 4096;
         internal int NextEventId;
+        // A negative discriminator cannot collide with a legacy event counter.
+        // Old snapshots remain readable, but cannot nominate a new simulator
+        // without evidence of the original EO configuration.
+        internal string SettingsSha256 = "";
+        internal static bool ValidSettings(string hash)
+        {
+            if (hash == null || hash.Length != 64) return false;
+            foreach (char c in hash)
+                if (!(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f')) return false;
+            return true;
+        }
         internal int[] PickedGoods = Array.Empty<int>(), PickedPorts = Array.Empty<int>(), Heard = Array.Empty<int>();
         internal double[] NpcPressure = new double[4];
         internal Clock[] Clocks = Array.Empty<Clock>();
@@ -56,6 +67,12 @@ namespace SailwindCoop.Net
 
         internal void Write(NetDataWriter writer)
         {
+            if (!string.IsNullOrEmpty(SettingsSha256))
+            {
+                if (!ValidSettings(SettingsSha256)) throw new InvalidDataException("Invalid native market settings.");
+                writer.Put(-1);
+                writer.Put(System.Text.Encoding.ASCII.GetBytes(SettingsSha256));
+            }
             writer.Put(NextEventId);
             WriteList(writer, PickedGoods);
             WriteList(writer, PickedPorts);
@@ -78,6 +95,15 @@ namespace SailwindCoop.Net
         internal static EoMarketContinuation Read(NetDataReader reader)
         {
             var result = new EoMarketContinuation { NextEventId = reader.GetInt() };
+            if (result.NextEventId == -1)
+            {
+                if (reader.AvailableBytes < 68) throw new InvalidDataException("Missing native market settings.");
+                var digest = new byte[64];
+                reader.GetBytes(digest, 64);
+                result.SettingsSha256 = System.Text.Encoding.ASCII.GetString(digest);
+                if (!ValidSettings(result.SettingsSha256)) throw new InvalidDataException("Invalid native market settings.");
+                result.NextEventId = reader.GetInt();
+            }
             result.PickedGoods = ReadList(reader); result.PickedPorts = ReadList(reader); result.Heard = ReadList(reader);
             for (int i = 0; i < result.NpcPressure.Length; i++) result.NpcPressure[i] = reader.GetDouble();
             int rows = reader.GetUShort();

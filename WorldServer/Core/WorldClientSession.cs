@@ -58,6 +58,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsCrestVisual;
         public bool SupportsCargoStorageAge;
         public bool SupportsAuthoritativeCargoCarrierFees;
+        public string EoMarketSettings = "";
         public bool SupportsStampedNpcBoats;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;

@@ -33,7 +33,11 @@ namespace SailwindCoop.Sync
         /// <summary>Client: the host shares its markets, so this machine's own market simulation stays off.</summary>
         public bool Mirrors => _mirrors && SessionGateway.IsP2PClientOrDedicated(_net) && !SessionGateway.IsEconomyAuthority(_net);
         internal bool PauseNativeMarketProgress => Mirrors ||
-            (_nativeContinuationPending != null && SessionGateway.IsP2PClientOrDedicated(_net));
+            (_nativeContinuationPending != null && SessionGateway.IsP2PClientOrDedicated(_net)) ||
+            ((SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
+             SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124) &&
+             (!EconomyOverhaulCompat.BoundMarketSettingsReady || !SessionGateway.IsEconomyAuthority(_net) ||
+              _unappliedPorts.Count != 0));
         internal bool MirrorsVanilla => Mirrors && !EconomyOverhaulCompat.MarketsOn;
         internal bool TradeInProgress => _tradeDepth != 0;
 
@@ -172,6 +176,16 @@ namespace SailwindCoop.Sync
             var fx = CurrencyMarket.instance;
             if (fx == null || fx.currentPrices == null || _retryFx || _hostFx == null) return;
             bool extended = SessionGateway.SupportsTradeBookQuotes;
+            bool nativeEo = EconomyOverhaulCompat.MarketsOn;
+            if (nativeEo && (!EconomyOverhaulCompat.NativeOrdinaryMarketQuotes || PauseNativeMarketProgress ||
+                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124))) return;
+            // CurrencyMarket exposes EO's smoothed prices, not its raw rates.
+            var acknowledgedRates = nativeEo ? _hostFx.Smooth : _hostFx.Rates;
+            if (nativeEo)
+            {
+                EconomyOverhaulCompat.ReadFx(out int day, out _, out _, out var smooth, out _);
+                if (day != _hostFx.FxDay || !Same(smooth, acknowledgedRates)) return;
+            }
             bool refresh = now >= _nextQuoteScan;
             if (refresh) _nextQuoteScan = now + 5f;
             foreach (var port in _hostPorts.Values)
@@ -180,21 +194,29 @@ namespace SailwindCoop.Sync
                 if (market == null || _unappliedPorts.Contains(port.Port)) continue;
                 try
                 {
-                    int local = market.GetPortRegion();
+                    int local = nativeEo ? EconomyOverhaulCompat.NativeOrdinaryMarketCurrency(market) : market.GetPortRegion();
                     if (local < 0 || local >= _sentQuotes.Length) continue;
                     for (int offset = 0; offset < (extended ? _sentQuotes.Length : 1); offset++)
                     {
                         int currency = (local + offset) % _sentQuotes.Length;
                         var sent = _sentQuotes[currency];
                         if (sent.TryGetValue(port.Port, out var previous) && !refresh) continue;
-                        if (!MarketQuoteBuilder.RateReady(currency, _pendingRates, _hostFx.Rates, fx.currentPrices)) continue;
+                        if (!MarketQuoteBuilder.RateReady(currency, _pendingRates, acknowledgedRates, fx.currentPrices)) continue;
                         bool fee = currency != local;
-                        var quotes = MarketQuoteBuilder.Capture(port, market.currentSupply, _dedicatedMarketRevision,
-                            (byte)currency, previous, i => PrefabsDirectory.instance.GetGood(i) != null,
-                            market.HasGood, market.GetBuyPrice, market.GetSellPrice,
-                            raw => fx.GetBuyPriceInCurrency((Currency)currency, raw, fee),
-                            raw => fx.GetSellPriceInCurrency((Currency)currency, raw, fee),
-                            (byte)local, market.allowCurrencyConversion, market.supplyPurchaseLimit);
+                        if (nativeEo && fee && !market.allowCurrencyConversion) continue;
+                        var quotes = nativeEo
+                            ? MarketQuoteBuilder.Capture(port, market.currentSupply, _dedicatedMarketRevision,
+                                (byte)currency, previous, i => i > 0 && i != 45 && i != 51 && PrefabsDirectory.instance.GetGood(i) != null,
+                                i => market.currentSupply[i] >= market.supplyPurchaseLimit && EconomyOverhaulCompat.NativeOrdinaryPurchaseAllowed(market, i),
+                                i => EconomyOverhaulCompat.NativeOrdinaryMarketUnit(market, i, market.currentSupply[i], currency, buy: true),
+                                i => EconomyOverhaulCompat.NativeOrdinaryMarketUnit(market, i, market.currentSupply[i], currency, buy: false),
+                                price => price, price => price, (byte)local, market.allowCurrencyConversion, market.supplyPurchaseLimit)
+                            : MarketQuoteBuilder.Capture(port, market.currentSupply, _dedicatedMarketRevision,
+                                (byte)currency, previous, i => PrefabsDirectory.instance.GetGood(i) != null,
+                                market.HasGood, market.GetBuyPrice, market.GetSellPrice,
+                                raw => fx.GetBuyPriceInCurrency((Currency)currency, raw, fee),
+                                raw => fx.GetSellPriceInCurrency((Currency)currency, raw, fee),
+                                (byte)local, market.allowCurrencyConversion, market.supplyPurchaseLimit);
                         if (quotes == null) continue;
                         SessionGateway.Send(_net, MarketQuoteBuilder.ForServer(quotes, extended), DeliveryMethod.ReliableOrdered);
                         sent[port.Port] = quotes;
@@ -224,7 +246,7 @@ namespace SailwindCoop.Sync
                 if (_retryFx) ApplyHostFx();
                 RestoreGrantedPressure();
                 TryApplyNativeMarketContinuation();
-                if (_nativeContinuationPending != null) return;
+                if (PauseNativeMarketProgress) return;
                 double[] dedFx, dedRates, dedBasis, dedSmooth, dedCloses;
                 int dedFxDay;
                 MarketEvent[] dedEvents;
@@ -295,7 +317,11 @@ namespace SailwindCoop.Sync
                 bool continuationDue = native && now >= _nativeContinuationAt;
                 if (_portBuffer.Count == 0 && !dedFxChanged && !dedDemandChanged && !continuationDue) return;
                 EoMarketContinuation continuation = native ? EconomyOverhaulCompat.ReadMarketContinuation() : null;
-                if (native && (continuation == null || dedFx == null || dedDemandView == null || _retryFx))
+                // A previous-day ACK can arrive after this leader settled midnight.
+                // WriteFx refuses to roll back. Send the newer complete day instead
+                // of waiting forever for an older rate snapshot to apply.
+                if (native && (continuation == null || dedFx == null || dedDemandView == null ||
+                    (_retryFx && (_hostFx == null || dedFxDay <= _hostFx.FxDay))))
                 {
                     _dedicatedView.Ports.Clear();
                     return;
@@ -489,6 +515,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, MarketPort> _hostPorts = new Dictionary<int, MarketPort>();
         private readonly HashSet<int> _repaint = new HashSet<int>();
         private readonly HashSet<int> _unappliedPorts = new HashSet<int>();
+        private readonly Dictionary<int, float[]> _paintedStock = new Dictionary<int, float[]>();
         private readonly Dictionary<int, MarketPrices> _prices = new Dictionary<int, MarketPrices>();
         private readonly double[] _pendingRates = new double[4];
         private EconomyStateMsg _hostFx;
@@ -501,6 +528,19 @@ namespace SailwindCoop.Sync
         {
             if (_nativeContinuationPending == null || _retryFx || !GameState.playing || GameState.currentlyLoading) return;
             var baseline = _nativeContinuationPending;
+            // World.MarketData(port) creates the EO clock even if IslandMarket
+            // has not spawned. Only resume a complete, live stock/clock pair.
+            // Recheck identity after a scene reload, not merely port presence.
+            var markets = Markets();
+            foreach (var clock in baseline.NativeContinuation.Clocks)
+            {
+                if (!_hostPorts.TryGetValue(clock.Port, out var port)) return;
+                var market = Market(markets, clock.Port);
+                if (market == null || port.Supply == null || market.currentSupply.Length != port.Supply.Length ||
+                    !_paintedStock.TryGetValue(clock.Port, out var applied) || !ReferenceEquals(applied, market.currentSupply))
+                    _unappliedPorts.Add(clock.Port);
+            }
+            if (_unappliedPorts.Count != 0) return;
             if (EconomyOverhaulCompat.RestoreMarketContinuation(baseline.NativeContinuation, baseline.FxDay, baseline.Events))
                 _nativeContinuationPending = null;
         }
@@ -621,7 +661,9 @@ namespace SailwindCoop.Sync
                 if (msg.HasFx)
                 {
                     foreach (var sent in _sentQuotes)
-                        MarketQuoteBuilder.InvalidateChangedRates(sent, _hostFx?.Rates, msg.Rates);
+                        MarketQuoteBuilder.InvalidateChangedRates(sent,
+                            msg.VanillaStock ? _hostFx?.Rates : _hostFx?.Smooth,
+                            msg.VanillaStock ? msg.Rates : msg.Smooth);
                     _hostFx = msg;
                     _retryFx = true;
                 }
@@ -713,7 +755,11 @@ namespace SailwindCoop.Sync
             {
                 if (!_hostPorts.TryGetValue(port, out var p) || p.Supply == null) continue;
                 var m = Market(markets, port);
-                if (m == null) { _unappliedPorts.Add(port); continue; }
+                if (m == null || (m.currentSupply.Length != p.Supply.Length &&
+                    (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp) &&
+                    SessionGateway.HasRemoteModFeature(_net, ModFeatures.EoMarketContinuation124)))
+                { _unappliedPorts.Add(port); continue; }
+                _paintedStock[port] = m.currentSupply;
                 _unappliedPorts.Remove(port);
                 bool stockChanged = false;
                 int count = Math.Min(m.currentSupply.Length, p.Supply.Length);
@@ -1094,6 +1140,7 @@ namespace SailwindCoop.Sync
             Array.Clear(_pendingRates, 0, _pendingRates.Length);
             _repaint.Clear();
             _unappliedPorts.Clear();
+            _paintedStock.Clear();
             _prices.Clear();
             _tradeDepth = 0;
             _before.Clear();

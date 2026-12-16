@@ -15,10 +15,18 @@ internal static partial class Program
         cfg.RequiredModGuids.Add("DogEggz.EconomyOverhaul@1.2.4");
         string world = Path.Combine(root, "eo-native-continuity");
         var transport = new ModApiSmokeTransport();
+        string digest = new string('a',64);
+        var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, RequestedMode = 1,
+            CoreFeatures = HelloExtClientFeatures.EoMarketSettings, EoMarketSettings = digest };
+        var helloBytes = new NetDataWriter();
+        hello.Serialize(helloBytes);
+        var received = new HelloExtMsg();
+        received.Deserialize(new NetDataReader(helloBytes.CopyData()));
+        Assert(received.EoMarketSettings == digest, "EO settings survive authenticated hello");
         var old = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 51, NetId = 2,
-            BubbleId = 1, BubbleEpoch = 5, ModFeatures = native };
+            BubbleId = 1, BubbleEpoch = 5, EoMarketSettings = digest, ModFeatures = native };
         var next = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 52, NetId = 3,
-            BubbleId = 2, BubbleEpoch = 2, ModFeatures = native };
+            BubbleId = 2, BubbleEpoch = 2, EoMarketSettings = digest, ModFeatures = native };
         var legacy = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, SessionId = 53, NetId = 4,
             BubbleId = 3, BubbleEpoch = 4, ModFeatures = shared };
         var peers = new[] { old, next, legacy };
@@ -34,7 +42,7 @@ internal static partial class Program
             Events = new[] { new MarketEvent { Id = id, Demand = 0, Producer = 1, Good = 1, StartDay = day, Amount = 2f, Added = 1f } },
             NativeContinuation = new EoMarketContinuation
             {
-                NextEventId = id + 2, PickedGoods = new[] { 1, 4 }, PickedPorts = new[] { 0, 1 },
+                SettingsSha256 = digest, NextEventId = id + 2, PickedGoods = new[] { 1, 4 }, PickedPorts = new[] { 0, 1 },
                 Heard = new[] { id - 1, id }, NpcPressure = new[] { 0d, day + .125d, -6d, 0d },
                 Clocks = new[] { new EoMarketContinuation.Clock { Port = 0, Production = day + .25d,
                     Warehouse = day + .5d, Pending = 2, Slot = 1, Blocked = true } },
@@ -60,6 +68,10 @@ internal static partial class Program
         using (var host = new WorldServerHost(world, transport, cfg))
         {
             host.Database.GameDay = 20;
+            var noStock = Make(0,20,101,12f);
+            noStock.Ports = Array.Empty<MarketPort>();
+            host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
+            Assert(!host.ModCompat.HandleModMessage(noStock, old, transport, peers), "native market clock needs matching stock");
             host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
             Assert(!host.ModCompat.HandleModMessage(Make(0, 21, 101, 12f), old, transport, peers),
                 "authority cannot publish FX from a future dedicated world day");
@@ -80,6 +92,10 @@ internal static partial class Program
         using (var host = new WorldServerHost(world, transport, cfg))
         {
             var restored = Read(host, native);
+            Assert(restored.NativeContinuation.SettingsSha256 == digest &&
+                host.ModCompat.CanLeadNativeMarkets(new WorldClientSession { ModFeatures = native, EoMarketSettings = digest }) &&
+                !host.ModCompat.CanLeadNativeMarkets(new WorldClientSession { ModFeatures = native, EoMarketSettings = new string('b',64) }),
+                "leadership depends on the checkpointed settings, not just the EO binary");
             Assert(restored.MarketRevision == 2 && restored.FxDay == 21 && restored.Ports.Single().Supply[1] == 19.5f &&
                 restored.Smooth[3] == 21.375d && restored.Events.Single().Id == 105 &&
                 restored.NativeContinuation.NextEventId == 107 && restored.NativeContinuation.Heard.Last() == 105 &&
@@ -99,6 +115,12 @@ internal static partial class Program
                 !host.ModCompat.HandleModMessage(Make(2, 21, 107, 19f), old, transport, peers),
                 "new authority cannot use stale revision and old authority cannot publish");
             host.Database.GameDay = 22;
+            var mismatch = Make(2,22,107,18.5f);
+            mismatch.NativeContinuation.SettingsSha256 = new string('b',64);
+            Assert(!host.ModCompat.HandleModMessage(mismatch, next, transport, peers), "settings cannot change after hello");
+            next.EoMarketSettings = mismatch.NativeContinuation.SettingsSha256;
+            Assert(!host.ModCompat.HandleModMessage(mismatch, next, transport, peers), "other settings cannot replace checkpoint even after election");
+            next.EoMarketSettings = digest;
             Assert(host.ModCompat.HandleModMessage(Make(2, 22, 107, 18.5f), next, transport, peers) &&
                 Read(host, native).NativeContinuation.NextEventId == 109, "next authority continues at current revision and advanced native day");
         }

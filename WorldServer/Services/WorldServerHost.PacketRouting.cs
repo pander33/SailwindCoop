@@ -792,7 +792,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 bool ready = (sess.ModFeatures & ModFeatures.SharedMarkets) != 0;
                 if (requiresReadyEconomy && !ready) continue;
-                bool nativeReady = ready && (sess.ModFeatures & ModFeatures.EoMarketContinuation124) != 0;
+                bool nativeReady = ready && ModCompat.CanLeadNativeMarkets(sess);
                 if (ModCompat.HasNativeMarketContinuation && !nativeReady) continue;
                 int rank = nativeReady ? 6 : ready ? 4 : (sess.ModFeatures & ModFeatures.EconomyOverhaul) != 0 ? 2 : 0;
                 if ((sess.ModFeatures & ModFeatures.EconomicEvents) != 0) rank++;
@@ -852,6 +852,7 @@ namespace SailwindCoop.WorldServer
                 IsBubbleLeader = bubble != null && bubble.LeaderNetId == session.NetId && session.Routing.IsBubbleLeader,
                 IsPlaying = session.Stage == PeerJoinStage.Playing,
                 ModFeatures = session.ModFeatures,
+                EoMarketSettings = session.EoMarketSettings,
             };
         }
 

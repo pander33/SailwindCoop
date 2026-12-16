@@ -14,6 +14,39 @@ namespace SailwindCoop.Sync
         private static FieldInfo _productionClock, _warehouseClock, _warehouseSlot, _warehousePending, _warehouseBlocked;
         private static bool _nativeContinuationHooks;
         private static bool? _nativeContinuationBinary;
+        private static string _boundMarketSettings;
+        private static volatile bool _marketSettingsChanged;
+        private static BepInEx.Configuration.ConfigFile _marketConfig;
+
+        internal static bool TryBindMarketSettings(out string settings)
+        {
+            settings = _boundMarketSettings = "";
+            _marketSettingsChanged = false;
+            if (!NativeMarketContinuationReady ||
+                !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info?.Instance == null)
+                return false;
+            var config = info.Instance.Config;
+            if (!ReferenceEquals(config, _marketConfig))
+            {
+                if (_marketConfig != null) _marketConfig.SettingChanged -= MarketSettingsChanged;
+                _marketConfig = config;
+                _marketConfig.SettingChanged += MarketSettingsChanged;
+            }
+            if (!TryEconomyOverhaulFingerprint(out string assembly, out string hash) ||
+                assembly != CargoPriceGridProvider.ReleasedEoDigest || !EoMarketContinuation.ValidSettings(hash) ||
+                _marketSettingsChanged) return false;
+            settings = _boundMarketSettings = hash;
+            return true;
+        }
+
+        // Do not hash the entire configuration on every per-port Unity Update.
+        private static void MarketSettingsChanged(object sender, BepInEx.Configuration.SettingChangedEventArgs args)
+        {
+            _marketSettingsChanged = true;
+        }
+
+        internal static bool BoundMarketSettingsReady =>
+            !_marketSettingsChanged && !string.IsNullOrEmpty(_boundMarketSettings) && NativeMarketContinuationReady;
 
         internal static bool NativeMarketContinuationReady
         {
@@ -57,7 +90,7 @@ namespace SailwindCoop.Sync
 
         internal static EoMarketContinuation ReadMarketContinuation()
         {
-            if (!NativeMarketContinuationReady) return null;
+            if (!BoundMarketSettingsReady) return null;
             try
             {
                 var history = _demandState.GetValue(null, null);
@@ -77,6 +110,7 @@ namespace SailwindCoop.Sync
                 clocks.Sort((a, b) => a.Port.CompareTo(b.Port));
                 return new EoMarketContinuation
                 {
+                    SettingsSha256 = _boundMarketSettings,
                     NextEventId = (int)_demandNext.GetValue(history),
                     PickedGoods = ((List<int>)_pickedGoods.GetValue(history)).ToArray(),
                     PickedPorts = ((List<int>)_pickedPorts.GetValue(history)).ToArray(),
@@ -90,7 +124,7 @@ namespace SailwindCoop.Sync
 
         internal static bool RestoreMarketContinuation(EoMarketContinuation state, int day, MarketEvent[] events)
         {
-            if (state == null || !NativeMarketContinuationReady) return false;
+            if (state == null || !BoundMarketSettingsReady || state.SettingsSha256 != _boundMarketSettings) return false;
             try
             {
                 var history = _demandState.GetValue(null, null);

@@ -238,6 +238,7 @@ namespace SailwindCoop.WorldServer
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
+            if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
             if (CargoCarrierFeesActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
             if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
@@ -686,6 +687,15 @@ namespace SailwindCoop.WorldServer
             }
             const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | OfficeWagesReceipt.Feature |
                 ModFeatures.EoMarketContinuation124;
+            if (_cargoTradeCatalog?.PriceGrid == null &&
+                (capsMask & ModFeatures.EoMarketContinuation124) != 0 &&
+                (hello.CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0 &&
+                EoMarketContinuation.ValidSettings(hello.EoMarketSettings))
+            {
+                session.EoMarketSettings = hello.EoMarketSettings;
+                flags |= (uint)HelloExtServerFlags.EoMarketSettings;
+            }
+            else capsMask &= ~ModFeatures.EoMarketContinuation124;
             ModFeatures perPeerEconomy = capsMask & perPeerEconomyFeatures;
             if (Config.PinFirstClientMods && ModCompat != null)
                 capsMask &= ModCompat.GetEffectiveModFeatures();
