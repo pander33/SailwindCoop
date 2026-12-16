@@ -40,6 +40,8 @@ namespace SailwindCoop.Sync
             Application.persistentDataPath,
             SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot));
 
+        internal static string LanCartKeyPath => ProfilePath + ".lan-cart.key";
+
         public static bool Exists()
         {
             try { return File.Exists(ProfilePath) || File.Exists(ProfilePath + ".bak"); }

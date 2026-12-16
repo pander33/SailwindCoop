@@ -18,13 +18,17 @@ checkout, Steam identity, LAN shared wallets or other LAN messages.
    profile. Protect local backups of the keys, profiles and host save.
 3. On the host enable `ClassicHostCarrierTransactions = true` and set
    `SharedWallet = false`. Restart both games. Host and join a Classic LAN
-   world. Do not copy the same key to both players or switch profile slots.
+   world. Do not copy the same key to both players. Pairing is tied to
+   the profile slot used during setup. Switching slots clears the current
+   LAN cart session; use the original slot to recover any pending fee.
 4. [Use the cart](CLASSIC-CARGO-CART.md). Check the displayed fee, then repeat
    the same action to confirm. The signed path only handles one ordinary
    sealed trade crate per order. Bulk trade from the cart is not supported.
-   If a pairing notice appears, check both keys and restart. Without both
-   opt-ins the old local cart path may still be available; it is **not**
-   a signed payment.
+   If a pairing notice appears, check the selected profile and both keys.
+   A configured client cannot fall back to local fees in a signed-cart
+   world when its profile has no matching pair. In sessions without this
+   opt-in, the old local cart path remains available; it is **not** a
+   signed payment.
 
 ## If you disconnect
 

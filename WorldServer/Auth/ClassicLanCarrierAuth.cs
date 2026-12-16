@@ -13,7 +13,7 @@ namespace SailwindCoop.Net
         private readonly byte[] _own, _peer;
         private ClassicLanCarrierPair(string path, byte[] own, byte[] peer)
         {
-            _path = path;
+            _path = Path.GetFullPath(path);
             _own = own;
             _peer = peer;
         }
@@ -52,8 +52,13 @@ namespace SailwindCoop.Net
             return pair;
         }
 
-        internal bool Start(Guid world, byte[] hello, out ClassicLanCarrierAuth session, out byte[] response)
+        internal bool Start(string currentKeyFile, Guid world, byte[] hello, out ClassicLanCarrierAuth session, out byte[] response)
         {
+            session = null;
+            response = null;
+            if (string.IsNullOrEmpty(currentKeyFile) || !string.Equals(_path, Path.GetFullPath(currentKeyFile),
+                Path.DirectorySeparatorChar == '/' ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase))
+                return false;
             var identity = ClassicLanCarrierAuth.ReadPinnedLocalIdentity(_path, _own);
             try
             {

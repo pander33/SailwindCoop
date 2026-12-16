@@ -11,7 +11,9 @@ namespace SailwindCoop.Sync
         {
             internal NetPeer Peer;
             internal ClassicLanCarrierAuth Session;
-            internal ClassicCarrierAccount Account => Session.Authenticated
+            internal ClassicLanCarrierPair Pair;
+            internal bool MatchesProfile(ClassicLanCarrierPair pair) => pair != null && ReferenceEquals(Pair, pair);
+            internal ClassicCarrierAccount Account => MatchesProfile(Plugin.LanCartPair) && Session.Authenticated
                 ? ClassicCarrierAccount.Pair(Session.HostKey, Session.ActorKey) : default;
             public void Dispose() => Session.Dispose();
         }
@@ -42,10 +44,12 @@ namespace SailwindCoop.Sync
 
         private void BeginLanCart(NetPeer peer)
         {
+            var pair = Plugin.LanCartPair;
             if (_net.OverSteam || SessionGateway.IsDedicatedActive || !IsClientSession ||
-                Plugin.LanCartPair == null || !_net.IsHostPeer(peer) ||
+                pair == null || !_net.IsHostPeer(peer) ||
                 (_net.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery) == 0) return;
-            if (_lanHost != null && _lanHost.Peer == peer && _lanHost.Session.World == _tradeWorld) return;
+            if (_lanHost != null && _lanHost.MatchesProfile(pair) &&
+                _lanHost.Peer == peer && _lanHost.Session.World == _tradeWorld) return;
             _lanHost?.Dispose();
             _lanHost = null;
             _classicCarrierClient = null;
@@ -53,9 +57,9 @@ namespace SailwindCoop.Sync
             if (!_net.CanSendClassicLanCart(peer)) return;
             try
             {
-                if (!Plugin.LanCartPair.Start(_tradeWorld, null, out var session, out var hello)) return;
+                if (!pair.Start(CoopProfile.LanCartKeyPath, _tradeWorld, null, out var session, out var hello)) return;
                 if (!SendLanCartProof(session, peer, hello)) return;
-                _lanHost = new LanCartLink { Peer = peer, Session = session };
+                _lanHost = new LanCartLink { Peer = peer, Session = session, Pair = pair };
                 _lanPendingHost = null;
             }
             catch (Exception error)
@@ -67,7 +71,8 @@ namespace SailwindCoop.Sync
 
         internal void OnClassicLanCart(WorldAdminEnvelopeMsg envelope, NetPeer peer)
         {
-            if (_net == null || _net.OverSteam || SessionGateway.IsDedicatedActive || Plugin.LanCartPair == null ||
+            var pair = Plugin.LanCartPair;
+            if (_net == null || _net.OverSteam || SessionGateway.IsDedicatedActive || pair == null ||
                 envelope?.SubType != (ushort)WorldAdminSubType.ClassicLanCarrier || envelope.Payload == null) return;
             try
             {
@@ -81,12 +86,12 @@ namespace SailwindCoop.Sync
                     if (!_lanGuests.TryGetValue(actor, out var link))
                     {
                         if (bytes.Length != ClassicLanCarrierAuth.HelloBytes ||
-                            !Plugin.LanCartPair.Start(HostTradeWorld(), bytes, out var session, out var challenge)) return;
+                            !pair.Start(CoopProfile.LanCartKeyPath, HostTradeWorld(), bytes, out var session, out var challenge)) return;
                         if (SendLanCartProof(session, peer, challenge))
-                            _lanGuests.Add(actor, new LanCartLink { Session = session, Peer = peer });
+                            _lanGuests.Add(actor, new LanCartLink { Session = session, Peer = peer, Pair = pair });
                         return;
                     }
-                    if (link.Peer != peer || link.Session.World != HostTradeWorld()) return;
+                    if (!link.MatchesProfile(pair) || link.Peer != peer || link.Session.World != HostTradeWorld()) return;
                     if (!link.Session.Authenticated)
                     {
                         if (!link.Session.FinishHost(bytes, out var ack)) return;
@@ -106,7 +111,7 @@ namespace SailwindCoop.Sync
                     ReceiveClassicCarrierOrder(order, actor, link.Account, peer);
                 }
                 else if (IsClientSession && _net.IsHostPeer(peer) && _lanHost?.Peer == peer &&
-                    _lanHost.Session.World == _tradeWorld &&
+                    _lanHost.MatchesProfile(pair) && _lanHost.Session.World == _tradeWorld &&
                     (_net.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery) != 0)
                 {
                     var auth = _lanHost.Session;
@@ -148,7 +153,8 @@ namespace SailwindCoop.Sync
 
         private void SendLanCart(LanCartLink link, ClassicCarrierMessage message)
         {
-            if (link == null || SessionGateway.IsDedicatedActive || !_net.CanSendClassicLanCart(link.Peer)) return;
+            if (link == null || !link.MatchesProfile(Plugin.LanCartPair) ||
+                SessionGateway.IsDedicatedActive || !_net.CanSendClassicLanCart(link.Peer)) return;
             try
             {
                 // Both directions use an explicit connection, not Broadcast,
@@ -166,6 +172,13 @@ namespace SailwindCoop.Sync
 
         private static void ReportLanCartReconnect() =>
             Runtime.CoopBehaviour.Notice("LAN cart connection interrupted. Rejoin to recover any pending fee.");
+
+        internal void InvalidateLanCartProfile()
+        {
+            ClearLanCart();
+            _classicCarrierClient = null;
+            _nextClassicCarrierStatus = 0f;
+        }
 
         private void ClearLanCart()
         {

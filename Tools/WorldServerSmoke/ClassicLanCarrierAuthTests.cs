@@ -3,6 +3,7 @@ using System.IO;
 using System.Collections.Generic;
 using SailwindCoop.Sync;
 using System.Linq;
+using System.Text.Json;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 
@@ -30,6 +31,19 @@ internal static partial class Program
         catch (InvalidDataException) { }
 
         var world = Guid.NewGuid();
+        string alternateSlot = Path.Combine(root, "paired-lan", "guest-slot2.key");
+        string alternatePin = ClassicLanCarrierPair.Provision(alternateSlot);
+        var originalPair = ClassicLanCarrierPair.Load(guestFile, actor, own);
+        Assert(!originalPair.Start(alternateSlot, world, null, out _, out _),
+            "cached pairing can sign after switching the active profile slot");
+        try { ClassicLanCarrierPair.Load(alternateSlot, actor, own); throw new Exception("old pin accepted on a different profile"); }
+        catch (InvalidDataException) { }
+        var freshPair = ClassicLanCarrierPair.Load(alternateSlot, alternatePin, own);
+        Assert(freshPair.Start(alternateSlot, world, null, out var otherProfile, out _),
+            "explicitly paired alternate profile refused");
+        using (otherProfile) Assert(otherProfile.ActorKey == alternatePin && otherProfile.ActorKey != actor,
+            "alternate profile did not use its own pinned key");
+        string profileFile = Path.Combine(root, "paired-lan", "guest-character.json");
         var profile = new Dictionary<string, string>();
         var ledger = new Dictionary<string, string>();
         var wallet = new[] { 70, 0, 0, 0 };
@@ -39,6 +53,7 @@ internal static partial class Program
             profile.Clear();
             escrow.SaveProfile(profile);
             profile.Add("wallet", wallet[0].ToString());
+            AtomicSaveFile.Write(profileFile, stream => JsonSerializer.Serialize(stream, profile), preserveBackup: false);
             return true;
         }
 
@@ -46,8 +61,8 @@ internal static partial class Program
         {
             var h = ClassicLanCarrierPair.Load(hostFile, own, actor);
             var g = ClassicLanCarrierPair.Load(guestFile, actor, own);
-            Assert(g.Start(world, null, out guest, out var hello), "failed guest start");
-            Assert(h.Start(world, hello, out host, out var challenge), "failed host start");
+            Assert(g.Start(guestFile, world, null, out guest, out var hello), "failed guest start");
+            Assert(h.Start(hostFile, world, hello, out host, out var challenge), "failed host start");
             Assert(guest.ProveActor(challenge, out var auth), "failed guest proof");
             Assert(host.FinishHost(auth, out var ack) && guest.FinishActor(ack), "failed mutual proof");
         }
@@ -86,9 +101,13 @@ internal static partial class Program
 
             // Simulated restart: neither endpoint retains live orders or keys.
             escrow = new ClassicCarrierEscrow();
+            profile = AtomicSaveFile.Read(profileFile, stream => JsonSerializer.Deserialize<Dictionary<string, string>>(stream), out _);
             escrow.LoadProfile(profile);
             wallet[0] = int.Parse(profile["wallet"]);
             ledger = new Dictionary<string, string>(ledger);
+            Assert(escrow.Find(ClassicCarrierAccount.Pair(own, alternatePin), world) == null &&
+                !escrow.Finish(ClassicCarrierAccount.Pair(own, alternatePin), offer.Copy(ClassicCarrierStep.Refunded), wallet, Save),
+                "alternate profile can settle the old profile's saved reservation");
             Connect(out host, out guest);
             Assert(escrow.Find(stranger, world) == null && escrow.Find(wrongHost, world) == null &&
                 escrow.Find(party, Guid.NewGuid()) == null &&

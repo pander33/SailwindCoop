@@ -50,7 +50,8 @@ namespace SailwindCoop.Sync
 
         private bool ClassicCheckoutOffered => _net.OverSteam
             ? (_net.HostModFeatures & ClassicCarrierMessage.SteamCheckout) != 0
-            : Plugin.LanCartPair != null && (_net.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout) != 0;
+            : (Plugin.LanCartPair != null || Plugin.LanCartPinsConfigured) &&
+                (_net.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout) != 0;
 
         private bool ClassicCarrierCanSave => (AdvertiseClassicPersonalRecovery(_net) || AdvertiseLanCartRecovery(_net)) &&
             GameState.playing && !GameState.currentlyLoading && !GameState.inBed && !GameState.currentShipyard &&
@@ -66,7 +67,7 @@ namespace SailwindCoop.Sync
                 !ClassicCheckoutOffered) return false;
             if (!_net.OverSteam && (!PairedHost.Lan || !EconomyOverhaulCompat.ClassicCarrierGuardReady))
             {
-                Runtime.CoopBehaviour.Notice("LAN cart requires a verified key pair on both PCs. No fee was charged.");
+                Runtime.CoopBehaviour.Notice("LAN cart requires a verified key pair for this profile on both PCs. No fee was charged.");
                 return true;
             }
             bool personal = !_net.OverSteam || (_net.HostModFeatures & ClassicCarrierMessage.PersonalCheckout) != 0;

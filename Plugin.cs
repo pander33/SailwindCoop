@@ -73,8 +73,38 @@ namespace SailwindCoop
         /// Same method names as <see cref="ManualLogSource"/>, so call sites are unchanged.</summary>
         internal new static Runtime.CoopLog Logger { get; private set; }
 
-        internal static Net.ClassicLanCarrierPair LanCartPair { get; private set; }
+        private static Net.ClassicLanCarrierPair _lanCartPair;
+        private static int _lanCartProfileSlot = -1;
+        internal static Net.ClassicLanCarrierPair LanCartPair =>
+            _lanCartProfileSlot == Runtime.LocalInstanceSlot.CurrentSlot ? _lanCartPair : null;
+        internal static bool LanCartPinsConfigured =>
+            !string.IsNullOrEmpty(Cfg?.ClassicLanCartIdentity.Value) && Cfg.ClassicLanCartIdentity.Value != "create" &&
+            !string.IsNullOrEmpty(Cfg.ClassicLanCartPeer.Value);
         internal static CoopConfig Cfg { get; private set; }
+
+        internal static void ReloadLanCartPair(bool allowProvision = false)
+        {
+            _lanCartPair = null;
+            _lanCartProfileSlot = -1;
+            try
+            {
+                string own = Cfg.ClassicLanCartIdentity.Value;
+                string other = Cfg.ClassicLanCartPeer.Value;
+                if (string.IsNullOrEmpty(own) || (own != "create" && string.IsNullOrEmpty(other))) return;
+                int slot = Runtime.LocalInstanceSlot.CurrentSlot;
+                string key = Sync.CoopProfile.LanCartKeyPath;
+                if (own == "create")
+                {
+                    if (allowProvision) Cfg.ClassicLanCartIdentity.Value = Net.ClassicLanCarrierPair.Provision(key);
+                    return;
+                }
+                var pair = Net.ClassicLanCarrierPair.Load(key, own, other);
+                if (slot != Runtime.LocalInstanceSlot.CurrentSlot) return;
+                _lanCartPair = pair;
+                _lanCartProfileSlot = slot;
+            }
+            catch (System.Exception error) { Logger.LogWarning("LAN cart pairing unavailable: " + error.Message); }
+        }
 
         private void Awake()
         {
@@ -94,15 +124,7 @@ namespace SailwindCoop
                 coopCfgDir,
                 Application.persistentDataPath,
                 msg => Logger.LogInfo(msg));
-            try
-            {
-                string key = Sync.CoopProfile.ProfilePath + ".lan-cart.key";
-                if (Cfg.ClassicLanCartIdentity.Value == "create")
-                    Cfg.ClassicLanCartIdentity.Value = Net.ClassicLanCarrierPair.Provision(key);
-                else
-                    LanCartPair = Net.ClassicLanCarrierPair.Load(key, Cfg.ClassicLanCartIdentity.Value, Cfg.ClassicLanCartPeer.Value);
-            }
-            catch (System.Exception error) { Logger.LogWarning("LAN cart pairing unavailable: " + error.Message); }
+            ReloadLanCartPair(allowProvision: true);
             Avatar.AvatarCatalog.Initialize();
 
             Logger.LogInfo("Sailwind LAN Co-op " + Version + " (" + Edition + " edition) loading...");

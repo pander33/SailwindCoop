@@ -6,6 +6,17 @@ using SailwindCoop.Sync;
 
 internal static class HandoffProductionTests
 {
+    private static void AssertLanCartProfileBoundaryForFixture(TypeDefinition entrypoint, TypeDefinition lifecycle,
+        TypeDefinition items, Action<bool, string> assert)
+    {
+        var switched = lifecycle.Methods.Single(m => m.Name == "ApplyActiveClientSlotChanged");
+        var active = entrypoint.Methods.Single(m => m.Name == "get_LanCartPair");
+        var link = items.NestedTypes.Single(t => t.Name == "LanCartLink");
+        assert(Calls(switched, "InvalidateLanCartProfile") && Calls(switched, "ReloadLanCartPair") &&
+            Calls(active, "get_CurrentSlot") && Calls(link.Methods.Single(m => m.Name == "get_Account"), "MatchesProfile"),
+            "profile switch can retain the previous slot's sessions or wallet identity");
+    }
+
     private static bool Calls(MethodDefinition m, string name) => m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
     internal static void Run(Action<string, Action> test, Action<bool, string> assert, string gamePath)
     {
@@ -142,6 +153,9 @@ internal static class HandoffProductionTests
             {
                 var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
                 var hook = plugin.MainModule.Types.Single(t => t.Name == "PaidCartNativeHooks");
+                var entrypoint = plugin.MainModule.GetType("SailwindCoop.Plugin");
+                var lifecycle = plugin.MainModule.GetType("SailwindCoop.Runtime.CoopBehaviour");
+                AssertLanCartProfileBoundaryForFixture(entrypoint, lifecycle, items, assert);
                 var ingress = items.Methods.Single(m => m.Name == "OnClassicLanCart");
                 var click = items.Methods.Single(m => m.Name == "HandleClassicCarrierClick");
                 assert(Calls(ingress, "TryOpen") && Calls(ingress, "FinishHost") && Calls(ingress, "FinishActor") &&
