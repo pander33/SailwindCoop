@@ -68,6 +68,8 @@ public sealed class MyBoatModPlugin : BaseUnityPlugin
 
 ## 3. Session Topology, Bubbles & Authority (`IModAuthorityView`)
 
+For an opt-in Dedicated endpoint that fastens or releases an existing deck item, use the [vessel item fixture capability](mod-api/VESSEL-ITEM-FIXTURES.md). Its scope is checked again by the server and is not an NPC authority lease.
+
 Use `handle.Authority` instead of hardcoding `Net.Role == Role.Host`! Under Multi-Bubble WorldServer, multiple bubble leaders run boat physics concurrently in different archipelagos:
 
 - `LocalNetId` / `LocalPlayerId`: current session IDs (`1u` for P2P host, server-assigned IDs in Dedicated/Embedded).

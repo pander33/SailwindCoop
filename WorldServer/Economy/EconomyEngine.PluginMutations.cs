@@ -537,6 +537,10 @@ namespace SailwindCoop.WorldServer
                             : ItemAccessMode.Public;
                         ApplyPluginSetItemOwner(itemId, ownerPid, ownerCid, mode);
                     }
+                    else if (action == PluginSetItemNailedAction)
+                    {
+                        ReadPluginSetItemNailedWal(br);
+                    }
                     break;
                 }
             }

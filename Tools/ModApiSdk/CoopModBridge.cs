@@ -121,6 +121,9 @@ namespace SailwindCoop.ModBridge
             out int protocol, out byte topology, out ushort schema, out uint features);
         private static SessionCapabilitiesDel _sessionCapabilities;
         private static Func<string, uint, string[], int[], int[], int[], bool> _declareWorldContent;
+        private delegate bool VesselItemIntentScopeDel(string modGuid, ushort boatIndex, out Guid vesselId,
+            out ulong worldEpoch, out uint bubbleId, out uint bubbleEpoch, out uint vesselGeneration);
+        private static VesselItemIntentScopeDel _vesselItemIntentScope;
         private static bool _bound;
         private static int _bridgeVersion;
         private static bool _hasBridgeV2;
@@ -339,6 +342,19 @@ namespace SailwindCoop.ModBridge
             catch (InvalidOperationException) { }
             capabilities = new SessionCapabilities("RegistrationRejected", "CheckGuidSchemaAndRegistrationTime");
             return false;
+        }
+
+        /// <summary>
+        /// Capture local Dedicated baseline and vessel scope at input time. True
+        /// does not authorize a write; the endpoint still validates scope and revision.
+        /// </summary>
+        public bool TryGetVesselItemIntentScope(ushort boatIndex, out Guid vesselId, out ulong worldEpoch,
+            out uint bubbleId, out uint bubbleEpoch, out uint vesselGeneration)
+        {
+            vesselId = Guid.Empty;
+            worldEpoch = bubbleId = bubbleEpoch = vesselGeneration = 0;
+            return EnsureBound() && _vesselItemIntentScope != null &&
+                _vesselItemIntentScope(ModGuid, boatIndex, out vesselId, out worldEpoch, out bubbleId, out bubbleEpoch, out vesselGeneration);
         }
 
         public bool DeclareWorldContent(uint prefabFingerprint, string[] productKeys, int[] boxPrefabs,
@@ -850,6 +866,7 @@ namespace SailwindCoop.ModBridge
 
                     _bindFailure = "MissingCapability";
                     _sessionCapabilities = TryBindOptional<SessionCapabilitiesDel>(entryType, "GetSessionCapabilities");
+                    _vesselItemIntentScope = TryBindOptional<VesselItemIntentScopeDel>(entryType, "TryGetVesselItemIntentScope");
                     _declareWorldContent = TryBindOptional<Func<string, uint, string[], int[], int[], int[], bool>>(entryType, "DeclareWorldContent");
                     _isInSession = Bind<Func<bool>>(entryType, "IsInSession");
                     _getTopology = Bind<Func<byte>>(entryType, "GetTopology");

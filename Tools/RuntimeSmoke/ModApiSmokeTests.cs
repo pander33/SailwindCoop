@@ -513,6 +513,13 @@ public static class BridgeSmokeProgram
         if (bridge.GetSessionCapabilities().Status != ""MissingCoop"" || !bridge.GetSessionCapabilities().CanRunSolo ||
             bridge.GetSessionCapabilities().IsReady || bridge.IsNetworkWorld)
             throw new Exception(""MissingCoop must remain distinguishable from an incompatible runtime"");
+        Guid fixtureVessel;
+        ulong fixtureWorld;
+        uint fixtureBubble, fixtureEpoch, fixtureGeneration;
+        if (bridge.TryGetVesselItemIntentScope(1, out fixtureVessel, out fixtureWorld,
+                out fixtureBubble, out fixtureEpoch, out fixtureGeneration) || fixtureVessel != Guid.Empty ||
+                fixtureWorld != 0 || fixtureBubble != 0 || fixtureEpoch != 0 || fixtureGeneration != 0)
+            throw new Exception(""Solo must not supply a Dedicated vessel fixture scope"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Solo SimulatesBoat(1) must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Solo CanControlItem(55) must return true"");
 
@@ -631,6 +638,11 @@ public static class BridgeSmokeProgram
             lanterns.RequestConsumable(Guid.NewGuid().ToString(""N""), 1, 0, 24570, 8, ""lantern-crate-gold-rock"",
                 delegate { throw new Exception(""Unexpected receipt""); }))
             throw new Exception(""Reserved slots and pre-session grants must fail closed"");
+        Guid fixtureVessel;
+        ulong fixtureWorld;
+        uint fixtureBubble, fixtureEpoch, fixtureGeneration;
+        if (lanterns.TryGetVesselItemIntentScope(1, out fixtureVessel, out fixtureWorld, out fixtureBubble, out fixtureEpoch, out fixtureGeneration))
+            throw new Exception(""WorldCritical declaration without a live baseline and endpoint cannot send fixture intents"");
         if (!bridge.SimulatesBoat(1)) throw new Exception(""Idle SimulatesBoat must return true"");
         if (!bridge.CanControlItem(55u)) throw new Exception(""Idle CanControlItem must return true"");
         if (!bridge.IsWorldAuthority()) throw new Exception(""Idle IsWorldAuthority must return true"");
