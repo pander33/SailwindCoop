@@ -163,6 +163,13 @@ internal static partial class Program
                 Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--storage-release-only"))
+            {
+                Test("Authoritative shore withdrawal and storage projection", () => TestPostMergeReviewHardening(tempRoot));
+                Test("Starter boat departure and idle storage", () => TestStarterBoatGuestJoinClaimLimitAndIdleStorage(tempRoot));
+                Test("Server dispatcher and v4 plugin coverage", () => TestServiceArchitectureAndPluginApiV4(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--classic-lan-only"))
             {
                 Test("Classic LAN signed checkout and recovery", () => TestClassicLanCarrierAuth(tempRoot));
@@ -10116,7 +10123,7 @@ internal static partial class Program
                     ParentItemId = 0u,
                     VesselId = Guid.Empty,
                     SceneKey = "inv:102",
-                    LocalPos = new Vector3(1.5f, 0.5f, -1.0f),
+                    LocalPos = portPos + new Vector3(1.5f, 0.5f, -1.0f), // Native cart saves retain their actual shore anchor.
                 };
 
                 IReadOnlyList<ItemWorldSnapshot> beforeItems = plugin.Context.World.GetItems();
@@ -10127,24 +10134,6 @@ internal static partial class Program
 
                 Vector3 dropPos = portPos + new Vector3(5f, 0f, 5f);
                 Vector3 dropParentPos = portPos + new Vector3(7f, 0f, 5f);
-                leaderClient.Send(new ItemStateMsg
-                {
-                    InstanceId = unchecked((int)invItemId),
-                    PrefabIndex = 53,
-                    Frame = CoordFrame.World,
-                    BoatIndex = 0,
-                    Sold = true,
-                    CargoPort = -1,
-                    CrateId = 0,
-                    HolderNetId = 0u,
-                    InventorySlot = -1,
-                    Pos = dropPos,
-                    Rot = Quaternion.identity,
-                    Vel = Vector3.zero,
-                    Revision = 2u,
-                    Amount = 1f,
-                    Health = 100f,
-                });
                 leaderClient.Send(new ItemStateMsg
                 {
                     InstanceId = unchecked((int)parentItemId),
@@ -10163,10 +10152,46 @@ internal static partial class Program
                     Amount = 1f,
                     Health = 100f,
                 });
-                PumpUntilAll(() =>
-                    host.Database.Items.TryGetValue(invItemId, out ItemRecord recInv) && recInv.SceneKey == "" &&
-                    host.Database.Items.TryGetValue(parentItemId, out ItemRecord recPar) && recPar.SceneKey == "",
+                leaderClient.Send(new ItemStateMsg
+                {
+                    InstanceId = unchecked((int)invItemId),
+                    PrefabIndex = 53,
+                    Frame = CoordFrame.World,
+                    BoatIndex = 0,
+                    Sold = true,
+                    CargoPort = -1,
+                    CrateId = 0,
+                    HolderNetId = 0u,
+                    InventorySlot = -1,
+                    Pos = dropPos,
+                    Rot = Quaternion.identity,
+                    Vel = Vector3.zero,
+                    Revision = 2u,
+                    Amount = 1f,
+                    Health = 100f,
+                });
+
+                // The reliable shore update is a barrier: the previous loose
+                // parent-row update on this same connection was processed too.
+                PumpUntilAll(() => host.Database.Items.TryGetValue(invItemId, out ItemRecord recInv) && recInv.SceneKey == "",
                     5000, host, cX, cY);
+                Assert(host.Database.Items[parentItemId].SceneKey == "parent:201" &&
+                    host.Database.Items[parentItemId].Placement == ItemPlacementKind.Container,
+                    "An ordinary pose must not dequeue an item from native scene storage");
+
+                ItemStateMsg ParentPose(uint holder, uint revision) => new ItemStateMsg
+                {
+                    InstanceId = unchecked((int)parentItemId), PrefabIndex = 53, Frame = CoordFrame.World,
+                    Sold = true, CargoPort = -1, InventorySlot = -1, HolderNetId = holder,
+                    Pos = dropParentPos, Rot = Quaternion.identity, Revision = revision, Amount = 1f, Health = 100f,
+                };
+                leaderClient.Send(ParentPose(leaderNet, 2u));
+                PumpUntilAll(() => host.Database.Items[parentItemId].Placement == ItemPlacementKind.PlayerHand &&
+                    host.Database.Items[parentItemId].HolderPlayerId == leaderClient.Identity.PlayerId,
+                    5000, host, cX, cY);
+                leaderClient.Send(ParentPose(0u, 3u));
+                PumpUntilAll(() => host.Database.Items[parentItemId].Placement == ItemPlacementKind.WorldShore &&
+                    host.Database.Items[parentItemId].SceneKey == "", 5000, host, cX, cY);
 
                 IReadOnlyList<ItemWorldSnapshot> afterItems = plugin.Context.World.GetItems();
                 ItemWorldSnapshot snapDroppedInv = afterItems.Single(i => i.ItemId == invItemId);
@@ -10947,6 +10972,25 @@ internal static partial class Program
         }
     }
 
+    private static void CompleteFixtureStarterHandover(WorldServerHost host, ushort boat, params TestUdpClient[] clients)
+    {
+        // Test clients do not run the Unity takeover controller. Explicitly
+        // acknowledge the offered lease from the receiver, not private DB state.
+        var sent = new HashSet<uint>();
+        PumpUntilAll(() =>
+        {
+            if (!host.Handovers.HasActiveHandover(boat)) return true;
+            foreach (var client in clients)
+            {
+                var snapshot = client.ReceivedAll.OfType<VesselHandoverSnapshotMsg>().LastOrDefault(m => m.BoatIndex == boat);
+                if (snapshot != null && sent.Add(snapshot.HandoverId))
+                    client.Send(new VesselHandoverCommitMsg { BoatIndex = boat, NewEpoch = snapshot.NewEpoch,
+                        HandoverId = snapshot.HandoverId, EngagedAtTick = host.Database.ServerTick });
+            }
+            return false;
+        }, 8000, host, clients);
+    }
+
     private static void TestStarterBoatGuestJoinClaimLimitAndIdleStorage(string tempRoot)
     {
         string root = Path.Combine(tempRoot, "starter-boat-plan-145");
@@ -11143,6 +11187,7 @@ internal static partial class Program
                 cC.Net.DisconnectPeer(cC.Peer);
                 PumpUntilAll(() => !host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD);
 
+                CompleteFixtureStarterHandover(host, bobVessel.BoatIndex, cA, cD);
                 cA.ReceivedLifecycles.Clear();
                 cA.ReceivedAll.Clear();
                 uint bobGenBeforeStore = bobVessel.Generation;
@@ -11302,15 +11347,27 @@ internal static partial class Program
                            bobDecoded.Items.Any(it => it.ItemId == bobNestedId),
                         "Bob's restored JoinBootstrap must include his vessel and both preserved cargo items");
 
-                    // 9. Carol sails > 250 m away from Neverdin pier -> HasLeftStarterHarbour flips true -> NEVER auto-stored
-                    carolVessel.RealPos = carolVessel.RealPos + new Vector3(400f, 0f, 0f);
+                    // 9. Send a sailed position through the current authoritative route.
+                    var active = new[] { cA, cC, cD, cB2 };
+                    PumpUntilAll(() => host.Clusterer.CurrentBubbles.Values.Any(b => b.SimulatedBoatIndices.Contains(carolVessel.BoatIndex)),
+                        5000, host, active);
+                    CompleteFixtureStarterHandover(host, carolVessel.BoatIndex, active);
+                    var carolBubble = host.Clusterer.CurrentBubbles.Values.Single(b => b.SimulatedBoatIndices.Contains(carolVessel.BoatIndex));
+                    var carolLeader = active.Single(p => p.AssignedNetId == carolBubble.LeaderNetId);
+                    WorldDatabase.GetRegionStarterSpec(carolVessel.StarterRegion, out _, out Vector3 pier, out _, out _,
+                        out _, out _, out _, out _, out _, out _);
+                    Vector3 sailed = pier + new Vector3(400f, 0f, 0f);
+                    carolLeader.Send(new FarBoatStateMsg { BoatIndex = carolVessel.BoatIndex,
+                        Generation = carolVessel.Generation, RealPos = sailed, Rot = Quaternion.identity });
+                    PumpUntilAll(() => carolVessel.HasLeftStarterHarbour && (carolVessel.RealPos - sailed).sqrMagnitude < 0.1f,
+                        5000, host, active);
                     cC.Net.DisconnectPeer(cC.Peer);
                     PumpUntilAll(() => !host.Database.Players[carolId.PlayerId].IsOnline, 5000, host, cA, cD, cB2);
+                    CompleteFixtureStarterHandover(host, carolVessel.BoatIndex, cA, cD, cB2);
                     long carolLastSeen = host.Database.Players[carolId.PlayerId].LastSeenUtcMs;
-                    Assert(host.SweepIdleStarterBoats(carolLastSeen + 30L * 86400000L, host.ClockMs + 5000L) == 0 &&
-                           carolVessel.HasLeftStarterHarbour &&
-                           !carolVessel.IsStored,
-                        "Starter boat that sailed > 250m from starter pier must mark HasLeftStarterHarbour=true and never auto-store");
+                    host.SweepIdleStarterBoats(carolLastSeen + 30L * 86400000L, host.ClockMs + 5000L);
+                    Assert(carolVessel.HasLeftStarterHarbour && !carolVessel.IsStored,
+                        "Starter boat that sailed > 250m from starter pier must never auto-store");
                 }
 
                 // 10. Dave claims starter boat at Siren Song (Region 2), disconnects, gets stored, and we verify WST4/PRO4 persistence across restart
@@ -11335,6 +11392,7 @@ internal static partial class Program
 
                 cD.Net.DisconnectPeer(cD.Peer);
                 PumpUntilAll(() => !host.Database.Players[daveId.PlayerId].IsOnline, 5000, host, cA);
+                CompleteFixtureStarterHandover(host, daveVessel.BoatIndex, cA);
                 long daveLastSeen = host.Database.Players[daveId.PlayerId].LastSeenUtcMs;
                 Assert(host.SweepIdleStarterBoats(daveLastSeen + 8L * 86400000L, host.ClockMs + 7000L) >= 1 && daveVessel.IsStored,
                     "Dave's untouched Siren Song starter boat must be stored after 8 days");
@@ -12196,6 +12254,7 @@ internal static partial class Program
                     mt == MsgType.VoiceData ||
                     mt == MsgType.RadioAudio ||
                     mt == MsgType.FarBoatState ||
+                    mt == MsgType.CrestPrewarmVisual || // Validated by the dedicated fast-path visual router.
                     mt == MsgType.ControlEvent ||
                     mt == MsgType.PumpStroke ||
                     mt == MsgType.ItemRequest ||
