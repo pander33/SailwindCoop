@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        private const long NpcBaselineMaxAgeMs = 5000;
+        private const long NpcBaselineMaxAgeMs = 5000, NpcCaptureMaxLeadMs = 15000;
         private const int NpcSamplesPerBubble = 1024, NpcReplayLimit = 128;
         private static readonly byte NpcChannel = PeerExt.ChannelFor(MsgType.NpcBoatState);
         private readonly Dictionary<uint, NpcPoseCache> _npcPoseCaches = new Dictionary<uint, NpcPoseCache>();
@@ -24,6 +24,7 @@ namespace SailwindCoop.WorldServer
         private sealed class NpcPoseCache
         {
             internal uint Leader;
+            internal bool StampedProducer;
             internal readonly Dictionary<ushort, NpcSample> Poses = new Dictionary<ushort, NpcSample>();
         }
 
@@ -48,10 +49,13 @@ namespace SailwindCoop.WorldServer
             else if (type != MsgType.NpcBoatState)
                 return;
             var state = NpcBoatRouting.ReadBody(payload);
-            if (state == null || state.Tick < 0 || state.Tick > now + 15_000) return;
+            if (state == null ||
+                !NpcBoatRouting.IsRecentCaptureTick(state.Tick, now, NpcBaselineMaxAgeMs, NpcCaptureMaxLeadMs)) return;
 
-            if (!_npcPoseCaches.TryGetValue(bubble.BubbleId, out var cache) || cache.Leader != session.NetId)
-                _npcPoseCaches[bubble.BubbleId] = cache = new NpcPoseCache { Leader = session.NetId };
+            if (!_npcPoseCaches.TryGetValue(bubble.BubbleId, out var cache) || cache.Leader != session.NetId ||
+                cache.StampedProducer != session.SupportsStampedNpcBoats)
+                _npcPoseCaches[bubble.BubbleId] = cache = new NpcPoseCache
+                { Leader = session.NetId, StampedProducer = session.SupportsStampedNpcBoats };
             foreach (var e in state.Boats)
                 if (cache.Poses.TryGetValue(e.Index, out var prev) ? prev.Tick < state.Tick : cache.Poses.Count < NpcSamplesPerBubble)
                     cache.Poses[e.Index] = new NpcSample { Tick = state.Tick, ArrivedAt = now, Pose = e };
@@ -60,14 +64,21 @@ namespace SailwindCoop.WorldServer
                 if (netId != session.NetId && _sessionsByNetId.TryGetValue(netId, out var target) &&
                     target.Stage == PeerJoinStage.Playing && target.Routing.BubbleId == bubble.BubbleId &&
                     target.Routing.BubbleEpoch == bubble.BubbleEpoch)
-                    SendNpcBody(target, bubble, method, payload);
+                    SendNpcBody(target, bubble, method, payload, cache.StampedProducer);
         }
 
-        private void SendNpcBody(WorldClientSession target, ActiveBubble bubble, DeliveryMethod method, ArraySegment<byte> payload)
+        private void SendNpcBody(WorldClientSession target, ActiveBubble bubble, DeliveryMethod method,
+            ArraySegment<byte> payload, bool stampedProducer)
         {
             if (target.SupportsStampedNpcBoats)
-                _transport.SendRawEnvelope(target.SessionId, NpcChannel, method, bubble.BubbleId,
-                    bubble.BubbleEpoch, bubble.LeaderNetId, MsgType.NpcBoatState, payload);
+            {
+                // A legacy producer's packet cannot prove either its assignment
+                // epoch or that an index came from the native slot list.
+                // Keep the modern follower's local simulation in that case.
+                if (stampedProducer)
+                    _transport.SendRawEnvelope(target.SessionId, NpcChannel, method, bubble.BubbleId,
+                        bubble.BubbleEpoch, bubble.LeaderNetId, MsgType.NpcBoatState, payload);
+            }
             else
                 _transport.SendRawDirect(target.SessionId, NpcChannel, method, MsgType.NpcBoatState, payload);
         }
@@ -77,7 +88,8 @@ namespace SailwindCoop.WorldServer
             if (target.Stage != PeerJoinStage.Playing || target.Routing.IsBubbleLeader ||
                 !Clusterer.CurrentBubbles.TryGetValue(target.Routing.BubbleId, out var bubble) ||
                 !_npcPoseCaches.TryGetValue(bubble.BubbleId, out var cache) || cache.Leader != bubble.LeaderNetId ||
-                target.Routing.BubbleEpoch != bubble.BubbleEpoch) return;
+                target.Routing.BubbleEpoch != bubble.BubbleEpoch ||
+                (target.SupportsStampedNpcBoats && !cache.StampedProducer)) return;
 
             // Prefer nearby known boats if a modified world exceeds the bounded
             // replay; keep original producer ticks so this never overrides a
@@ -85,7 +97,8 @@ namespace SailwindCoop.WorldServer
             // current leader's still-live cache, never a departed leader's.
             var entries = new List<NpcSample>(cache.Poses.Count);
             foreach (var sample in cache.Poses.Values)
-                if (now >= sample.ArrivedAt && now - sample.ArrivedAt <= NpcBaselineMaxAgeMs)
+                if (now >= sample.ArrivedAt && now - sample.ArrivedAt <= NpcBaselineMaxAgeMs &&
+                    NpcBoatRouting.IsRecentCaptureTick(sample.Tick, now, NpcBaselineMaxAgeMs, NpcCaptureMaxLeadMs))
                     entries.Add(sample);
             if (entries.Count > NpcReplayLimit)
             {
@@ -105,7 +118,8 @@ namespace SailwindCoop.WorldServer
                 i += count;
                 writer.Reset();
                 new NpcBoatStateMsg { Tick = tick, Boats = poses }.Serialize(writer);
-                SendNpcBody(target, bubble, DeliveryMethod.ReliableOrdered, new ArraySegment<byte>(writer.Data, 0, writer.Length));
+                SendNpcBody(target, bubble, DeliveryMethod.ReliableOrdered,
+                    new ArraySegment<byte>(writer.Data, 0, writer.Length), cache.StampedProducer);
             }
         }
 

@@ -53,7 +53,7 @@ internal static partial class Program
             Index = 143, RealPos = new Vector3(150, 2, 173), Rot = Quaternion.identity, RealVel = new Vector3(2f, 0, 0),
             TargetIndex = 5, DockIndex = -1, ParkedTimer = 4
         };
-        var state = new NpcBoatStateMsg { Tick = 1, Boats = new[] { row } };
+        var state = new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), Boats = new[] { row } };
         var body = Bytes(state);
         var packet = new RelayStampedEnvelopeMsg
         {
@@ -94,7 +94,7 @@ internal static partial class Program
         var after = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(late));
         Assert(replay.Method == DeliveryMethod.ReliableOrdered && replay.Msg is RelayStampedEnvelopeMsg ready &&
             NpcBoatRouting.MatchesRoute(ready, after.BubbleId, after.BubbleEpoch, after.LeaderNetId) &&
-            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Tick == 1,
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(ready.InnerPayload)).Tick == state.Tick,
             "actually ready late join gets ordered current-leader baseline without inventing capture time");
 
         Assert(after.BubbleEpoch != packet.BubbleEpoch,
@@ -108,6 +108,36 @@ internal static partial class Program
         Assert(transport.Sent.Any(p => p.SessionId == sessions[late] && IsNpc(p.Msg) &&
             p.Method == DeliveryMethod.ReliableOrdered), "a new epoch's immediate reliable baseline reaches the actual late joiner");
 
+        Assert(NpcBoatRouting.IsRecentCaptureTick(0, 100, 5000, 15000) &&
+            !NpcBoatRouting.IsRecentCaptureTick(0, 5001, 5000, 15000), "zero capture tick is valid near startup, not timeless");
+        host.Tick(host.CurrentLogicMsExternal() + 7200);
+        after = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(late));
+        packet.BubbleId = after.BubbleId;
+        packet.BubbleEpoch = after.BubbleEpoch;
+        row.Index = 144; // No newer pose exists for this slot to hide a stale acceptance.
+        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = state.Tick, Boats = new[] { row } });
+        transport.Sent.Clear();
+        SendModWireMsg(host, sessions[leader], packet);
+        Assert(!transport.Sent.Any(p => IsNpc(p.Msg)), "old capture may not enter cache under a fresh receive time");
+
+        long captureNow = host.CurrentLogicMsExternal();
+        row.Index = 145;
+        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = captureNow, Boats = new[] { row } });
+        SendModWireMsg(host, sessions[leader], packet);
+        row.Index = 146;
+        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = captureNow - 3000, Boats = new[] { row } });
+        SendModWireMsg(host, sessions[leader], packet);
+        Assert(transport.Sent.Count(p => p.SessionId == sessions[late] && IsNpc(p.Msg)) == 2,
+            "a legitimate out-of-order capture for another NPC still relays");
+        host.Tick(captureNow + 2600);
+        transport.Sent.Clear();
+        uint timeLate = Join(76, true);
+        var replayed = transport.Sent.Where(p => p.SessionId == sessions[timeLate] && IsNpc(p.Msg))
+            .SelectMany(p => NpcBoatRouting.ReadBody(new ArraySegment<byte>(((RelayStampedEnvelopeMsg)p.Msg).InnerPayload)).Boats)
+            .Select(x => x.Index).ToArray();
+        Assert(replayed.SequenceEqual(new ushort[] { 145 }),
+            "replay only fresh captures, rather than a slot whose receive time remains within the retention window");
+
         host.OnPeerDisconnected(sessions[leader], "npc-test-replacement");
         var replacement = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(watcher));
         Assert(replacement.LeaderNetId != leader, "authority changed");
@@ -118,5 +148,41 @@ internal static partial class Program
         uint newcomer = Join(75, true);
         Assert(!transport.Sent.Any(p => p.SessionId == sessions[newcomer] && IsNpc(p.Msg)),
             "new follower does not replay the departed leader's NPCs");
+        TestNpcLegacyPublisher(tempRoot);
+    }
+
+    private static void TestNpcLegacyPublisher(string tempRoot)
+    {
+        var transport = new ModApiSmokeTransport();
+        var config = new ServerConfig { WorldId = "npc-legacy-publisher", Port = 0, PinFirstClientMods = false, UseRealStarterWorld = false };
+        using var host = new WorldServerHost(Path.Combine(tempRoot, "npc-legacy-publisher"), transport, config);
+        uint Join(uint sid, bool stamped)
+        {
+            uint netId = AuthenticateModClient(host, transport, sid, IdentityCrypto.GenerateIdentity(), "Npc " + sid, null,
+                out bool denied, extraMode: stamped ? HelloExtMsg.ModeFlagStampedNpcBoats : (byte)0);
+            Assert(!denied && netId != 0, "legacy producer fixture ready");
+            return netId;
+        }
+        uint first = Join(81, false);
+        uint second = Join(82, false);
+        uint modern = Join(83, true);
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(modern));
+        Assert(bubble.MemberNetIds.Contains(first) && bubble.MemberNetIds.Contains(second) &&
+            (bubble.LeaderNetId == first || bubble.LeaderNetId == second), "legacy producer leads this fixture");
+
+        transport.Sent.Clear();
+        var pose = new NpcBoatStateMsg.Entry { Index = 17, RealPos = new Vector3(10, 0, 30), Rot = Quaternion.identity };
+        uint leaderSession = bubble.LeaderNetId == first ? 81u : 82u;
+        uint oldFollowerSession = leaderSession == 81u ? 82u : 81u;
+        SendModWireMsg(host, leaderSession, new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), Boats = new[] { pose } });
+        Assert(transport.Sent.Any(x => x.SessionId == oldFollowerSession && x.Msg is NpcBoatStateMsg) &&
+            !transport.Sent.Any(x => x.SessionId == 83 && (x.Msg is NpcBoatStateMsg || x.Msg is RelayStampedEnvelopeMsg)),
+            "legacy observers retain their direct stream; a modern observer never gets an authoritative stamp on unverified IDs");
+        transport.Sent.Clear();
+        Join(84, true);
+        Join(85, false);
+        Assert(!transport.Sent.Any(x => x.SessionId == 84 && (x.Msg is NpcBoatStateMsg || x.Msg is RelayStampedEnvelopeMsg)) &&
+            transport.Sent.Any(x => x.SessionId == 85 && x.Method == DeliveryMethod.ReliableOrdered && x.Msg is NpcBoatStateMsg),
+            "late join carries the same producer proof policy as live NPC fanout");
     }
 }

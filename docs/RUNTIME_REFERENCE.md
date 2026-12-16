@@ -431,8 +431,11 @@ Domain notes:
   Classic sends a reliable current baseline to each ready player. Dedicated replays fresh poses
   from the current bubble leader to a newly ready player and queues a fresh reliable baseline
   when a leader receives a changed assignment. Updated Dedicated peers use the existing
-  stamped envelope to validate bubble, epoch and producer; legacy peers keep the direct packets.
-  Live updates remain unreliable with a rotating urgent budget and room for dormant keepalives.
+  stamped envelope to validate bubble, epoch and producer; legacy observers keep the direct packets.
+  Modern observers leave vanilla NPCs local while a legacy peer leads, because that source
+  cannot prove the identity or epoch of its samples. Replays enforce the age of the producer's
+  original capture, not just its time of arrival. Live updates remain unreliable with a rotating
+  urgent budget and room for dormant keepalives.
 - **EO 1.2.4 NPC traders in a shared area:** With matching updated adapters, the Classic host
   or Dedicated economy authority publishes the native trader hulls it is actually drawing.
   Within 1.2 km of that observer, other players see those same actors via EO's own hull pool.

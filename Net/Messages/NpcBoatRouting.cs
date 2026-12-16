@@ -38,6 +38,15 @@ namespace SailwindCoop.Net
             return state;
         }
 
+        internal static bool IsRecentCaptureTick(long tick, long now, long maxAgeMs, long maxLeadMs)
+        {
+            if (tick < 0 || now < 0) return false;
+            // Both parties sample WorldServer's logic clock. A short skew or
+            // reordered sample isn't corruption, and tick zero is valid near
+            // startup, not timeless. Compare deltas without overflow.
+            return tick <= now ? now - tick <= maxAgeMs : tick - now <= maxLeadMs;
+        }
+
         private static bool Within(Vector3 value, float limit) =>
             Math.Abs(value.x) <= limit && Math.Abs(value.y) <= limit && Math.Abs(value.z) <= limit;
 
