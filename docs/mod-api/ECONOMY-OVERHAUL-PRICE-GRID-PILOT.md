@@ -1,6 +1,6 @@
 # Economy Overhaul 1.2.4: Dedicated cargo pilot
 
-Experimental, disabled by default. This is a fixed price-grid adapter for one ordinary cargo, one office, the office's local currency, and one item per purchase or sale. It is not a port of Economy Overhaul and does not simulate its economy. No third-party code, DLL, catalog or assets are shipped. Do not enable it as a replacement for the existing compatibility adapter on a production world.
+Experimental, disabled by default. This is a fixed price-grid adapter for operator-verified ports and goods. Each transaction is for one ordinary cargo at a native warehouse in the port's local currency. It does not cover trade offices or carts. It is not a port of Economy Overhaul and does not simulate its economy. No third-party code, DLL, catalog or assets are shipped. Do not enable it as a replacement for the existing compatibility adapter on a production world.
 
 The older compatibility path remains available with `AuthoritativeCargoTrade=false`. Ordinary vanilla authoritative cargo uses the previous catalog when no `Provider` field is present. The pilot additionally requires an operator-supplied catalog, a fresh disposable world, exact reference game version, Economy Overhaul 1.2.4, and matching client DLL and settings SHA-256 digests.
 
@@ -8,11 +8,11 @@ The older compatibility path remains available with `AuthoritativeCargoTrade=fal
 
 With the pilot disabled, an Economy Overhaul client with its shared-market adapter active runs the native economy. A Dedicated world can explicitly require it with `"RequiredModGuids": ["DogEggz.EconomyOverhaul@1.2.4"]`. A plugin that loads without working market hooks is not eligible. The server prioritizes a ready leader and does not replace required EO stock with vanilla stock when that leader changes. A world without a required or pinned EO adapter retains the previous option to return to vanilla when all EO peers are gone.
 
-The server persists accepted stock, FX rates/day and demand together with their market revision. This improves clean checkpoint restarts and leader changes; it is not a journal for every legacy trade. Pending native FX pressure, NPC trading, offices, loans and late-join behavior still require separate live proof. To test, use two approved clients and a disposable copy, change leader, and reconnect after a checkpoint. Verify quantities and FX against the saved state. Do not mix this mode with the experimental grid or claim that a headless checkpoint test proves native economy parity.
+The server persists accepted stock, FX rates/day and demand together with their market revision. This improves clean checkpoint restarts and leader changes; it is not a journal for every legacy trade. The elected client restores saved same-day cargo and shop FX queues only when they match its canonical baseline. Unsubmitted work and NPC FX queues are not recovered. Office and collateral compatibility have separate tests and limits; native trading and leader handoff still need live proof. To test, use two approved clients and a disposable copy, change leader, and reconnect after a checkpoint. Verify quantities and FX against the saved state. Do not mix this mode with the experimental grid or claim that a headless checkpoint test proves native economy parity.
 
 ## Operator-owned input
 
-Start from an installed-game `cargo-market-v1.json` fixture on a disposable test copy. Use the existing vanilla canonical merchant, warehouse, spawn, good and local currency fields, reduced to one port and one good. Add this object, replacing the placeholders with observed SHA-256 values:
+Start from an installed-game `cargo-market-v1.json` fixture on a disposable test copy. Use the existing vanilla canonical merchant, warehouse, spawn, good and local currency fields. The [operator tool](../../Tools/README-economy-overhaul-price-grid.md) prepares a grid from independently captured profile/CSV pairs for one or more port and good combinations. All combinations must share the same approved reference settings, game day, reputation level and exchange rates. Add this object, replacing the placeholders with observed SHA-256 values:
 
 ~~~json
 "Provider": {
@@ -32,8 +32,8 @@ The server pins the exact catalog bytes before admission. Do not edit the instal
 
 ## Confirmation, limits and release gate
 
-The trade button sends only a quote request. The client always shows the server price or payout and requires a second click on the same action. The server validates current stock, original buyer's sale rights and warehouse placement, then commits the wallet, item, stock and receipt together. Only full official cargo previously purchased in the pilot can be sold, excluding imported or loaned cargo. If a reply is lost, the client queries the old receipt instead of buying again.
+The trade button sends only a quote request. The client always shows the server price or payout and requires a second click on the same action. The server validates current stock, original buyer's sale rights and warehouse placement, then commits the wallet, item, stock and receipt together. Only full official cargo previously purchased in the pilot can be sold, excluding imported or loaned cargo. Multi-market mode requires the cargo-condition capability on every client. A sale cannot proceed until a confirmed sample says the cargo is pristine and unopened; quote and commit both check it. The legacy single-market catalog keeps its existing behavior. If a reply is lost, the client queries the old receipt instead of buying again.
 
 Before promoting beyond an isolated trial, compare actual 1.2.4 captured quotes for both actions; join from two game clients, buy/sell on the supported row, contend for the last unit, and verify stock, explicit confirmation, wallet, reconnect and restart. Automated tests use synthetic prices and do not verify Unity UI behavior or actual Economy Overhaul prices.
 
-Not covered: live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, cargo damage rules and mission parity. No Classic support is implied.
+The grid does not implement live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, valuation of damaged cargo, or mission parity. The [owner-bound collateral mode](ECONOMY-OVERHAUL-CARGO-LOANS.md) cannot be enabled alongside authoritative cargo trade. Classic P2P uses its host's native EO economy, not this grid.
