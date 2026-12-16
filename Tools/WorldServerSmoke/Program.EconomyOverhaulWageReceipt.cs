@@ -165,6 +165,8 @@ internal static partial class Program
                 h.Database.LastOperationId == previous + 1, "Request and proposal replays cannot debit again");
             h.SimulateCrashDispose();
         }
+        Guid authorityRequest = Guid.NewGuid();
+        ulong authorityOp;
         using (var restarted = new WorldServerHost(world, wire, cfg))
         {
             Assert(restarted.ReplayedWalRecords >= 1 && Baseline(restarted).SequenceEqual(after),
@@ -176,6 +178,35 @@ internal static partial class Program
             Assert(wire.Sent.Count == 1 && HasResult(guest.SessionId, request, OfficeWagesReceipt.Settled) &&
                 restarted.Database.LastOperationId == op,
                 "Same signed player and request receive a persisted result even before any authority is elected");
+
+            // The very same client can both request payment and provide the
+            // isolated native staging proposal, but not apply the debit locally.
+            restarted.ModCompat.SetPrimaryEconomyLeader(guest.NetId);
+            restarted.Database.GameDay = debt.Day;
+            SetOffice(restarted, guest, before);
+            restarted.WriteEmbeddedCheckpoint();
+            op = restarted.Database.LastOperationId;
+            int personalBefore = restarted.Database.Players[guest.PlayerId].Currencies[debt.Currency];
+            var selfTicket = Order(restarted, guest, authorityRequest, guest);
+            Assert(restarted.Database.LastOperationId == op && Baseline(restarted).SequenceEqual(before),
+                "authority requesting its own payment cannot debit before a canonical proposal");
+            wire.Sent.Clear();
+            restarted.HandleAdminEnvelopeExternal(guest, OfficeWagesReceipt.Proposal(selfTicket, Hash(before), after));
+            authorityOp = restarted.Database.LastOperationId;
+            Assert(authorityOp == op + 1 && HasResult(guest.SessionId, selfTicket, OfficeWagesReceipt.Settled) &&
+                HasResult(guest.SessionId, authorityRequest, OfficeWagesReceipt.Settled) &&
+                restarted.Database.Players[guest.PlayerId].Currencies[debt.Currency] == personalBefore &&
+                Baseline(restarted).SequenceEqual(after), "same-peer authority action commits treasury only, with distinct results");
+            restarted.SimulateCrashDispose();
+        }
+        using (var recovered = new WorldServerHost(world, wire, cfg))
+        {
+            var guest = Add(recovered, 62, guestId, crew);
+            wire.Sent.Clear();
+            recovered.HandleAdminEnvelopeExternal(guest, OfficeWagesReceipt.Request(authorityRequest, debt));
+            Assert(recovered.Database.LastOperationId == authorityOp && Baseline(recovered).SequenceEqual(after) &&
+                wire.Sent.Count == 1 && HasResult(guest.SessionId, authorityRequest, OfficeWagesReceipt.Settled),
+                "authority's own payment survives crash before checkpoint without a second debit");
         }
     }
 

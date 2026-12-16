@@ -91,7 +91,13 @@ try {
             $delivery = Method $v 'Good' 'Deliver'
             Need ((Ref $delivery '::set_tag\(').Offset -lt (Ref $delivery 'Mission::DeliverGood\(').Offset -and
                   (Ref $delivery 'ShipItem::DestroyItem\(').Offset -gt (Ref $delivery 'Mission::DeliverGood\(').Offset) 'blocking only the native payout would still consume cargo'
-            Write-Output 'Verified staged standalone payoff, mission fences and journal bindings (metadata only).'
+            $office = 'SailwindCoop.Sync.EconomyOverhaulCompat'
+            $forward = Method $plugin $office 'ForwardOfficeWages'
+            $safeWages = Method $plugin $office 'PayOfficeWages'
+            Need ((Ref $forward '::_applyingVerifiedOfficeWages$') -and (Ref $forward '::RequestPayWages\(') -and
+                  (Ref $safeWages '::CanPay\(').Offset -lt (Ref $safeWages '::_applyingVerifiedOfficeWages$').Offset -and
+                  $safeWages.Body.ExceptionHandlers.Where({ $_.HandlerType -eq 'Finally' }).Count -eq 1) 'Dedicated leader native wage bypass is scoped to verified staging'
+            Write-Output 'Verified staged standalone payoff, mission fences, treasury guard and journal bindings (metadata only).'
         } finally { $plugin.Dispose() }
     }
     Write-Output 'Verified installed native EO regional thresholds, credit limits, interest, double reservation, standalone payoff and same-currency settlement.'

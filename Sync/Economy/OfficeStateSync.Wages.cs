@@ -7,13 +7,17 @@ namespace SailwindCoop.Sync
     {
         internal string RequestPayWages(int house)
         {
-            if (!SessionGateway.IsP2PClientOrDedicated(_net) || SessionGateway.IsEconomyAuthority(_net) ||
-                !SessionGateway.HasRemoteModFeature(_net, OfficeWagesRequest.Feature))
+            bool serverReceipts = SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.HasRemoteModFeature(_net, OfficeWagesReceipt.Feature);
+            if (!SessionGateway.IsP2PClientOrDedicated(_net) ||
+                (!serverReceipts && (SessionGateway.IsEconomyAuthority(_net) ||
+                    !SessionGateway.HasRemoteModFeature(_net, OfficeWagesRequest.Feature))))
                 return "Ask the economy host to pay the clerk.";
             if (_baselineRejected || _pending != null || !EconomyOverhaulCompat.TryOfficeDebt(house, out var debt, out int funds))
                 return "The office's wages are not available.";
-            if (funds < debt.Amount) return "Ask the economy host to cover the treasury shortfall.";
-            if (SessionGateway.IsDedicatedPlaying && SessionGateway.HasRemoteModFeature(_net, OfficeWagesReceipt.Feature))
+            if (funds < debt.Amount) return serverReceipts ? "The office treasury cannot cover these wages."
+                : "Ask the economy host to cover the treasury shortfall.";
+            if (serverReceipts)
                 return RequestOfficeWageReceipt(debt);
             SessionGateway.Send(_net, debt.Encode(), DeliveryMethod.ReliableOrdered);
             return "Clerk payment requested. Check the office balance for confirmation.";

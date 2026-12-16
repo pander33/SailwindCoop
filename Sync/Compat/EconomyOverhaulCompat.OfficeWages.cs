@@ -108,10 +108,18 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("resume office midnight", e); }
         }
 
+        [ThreadStatic] private static bool _applyingVerifiedOfficeWages;
+
         private static bool ForwardOfficeWages(int __0, ref string __result)
         {
+            // Only the verified staging/reconciliation call may enter the native
+            // method on a receipt-capable Dedicated session, even on the leader.
+            if (_applyingVerifiedOfficeWages) return true;
             var offices = OfficeStateSync.Instance;
-            if (!IsClient)
+            var net = CoopBehaviour.Instance?.Net;
+            bool serverReceipts = SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.HasRemoteModFeature(net, OfficeWagesReceipt.Feature);
+            if (!IsClient && !serverReceipts)
             {
                 if (offices?.OfficeWagesPending != true) return true;
                 __result = "A clerk payment is awaiting server confirmation.";
@@ -207,8 +215,14 @@ namespace SailwindCoop.Sync
                 // In EO 1.2.4 PayWages spends min(treasury, debt), then silently
                 // debits the personal wallet for the rest. Never enter that branch
                 // for a guest request. Native bookkeeping handles debt and records.
-                string error = (string)_officePayWages.Invoke(null, new object[] { (int)request.House });
-                return error == null;
+                bool prior = _applyingVerifiedOfficeWages;
+                _applyingVerifiedOfficeWages = true;
+                try
+                {
+                    string error = (string)_officePayWages.Invoke(null, new object[] { (int)request.House });
+                    return error == null;
+                }
+                finally { _applyingVerifiedOfficeWages = prior; }
             }
             catch (Exception e) { Fault("pay office wages", e); return false; }
         }

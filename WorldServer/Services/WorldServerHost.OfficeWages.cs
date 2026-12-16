@@ -31,12 +31,13 @@ namespace SailwindCoop.WorldServer
             return actor.CrewId == ownerCrew || Identity.IsAdmin(sender.PlayerId, sender.IdentityPubKeyHex, "");
         }
 
-        private bool TryGetOfficeAuthority(WorldClientSession sender, ModFeatures feature, out WorldClientSession authority)
+        private bool TryGetOfficeAuthority(WorldClientSession sender, ModFeatures feature, out WorldClientSession authority,
+            bool allowAuthorityActor = false)
         {
             authority = null;
             return ModCompat != null && !ModCompat.CargoPriceGridActive &&
                 _sessionsByNetId.TryGetValue(ModCompat.PrimaryEconomyNetId, out authority) &&
-                HasOfficeFeature(authority, feature) && authority.SessionId != sender.SessionId;
+                HasOfficeFeature(authority, feature) && (allowAuthorityActor || authority.SessionId != sender.SessionId);
         }
 
         private void RouteOfficeWages(WorldClientSession sender, WorldAdminEnvelopeMsg msg)
@@ -73,7 +74,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (debt.Day != Database.GameDay || !CanOrderWages(sender, debt) ||
-                !TryGetOfficeAuthority(sender, feature, out var authority))
+                !TryGetOfficeAuthority(sender, feature, out var authority, allowAuthorityActor: true))
             {
                 SendWageResult(sender, request, OfficeWagesReceipt.Refused);
                 return;
