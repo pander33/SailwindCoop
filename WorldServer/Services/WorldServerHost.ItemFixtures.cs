@@ -84,8 +84,17 @@ namespace SailwindCoop.WorldServer
         {
             revision = 0;
             if (!TryGetFixtureItem(guid, scope, itemId, out _, out error)) return false;
+            bool PersistPredecessor()
+            {
+                try { return WriteAndPruneCheckpoint() != null; }
+                catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
+                {
+                    EmitLog("[Mod API] Fixture checkpoint failed: " + ex.Message);
+                    return false;
+                }
+            }
             long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-            if (!Economy.PluginSetVesselItemNailed(scope.VesselId, itemId, expectedRevision, nailed, nowMs,
+            if (!Economy.PluginSetVesselItemNailed(scope.VesselId, itemId, expectedRevision, nailed, nowMs, PersistPredecessor,
                 out var item, out bool changed, out revision, out error))
                 return false;
             if (changed)

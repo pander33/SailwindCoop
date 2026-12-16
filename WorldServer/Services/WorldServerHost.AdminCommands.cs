@@ -195,6 +195,11 @@ namespace SailwindCoop.WorldServer
             return reply;
         }
 
+        internal const string NativeMarketRewindError =
+            "Cannot rewind the calendar while the native Economy Overhaul market is active.";
+        internal bool CanEditCalendarDay(int day) =>
+            day >= Database.GameDay || ModCompat?.HasNativeMarketContinuation != true;
+
         private string ExecuteDebugAdminCommand(string arg, uint? callerSessionId)
         {
             string[] parts = string.IsNullOrWhiteSpace(arg)
@@ -209,7 +214,10 @@ namespace SailwindCoop.WorldServer
                     return "Usage: debug time <hours>";
                 double total = Database.GameDay * 24.0 + Database.TimeOfDay + hours;
                 if (total < 24.0) return "Time cannot go before day 1.";
-                int day = (int)Math.Floor(total / 24.0);
+                double targetDay = Math.Floor(total / 24.0);
+                if (targetDay >= int.MaxValue) return "The selected calendar day is outside the supported range.";
+                int day = (int)targetDay;
+                if (!CanEditCalendarDay(day)) return NativeMarketRewindError;
                 int previousDay = Database.GameDay;
                 Database.GameDay = day;
                 AdvanceCargoStorageAge(previousDay);

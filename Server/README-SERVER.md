@@ -138,6 +138,20 @@ To smoke-test the archive before deployment, extract it to a separate directory 
 2. **Load an existing single-player or Classic co-op world using a World Pack:**
    Load a trusted local copy in Sailwind and choose **F8 > Settings > Export World Pack**. Install that complete private pack in a fresh, stopped world directory. New raw `slot*.save` imports on the server are refused: the headless NRBF inspector does not produce a verified privacy-safe guest template. Removing the raw save from the import location is required when starting a blank world. Already initialized worlds are unchanged.
 
+### Rolling back a server update
+
+Before upgrading, stop the server and back up the **complete world directory**,
+including WAL segments, plugin_data, and any server config or provider profiles
+stored outside the world. Keep the matching server and plugin binaries.
+
+Do not start an older binary against storage written by the newer version. A
+matching WST7 label does not guarantee replay compatibility: older binaries can
+skip WAL operation kinds they do not recognize. To roll back, first stop the
+newer server, then restore the complete **pre-upgrade** backup into a separate
+directory and run the matching release against that copy. Changes after the
+backup are not merged. A clean stop and new checkpoint are not a downgrade
+procedure for newly added economy features.
+
 ### Portable world-only handoff
 
 The offline `--export-transfer` action requires the normal world lock file and the effective server

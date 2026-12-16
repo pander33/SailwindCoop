@@ -109,6 +109,8 @@ namespace SailwindCoop.WorldServer
                 throw new ArgumentOutOfRangeException(nameof(hours));
             float wrapped = hours % 24f;
             if (wrapped < 0f) wrapped += 24f;
+            if (gameDay.HasValue && gameDay.Value >= 1 && !_host.CanEditCalendarDay(gameDay.Value))
+                throw new InvalidOperationException(WorldServerHost.NativeMarketRewindError);
             _host.Database.TimeOfDay = wrapped;
             if (gameDay.HasValue && gameDay.Value >= 1)
             {

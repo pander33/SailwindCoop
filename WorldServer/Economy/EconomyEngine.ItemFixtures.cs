@@ -5,11 +5,11 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class EconomyEngine
     {
-        private const byte PluginSetItemNailedAction = 4;
+        private const byte LegacyPluginSetItemNailedAction = 4, PluginSetItemNailedAction = 5;
         private const int MaxItemsForFixtureScan = 32768;
 
         internal bool PluginSetVesselItemNailed(Guid vesselId, uint id, uint expectedRevision, bool nailed, long nowMs,
-            out ItemRecord item, out bool changed, out uint revision, out string error)
+            Func<bool> persistPredecessor, out ItemRecord item, out bool changed, out uint revision, out string error)
         {
             item = null;
             changed = false;
@@ -47,12 +47,21 @@ namespace SailwindCoop.WorldServer
                     return false;
                 }
 
+                // Ordinary player placements are checkpoint-driven, not journalled.
+                // Persist the precise predecessor before issuing a delta-only WAL.
+                if (persistPredecessor?.Invoke() != true)
+                {
+                    error = "The fixture predecessor could not be saved.";
+                    return false;
+                }
                 uint itemRevision = revision + 1;
                 uint lifecycleRevision = target.LifecycleRevision + 1;
                 CommitCrewMutation(Guid.Empty, CrewMutationSubOp.PluginItemMutation, nowMs, bw =>
                 {
                     bw.Write(PluginSetItemNailedAction);
                     bw.Write(id);
+                    bw.Write(vesselId.ToByteArray());
+                    bw.Write(target.PrefabIndex);
                     bw.Write(nailed);
                     bw.Write(itemRevision);
                     bw.Write(lifecycleRevision);
@@ -89,12 +98,23 @@ namespace SailwindCoop.WorldServer
             item.LastConfirmedRot = item.LocalRot;
         }
 
-        private void ReadPluginSetItemNailedWal(BinaryReader reader)
+        private void ReadPluginSetItemNailedWal(BinaryReader reader, bool legacy)
         {
-            if (reader.BaseStream.Length - reader.BaseStream.Position != 4 + 1 + 4 + 4 + 8)
+            if (reader.BaseStream.Length - reader.BaseStream.Position != 4 + (legacy ? 0 : 20) + 1 + 4 + 4 + 8)
                 throw new InvalidDataException("Invalid PluginSetVesselItemNailed WAL record.");
-            ApplyPluginSetVesselItemNailed(reader.ReadUInt32(), reader.ReadBoolean(), reader.ReadUInt32(),
-                reader.ReadUInt32(), reader.ReadInt64());
+            uint id = reader.ReadUInt32();
+            Guid vessel = legacy ? Guid.Empty : new Guid(reader.ReadBytes(16));
+            int prefab = legacy ? 0 : reader.ReadInt32();
+            bool nailed = reader.ReadBoolean();
+            uint revision = reader.ReadUInt32(), lifecycle = reader.ReadUInt32();
+            long time = reader.ReadInt64();
+            if (!_db.Items.TryGetValue(id, out var item) || item == null ||
+                item.Placement != ItemPlacementKind.VesselDeck || item.VesselId == Guid.Empty ||
+                !legacy && (item.VesselId != vessel || item.PrefabIndex != prefab) ||
+                revision <= 1 || lifecycle <= 1 || item.ItemRevision != revision - 1 ||
+                item.LifecycleRevision != lifecycle - 1 || item.Nailed == nailed)
+                throw new InvalidDataException("The durable vessel fixture predecessor is missing or differs. Restore the matching world backup.");
+            ApplyPluginSetVesselItemNailed(id, nailed, revision, lifecycle, time);
         }
     }
 }

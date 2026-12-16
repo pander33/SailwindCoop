@@ -168,6 +168,9 @@ internal static partial class Program
             host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
             Assert(host.ModCompat.PrepareNativeMarketStock(challenge, old) == null,
                 "even the same returning issuer cannot use quotes from a previous lease");
+            Assert(host.ExecuteAdminCommand("debug time -24") == WorldServerHost.NativeMarketRewindError &&
+                host.Database.GameDay == 20,
+                "operator day rewind is refused while the native market is active");
             host.WriteEmbeddedCheckpoint();
             host.SimulateCrashDispose();
         }

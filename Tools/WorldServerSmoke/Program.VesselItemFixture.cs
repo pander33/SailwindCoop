@@ -86,7 +86,9 @@ internal static partial class Program
                 new WorldVec3(1f, 0.1f, 2f), WorldQuat.Identity, Guid.Empty, Guid.Empty,
                 out marker, out var spawnError), "spawn inert fixture: " + spawnError);
             plugin.Marker = marker;
-            Assert(host.WriteEmbeddedCheckpoint() != null, "save vessel and fixture before changing the nailed bit");
+            // Do not checkpoint here: TrySetNailed must persist the actual predecessor itself.
+            // Model a live placement change which the spawn WAL did not record.
+            host.Database.Items[marker].LocalPos.x = 2f;
             uint first = AuthenticateModClient(host, transport, 91, primary, "Primary", new[] { record }, out bool failed);
             Assert(!failed && first != 0, "primary admitted");
             uint second = AuthenticateModClient(host, transport, 92, observer, "Observer", new[] { record }, out failed);
@@ -170,9 +172,9 @@ internal static partial class Program
         {
             var plugin = new DeckMarkerFixture();
             host.RegisterServerPluginV4(plugin);
-            Assert(host.ReplayedWalRecords >= 5 && host.Database.Items.TryGetValue(marker, out var saved) &&
+            Assert(host.ReplayedWalRecords >= 1 && host.Database.Items.TryGetValue(marker, out var saved) &&
                 saved.Nailed && saved.ItemRevision == 6 && saved.VesselId == vesselId &&
-                saved.LocalPos.x == 1f && saved.LocalPos.z == 2f, "restart retains the final state, stable ID and deck pose");
+                saved.LocalPos.x == 2f && saved.LocalPos.z == 2f, "restart retains the final state, stable ID and deck pose");
             Assert(!plugin.Fixtures.TrySetNailed(lastScope, marker, 6, false, out _, out _),
                 "scope cannot survive process restart");
         }
