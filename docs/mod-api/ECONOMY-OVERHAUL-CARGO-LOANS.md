@@ -22,7 +22,7 @@ This mode is incompatible with the [server cargo price pilot](ECONOMY-OVERHAUL-P
 
 - The elected player opens a native cargo loan. Until the server acknowledges it, the cargo cannot be spent. At most 1,024 loans can be outstanding worldwide.
 - Everyone receives the locked item IDs. Only the authenticated origin receives its own principal, interest, region, originating port, gold denomination and credit reservation. No player identifier is added to the wire.
-- A replacement leader cannot collect or close another player's debt, even if a local item has the same ID. The original owner must regain economy authority and have the exact native loan record. Missing or inconsistent records stay locked; the adapter does not invent debt or infer repayment from an empty scan.
+- A replacement leader cannot collect or close another player's debt, even if a local item has the same ID. The original owner must regain economy authority and have the exact native loan record. Missing or inconsistent records stay locked. A demotion or an owner-filtered baseline cannot clear a native loan. A pending loan is sent again if its owner regains authority with matching terms; the server must confirm it before settlement.
 - A successful native close produces a matching-term release. World epoch and revision prevent a retry from reapplying a previous change. The server replies with the current collateral view, not a balance-changing command. World checkpoints retain the ledger; an administrative hard deletion prunes the deleted item's collateral.
 
 ## Limits and acceptance

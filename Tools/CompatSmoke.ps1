@@ -470,6 +470,53 @@ public static class CompatChecks {
  finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=3,WorldEpoch=1});
  finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=2,WorldEpoch=1,InstanceIds=new[]{99},Owned=new[]{local}});
  Check(!finance.CanSettle(99) && !finance.Blocks(item),"stale ACK cannot reintroduce a loan");
+ // An open may be sent just before losing authority. An owner-filtered
+ // view with no row is not a close and must not edit EO's own loan state.
+ finance=new FinancedCargoSync(net);
+ net.Sent.Clear();
+ nativeRow.loan=true;
+ EconomyOverhaulCompat.Loans=new[]{99};
+ EconomyOverhaulCompat.LocalTerms=local;
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=8,WorldEpoch=1});
+ finance.Tick(true);
+ Check(((FinancedCargoMsg)net.Sent.Single()).Owned.Single().Equals(local) &&
+    finance.Blocks(item), "unacknowledged open cannot settle");
+ SessionGateway.DedicatedEconomyAuthority=false;
+ finance.OnEconomyAuthorityChanged(false);
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=8,WorldEpoch=1});
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=9,WorldEpoch=1,InstanceIds=new[]{100}});
+ Check(nativeRow.loan && finance.Blocks(item), "demotion and omitted owner terms never clear a pending EO loan");
+ EconomyOverhaulCompat.Loans=Array.Empty<int>();
+ EconomyOverhaulCompat.LocalTerms=default;
+ net.Sent.Clear();
+ SessionGateway.DedicatedEconomyAuthority=true;
+ finance.OnEconomyAuthorityChanged(true);
+ Check(finance.Blocks(item) && net.Sent.Count==0, "missing native row stays guarded across handoff but does not publish");
+ EconomyOverhaulCompat.Loans=new[]{99};
+ EconomyOverhaulCompat.LocalTerms=local;
+ finance.Tick(true);
+ var retried=(FinancedCargoMsg)net.Sent.Single();
+ Check(retried.Revision==9 && retried.Owned.Single().Equals(local) && !finance.CanSettle(99),
+    "re-election republishes exact original terms on the latest revision");
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=10,WorldEpoch=1,InstanceIds=new[]{99,100},Owned=new[]{local}});
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=10,WorldEpoch=1});
+ Check(finance.CanSettle(99) && !finance.Blocks(item), "positive canonical acknowledgment survives conflicting equal revision");
+ var oldDebits=EconomyOverhaulCompat.NativeDebits;
+ EconomyOverhaulCompat.CollectTest(nativeRow);
+ net.Sent.Clear(); finance.Tick(true);
+ SessionGateway.DedicatedEconomyAuthority=false;
+ finance.OnEconomyAuthorityChanged(false);
+ SessionGateway.DedicatedEconomyAuthority=true;
+ finance.OnEconomyAuthorityChanged(true);
+ EconomyOverhaulCompat.CollectTest(nativeRow);
+ Check(EconomyOverhaulCompat.NativeDebits==oldDebits+1 && net.Sent.Count==2 &&
+    net.Sent.Cast<FinancedCargoMsg>().All(m=>m.Closed.Single().Equals(local) && m.Owned.Length==0),
+    "pending close retries after handoff but the native debit occurs once");
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=11,WorldEpoch=1,InstanceIds=new[]{100}});
+ EconomyOverhaulCompat.Loans=Array.Empty<int>();
+ EconomyOverhaulCompat.LocalTerms=default;
+ net.Sent.Clear(); finance.Tick(true);
+ Check(!finance.Blocks(item) && net.Sent.Count==0, "canonical close releases pending evidence without repeating settlement");
  finance.Clear();
  net.HostModFeatures &= ~ModFeatures.DedicatedFinancedCargo124;
  var shelfReplay=new ShelfPurchaseReplay();

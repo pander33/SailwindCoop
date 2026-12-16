@@ -19,13 +19,16 @@ namespace SailwindCoop.Sync
         private ulong _epoch, _revision;
         private float _retryAt;
         private readonly Dictionary<int, CargoLoanTerms> _mine = new Dictionary<int, CargoLoanTerms>();
+        // Native creation can precede the acknowledgment or an authority change.
+        // Keep unresolved local evidence separate from the server's view of collateral.
+        private readonly Dictionary<int, CargoLoanTerms> _opening = new Dictionary<int, CargoLoanTerms>();
         private readonly Dictionary<int, CargoLoanTerms> _closing = new Dictionary<int, CargoLoanTerms>();
         private FinancedCargoMsg _pending;
 
         internal bool OwnerBound => _revision != 0 && (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp);
 
         internal bool CanOpen(int count) => !OwnerBound || (EconomyOverhaulCompat.NativeLoansReady &&
-            _pending == null && count > 0 && count <= FinancedCargoMsg.Limit - _ids.Count);
+            _pending == null && _opening.Count == 0 && count > 0 && count <= FinancedCargoMsg.Limit - _ids.Count);
 
         internal bool CanSettle(int id) => OwnerBound && SessionGateway.IsEconomyAuthority(_net) &&
             !_closing.ContainsKey(id) && _mine.TryGetValue(id, out var expected) &&
@@ -47,14 +50,25 @@ namespace SailwindCoop.Sync
             if (_pending == null)
             {
                 if (!EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
-                var added = new List<CargoLoanTerms>();
                 foreach (int id in _scanned)
-                    if (!_ids.Contains(id) && EconomyOverhaulCompat.TryLoan(id, out var terms))
-                        added.Add(terms);
-                if (added.Count == 0 && _closing.Count == 0) return;
-                if (_ids.Count + added.Count - _closing.Count > FinancedCargoMsg.Limit) return;
+                    if (!_ids.Contains(id) && !_opening.ContainsKey(id) &&
+                        _opening.Count < FinancedCargoMsg.Limit && EconomyOverhaulCompat.TryLoan(id, out var terms))
+                        _opening.Add(id, terms);
+
+                var added = new List<CargoLoanTerms>();
+                foreach (var t in _opening.Values)
+                    if (!_ids.Contains(t.Id) && EconomyOverhaulCompat.TryLoan(t.Id, out var native) && native.Equals(t))
+                        added.Add(t);
+
+                var closed = new List<CargoLoanTerms>();
+                foreach (var t in _closing.Values)
+                    if (_mine.TryGetValue(t.Id, out var row) && row.Equals(t))
+                        closed.Add(t);
+
+                if (added.Count == 0 && closed.Count == 0) return;
+                if (_ids.Count + added.Count - closed.Count > FinancedCargoMsg.Limit) return;
                 _pending = new FinancedCargoMsg { Enabled = true, WorldEpoch = _epoch, Revision = _revision,
-                    Owned = added.ToArray(), Closed = new List<CargoLoanTerms>(_closing.Values).ToArray() };
+                    Owned = added.ToArray(), Closed = closed.ToArray() };
             }
             _retryAt = Time.unscaledTime + 2f;
             SessionGateway.SendMod(_net, _pending, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
@@ -69,9 +83,27 @@ namespace SailwindCoop.Sync
 
             var locked = new HashSet<int>();
             foreach (int id in msg.InstanceIds) if (id <= 0 || !locked.Add(id)) return;
-            var mine = new HashSet<int>();
+            var mine = new Dictionary<int, CargoLoanTerms>();
             foreach (var t in msg.Owned)
-                if (!t.Valid || !locked.Contains(t.Id) || !mine.Add(t.Id)) return;
+            {
+                if (!t.Valid || !locked.Contains(t.Id) || mine.ContainsKey(t.Id)) return;
+                mine.Add(t.Id, t);
+            }
+            if (msg.Revision == _revision)
+            {
+                if (!_ids.SetEquals(locked) || _mine.Count != mine.Count) return;
+                foreach (var pair in mine)
+                    if (!_mine.TryGetValue(pair.Key, out var known) || !known.Equals(pair.Value)) return;
+            }
+
+            // Only a positive owner+terms acknowledgment confirms a local
+            // open. An owner-filtered view never edits native EO data.
+            foreach (var pair in mine)
+                if (_opening.TryGetValue(pair.Key, out var t) && pair.Value.Equals(t))
+                    _opening.Remove(pair.Key);
+            if (msg.Revision > _revision)
+                foreach (int id in new List<int>(_closing.Keys))
+                    if (!locked.Contains(id)) _closing.Remove(id);
 
             _received = _enabled = true;
             _epoch = msg.WorldEpoch;
@@ -79,12 +111,7 @@ namespace SailwindCoop.Sync
             _ids.Clear(); _ids.UnionWith(locked);
             _mine.Clear();
             foreach (var t in msg.Owned) _mine.Add(t.Id, t);
-            foreach (int id in new List<int>(_closing.Keys))
-                if (!_mine.TryGetValue(id, out var t) || !_closing[id].Equals(t)) _closing.Remove(id);
-            _pending = null;
-            // Do not manufacture a loan, touch the wallet or overwrite EO
-            // terms. A restored collateral lock without its row stays locked.
-            if (!SessionGateway.IsEconomyAuthority(_net)) EconomyOverhaulCompat.ClearSettledLoans(mine);
+            _pending = null; // Only the packet is obsolete; unsettled evidence survives.
         }
         public FinancedCargoSync(CoopNet net) { _net = net; Instance = this; }
 
@@ -97,7 +124,8 @@ namespace SailwindCoop.Sync
                 var prefab = item.GetComponent<SaveablePrefab>();
                 if (prefab == null) return false;
                 int id = prefab.instanceId;
-                return _ids.Contains(id) ? !CanSettle(id) : EconomyOverhaulCompat.LocalFinanced(item);
+                return _ids.Contains(id) ? !CanSettle(id) :
+                    _opening.ContainsKey(id) || _closing.ContainsKey(id) || EconomyOverhaulCompat.LocalFinanced(item);
             }
             if (SessionGateway.IsEconomyAuthority(_net))
             {
@@ -181,7 +209,7 @@ namespace SailwindCoop.Sync
             _inherited.Clear();
             _scanned.Clear();
             _scanAt = 0f;
-            _pending = null;
+            _pending = null; // Rebuild deltas at the next valid baseline; do not lose local evidence.
             if (isAuthority)
             {
                 if (_received && _enabled) _inherited.UnionWith(_ids);
@@ -193,6 +221,7 @@ namespace SailwindCoop.Sync
         {
             _epoch = _revision = 0;
             _mine.Clear();
+            _opening.Clear();
             _closing.Clear();
             _pending = null;
             _ids.Clear();
