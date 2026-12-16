@@ -49,6 +49,48 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private bool PreserveStoredItemOnPromotion(ItemEntry entry)
+        {
+            var item = entry.Item;
+            if (_pendingBootstrapMemberships.TryGet(entry.InstanceId, out var pending) &&
+                ReferenceEquals(pending.Item, item))
+            {
+                FreezePendingStoredReplica(item);
+                return true;
+            }
+            if (InStove(entry) ||
+                ApplyNativeContainerReplica(entry, CrateIdOf(entry), CargoPortOf(item), membershipChanged: true))
+                return true;
+            // A saturated bootstrap queue can still hold a hidden placeholder.
+            if (!_hiddenVisuals.ContainsKey(item)) return false;
+            FreezePendingStoredReplica(item);
+            return true;
+        }
+
+        private void FreezePendingStoredReplica(ShipItem item)
+        {
+            _solidCargo.Remove(item);
+            if (_byItem.TryGetValue(item, out var entry))
+            {
+                entry.Net.Clear();
+                entry.ClearHeldPose();
+                entry.RemotePose = null;
+                entry.PendingDrop = entry.PendingDropHandover = false;
+                entry.ClientFloatingOnCrest = entry.PuppetSettled = false;
+            }
+            var proxy = item.itemRigidbodyC;
+            bool nativeDisableCol = proxy != null && proxy.disableCol;
+            SetRemoteInventoryVisual(item, hidden: true);
+            // The overlay also writes disableCol; keep it separate from native
+            // carrier state, since WithdrawItem does not clear a crate-only flag.
+            if (proxy != null) proxy.disableCol = nativeDisableCol;
+            // SetPuppet allows ItemRigidbody.Start to run, then disables the ordinary
+            // simulation until the actual crate or cart takes over.
+            SetPuppet(item, true);
+            MoveProxyToItem(item, kinematic: true, Vector3.zero);
+            InvalidateLooseCache();
+        }
+
         private bool PreserveNativeContainerPose(ItemEntry entry)
         {
             if (entry.Item == null) return false;

@@ -98,6 +98,37 @@ internal static class DedicatedItemTests
                 "Steam binding or moderation must follow successful identity and resolver checks");
         });
 
+        test("Dedicated promotion keeps hidden and stored replicas out of loose physics", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemSync");
+            MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
+            string Called(Mono.Cecil.Cil.Instruction i) => (i.Operand as MethodReference)?.Name;
+            var promote = Find("OnBubbleAuthorityChanged").Body.Instructions;
+            var stored = promote.Single(i => Called(i) == "PreserveStoredItemOnPromotion");
+            var branch = stored.Next;
+            Check((branch.OpCode.Code == Mono.Cecil.Cil.Code.Brtrue || branch.OpCode.Code == Mono.Cecil.Cil.Code.Brtrue_S) &&
+                branch.Operand is Mono.Cecil.Cil.Instruction skip && promote.IndexOf(skip) >
+                promote.IndexOf(promote.Single(i => Called(i) == "SetPuppet")),
+                "the actual promotion callback must not unpuppet a protected stored object");
+            var preserve = Find("PreserveStoredItemOnPromotion").Body.Instructions;
+            Check(preserve.Any(i => Called(i) == "TryGet") &&
+                preserve.Any(i => Called(i) == "ReferenceEquals" ||
+                    i.OpCode.Code == Mono.Cecil.Cil.Code.Bne_Un || i.OpCode.Code == Mono.Cecil.Cil.Code.Bne_Un_S) &&
+                preserve.Any(i => Called(i) == "FreezePendingStoredReplica") &&
+                preserve.Any(i => Called(i) == "ApplyNativeContainerReplica"),
+                "pending identity and actual native container both protect promotion");
+            var frozen = Find("FreezePendingStoredReplica").Body.Instructions;
+            Check(frozen.Any(i => Called(i) == "SetRemoteInventoryVisual") && frozen.Any(i => Called(i) == "SetPuppet") &&
+                frozen.Any(i => Called(i) == "MoveProxyToItem") &&
+                Find("RetryPendingBootstrapMemberships").Body.Instructions.Any(i => Called(i) == "FreezePendingStoredReplica"),
+                "unready replicas must suppress renderers and physical proxy even if the body starts late");
+            var finish = Find("FinishBootstrapMembershipVisual").Body.Instructions;
+            Check(finish.Any(i => Called(i) == "ApplyNativeContainerReplica") &&
+                finish.Any(i => Called(i) == "IsBubbleLeader") && finish.Any(i => Called(i) == "SetPuppet"),
+                "actual resolved membership uses native storage; a resolved loose item restores the current role");
+        });
+
         test("D1 item gates are wired into the live client", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
@@ -115,7 +146,7 @@ internal static class DedicatedItemTests
                   Calls("RetryDeferredBootstrapSpawns", "ReconcileDedicatedBootstrapItemsInPlace") &&
                   Calls("RetryDeferredBootstrapSpawns", "BootstrapAttachmentReady") &&
                   Calls("ReconcileDedicatedBootstrapItemsInPlace", "BootstrapAttachmentReady") &&
-                  Calls("ReconcileBootstrapMembership", "SetRemoteInventoryVisual") &&
+                  Calls("ReconcileBootstrapMembership", "FreezePendingStoredReplica") &&
                   Calls("RetryPendingBootstrapMemberships", "Rotate") &&
                   Calls("TryApplyItemState", "TryMaterializeDeferredState") &&
                   Calls("PrepareInPlaceRejoin", "ClearDeferredBootstrapSpawns") &&

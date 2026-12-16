@@ -423,7 +423,8 @@ namespace SailwindCoop.Sync
                     if (tracked > e.Revision) e.Revision = tracked;
                     e.PuppetSettled = false;
                     e.PuppetSettledWorld = false;
-                    if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId))
+                    if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
+                        !PreserveStoredItemOnPromotion(e))
                         SetPuppet(e, false, e.Item.GetItemRigidbody());
                 }
                 _refreshTimer = 2f;
@@ -473,7 +474,7 @@ namespace SailwindCoop.Sync
         private sealed class PendingBootstrapMembership
         {
             internal ShipItem Item;
-            internal bool HasCrate, HasCargo;
+            internal bool HasCrate, HasCargo, ProxyWasReady;
             internal int CrateId, CargoPort, DaysInStorage, Attempts;
             internal SailwindCoop.WorldServer.ItemRecord ShoreAnchor;
         }
@@ -1343,12 +1344,12 @@ namespace SailwindCoop.Sync
 
             // The object may need Start to create its rigidbody: hide its renderers and
             // collision without deactivating it. Don't publish its placeholder placement.
-            SetRemoteInventoryVisual(item, hidden: true);
-            MoveProxyToItem(item, kinematic: true, Vector3.zero);
+            FreezePendingStoredReplica(item);
             if (!_pendingBootstrapMemberships.Enqueue(id, new PendingBootstrapMembership
             {
                 Item = item, HasCrate = hasCrate, CrateId = crate,
                 HasCargo = hasCargo, CargoPort = carrier, DaysInStorage = age, ShoreAnchor = cartAnchor,
+                ProxyWasReady = item.itemRigidbodyC?.GetBody() != null,
             }) && !_bootstrapOverflowReported)
             {
                 _bootstrapOverflowReported = true;
@@ -1356,12 +1357,19 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void FinishBootstrapMembershipVisual(ShipItem item, int crate, int carrier)
+        private void FinishBootstrapMembershipVisual(ShipItem item, int crate, int carrier)
         {
+            _byItem.TryGetValue(item, out var entry);
+            if (entry != null && ApplyNativeContainerReplica(entry, crate, carrier, membershipChanged: true))
+                return;
             if (!_hiddenVisuals.ContainsKey(item)) return;
             RestoreHiddenVisualsOnly(item, restoreScale: false);
-            if (crate <= 0 && carrier < 0 && !ItemComponents.InStove(item))
-                SetRemoteInventoryVisual(item, hidden: false);
+            if (crate > 0 || carrier >= 0 || ItemComponents.InStove(item)) return;
+            if (entry != null) entry.NativeContainerReplica = false;
+            SetRemoteInventoryVisual(item, hidden: false);
+            // If membership resolved to loose instead of stored, restore the right
+            // physics for the current role, not the role when retry began.
+            SetPuppet(item, !SessionGateway.IsBubbleLeader(_net));
         }
 
         private void RetryPendingBootstrapMemberships()
@@ -1383,8 +1391,11 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                if (!BootstrapAttachmentReady(pending.CargoPort, pending.CrateId) ||
-                    e.Item.itemRigidbodyC?.GetBody() == null)
+                bool proxyReady = e.Item.itemRigidbodyC?.GetBody() != null;
+                if (proxyReady && !pending.ProxyWasReady)
+                    FreezePendingStoredReplica(e.Item);
+                pending.ProxyWasReady = proxyReady;
+                if (!proxyReady || !BootstrapAttachmentReady(pending.CargoPort, pending.CrateId))
                 {
                     pending.Attempts = 0;
                     continue;
