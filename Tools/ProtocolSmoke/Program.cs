@@ -912,6 +912,15 @@ namespace ProtocolSmoke
                     },
                     SettledItems = new[] { new SettledItemPoseDto { ItemId = 501, VesselId = Guid.NewGuid(), LocalPos = new UnityEngine.Vector3(0f, 0.5f, 0f), LocalRot = UnityEngine.Quaternion.identity, Nailed = false, ItemRevision = 2, Health = 95f, Amount = 1f } },
                 },
+                new CarrierQuoteRequestMsg { RequestId = Guid.NewGuid(), WorldEpoch = 5, ItemId = 8, ItemRevision = 9, PortId = 2, Withdraw = true },
+                new CarrierQuoteMsg { RequestId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), Code = CargoTxCode.Ok, Fee = 50, Currency = 2 },
+                new CarrierCommitMsg { RequestId = Guid.NewGuid(), QuoteId = Guid.NewGuid(), WorldEpoch = 5 },
+                new CarrierStatusMsg { RequestId = Guid.NewGuid(), WorldEpoch = 5 },
+                new CarrierReceiptMsg { RequestId = Guid.NewGuid(), WorldEpoch = 5, OperationId = 10, Code = CargoTxCode.Ok,
+                    Fee = 50, Currency = 2, ItemId = 8, ItemRevision = 10 },
+                new CarrierPlacementMsg { WorldEpoch = 5, ActorNetId = 4,
+                    Item = new SpawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = 8, PrefabIndex = 53, Revision = 10,
+                        IsBaselineItem = true, CargoPort = 2, Amount = 8, Health = 99 } },
                 new MarketQueryMsg { RequestId = 12, PortId = 5, LastKnownPortRevision = 88 },
                 new MarketSnapshotMsg
                 {

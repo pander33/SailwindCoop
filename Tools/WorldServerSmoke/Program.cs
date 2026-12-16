@@ -116,6 +116,7 @@ internal static partial class Program
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("Dedicated Gold Rock cart withdrawal reaches both nearby observers", () => TestCargoCarrierWithdrawalFanout(tempRoot));
         Test("Dedicated opt-in cargo price grid, strict admission, quote and settlement", () => TestCargoPriceGrid(tempRoot));
+        Test("Dedicated managed carrier joins debit, age and placement in durable receipts", () => TestManagedCarrierCheckout(tempRoot));
         Test("Dedicated EO atomic credit, owner-bound collateral, wallet and WAL replay", () => TestAtomicCargoCredit(tempRoot));
         Test("EO 1.2.4 NPC traders: scoped two-client replication, late join and authority handoff", TestEoTraderVisual);
         Test("Vanilla NPC round robin, stamped authority, reliable ready and legacy relay", () => TestNpcRouting(tempRoot));

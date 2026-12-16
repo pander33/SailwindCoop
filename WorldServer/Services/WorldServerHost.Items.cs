@@ -366,6 +366,7 @@ namespace SailwindCoop.WorldServer
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (BlocksLegacyManagedCarrier(existing, sp.CargoPort)) return false;
             if (EoCargoCondition.Tagged(sp.Extras) && (operatorDebugOnly ||
                 !AcceptCondition(leaderSess.ModFeatures, sp.PrefabIndex, sp.Extras, existing, sp.Revision))) return false;
             if (operatorDebugOnly)
@@ -609,6 +610,7 @@ namespace SailwindCoop.WorldServer
                 return true;
             uint iid = unchecked((uint)dso.InstanceId);
             if (_cargoTradeCatalog?.Credit != null && Economy.IsCargoCreditCollateral(iid)) return false;
+            if (IsManagedCarrierItem(dso.InstanceId)) return false;
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
             {
                 if (!IsItemInBubbleScope(rec, stateBubble))
@@ -652,6 +654,7 @@ namespace SailwindCoop.WorldServer
             uint iid = unchecked((uint)st.InstanceId);
             if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
             Database.Items.TryGetValue(iid, out ItemRecord rec);
+            if (BlocksLegacyManagedCarrier(rec, st.CargoPort)) return false;
             if (EoCargoCondition.Tagged(st.Extras) &&
                 !AcceptCondition(leaderSess.ModFeatures, st.PrefabIndex, st.Extras, rec, st.Revision)) return false;
             if ((IsManagedConsumablePrefab(leaderSess, st.PrefabIndex) ||

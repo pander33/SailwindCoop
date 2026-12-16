@@ -7,6 +7,7 @@ namespace SailwindCoop.Net
     // currency or a client-supplied fee. There is no reputation/condition claim.
     public sealed class CarrierQuoteRequestMsg : INetMessage
     {
+        public const int MaxCarrierId = 49; // installed native CargoCarrier.carriers has 50 slots
         public Guid RequestId;
         public ulong WorldEpoch;
         public uint ItemId, ItemRevision;

@@ -20,6 +20,9 @@ namespace SailwindCoop.WorldServer
         public void RegisterHandlers(PacketDispatcher dispatcher)
         {
             if (dispatcher == null) return;
+            dispatcher.RegisterDecoded(MsgType.CarrierQuoteRequest, _host.ManagedCarrierPacket);
+            dispatcher.RegisterDecoded(MsgType.CarrierCommit, _host.ManagedCarrierPacket);
+            dispatcher.RegisterDecoded(MsgType.CarrierStatus, _host.ManagedCarrierPacket);
             dispatcher.RegisterDecoded(MsgType.CargoTradeQuoteRequest, _host.CargoTradePacket);
             dispatcher.RegisterDecoded(MsgType.CargoTradeCommit, _host.CargoTradePacket);
             dispatcher.RegisterDecoded(MsgType.CargoTradeStatus, _host.CargoTradePacket);

@@ -148,6 +148,8 @@ namespace SailwindCoop.WorldServer
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
                             !Database.Players.ContainsKey(session.PlayerId)) return;
+                        if (IsManagedCarrierItem(action.InstanceId) ||
+                            (action.Action == ItemAction.Cargo && BlocksLegacyManagedCarrier(null, action.CargoPort))) return;
                         if (action.InstanceId > 0 && Database.Items.TryGetValue((uint)action.InstanceId, out var item))
                         {
                             if (!IsItemInBubbleScope(item, dualBubble) || item.PrefabIndex != action.PrefabIndex ||
@@ -243,6 +245,11 @@ namespace SailwindCoop.WorldServer
                             ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
                         }
                     }
+                    if (_carrierFeeCatalog != null && type == MsgType.ItemOperationRequest)
+                    {
+                        var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op) || BlocksLegacyManagedOperation(op)) return;
+                    }
                     if (type == MsgType.MissionDeliver || type == MsgType.TradeSale || type == MsgType.TradePurchase)
                     {
                         var accessReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
@@ -258,13 +265,15 @@ namespace SailwindCoop.WorldServer
                         if (request is TradePurchaseMsg batch)
                         {
                             if (!TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, batch.World)) return;
+                            foreach (var line in batch.Purchases)
+                                if (BlocksLegacyManagedCarrier(null, line.CargoPort)) return;
                             foreach (var line in batch.Sales)
-                                if (ModCompat?.IsLoanLocked((uint)line.Instance) == true ||
+                                if (IsManagedCarrierItem(line.Instance) || ModCompat?.IsLoanLocked((uint)line.Instance) == true ||
                                     (Database.Items.TryGetValue((uint)line.Instance, out ItemRecord entry) &&
                                      !Economy.CanSellCargo(sender, entry))) return;
                         }
                         if (request is TradeSaleMsg sale &&
-                            (ModCompat?.IsLoanLocked((uint)sale.Instance) == true ||
+                            (IsManagedCarrierItem(sale.Instance) || ModCompat?.IsLoanLocked((uint)sale.Instance) == true ||
                              !TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, sale.World) ||
                              (Database.Items.TryGetValue((uint)sale.Instance, out ItemRecord sold) && !Economy.CanSellCargo(sender, sold)))) return;
                     }
@@ -424,7 +433,8 @@ namespace SailwindCoop.WorldServer
                         else if (type == MsgType.ItemOperationResult)
                         {
                             var operationReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                            if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result)) return;
+                            if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result) ||
+                                BlocksLegacyManagedOperation(result)) return;
                             if (_cargoTradeCatalog?.Credit != null)
                             {
                                 foreach (int id in result.Consumed)

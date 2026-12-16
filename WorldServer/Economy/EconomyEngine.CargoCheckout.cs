@@ -46,7 +46,11 @@ namespace SailwindCoop.WorldServer
 
         internal void ClearCargoQuote(Guid actor)
         {
-            lock (_txLock) _cargoQuotes.Remove(actor);
+            lock (_txLock)
+            {
+                _cargoQuotes.Remove(actor);
+                _carrierQuotes.Remove(actor);
+            }
         }
 
         internal CargoTradeQuoteMsg QuoteCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,

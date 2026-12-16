@@ -161,6 +161,8 @@ namespace SailwindCoop.WorldServer
                 {
                     byte tag = br.ReadByte();
                     bool strictTransferReplay = WalTx?.StrictTransferReplay == true;
+                    if (record.OpKind == (ushort)WalOpKind.ManagedCarrier && tag != ManagedCarrierWalTag)
+                        throw new InvalidDataException("Invalid managed carrier WAL tag.");
                     if (record.OpKind == (ushort)WalOpKind.CargoCheckout && tag != CargoCheckoutWalTag)
                         throw new InvalidDataException("Invalid cargo checkout WAL tag.");
                     if (record.OpKind == (ushort)WalOpKind.ModConsumable && tag != ConsumableWalTag && tag != WorldContentWalTag)
@@ -303,6 +305,11 @@ namespace SailwindCoop.WorldServer
                         case 11:
                         {
                             ReplayCrewMutation(br, ms, record.OperationId);
+                            break;
+                        }
+                        case ManagedCarrierWalTag:
+                        {
+                            ReplayManagedCarrier(br, record);
                             break;
                         }
                         case CargoCheckoutWalTag:

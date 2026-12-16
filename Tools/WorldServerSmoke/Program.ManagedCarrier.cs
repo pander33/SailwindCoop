@@ -1,0 +1,154 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestManagedCarrierCheckout(string tempRoot)
+    {
+        const int prefab = 53, port = 5;
+        const uint itemId = 7001;
+        string world = Path.Combine(tempRoot, "carrier-ledger");
+        Directory.CreateDirectory(world);
+        var anchor = new Vector3(-43635, 3, -44085);
+        // Synthetic fixture for the authoritative route; it is not deployed
+        // pricing evidence. The parser still verifies the actual native math.
+        File.WriteAllText(Path.Combine(world, CargoCarrierFeeCatalog.FileName), @"{
+            ""Format"":1,""GameVersion"":""1.0.2"",""GameBuild"":""27229928"",
+            ""GameAssemblySha256"":""" + CargoPriceGridProvider.GameAssemblyDigest + @""",
+            ""FxMode"":""Vanilla"",""FxDay"":1,""Rates"":[1,1,1,1],""MaximumDays"":30,
+            ""Carriers"":[{""CarrierId"":5,""Currency"":0,""X"":-43635,""Y"":3,""Z"":-44085,
+            ""Reach"":15,""TransportMultiplier"":1,""StorageMultiplier"":1,""Items"":[
+            {""Prefab"":53,""Mass"":4,""Value"":100,""Amount"":1,""Health"":100,""ObservedStoreFee"":2,
+             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}}]}]
+        }");
+        var config = new ServerConfig { UseRealStarterWorld = false, WorldId = "carrier-ledger",
+            ShareMods = false, Port = 0, AuthoritativeCargoCarrierFees = true };
+        var first = IdentityCrypto.GenerateIdentity();
+        var other = IdentityCrypto.GenerateIdentity();
+        const HelloExtClientFeatures flags = HelloExtClientFeatures.AuthoritativeCargoCarrierFees |
+            HelloExtClientFeatures.CargoStorageAge;
+        var transport = new ModApiSmokeTransport();
+        CarrierCommitMsg paidStore, paidWithdraw;
+        uint storedRevision, removedRevision;
+        T Reply<T>(uint sid, Guid request) where T : class, INetMessage => transport.Sent
+            .Where(s => s.SessionId == sid).Select(s => s.Msg).OfType<T>().Last(r =>
+                (r is CarrierQuoteMsg q && q.RequestId == request) || (r is CarrierReceiptMsg receipt && receipt.RequestId == request));
+        CarrierQuoteRequestMsg QuoteInput(WorldServerHost host, ItemRecord item, bool withdraw) => new CarrierQuoteRequestMsg
+        {
+            RequestId = Guid.NewGuid(), WorldEpoch = host.Database.WorldEpoch, ItemId = item.ItemId,
+            ItemRevision = item.ItemRevision, PortId = port, Withdraw = withdraw,
+        };
+        CarrierCommitMsg Confirm(CarrierQuoteMsg quote, CarrierQuoteRequestMsg input) => new CarrierCommitMsg
+        { RequestId = input.RequestId, QuoteId = quote.QuoteId, WorldEpoch = input.WorldEpoch };
+
+        using (var host = new WorldServerHost(world, transport, config))
+        {
+            uint actor = AuthenticateModClient(host, transport, 70, first, "Payer", null, out bool rejected,
+                gameVersion: "1.0.2", coreFeatures: flags);
+            Assert(!rejected && transport.Sent.Any(s => s.SessionId == 70 && s.Msg is HelloExtAckMsg ack && ack.Mode == 1 &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0),
+                "negotiated carrier fee support survives authenticated join");
+            uint rival = AuthenticateModClient(host, transport, 71, other, "Rival", null, out rejected,
+                gameVersion: "1.0.2", coreFeatures: flags);
+            Assert(!rejected, "competing actor authenticated");
+            SendModWireMsg(host, 70, new PlayerStateMsg { NetId = actor, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
+            SendModWireMsg(host, 71, new PlayerStateMsg { NetId = rival, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            var source = new ItemRecord { ItemId = itemId, PrefabIndex = prefab, LocalPos = anchor, LastConfirmedPos = anchor,
+                IsSold = true, Amount = 1, Health = 100, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = first.PlayerId };
+            host.Database.Items[itemId] = source;
+            host.Database.NextItemId = itemId + 1;
+            var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
+            wallet[0] = 100;
+            host.WriteEmbeddedCheckpoint();
+            transport.Sent.Clear();
+
+            // Old moving state never places this cargo in a managed cart for free.
+            SendModWireMsg(host, 70, new ItemStateMsg { InstanceId = (int)itemId, PrefabIndex = prefab, Revision = 20,
+                Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity, CargoPort = port, Sold = true });
+            Assert(host.Database.Items[itemId].ItemRevision == 1 && string.IsNullOrEmpty(source.SceneKey),
+                "legacy item frames cannot sneak cargo into the managed cart");
+
+            var rivalAttempt = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 71, rivalAttempt);
+            Assert(Reply<CarrierQuoteMsg>(71, rivalAttempt.RequestId).Code == CargoTxCode.Rejected,
+                "ownership remains strict even if rival is in reach");
+            var input = QuoteInput(host, source, withdraw: false);
+            SendModWireMsg(host, 70, input);
+            var quote = Reply<CarrierQuoteMsg>(70, input.RequestId);
+            Assert(quote.Code == CargoTxCode.Ok && quote.Fee == 2 && wallet[0] == 100 && quote.QuoteId != Guid.Empty,
+                "nearby loose native Store is priced without charging on quote");
+            paidStore = Confirm(quote, input);
+            SendModWireMsg(host, 70, paidStore);
+            var storedReceipt = Reply<CarrierReceiptMsg>(70, input.RequestId);
+            var stored = host.Database.Items[itemId];
+            storedRevision = stored.ItemRevision;
+            Assert(storedReceipt.Code == CargoTxCode.Ok && storedReceipt.ItemRevision == storedRevision &&
+                storedReceipt.OperationId != 0 && wallet[0] == 98 && WorldServerHost.CargoCarrierIndex(stored) == port &&
+                stored.DaysInStorage == 0 && stored.CargoStorageLastCountedDay == host.Database.GameDay,
+                "single durable debit, placement and storage age");
+            Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
+                p.Item.InstanceId == itemId && p.Item.CargoPort == port && p.Item.HolderNetId == 0 &&
+                p.Item.Revision == storedRevision), "managed store projected directly to actor");
+            SendModWireMsg(host, 70, paidStore);
+            Assert(Reply<CarrierReceiptMsg>(70, input.RequestId).OperationId == storedReceipt.OperationId && wallet[0] == 98,
+                "retransmitting a carrier confirmation cannot charge again");
+            SendModWireMsg(host, 71, new CarrierStatusMsg { RequestId = paidStore.RequestId, WorldEpoch = paidStore.WorldEpoch });
+            Assert(Reply<CarrierReceiptMsg>(71, paidStore.RequestId).Code == CargoTxCode.NotFound,
+                "another actor cannot read the stored receipt");
+
+            int day = host.Database.GameDay;
+            host.Database.GameDay += 2;
+            host.AdvanceCargoStorageAge(day);
+            var withdraw = QuoteInput(host, stored, withdraw: true);
+            SendModWireMsg(host, 70, withdraw);
+            var release = Reply<CarrierQuoteMsg>(70, withdraw.RequestId);
+            Assert(release.Code == CargoTxCode.Ok && release.Fee == 5 && wallet[0] == 98,
+                "withdrawal uses the server's elapsed days, not a local fee claim");
+            var stale = Confirm(release, withdraw);
+            host.Database.GameDay++; host.AdvanceCargoStorageAge(day + 2);
+            SendModWireMsg(host, 70, stale);
+            Assert(Reply<CarrierReceiptMsg>(70, stale.RequestId).Code == CargoTxCode.StaleQuote && wallet[0] == 98,
+                "aging after the quote provides no silent reprice or charge");
+            withdraw = QuoteInput(host, stored, withdraw: true);
+            SendModWireMsg(host, 70, withdraw);
+            release = Reply<CarrierQuoteMsg>(70, withdraw.RequestId);
+            Assert(release.Code == CargoTxCode.Ok && release.Fee == 10, "new quote uses new elapsed days");
+            paidWithdraw = Confirm(release, withdraw);
+            SendModWireMsg(host, 70, paidWithdraw);
+            var withdrawn = host.Database.Items[itemId];
+            removedRevision = withdrawn.ItemRevision;
+            Assert(Reply<CarrierReceiptMsg>(70, paidWithdraw.RequestId).Code == CargoTxCode.Ok && wallet[0] == 88 &&
+                withdrawn.Placement == ItemPlacementKind.PlayerHand && withdrawn.HolderPlayerId == first.PlayerId &&
+                withdrawn.SceneKey == "" && removedRevision > storedRevision, "wallet and hand commit under one operation");
+            Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
+                p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
+                p.Item.Revision == removedRevision), "managed handover projects authoritative holder only after commit");
+            host.SimulateCrashDispose();
+        }
+        transport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(world, transport, config))
+        {
+            var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
+            var recovered = host.Database.Items[itemId];
+            Assert(wallet[0] == 88 && recovered.ItemRevision == removedRevision &&
+                recovered.HolderPlayerId == first.PlayerId && recovered.CargoStorageStayRevision == removedRevision,
+                "crash replays both debit and exact placement, including storage phase");
+            uint actor = AuthenticateModClient(host, transport, 72, first, "Returned", null, out bool rejected,
+                gameVersion: "1.0.2", coreFeatures: flags);
+            Assert(!rejected && actor != 0, "payer can reconnect");
+            SendModWireMsg(host, 72, new CarrierStatusMsg { RequestId = paidStore.RequestId, WorldEpoch = paidStore.WorldEpoch });
+            var prior = Reply<CarrierReceiptMsg>(72, paidStore.RequestId);
+            Assert(prior.Code == CargoTxCode.Ok && prior.ItemRevision == storedRevision &&
+                !transport.Sent.Any(s => s.SessionId == 72 && s.Msg is CarrierPlacementMsg p && p.Item.Revision == storedRevision),
+                "historical committed status does not move a newer item backwards");
+            SendModWireMsg(host, 72, paidWithdraw);
+            Assert(Reply<CarrierReceiptMsg>(72, paidWithdraw.RequestId).Code == CargoTxCode.Ok && wallet[0] == 88,
+                "receipt dedup remains durable across crash and proof-of-possession reconnect");
+        }
+    }
+}
