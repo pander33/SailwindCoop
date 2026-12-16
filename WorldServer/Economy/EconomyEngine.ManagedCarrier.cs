@@ -166,7 +166,7 @@ namespace SailwindCoop.WorldServer
                 // Native carrier use is shared and does not sell or reassign cargo.
                 (OwnershipPolicy == ItemOwnershipPolicy.StrictPersonal && !ItemAccessPolicyEngine.CanUse(player, item)) ||
                 IsCargoCreditCollateral(item.ItemId) ||
-                !catalog.IsEligible(request.PortId, item) || item.ExtraValues == null || item.ExtraValues.Length < 5 ||
+                !catalog.IsEligible(request.PortId, item, request.Withdraw) || item.ExtraValues == null || item.ExtraValues.Length < 5 ||
                 item.ExtraValues.Length > 64 || !AreCarrierExtrasFinite(item.ExtraValues))
             { detail = "Cargo changed, is unverified, or is not accessible to this player."; return false; }
             if (item.ItemRevision != request.ItemRevision)

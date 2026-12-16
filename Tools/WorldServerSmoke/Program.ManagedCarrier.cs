@@ -10,7 +10,7 @@ internal static partial class Program
     private static void TestManagedCarrierCheckout(string tempRoot)
     {
         const int prefab = 53, port = 5;
-        const uint itemId = 7001;
+        const uint itemId = 7001, emptyCrateId = 7002;
         string world = Path.Combine(tempRoot, "carrier-ledger");
         Directory.CreateDirectory(world);
         var anchor = new Vector3(-43635, 3, -44085);
@@ -22,7 +22,9 @@ internal static partial class Program
             ""FxMode"":""Vanilla"",""FxDay"":1,""Rates"":[1,1,1,1],""MaximumDays"":30,
             ""Carriers"":[{""CarrierId"":5,""Currency"":0,""X"":-43635,""Y"":3,""Z"":-44085,
             ""Reach"":15,""TransportMultiplier"":1,""StorageMultiplier"":1,""Items"":[
-            {""Prefab"":53,""Mass"":4,""Value"":100,""Amount"":1,""Health"":100,""ObservedStoreFee"":2,
+            {""Prefab"":53,""Mass"":4,""Value"":100,""Amount"":1,""Health"":100,""ExactNativeCrate"":false,""ObservedStoreFee"":2,
+             ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}},
+            {""Prefab"":54,""Mass"":4,""Value"":100,""Amount"":0,""Health"":100,""ExactNativeCrate"":true,""ObservedStoreFee"":2,
              ""ObservedWithdrawFees"":{""0"":0,""1"":0,""2"":5,""30"":100}}]}]
         }");
         var config = new ServerConfig { UseRealStarterWorld = false, WorldId = "carrier-ledger",
@@ -67,7 +69,10 @@ internal static partial class Program
             var source = new ItemRecord { ItemId = itemId, PrefabIndex = prefab, LocalPos = anchor, LastConfirmedPos = anchor,
                 IsSold = true, Amount = 1, Health = 100, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = other.PlayerId };
             host.Database.Items[itemId] = source;
-            host.Database.NextItemId = itemId + 1;
+            var emptyCrate = new ItemRecord { ItemId = emptyCrateId, PrefabIndex = 54, LocalPos = anchor, LastConfirmedPos = anchor,
+                IsSold = true, Amount = 0, Health = 100, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = other.PlayerId };
+            host.Database.Items[emptyCrateId] = emptyCrate;
+            host.Database.NextItemId = emptyCrateId + 1;
             var wallet = host.Economy.ResolveActiveWallet(host.Database.Players[first.PlayerId], out _);
             wallet[0] = 100;
             var ownerBalance = host.Economy.ResolveActiveWallet(host.Database.Players[other.PlayerId], out _);
@@ -80,6 +85,11 @@ internal static partial class Program
                 Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity, CargoPort = port, Sold = true });
             Assert(host.Database.Items[itemId].ItemRevision == 1 && string.IsNullOrEmpty(source.SceneKey),
                 "legacy item frames cannot sneak cargo into the managed cart");
+            var crateInput = QuoteInput(host, emptyCrate, withdraw: false);
+            SendModWireMsg(host, 70, crateInput);
+            var unsealed = Reply<CarrierQuoteMsg>(70, crateInput.RequestId);
+            Assert(unsealed.Code == CargoTxCode.Rejected && unsealed.QuoteId == Guid.Empty && wallet[0] == 100 &&
+                string.IsNullOrEmpty(emptyCrate.SceneKey), "native empty crates cannot be stored and cannot charge a fee");
 
             var outside = QuoteInput(host, source, withdraw: false);
             SendModWireMsg(host, 73, outside);
@@ -157,6 +167,21 @@ internal static partial class Program
             Assert(transport.Sent.Any(s => s.SessionId == 70 && s.Msg is CarrierPlacementMsg p &&
                 p.Item.InstanceId == itemId && p.Item.CargoPort == -1 && p.Item.HolderNetId == actor &&
                 p.Item.Revision == removedRevision), "managed handover projects authoritative holder only after commit");
+            // A crate already imported into storage from a legacy save has an exact,
+            // pinned charge, and aging past the verified ceiling must not trap it.
+            emptyCrate.SceneKey = VanillaSaveImporter.EncodeItemMetadataKey(0, 100 + port);
+            emptyCrate.LastConfirmedSceneKey = emptyCrate.SceneKey;
+            emptyCrate.DaysInStorage = 31;
+            emptyCrate.CargoStorageLastCountedDay = host.Database.GameDay;
+            var oldCrate = QuoteInput(host, emptyCrate, withdraw: true);
+            SendModWireMsg(host, 71, oldCrate);
+            var oldQuote = Reply<CarrierQuoteMsg>(71, oldCrate.RequestId);
+            Assert(oldQuote.Code == CargoTxCode.Ok && oldQuote.Fee == 100 && ownerBalance[0] == 200,
+                "pre-existing empty crate remains withdrawable at the proven later-age cap");
+            SendModWireMsg(host, 71, Confirm(oldQuote, oldCrate));
+            Assert(Reply<CarrierReceiptMsg>(71, oldCrate.RequestId).Code == CargoTxCode.Ok &&
+                ownerBalance[0] == 100 && host.Database.Items[emptyCrateId].HolderPlayerId == other.PlayerId,
+                "verified capped withdrawal commits using server age and the matching wallet");
             host.SimulateCrashDispose();
         }
         transport = new ModApiSmokeTransport();
