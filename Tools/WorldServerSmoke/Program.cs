@@ -6769,10 +6769,12 @@ internal static partial class Program
                     Slot = 1,
                     Missions = new[]
                     {
-                        new MissionEntry { MissionIndex = 1, OriginPort = 2, DestinationPort = 3, GoodPrefabIndex = 133, GoodCount = 3, TotalPrice = 999, DueDay = 25 },
+                        new MissionEntry { MissionIndex = 1, OriginPort = 2, DestinationPort = 3, GoodPrefabIndex = 133, GoodCount = 3, TotalPrice = 999, DueDay = 25,
+                            DeliveredGoods = 1, ModModifiers = 9, ModFlags = 43, ModOffered = 8 },
                     },
                 });
-                PumpUntilAll(() => host.Database.Crews[crewAId].SavedMissions.Any(m => m.TotalPrice == 999), 5000, host, cA1, cA2, cB);
+                PumpUntilAll(() => cA2.ReceivedCrewMissions.Any(cm => cm.Missions.Any(m => m.TotalPrice == 999 &&
+                    m.DeliveredGoods == 1 && m.ModFlags == 43 && m.ModModifiers == 9 && m.ModOffered == 8)), 5000, host, cA1, cA2, cB);
                 host.DrainAndSave();
             }
         }
@@ -6780,8 +6782,9 @@ internal static partial class Program
         // Restart from disk checkpoint + WAL -> verify crew-scoped mission survival
         using (var hostReloaded = new WorldServerHost(worldDir, new NullTransport(), cfg))
         {
-            Assert(hostReloaded.Database.Crews[crewAId].SavedMissions.Any(m => m.TotalPrice == 999),
-                "Expected Crew A slot-1 mission to persist across server restart");
+            Assert(hostReloaded.Database.Crews[crewAId].SavedMissions.Any(m => m.TotalPrice == 999 &&
+                    m.DeliveredGoods == 1 && m.ModFlags == 43 && m.ModModifiers == 9 && m.ModOffered == 8),
+                "Crew A's partial EO world offer must keep its category, modifiers and original crate count across restart");
             Assert(hostReloaded.Database.Crews[crewBId].SavedMissions.Count == 0,
                 "Expected Crew B missions still empty after restart");
         }

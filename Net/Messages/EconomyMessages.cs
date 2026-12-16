@@ -97,7 +97,8 @@ namespace SailwindCoop.Net
         public int DueDay;
         /// <summary>Economy Overhaul's mission modifiers (its MissionModifier flags); 0 without that mod.</summary>
         public int ModModifiers;
-        /// <summary>Bit 0: the Economy Overhaul fields are set. Bit 1: the offer came from the world tab.</summary>
+        /// <summary>Bit 0: Economy Overhaul fields present. Bit 1: world tab. In journal snapshots only,
+        /// bit 2: capacity already awarded; bits 3..5: native category + 1 (zero: derive for legacy senders).</summary>
         public byte ModFlags;
         /// <summary>Economy Overhaul 1.2.0: the offer's crate count when fewer were chosen with the
         /// board's arrows (its record's <c>offered</c>); 0 for a mission taken whole.</summary>

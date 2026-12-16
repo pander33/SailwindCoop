@@ -14,15 +14,18 @@ namespace SailwindCoop.Sync
         public static OfficeStateSync Instance { get; private set; }
         private const float CheckSeconds = 1f;
         private readonly CoopNet _net;
-        private byte[] _sent;
+        private byte[] _sent, _pending;
         private float _checkAt;
 
         public OfficeStateSync(CoopNet net) { _net = net; Instance = this; }
 
         public void Tick()
         {
-            if (!SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present ||
-                !GameState.playing || GameState.currentlyLoading) return;
+            if (!GameState.playing || GameState.currentlyLoading) return;
+            // A dedicated catch-up may promote us before EO has created its World.State.
+            // Apply the accepted baseline first, never publish our empty local office over it.
+            if (_pending != null && !ApplyPending()) return;
+            if (!SessionGateway.IsEconomyAuthority(_net) || !EconomyOverhaulCompat.Present) return;
             if (Time.unscaledTime < _checkAt) return;
             _checkAt = Time.unscaledTime + CheckSeconds;
             if (SessionGateway.IsDedicatedPlaying)
@@ -65,7 +68,19 @@ namespace SailwindCoop.Sync
             if ((!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net)) ||
                 !SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul)) return;
-            EconomyOverhaulCompat.WriteOffice(msg.Data);
+            if (msg.Data == null || msg.Data.Length > OfficeStateMsg.MaxBytes) return;
+            // ReliableOrdered snapshots are complete replacements, including an empty clear.
+            _pending = (byte[])msg.Data.Clone();
+            if (GameState.playing && !GameState.currentlyLoading) ApplyPending();
+        }
+
+        private bool ApplyPending()
+        {
+            if (!EconomyOverhaulCompat.OfficeWorldReady) return false;
+            var data = _pending;
+            _pending = null;
+            EconomyOverhaulCompat.WriteOffice(data);
+            return true;
         }
 
         public void OnEconomyAuthorityChanged(bool isAuthority)
@@ -74,10 +89,11 @@ namespace SailwindCoop.Sync
             _checkAt = 0f;
         }
 
-        public void Clear() { _sent = null; _checkAt = 0; }
+        public void Clear() { _sent = _pending = null; _checkAt = 0; }
 
         private static byte[] Read()
         {
+            if (!EconomyOverhaulCompat.OfficeWorldReady) return null;
             var data = EconomyOverhaulCompat.ReadOffice();
             if (data != null && data.Length > OfficeStateMsg.MaxBytes)
             {

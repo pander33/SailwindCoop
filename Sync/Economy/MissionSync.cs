@@ -141,14 +141,11 @@ namespace SailwindCoop.Sync
                         list[list.Count - 1] = entry;
                         sb.Append(entry.PostalKind).Append(':').Append(entry.PostalLetterId).Append(':');
                     }
-                    if (includeMod && EconomyOverhaulCompat.ReadRecord(d.missionIndex, out int modifiers, out bool world, out int offered))
+                    var withMod = list[list.Count - 1];
+                    if (includeMod && EconomyOverhaulCompat.ReadRecord(ref withMod))
                     {
-                        var withMod = list[list.Count - 1];
-                        withMod.ModModifiers = modifiers;
-                        withMod.ModFlags = (byte)(1 | (world ? 2 : 0));
-                        withMod.ModOffered = offered;
                         list[list.Count - 1] = withMod;
-                        sb.Append(modifiers).Append(world ? 'w' : 'p').Append(offered).Append(':');
+                        sb.Append(withMod.ModModifiers).Append(':').Append(withMod.ModFlags).Append(':').Append(withMod.ModOffered).Append(':');
                     }
                     // Every sent field: a slot refilled between two ticks must not look unchanged.
                     sb.Append(d.missionIndex).Append(':').Append(d.originPort).Append(':').Append(d.destinationPort).Append(':')
@@ -344,6 +341,12 @@ namespace SailwindCoop.Sync
 
             if (crossCrew)
             {
+                if ((entry.ModFlags & 1) != 0 && !EconomyOverhaulCompat.CanAcceptCrewMission(mission))
+                {
+                    if (NotificationUi.instance != null)
+                        NotificationUi.instance.ShowNotification("Economy Overhaul did not allow this mission.");
+                    return true;
+                }
                 mission.missionIndex = assignedSlot;
                 PlayerMissions.missions[assignedSlot] = mission;
                 try
@@ -353,6 +356,11 @@ namespace SailwindCoop.Sync
                         IslandMissionOffice office = mission.originPort.GetComponent<IslandMissionOffice>();
                         if (office != null) office.AcceptMission(mission);
                     }
+                }
+                catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] local office: " + ex.Message); }
+                if ((entry.ModFlags & 1) != 0) EconomyOverhaulCompat.CompleteCrewMissionAccept(mission);
+                try
+                {
                     if (NotificationUi.instance != null)
                         NotificationUi.instance.ShowNotification("Accepted mission:\n" + mission.missionName);
                     if (UISoundPlayer.instance != null)
@@ -413,7 +421,11 @@ namespace SailwindCoop.Sync
                     mission.goodCount = e.GoodCount;
                     mission.totalPrice = e.TotalPrice;
                 }
-                if ((e.ModFlags & 1) != 0) EconomyOverhaulCompat.WriteOffer(mission, e.ModModifiers, (e.ModFlags & 2) != 0, e.ModOffered);
+                // Cross-crew spawns do not own this contract. Do not retain foreign
+                // Mission objects in EO's local offer dictionaries.
+                if (!crossCrew && (e.ModFlags & 1) != 0 &&
+                    SessionGateway.HasPeerModFeature(_net, fromPeer, ModFeatures.EconomyOverhaul))
+                    EconomyOverhaulCompat.WriteOffer(mission, e.ModModifiers, (e.ModFlags & 2) != 0, e.ModOffered);
 
                 if (crossCrew)
                 {

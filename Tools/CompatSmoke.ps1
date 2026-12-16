@@ -161,6 +161,7 @@ namespace SailwindCoop.Sync {
  public static CargoLoanTerms LocalTerms;
  public static bool TryLoan(int id,out CargoLoanTerms terms){terms=LocalTerms;return terms.Id==id&&terms.Valid;}
  public static byte[] Office;
+ public static bool OfficeWorldReady=>true;
  public static byte[] ReadOffice()=>Office;
  public static void WriteOffice(byte[] data){Office=data;}
  public static int[] Loans=new int[0]; public static double[] Fx={1,2,3,4};

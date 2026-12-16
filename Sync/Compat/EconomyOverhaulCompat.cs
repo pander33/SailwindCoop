@@ -204,6 +204,7 @@ namespace SailwindCoop.Sync
             _state = Field("World", "State");
             _modifierType = T("MissionModifier");
             _missionStateType = T("MissionState");
+            ResolveMissionHooks(T("Missions"), T("AcceptMissionPatch"));
 
             Plugin.Logger.LogInfo("[EconomyOverhaul] found: " + ok + "/" + total + " patches; missions " +
                                   (_offers != null && _state != null ? "on" : "off"));
@@ -744,69 +745,5 @@ namespace SailwindCoop.Sync
             }
             catch (Exception e) { Fault("write offer", e); }
         }
-
-        private static IList Records()
-        {
-            var state = _state?.GetValue(null);
-            return state != null ? AccessTools.Field(state.GetType(), "missions")?.GetValue(state) as IList : null;
-        }
-
-        /// <summary>Host: EO's record of the mission in a journal slot.</summary>
-        internal static bool ReadRecord(int slot, out int modifiers, out bool world, out int offered)
-        {
-            modifiers = 0; world = false; offered = 0;
-            if (_missionStateType == null) return false;
-            try
-            {
-                var records = Records();
-                if (records == null) return false;
-                foreach (var record in records)
-                {
-                    if (record == null || (int)Get(record, "slot") != slot) continue;
-                    modifiers = (int)Get(record, "modifiers");
-                    world = (bool)Get(record, "world");
-                    var offeredField = AccessTools.Field(record.GetType(), "offered");   // 1.2.0
-                    if (offeredField != null) offered = (int)offeredField.GetValue(record);
-                    return true;
-                }
-            }
-            catch (Exception e) { Fault("read record", e); }
-            return false;
-        }
-
-        /// <summary>Client: EO's records follow the journal the host sent, so the mission screens show
-        /// the host's modifiers. Missions are delivered and paid on the host; these records are display.</summary>
-        internal static void MirrorRecords(MissionEntry[] entries)
-        {
-            if (_missionStateType == null || entries == null) return;
-            try
-            {
-                var records = Records();
-                if (records == null) return;
-                records.Clear();
-                foreach (var e in entries)
-                {
-                    if ((e.ModFlags & 1) == 0 || PlayerMissions.missions == null || e.MissionIndex >= PlayerMissions.missions.Length) continue;
-                    var mission = PlayerMissions.missions[e.MissionIndex];
-                    var record = Activator.CreateInstance(_missionStateType);
-                    Set(record, "slot", (int)e.MissionIndex);
-                    Set(record, "origin", e.OriginPort);
-                    Set(record, "destination", e.DestinationPort);
-                    Set(record, "prefab", e.GoodPrefabIndex);
-                    Set(record, "dueDay", e.DueDay);
-                    Set(record, "totalPrice", e.TotalPrice);
-                    Set(record, "world", (e.ModFlags & 2) != 0);
-                    Set(record, "creditedDeliveries", e.DeliveredGoods);
-                    Set(record, "modifiers", e.ModModifiers);
-                    Set(record, "offered", e.ModOffered);
-                    if (_category != null && mission != null) Set(record, "category", Convert.ToInt32(_category.Invoke(null, new object[] { mission })));
-                    records.Add(record);
-                }
-            }
-            catch (Exception e) { Fault("mirror records", e); }
-        }
-
-        private static object Get(object target, string field) => AccessTools.Field(target.GetType(), field).GetValue(target);
-        private static void Set(object target, string field, object value) => AccessTools.Field(target.GetType(), field)?.SetValue(target, value);
     }
 }

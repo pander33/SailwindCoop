@@ -26,7 +26,7 @@ namespace SailwindCoop.Sync
         private const string TreasuryRegionsField = "treasuryRegions";
 
         private static bool _officeResolved;
-        private static FieldInfo _officeField, _officeTreasuryRegions;
+        private static FieldInfo _officeField, _officeTreasuryRegions, _officeWorldReady, _normalizedOffice;
         private static Type _officeType;
         private static FieldInfo[] _officeFields;
         private static Dictionary<string, FieldInfo> _officeByName;
@@ -34,6 +34,9 @@ namespace SailwindCoop.Sync
         private static Func<int[]> _readOfficeHouses;
 
         internal static bool OfficesOn => ResolveOffice();
+
+        internal static bool OfficeWorldReady => ResolveOffice() &&
+            (_officeWorldReady == null || _officeWorldReady.GetValue(null) is true) && _state.GetValue(null) != null;
 
         private static bool ResolveOffice()
         {
@@ -60,6 +63,10 @@ namespace SailwindCoop.Sync
                 _officeByName = new Dictionary<string, FieldInfo>();
                 foreach (var f in _officeFields) _officeByName[f.Name] = f;
                 var office = T("Office");
+                var ready = _state.DeclaringType?.GetField("Ready", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                _officeWorldReady = ready?.FieldType == typeof(bool) ? ready : null;
+                var normalized = office?.GetField("normalized", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                _normalizedOffice = normalized?.FieldType == _officeType && !normalized.IsInitOnly ? normalized : null;
                 _officeRefresh = AccessTools.Method(T("OfficeSites"), "Refresh", new[] { typeof(int) });
                 _readOfficeHouses = ResolveOfficeHouses(office);
                 Plugin.Logger.LogInfo("[EconomyOverhaul] trade offices mirrored: " + _officeFields.Length + " fields");
@@ -211,6 +218,11 @@ namespace SailwindCoop.Sync
                 if (treasuryRegions.HasValue) _officeTreasuryRegions.SetValue(office, treasuryRegions.Value);
                 foreach (var pair in values) pair.Key.SetValue(office, pair.Value);
                 if (existing == null) _officeField.SetValue(state, office);
+                // EO 1.2.4 caches normalization by object identity. Replacing the arrays
+                // in-place must let Slots() merge the local house catalog again, even if
+                // the same OfficeState was normalized during the previous refresh.
+                else if (ReferenceEquals(_normalizedOffice?.GetValue(null), office))
+                    _normalizedOffice.SetValue(null, null);
                 if (_officeRefresh != null && _readOfficeHouses != null)
                 {
                     var houses = _readOfficeHouses();

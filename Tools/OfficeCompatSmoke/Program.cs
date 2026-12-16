@@ -112,6 +112,8 @@ internal static class Program
                 existing.treasury.Length == 16 && existing.earned.Length == 8,
             "Different coin counts are valid when each array contains complete region rows");
         Console.WriteLine("Office compatibility: first creation, late join, mixed v1 readers, native layouts and validation passed");
+        OfficeTimingTests.Run(snapshot);
+        MissionTests.Run();
         return 0;
     }
 
@@ -149,6 +151,7 @@ public sealed class OldOffice
 public sealed class NewWorld
 {
     public static NewWorld State = new NewWorld();
+    public static bool Ready = true;
     public NewOffice office;
 }
 
@@ -190,14 +193,12 @@ namespace SailwindCoop.Net { }
 
 namespace SailwindCoop.Sync
 {
-    internal sealed class OfficeStateSync { }
-
     internal static partial class EconomyOverhaulCompat
     {
         private static FieldInfo _state;
         private static Type _fixtureType;
         private static bool _useLegacyHouseField;
-        private static bool Present => true;
+        internal static bool Present => true;
 
         internal static void UseWorld<T>(Type office, bool useLegacyHouseField = false)
         {
@@ -217,6 +218,7 @@ namespace SailwindCoop.Sync
 
         private static class Office
         {
+            internal static NewOffice normalized;
             private static int[] Houses => new[] { 117 };
         }
 
@@ -232,6 +234,9 @@ namespace SailwindCoop.Sync
                 Program.HouseAtRefresh = house;
                 if (NewWorld.State.office != null)
                 {
+                    if (!_useLegacyHouseField && ReferenceEquals(Office.normalized, NewWorld.State.office))
+                        throw new Exception("Stale Office.normalized cache during refresh");
+                    if (!_useLegacyHouseField) Office.normalized = NewWorld.State.office;
                     Program.RegionsAtRefresh = NewWorld.State.office.treasuryRegions;
                     Program.TreasuryAtRefresh = NewWorld.State.office.treasury;
                 }

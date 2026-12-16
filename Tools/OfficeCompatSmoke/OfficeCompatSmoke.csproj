@@ -5,6 +5,8 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\Sync\Compat\EconomyOverhaulCompat.Office.cs" />
+    <Compile Include="..\..\Sync\Compat\EconomyOverhaulCompat.Missions.cs" />
+    <Compile Include="..\..\Sync\Economy\OfficeStateSync.cs" />
     <Reference Include="LiteNetLib">
       <HintPath>..\..\libs\LiteNetLib.dll</HintPath>
     </Reference>
