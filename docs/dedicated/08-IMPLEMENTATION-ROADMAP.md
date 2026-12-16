@@ -1,73 +1,73 @@
-# 08. Дорожная карта реализации, структура кода и план тестирования
+# 08. Implementation roadmap, code layout, and test plan
 
-[Карта проекта](README.md) · [Сессия и протокол](01-SESSION.md) · [Мир и пузыри](02-WORLD-AND-VESSELS.md) · [Трассировка](06-TRACEABILITY.md)
+[Project index](README.md) · [Session and protocol](01-SESSION.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Traceability](06-TRACEABILITY.md)
 
-Документ фиксирует структуру реализованного кода, контракты и этапы построения архитектуры [01](01-SESSION.md)–[07](07-PROXIMITY-REPLICATION.md) на кодовой базе `SailwindCoop` с сохранением сборки обеих редакций (`Full` и `Thunderstore`).
+This document records the code layout, contracts, and stages of implementing the architecture in [01](01-SESSION.md)–[07](07-PROXIMITY-REPLICATION.md) in `SailwindCoop` while keeping both editions (`Full` and `Thunderstore`) buildable.
 
-> **Статус на `main` (`Protocol 139`):** этапы **`P1`–`P6`**, публичный [SailwindCoop.ModApi](../mod-api/README.md) (`M1`–`M5`) и доработки плавности/быстрого реконнекта **реализованы в исходниках**. Без-Unity прогоны (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) проходят, а фактическая живая приёмка в Unity Mono ведётся в [СОСТОЯНИЕ.md](../../СОСТОЯНИЕ.md).
+> **Historical snapshot of `main` (`Protocol 139`):** Milestones **`P1`–`P6`**, the public [SailwindCoop.ModApi](../mod-api/README.md) (`M1`–`M5`), and improvements to smoothness and fast reconnection **were implemented in source**. The Unity-free suites (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) passed. Live acceptance testing in Unity Mono was still in progress. See the [test plan](#automated-and-in-game-test-plan).
 
-## Фактическая структура кода и каталогов
+## Code and directory layout
 
-Вместо отдельной сборки `SailwindCoop.Protocol` общие исходники `Net/` и `WorldServer/` компилируются напрямую как в плагин `SailwindCoop.csproj` (`net46`), так и в автономный сервер `Server/SailwindCoop.Server.csproj` (`net10.0`, `HEADLESS_SERVER`):
+Instead of using a separate `SailwindCoop.Protocol` assembly, both the `SailwindCoop.csproj` plugin (`net46`) and the standalone `Server/SailwindCoop.Server.csproj` server (`net10.0`, `HEADLESS_SERVER`) compile the shared `Net/` and `WorldServer/` sources directly:
 
 ```text
 SailwindCoop/
   Net/                               # Shared compile: net46 (Unity) + net10.0 (HEADLESS_SERVER)
     Primitives/
-      UnityMathShim.cs               # Шим Vector2/Vector3/Quaternion/Mathf для headless .NET 10
-      Crc32.cs                       # CRC-32 для WAL, SMA1 и ModIdHasher
-    Messages/*                       # Все MsgType 1..172 + 200..255 (включая 223..228 ModApi, 229..234/238..242 Dedicated/Gameplay)
-    Protocol.cs                      # Кодек v137 с ThreadStatic-пулами и 4 каналами PeerExt
+      UnityMathShim.cs               # Vector2/Vector3/Quaternion/Mathf shim for headless .NET 10
+      Crc32.cs                       # CRC-32 for WAL, SMA1, and ModIdHasher
+    Messages/*                       # All MsgType values in 1..172 + 200..255 (including 223..228 ModApi, 229..234/238..242 Dedicated/Gameplay)
+    Protocol.cs                      # v137 codec with ThreadStatic pools and 4 PeerExt channels
     MessageDirection.cs              # MsgFlow + IsBubbleLeaderRequest + IsBubbleBroadcastState + AcceptOnWorldServer
-    ModManifest.cs, ModVersions.cs   # 64-битный ulong ModFeatures, ModCapabilityMap, SameGameFamily
+    ModManifest.cs, ModVersions.cs   # 64-bit ulong ModFeatures, ModCapabilityMap, SameGameFamily
     Transport/*                      # SteamLink, DatagramTunnel, SteamJoinLink, LanDiscovery, LagRelay, LinkHealthMonitor
-  WorldServer/                       # Shared pure-.NET ядро (net46 для EmbeddedHost + net10.0 для Server)
+  WorldServer/                       # Shared pure .NET core (net46 for EmbeddedHost + net10.0 for Server)
     Core/
-      WorldServerHost.cs             # Главный цикл, PollNetwork(), ExecuteAdminCommand, маршрутизация и приём/выдача БД
-      ServerConfig.cs                # Конфигурация (15 базовых полей + лимиты/плагины/CheckpointKeepGenerations = 10)
-      EmbeddedWorldServer.cs         # Адаптер внутрипроцессного запуска WorldServerHost
-    Auth/IdentityStore.cs            # secp256k1 BIP-340 Schnorr, белый/чёрный списки, админы и Passcode
+      WorldServerHost.cs             # Main loop, PollNetwork(), ExecuteAdminCommand, routing, and database input/output
+      ServerConfig.cs                # Configuration (15 base fields + limits/plugins/CheckpointKeepGenerations = 10)
+      EmbeddedWorldServer.cs         # Adapter for starting WorldServerHost in-process
+    Auth/IdentityStore.cs            # secp256k1 BIP-340 Schnorr, allowlists/denylists, admins, and Passcode
     Storage/
       WorldModels.cs                 # VesselRecord, ItemRecord, PlayerRecord, CrewRecord, PortMarketRecord, WalOpKind 1..18
-      WorldDatabase.cs               # CreateStarterWorld, сериализация world-state/profiles/markets, Sidecars
-      WalJournal.cs                  # Бинарный WAL 0x53574F50 + CRC32 + WriteThrough + PruneCoveredSegments
+      WorldDatabase.cs               # CreateStarterWorld, world-state/profiles/markets serialization, Sidecars
+      WalJournal.cs                  # Binary WAL 0x53574F50 + CRC32 + WriteThrough + PruneCoveredSegments
       CheckpointWriter.cs            # generations/<NNNNNN>/, world.lock (FileShare.Read), PruneOldGenerations
-      VanillaSaveImporter.cs         # Чистый .NET MS-NRBF парсер ванильных slot*.save (0 BinaryFormatter)
-      JoinBootstrapCodec.cs          # Кодек "JBOT" (0x4A424F54)
-    Economy/EconomyEngine.cs         # Лавки, рынки (MarketQuery), миссии, верфь (ActiveYardVisitId / Generation), WAL
-    Social/ServerDiceEngine.cs       # Чистый C#-движок костей (_maxRevision, AdvanceTables, Folding -> Removed)
+      VanillaSaveImporter.cs         # Pure .NET MS-NRBF parser for vanilla slot*.save files (no BinaryFormatter)
+      JoinBootstrapCodec.cs          # "JBOT" codec (0x4A424F54)
+    Economy/EconomyEngine.cs         # Shops, markets (MarketQuery), missions, shipyard (ActiveYardVisitId / Generation), WAL
+    Social/ServerDiceEngine.cs       # Pure C# dice engine (_maxRevision, AdvanceTables, Folding -> Removed)
     Bubbles/
       SpatialGrid.cs, BubbleClusterer.cs, LeaderElection.cs, HandoverCoordinator.cs
     Mods/
-      ServerModCompatCoordinator.cs  # SMC3 pinning, 54 совместимости, SeaLife migration, sidecars["compat:*"]
+      ServerModCompatCoordinator.cs  # SMC3 pinning, 54 compatibility adapters, SeaLife migration, sidecars["compat:*"]
       ModApiStore.cs                 # Sidecars["modapi:v1"] ("SMA1"), Parked hours, WAL OpKind 18, 24/7 GC
       ModApiRouter.cs                # Rate limits, ModStreamInspector, ModBubbleLinkLease (100/101)
-      ServerPluginContracts.cs       # Интерфейсы ISailwindServerPlugin / ISailwindServerContext (без лоадера)
-    Routing/RelayRouter.cs           # RelayStampedEnvelope, фильтр голоса 70/135 м, LiteNetLibWorldTransport
-  Server/                            # Только net10.0 (исключён из SailwindCoop.csproj)
+      ServerPluginContracts.cs       # ISailwindServerPlugin / ISailwindServerContext interfaces (no loader)
+    Routing/RelayRouter.cs           # RelayStampedEnvelope, 70/135 m voice filter, LiteNetLibWorldTransport
+  Server/                            # net10.0 only (excluded from SailwindCoop.csproj)
     SailwindCoop.Server.csproj       # TargetFramework net10.0, LangVersion 9.0, HEADLESS_SERVER
-    Dockerfile                       # Multi-stage сборка mcr.microsoft.com/dotnet/sdk:10.0 -> runtime:10.0
+    Dockerfile                       # Multi-stage build mcr.microsoft.com/dotnet/sdk:10.0 -> runtime:10.0
     Program.cs                       # CLI (--world, --import-save, --inspect-save-json, --status-file), PollNetwork loop
-    Plugins/ServerPluginLoader.cs    # Изолированный collectible AssemblyLoadContext для server_plugins/
-  ModApi/                            # Публичный клиентский SDK (net46, паритет Full == Thunderstore)
+    Plugins/ServerPluginLoader.cs    # Isolated collectible AssemblyLoadContext for server_plugins/
+  ModApi/                            # Public client SDK (net46, Full == Thunderstore parity)
     ModApiContracts.cs, ModApiRuntime.cs, ModApiEntityAdapter.cs, ModApiBubbleAdapter.cs, ModApiBridgeEntry.cs, ModFaultTracker.cs
   Runtime/Session/
-    EmbeddedHostController.cs        # In-place Host multi-ship world поверх активного slot*.save
-    DedicatedClientSession.cs        # Клиентская сессия Protocol 200+ (BIP-340 + JoinBootstrap + FastReconnect)
-    LocalInstanceSlot.cs             # Изоляция ключей/профилей для нескольких копий на одном ПК
+    EmbeddedHostController.cs        # In-place Host multi-ship world using the active slot*.save
+    DedicatedClientSession.cs        # Protocol 200+ client session (BIP-340 + JoinBootstrap + FastReconnect)
+    LocalInstanceSlot.cs             # Key/profile isolation for multiple instances on one PC
   Sync/Bubbles/                      # IAuthorityContext, CoopSessionContext, SessionGateway, BubbleClientController,
                                      # VesselHandoverClient, CrestPhaseMath, CrestPhaseSlewer, FarBoatRenderer
   Sync/Save/
     ClientBootstrapSynthesizer.cs    # SW_NEUTRAL_TEMPLATE_V1 + JoinBootstrapData -> SaveContainer
-    WorldPackExporter.cs             # Экспорт SP/slot*.save <-> world/ и Sync world to save
+    WorldPackExporter.cs             # SP/slot*.save <-> world/ export and Sync world to save
   Tools/
-    WorldServerSmoke/                # Headless-тесты на net10.0 (54/54)
-    ModApiSdk/                       # CoopModBridge.cs (zero-DLL C# 5.0 мост) + README-MOD-API.md
+    WorldServerSmoke/                # Headless tests on net10.0 (54/54)
+    ModApiSdk/                       # CoopModBridge.cs (zero-DLL C# 5.0 bridge) + README-MOD-API.md
 ```
 
-> **Правило сборок `Full` / `Thunderstore`:** загрузка файлов модов (`109..111` и `ModSync.Download.cs`) остаётся под `#if !THUNDERSTORE`; скачивание `TemplateChunk` (`202..204`) **разрешено** в обеих редакциях (это данные карты сохранения мира, не DLL-плагины), но при его реализации в строках и именах методов нельзя использовать запрещённые проверкой `Tools/scan-strings.ps1` подстроки `Download`/`Upload` (использовать `FetchTemplate`/`TemplateStream`).
+> **`Full` / `Thunderstore` build rule:** Mod file transfers (`109..111` and `ModSync.Download.cs`) stay behind `#if !THUNDERSTORE`. Both editions **allow** fetching `TemplateChunk` (`202..204`) because it contains saved world map data, not plugin DLLs. In the template implementation, avoid the substrings `Download`/`Upload` in strings and method names. `Tools/scan-strings.ps1` rejects them. Use `FetchTemplate`/`TemplateStream` instead.
 
-## Ключевые C#-контракты
+## Key C# contracts
 
 ```csharp
 public interface IWorldServerTransport
@@ -96,25 +96,25 @@ public interface IAuthorityContext
 }
 ```
 
-## Шесть инкрементальных этапов реализации (`P1`–`P6`)
+## Six implementation stages (`P1`–`P6`)
 
-| Этап | Содержание работ | Критерий перехода к следующему этапу |
+| Stage | Work | Criteria for advancing |
 |---|---|---|
-| **P1. Совместный слой `Net/`, `CoopSessionContext` и `MessageDirection` *(реализовано на `main`)*** | Вынести общую математику в `Net/Primitives/UnityMathShim.cs` (`HEADLESS_SERVER`), зарезервировать `173..199` и добавить `MsgType 200..255` (`235..237` зарезервированы под `SailwindHeraldChat`); заменить прямые проверки `Role.Host` в `Sync/*` на `IAuthorityContext` и `SessionGateway` без поломки P2P | Сборки `Debug`, `Full`, `Thunderstore`, `Tools/scan-strings.ps1`, `ProtocolSmoke` (`176` типов) и `RuntimeSmoke` (`302` теста) зелёные |
-| **P2. Ядро `WorldServer/`, WAL и консольный `SailwindCoop.Server` (`net10.0`) *(реализовано на `main`)*** | Реализовать `WorldDatabase`, бинарный WAL (`0x53574F50`, `WalOpKind` `1..18`), `CheckpointWriter` (с ротацией `CheckpointKeepGenerations = 10`), `IdentityStore` (BIP-340 Schnorr), `VanillaSaveImporter`, `WorldPackExporter`, `ClientBootstrapSynthesizer`, `EconomyEngine` / `ServerDiceEngine` и демон `.NET 10` (`Server/`) | `WorldServerSmoke` (`54/54`) проходит краш-тесты WAL, `world.lock` (`FileShare.Read`), экономическую конкуренцию и перезагрузку без потери квитанций |
-| **P3. Пространственная кластеризация пузырей и далёкие архипелаги *(реализовано на `main`)*** | Запустить `SpatialGrid` + `BubbleClusterer` (4 Гц), состояния `Simulated` / `Parked`, патчи `BoatActivityPatches` (`SetHidden`, `DistanceCheck`, `BoatMass`) и `BoatDamageSync`, а также `BubbleCheckpoint` раз в `1,5 с` и фильтрацию реле по `BubbleId` | Два экипажа изолированы в разных архипелагах; `WorldServerSmoke` подтверждает `0` перекрёстных пакетов |
-| **P4. Кольцо горизонта, сведение фаз `Crest` и `VesselHandover` *(реализовано на `main`)*** | Реализовать `FarBoatState` (`2 Гц`, `6500/7500 м`), `BubblePrewarm` (`PeerPrewarmState` + `CrestPhaseSlewer` с forward-only часами воды), `VesselHandoverFreeze/Snapshot/Commit` (`900/1350 м`), жёсткие рёбра (включая `ModBubbleLinkLease`) и `Leader Failover` за `1500 мс` | Живая проверка в Unity Mono (сведение волн, столкновение, перенос груза и `Alt+F4` лидера) отслеживается в `СОСТОЯНИЕ.md` |
-| **P5. Единый 3D UI, `SteamJoinLink`, `SW_REDIRECT_DEDICATED` и `Host multi-ship world` *(реализовано на `main`)*** | Подключить `EmbeddedHostController` к активному `slot0..5.save` в 1 клик (`Sync world to save`), добавить `+sailwind_coop_join srv:<host>:<port>` в `SteamJoinLink`, единый 3D-экран входа в `GameMenuUI` / `CoopMenuUI` и авто-редирект P2P->Dedicated | Smoke-проверки UI/редиректа/закладок зелёные; живой тест входа друзей по Steam продолжается в `СОСТОЯНИЕ.md` |
-| **P6. Все 54 адаптера модов, `SailwindCoop.ModApi` и приёмка *(реализовано на `main`)*** | Перейти на 64-битный `ulong ModFeatures` + `Capabilities`/`ClientModApis` (`SMC3`), подключить **54** файла `Sync/Compat`, реализовать `SailwindCoop.ModApi` (`223..228`) и `.NET 10` `ServerPluginLoader`, `WorldAdminEnvelope` (`255`) и `Server/Dockerfile` | Все без-Unity наборы (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) и релизная упаковка зелёные; многоклиентская приёмка в игре открыта |
+| **P1. Shared `Net/` layer, `CoopSessionContext`, and `MessageDirection`** *(implemented on `main`)* | Move shared math to `Net/Primitives/UnityMathShim.cs` (`HEADLESS_SERVER`), reserve `173..199`, and add `MsgType 200..255` (`235..237` reserved for `SailwindHeraldChat`). Replace direct `Role.Host` checks in `Sync/*` with `IAuthorityContext` and `SessionGateway` without breaking P2P | `Debug`, `Full`, and `Thunderstore` builds succeed. `Tools/scan-strings.ps1`, `ProtocolSmoke` (`176` types), and `RuntimeSmoke` (`302` tests) pass |
+| **P2. `WorldServer/` core, WAL, and `SailwindCoop.Server` console application (`net10.0`)** *(implemented on `main`)* | Implement `WorldDatabase`, binary WAL (`0x53574F50`, `WalOpKind` `1..18`), `CheckpointWriter` with rotation (`CheckpointKeepGenerations = 10`), `IdentityStore` (BIP-340 Schnorr), `VanillaSaveImporter`, `WorldPackExporter`, `ClientBootstrapSynthesizer`, `EconomyEngine` / `ServerDiceEngine`, and the `.NET 10` daemon (`Server/`) | `WorldServerSmoke` (`54/54`) passes WAL crash tests, `world.lock` (`FileShare.Read`) checks, concurrent economy tests, and restart tests without losing receipts |
+| **P3. Spatial bubble clustering and distant archipelagos** *(implemented on `main`)* | Run `SpatialGrid` + `BubbleClusterer` at 4 Hz, enable `Simulated` / `Parked` states, `BoatActivityPatches` (`SetHidden`, `DistanceCheck`, `BoatMass`), and `BoatDamageSync`. Send `BubbleCheckpoint` every `1.5 s` and filter relayed traffic by `BubbleId` | Two crews in different archipelagos remain isolated. `WorldServerSmoke` confirms `0` packets between crews |
+| **P4. Horizon ring, `Crest` phase alignment, and `VesselHandover`** *(implemented on `main`)* | Implement `FarBoatState` (`2 Hz`, `6500/7500 m`), `BubblePrewarm` (`PeerPrewarmState` + `CrestPhaseSlewer` with a forward-only water clock), `VesselHandoverFreeze/Snapshot/Commit` (`900/1350 m`), hard edges (including `ModBubbleLinkLease`), and `Leader Failover` within `1500 ms` | Live Unity Mono checks for wave alignment, collision, cargo transfer, and leader exit via `Alt+F4` were tracked separately |
+| **P5. Unified 3D UI, `SteamJoinLink`, `SW_REDIRECT_DEDICATED`, and `Host multi-ship world`** *(implemented on `main`)* | Connect `EmbeddedHostController` to the active `slot0..5.save` in one click (`Sync world to save`), add `+sailwind_coop_join srv:<host>:<port>` to `SteamJoinLink`, provide a unified 3D join screen in `GameMenuUI` / `CoopMenuUI`, and redirect P2P to Dedicated automatically | UI, redirect, and bookmark smoke tests passed. Live testing of Steam friend joins was still in progress |
+| **P6. All 54 mod adapters, `SailwindCoop.ModApi`, and acceptance** *(implemented on `main`)* | Switch to 64-bit `ulong ModFeatures` + `Capabilities`/`ClientModApis` (`SMC3`), integrate **54** `Sync/Compat` files, and implement `SailwindCoop.ModApi` (`223..228`), the `.NET 10` `ServerPluginLoader`, `WorldAdminEnvelope` (`255`), and `Server/Dockerfile` | All Unity-free suites (`ProtocolSmoke`, `RuntimeSmoke`, `WorldServerSmoke`, `CompatSmoke`) and release packaging passed. Multi-client in-game acceptance was still pending |
 
-## План автоматизированного и игрового тестирования
+## Automated and in-game test plan
 
-1. **Headless-набор `Tools/WorldServerSmoke` (`.NET 10`, `54` теста, выполняется в CI за секунды без игры):**
-   - *WAL & Crash Matrix:* запись 1000 операций, обрыв байтов в хвосте файла, сбой между `Flush` и `Receipt`, проверка `CRC32` и идемпотентности 100% квитанций.
-   - *Cluster & Failover Fuzz:* симуляция 20 движущихся лодок на сетке 200×200 км — проверка гистерезиса `900/1350 м`, жёстких рёбер (буксир/пассажир на борту), цепного слияния, `+50` sticky-лидерства и `1500 мс` failover без потери `VesselId`/`ItemId`.
-   - *Economy Races:* 50 параллельных потоков, пытающихся купить последний товар/лодку и сдать один `ContractId` — строго ровно 1 победитель и 0 отрицательных балансов.
-2. **Живые многоклиентские сценарии (`Tools/start-copies.ps1 -Copies 3` + `DevConsole` порты `7778`/`7779`/`7780`):**
-   - Поднятие локального `SailwindCoop.Server` на отдельном порту `7777` с изолированными профилями (разные `coop_identity.key` для 3 копий).
-   - Сценарий 1 (*Дальний вояж*): копии 1 и 2 стартуют в Аль-Анкхе и Аэстрине, швартуются, покупают груз, счётчики `NetTrafficStats` фиксируют `0` пакетов друг друга.
-   - Сценарий 2 (*Рандеву и поломка лидера*): две лодки сходятся в открытом море; `DevConsole` логирует ошибку высот `CrestWaterSync.ProbeHeight` на дистанциях `2400`, `1500`, `950`, `850 м`, момент `VesselHandoverCommit`, перенос ящика между палубами и выживание мира после `kill` процесса лидера.
-   - Сценарий 3 (*1-клик Steam*): прогон `PeerHost` с `EmbeddedWorldServer` и парсинг `+sailwind_coop_join srv:...` в `SteamJoinLink`.
+1. **Headless suite `Tools/WorldServerSmoke` (`.NET 10`, `54` tests, runs in seconds in CI without the game):**
+   - *WAL & Crash Matrix:* Write 1000 operations, truncate bytes from the end of the file, simulate a failure between `Flush` and `Receipt`, and verify `CRC32` and idempotency for 100% of receipts.
+   - *Cluster & Failover Fuzz:* Simulate 20 moving boats on a 200×200 km grid. Check `900/1350 m` hysteresis, hard edges (towing/passenger on board), chain merges, the `+50` incumbent leader bonus, and `1500 ms` failover without losing `VesselId`/`ItemId`.
+   - *Economy Races:* Have 50 concurrent threads try to buy the last item or boat and redeem the same `ContractId`. Expect exactly 1 winner per race and 0 negative balances.
+2. **Live multi-client scenarios (`Tools/start-copies.ps1 -Copies 3` + `DevConsole` ports `7778`/`7779`/`7780`):**
+   - Start a local `SailwindCoop.Server` on a separate port, `7777`, with isolated profiles (a different `coop_identity.key` for each of the 3 instances).
+   - Scenario 1 (*Long voyage*): Instances 1 and 2 start in Al'Ankh and Aestrin, moor, and buy cargo. The `NetTrafficStats` counters record `0` packets from the other instance.
+   - Scenario 2 (*Rendezvous and leader failure*): Two boats approach each other at sea. `DevConsole` logs the `CrestWaterSync.ProbeHeight` height error at `2400`, `1500`, `950`, and `850 m`, the instant of `VesselHandoverCommit`, a crate transfer between decks, and whether the world survives a `kill` of the leader process.
+   - Scenario 3 (*One-click Steam*): Run `PeerHost` with `EmbeddedWorldServer` and verify that `SteamJoinLink` parses `+sailwind_coop_join srv:...`.

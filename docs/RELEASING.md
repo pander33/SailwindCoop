@@ -15,7 +15,7 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
      `DevConsole`, `Server/SailwindCoop.Server.csproj`, `ProtocolSmoke`, `RuntimeSmoke`,
      `WorldServerSmoke`, `CompatSmoke.ps1`, and `git diff --check`): 0 errors, 0 warnings, all pass.
    - `dotnet run --project Server/SailwindCoop.Server.csproj -c Release -- --smoke-boot`: exits 0 cleanly.
-   - `СОСТОЯНИЕ.md` is up to date: the status table, what was and was not verified in game, open tasks.
+   - The locally maintained status notes are up to date: the status table, what was and was not verified in game, open tasks.
 
 2. **Choose the number.** Thunderstore accepts only `Major.Minor.Patch` (no letters, no suffix), and
    the number is the same in both editions. The handshake does not compare the mod
@@ -38,7 +38,7 @@ host and join, the main settings, troubleshooting. Gameplay detail goes to `MULT
    - `MULTIPLAYER_GUIDE.md` — the "current build (X.Y.Z) uses protocol N" line and the overlay
      title example;
    - `CLAUDE.md`, `DESIGN.md`, `docs/README.md`, and `docs/RUNTIME_REFERENCE.md` — their current-version/protocol lines;
-   - `СОСТОЯНИЕ.md` — the header line and the release section.
+   - Local status notes — the header line and the release section.
    Then run `pwsh Tools/verify-all.ps1`.
 
 4. **Build the archives.** `pwsh Tools/pack.ps1 -Edition All` writes

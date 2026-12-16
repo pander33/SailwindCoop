@@ -1,73 +1,73 @@
-# 07. Кластеризация пузырей, пропускная способность и граничные случаи
+# 07. Bubble clustering, bandwidth, and edge cases
 
-[Карта проекта](README.md) · [Сессия и протокол](01-SESSION.md) · [Мир и пузыри](02-WORLD-AND-VESSELS.md) · [Дорожная карта](08-IMPLEMENTATION-ROADMAP.md)
+[Project map](README.md) · [Session and protocol](01-SESSION.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Roadmap](08-IMPLEMENTATION-ROADMAP.md)
 
-## Алгоритм кластеризации `WorldServer` (Spatial Hash + Union-Find, 4 Гц)
+## `WorldServer` clustering algorithm (spatial hash + union-find, 4 Hz)
 
-Раз в `250 мс` (4 Гц) `.NET`-сервер пересчитывает активные пузыри симуляции поверх всех не-припаркованных объектов (игроков и активных/будимых судов) в `real-space`:
+Every `250 ms` (4 Hz), the `.NET` server recalculates active simulation bubbles in `real-space` for all non-parked entities (players and active or waking vessels):
 
-1. **Пространственная хеш-сетка (`CellSize = 2000 м`):** для каждого активного объекта вычисляется ячейка `(floor(x / 2000), floor(z / 2000))`. Соседние пары ищутся только в квадрате `3×3` ячеек за `O(N)`. Клетки сетки служат **только ускорителем поиска**, а не физическими границами.
-2. **Рёбра графа и гистерезис Union-Find:** два судна (или судно и одинокий плывущий игрок) $u, v$ объединяются в одну компоненту связности (`BubbleId`), если выполнено **хотя бы одно** условие:
-   - **Жёсткое ребро зависимости (`HardDependencyEdge`, не рвётся по дистанции):**
-     1. Игрок находится на палубе судна (`Player.BoatIndex == V`);
-     2. Между судами натянут швартовый или буксирный конец (`MooringLink(V1, V2)`) или зацеп абордажного крюка;
-     3. Активная динамическая аренда связи стороннего мода `ModBubbleLinkLease` (`BubbleControlEnvelope` `254` с подтипами `100` `VesselLinkLease` / `101` `VesselLinkRelease`, TTL `1..30 с`, лимит `16` активных аренд на пира `MaxLeasesPerPeer` с автоочисткой при истечении или дисконнекте);
-     4. Между игроками на разных лодках идёт передача предмета или летящий брошенный предмет в активном окне (`HostMovingUntil` / перехват);
-     5. Идёт незавершённый `VesselHandover` для одного из этих судов;
-     6. Два корабля привязаны к одному и тому же активному заказу сухого дока или пирсу в момент операции.
-   - **Пространственное сближение:**
-     - Если $u$ и $v$ сейчас **в разных пузырях**, они объединяются при дистанции
-       $$d(u, v) \le R_{\text{merge}} = \operatorname{clamp}\big(900 + v_{\text{closing}} \cdot 4.0,\; 900,\; 1100\big)\text{ м}$$
-       где $v_{\text{closing}} \ge 0$ — текущая скорость сближения (м/с).
-     - Если $u$ и $v$ уже **в одном пузыре**, ребро сохраняется, пока $d(u, v) \le R_{\text{split}} = 1350\text{ м}$ **или** не истекла выдержка `T_split_hold = 10 с` непрерывного пребывания дальше `1350 м` без жёстких рёбер.
-3. **Независимые кольца видимости (отдельно от Union-Find):**
-   - `2400 м` (выход `2800 м`) → `BubblePrewarm` (подготовка корпуса на будущем лидере + сведение фаз `CrestWaterSync` на будущем ведомом);
-   - `6500 м` (выход `7500 м`) → `FarBoatState` (`2 Гц`, `FarBoatIntervalSec = 0.5f` — дальний силуэт на горизонте).
-4. **Парковка пустых компонент (`Parked`):** если в компоненте связности осталось `0` подключённых игроков и ни один игрок не находится в кольце `Prewarm` (`<= 2400 м`), компонент сохраняет последний `BubbleCheckpoint` и переходит в состояние `Parked` в БД сервера (0 расхода CPU/сети).
+1. **Spatial hash grid (`CellSize = 2000 m`):** The server assigns each active entity to cell `(floor(x / 2000), floor(z / 2000))`. It searches for neighboring pairs only within a `3×3` block of cells in `O(N)` time. Grid cells **only speed up the search**. They are not physical boundaries.
+2. **Graph edges and union-find hysteresis:** Two vessels (or a vessel and a lone swimmer) $u, v$ belong to the same connected component (`BubbleId`) if **at least one** of these conditions holds:
+   - **Hard dependency (`HardDependencyEdge`, independent of distance):**
+     1. A player is on the vessel's deck (`Player.BoatIndex == V`).
+     2. A mooring or tow line (`MooringLink(V1, V2)`) or a grappling hook connects the vessels.
+     3. A third-party mod holds an active dynamic link lease, `ModBubbleLinkLease` (`BubbleControlEnvelope` `254`, subtypes `100` `VesselLinkLease` / `101` `VesselLinkRelease`, TTL `1..30 s`). Each peer can hold up to `16` active leases (`MaxLeasesPerPeer`). The server clears leases on expiry or disconnect.
+     4. Players on different boats are handing over an item, or a thrown item is still in flight within the active window (`HostMovingUntil` / interception).
+     5. A `VesselHandover` is pending for either vessel.
+     6. Both vessels are tied to the same active dry dock order or the same pier during an operation.
+   - **Spatial proximity:**
+     - If $u$ and $v$ are **in different bubbles**, they merge at the following distance:
+       $$d(u, v) \le R_{\text{merge}} = \operatorname{clamp}\big(900 + v_{\text{closing}} \cdot 4.0,\; 900,\; 1100\big)\text{ m}$$
+       where $v_{\text{closing}} \ge 0$ is their current closing speed (m/s).
+     - If $u$ and $v$ are **in the same bubble**, the edge persists while $d(u, v) \le R_{\text{split}} = 1350\text{ m}$ **or** until they have spent `T_split_hold = 10 s` continuously beyond `1350 m` with no hard dependencies.
+3. **Independent visibility rings (separate from union-find):**
+   - `2400 m` (exit at `2800 m`) → `BubblePrewarm` (prepare the hull on the prospective leader and align `CrestWaterSync` phases on the prospective follower).
+   - `6500 m` (exit at `7500 m`) → `FarBoatState` (`2 Hz`, `FarBoatIntervalSec = 0.5f`, a distant silhouette on the horizon).
+4. **Parking empty components (`Parked`):** If a connected component has `0` connected players and no player is in its `Prewarm` ring (`<= 2400 m`), the server saves its last `BubbleCheckpoint` and marks it `Parked` in the database (no CPU or network usage).
 
-## Количественный выбор лидера пузыря (`Leader Election`)
+## Bubble leader scoring (`Leader Election`)
 
-При создании, слиянии или потере лидера сервер выбирает единственного `BubbleLeader` среди всех готовых (`Playing`) игроков внутри компоненты $B$ по максимуму оценочной функции:
+When a bubble forms, bubbles merge, or a bubble loses its leader, the server selects a single `BubbleLeader` from all ready (`Playing`) players in component $B$. The highest score wins:
 
 $$\text{Score}(p) = -\text{RttP95}_{\text{ms}}(p) - 4.0 \cdot \text{Jitter}_{\text{ms}}(p) - 200.0 \cdot \text{LossRate}(p) + \text{StickyBonus}(p) + \text{VesselAffinity}(p)$$
 
-- $\text{StickyBonus}(p) = +50.0$, если $p$ уже является действующим лидером большей части судов этого пузыря (или единственным лидером до слияния) — предотвращает лишние перебросы владения из-за флуктуаций пинга на 5–10 мс;
-- $\text{VesselAffinity}(p) = +25.0 \cdot (\text{число судов экипажа } p \text{ внутри } B)$ — при равной связи приоритет получает капитан, чей корабль уже в пузыре;
-- Клиенты, проходящие экран загрузки, телепорт или отмеченные флагом `DegradedHost` (низкий FPS / потеря связи), получают временный штраф `-1000` и не назначаются лидерами, если есть здоровая альтернатива.
+- $\text{StickyBonus}(p) = +50.0$ if $p$ already leads most of the vessels in this bubble (or was the sole leader before a merge). This prevents unnecessary handovers when ping fluctuates by 5–10 ms.
+- $\text{VesselAffinity}(p) = +25.0 \cdot (\text{number of vessels belonging to the crew of } p \text{ in } B)$. With equal connection quality, a captain whose vessel is already in the bubble takes priority.
+- Clients that are loading, teleporting, or flagged `DegradedHost` (low FPS or lost connectivity) receive a temporary `-1000` penalty. The server does not select them if a healthy alternative exists.
 
-## Профиль сетевого трафика и доказательство масштабирования `O(N)`
+## Network traffic and `O(N)` scaling
 
-При 4–10 игроках по всему миру оценка входящего/исходящего трафика на одного клиента и на сервер:
+Estimated inbound and outbound traffic per client and server for 4–10 players worldwide:
 
-| Сценарий | Что получает клиент | Оценка трафика (клиент ↓ / ↑) | Масштабирование сервера при росте числа далёких экипажей $K$ |
+| Scenario | What the client receives | Estimated traffic (client ↓ / ↑) | Server scaling as the number of distant crews $K$ grows |
 |---|---|---|---|
-| **Одинокий капитан в архипелаге (`1` пузырь из `1` игрока)** | Только свои WAL-квитанции и редкий `StormState`/ростер | `~1–2 КБ/с` ↓ (квитанции/часы), `~3–5 КБ/с` ↑ (`BubbleCheckpoint` раз в `1,5 с` + поза `PlayerState` для индекса) | Линейно $O(K)$, без перекрёстной пересылки между пузырями |
-| **Экипаж из `3` человек на одном судне (`1` пузырь)** | Поток пузыря (`BoatState` 30 Гц, `ControlState`, `PlayerState`, `ItemState`, голос рядом) | `~18–35 КБ/с` на участника (с голосом до ~65 КБ/с во время речи) | `WorldServer` пересылает только внутри `BubbleId` (`O(размер_пузыря)`) |
-| **Встреча 2 лодок на горизонте (`2,5..6,5 км`)** | Дополнительно 1–2 Гц `FarBoatState` (~60 байт) + на подходе `< 2,4 км` разовая передача `WavePhases` (~1,5 КБ) и манифеста | `+0,1 КБ/с` в кольце горизонта; кратковременный пик `~15 КБ` в `Prewarm` | Ноль потоков `ItemState`, `VoiceData` и `PlayerState` между пузырями |
-| **Слитый пузырь `2` лодки / `4` игрока (`< 900 м`)** | Полноценный пузырь по 2 судам и 4 аватарам | `~30–55 КБ/с` (активно движущиеся тела, покоящиеся предметы подавлены) | Остальные $K-2$ удалённых экипажей по всему миру **получают 0 байт** этой встречи |
+| **Solo captain in an archipelago (`1` bubble, `1` player)** | Only the captain's WAL receipts and occasional `StormState`/roster updates | `~1–2 KB/s` ↓ (receipts/clock), `~3–5 KB/s` ↑ (`BubbleCheckpoint` every `1.5 s` + `PlayerState` pose for the index) | Linear $O(K)$, no cross-bubble forwarding |
+| **Crew of `3` on one vessel (`1` bubble)** | Bubble stream (`BoatState` at 30 Hz, `ControlState`, `PlayerState`, `ItemState`, proximity voice) | `~18–35 KB/s` per member (up to ~65 KB/s while speaking) | `WorldServer` forwards only within the same `BubbleId` (`O(bubble_size)`) |
+| **Two boats meet on the horizon (`2.5..6.5 km`)** | Additional `FarBoatState` at 1–2 Hz (~60 bytes), plus a one-time transfer of `WavePhases` (~1.5 KB) and the manifest on approach at `< 2.4 km` | `+0.1 KB/s` in the horizon ring; brief `~15 KB` spike during `Prewarm` | No `ItemState`, `VoiceData`, or `PlayerState` streams between bubbles |
+| **Merged bubble with `2` boats and `4` players (`< 900 m`)** | Full bubble updates for 2 vessels and 4 avatars | `~30–55 KB/s` (actively moving bodies, updates for stationary items suppressed) | The other $K-2$ distant crews worldwide **receive 0 bytes** from this encounter |
 
-## Разрешение 12 критических граничных случаев
+## Handling 12 critical edge cases
 
-| # | Граничный случай | Детерминированное решение в протоколе |
+| # | Edge case | Deterministic protocol behavior |
 |---|---|---|
-| 1 | **Тройное цепное слияние (`A` ↔ `B` ↔ `C` выстроены по 700 м)** | Union-Find транзитивно объединяет `A`, `B`, `C` в один `BubbleId` под одного `BubbleLeader`, потому что `A–B` и `B–C` связаны по 700 м (до `A–C` 1400 м, но для каждой пары сближения есть общая физика контакта). Если `C` отходит от `B` > `1350 м` на `10 с`, отделяется только `C` |
-| 2 | **Игрок упал за борт или плавает при расхождении лодок (`> 1350 м`)** | Плавающий персонаж — самостоятельный узел в пространственном графе сервера. Пока он в пределах `1350 м` от лодки, она остаётся в его пузыре; если корабль без экипажа уплыл за `1350 м` на `10 с`, корабль уходит в `Parked` (или к ближайшему другому игроку), а пловец симулируется в собственном локальном пузыре до возврата/телепорта/спасения |
-| 3 | **Брошенный ящик в полёте в момент разделения пузырей** | Активно движущийся предмет (`HostMovingUntil`) ставит временное ребро зависимости между автором броска и целевой палубой, откладывая `BubbleSplit` до приземления и успокоения ящика (или истечения 5 с), после чего он фиксируется на итоговой опоре |
-| 4 | **Один из игроков на встрече уплыл, оставив пустую лодку у пирса** | Пока лодка ближе `1350 м` — она остаётся в активном пузыре; как только единственный игрок уходит дальше `1350 м` (+10 с), пустая лодка сохраняет финальный `BubbleCheckpoint` (со швартовами к пирсу `DockId`) и переводится на сервере в `Parked` |
-| 5 | **Двое одновременно покупают один и тот же корабль / товар на полке** | Оба запроса `ToWorldServer` попадают в однопоточный доменный диспетчер и WAL-очередь; первый побеждает по приходу и получает `OperationReceipt(Ok)` с правом на `VesselId`/`ItemId`, второй немедленно получает `OperationReceipt(RejectedAlreadyOwned)` без списания валюты |
-| 6 | **Два судна в одном пузыре в порту, и одно заказывает `Refit` на верфи** | Предпросмотр у заказчика локальный (`GameState.currentShipyard` не перехватывается для остальных). При подтверждении `WorldServer` фиксирует новую схему с `Generation + 1` и рассылает `RefitState` — перестраивается **только** этот `BoatIndex`, а второе судно пузыря продолжает штатную физику |
-| 7 | **Новый игрок входит прямо на палубу движущегося на полном ходу корабля** | Пока клиент 5 секунд загружает `template.save`, сервер копит дельты и обновляет целевую опору. По `ClientBootstrapReady` `SpawnGrant` отдаёт уже актуальные `BubbleId`, `BubbleEpoch`, `VesselId` и `deckLocalPose`; `BoatSync.EngageSlave` сразу переносит корпус на реальную позу и ставит игрока на палубу с `Physics.SyncTransforms()` до снятия кинематического щита и экрана загрузки |
-| 8 | **Внезапный вылет `BubbleLeader` (`Alt+F4`) посреди шторма рядом с другим судном** | Как только таймаут пира (или TCP/UDP обрыв) срабатывает на сервере (или истекает `1500 мс` без ответа), сервер синтезирует `VesselHandoverSnapshot` из последнего `BubbleCheckpoint` (`<= 1,5 с` назад), поднимает `BubbleEpoch` и шлёт `BubbleAssign` выжившему клиенту (`Leader Failover`). Суда и ящики продолжают движение без перезагрузки сцены |
-| 9 | **Разные смещения `FloatingOriginManager.outCurrentOffset` при сближении на воде** | `BubblePrewarm` (управляемый на сервере `PeerPrewarmState` с отслеживанием `WaveHasCycle`/`WavePhaseCount` и изоляцией припаркованных судов `TargetLeaderNetId = 0, CurrentTime = -1f`) и `WavePhases` несут `(LeaderOriginStepsX, LeaderOriginStepsZ)`. Ведомый в `CrestPhaseSlewer` пересчитывает фазы по точной формуле $\varphi_i^{(A)} + \mathbf{k}_i \cdot (\mathbf{o}_A - \mathbf{o}_B)$ и плавно подтягивает их (`0.35 рад/с`), а `CrestWaterSync` ведёт часы океана строго вперёд (`keepMonotonicProvider`), устраняя расхождение гребней на границе ячеек `shiftDistance` |
-| 10 | **Один экипаж спит в таверне, другой плывёт через шторм** | По умолчанию сон личный (`×4` бодрости без перемотки часов мира), поэтому штурман в другом архипелаге не получает ускорения ветра/времени |
-| 11 | **Телепорт F8 к своей `Parked`-лодке за 150 км** | Клиент посылает запрос телепорта на `WorldServer`; сервер переносит `PlayerId` в целевую точку, пробуждает `Parked`-судно, создаёт новый пузырь с игроком в роли `BubbleLeader`, выдаёт снимок судна и груза; локальный `OriginCatchUp` сдвигает `(0,0,0)` под игрока без блокировки остальных игроков |
-| 12 | **Миграция мира между `PeerHost` (Steam) и `Dedicated` (VPS)** | Так как `EmbeddedWorldServer` и `SailwindCoop.Server` используют один и тот же каталог `world/` и формат DTO+WAL, владелец мира может скопировать папку `world/` (или нажать экспорт в F8) и запустить постоянный 24/7 сервер ровно с того же состояния, кошельков и кораблей — или перенести обратно |
+| 1 | **Three-way chain merge (`A` ↔ `B` ↔ `C` in a line, 700 m apart)** | Union-find transitively merges `A`, `B`, and `C` into one `BubbleId` under one `BubbleLeader`. The `A–B` and `B–C` pairs are each 700 m apart and share contact physics even though `A–C` spans 1400 m. If `C` moves > `1350 m` away from `B` for `10 s`, only `C` splits off. |
+| 2 | **A player falls overboard or is swimming as boats separate (`> 1350 m`)** | A swimmer is a separate node in the server's spatial graph. A boat within `1350 m` stays in the swimmer's bubble. If an uncrewed boat drifts beyond `1350 m` for `10 s`, it becomes `Parked` (or joins the nearest other player). The swimmer's own local bubble runs the simulation until the swimmer returns, teleports, or is rescued. |
+| 3 | **A thrown crate is in flight when bubbles split** | A moving item (`HostMovingUntil`) creates a temporary dependency between the thrower and the target deck. This delays `BubbleSplit` until the crate lands and settles (or 5 s elapse), then anchors the crate to its final support. |
+| 4 | **A player leaves an encounter, leaving an empty boat at the pier** | The boat remains in the active bubble while within `1350 m`. Once the only player stays beyond `1350 m` for 10 s, the server saves the empty boat's final `BubbleCheckpoint` (including moorings to pier `DockId`) and marks it `Parked`. |
+| 5 | **Two players buy the same vessel or shelf item simultaneously** | Both `ToWorldServer` requests enter the single-threaded domain dispatcher and WAL queue. The first to arrive receives `OperationReceipt(Ok)` and ownership of the `VesselId`/`ItemId`. The second immediately receives `OperationReceipt(RejectedAlreadyOwned)` without being charged. |
+| 6 | **Two vessels share a bubble in port and one orders a shipyard `Refit`** | Only the customer sees the preview (`GameState.currentShipyard` is not intercepted for others). On confirmation, `WorldServer` commits the new layout with `Generation + 1` and broadcasts `RefitState`. **Only** that `BoatIndex` is rebuilt. Physics continues as usual for the other vessel. |
+| 7 | **A new player joins directly on the deck of a vessel at full speed** | While the client spends 5 seconds loading `template.save`, the server buffers deltas and updates the target support. On `ClientBootstrapReady`, `SpawnGrant` supplies the current `BubbleId`, `BubbleEpoch`, `VesselId`, and `deckLocalPose`. `BoatSync.EngageSlave` immediately moves the hull to its actual pose and places the player on deck using `Physics.SyncTransforms()` before removing the kinematic shield and loading screen. |
+| 8 | **The `BubbleLeader` suddenly quits (`Alt+F4`) during a storm near another vessel** | When the server detects a peer timeout, a TCP/UDP disconnect, or `1500 ms` without a response, it builds a `VesselHandoverSnapshot` from the last `BubbleCheckpoint` (`<= 1.5 s` old), increments `BubbleEpoch`, and sends `BubbleAssign` to the remaining client (`Leader Failover`). Vessels and crates keep moving without a scene reload. |
+| 9 | **Different `FloatingOriginManager.outCurrentOffset` values as vessels approach at sea** | `BubblePrewarm` and `WavePhases` carry `(LeaderOriginStepsX, LeaderOriginStepsZ)`. The server manages prewarming through `PeerPrewarmState`, tracking `WaveHasCycle`/`WavePhaseCount` and isolating parked vessels with `TargetLeaderNetId = 0, CurrentTime = -1f`. On the follower, `CrestPhaseSlewer` recalculates phases using $\varphi_i^{(A)} + \mathbf{k}_i \cdot (\mathbf{o}_A - \mathbf{o}_B)$ and gradually aligns them at `0.35 rad/s`. `CrestWaterSync` keeps the ocean clock moving strictly forward (`keepMonotonicProvider`), preventing wave crests from diverging at `shiftDistance` cell boundaries. |
+| 10 | **One crew sleeps in a tavern while another sails through a storm** | By default, sleep affects only the sleeper (`×4` energy recovery without advancing the world clock). Neither wind nor time speeds up for the navigator in another archipelago. |
+| 11 | **A player uses F8 to teleport to their `Parked` boat 150 km away** | The client requests a teleport from `WorldServer`. The server moves `PlayerId` to the destination, wakes the `Parked` vessel, creates a new bubble with the player as `BubbleLeader`, and sends a vessel and cargo snapshot. Local `OriginCatchUp` shifts `(0,0,0)` beneath the player without blocking anyone else. |
+| 12 | **World migration between `PeerHost` (Steam) and `Dedicated` (VPS)** | `EmbeddedWorldServer` and `SailwindCoop.Server` share the same `world/` directory layout and DTO+WAL format. The owner can copy the `world/` folder (or use the F8 export option) to run a persistent 24/7 server with exactly the same world state, wallets, and vessels, or migrate back. |
 
-## Сводная матрица приёмки изоляции и встреч
+## Acceptance matrix for isolation and encounters
 
-| Тест | Ожидаемый факт в логах и `NetTrafficStats` |
+| Test | Expected evidence in logs and `NetTrafficStats` |
 |---|---|
-| **Изоляция трафика (2 архипелага)** | За 60 с активного маневрирования, швартовки и голосового разговора в пузыре A клиент B получает ровно `0` пакетов `BoatState`, `ControlState`, `PlayerState`, `ItemState`, `PlayerSound`, `VoiceData` |
-| **Сближение `6500 -> 2400 -> 900 м`** | В `2400..900 м` расхождение проб воды `CrestWaterSync.ProbeHeight` между будущим лидером и будущим ведомым стремится к `< 2 см` к точке `900 м`; при переключении `isKinematic` скачок высоты корпуса `<= 5 см` |
-| **Контакт, передача ящика и расхождение `> 1350 м`** | Столкновение бортов даёт согласованный импульс; ящик с сохранённым `ItemId` меняет `CanonicalPlacement` ровно 1 раз; спустя `10 с` после выхода за `1350 м` оба капитана снова в `SimulatesLocally == true` с сохранённой скоростью хода |
-| **Выход лидера при встрече** | Выключение процесса `BubbleLeader` переводит оставшееся судно под локальную физику второго клиента за `<= 1,5 с` (на локальной сети/VPS без потери лодок и груза) |
+| **Traffic isolation (2 archipelagos)** | During 60 s of active maneuvering, mooring, and voice chat in bubble A, client B receives exactly `0` `BoatState`, `ControlState`, `PlayerState`, `ItemState`, `PlayerSound`, or `VoiceData` packets from A. |
+| **Approach (`6500 -> 2400 -> 900 m`)** | Over `2400..900 m`, the difference between `CrestWaterSync.ProbeHeight` water samples on the prospective leader and follower falls to `< 2 cm` by `900 m`. Switching `isKinematic` causes a hull height jump of `<= 5 cm`. |
+| **Contact, crate transfer, and separation (`> 1350 m`)** | Both sides register consistent hull collision impulses. The crate retains its `ItemId` and changes `CanonicalPlacement` exactly once. After `10 s` beyond `1350 m`, both captains return to `SimulatesLocally == true` with vessel speed preserved. |
+| **Leader exits during an encounter** | Terminating the `BubbleLeader` process transfers the remaining vessel to the second client's local physics in `<= 1.5 s` (LAN/VPS, no loss of boats or cargo). |

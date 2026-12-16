@@ -6,8 +6,8 @@ the players' `Major.Minor` game release line before the host sends the world; ho
 and `JoinWorldManifest` (which rejects `PrefabsDirectory` drift when both peers run identical mod sets). Note
 that format/slot checks catch save and item differences rather than gameplay code or physics rule changes between
 hotfix patches.
-Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
-Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).
+For the project overview, see the [repository README](../README.md).
+The locally maintained status notes record verification results and the only active task list.
 Protocol numbers within subsystem descriptions identify when a feature was introduced.
 Paths inside code spans are relative to the repository root.
 Dedicated WorldServer & Bubble Authority architecture specs are in [Dedicated multiplayer](dedicated/README.md) and summarized in [WorldServer, dedicated mode, and Bubble Authority](#worldserver-dedicated-mode-and-bubble-authority).
@@ -406,12 +406,12 @@ Domain notes:
   its streamed fleet on ownership changes, even when the last owned boat is removed.
   The client's Kicia altar trigger also refuses financed cargo before effects and EO's direct
   `Loans.Sacrifice` path; the host's trigger remains authoritative.
-  `pwsh Tools/CompatSmoke.ps1` checks production logic with stub game/transport (see current results in СОСТОЯНИЕ.md §3);
+  `pwsh Tools/CompatSmoke.ps1` checks production logic with stub game/transport (see §3 of the local status notes for current results);
   R6/R7 capture the shelf before EO's shop prefix and relay a sale only after the offered item's
   destruction completes. R8 runs EO's `Bottomry.BoughtBack` on the host when it applies a guest
   purchase. R9 records the shop debit before later UI work, and R10 holds a sale against the
   pending authoring request until the host id arrives. Unity/EO acceptance remains open in
-  `СОСТОЯНИЕ.md` §4 item 31.
+  §4, item 31 of the local status notes.
   EO 1.2.0 (protocol 107): trade offices are the host's. A client skips `Office.Midnight` and
   `OfficeFleet.Trade` and refuses converting, upgrades, treasury moves, wages, crew, the fleet and
   moving or restyling a clerk; `OfficeStateSync` sends the host's `OfficeState` (every int/float/
@@ -436,7 +436,7 @@ Domain notes:
   relays guest interactions through the host. Postal Expansion matches the host's mod version,
   shares all three offer tabs and preserves special mail metadata in the journal. Letter drop-offs
   use the game's trigger on the guest and the mod's delivery hours on the host. Their gold and
-  signed reputation changes enter the normal co-op rewards path. See `СОСТОЯНИЕ.md` for acceptance status.
+  signed reputation changes enter the normal co-op rewards path. See the local status notes for acceptance status.
 - **Co-op mod corrections (protocol 110):** each sail keeps unreported and in-flight repairs
   separately from the clamped preview. The host acknowledges each accepted batch with current
   damage and handles full mends explicitly. Guests pay with their own wallet when balances
@@ -835,6 +835,6 @@ The dedicated panel reads and previews vessel operations through file RPC v1 und
   `Tools/WorldServerSmoke/WorldServerSmoke.csproj` (`.NET 10`) tests zero-Unity assembly hygiene, secp256k1 identity/banlist, WAL crash-tail recovery, checkpoint fallback, 900/1350 m clustering, 1500 ms handover failover, 50-thread economy contention, live UDP 3-client isolation, template cache bypass, security gates, gameplay parity, FarBoat/Dice/reconnect hardening, compat sidecars/pinning/LAN beacon, 64-bit Protocol 133 Radio/CustomPaintings pinning & image transfer, Cycle 1 hardening/unicast/failover, Valheim/Minecraft world lifecycle, Cycle 2 audit hardening, `.NET 10` panel telemetry/pruning, `BubbleControlEnvelope` `0x5201` / monotonic `CurrentLogicMs()` / `ServerDiceEngine` / `EmitPrewarmNotifications` / `SeaLife` bubble-merge regressions, `SailwindCoop.ModApi` handshake/SMC3/store/router/`ServerPluginLoader` tests, `world.lock` `FileShare.Read`, and Full-edition dedicated mod discovery/live UDP chunk download/`reload-mods` (`55` tests). `Tools/RuntimeSmoke` includes Cecil and unit checks across bootstrap synthesis, bubble tick ordering, `FarBoatRenderer`, `MooringSync`, `ItemSync`, `CoopBehaviour`, `DedicatedModCapabilities`, `ModCapabilityMap`, `HostBookmarks` `v2`, `HasValidWorldCheckpoint`, `SessionGateway` `CanSendUnreliable`/`IsReceivingUnreliable` guards, `main` avatar animation/voice/stream-policy/bilge-water/fast-reconnect regressions, smoothness/visual-sync wiring, `ModApi` smoke tests, and LAN/Steam/universal join hardening (`302` tests). `Server/SailwindCoop.Server.csproj --smoke-boot` verifies headless UDP startup, tick loop, `logs/server.status.json` output, and clean `DrainAndSave()` shutdown.
 
 **Verification.** Smoke checks (2026-12-11, `Protocol 139`, `16a89b7`) passed for Debug, Full, Thunderstore, DevConsole, Server, and WorldMap with zero errors and warnings. The Thunderstore string scan found zero matches. ProtocolSmoke covered 176 message types, 284 populated round-trips, and 46,498 truncated packets. RuntimeSmoke passed 302/302, WorldServerSmoke 58/58, and CompatSmoke 65/65. The Linux x64 package passed `--smoke-boot` from an extracted archive in Ubuntu under WSL and saved a checkpoint. The .NET Framework and .NET 10 smoke checks
-do not replace in-game Unity Mono acceptance in `СОСТОЯНИЕ.md` §3/§6. Every game acceptance is recorded in
-`СОСТОЯНИЕ.md` §3, with the list of what has not been verified in game — check it before claiming
+do not replace in-game Unity Mono acceptance (§3 and §6 of the local status notes). Section 3 records
+each in-game acceptance result and lists what remains unverified. Check it before claiming
 a subsystem works.
