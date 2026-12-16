@@ -616,44 +616,8 @@ namespace SailwindCoop.Sync
                 : "";
         }
 
-        internal static byte[] StampLiveSessionToken(byte[] saveBytes, Guid liveSessionGuid,
-            bool requirePrivateLedgerStrip = false)
-        {
-            if (saveBytes == null || saveBytes.Length == 0 || liveSessionGuid == Guid.Empty) return saveBytes;
-            try
-            {
-                var formatter = new BinaryFormatter();
-                SaveContainer container;
-                using (var input = new MemoryStream(saveBytes))
-                    container = formatter.Deserialize(input) as SaveContainer;
-                if (container == null)
-                {
-                    if (requirePrivateLedgerStrip) throw new InvalidDataException("Invalid guest snapshot container.");
-                    return saveBytes;
-                }
-
-                string expected = liveSessionGuid.ToString("N");
-                bool removed = ClassicEconomyReputation.StripFromGuestSnapshot(container.modData);
-                if (!removed && container.modData != null &&
-                    container.modData.TryGetValue(LiveHostSessionModKey, out string existing) &&
-                    string.Equals(existing, expected, StringComparison.Ordinal))
-                    return saveBytes;
-
-                if (container.modData == null) container.modData = new Dictionary<string, string>();
-                container.modData[LiveHostSessionModKey] = expected;
-                using (var output = new MemoryStream(saveBytes.Length + 128))
-                {
-                    formatter.Serialize(output, container);
-                    return output.ToArray();
-                }
-            }
-            catch (Exception e)
-            {
-                if (requirePrivateLedgerStrip) throw;
-                Plugin.Logger?.LogWarning("[SaveTransfer] Failed to stamp live host session token: " + e.Message);
-                return saveBytes;
-            }
-        }
+        internal static byte[] StampLiveSessionToken(byte[] saveBytes, Guid liveSessionGuid) =>
+            ClassicGuestSnapshot.Sanitize(saveBytes, LiveHostSessionModKey, liveSessionGuid);
 
         private void VerifyAndApplyHostSave(byte[] bytes)
         {

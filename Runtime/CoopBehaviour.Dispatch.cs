@@ -747,13 +747,11 @@ namespace SailwindCoop.Runtime
 
             // Compress off the main thread BEFORE freezing the world for other connected players.
             _streamingSaveDeadline = Time.realtimeSinceStartup + StreamSaveTimeoutSec;
-            bool privateLedger = ClassicEconomyReputation.HasPrivateEntries(GameState.modData);
             byte[] cleaned = null;
             var packTask = System.Threading.Tasks.Task.Run(() =>
             {
-                byte[] stamped = SaveTransferSync.StampLiveSessionToken(bytes, liveSessionGuid, privateLedger);
-                cleaned = stamped;
-                return new System.Collections.Generic.KeyValuePair<byte[], byte[]>(stamped, SaveCompression.Pack(stamped));
+                cleaned = SaveTransferSync.StampLiveSessionToken(bytes, liveSessionGuid);
+                return SaveCompression.Pack(cleaned);
             });
             while (!packTask.IsCompleted)
             {
@@ -771,18 +769,13 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
             if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
-            byte[] packed = null;
-            if (packTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion)
-            {
-                bytes = packTask.Result.Key;
-                packed = packTask.Result.Value;
-            }
+            byte[] packed = packTask.Status == System.Threading.Tasks.TaskStatus.RanToCompletion ? packTask.Result : null;
 
             bool held = false;
             try
             {
-                if (privateLedger)
-                    bytes = cleaned ?? throw new System.InvalidOperationException("Could not remove private host reputation from the guest snapshot.");
+                if (cleaned == null)
+                    throw new System.InvalidOperationException("Could not prepare a safe guest snapshot.");
                 // The snapshot is ready and about to go out — freeze now so items/anchor/moorings/waves
                 // still match it by the time the client is standing in the world.
                 if (Plugin.Cfg.PauseHostOnJoin.Value && GameState.playing)
@@ -791,7 +784,9 @@ namespace SailwindCoop.Runtime
                     held = true;
                 }
 
-                SaveTransfer.SendSaveTo(peer, netId, bytes, packed, worldCompatibility);
+                // Compression can fail independently of parsing: send the already sanitized
+                // bytes uncompressed, never the original disk payload.
+                SaveTransfer.SendSaveTo(peer, netId, cleaned, packed, worldCompatibility);
             }
             catch (System.Exception e)
             {

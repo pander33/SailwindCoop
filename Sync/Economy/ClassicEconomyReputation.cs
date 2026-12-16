@@ -17,14 +17,6 @@ namespace SailwindCoop.Sync
 
         internal void Clear() => _lanPoints.Clear();
 
-        internal static bool HasPrivateEntries(Dictionary<string, string> save)
-        {
-            if (save == null) return false;
-            foreach (string key in save.Keys)
-                if (key.StartsWith(Prefix, StringComparison.Ordinal)) return true;
-            return false;
-        }
-
         internal static bool StripFromGuestSnapshot(Dictionary<string, string> save)
         {
             if (save == null) return false;

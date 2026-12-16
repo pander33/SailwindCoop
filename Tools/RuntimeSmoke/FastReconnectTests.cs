@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Formatters.Binary;
+using SailwindCoop.Sync;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using SailwindCoop.Net;
@@ -97,9 +100,60 @@ internal static class FastReconnectTests
                 true, false, false, false, true, false, false, false, 5.0, recovering: true), "recovering allowed");
         });
 
+        test("Classic guest snapshots redact private reputation from disk bytes before transfer", VerifyClassicGuestSnapshot);
         test("fast in-place reconnect host, fallback, handshake, and reconciliation paths are wired", VerifyFastReconnectWiring);
         test("WorldPortCatalog resolves 32 ports, ships/houses, 50% sell refund, and compass LocationHint",
             () => VerifyWorldPortCatalog(findRepoRoot(), resolveGameRootDir(findRepoRoot())));
+    }
+
+    private static void VerifyClassicGuestSnapshot()
+    {
+        const string key = "SailwindCoop.LiveHostSession";
+        const string privateKey = "SailwindCoop.EO.FeeReputation.Steam.76561234567890123";
+        var token = Guid.NewGuid();
+        byte[] Serialize(object value)
+        {
+            using (var stream = new MemoryStream())
+            {
+                new BinaryFormatter().Serialize(stream, value);
+                return stream.ToArray();
+            }
+        }
+        SaveContainer Read(byte[] data)
+        {
+            using (var stream = new MemoryStream(data))
+                return (SaveContainer)new BinaryFormatter().Deserialize(stream);
+        }
+        var disk = (SaveContainer)FormatterServices.GetUninitializedObject(typeof(SaveContainer));
+        disk.modData = new Dictionary<string, string>
+        {
+            [privateKey] = "30,40,50,100",
+            [key] = token.ToString("N"),
+            ["test.ordinary"] = "untouched",
+        };
+        byte[] original = Serialize(disk);
+        foreach (var active in new[] { Guid.Empty, token })
+        {
+            var clean = Read(ClassicGuestSnapshot.Sanitize(original, key, active));
+            Assert(!clean.modData.ContainsKey(privateKey) && clean.modData["test.ordinary"] == "untouched",
+                "actual disk ledger must be stripped even with no token or a matching token");
+            Assert(clean.modData.ContainsKey(key) == (active != Guid.Empty), "resume token presence mismatch");
+        }
+        Assert(Read(original).modData.ContainsKey(privateKey), "source disk bytes were modified");
+        disk.modData = null;
+        byte[] legacy = Serialize(disk);
+        Assert(ReferenceEquals(legacy, ClassicGuestSnapshot.Sanitize(legacy, key, Guid.Empty)),
+            "valid clean legacy snapshot can be forwarded unchanged only after successful parsing");
+        Assert(Read(ClassicGuestSnapshot.Sanitize(legacy, key, token)).modData[key] == token.ToString("N"),
+            "legacy snapshot did not get live-session token");
+        foreach (byte[] invalid in new[] { Array.Empty<byte>(), new byte[] { 1, 2, 3 }, Serialize("not a SaveContainer") })
+        {
+            bool refused = false;
+            try { ClassicGuestSnapshot.Sanitize(invalid, key, Guid.Empty); }
+            catch (SerializationException) { refused = true; }
+            catch (InvalidDataException) { refused = true; }
+            Assert(refused, "invalid or unparseable disk contents could fall back to raw bytes");
+        }
     }
 
     private static void VerifyFastReconnectWiring()
