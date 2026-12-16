@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, SpawnObjectMsg> _deferredCargoSpawns = new Dictionary<int, SpawnObjectMsg>();
         private float _nextCargoTradeRetry, _nextCargoSave;
         private bool _cargoTradeDirty;
+        private bool _notifiedClassicOrdersPaused;
 
         private sealed class CargoPreparation
         {
@@ -47,7 +48,14 @@ namespace SailwindCoop.Sync
             TradeProfileReady() && ActiveCargoTrades != null ? ActiveCargoTrades.Pending : (IReadOnlyList<TradePurchaseMsg>)Array.Empty<TradePurchaseMsg>();
         internal Guid CargoTradeWorld => TradeProfileReady() ? _tradeWorld : Guid.Empty;
 
-        internal bool PendingCargoTrade(TradePurchaseMsg trade) => TradeProfileReady() && trade.World == _tradeWorld && HostCargoTrade;
+        internal bool PendingCargoTrade(TradePurchaseMsg trade) => TradeProfileReady() && trade.World == _tradeWorld &&
+            CanDispatchCargoTrade(trade.ClassicCurrency, ClassicBatchHost,
+                SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.VirtualCrewTrade) != 0);
+
+        internal static bool CanDispatchCargoTrade(int currency, bool classic, bool legacy)
+        {
+            return currency >= 0 ? classic : legacy;
+        }
         internal bool OverlayCargoTrade(TradePurchaseMsg trade) => PendingCargoTrade(trade) && !_appliedCargoTrades.Contains(trade.Trade);
 
         internal void QueueCargoTrade(bool betterTradeBook, IEnumerable<ShipItem> purchased, IEnumerable<TradeSaleCapture> sold,
@@ -123,7 +131,6 @@ namespace SailwindCoop.Sync
             foreach (var trade in PendingCargoTradeBatches)
             {
                 if (!PendingCargoTrade(trade)) continue;
-                if (trade.ClassicCurrency >= 0 && !ClassicBatchHost) break;
                 // Keep batches in order. Never resubmit the head over Dedicated, even if
                 // the server changes leaders before our next BubbleAssign arrives.
                 if (SessionGateway.IsDedicatedPlaying && !_dedicatedTradeProfile.TryBeginDispatch(trade.Trade, Time.unscaledTime)) break;
@@ -144,6 +151,12 @@ namespace SailwindCoop.Sync
 
         private void TickCargoTrades()
         {
+            if (IsClientSession && _tradeWorld != Guid.Empty && !ClassicBatchHost && !_notifiedClassicOrdersPaused &&
+                PendingCargoTradeBatches.Any(trade => trade.World == _tradeWorld && trade.ClassicCurrency >= 0))
+            {
+                _notifiedClassicOrdersPaused = true;
+                Runtime.CoopBehaviour.Notice("Pending Economy Overhaul orders were kept on disk. Rejoin this world with an updated Classic host to finish them.");
+            }
             if (CanQueueCargoTrade && Time.unscaledTime >= _nextCargoTradeRetry) SendPendingCargoTrades();
             if (!SessionGateway.IsBubbleLeader(_net)) return;
             float now = Time.unscaledTime;
@@ -477,6 +490,7 @@ namespace SailwindCoop.Sync
             if (trade.ClassicCurrency >= 0 && status == CargoTradeReceipt.Rejected)
             {
                 MarketSync.Instance?.ResendClassicSnapshot(_net.PlayerNetIdForPeer(peer));
+                MarketSync.Instance?.RefreshClassicFeeLevels();
                 if (trade.ClassicOffice != 0) OfficeStateSync.Instance?.SendBaseline(peer);
             }
             WalletSync.Instance?.SendCargoTradeBalance(peer, trade.SharedWallet);

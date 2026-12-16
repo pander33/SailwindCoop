@@ -13,6 +13,9 @@ namespace SailwindCoop.Sync
         private readonly HashSet<uint> _cargoSubscribers = new HashSet<uint>();
         private readonly List<ClassicCargoEntry> _cargoUpdates = new List<ClassicCargoEntry>();
         private float _cargoScan, _cargoFull;
+        private byte[] _classicFeeLevels;
+        internal byte[] ClassicFeeLevels => _classicFeeLevels;
+        internal void RefreshClassicFeeLevels() { _cargoFull = _cargoScan = 0f; }
 
         partial void ClearClassicCargo()
         {
@@ -20,6 +23,7 @@ namespace SailwindCoop.Sync
             _cargoSubscribers.Clear();
             _cargoUpdates.Clear();
             _cargoScan = _cargoFull = 0f;
+            _classicFeeLevels = null;
         }
 
         partial void TickClassicCargo()
@@ -39,6 +43,13 @@ namespace SailwindCoop.Sync
             var ready = _net.ReadyClientIds(ModFeatures.ClassicEconomyBatch);
             if (ready.Length == 0) { _cargoSubscribers.Clear(); _cargoView.Clear(); return; }
             bool full = Time.unscaledTime >= _cargoFull || !_cargoSubscribers.SetEquals(ready);
+            byte[] levels = EconomyOverhaulCompat.ReadClassicFeeLevels();
+            if (levels != null && (full || !SameFeeLevels(levels, _classicFeeLevels)))
+            {
+                var fees = new EconomyStateMsg { ClassicFeeLevels = levels };
+                foreach (uint id in ready) _net.SendToPlayer(id, fees, DeliveryMethod.ReliableOrdered);
+                _classicFeeLevels = levels;
+            }
             _cargoUpdates.Clear();
             if (full) _cargoView.Clear();
             if (!EconomyOverhaulCompat.ScanClassicCargo(_cargoView, _cargoUpdates)) return;
@@ -59,8 +70,27 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool SameFeeLevels(byte[] a, byte[] b)
+        {
+            if (b == null || a.Length != b.Length) return false;
+            for (int i = 0; i < a.Length; i++) if (a[i] != b[i]) return false;
+            return true;
+        }
+
         partial void ReceiveClassicCargo(EconomyStateMsg message, ref bool handled)
         {
+            if (message.ClassicFeeLevels != null)
+            {
+                handled = true;
+                if (ItemSync.Instance?.ClassicBatchHost != true ||
+                    message.ClassicFeeLevels.Length != EconomyOverhaulCompat.ClassicFeeAccounts) return;
+                bool first = _classicFeeLevels == null;
+                if (SameFeeLevels(message.ClassicFeeLevels, _classicFeeLevels)) return;
+                _classicFeeLevels = message.ClassicFeeLevels;
+                if (first) Runtime.CoopBehaviour.Notice("Classic co-op trade books use the host's reputation for currency fees.");
+                EconomyOverhaulCompat.RefreshTradeBook();
+                return;
+            }
             if (message.ClassicCargo == null) return;
             handled = true;
             if (ItemSync.Instance?.ClassicBatchHost != true) return;

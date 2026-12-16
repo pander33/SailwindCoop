@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Net;
 using UnityEngine;
@@ -13,6 +14,9 @@ namespace SailwindCoop.Sync
         private static MethodInfo _batchCurrency, _batchQuote, _batchSpread, _batchOrigin, _batchTrack,
             _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible;
         private static object _batchSource;
+        private static MethodInfo _fxReputation, _batchAdvanceDay;
+        [ThreadStatic] private static int _classicFeeScope;
+        internal static int ClassicFeeAccounts { get; private set; }
         private static bool _classicBatchInstalled;
         internal static bool ClassicBatchReady => ClassicP2PReady && _classicBatchInstalled &&
             SavePatches.CargoSaveReady && SavePatches.StagedLoadReady;
@@ -24,6 +28,11 @@ namespace SailwindCoop.Sync
                 MethodInfo Method(string type, string name) =>
                     AccessTools.Method(T(type), name) ?? throw new MissingMethodException(type, name);
                 _batchCurrency = Method("Fx", "Currency");
+                _batchAdvanceDay = Method("Fx", "AdvanceDay");
+                _fxReputation = Method("Fx", "Reputation");
+                ClassicFeeAccounts = 1 + (int)AccessTools.PropertyGetter(T("Content"), "OwnAccount").Invoke(null, null);
+                if (ClassicFeeAccounts < 1 || ClassicFeeAccounts > EconomyStateMsg.MaxClassicFeeAccounts)
+                    throw new InvalidOperationException("Unsupported number of EO fee accounts.");
                 _batchQuote = Method("Fx", "Quote");
                 _batchPressure = Method("Fx", "PurchasePressure");
                 _batchQueue = Method("FxRules", "Queue");
@@ -35,10 +44,67 @@ namespace SailwindCoop.Sync
                 _batchCartFee = Method("CartDelivery", "Fee");
                 _batchEligible = Method("BulkTrade", "SaleGoods");
                 _batchSource = Enum.Parse(T("TradeSource"), "Cargo");
+                var begin = Hook(nameof(ClassicFeeBegin));
+                var end = Hook(nameof(ClassicFeeEnd));
+                harmony.Patch(Method("BulkTrade", "Quote"), prefix: begin, finalizer: end);
+                harmony.Patch(Method("Fx", "BookQuote"), prefix: begin, finalizer: end);
+                harmony.Patch(_batchQuote, transpiler: Hook(nameof(ClassicFeeTranspiler)));
                 CargoTradeCapture.Install(harmony);
                 _classicBatchInstalled = true;
             }
             catch (Exception e) { Fault("Classic trade adapter", e); }
+        }
+
+        internal static byte[] ReadClassicFeeLevels()
+        {
+            var levels = new byte[ClassicFeeAccounts];
+            for (int i = 0; i < levels.Length; i++) levels[i] = checked((byte)ReadFeeReputation(i));
+            return levels;
+        }
+
+        private static int ReadFeeReputation(int account) => (int)_fxReputation.Invoke(null, new object[] { account });
+
+        private static void ClassicFeeBegin(out bool __state)
+        {
+            __state = ItemSync.Instance?.ClassicBatchHost == true;
+            if (__state) _classicFeeScope++;
+        }
+
+        private static Exception ClassicFeeEnd(bool __state, Exception __exception)
+        {
+            if (__state) _classicFeeScope--;
+            return __exception;
+        }
+
+        private static int ClassicFeeReputation(int account)
+        {
+            return TryClassicFeeLevel(MarketSync.Instance?.ClassicFeeLevels, _classicFeeScope, account, out int level)
+                ? level : ReadFeeReputation(account);
+        }
+
+        internal static bool TryClassicFeeLevel(byte[] levels, int scope, int account, out int level)
+        {
+            level = 0;
+            if (scope <= 0 || levels == null || account < 0 || account >= levels.Length) return false;
+            level = levels[account];
+            return true;
+        }
+
+        private static IEnumerable<CodeInstruction> ClassicFeeTranspiler(IEnumerable<CodeInstruction> instructions)
+        {
+            var replacement = AccessTools.Method(typeof(EconomyOverhaulCompat), nameof(ClassicFeeReputation));
+            int replaced = 0;
+            foreach (var instruction in instructions)
+            {
+                if (instruction.Calls(_fxReputation))
+                {
+                    instruction.opcode = OpCodes.Call;
+                    instruction.operand = replacement;
+                    replaced++;
+                }
+                yield return instruction;
+            }
+            if (replaced != 1) throw new InvalidOperationException("EO FX quote no longer has one reputation lookup.");
         }
 
         // Preserve the host's native execution and the original Dedicated/older-peer path.
@@ -52,7 +118,8 @@ namespace SailwindCoop.Sync
                 Convert.ToInt32(__args[1]) == TradeLoan) return TradeBegin(__args);
             try
             {
-                if (!items.CanQueueCargoTrade || MarketSync.Instance?.Mirrors != true || CargoTradeCapture.Active)
+                if (!items.CanQueueCargoTrade || MarketSync.Instance?.Mirrors != true ||
+                    MarketSync.Instance.ClassicFeeLevels == null || CargoTradeCapture.Active)
                 {
                     Notify("Waiting for the host's trade ledger and markets.");
                     return false;
@@ -141,6 +208,7 @@ namespace SailwindCoop.Sync
             int good = effect.Good, port = effect.Port;
             if (port < 0 || port >= Port.ports.Length || good <= 0 || good == 45 || good == 51)
                 throw new InvalidOperationException("Unknown cargo market.");
+            _batchAdvanceDay.Invoke(null, new object[] { GameState.day });
             var market = Port.ports[port].GetComponent<IslandMarket>();
             var prefab = PrefabsDirectory.instance.GetGood(good);
             if (market == null || market.GetPortIndex() != port || prefab == null ||

@@ -578,6 +578,8 @@ namespace SailwindCoop.Net
         public MarketPort[] Ports = new MarketPort[0];
         public ClassicCargoEntry[] ClassicCargo;
         public bool ClassicCargoReset;
+        public byte[] ClassicFeeLevels;
+        public const int MaxClassicFeeAccounts = 32;
 
         public MsgType Type => MsgType.EconomyState;
 
@@ -593,6 +595,14 @@ namespace SailwindCoop.Net
                 w.Put(ClassicCargoReset);
                 w.Put((byte)ClassicCargo.Length);
                 foreach (var item in ClassicCargo) item.Write(w);
+            }
+            else if (ClassicFeeLevels != null)
+            {
+                if (ClassicFeeLevels.Length == 0 || ClassicFeeLevels.Length > MaxClassicFeeAccounts)
+                    throw new System.IO.InvalidDataException("invalid Classic fee account count");
+                w.Put((byte)0xED);
+                w.Put((byte)ClassicFeeLevels.Length);
+                w.Put(ClassicFeeLevels);
             }
         }
 
@@ -641,9 +651,22 @@ namespace SailwindCoop.Net
             MarketRevision = r.GetULong();
             ClassicCargo = null;
             ClassicCargoReset = false;
+            ClassicFeeLevels = null;
             if (r.AvailableBytes == 0) return;
-            if (r.GetByte() != 0xEC || VanillaStock || Ports.Length != 0 || HasFx || HasDemand || MarketRevision != 0 || AckSeq != 0)
-                throw new System.IO.InvalidDataException("invalid Classic cargo page");
+            byte marker = r.GetByte();
+            if (VanillaStock || Ports.Length != 0 || HasFx || HasDemand || MarketRevision != 0 || AckSeq != 0)
+                throw new System.IO.InvalidDataException("invalid Classic economy extension");
+            if (marker == 0xED)
+            {
+                int accounts = r.GetByte();
+                if (accounts == 0 || accounts > MaxClassicFeeAccounts || r.AvailableBytes != accounts)
+                    throw new System.IO.InvalidDataException("invalid Classic fee account count");
+                var levels = new byte[accounts];
+                r.GetBytes(levels, accounts);
+                ClassicFeeLevels = levels;
+                return;
+            }
+            if (marker != 0xEC) throw new System.IO.InvalidDataException("unknown Classic economy extension");
             ClassicCargoReset = r.GetBool();
             int count = r.GetByte();
             if (count > ClassicCargoEntry.PageSize || r.AvailableBytes != count * ClassicCargoEntry.WireBytes)

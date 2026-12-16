@@ -1180,6 +1180,12 @@ namespace ProtocolSmoke
                 failures.Add("Classic cargo: late-join price and origin changed in transit");
             if (Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(wire, 1, wire.Length - 1)) != null)
                 failures.Add("Classic cargo: truncated page accepted");
+            var fees = new EconomyStateMsg { ClassicFeeLevels = new byte[] { 9, 1, 4, 10 } };
+            var feeBytes = Protocol.Write(fees).CopyData();
+            if (!Equal(fees, Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(feeBytes, 1, feeBytes.Length))))
+                failures.Add("Classic cargo: canonical trade fee accounts changed in transit");
+            if (Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(feeBytes, 1, feeBytes.Length - 1)) != null)
+                failures.Add("Classic cargo: truncated fee accounts accepted");
             page.ClassicCargo[2].Pressure = double.NaN;
             wire = Protocol.Write(page).CopyData();
             if (Protocol.ReadBody(MsgType.EconomyState, new NetDataReader(wire, 1, wire.Length)) != null)

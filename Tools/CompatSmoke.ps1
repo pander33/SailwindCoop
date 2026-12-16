@@ -132,7 +132,7 @@ namespace SailwindCoop.Sync {
     public static bool CanUseLocal(object item, string deny = null) => true;
     public static void MarkPurchase(ShipItem item) {}
  }
- public class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
+ public partial class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
  internal static partial class EconomyOverhaulCompat {
  private static bool IsClient=>true;
@@ -241,6 +241,14 @@ public static class CompatChecks {
  Port.ports[0].Market.currentSupply[0]++;host.OnEconomyDelta((EconomyDeltaMsg)net.Sent[0],new NetPeer());Time.unscaledTime=1;host.Tick();
  var reply=(EconomyStateMsg)hostNet.Sent[0];sync.OnEconomyState(reply);
  Check(reply.AckSeq==1 && reply.Ports.Length==0 && Port.ports[0].Market.currentSupply[0]==10,"actual host ack-only reply reconciles on actual client");
+ Check(!ItemSync.CanDispatchCargoTrade(3,false,true) && ItemSync.CanDispatchCargoTrade(-1,false,true) &&
+      ItemSync.CanDispatchCargoTrade(3,true,false),"Classic pending order pauses on legacy host without blocking vanilla/virtual crew queue");
+ var feeLevels=new byte[]{9,1,4,10};
+ Check(EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,1,3,out int level) && level==10 &&
+      !EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,0,3,out _) &&
+      !EconomyOverhaulCompat.TryClassicFeeLevel(feeLevels,1,4,out _) &&
+      !EconomyOverhaulCompat.TryClassicFeeLevel(null,1,0,out _),
+      "Classic uses the host Chronos fee context only inside trade-book quotes after the baseline");
  var classic=new TradePurchaseMsg{SharedWallet=new[]{-31,0,-2,0}};
  var bill=new long[]{-31,0,-2,0};var funds=new[]{31,2,2,0};
  Check(EconomyOverhaulCompat.ClassicOrderMatches(classic,bill,true,funds),"Classic host accepts exact shared quote and second-currency cart fee");
@@ -543,10 +551,14 @@ $financeSource = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat
 foreach ($signature in @('private static bool AllowLoanDebit(', 'private static bool BeforeLoanClose(', 'private static void AfterLoanClose(')) {
     $guards += Get-ProductionMethod $financeSource $signature
 }
+$guards += Get-ProductionMethod $batch 'internal static bool TryClassicFeeLevel('
+$cargoQueue = Get-Content (Join-Path $repo 'Sync/Items/ItemSync.CargoTrades.cs') -Raw
+$cargoQueueSource = 'namespace SailwindCoop.Sync { public partial class ItemSync {' +
+    (Get-ProductionMethod $cargoQueue 'internal static bool CanDispatchCargoTrade(') + '}}'
 $guardSource = 'namespace SailwindCoop.Sync { internal static partial class EconomyOverhaulCompat {' + ($guards -join "`n") + '}}'
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'
 $items = Get-Content (Join-Path $repo 'Sync/Items/ItemPatches.cs') -Raw
 $itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPatches {' + (Get-ProductionMethod $items 'private static bool PreUnseal(') + '}}'
-Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue
+Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $cargoQueueSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue
 [CompatChecks]::Run()

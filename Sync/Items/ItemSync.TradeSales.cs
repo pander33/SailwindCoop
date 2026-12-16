@@ -163,6 +163,7 @@ namespace SailwindCoop.Sync
             _nextCargoTradeRetry = 0f;
             _nextCargoSave = 0f;
             _cargoTradeDirty = false;
+            _notifiedClassicOrdersPaused = false;
         }
 
         private void TombstoneClientSoldInstance(int instanceId)
