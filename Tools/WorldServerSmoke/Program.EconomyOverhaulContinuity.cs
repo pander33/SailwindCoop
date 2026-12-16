@@ -48,6 +48,10 @@ internal static partial class Program
             Assert(!host.ModCompat.HandleModMessage(MakeState(0, 20, 12f), old, transport, peers),
                 "required EO worlds do not accept a market baseline before an elected writer");
             host.ModCompat.SetPrimaryEconomyLeader(old.NetId);
+            var classicOnly = MakeState(0, 20, 12f);
+            classicOnly.ClassicFeeLevels = new byte[] { 1, 2, 3, 4 };
+            Assert(!host.ModCompat.HandleModMessage(classicOnly, old, transport, peers),
+                "Classic-only fee metadata is not accepted on the Dedicated economy channel");
             Assert(host.ModCompat.HandleModMessage(MakeState(0, 20, 12f), old, transport, peers),
                 "elected EO publishes canonical stock, FX and demand");
             var delta = new EconomyDeltaMsg

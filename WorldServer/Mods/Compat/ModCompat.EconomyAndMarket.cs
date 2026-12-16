@@ -659,6 +659,9 @@ namespace SailwindCoop.WorldServer
 
         private static bool ValidateEconomyStateMsg(EconomyStateMsg msg)
         {
+            if (msg.ClassicCargo != null || msg.ClassicFeeLevels != null)
+                return false;
+
             if (msg.HasFx &&
                 (!AreDoublesFinite(msg.Rates) || !AreDoublesFinite(msg.Basis) ||
                  !AreDoublesFinite(msg.Smooth) || !AreDoublesFinite(msg.Closes)))
