@@ -33,7 +33,7 @@ public class IslandMarket {
  public bool HasGood(int i)=>currentSupply[i]>0;
  public int GetBuyPrice(int i)=>10;
  public int GetSellPrice(int i)=>8; public float[] currentSupply; public float goodsSoftCapOverride,supplyPurchaseLimit; public PriceReport[] knownPrices; public int debugTotalGoodsTraded; public int PriceUpdates; public void UpdateSelfPriceReportForPlayer() { PriceUpdates++; if(knownPrices!=null && knownPrices.Length>0 && knownPrices[0]!=null){ knownPrices[0].day=GameState.day; knownPrices[0].approved=true; } } }
-public class EconomyUI { public static EconomyUI instance; public int Refreshes; public void RefreshPage() { Refreshes++; } }
+public class EconomyUI { public static EconomyUI instance; public IslandMarket SelectedMarket; public int Refreshes; public void RefreshPage() { Refreshes++; } }
 public class CurrencyMarket {
  public int GetBuyPriceInCurrency(Currency c,int value,bool fee)=>value;
  public int GetSellPriceInCurrency(Currency c,int value,bool fee)=>value; public static CurrencyMarket instance; public float[] currentPrices; }
@@ -128,11 +128,12 @@ namespace SailwindCoop.Sync {
  public class TradePurchaseMsg { public TradeMarketEffect[] Market=new TradeMarketEffect[0]; public EconomyDeltaMsg Overhaul; public int[] PersonalWallet=new int[0],SharedWallet=new int[0]; }
  internal static class BetterTradeBookCompat { internal static bool Ready; }
  // Native Classic and legacy-market fixtures do not negotiate the Dedicated cargo pilot.
- internal static class AuthoritativeCargoTradePatches { internal static bool RequiresAuthoritativeCargo; }
+ internal static class AuthoritativeCargoTradePatches { internal static bool RequiresAuthoritativeCargo; internal static IslandMarket ReadSelectedMarket(EconomyUI ui)=>ui?.SelectedMarket; }
  internal static class InteractionContext { internal static bool Suppressed; }
  internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
  internal sealed class CoopBehaviour {
   internal static CoopBehaviour Instance;
+  internal CoopNet Net;
   internal DedicatedCargoPilotStub Dedicated;
   internal sealed class DedicatedCargoPilotStub {
    internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes, SupportsCreditPayoff;
@@ -696,6 +697,9 @@ public static class CompatChecks {
  var clockNet=new CoopNet{Role=Role.Client,HostModFeatures=ModFeatures.SharedMarkets|ModFeatures.EoMarketContinuation124|ModFeatures.EconomyOverhaul};
  var clockSync=new MarketSync(clockNet);
  var late=new Port();Port.ports=new[]{late};
+ CoopBehaviour.Instance=new CoopBehaviour{Net=clockNet};
+ var book=new EconomyUI();
+ Check(!EconomyOverhaulCompat.AllowLiveMarketTrade(book),"live warehouse trade cannot start before port stock exists");
  var originalFleetWorld=new object();EconomyOverhaulCompat.NativeFleetWorld=originalFleetWorld;
  var clocks=new EoMarketContinuation{Clocks=new[]{new EoMarketContinuation.Clock{Port=0}}};
  EconomyOverhaulCompat.Continuation=clocks;
@@ -708,6 +712,9 @@ public static class CompatChecks {
  Check(clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==1f,"incompatible stock shape cannot unblock clocks");
  late.Market.currentSupply=new[]{1f};Time.unscaledTime+=2;clockSync.Tick();
  Check(!clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==8f,"deferred stock applied before production resumes");
+ book.SelectedMarket=late.Market;
+ Check(EconomyOverhaulCompat.AllowLiveMarketTrade(book),"live warehouse trade resumes once the selected market has canonical stock");
+ CoopBehaviour.Instance=null;
  Check(clockSync.HasAppliedNativeContinuationTo(originalFleetWorld) && !clockSync.HasAppliedNativeContinuationTo(new object()),
        "a fleet seed cannot inherit market continuity from a different native world instance");
  late.Market.currentSupply=new[]{1f};
@@ -793,6 +800,8 @@ foreach ($signature in @('private static bool AllowLoanDebit(', 'private static 
     $guards += Get-ProductionMethod $financeSource $signature
 }
 $guards += Get-ProductionMethod $batch 'internal static bool TryClassicFeeLevel('
+$pilotCompat = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.CargoPilot.cs') -Raw
+$guards += Get-ProductionMethod $pilotCompat 'internal static bool AllowLiveMarketTrade('
 $cargoQueue = Get-Content (Join-Path $repo 'Sync/Items/ItemSync.CargoTrades.cs') -Raw
 $cargoQueueSource = 'namespace SailwindCoop.Sync { public partial class ItemSync {' +
     (Get-ProductionMethod $cargoQueue 'internal static bool CanDispatchCargoTrade(') + '}}'
