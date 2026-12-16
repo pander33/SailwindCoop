@@ -95,6 +95,25 @@ internal static class HandoffProductionTests
                     "authoritative denial can still leave a ghost hand or echo a drop");
             }
         });
+        test("Classic host carrier checkout uses native fees, verified Steam actor, and a saved shared-wallet receipt", () =>
+        {
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+                var ingress = items.Methods.Single(m => m.Name == "OnClassicCarrier");
+                var quote = items.Methods.Single(m => m.Name == "TryQuoteClassicCarrier");
+                var receive = items.Methods.Single(m => m.Name == "ReceiveClassicCarrierOrder");
+                var commit = items.Methods.Single(m => m.Name == "CommitClassicCarrier");
+                assert(Calls(ingress, "AuthenticatedClassicSteamId") && Calls(ingress, "get_IsDedicatedActive") &&
+                    Calls(items.Methods.Single(m => m.Name == "ApplyAcceptedItemRequest"), "AllowsLegacyClassicCarrier") &&
+                    Calls(quote, "GetTransportPrice") && Calls(quote, "GetWithdrawPrice") &&
+                    Calls(receive, "Find") && Calls(receive, "TryQuoteClassicCarrier") && Calls(receive, "CommitClassicCarrier"),
+                    "host could trust supplied client price, identity, or route a Dedicated payment through Classic");
+                assert(Calls(commit, "TryApplyCargoMembership") && Calls(commit, "Put") &&
+                    Calls(items.Methods.Single(m => m.Name == "AfterClassicCarrierSave"), "IsSaved"),
+                    "host checkout completion is not tied to placement and the written checkpoint");
+            }
+        });
         test("AnchorStateGate pending request expires after timeout so host updates resume", () =>
         {
             var prevClock = AnchorStateGate.Clock;

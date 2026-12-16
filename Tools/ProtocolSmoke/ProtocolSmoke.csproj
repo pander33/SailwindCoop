@@ -48,6 +48,8 @@
     <Compile Include="..\..\Net\Messages\SeaLifeMessages.cs" Link="Net\Messages\SeaLifeMessages.cs" />
     <Compile Include="..\..\Net\Messages\EconomicEventsMessages.cs" Link="Net\Messages\EconomicEventsMessages.cs" />
     <Compile Include="..\..\Net\Messages\TradePurchaseMessage.cs" Link="Net\Messages\TradePurchaseMessage.cs" />
+    <Compile Include="..\..\Net\Messages\ClassicCarrierMessage.cs" Link="Net\Messages\ClassicCarrierMessage.cs" />
+    <Compile Include="..\..\Sync\Economy\ClassicCarrierJournal.cs" Link="ClassicCarrierJournal.cs" />
     <Compile Include="..\..\Net\Messages\SocialMessages.cs" Link="Net\Messages\SocialMessages.cs" />
     <Compile Include="..\..\Net\Messages\RadioMessages.cs" Link="Net\Messages\RadioMessages.cs" />
     <Compile Include="..\..\Net\Messages\CustomPaintingsMessages.cs" Link="Net\Messages\CustomPaintingsMessages.cs" />

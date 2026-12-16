@@ -17,6 +17,7 @@ namespace SailwindCoop.Sync
             if (world == null) throw new InvalidDataException("Invalid guest snapshot container.");
 
             bool changed = ClassicEconomyReputation.StripFromGuestSnapshot(world.modData);
+            changed |= ClassicCarrierJournal.StripFromGuestSnapshot(world.modData);
             if (liveSession == Guid.Empty)
             {
                 if (world.modData?.Remove(tokenKey) == true) changed = true;

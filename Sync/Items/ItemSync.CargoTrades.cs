@@ -151,6 +151,7 @@ namespace SailwindCoop.Sync
 
         private void TickCargoTrades()
         {
+            TickClassicCarrier();
             if (IsClientSession && _tradeWorld != Guid.Empty && !ClassicBatchHost && !_notifiedClassicOrdersPaused &&
                 PendingCargoTradeBatches.Any(trade => trade.World == _tradeWorld && trade.ClassicCurrency >= 0))
             {
@@ -177,6 +178,7 @@ namespace SailwindCoop.Sync
 
         internal void AfterCargoWorldWrite(Dictionary<string, string> saved)
         {
+            AfterClassicCarrierSave(saved);
             if (!SessionGateway.IsBubbleLeader(_net) || _unsavedCargoTrades.Count == 0) return;
             foreach (var pair in _unsavedCargoTrades.ToArray())
                 if (TradeSaleJournal.IsCargoCommitted(saved, pair.Value, pair.Key))

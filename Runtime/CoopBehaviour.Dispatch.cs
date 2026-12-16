@@ -382,7 +382,10 @@ namespace SailwindCoop.Runtime
                     FinancedCargo.Receive((FinancedCargoMsg)msg);
                     break;
                 case MsgType.WorldAdminEnvelope:
-                    Offices?.ReceivePayWages((WorldAdminEnvelopeMsg)msg, fromPeer);
+                    var admin = (WorldAdminEnvelopeMsg)msg;
+                    if (admin.SubType == (ushort)WorldAdminSubType.ClassicCarrierTransactions)
+                        Items?.OnClassicCarrier(admin, fromPeer);
+                    else Offices?.ReceivePayWages(admin, fromPeer);
                     break;
                 case MsgType.EoTraderVisual:
                     EconomyOverhaulCompat.ReceiveTraderVisuals(Net, (EoTraderVisualMsg)msg, fromPeer);

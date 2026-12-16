@@ -222,6 +222,7 @@ namespace SailwindCoop.Net
         ClassicEconomyPersonalFees = 1UL << 38, // authenticated, world-local EO fee reputation
         EconomyOfficeActions124 = 1UL << 39,
         AtomicCargoCredit124 = 1UL << 42,
+        ClassicCarrierTransactions = 1UL << 43,
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,
         EconomyNativeQuotes124 = 1UL << 40,

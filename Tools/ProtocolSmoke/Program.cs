@@ -1238,8 +1238,58 @@ namespace ProtocolSmoke
                 failures.Add("VittlesActionMsg: accepted an unknown action");
         }
 
+        private static void TestClassicCarrierJournal(List<string> failures)
+        {
+            const ulong first = 76561197934567890UL, second = first + 1;
+            var order = new ClassicCarrierMessage
+            {
+                Step = ClassicCarrierStep.Offer, World = Guid.NewGuid(), Order = Guid.NewGuid(),
+                Token = Guid.NewGuid(), Item = 417, Prefab = 5, Carrier = 39, Withdraw = true, Coin = 2, Fee = 502,
+            };
+            var envelope = order.Encode();
+            var decoded = ClassicCarrierMessage.Decode(envelope);
+            if (!order.SameOrder(decoded) || decoded.Token != order.Token || decoded.Fee != 502 || decoded.Coin != 2)
+                failures.Add("Classic cart: native price, currency, scope, or order did not round-trip");
+            envelope.Payload = envelope.Payload.Take(envelope.Payload.Length - 1).ToArray();
+            if (ClassicCarrierMessage.Decode(envelope) != null)
+                failures.Add("Classic cart: truncated approval was accepted");
+            var data = new Dictionary<string, string> { ["unrelated"] = "untouched" };
+            if (!SailwindCoop.Sync.ClassicCarrierJournal.CanAppend(data, first, order) ||
+                SailwindCoop.Sync.ClassicCarrierJournal.CanAppend(data, 0, order) ||
+                ClassicCarrierMessage.AllowsLegacyMovement(true, ItemAction.Cargo, -1, 3) ||
+                ClassicCarrierMessage.AllowsLegacyMovement(true, ItemAction.Pickup, 3, -1) ||
+                !ClassicCarrierMessage.AllowsLegacyMovement(true, ItemAction.Pickup, -1, -1) ||
+                !ClassicCarrierMessage.AllowsLegacyMovement(false, ItemAction.Cargo, -1, 3))
+                failures.Add("Classic cart: negotiated legacy bypass or offline/old-peer regression");
+            string key = SailwindCoop.Sync.ClassicCarrierJournal.Put(data, first, order);
+            var checkpoint = new Dictionary<string, string>(data);
+            var restored = SailwindCoop.Sync.ClassicCarrierJournal.Find(checkpoint, order.World, first, order.Order);
+            if (!order.SameOrder(restored) || restored.Step != ClassicCarrierStep.Committed ||
+                !SailwindCoop.Sync.ClassicCarrierJournal.IsSaved(checkpoint, key) ||
+                !order.SameOrder(SailwindCoop.Sync.ClassicCarrierJournal.Latest(checkpoint, order.World, first)) ||
+                SailwindCoop.Sync.ClassicCarrierJournal.Find(checkpoint, order.World, second, order.Order) != null ||
+                SailwindCoop.Sync.ClassicCarrierJournal.Find(checkpoint, order.World, 0, order.Order) != null ||
+                SailwindCoop.Sync.ClassicCarrierJournal.Find(checkpoint, Guid.NewGuid(), first, order.Order) != null)
+                failures.Add("Classic cart: restored receipt was lost or accessible outside its Steam actor/world");
+            if (SailwindCoop.Sync.ClassicCarrierJournal.CanAppend(checkpoint, first, order))
+                failures.Add("Classic cart: restored receipt could be paid again");
+            var malformed = new Dictionary<string, string>(checkpoint) { [key] = "not a receipt" };
+            if (SailwindCoop.Sync.ClassicCarrierJournal.CanAppend(malformed, first, order))
+                failures.Add("Classic cart: corrupted receipt could charge again");
+            try
+            {
+                SailwindCoop.Sync.ClassicCarrierJournal.Put(checkpoint, first, order);
+                failures.Add("Classic cart: committed id could be overwritten");
+            }
+            catch (InvalidOperationException) { }
+            if (!SailwindCoop.Sync.ClassicCarrierJournal.StripFromGuestSnapshot(checkpoint) ||
+                checkpoint.Count != 1 || checkpoint["unrelated"] != "untouched" || data.Count != 3)
+                failures.Add("Classic cart: outgoing guest snapshot retained a private wallet receipt");
+        }
+
         private static void TestCargoTradeJournal(List<string> failures)
         {
+            TestClassicCarrierJournal(failures);
             var order = new TradePurchaseMsg
             {
                 Trade = Guid.NewGuid(), World = Guid.NewGuid(), ClassicCurrency = 3, ClassicCart = 2, ClassicOffice = 18,

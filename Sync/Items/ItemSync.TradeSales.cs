@@ -25,7 +25,7 @@ namespace SailwindCoop.Sync
             (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
 
         private bool PeerTrades(NetPeer peer) => SessionGateway.IsDedicatedPlaying ||
-            (_net.FeaturesOf(peer) & ModFeatures.VirtualCrewTrade) != 0 ||
+            (_net.FeaturesOf(peer) & (ModFeatures.VirtualCrewTrade | ClassicCarrierMessage.Feature)) != 0 ||
             (EconomyOverhaulCompat.TradeSalesOn && (_net.FeaturesOf(peer) & ModFeatures.EconomyTradeSales) != 0);
 
         private static Guid HostTradeWorld()
@@ -52,7 +52,10 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsBubbleLeader(_net) || !PeerTrades(peer)) return;
             Guid world = HostTradeWorld();
             if (world != Guid.Empty)
+            {
                 SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = world }, DeliveryMethod.ReliableOrdered);
+                SendLatestClassicCarrier(peer, world);
+            }
         }
 
         private bool TradeProfileReady() => !SessionGateway.IsDedicatedActive || EnsureDedicatedTradeWorld();
@@ -162,6 +165,7 @@ namespace SailwindCoop.Sync
             _deferredCargoSpawns.Clear();
             _nextCargoTradeRetry = 0f;
             _nextCargoSave = 0f;
+            ClearClassicCarrier();
             _cargoTradeDirty = false;
             _notifiedClassicOrdersPaused = false;
         }
@@ -279,7 +283,7 @@ namespace SailwindCoop.Sync
             bool allowEconomyOverhaul = EconomyOverhaulCompat.TradeSalesOn &&
                 (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0);
             if (!SessionGateway.IsBubbleMember(_net) || msg.World == Guid.Empty ||
-                (!HostCargoTrade && !allowEconomyOverhaul)) return;
+                (!HostCargoTrade && !allowEconomyOverhaul && (_net.HostModFeatures & ClassicCarrierMessage.Feature) == 0)) return;
             if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {
