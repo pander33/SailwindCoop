@@ -52,6 +52,9 @@ try {
         'run', '--project', 'Tools/WorldServerSmoke/WorldServerSmoke.csproj', '-c', 'Release',
         '--', '--dedicated-parity-only')
     if ($EoAdapters) {
+        Invoke-Dotnet 'Classic LAN signed checkout and private escrow recovery' @(
+            'run', '--no-build', '--project', 'Tools/WorldServerSmoke/WorldServerSmoke.csproj', '-c', 'Release',
+            '--', '--classic-lan-only')
         $inputs = @('-GameDir', $game, '-EconomyOverhaulDll', $eo)
         Invoke-SmokeScript 'Test-CargoCarrierFeeContracts.ps1' $inputs
         Invoke-SmokeScript 'Test-ManagedCarrierClientContracts.ps1' $inputs

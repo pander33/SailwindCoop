@@ -129,14 +129,19 @@ namespace SailwindCoop.Sync {
  internal static class BetterTradeBookCompat { internal static bool Ready; }
  // Native Classic and legacy-market fixtures do not negotiate the Dedicated cargo pilot.
  internal static class AuthoritativeCargoTradePatches { internal static bool RequiresAuthoritativeCargo; }
+ internal static class InteractionContext { internal static bool Suppressed; }
+ internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
  internal sealed class CoopBehaviour {
   internal static CoopBehaviour Instance;
   internal DedicatedCargoPilotStub Dedicated;
   internal sealed class DedicatedCargoPilotStub {
-   internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes;
+   internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes, SupportsCreditPayoff;
    internal CargoTradeStub CargoTrade;
   }
   internal sealed class CargoTradeStub {
+   internal int PayoffRequests;
+   internal ShipItemCrate Selected;
+   internal void SelectPayoff(ShipItemCrate crate) { PayoffRequests++; Selected=crate; }
    internal void Select(EconomyUI ui, bool buy, bool economyOverhaul, bool borrow = false) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
   }
  }
@@ -347,6 +352,21 @@ public static class CompatChecks {
  Check(!EconomyOverhaulCompat.Unseal(new ShipItemCrate{Save=item.Save}),"production unseal guard refuses new host loan before relay");
  var crate=new ShipItemCrate{Save=item.Save};ItemPatches.Forward(crate,EconomyOverhaulCompat.Unseal(crate));
  Check(ItemSync.Instance.Forwarded==0,"production PreUnseal does not relay when finance guard skipped original");
+ var payoff = new CoopBehaviour.CargoTradeStub();
+ CoopBehaviour.Instance = new CoopBehaviour { Dedicated = new CoopBehaviour.DedicatedCargoPilotStub { CargoTrade = payoff } };
+ DedicatedCargoTradeModule.PayoffModifier=true;
+ Check(!EconomyOverhaulCompat.Unseal(crate) && payoff.PayoffRequests==0, "legacy server never receives a repayment request");
+ CoopBehaviour.Instance.Dedicated.SupportsCreditPayoff=true;
+ InteractionContext.Suppressed=true;
+ Check(!EconomyOverhaulCompat.Unseal(crate) && payoff.PayoffRequests==0, "remote projection never requests repayment");
+ InteractionContext.Suppressed=false;
+ DedicatedCargoTradeModule.PayoffModifier=false;
+ Check(!EconomyOverhaulCompat.Unseal(crate) && payoff.PayoffRequests==0, "unmodified unseal cannot submit repayment");
+ DedicatedCargoTradeModule.PayoffModifier=true;
+ Check(!EconomyOverhaulCompat.Unseal(crate) && payoff.PayoffRequests==1 && ReferenceEquals(payoff.Selected,crate),
+       "modified unseal selects exactly the locked collateral without opening it");
+ DedicatedCargoTradeModule.PayoffModifier=false;
+ CoopBehaviour.Instance=null;
  Check(!EconomyOverhaulCompat.Use(item),"production Loans.Use guard reads host loan ids");
  Check(EconomyOverhaulCompat.Sale(item)==null,"production shop guard nulls item before EO prefix can sell it");
  Check(!EconomyOverhaulCompat.BookSale(item),"production book guard refuses financed Quote units before settlement");
