@@ -39,6 +39,18 @@ internal static partial class Program
         try { action(); _passed++; Console.WriteLine("PASS " + name); }
         catch (Exception e) { _failed++; Console.Error.WriteLine("FAIL " + name + ": " + e); }
     }
+    private static void RunDedicatedParityTests(string dir)
+    {
+        Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
+        Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
+        Test("Vanilla save round trip preserves private mod data and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
+        Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
+        Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
+        Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
+        Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
+        Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));
+        Test("Native Embedded save keeps unresolved dice funds in hosted state", VerifyNativeEmbeddedDiceSaveGuard);
+    }
     private static int Main(string[] args)
     {
         if (args.Length >= 2)
@@ -64,6 +76,13 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--dedicated-parity-only"))
+            {
+                RunDedicatedParityTests(dir);
+                ItemReliabilityTests.Run(Test);
+                Console.WriteLine("Runtime dedicated parity: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             Test("Save slots rotate only a plausible previous save and retain the last backup", () => VerifySlotAudit(dir));
             Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
             Test("Refit adoption commits only after native installation", AuditRefitAdoption);
@@ -76,6 +95,7 @@ internal static partial class Program
                 Console.WriteLine("Runtime audit: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            RunDedicatedParityTests(dir);
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();
                 float scale = 4f;
@@ -3887,8 +3907,24 @@ internal static partial class Program
             var nrbfHouses = (System.Collections.IDictionary)dbType.GetField("OwnedHouses").GetValue(richDb);
             Assert(nrbfHouses.Contains((ushort)201), "Owned house 201 must be imported from NRBF save");
             var richItems = (System.Collections.IDictionary)dbType.GetField("Items").GetValue(richDb);
-            Assert(!richItems.Contains(502u) && richItems.Contains(500u) && richItems.Contains(501u) && richItems.Contains(503u) && richItems.Contains(504u),
-                "Expected NRBF import to skip belt 502 while preserving crate 501, CargoCarrier 503, and house item 504");
+            Assert(richItems.Contains(502u) && richItems.Contains(500u) && richItems.Contains(501u) && richItems.Contains(503u) && richItems.Contains(504u),
+                "Expected NRBF import to stage belt 502 while preserving crate 501, CargoCarrier 503, and house item 504");
+            object stagedBelt = richItems[502u];
+            var privateImportSidecars = (System.Collections.IDictionary)dbType.GetField("Sidecars").GetValue(richDb);
+            byte[] privateOwnerData = privateImportSidecars["vanilla_owner"] as byte[];
+            Assert(stagedBelt.GetType().GetField("Placement").GetValue(stagedBelt).ToString() == "PlayerBelt" &&
+                   (Guid)stagedBelt.GetType().GetField("HolderPlayerId").GetValue(stagedBelt) == Guid.Empty && privateOwnerData?.Length > 0,
+                "Pending imported belt must be unclaimed and backed by the private owner sidecar");
+            Guid ordinaryGuestId = Guid.NewGuid();
+            dbType.GetMethod("GetOrCreatePlayer").Invoke(richDb, new object[] { ordinaryGuestId, "Guest", "", false });
+            byte[] guestRaw = (byte[])buildBootstrapRaw.Invoke(richDb, new object[] { ordinaryGuestId, 1L, false });
+            object guestBootstrap = decodeBootstrap.Invoke(null, new object[] { guestRaw });
+            var guestItems = (System.Collections.IList)guestBootstrap.GetType().GetField("Items").GetValue(guestBootstrap);
+            object guestProfile = guestBootstrap.GetType().GetField("Player").GetValue(guestBootstrap);
+            Assert(!guestItems.Cast<object>().Any(item => (uint)item.GetType().GetField("ItemId").GetValue(item) == 502u) &&
+                   ((uint[])guestProfile.GetType().GetField("BeltItemIds").GetValue(guestProfile)).All(id => id == 0u) &&
+                   ReferenceEquals(privateOwnerData, privateImportSidecars["vanilla_owner"]),
+                "An ordinary guest must not claim or receive the pending belt item");
             object crateChild = richItems[501u];
             Type itemRecType = crateChild.GetType();
             Assert((uint)itemRecType.GetField("ParentItemId").GetValue(crateChild) == 500u, "Crate ParentItemId=500 lost");

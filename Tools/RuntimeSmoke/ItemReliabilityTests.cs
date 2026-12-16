@@ -258,6 +258,7 @@ internal static class ItemReliabilityTests
         test("production consumed cleanup retries past tombstone instead of falsely completing", VerifyConsumedCleanup);
         test("trade sale journal bounds stored authors and receipts while reading legacy entries", VerifyTradeSaleJournalBounds);
         test("production item sync reliability and cleanup paths are wired", VerifyItemSyncFixes);
+        DedicatedItemTests.Run(test);
     }
     internal static string PluginPath()
     {

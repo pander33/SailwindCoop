@@ -270,6 +270,7 @@ namespace SailwindCoop.Sync
             if (msg.InstanceId > 0)
             {
                 _restoringItems.Remove(msg.InstanceId);
+                _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
                 ItemOwnership.Forget((uint)msg.InstanceId);
                 MissionSync.Instance?.ForgetCrossCrewCargo(msg.InstanceId);
                 ItemDedicatedBridge.RecordDedicatedDespawn(msg.InstanceId);

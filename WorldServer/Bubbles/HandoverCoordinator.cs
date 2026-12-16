@@ -263,22 +263,36 @@ namespace SailwindCoop.WorldServer
             VesselRecord vessel = null;
             if (db != null) db.TryGetVesselByBoatIndex(handover.BoatIndex, out vessel);
 
-            var liveItems = new List<DeckItemPoseDto>();
+            // Match bootstrap order even after a reload changes dictionary iteration order.
+            // This is a bounded pose overlay, not a replacement for deck membership.
+            var liveItems = Array.Empty<DeckItemPoseDto>();
             if (vessel != null && db != null)
             {
+                var ids = new SortedSet<uint>();
                 foreach (var item in db.Items.Values)
                 {
-                    if (IsLooseDeckItem(item, vessel))
+                    if (!IsLooseDeckItem(item, vessel)) continue;
+                    if (ids.Count == VesselHandoverSnapshotMsg.MaxLiveItems)
                     {
-                        liveItems.Add(new DeckItemPoseDto
-                        {
-                            ItemId = item.ItemId,
-                            PrefabIndex = item.PrefabIndex,
-                            LocalPos = item.LocalPos,
-                            LocalRot = item.LocalRot,
-                            ItemRevision = item.ItemRevision,
-                        });
+                        if (item.ItemId >= ids.Max) continue;
+                        ids.Remove(ids.Max);
                     }
+                    ids.Add(item.ItemId);
+                }
+
+                liveItems = new DeckItemPoseDto[ids.Count];
+                int index = 0;
+                foreach (uint id in ids)
+                {
+                    ItemRecord item = db.Items[id];
+                    liveItems[index++] = new DeckItemPoseDto
+                    {
+                        ItemId = item.ItemId,
+                        PrefabIndex = item.PrefabIndex,
+                        LocalPos = item.LocalPos,
+                        LocalRot = item.LocalRot,
+                        ItemRevision = item.ItemRevision,
+                    };
                 }
             }
 
@@ -309,7 +323,7 @@ namespace SailwindCoop.WorldServer
                     WaterLevel = vessel != null ? vessel.WaterLevel : 0f,
                     Oakum = vessel != null ? vessel.Oakum : 1f,
                 },
-                LiveItems = liveItems.ToArray(),
+                LiveItems = liveItems,
             };
         }
     }

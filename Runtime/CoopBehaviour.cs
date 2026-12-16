@@ -69,27 +69,33 @@ namespace SailwindCoop.Runtime
         /// <summary>In-process multi-ship bubble WorldServer host.</summary>
         public EmbeddedHostController EmbeddedHost { get; private set; }
 
-        private WorldPauseReason WorldPauseReasons => Net.Role == Role.Host ? Pause.Reasons : HostPause.Reasons;
+        private WorldPauseReason WorldPauseReasons => IsDedicatedPlaying
+            ? HostPause.Reasons | (Pause.Reasons & WorldPauseReason.Settling)
+            : Net.Role == Role.Host ? Pause.Reasons : HostPause.Reasons;
         internal bool ManualWorldPaused =>
             IsBubbleHosting
                 ? (EmbeddedHost?.Host?.IsPaused == true || (HostPause.Reasons & WorldPauseReason.Manual) != 0)
                 : ((WorldPauseReasons & WorldPauseReason.Manual) != 0);
         internal bool CanUseWorldPause => GameState.playing && !GameState.currentlyLoading &&
-            ((Net.State == LinkState.Connected && (Net.Role == Role.Host || (ClientJoined && HostPause.HasState))) ||
-             (IsDedicatedPlaying && (IsBubbleHosting || Dedicated?.LatestCrewRoster?.ViewerIsAdmin == true)));
+            (IsDedicatedActive
+                ? IsDedicatedPlaying && Dedicated.IsConnected &&
+                  (IsBubbleHosting || Dedicated.LatestCrewRoster?.ViewerIsAdmin == true ||
+                   !string.IsNullOrWhiteSpace(Dedicated.EnteredAdminToken))
+                : Net.State == LinkState.Connected && (Net.Role == Role.Host || (ClientJoined && HostPause.HasState)));
         internal string WorldPauseLabel => ManualWorldPaused ? "Resume world" : "Pause world";
+        internal bool DedicatedAdminCommandPending => IsDedicatedPlaying && Dedicated.AdminReplies.CommandPending;
+        internal string DedicatedAdminStatus(bool pauseMenu = false) => IsDedicatedPlaying
+            ? Dedicated.AdminReplies.CommandStatus(Time.unscaledTime, pauseMenu)
+            : "";
 
         internal void ToggleWorldPause()
         {
-            if (!CanUseWorldPause) return;
+            if (!CanUseWorldPause || DedicatedAdminCommandPending) return;
             if (IsBubbleHosting || IsDedicatedPlaying)
             {
                 bool nextPaused = !ManualWorldPaused;
-                string token = IsBubbleHosting ? (EmbeddedHost?.AdminToken ?? "") : "";
-                Dedicated?.SendAdminCommand(
-                    WorldAdminSubType.PauseToggle,
-                    nextPaused ? "on" : "off",
-                    token);
+                SendDedicatedAdminCommand(WorldAdminSubType.PauseToggle, nextPaused ? "on" : "off",
+                    IsBubbleHosting ? (EmbeddedHost?.AdminToken ?? "") : Dedicated.EnteredAdminToken);
                 return;
             }
             if (Net.Role == Role.Host) Pause.SetManual(!ManualWorldPaused);
@@ -145,6 +151,7 @@ namespace SailwindCoop.Runtime
         private JoinTarget _loadedHostTarget;
         private JoinTarget _loadedDedicatedTarget;
         private string _loadedDedicatedWorldId = "";
+        private ulong _loadedDedicatedWorldEpoch;
         private string _loadedDedicatedTemplateSha256 = "";
         private System.Guid _loadedDedicatedPlayerId;
         private double _sessionLostRealtime;
@@ -465,16 +472,24 @@ namespace SailwindCoop.Runtime
             };
             Pause = new JoinPause();
             HostPause = new HostPauseSync(Net);
-            Pause.Changed += () => Net.Broadcast(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            Pause.Changed += () =>
+            {
+                // Dedicated leaders can settle their own bubble, not pause the entire server.
+                if (SessionGateway.IsP2PHost(Net))
+                    Net.Broadcast(CaptureWorldPause(), LiteNetLib.DeliveryMethod.ReliableOrdered);
+            };
             EmbeddedHost = new EmbeddedHostController();
             Dedicated = new DedicatedClientSession(Authority, Boats, CrestWater, Net.Clock)
             {
                 OnGameMessage = DispatchDedicatedMessage,
                 OnWorldLoadRequested = StartDedicatedWorldLoad,
                 OnInPlaceReconnectCompleted = HandleDedicatedInPlaceReconnectCompleted,
-                OnFastReconnectFallbackRequired = _ => HandleFastReconnectFallbackRequired(),
+                OnFastReconnectFallbackRequired = reason =>
+                {
+                    Notice(reason);
+                    HandleFastReconnectFallbackRequired();
+                },
                 OnDisconnected = HandleDedicatedDisconnected,
-#if !THUNDERSTORE
                 OnModManifestReceived = manifest =>
                 {
                     string hostLabel = !string.IsNullOrWhiteSpace(JoinDestination)
@@ -484,9 +499,13 @@ namespace SailwindCoop.Runtime
                         manifest,
                         hostLabel,
                         () => Dedicated != null && Dedicated.IsConnected && Dedicated.State == DedicatedClientState.CheckingMods,
-                        res => Dedicated?.Send(res, LiteNetLib.DeliveryMethod.ReliableOrdered),
-                        req => Dedicated?.Send(req, LiteNetLib.DeliveryMethod.ReliableOrdered));
+                        res => Dedicated?.Send(res, LiteNetLib.DeliveryMethod.ReliableOrdered)
+#if !THUNDERSTORE
+                        , req => Dedicated?.Send(req, LiteNetLib.DeliveryMethod.ReliableOrdered)
+#endif
+                    );
                 },
+#if !THUNDERSTORE
                 OnModFileChunkReceived = chunk => Mods.OnFileChunk(chunk),
                 OnModFileEndReceived = end => Mods.OnFileEnd(end),
 #endif
@@ -798,6 +817,20 @@ namespace SailwindCoop.Runtime
         // host tick only counts time to the next send keep counting, so their state goes out
         // inside the hold. Damage is not one of them: its tick also animates the pumps.
         private float SendDt => Pause.Settling ? Time.unscaledDeltaTime : _dt;
+
+        private void TickHostPause()
+        {
+            bool leader = IsDedicatedPlaying && Authority?.HasBubbleAssignment == true && Authority.IsBubbleLeader;
+            if (IsDedicatedPlaying)
+            {
+                // A control lock alone does not stop Unity advancing a leader's rigidbodies.
+                // Reuse the same clock as recovery so overlapping holds restore the scale once.
+                bool manual = leader && (HostPause.Reasons & WorldPauseReason.Manual) != 0;
+                if (Pause.Manual != manual) Pause.SetManual(manual);
+            }
+            HostPause.Tick(Env, (Net.Role == Role.Host || leader) && Pause.Active);
+        }
+
         private float _rosterTimer;
         private CoopNotifications _notifications;
         private int _avatarEscapeFrame = -1;
@@ -827,6 +860,9 @@ namespace SailwindCoop.Runtime
                 new SyncStep("SaveTransfer.TickSend", () => SaveTransfer?.TickSend()),
                 new SyncStep("Mods.Tick", () => Mods.Tick()),
                 new SyncStep("Pause.Tick", () => Pause.Tick()),
+                // PollEvents has already applied the latest pause and environment packets.
+                // Update the lock before boats consume the pause edge, even on a zero-dt frame.
+                new SyncStep("HostPause.Tick", TickHostPause),
                 new SyncStep("Shipyard.Tick", () => Shipyard.Tick(_dt)),
                 // After a teleport the host's world stands still, yet the boat's new place must go out.
                 new SyncStep("Boats.Tick", () => Boats.Tick(SendDt)),
@@ -835,12 +871,11 @@ namespace SailwindCoop.Runtime
                 // применения поз игроков — иначе столкновение с ними читается по вчерашней позе.
                 new SyncStep("NpcBoats.TickHost", () => NpcBoats.TickHost()),
                 new SyncStep("NpcBoats.ApplyRemote", () => NpcBoats.ApplyRemote()),
-                new SyncStep("Env.Tick", () => Env.Tick(_dt, Pause.Revision)),
+                // Local settle revisions are not comparable to the server's pause sequence.
+                new SyncStep("Env.Tick", () => Env.Tick(_dt, IsDedicatedPlaying ? HostPause.Revision : Pause.Revision)),
             };
             if (EconomicEventsCompat.Ready) steps.Add(new SyncStep("EconomicEvents.Tick", EconomicEventsCompat.Tick));
             if (VirtualCrewCompat.IsInstalled) steps.Add(new SyncStep("VirtualCrew.Tick", VirtualCrewCompat.Tick));
-            // Сразу за Env: именно он держит последний известный timeScale хоста.
-            steps.Add(new SyncStep("HostPause.Tick", () => HostPause.Tick(Env, Net.Role == Role.Host && Pause.Active)));
             steps.Add(new SyncStep("CrestWater.TickHost", () =>
             {
                 if (Net.Role == Role.Host) CrestWater.TickHost(Net);
@@ -1238,7 +1273,7 @@ namespace SailwindCoop.Runtime
                 };
             const float w = 360f, h = 34f;
             var reasons = WorldPauseReasons;
-            string message = ManualWorldPaused ? "World paused. Use the menu to resume."
+            string message = ManualWorldPaused ? (CanUseWorldPause ? "World paused. Use the menu to resume." : "World paused by the server.")
                 : (reasons & WorldPauseReason.Loading) != 0 ? "Waiting for a player to load"
                 : (reasons & WorldPauseReason.Settling) != 0 ? "Waiting for the world to settle"
                 : "World paused";

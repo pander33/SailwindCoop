@@ -96,6 +96,21 @@ Run an ephemeral smoke check inside Docker:
 docker run --rm sailwindcoop-server --world /world --smoke-boot
 ```
 
+For a new Compose deployment, build the local image above, then use
+`docker compose -f Server/docker-compose.yml up -d` from the repository root.
+The template uses a new named volume, `/world/server.config.json`, and `/world/world`
+for checkpoints. Do not switch an existing volume between layouts without migrating it.
+Adjust the UDP mapping if you change the server port. With Steam Friend Join enabled,
+set `PublicEndpoint` to a reachable hostname or IP and configure UDP forwarding manually.
+No ports are opened automatically on the router.
+
+For systemd, install the self-contained Linux build under `/opt/sailwind-server`,
+mark `SailwindCoop.Server` executable and create a dedicated unprivileged user and
+group named `sailwind`. Copy `sailwind-server.service` to `/etc/systemd/system/`.
+After reviewing paths and access, use `systemctl daemon-reload` and
+`systemctl enable --now sailwind-server.service`. Configuration, logs and the world
+live under `/var/lib/sailwind-server`. The service accepts SIGTERM for a clean shutdown.
+
 Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`, `/world/server.config.json`, `/world/logs/` (`server.log`, `server.prev.log`, `server.status.json`), and `/world/server_plugins/` all reside inside `/world` and persist in the mounted `-v sailwind_world:/world` volume.
 
 ## Updating an Existing Server
@@ -103,9 +118,11 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 1. Get the server archive for your OS and architecture. For the Linux x64 `.tar.gz`, put `SHA256SUMS` next to it and run `sha256sum -c SHA256SUMS` from that directory.
 2. Stop the service cleanly and back up the active `server.config.json`, world directory, and any custom server plugins. Check the service arguments for custom `--config` or `--world` paths.
 3. Extract the update over the server installation, keeping the existing service arguments. The archive leaves `server.config.json` and world data in place. If you manage your own WorldMap plugin, check the bundled `server_plugins/SailwindWorldMap.ServerPlugin.dll` before replacing it.
-4. Restart the service, confirm `protocol=142` in the startup log, and update all clients to protocol 142. Schema v6 reads v1–v5 checkpoints. Update the client plugin for live cargo restoration, mooring updates, repair, draining and levelling even if both builds advertise protocol 142.
+4. Restart the service, confirm `protocol=143` in the startup log, and update every client to protocol 143. Protocol 142 Dedicated clients and 143 servers are not compatible. Schema v7 loads WST1–WST6 checkpoints and keeps the existing PRO5 profile layout.
 
-On the first writable open of an older world, the server copies and verifies the checkpoint generations, manifests, template and journal in a sibling directory named `<world>.before-v6-<id>`. Ensure the parent directory of `--world` is writable (for Docker or restricted `systemd` units, mount or allow writes to the parent directory during migration) and reserve space for that copy and two new checkpoints. Keep a separate backup of your configuration and plugins. To roll back, stop the server, keep the upgraded world separate and restore the old copy with the matching binaries. Progress made since migration stays in the upgraded world.
+On the first writable open of an older world, the server verifies and publishes a rollback copy of the manifests (including their fallback copies), template, checkpoints and operation journal in `<world>.before-v7-<id>`. Ensure the parent directory of the world is writable (for Docker or restricted systemd units, mount or allow writes to that parent during migration). Reserve space for the rollback copy and new checkpoints. If verification fails or the backup cannot be created, fix the listed error first. A directory ending in `.partial` is not a verified rollback copy.
+
+To roll back, stop the server and keep the upgraded directory separate. Restore the entire verified pre-upgrade directory, and use the matching older binaries, backed-up configuration and plugins. Do not mix manifests, checkpoint generations or WAL files from the two directories. Progress made since the upgrade stays in the upgraded world.
 
 To smoke-test the archive before deployment, extract it to a separate directory and run `./start-server.sh --smoke-boot` there. The command creates a test world and writes a checkpoint. Self-contained Linux builds bundle .NET 10 and use the system ICU libraries for globalization.
 
@@ -151,9 +168,30 @@ Flags defined in `Server/Program.cs`:
 
 > **Note:** Runtime CLI overrides (`--port`, `--passcode`, `--name`, `--bind`, `--max-clients`, `--region`) apply in memory for that run only and do not overwrite `server.config.json` on disk; only administrative mutations (`op`/`deop`, `ban`/`unban`, `whitelist`, `WorldId`) update `server.config.json`. Existing corrupt checkpoints or missing explicit `--import-save`/`ImportSave` paths fail closed instead of overwriting world data.
 
+## Backups and recovery
+
+On a new installation, an hourly timer runs even when the game clock is paused.
+Type `backup` at the local console to take a backup immediately, or `save` for a checkpoint only.
+The server writes a fresh checkpoint on the host loop, then compresses and verifies that
+generation in the background. Wait for `Backup complete` before copying a ZIP.
+Files are stored in `<WorldDirectory>/backups/world-YYYYMMDD-HHmm.zip` (UTC;
+another backup in the same minute adds the generation number). Rotation only targets
+archives marked for this world after a new backup is published. A failed backup is logged.
+
+Each ZIP contains the template, current manifest and a single complete checkpoint,
+including player profiles, receipts, markets and packed sidecars. Keep archives private.
+Server settings, plugins, logs, loose keys and the active WAL are **not** included.
+Keep the configuration and plugins separately, and copy important backups off-host.
+
+To restore: stop the server, keep the old directory intact, extract one trusted archive
+into a new empty directory and point `WorldDirectory` at it in the matching configuration.
+If using `--world`, update that argument too, since it overrides the config.
+Do not merge with old manifests or WAL segments. Restart and confirm the world ID
+and generation before allowing players back in.
+
 ## Configuration (`server.config.json`)
 
-On **first launch**, `SailwindCoop.Server` automatically generates a clean, minimal `server.config.json` (15 essential settings, without internal engine clutter) right next to `start-server.bat` / `start-server.sh` / `SailwindCoop.Server` — or inside `<world>/server.config.json` when `--world <dir>` is passed without `--config`. Because `server.config.json` is not bundled in release archives, unzipping a future update over an existing server folder preserves your settings (`server.config.example.json` is included only as a readable reference).
+On **first launch**, `SailwindCoop.Server` automatically generates a clean, minimal `server.config.json` (without internal engine clutter) right next to `start-server.bat` / `start-server.sh` / `SailwindCoop.Server` — or inside `<world>/server.config.json` when `--world <dir>` is passed without `--config`. Because `server.config.json` is not bundled in release archives, unzipping a future update over an existing server folder preserves your settings (`server.config.example.json` is included only as a readable reference).
 
 > **Note:** `SimpleJson` accepts UTF-8 with or without BOM, `//` / `/* ... */` comments, and optional trailing commas. Internal tuning fields keep smart defaults unless explicitly added to `server.config.json`.
 
@@ -169,12 +207,15 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `PublicEndpoint` | string | `""` | Public hostname or IP (without port) advertised in Steam Rich Presence (`+sailwind_coop_join srv:<PublicEndpoint>:<Port>`) when `AllowSteamFriendJoin` is `true`. |
 | `MaxClients` | int | `16` | Maximum simultaneous connected clients (`1..250`). |
 | `Passcode` | string | `""` | Optional server passcode checked during `HelloExt` authentication. Empty string disables passcode prompt/check. |
-| `PauseWhenEmpty` | bool | `false` | When `true`, pauses server tick/day progression while zero players are in `Playing` state. |
+| `PauseWhenEmpty` | bool | `true` for new configs | Pause game time with no players in `Playing`. Older configs without this key keep `false`. |
+| `BackupIntervalMinutes` | int | `60` for new configs | Standalone server uptime between backups. `0` disables the timer (also the default for older configs without this key). |
+| `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |
 | `SharedCrewWalletDefault` | bool | `false` | Default shared-wallet setting for the dedicated world. |
 | `AllowSteamFriendJoin` | bool | `true` | Allows connected players to advertise the server's `PublicEndpoint:Port` to Steam friends for 1-click joining. |
 | `AdminIds` | string[] | `[]` | Operator `PlayerId` GUIDs (with or without hyphens) or 64-char hex public keys. Updated automatically by `op` / `deop`. |
 | `WhitelistIds` | string[] | `[]` | Optional allowlist of `PlayerId` GUIDs or public key hex strings (empty allows all valid clients). Updated by `whitelist add` / `remove`. |
-| `BlacklistIds` | string[] | `[]` | Banned `PlayerId` GUIDs or 64-char hex public keys. Updated by `ban` / `unban`. Dedicated identity uses local keypairs (`coop_identity.key`), not SteamID64. |
+| `BlacklistIds` | string[] | `[]` | Banned `PlayerId` GUIDs or 64-char hex public keys. Updated by `ban` / `unban`. A decimal SteamID64 can be evaluated only by a trusted Steam admission path, not by UDP or a friends-list link. |
+| `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `WorldId` | string | Auto-generated GUID (`N`) | Unique world identifier verified during handshake (`HelloExt`). Generated automatically on first launch or adopted from an existing world checkpoint. |
 
 ### Optional / Advanced Settings (Omitted Until Customized)
@@ -220,6 +261,7 @@ When running interactively in a terminal (`!Console.IsInputRedirected`), type an
 - `players` / `list` — shows online count and each connected player's `NetId`, name, stage, `Bubble` (`*` on leader), `Boat`, ping, and `PlayerId`.
 - `status` — prints `WorldId`, `Tick`, `Day`, `Peers`, `Playing`, `Bubbles`, `OpId`, `Gen`, and `Paused` (or `status --json` / `panel-snapshot` for single-line structured JSON telemetry).
 - `save` — immediately writes a checkpoint generation.
+- `backup` — writes a fresh checkpoint and queues a verified ZIP (local standalone console only).
 - `pause [on|off]` — toggles or sets global world pause and broadcasts `PauseState` to connected players.
 - `kick <netId|playerName>` — disconnects the matching online player.
 - `reset-player <netId|playerName|playerId|pubKeyHex>` (alias `resetplayer`) — evicts any matching online session, deletes the player's server profile, personal belt/child items, solo crew/contracts, and parked solo cloned vessels (`>= 1000`), unclaims active/starter boats, prunes orphaned `ModApi` player/vessel/item state, and allows the same keypair to respawn with a fresh region/starter choice.
@@ -252,10 +294,10 @@ For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*
 
 ## Using an Existing Save (`Export World Pack`)
 
-1. Start Sailwind with SailwindCoop installed and load the save you want to host on the dedicated server.
-2. Press **F8 -> Settings -> Export World Pack** (under **DIAGNOSTICS**).
-3. The mod exports a ready-to-host directory at `BepInEx/WorldServerPack` containing `server.config.json`, `template.save`, and the initial checkpoint generation.
-4. Copy the contents of `BepInEx/WorldServerPack` into your server's `--world` directory, configure `PublicEndpoint` / `Port` / `Passcode` / `AdminIds` as needed, and start `SailwindCoop.Server`.
+1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings -> Export World Pack** (under **DIAGNOSTICS**).
+2. Use the exact path reported by F8. The first export normally uses `BepInEx/WorldServerPack`; if that name already exists, the verified export uses a new `WorldServerPack-<timestamp>-<suffix>` directory without replacing the old pack. It contains `server.config.json`, `template.save`, and generation 1.
+3. Keep the pack private. Transfer it as a unit into a new, empty server world directory while the server is stopped. Do not copy it over an existing directory or merge checkpoint pointers, generations, or the operation log. Start with `--world <new-directory>` (or point `WorldDirectory` in the selected config at the new directory), after reviewing `PublicEndpoint`, `Port`, `Passcode`, and `AdminIds`.
+4. To restore the imported owner's private profile and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data. Personal missions stay pending in `single_crew`; conflicting slots are not overwritten.
 
 ## Server & World Directory Layout
 

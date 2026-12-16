@@ -11,6 +11,7 @@ namespace SailwindCoop.WorldServer
     {
         public string WorldId = "";
         public int SchemaVersion = WorldDatabase.CurrentSchemaVersion;
+        public ulong WorldEpoch = 1UL;
         public long BaselineTick;
         public int GameDay = 1;
         public float TimeOfDay = 10.0f;
@@ -80,6 +81,11 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < crewIdLen; i++) bw.Write(allHouseCrews[i].ToByteArray());
                 }
 
+                if (version >= 7)
+                {
+                    if (data.WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
+                    bw.Write(data.WorldEpoch);
+                }
                 return ms.ToArray();
             }
         }
@@ -153,10 +159,15 @@ namespace SailwindCoop.WorldServer
                     }
                 }
 
+                ulong worldEpoch = version >= 7 ? br.ReadUInt64() : 1UL;
+                if (worldEpoch == 0 || (version >= 7 && ms.Position != ms.Length))
+                    throw new InvalidDataException("Invalid world epoch or trailing bytes in JoinBootstrap.");
+
                 return new JoinBootstrapData
                 {
                     WorldId = worldId,
                     SchemaVersion = schema,
+                    WorldEpoch = worldEpoch,
                     BaselineTick = baselineTick,
                     GameDay = gameDay,
                     TimeOfDay = timeOfDay,

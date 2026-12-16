@@ -1,4 +1,5 @@
 using System;
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -10,6 +11,8 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class TradeWorldIdentity
     {
+        public const string SaveKey = "SailwindCoop.DedicatedTradeWorld";
+
         public static Guid Derive(string worldId)
         {
             if (string.IsNullOrWhiteSpace(worldId)) return Guid.Empty;
@@ -17,9 +20,26 @@ namespace SailwindCoop.Sync
             if (Guid.TryParse(trimmed, out Guid parsed) && parsed != Guid.Empty)
                 return parsed;
 
+            return Hash("SailwindCoop.WorldId:" + trimmed);
+        }
+
+        public static Guid DeriveDedicated(string worldId, ulong epoch)
+        {
+            if (epoch == 0) return Guid.Empty;
+            Guid original = Derive(worldId);
+            if (original == Guid.Empty || epoch == 1) return original;
+            return Hash("SailwindCoop.DedicatedTrade:" + original.ToString("N") +
+                ":" + epoch.ToString(CultureInfo.InvariantCulture));
+        }
+
+        public static bool MatchesDedicated(string worldId, ulong epoch, Guid offered)
+            => offered != Guid.Empty && offered == DeriveDedicated(worldId, epoch);
+
+        private static Guid Hash(string source)
+        {
             using (var sha = SHA256.Create())
             {
-                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes("SailwindCoop.WorldId:" + trimmed));
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(source));
                 byte[] bytes = new byte[16];
                 Buffer.BlockCopy(hash, 0, bytes, 0, 16);
                 bytes[7] = (byte)((bytes[7] & 0x0F) | 0x50);

@@ -53,7 +53,7 @@ namespace SailwindCoop.Net
     public sealed partial class CoopNet
     {
         // Connection key gates wrong builds out at the LiteNetLib layer too.
-        private static string ConnKey => Protocol.P2PConnectionKeyPrefix + Protocol.Version;
+        private static string ConnKey => Protocol.P2PConnectionKeyPrefix + Protocol.ClassicP2PVersion;
 
         private readonly Action<string> _log;
         private readonly EventBasedNetListener _listener = new EventBasedNetListener();
@@ -221,7 +221,7 @@ namespace SailwindCoop.Net
                 LanBeacon.WriteReply(w, new LanHost
                 {
                     SessionId = _lanSessionId,
-                    ProtocolVersion = Protocol.Version,
+                    ProtocolVersion = Protocol.ClassicP2PVersion,
                     ModVersion = ModVersion,
                     HostName = PlayerName,
                     Players = players,
@@ -462,7 +462,7 @@ namespace SailwindCoop.Net
             Registry.Register(NetRegistry.HostPlayerNetId, NetObjKind.Player, NetRegistry.HostPlayerNetId);
             BroadcastRoster();
             _log("[CoopNet] Host listening on " + (bindAll ? "all interfaces" : ListenIp) +
-                 " port " + port + " (protocol " + Protocol.Version + ")");
+                 " port " + port + " (protocol " + Protocol.ClassicP2PVersion + ")");
         }
 
         /// <summary>

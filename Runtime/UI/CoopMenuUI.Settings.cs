@@ -329,8 +329,8 @@ namespace SailwindCoop.Runtime
                     else
                     {
                         string outDir = System.IO.Path.Combine(BepInEx.Paths.BepInExRootPath, "WorldServerPack");
-                        WorldPackExporter.ExportSaveToWorldDirectory(raw, outDir, "Sailwind Co-op World");
-                        _status = "Exported world pack to BepInEx/WorldServerPack";
+                        string published = WorldPackExporter.PublishNewWorldPack(raw, outDir, "Sailwind Co-op World");
+                        _status = "Exported world pack to BepInEx/" + System.IO.Path.GetFileName(published);
                     }
                 }
                 catch (System.Exception ex)
@@ -595,8 +595,18 @@ namespace SailwindCoop.Runtime
         private readonly TeamMenu _teamMenu = new TeamMenu();
         private bool _teamsOpen;
 
+        private float _nextOnlineRosterRefreshAt;
+
+        private static string RosterPing(ushort pingMs)
+            => pingMs == OnlinePlayerEntryDto.UnknownPing ? "Ping: —" : pingMs + " ms";
+
         private void DrawDedicatedCrewSection(CrewRosterStateMsg roster)
         {
+            if (Time.unscaledTime >= _nextOnlineRosterRefreshAt)
+            {
+                _nextOnlineRosterRefreshAt = Time.unscaledTime + 10f;
+                _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg { Action = CrewActionKind.RefreshOnlineRoster });
+            }
             CrewMemberDto[] members = roster.Members ?? Array.Empty<CrewMemberDto>();
             CrewInviteDto[] invites = roster.PendingInvites ?? Array.Empty<CrewInviteDto>();
             OnlinePlayerEntryDto[] onlinePlayers = roster.OnlinePlayers ?? Array.Empty<OnlinePlayerEntryDto>();
@@ -709,7 +719,11 @@ namespace SailwindCoop.Runtime
                 string tags = (m.IsLeader && !roster.IsSoloCrew ? " [Leader]" : "") + (isSelf ? " (you)" : "");
                 string prefix = speaking ? "* " : "";
                 GUILayout.Label(prefix + m.Name + tags, speaking ? _cellGood : _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true));
-                GUILayout.Label(m.Online ? "Online" : "Offline", m.Online ? _cellGood : _muted, GUILayout.Width(54f));
+                ushort ping = OnlinePlayerEntryDto.UnknownPing;
+                if (m.Online)
+                    for (int j = 0; j < onlinePlayers.Length; j++)
+                        if (onlinePlayers[j]?.PlayerId == m.PlayerId) { ping = onlinePlayers[j].PingMs; break; }
+                GUILayout.Label(m.Online ? RosterPing(ping) : "Offline", m.Online ? _cellGood : _muted, GUILayout.Width(65f));
                 GUILayout.Label(m.AboardBoatIndex > 0 ? "Boat #" + m.AboardBoatIndex : "Shore", _cell, GUILayout.Width(68f));
 
                 if (!isSingleMode && !roster.IsSoloCrew && isLeader && !isSelf)
@@ -1026,6 +1040,7 @@ namespace SailwindCoop.Runtime
                     GUILayout.BeginHorizontal();
                     GUILayout.Label((speaking ? "* " : "") + p.Name + " [" + (p.IsSolo ? "Solo" : p.CrewName) + "]",
                         speaking ? _cellGood : _cell, GUILayout.ExpandWidth(true));
+                    GUILayout.Label(RosterPing(p.PingMs), _muted, GUILayout.Width(65f));
                     if (canInvite && p.IsSolo && GUILayout.Button("Invite", _smallButton, GUILayout.Width(58f), GUILayout.Height(20f)))
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg

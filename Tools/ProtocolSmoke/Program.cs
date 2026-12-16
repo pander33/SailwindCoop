@@ -71,9 +71,20 @@ namespace ProtocolSmoke
                 failures.Add("FX refresh must keep unchanged currency quotes");
         }
 
-        private static int Main()
+        private static int Main(string[] args)
         {
             var failures = new List<string>();
+            if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
+                failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
+            DedicatedProtocol143Tests.Run(failures);
+            if (args.Contains("--dedicated-parity-only"))
+            {
+                TestDirection(failures);
+                TestSaveSnapshotFastResumeSentinel(failures);
+                foreach (string failure in failures) Console.Error.WriteLine("FAIL " + failure);
+                if (failures.Count == 0) Console.WriteLine("PASS Dedicated 143 wire, message direction and Classic 142 fast resume (3 groups)");
+                return failures.Count == 0 ? 0 : 1;
+            }
             TestMarketQuotes(failures);
             var messageTypes = typeof(INetMessage).Assembly.GetTypes()
                 .Where(t => typeof(INetMessage).IsAssignableFrom(t) && !t.IsAbstract && t.GetConstructor(Type.EmptyTypes) != null)
@@ -140,7 +151,7 @@ namespace ProtocolSmoke
             CheckPopulatedMessage(new PauseRequestMsg { Paused = true }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new PauseStateMsg { Revision = 19, Reasons = WorldPauseReason.Manual | WorldPauseReason.Loading, HostTimeScale = 4f }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new EnvStateMsg { Tick = 12000, PauseRevision = 19, HostTimeScale = 4f, HasSun = true, InitialTimescale = 1.5f }, failures, ref populated, ref truncated);
-            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = Protocol.Version, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "npc:auto" }, failures, ref populated, ref truncated);
+            CheckPopulatedMessage(new HelloMsg { ProtocolVersion = Protocol.ClassicP2PVersion, GameBuild = "0.41", PlayerGuid = Guid.NewGuid().ToString("N"), PlayerName = "Dice guest", SelectedAvatar = "npc:auto" }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceRequestMsg { Action = DiceAction.Place, TableId = 38, Epoch = 14, RequestId = 77, Revision = 90, TurnId = 2, BoatIndex = 511, Stake = 15, MatchId = Guid.NewGuid().ToString("N"), Mask = 5, Flag = true, X = 2.5f, Y = 1.3f, Z = -4, Yaw = 120 }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceStateMsg { TableId = 38, Epoch = 14, Revision = 99, TurnId = 3, RollId = 4, ClockRevision = 7, OwnerNetId = 3, Stake = 25, StakeCurrency = 2, StakesAllowed = true, BoatIndex = 511, MatchId = Guid.NewGuid().ToString("N"), ClockEpoch = "clock", Phase = 4, ResumePhase = 3, Faces = new byte[] { 4, 4, 2 }, HeldMask = 3, RollHeldMask = 3, Running = true, AnchorTick = 1000, ElapsedMs = 700, PresentationAtMs = 500, Players = Enumerable.Range(0, 5).Select(i => new DicePlayerData { Identity = Guid.NewGuid().ToString("N"), Name = "Player " + i, NetId = (uint) i + 1, Connected = true, Ready = true, Scores = new[] { 14, 21, 30 }, Scored = new[] { true, true, true } }).ToArray() }, failures, ref populated, ref truncated);
             CheckPopulatedMessage(new DiceResultMsg { RequestId = 7, Revision = 90, Result = DiceResultKind.ResyncNeeded, Detail = "changed" }, failures, ref populated, ref truncated);
@@ -1137,9 +1148,11 @@ namespace ProtocolSmoke
             foreach (MsgType type in Enum.GetValues(typeof(MsgType)))
             {
                 MsgFlow flow = MessageDirection.Of(type);
-                if (type == MsgType.InteractRequest)
+                if (type == MsgType.InteractRequest || type == MsgType.RodState)
                 {
-                    if (flow != MsgFlow.None) failures.Add("MessageDirection: reserved InteractRequest must stay closed");
+                    if (flow != MsgFlow.None || MessageDirection.Accept(type, true, true) ||
+                        MessageDirection.Accept(type, false, true) || MessageDirection.AcceptOnWorldServer(type, true, true))
+                        failures.Add("MessageDirection: reserved " + type + " must stay closed");
                     continue;
                 }
                 if (flow == MsgFlow.None) { failures.Add("MessageDirection: " + type + " has no direction"); continue; }
@@ -1668,9 +1681,9 @@ namespace ProtocolSmoke
 
         private static void TestSaveSnapshotFastResumeSentinel(List<string> failures)
         {
-            ushort protocolVersion = Convert.ToUInt16(typeof(Protocol).GetField("Version").GetRawConstantValue());
-            if (protocolVersion != 142)
-                failures.Add("Protocol.Version changed from 142 to " + protocolVersion);
+            int classicVersion = Protocol.ClassicP2PVersion;
+            if (classicVersion != 142)
+                failures.Add("Classic P2P fast-resume protocol changed from 142");
 
             var fastResume = new SaveSnapshotBeginMsg
             {

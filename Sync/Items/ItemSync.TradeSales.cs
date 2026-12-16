@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SailwindCoop.Runtime;
 using LiteNetLib;
 using SailwindCoop.Net;
 using UnityEngine;
@@ -11,8 +12,14 @@ namespace SailwindCoop.Sync
         private Guid _tradeWorld;
         private float _nextTradeRetry;
         private bool _tradeProfileDirty;
+        private DedicatedTradeProfile _dedicatedTradeProfile;
+        private float _nextTradeProfileOpen;
+        private string _dedicatedTradeWorldId;
+        private ulong _dedicatedTradeEpoch;
+        private Guid _dedicatedTradePlayerId;
+        private int _dedicatedTradeSlot = -1;
 
-        private bool CanSendTradeSales => IsClientSession &&
+        private bool CanSendTradeSales => IsClientSession && TradeProfileReady() &&
             _tradeWorld != Guid.Empty && (BetterTradeBookCompat.Ready || (EconomyOverhaulCompat.TradeSalesOn &&
             (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0)));
 
@@ -22,9 +29,15 @@ namespace SailwindCoop.Sync
 
         private static Guid HostTradeWorld()
         {
+            if (SessionGateway.IsDedicatedActive)
+            {
+                var dedicated = CoopBehaviour.Instance?.Dedicated;
+                if (!SessionGateway.IsDedicatedPlaying || dedicated == null || dedicated.PlayerId == Guid.Empty)
+                    return Guid.Empty;
+                if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
+                return TradeWorldIdentity.DeriveDedicated(dedicated.WorldId, dedicated.WorldEpoch);
+            }
             if (GameState.modData == null) GameState.modData = new Dictionary<string, string>();
-            if (SessionGateway.IsDedicatedPlaying)
-                return TradeWorldIdentity.Derive(Runtime.CoopBehaviour.Instance.Dedicated.WorldId);
             return DiceJournal.Associate(GameState.modData);
         }
 
@@ -35,18 +48,107 @@ namespace SailwindCoop.Sync
 
         internal void SendTradeSaleBaseline(NetPeer peer)
         {
-            if (SessionGateway.IsBubbleLeader(_net) && PeerTrades(peer))
-                SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = HostTradeWorld() }, DeliveryMethod.ReliableOrdered);
+            if (!SessionGateway.IsBubbleLeader(_net) || !PeerTrades(peer)) return;
+            Guid world = HostTradeWorld();
+            if (world != Guid.Empty)
+                SessionGateway.Send(_net, peer, new TradeSaleReceiptMsg { World = world }, DeliveryMethod.ReliableOrdered);
         }
 
-        private void EnsureDedicatedTradeWorld()
+        private bool TradeProfileReady() => !SessionGateway.IsDedicatedActive || EnsureDedicatedTradeWorld();
+
+        private bool EnsureDedicatedTradeWorld()
         {
-            if (_tradeWorld == Guid.Empty && SessionGateway.IsDedicatedPlaying && GameState.playing && !GameState.currentlyLoading)
-                _tradeWorld = HostTradeWorld();
+            if (!SessionGateway.IsDedicatedPlaying || !GameState.playing || GameState.currentlyLoading) return false;
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            if (dedicated == null || dedicated.PlayerId == Guid.Empty) return false;
+            int slot = LocalInstanceSlot.CurrentSlot;
+            if (_dedicatedTradeProfile != null && _dedicatedTradePlayerId == dedicated.PlayerId &&
+                _dedicatedTradeSlot == slot && _dedicatedTradeEpoch == dedicated.WorldEpoch &&
+                string.Equals(_dedicatedTradeWorldId, dedicated.WorldId, StringComparison.Ordinal))
+                return ObserveDedicatedTradeAuthority();
+            Guid scope = TradeWorldIdentity.DeriveDedicated(dedicated.WorldId, dedicated.WorldEpoch);
+            if (scope == Guid.Empty) return false;
+            if (Time.unscaledTime < _nextTradeProfileOpen) return false;
+            if (_dedicatedTradeProfile != null)
+            {
+                if ((_tradeProfileDirty || _cargoTradeDirty) && !PersistDedicatedTradeProfile()) return false;
+                ClearTradeSaleSession();
+            }
+            var directory = Application.persistentDataPath;
+            var baseWorld = TradeWorldIdentity.Derive(dedicated.WorldId);
+            try
+            {
+                string slotFileName = LocalInstanceSlot.FormatSlotFileName("coop-trades", slot);
+                string path = DedicatedTradeProfile.PathFor(directory, slotFileName, baseWorld, dedicated.PlayerId);
+                _dedicatedTradeProfile = DedicatedTradeProfile.Open(path, baseWorld, scope,
+                    () => CoopProfile.ReadLegacyTradeProfile(directory, slot));
+                _tradeWorld = scope;
+                _dedicatedTradeWorldId = dedicated.WorldId;
+                _dedicatedTradeEpoch = dedicated.WorldEpoch;
+                _dedicatedTradePlayerId = dedicated.PlayerId;
+                _dedicatedTradeSlot = slot;
+                _nextTradeRetry = _nextCargoTradeRetry = 0f;
+                return ObserveDedicatedTradeAuthority();
+            }
+            catch (Exception e)
+            {
+                _nextTradeProfileOpen = Time.unscaledTime + 3f;
+                Plugin.Logger?.LogWarning("[Cargo trade] Could not open Dedicated trade profile: " + e.Message);
+                return false;
+            }
+        }
+
+        private bool ObserveDedicatedTradeAuthority()
+        {
+            var authority = CoopBehaviour.Instance?.Authority;
+            if (authority == null || !authority.HasBubbleAssignment || Time.unscaledTime < _nextTradeProfileOpen) return false;
+            try
+            {
+                return _dedicatedTradeProfile.ObserveAuthority(authority.ActiveBubbleId, authority.ActiveBubbleEpoch,
+                    authority.LeaderNetId);
+            }
+            catch (Exception e)
+            {
+                _nextTradeProfileOpen = Time.unscaledTime + 3f;
+                Plugin.Logger?.LogWarning("[Cargo trade] Could not stage replaced authority trades for review: " + e.Message);
+                return false;
+            }
+        }
+
+        private TradeSaleJournal ActiveTradeSales => SessionGateway.IsDedicatedActive
+            ? _dedicatedTradeProfile?.Sales : CoopProfile.TradeSales;
+        private CargoTradeJournal ActiveCargoTrades => SessionGateway.IsDedicatedActive
+            ? _dedicatedTradeProfile?.Cargo : CoopProfile.CargoTrades;
+
+        private bool PersistTradeProfile() => !SessionGateway.IsDedicatedActive
+            ? CoopProfile.SaveFromGame() : PersistDedicatedTradeProfile();
+
+        private bool PersistDedicatedTradeProfile()
+        {
+            if (_dedicatedTradeProfile == null) return false;
+            try
+            {
+                _dedicatedTradeProfile.Save();
+                _tradeProfileDirty = _cargoTradeDirty = false;
+                return true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Cargo trade] Could not write Dedicated trade profile: " + e.Message);
+                return false;
+            }
         }
 
         private void ClearTradeSaleSession()
         {
+            if (_dedicatedTradeProfile != null && (_tradeProfileDirty || _cargoTradeDirty))
+                PersistDedicatedTradeProfile();
+            _dedicatedTradeProfile = null;
+            _dedicatedTradeWorldId = null;
+            _dedicatedTradeEpoch = 0;
+            _dedicatedTradePlayerId = Guid.Empty;
+            _dedicatedTradeSlot = -1;
+            _nextTradeProfileOpen = 0f;
             _tradeWorld = Guid.Empty;
             _nextTradeRetry = 0f;
             _tradeProfileDirty = false;
@@ -75,8 +177,9 @@ namespace SailwindCoop.Sync
 
         private void QueueTradeSale(int instance, int prefab, Guid author, bool flush)
         {
+            if (!TradeProfileReady() || ActiveTradeSales == null) return;
             TombstoneClientSoldInstance(instance);
-            CoopProfile.TradeSales.Pending.Add(Guid.NewGuid(), new TradeSaleJournal.Sale
+            ActiveTradeSales.Pending.Add(Guid.NewGuid(), new TradeSaleJournal.Sale
             {
                 World = _tradeWorld, Author = author, Instance = instance, Prefab = prefab,
             });
@@ -92,7 +195,12 @@ namespace SailwindCoop.Sync
 
         private void TickTradeSales()
         {
-            EnsureDedicatedTradeWorld();
+            if (EnsureDedicatedTradeWorld() && _dedicatedTradeProfile.ReviewExpiredDispatches(Time.unscaledTime))
+            {
+                _tradeProfileDirty = _cargoTradeDirty = true;
+                PersistDedicatedTradeProfile();
+                CoopBehaviour.Notice("A cargo trade had no clear result. It was kept for review and will not be sent again.");
+            }
             if (CanSendTradeSales && Time.unscaledTime >= _nextTradeRetry) SendPendingTradeSales();
             TickCargoTrades();
         }
@@ -100,12 +208,18 @@ namespace SailwindCoop.Sync
         private void SendPendingTradeSales()
         {
             // Write local proceeds and the outgoing sale together in the profile.
-            if (_tradeProfileDirty) _tradeProfileDirty = !CoopProfile.SaveFromGame();
+            if (!TradeProfileReady() || ActiveTradeSales == null) return;
             _nextTradeRetry = Time.unscaledTime + 3f;
-            foreach (var entry in CoopProfile.TradeSales.Pending)
+            if (_tradeProfileDirty)
+            {
+                _tradeProfileDirty = !PersistTradeProfile();
+                if (_tradeProfileDirty && SessionGateway.IsDedicatedActive) return;
+            }
+            foreach (var entry in ActiveTradeSales.Pending)
             {
                 var sale = entry.Value;
                 if (sale.World != _tradeWorld) continue;
+                if (SessionGateway.IsDedicatedPlaying && !_dedicatedTradeProfile.TryBeginDispatch(entry.Key, Time.unscaledTime)) continue;
                 TombstoneClientSoldInstance(sale.Instance);
                 var saleMsg = new TradeSaleMsg
                 {
@@ -124,7 +238,7 @@ namespace SailwindCoop.Sync
         {
             if (!SessionGateway.IsBubbleLeader(_net) || (!SessionGateway.IsDedicatedPlaying && !PeerTrades(peer)) || msg.Sale == Guid.Empty) return;
             Guid world = HostTradeWorld();
-            if (msg.World != world) return;
+            if (world == Guid.Empty || msg.World != world) return;
             var data = GameState.modData;
             if (!TradeSaleJournal.IsComplete(data, world, msg.Sale))
             {
@@ -164,6 +278,7 @@ namespace SailwindCoop.Sync
                 (SessionGateway.IsDedicatedPlaying || (_net.HostModFeatures & ModFeatures.EconomyTradeSales) != 0);
             if (!SessionGateway.IsBubbleMember(_net) || msg.World == Guid.Empty ||
                 (!HostCargoTrade && !allowEconomyOverhaul)) return;
+            if (!TradeProfileReady() || (SessionGateway.IsDedicatedActive && msg.World != _tradeWorld)) return;
             if (msg.Sale == Guid.Empty)
             {
                 _tradeWorld = msg.World;
@@ -172,9 +287,19 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (ReceiveCargoTradeReceipt(msg, fromPeer)) return;
-            var pending = CoopProfile.TradeSales.Pending;
-            if (msg.World == _tradeWorld && pending.TryGetValue(msg.Sale, out var sale) && sale.World == _tradeWorld)
-                _tradeProfileDirty |= pending.Remove(msg.Sale);
+            var journal = ActiveTradeSales;
+            if (journal != null && msg.World == _tradeWorld &&
+                journal.Pending.TryGetValue(msg.Sale, out var sale) && sale.World == _tradeWorld)
+            {
+                // In Dedicated this is the leader's result, not a durable transaction receipt.
+                if (SessionGateway.IsDedicatedActive)
+                {
+                    _dedicatedTradeProfile.CompleteDispatch(msg.Sale);
+                    journal.NeedsReconciliation[msg.Sale] = sale;
+                }
+                _tradeProfileDirty |= journal.Pending.Remove(msg.Sale);
+                if (SessionGateway.IsDedicatedActive) PersistDedicatedTradeProfile();
+            }
         }
     }
 }

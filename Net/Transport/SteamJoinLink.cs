@@ -33,6 +33,51 @@ namespace SailwindCoop.Net
         public const string Token = "+sailwind_coop_join";
         public const string ServerPrefix = "srv:";
 
+        internal static bool IsCompatiblePresence(string presence, string connect,
+            int classicVersion, int dedicatedVersion, out bool hosting, out bool dedicated, out JoinLinkTarget server)
+        {
+            string token = presence ?? "";
+            server = default;
+            int separator = token.IndexOf('|');
+            string suffix = separator < 0 ? "" : token.Substring(separator + 1);
+            if (separator >= 0) token = token.Substring(0, separator);
+            dedicated = suffix.StartsWith(ServerPrefix, StringComparison.OrdinalIgnoreCase);
+            if (dedicated && TryParseTarget(suffix.Substring(ServerPrefix.Length), out JoinLinkTarget tagged) &&
+                tagged.Kind == JoinLinkTargetKind.DedicatedServer)
+                server = tagged;
+            if (!server.IsValid)
+            {
+                // Both the Dedicated presence tag and the connect target identify the mode.
+                // A broken server address is still a Dedicated advertisement, not a P2P invite.
+                bool parsed = TryParseTarget(connect, out JoinLinkTarget fallback, out bool advertisesDedicated);
+                dedicated |= advertisesDedicated;
+                if (parsed && fallback.Kind == JoinLinkTargetKind.DedicatedServer)
+                    server = fallback;
+            }
+            hosting = token.Length != 0;
+            int expected = dedicated ? dedicatedVersion : classicVersion;
+            return (!dedicated || server.IsValid) &&
+                string.Equals(token, expected.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal);
+        }
+
+        internal static bool TryResolveFriend(bool hosting, bool compatible, bool dedicated,
+            ulong friendId, string address, int port, out JoinLinkTarget target)
+        {
+            target = default;
+            if (!hosting || !compatible) return false;
+            if (dedicated)
+            {
+                string host = address?.Trim();
+                if (string.IsNullOrEmpty(host) || port < 1 || port > 65535) return false;
+                string endpoint = host.IndexOf(':') >= 0 && !host.StartsWith("[", StringComparison.Ordinal)
+                    ? "[" + host + "]" : host;
+                return TryParseServerEndpoint(endpoint + ":" + port.ToString(CultureInfo.InvariantCulture), out target);
+            }
+            if (friendId == 0UL) return false;
+            target = new JoinLinkTarget { Kind = JoinLinkTargetKind.SteamPeer, HostSteamId = friendId };
+            return true;
+        }
+
         public static string Format(ulong hostSteamId)
         {
             return Token + " " + hostSteamId.ToString(CultureInfo.InvariantCulture);
@@ -76,18 +121,26 @@ namespace SailwindCoop.Net
         }
 
         public static bool TryParseTarget(string connect, out JoinLinkTarget target)
+            => TryParseTarget(connect, out target, out _);
+
+        private static bool TryParseTarget(string connect, out JoinLinkTarget target, out bool advertisesDedicated)
         {
-            target = default(JoinLinkTarget);
+            target = default;
+            advertisesDedicated = false;
             connect = TrimQuotes(connect);
             if (string.IsNullOrEmpty(connect)) return false;
             return TryParseTarget(
                 connect.Split(new[] { ' ', '\t', '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries),
-                out target);
+                out target, out advertisesDedicated);
         }
 
         public static bool TryParseTarget(string[] args, out JoinLinkTarget target)
+            => TryParseTarget(args, out target, out _);
+
+        private static bool TryParseTarget(string[] args, out JoinLinkTarget target, out bool advertisesDedicated)
         {
-            target = default(JoinLinkTarget);
+            target = default;
+            advertisesDedicated = false;
             if (args == null) return false;
 
             for (int i = 0; i + 1 < args.Length; i++)
@@ -98,7 +151,10 @@ namespace SailwindCoop.Net
                 if (string.IsNullOrEmpty(value)) return false;
 
                 if (value.StartsWith(ServerPrefix, StringComparison.OrdinalIgnoreCase))
+                {
+                    advertisesDedicated = true;
                     return TryParseServerEndpoint(value.Substring(ServerPrefix.Length), out target);
+                }
 
                 // An individual account id is 17 digits; anything else is not a host we can reach.
                 if (value.Length != 17) return false;

@@ -44,7 +44,7 @@ namespace SailwindCoop.Net
             // 0.4.3 already look for it.
             if (TryProtocolOfKey(key, out int theirs))
             {
-                string detail = ModVersions.ProtocolMismatch(Protocol.Version, theirs, ModVersion);
+                string detail = ModVersions.ProtocolMismatch(Protocol.ClassicP2PVersion, theirs, ModVersion);
                 _log("[CoopNet] Refused " + request.RemoteEndPoint + ": " + detail);
                 request.Reject(Protocol.Write(new RejectMsg { Reason = RejectReason.ProtocolMismatch, Detail = detail }));
                 return;
@@ -78,7 +78,7 @@ namespace SailwindCoop.Net
                 _log("[CoopNet] Connected, sending Hello (avatar=" + mySelection + ")");
                 peer.Send(new HelloMsg
                 {
-                    ProtocolVersion = Protocol.Version,
+                    ProtocolVersion = Protocol.ClassicP2PVersion,
                     ModVersion = ModVersion,
                     WorldId = WorldIdProvider(),
                     GameBuild = GameBuild,
@@ -189,7 +189,7 @@ namespace SailwindCoop.Net
                     // is a build up to 0.4.3 with another protocol number, or a full session of one.
                     if (info.Reason == DisconnectReason.ConnectionRejected && string.IsNullOrEmpty(LastDisconnectReason))
                         LastError = "The host refused the connection without a reason. Most likely the host runs " +
-                                    "another version of the mod (yours is " + ModVersion + ", protocol " + Protocol.Version +
+                                    "another version of the mod (yours is " + ModVersion + ", protocol " + Protocol.ClassicP2PVersion +
                                     "): both players need the same one.";
                     // Steam knows why the host could not be reached; "ConnectionFailed" does not.
                     string steamFailure = OverSteam ? SteamLink.TakeFailure() : null;
@@ -441,9 +441,9 @@ namespace SailwindCoop.Net
         private RejectReason ValidateHello(HelloMsg h, out string detail)
         {
             detail = "";
-            if (h.ProtocolVersion != Protocol.Version)
+            if (h.ProtocolVersion != Protocol.ClassicP2PVersion)
             {
-                detail = ModVersions.ProtocolMismatch(Protocol.Version, h.ProtocolVersion, ModVersion);
+                detail = ModVersions.ProtocolMismatch(Protocol.ClassicP2PVersion, h.ProtocolVersion, ModVersion);
                 return RejectReason.ProtocolMismatch;
             }
             string hostBuild = ModVersions.SanitizeWireToken(GameBuild, 64);

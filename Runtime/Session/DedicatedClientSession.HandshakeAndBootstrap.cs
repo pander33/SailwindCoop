@@ -48,6 +48,7 @@ namespace SailwindCoop.Runtime
             InPlaceReconnectMode = false;
             InPlaceExpectedWorldId = "";
             InPlaceExpectedPlayerId = Guid.Empty;
+            _inPlaceExpectedWorldEpoch = 0UL;
             _inPlaceExpectedTemplateSha = "";
             _inPlaceDisconnectedAt = 0.0;
             State = DedicatedClientState.Playing;
@@ -198,7 +199,6 @@ namespace SailwindCoop.Runtime
                         HandleHelloExtAck(ack);
                     break;
 
-#if !THUNDERSTORE
                 case ModManifestMsg modManifest:
                     if (State != DedicatedClientState.Handshaking)
                         break;
@@ -209,6 +209,7 @@ namespace SailwindCoop.Runtime
                         Send(new ModSyncResultMsg { Decision = ModSyncDecision.Proceed }, DeliveryMethod.ReliableOrdered);
                     break;
 
+#if !THUNDERSTORE
                 case ModFileChunkMsg modChunk:
                     if (State == DedicatedClientState.CheckingMods)
                         OnModFileChunkReceived?.Invoke(modChunk);
@@ -393,10 +394,8 @@ namespace SailwindCoop.Runtime
                 byte[] sig = IdentityCrypto.Sign(_identity.PrivateKey, hash);
 
                 byte requestedMode = 1;
-#if !THUNDERSTORE
                 if (!InPlaceReconnectMode && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner)
                     requestedMode = (byte)(1 | HelloExtMsg.ModeFlagModCheck);
-#endif
                 Send(new HelloExtMsg
                 {
                     ProtocolVersion = Protocol.Version,
@@ -406,7 +405,7 @@ namespace SailwindCoop.Runtime
                     Avatar = _avatar,
                     IdentityPubKey = _identity.PublicKey,
                     AuthSignature = sig,
-                    SteamTicketOpt = string.IsNullOrEmpty(_passcode) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(_passcode),
+                    Passcode = _passcode,
                     Capabilities = GetLocalCapabilities(),
                     ClientModApis = SailwindCoop.ModApi.ModApiRuntime.BuildHandshakeRecords(),
                     GameBuild = Application.version ?? "",
@@ -415,12 +414,26 @@ namespace SailwindCoop.Runtime
                 return;
             }
 
+            if (ack.Mode != 1 || ack.WorldEpoch == 0UL)
+            {
+                LastError = "Dedicated server returned an invalid world epoch.";
+                Stop("invalid-world-epoch", failed: true);
+                OnDisconnected?.Invoke(LastError);
+                return;
+            }
             WorldId = ack.WorldId ?? "";
+            WorldEpoch = ack.WorldEpoch;
             SessionId = ack.SessionId;
             AssignedNetId = ack.AssignedNetId;
             PlayerId = ack.PlayerId;
             if (InPlaceReconnectMode)
             {
+                if (!FastReconnectPolicy.DedicatedEpochMatches(_inPlaceExpectedWorldEpoch, WorldEpoch))
+                {
+                    Stop("fast-reconnect-world-reset", failed: false);
+                    OnFastReconnectFallbackRequired?.Invoke("The server world was reset. Reloading to rejoin.");
+                    return;
+                }
                 if (!string.Equals(WorldId, InPlaceExpectedWorldId, StringComparison.Ordinal) ||
                     PlayerId != InPlaceExpectedPlayerId ||
                     !FastReconnectPolicy.DedicatedTemplateMatches(_inPlaceExpectedTemplateSha, ack.TemplateSha256))
@@ -559,6 +572,11 @@ namespace SailwindCoop.Runtime
                 : "";
             LastAdminCommandResult = replyText;
             LastAdminResultVersion++;
+            if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.CommandResult)
+            {
+                AdminReplies.Record(replyText);
+                AdminReplies.CompleteCommand(replyText, Time.unscaledTime);
+            }
             Plugin.Logger?.LogInfo("[Dedicated] Admin (" + (WorldAdminSubType)adminReply.SubType + "): " + replyText);
             OnAdminCommandResult?.Invoke(replyText);
         }

@@ -98,7 +98,6 @@ namespace SailwindCoop.WorldServer
             switch (type)
             {
                 case MsgType.PlayerState:
-                case MsgType.RodState:
                 case MsgType.BeltState:
                 case MsgType.CrewNote:
                 case MsgType.PlayerSound:
@@ -257,6 +256,7 @@ namespace SailwindCoop.WorldServer
         public event Action<uint, string> PeerDisconnected;
         public event Action<uint, byte, DeliveryMethod, MsgType, ArraySegment<byte>> PacketReceived;
         public event Action<uint, int> PeerLatencyUpdated;
+        internal event Action<uint, int, int, long, long> PeerLinkSampled;
 
         public int BoundPort => _net.LocalPort;
         public int PeerCount => _peersById.Count;
@@ -270,6 +270,7 @@ namespace SailwindCoop.WorldServer
                 UpdateTime = updateTimeMs,
                 DisconnectTimeout = disconnectTimeoutMs,
                 AutoRecycle = false,
+                EnableStatistics = true,
                 UnconnectedMessagesEnabled = true,
                 BroadcastReceiveEnabled = true,
             };
@@ -576,8 +577,13 @@ namespace SailwindCoop.WorldServer
 
         void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency)
         {
-            if (_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
-                PeerLatencyUpdated?.Invoke(id, peer.RoundTripTime); // LiteNetLib supplies half the RTT as latency.
+            if (!_peerIdsByLiteId.TryGetValue(peer.Id, out uint id))
+                return;
+            int averageRtt = peer.RoundTripTime;
+            PeerLatencyUpdated?.Invoke(id, averageRtt);
+            // The callback reports the latest pong RTT halved, while RoundTripTime is smoothed.
+            int sampleRtt = Math.Min(2500, Math.Max(0, latency)) * 2;
+            PeerLinkSampled?.Invoke(id, averageRtt, sampleRtt, peer.Statistics.PacketsSent, peer.Statistics.PacketLoss);
         }
 
         void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }

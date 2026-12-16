@@ -64,11 +64,7 @@ namespace SailwindCoop.Sync
             if (msg == null) return;
             if (_authority != null && (_authority.SimulatesBoat(msg.BoatIndex) || _authority.DrivesRemoteBoat(msg.BoatIndex)))
             {
-                if (_entries.TryGetValue(msg.BoatIndex, out FarEntry existing))
-                {
-                    RestorePhysics(existing);
-                    _entries.Remove(msg.BoatIndex);
-                }
+                Remove(msg.BoatIndex);
                 return;
             }
 
@@ -108,14 +104,17 @@ namespace SailwindCoop.Sync
             foreach (var kv in _entries)
             {
                 FarEntry entry = kv.Value;
-                if (now - entry.RecvUnscaledTime > StaleTimeoutSec)
+                if (_authority != null && (_authority.SimulatesBoat(entry.BoatIndex) || _authority.DrivesRemoteBoat(entry.BoatIndex)))
                 {
                     _stale.Add(kv.Key);
                     continue;
                 }
-                if (_authority != null && (_authority.SimulatesBoat(entry.BoatIndex) || _authority.DrivesRemoteBoat(entry.BoatIndex)))
+
+                if (now - entry.RecvUnscaledTime > StaleTimeoutSec)
                 {
-                    _stale.Add(kv.Key);
+                    // A missing horizon stream does not transfer simulation authority.
+                    // Keep the original physics settings until reassignment or teardown.
+                    if (!HoldStaleGhost(entry)) _stale.Add(kv.Key);
                     continue;
                 }
 
@@ -143,6 +142,8 @@ namespace SailwindCoop.Sync
                 if (boat == null) continue;
 
                 Rigidbody rb = FindBody(boat);
+                if (entry.TookPhysics && entry.Rb != rb)
+                    RestorePhysics(entry);
                 if (!entry.TookPhysics && rb != null)
                 {
                     entry.Rb = rb;
@@ -182,14 +183,18 @@ namespace SailwindCoop.Sync
             }
 
             for (int i = 0; i < _stale.Count; i++)
-            {
-                if (_entries.TryGetValue(_stale[i], out FarEntry gone))
-                {
-                    RestorePhysics(gone);
-                    _entries.Remove(_stale[i]);
-                }
-            }
+                Remove(_stale[i]);
             _stale.Clear();
+        }
+
+        private static bool HoldStaleGhost(FarEntry entry)
+        {
+            if (!entry.TookPhysics || entry.Rb == null) return false;
+            if (entry.PhysSwitcher != null && entry.PhysSwitcher.enabled)
+                entry.PhysSwitcher.enabled = false;
+            if (!entry.Rb.isKinematic) entry.Rb.isKinematic = true;
+            entry.Snapped = false;
+            return true;
         }
 
         public void Remove(ushort boatIndex)

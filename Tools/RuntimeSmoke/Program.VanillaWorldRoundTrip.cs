@@ -1,0 +1,337 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Formatters.Binary;
+
+internal static partial class Program
+{
+    private static void VerifyVanillaWorldExportRoundTrip(string tempRoot)
+    {
+        string pluginPath = ItemReliabilityTests.PluginPath();
+        string repo = FindRepoRoot();
+        string game = repo != null ? ResolveGameRootDir(repo) :
+            typeof(Program).Assembly.GetCustomAttributes(typeof(AssemblyMetadataAttribute), false).Cast<AssemblyMetadataAttribute>()
+                .Single(a => a.Key == "GameDir").Value;
+        string[] dependencies =
+        {
+            Path.GetDirectoryName(pluginPath), Path.Combine(game, "Sailwind_Data", "Managed"), Path.Combine(game, "BepInEx", "core"),
+        };
+        ResolveEventHandler resolver = (sender, args) =>
+        {
+            string name = new AssemblyName(args.Name).Name + ".dll";
+            return dependencies.Select(dir => Path.Combine(dir, name)).Where(File.Exists).Select(Assembly.LoadFrom).FirstOrDefault();
+        };
+        AppDomain.CurrentDomain.AssemblyResolve += resolver;
+        try
+        {
+            Assembly plugin = Assembly.Load(File.ReadAllBytes(pluginPath));
+            Type save = Assembly.Load("Assembly-CSharp").GetType("SaveContainer", true);
+            FieldInfo modField = save.GetField("modData"), fxField = save.GetField("currencyRates");
+            object MakeSave(Dictionary<string, string> data, float[] rates)
+            {
+                object result = FormatterServices.GetUninitializedObject(save);
+                save.GetField("day").SetValue(result, 9);
+                save.GetField("gameVersion").SetValue(result, 1);
+                save.GetField("time").SetValue(result, 8f);
+                modField.SetValue(result, data);
+                fxField.SetValue(result, rates);
+                return result;
+            }
+            byte[] Bytes(object container)
+            {
+                using (var stream = new MemoryStream())
+                {
+                    new BinaryFormatter().Serialize(stream, container);
+                    return stream.ToArray();
+                }
+            }
+            object ReadSave(string path)
+            {
+                using (var stream = File.OpenRead(path))
+                    return new BinaryFormatter().Deserialize(stream);
+            }
+
+            const string privateKey = "unknown-mod.\u8239";
+            var initialFx = new[] { 1.25f, 2f, 4f, 5f };
+            var updatedFx = new[] { 1.5f, 3f, 2f, 4f };
+            var data = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                [privateKey] = "\u0441\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E",
+                ["live-wins"] = "stale-source",
+                ["disk-wins"] = "stale-source",
+                ["null-value"] = null,
+                ["SailwindCoop.LiveHostSession"] = "stale-session",
+                ["SailwindCoop.DiceJournal"] = "stale-dice",
+                ["SEboatSails.1000"] = "stale-clone",
+            };
+            var source = MakeSave(data, initialFx);
+            string[] vitalFields = { "food", "water", "sleep", "vitamins", "protein", "alcohol" };
+            float[] originalVitals = { 71f, 62f, 84f, 53f, 79f, 0.3f };
+            for (int i = 0; i < vitalFields.Length; i++)
+                save.GetField(vitalFields[i]).SetValue(source, originalVitals[i]);
+            FieldInfo logs = save.GetField("dayLogs");
+            Type sheet = logs.FieldType.GetElementType();
+            Array originalDayLogs = Array.CreateInstance(sheet, 21);
+            originalDayLogs.SetValue(FormatterServices.GetUninitializedObject(sheet), 0);
+            logs.SetValue(source, originalDayLogs);
+            save.GetField("lastVisitedPort").SetValue(source, 17);
+
+            FieldInfo templateObjects = save.GetField("savedObjects");
+            var sourceObjects = (System.Collections.IList)Activator.CreateInstance(templateObjects.FieldType);
+            Type nativeEntry = templateObjects.FieldType.GetGenericArguments()[0];
+            Type model = plugin.GetType("SailwindCoop.WorldServer.VesselRecord", true);
+            Type positionType = model.GetField("RealPos").FieldType;
+            Type rotationType = model.GetField("Rot").FieldType;
+            object sourcePos = Activator.CreateInstance(positionType, 100f, 12f, -23f);
+            object sourceRot = rotationType.GetProperty("identity").GetValue(null);
+            object ObjectEntry(int scene, object rig) => Activator.CreateInstance(nativeEntry, sourcePos, sourceRot, sourceRot,
+                scene, false, 0f, 0f, 0f, null, null, rig);
+            sourceObjects.Add(ObjectEntry(0, null));
+            object worldRig = FormatterServices.GetUninitializedObject(nativeEntry.GetField("customization").FieldType);
+            sourceObjects.Add(ObjectEntry(20, worldRig));
+            templateObjects.SetValue(source, sourceObjects);
+            FieldInfo missionField = save.GetField("savedMissions");
+            Type missionType = missionField.FieldType.GetElementType();
+            Array originalJournal = Array.CreateInstance(missionType, 5);
+            originalJournal.SetValue(Activator.CreateInstance(missionType, 2, 0, 1, 5, 6, 250, 0.1f, 20f, 1, 17), 2);
+            missionField.SetValue(source, originalJournal);
+            FieldInfo stockField = save.GetField("marketsSupply");
+            stockField.SetValue(source, new[] { new[] { 1f, 2f }, new[] { 7f } });
+            FieldInfo prefabs = save.GetField("savedPrefabs");
+            var nativeBelt = (System.Collections.IList)Activator.CreateInstance(prefabs.FieldType);
+            Type prefab = prefabs.FieldType.GetGenericArguments()[0];
+            object item = FormatterServices.GetUninitializedObject(prefab);
+            prefab.GetField("instanceId").SetValue(item, 721);
+            prefab.GetField("prefabIndex").SetValue(item, 5);
+            prefab.GetField("inventorySlot").SetValue(item, 1);
+            prefab.GetField("itemMissionIndex").SetValue(item, 2);
+            prefab.GetField("daysInStorage").SetValue(item, 6);
+            nativeBelt.Add(item);
+            prefabs.SetValue(source, nativeBelt);
+            byte[] bytes = Bytes(source);
+            var importer = plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", true)
+                .GetMethod("TryImportToDatabase");
+            var import = new object[] { bytes, "roundtrip", null, null, null };
+            Assert((bool)importer.Invoke(null, import), "Headless NRBF import failed for a synthetic save");
+            Type db = import[2].GetType();
+            var exportState = plugin.GetType("SailwindCoop.WorldServer.VanillaExportState", true);
+            var read = exportState.GetMethod("ReadModData", BindingFlags.Static | BindingFlags.NonPublic);
+            var headlessData = (Dictionary<string, string>)read.Invoke(null, new[] { import[2] });
+            Assert(headlessData.Count == data.Count && headlessData[privateKey] == data[privateKey] &&
+                headlessData["null-value"] == null, "Headless NRBF import lost the dictionary");
+            object parsed = import[3];
+            var parsedJournal = (System.Collections.IList)parsed.GetType().GetField("SavedMissions").GetValue(parsed);
+            Assert(parsedJournal.Count == 1, "Headless NRBF import did not stage the native mission");
+            var headlessItems = (System.Collections.IDictionary)db.GetField("Items").GetValue(import[2]);
+            object stagedBelt = headlessItems[721u];
+            Assert(stagedBelt != null && (Guid)stagedBelt.GetType().GetField("HolderPlayerId").GetValue(stagedBelt) == Guid.Empty,
+                "Headless import did not keep the belt private pending the designated owner");
+
+            string worldDir = Path.Combine(tempRoot, "embedded-fx-moddata");
+            Guid player = Guid.Parse("81319b08-165f-4ecf-8f0f-410494e5ed77");
+            Type pack = plugin.GetType("SailwindCoop.Sync.WorldPackExporter", true);
+            var publish = pack.GetMethod("PublishNewWorldPack", BindingFlags.Static | BindingFlags.NonPublic);
+            string preferred = Path.Combine(tempRoot, "WorldServerPack");
+            string first = (string)publish.Invoke(null, new object[] { bytes, preferred, "Fresh Export" });
+            Assert(first == preferred, "First pack should use the preferred available destination");
+            string oldMarker = Path.Combine(first, "owner-notes.txt");
+            File.WriteAllText(oldMarker, "Leave earlier exports alone");
+            byte[] oldTemplate = File.ReadAllBytes(Path.Combine(first, "template.save"));
+            byte[] oldManifest = File.ReadAllBytes(Path.Combine(first, "current.manifest"));
+            string second = (string)publish.Invoke(null, new object[] { bytes, preferred, "Fresh Export" });
+            bool refused = false;
+            try
+            {
+                pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null, new[] { source, bytes, first, "Do not replace", (object)player });
+            }
+            catch (TargetInvocationException ex) when (ex.InnerException is IOException)
+            {
+                refused = true;
+            }
+            Assert(refused, "Direct export into an existing checkpoint must fail before modifying the pack");
+            Assert(first != second && Path.GetDirectoryName(second) == tempRoot &&
+                   oldTemplate.SequenceEqual(File.ReadAllBytes(Path.Combine(first, "template.save"))) &&
+                   oldManifest.SequenceEqual(File.ReadAllBytes(Path.Combine(first, "current.manifest"))) &&
+                   File.Exists(oldMarker) && !File.Exists(Path.Combine(second, "owner-notes.txt")) &&
+                   !File.Exists(Path.Combine(second, "previous.manifest")),
+                "Repeated F8 export must leave the previous pack untouched and outside the fresh package");
+            Type readerType = plugin.GetType("SailwindCoop.WorldServer.CheckpointWriter", true);
+            object ReadPack(string path)
+            {
+                var outArgs = new object[] { path, null, null, null };
+                Assert((bool)readerType.GetMethod("TryLoadLatestValidReadOnly").Invoke(null, outArgs), "Exported pack is not standalone");
+                return outArgs[1];
+            }
+            object firstState = ReadPack(first), secondState = ReadPack(second);
+            Assert((string)db.GetField("WorldId").GetValue(firstState) != (string)db.GetField("WorldId").GetValue(secondState) &&
+                   (ulong)db.GetField("WorldEpoch").GetValue(firstState) == 1UL &&
+                   (ulong)db.GetField("WorldEpoch").GetValue(secondState) == 1UL,
+                "Distinct packages must have distinct world IDs and their own initial epoch");
+            var pending = (System.Collections.IDictionary)db.GetField("Sidecars").GetValue(secondState);
+            var pendingBelt = (System.Collections.IDictionary)db.GetField("Items").GetValue(secondState);
+            Assert(pending.Contains("vanilla_owner") && pendingBelt.Contains(721u) &&
+                   !((System.Collections.IDictionary)db.GetField("Players").GetValue(secondState)).Contains(player) &&
+                   ((int[])db.GetField("ImportedPlayerReputation").GetValue(secondState)).All(r => r == 0),
+                "A UUID-free F8 export must preserve an unissued owner profile rather than issue it or share the reputation");
+            pack.GetMethod("ExportSaveContainerToWorldDirectory").Invoke(null, new[] { source, bytes, worldDir, "Roundtrip", (object)player });
+            string template = Path.Combine(worldDir, "template.save");
+            object neutral = ReadSave(template);
+            Assert(!((Dictionary<string, string>)modField.GetValue(neutral)).ContainsKey(privateKey),
+                "Guest template exposes unknown imported mod data");
+            Assert(vitalFields.Select(f => (float)save.GetField(f).GetValue(neutral))
+                    .SequenceEqual(new[] { 100f, 100f, 100f, 100f, 100f, 0f }) &&
+                ((Array)logs.GetValue(neutral)).Length == 21 && ((Array)logs.GetValue(neutral)).GetValue(0) == null &&
+                ((System.Collections.IList)templateObjects.GetValue(neutral)).Cast<object>()
+                    .Select(x => (int)nativeEntry.GetField("sceneIndex").GetValue(x)).SequenceEqual(new[] { 20 }) &&
+                (int)save.GetField("lastVisitedPort").GetValue(neutral) == -1 &&
+                (int)save.GetField("day").GetValue(neutral) == 9 && (float)save.GetField("time").GetValue(neutral) == 8f,
+                "Guest template must remove the source profile and preserve the world clock and non-player scene baseline");
+            Type checkpoint = plugin.GetType("SailwindCoop.WorldServer.CheckpointWriter", true);
+            object loaded;
+            using (var reader = (IDisposable)Activator.CreateInstance(checkpoint, worldDir))
+            {
+                var load = new object[3];
+                Assert((bool)checkpoint.GetMethod("TryLoadLatestValid").Invoke(reader, load), "Embedded checkpoint failed to reopen");
+                loaded = load[0];
+            }
+            FieldInfo currency = db.GetField("CurrencyRates");
+            object fx = currency.GetValue(loaded);
+            FieldInfo rates = fx.GetType().GetField("Rates");
+            Assert(((double[])rates.GetValue(fx)).SequenceEqual(initialFx.Select(f => (double)f)), "Embedded import lost FX rates");
+            rates.SetValue(fx, updatedFx.Select(f => (double)f).ToArray());
+
+            string vanilla = Path.Combine(tempRoot, "fx-moddata-roundtrip.save");
+            string legacyFxPath = Path.Combine(tempRoot, "fx-legacy-default.save");
+            object legacyDb = db.GetMethod("CreateDefault").Invoke(null, new object[] { "legacy-fx-default" });
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { legacyDb, legacyFxPath, bytes, (object)player, false, null });
+            Assert(((float[])fxField.GetValue(ReadSave(legacyFxPath))).SequenceEqual(initialFx),
+                "A pre-provenance day-one default must not replace the original legacy template rates");
+
+            string sourcedDefaultPath = Path.Combine(tempRoot, "fx-imported-default.save");
+            var authoredDefaultFx = new[] { 1f, 0.25f, 0.5f, 2f };
+            object dayOneVanilla = MakeSave(data, authoredDefaultFx);
+            save.GetField("day").SetValue(dayOneVanilla, 1);
+            var defaultImport = new object[] { Bytes(dayOneVanilla), "explicit-default-fx", null, null, null };
+            Assert((bool)importer.Invoke(null, defaultImport), "Explicit default rate import failed");
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { defaultImport[2], sourcedDefaultPath, bytes, (object)player, false, null });
+            Assert(((float[])fxField.GetValue(ReadSave(sourcedDefaultPath))).SequenceEqual(authoredDefaultFx),
+                "Deliberately imported day-one default rates must still be authoritative");
+            string legacy = Path.Combine(tempRoot, "fx-moddata-legacy-template.save");
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { loaded, legacy, bytes, (object)player, false, null });
+            var legacyData = (Dictionary<string, string>)modField.GetValue(ReadSave(legacy));
+            Assert(!legacyData.ContainsKey("SailwindCoop.LiveHostSession") && legacyData[privateKey] == data[privateKey],
+                "Legacy raw templates must drop the stale live-host identity on export");
+
+            string offline = Path.Combine(tempRoot, "fx-moddata-offline-roundtrip.save");
+            pack.GetMethod("ExportWorldDirectoryToSave").Invoke(null, new object[] { worldDir, offline });
+            object offlineSave = ReadSave(offline);
+            Assert(((Dictionary<string, string>)modField.GetValue(offlineSave))[privateKey] == data[privateKey] &&
+                ((float[])fxField.GetValue(offlineSave)).SequenceEqual(initialFx), "Offline export missed checkpoint state");
+            File.WriteAllBytes(vanilla, Bytes(MakeSave(new Dictionary<string, string>
+            {
+                ["disk-wins"] = "disk", ["live-wins"] = "disk",
+            }, initialFx)));
+
+            Type overlay = plugin.GetType("SailwindCoop.Sync.LiveSceneExportOverlay", true);
+            object live = Activator.CreateInstance(overlay);
+            overlay.GetField("ModData").SetValue(live, new Dictionary<string, string> { ["live-wins"] = "live" });
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { loaded, vanilla, File.ReadAllBytes(template), (object)player, false, live });
+            object exported = ReadSave(vanilla);
+            var output = (Dictionary<string, string>)modField.GetValue(exported);
+            Assert(output[privateKey] == data[privateKey] && output["disk-wins"] == "disk" &&
+                output["live-wins"] == "live" && output["null-value"] == null &&
+                !output.ContainsKey("SailwindCoop.LiveHostSession") && !output.ContainsKey("SEboatSails.1000") &&
+                output["SailwindCoop.DiceJournal"] != "stale-dice", "Restore precedence or session-key filtering failed");
+            Assert(((float[])fxField.GetValue(exported)).SequenceEqual(updatedFx), "Export did not use authoritative FX rates");
+            Assert(vitalFields.Select(f => (float)save.GetField(f).GetValue(exported)).SequenceEqual(originalVitals) &&
+                ((System.Collections.IList)templateObjects.GetValue(exported)).Cast<object>()
+                    .Any(x => (int)nativeEntry.GetField("sceneIndex").GetValue(x) == 0),
+                "Owner export must restore profile condition and a valid fresh scene-0 record");
+            var saved = ((System.Collections.IList)prefabs.GetValue(exported)).Cast<object>()
+                .Single(x => (int)prefab.GetField("instanceId").GetValue(x) == 721);
+            Assert((int)prefab.GetField("inventorySlot").GetValue(saved) == 1 &&
+                   !(bool)prefab.GetField("isSold").GetValue(saved) &&
+                   (int)prefab.GetField("daysInStorage").GetValue(saved) == 6 &&
+                   (int)prefab.GetField("itemMissionIndex").GetValue(saved) == 2 &&
+                   (int)missionType.GetField("goodCount").GetValue(((Array)missionField.GetValue(exported)).GetValue(2)) == 6,
+                "Roundtrip did not retain the belt slot, sold/storage fields and active mission");
+
+            Type marketType = plugin.GetType("SailwindCoop.Net.EconomyStateMsg", true);
+            Type portType = plugin.GetType("SailwindCoop.Net.MarketPort", true);
+            object snapshot = Activator.CreateInstance(marketType);
+            marketType.GetField("VanillaStock").SetValue(snapshot, true);
+            marketType.GetField("HasFx").SetValue(snapshot, true);
+            marketType.GetField("FxDay").SetValue(snapshot, 10);
+            var marketFx = new[] { 3d, 6d, 1d, 2d };
+            marketType.GetField("Rates").SetValue(snapshot, marketFx);
+            object port = Activator.CreateInstance(portType);
+            portType.GetField("Port").SetValue(port, (short)0);
+            portType.GetField("Supply").SetValue(port, new[] { 2.5f, 6f });
+            Array ports = Array.CreateInstance(portType, 1);
+            ports.SetValue(port, 0);
+            marketType.GetField("Ports").SetValue(snapshot, ports);
+            var wire = new LiteNetLib.Utils.NetDataWriter();
+            marketType.GetMethod("WriteState", BindingFlags.Instance | BindingFlags.NonPublic)
+                .Invoke(snapshot, new object[] { wire });
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(0x534D4331u); // Existing SMC1 market checkpoint envelope
+                writer.Write(wire.Length);
+                writer.Write(wire.Data, 0, wire.Length);
+                ((System.Collections.IDictionary)db.GetField("Sidecars").GetValue(loaded))["compat:market"] = stream.ToArray();
+            }
+            string marketSave = Path.Combine(tempRoot, "market-roundtrip.save");
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { loaded, marketSave, File.ReadAllBytes(template), (object)player, false, null });
+            object marketExport = ReadSave(marketSave);
+            float[][] stock = (float[][])stockField.GetValue(marketExport);
+            Assert(stock[0].SequenceEqual(new[] { 2.5f, 6f }) && stock[1].SequenceEqual(new[] { 7f }) &&
+                   ((float[])fxField.GetValue(marketExport)).SequenceEqual(marketFx.Select(f => (float)f)),
+                "Export did not apply the current vanilla market without changing unaffected markets");
+            import = new object[] { File.ReadAllBytes(vanilla), "reimport", null, null, null };
+            Assert((bool)importer.Invoke(null, import) &&
+                ((Dictionary<string, string>)read.Invoke(null, new[] { import[2] }))[privateKey] == data[privateKey] &&
+                ((double[])rates.GetValue(currency.GetValue(import[2]))).SequenceEqual(updatedFx.Select(f => (double)f)),
+                "Import -> checkpoint -> modified export -> import did not preserve the resulting state");
+
+            // Supply already-verified native scene IDs to the pure writer. The
+            // runtime lookup itself is Unity-only and does not run in this test.
+            object anchorSave = MakeSave(data, initialFx);
+            FieldInfo objects = save.GetField("savedObjects");
+            var list = (System.Collections.IList)Activator.CreateInstance(objects.FieldType);
+            Type nativeObject = objects.FieldType.GetGenericArguments()[0];
+            object hull = FormatterServices.GetUninitializedObject(nativeObject);
+            nativeObject.GetField("sceneIndex").SetValue(hull, 10);
+            nativeObject.GetField("extraSetting").SetValue(hull, true);
+            FieldInfo customization = nativeObject.GetField("customization");
+            customization.SetValue(hull, FormatterServices.GetUninitializedObject(customization.FieldType));
+            list.Add(hull);
+            objects.SetValue(anchorSave, list);
+            Type vesselType = plugin.GetType("SailwindCoop.WorldServer.VesselRecord", true);
+            object vessel = Activator.CreateInstance(vesselType);
+            vesselType.GetField("AnchorSet").SetValue(vessel, true);
+            vesselType.GetField("AnchorLength").SetValue(vessel, 0.6f);
+            Type vector = vesselType.GetField("RealPos").FieldType;
+            Type quaternion = vesselType.GetField("Rot").FieldType;
+            object identity = quaternion.GetProperty("identity").GetValue(null);
+            var add = plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true)
+                .GetMethod("TryAddVanillaBoatAttachment", BindingFlags.Static | BindingFlags.NonPublic);
+            bool Attachment(int idx, bool anchor, float x) =>
+                (bool)add.Invoke(null, new[] { anchorSave, vessel, (object)10, idx, Activator.CreateInstance(vector, x, 0f, 0f), identity, anchor });
+            Assert(!Attachment(25, true, 0f) && !Attachment(19, true, 200f) &&
+                   Attachment(19, true, 0f) && Attachment(11, false, 8f) && !Attachment(11, false, 8f),
+                "Boat attachments must use bounded unique native scene records near the corresponding hull");
+            import = new object[] { Bytes(anchorSave), "reimport-attachments", null, null, null };
+            Assert((bool)importer.Invoke(null, import), "Native attachment records could not be re-imported");
+            object restoredVessel = ((System.Collections.IDictionary)db.GetField("Vessels").GetValue(import[2])).Values.Cast<object>().Single();
+            Assert((bool)vesselType.GetField("AnchorSet").GetValue(restoredVessel) &&
+                   Math.Abs((float)vesselType.GetField("AnchorLength").GetValue(restoredVessel) - 0.6f) < 0.0001f &&
+                   ((System.Collections.IList)vesselType.GetField("Moorings").GetValue(restoredVessel)).Count == 1,
+                "Lowered anchor and moored rope must survive native export record re-import");
+        }
+        finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
+    }
+}

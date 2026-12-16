@@ -30,22 +30,16 @@ namespace SailwindCoop.WorldServer
 
             if (session.Stage == PeerJoinStage.CheckingMods)
             {
-#if !THUNDERSTORE
                 if (type != MsgType.ModSyncResult &&
+#if !THUNDERSTORE
                     type != MsgType.ModFileRequest &&
+#endif
                     type != MsgType.TimeSync &&
                     type != MsgType.Disconnect)
                 {
                     RejectedByDirectionGateCount++;
                     return;
                 }
-#else
-                if (type != MsgType.Disconnect)
-                {
-                    RejectedByDirectionGateCount++;
-                    return;
-                }
-#endif
             }
 
             bool handshaked = session.Stage != PeerJoinStage.Connected;
@@ -237,12 +231,14 @@ namespace SailwindCoop.WorldServer
                             !Economy.CanUse(sender, special)) return;
                         if (request is TradePurchaseMsg batch)
                         {
+                            if (!TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, batch.World)) return;
                             foreach (var line in batch.Sales)
                                 if (Database.Items.TryGetValue((uint)line.Instance, out ItemRecord entry) &&
                                     !Economy.CanSellCargo(sender, entry)) return;
                         }
-                        if (request is TradeSaleMsg sale && Database.Items.TryGetValue((uint)sale.Instance, out ItemRecord sold) &&
-                            !Economy.CanSellCargo(sender, sold)) return;
+                        if (request is TradeSaleMsg sale &&
+                            (!TradeWorldIdentity.MatchesDedicated(Config.WorldId, Database.WorldEpoch, sale.World) ||
+                             (Database.Items.TryGetValue((uint)sale.Instance, out ItemRecord sold) && !Economy.CanSellCargo(sender, sold)))) return;
                     }
                     Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
                 }
@@ -543,12 +539,6 @@ namespace SailwindCoop.WorldServer
         internal void HandleBubbleCheckpointExternal(WorldClientSession session, BubbleCheckpointMsg msg)
             => HandleBubbleCheckpoint(session, msg);
 
-        internal void HandleShopRequestExternal(WorldClientSession session, ShopRequestMsg msg, long wallNowMs)
-        {
-            if (session.Stage == PeerJoinStage.Playing)
-                HandleShopRequest(session, msg, wallNowMs);
-        }
-
         internal void HandleDiceRequestExternal(WorldClientSession session, DiceRequestMsg diceReq, long wallNowMs)
         {
             if (session.Stage != PeerJoinStage.Playing) return;
@@ -570,10 +560,8 @@ namespace SailwindCoop.WorldServer
         internal void HandleRecoverVesselRequestExternal(WorldClientSession session, RecoverVesselRequestMsg recReq, long logicNowMs)
             => HandleRecoverVesselRequest(session, recReq, logicNowMs);
 
-#if !THUNDERSTORE
         internal void HandleModSyncResultExternal(WorldClientSession session, ModSyncResultMsg modSyncRes, long logicNowMs, long wallNowMs)
             => HandleModSyncResult(session, modSyncRes, logicNowMs, wallNowMs);
-#endif
 
         internal void GateSpawnOrBeginBootstrapExternal(WorldClientSession session, long logicNowMs, long wallNowMs)
             => GateSpawnOrBeginBootstrap(session, logicNowMs, wallNowMs);
@@ -593,7 +581,8 @@ namespace SailwindCoop.WorldServer
             UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out _);
             BroadcastWorldClockState(logicNowMs);
             BroadcastCrewRosterToAllPlaying();
-            if (_paused)
+            // A new leader must also stamp its environment with the last resume revision.
+            if (_paused || _pauseRevision != 0u)
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildPauseStateMsg());
             BroadcastPeerDirectoryDelta(session.NetId, session.PlayerId, session.PlayerName, session.ModApis, deleted: false);
             if (PluginHost != null && PluginHost.PluginCount > 0)

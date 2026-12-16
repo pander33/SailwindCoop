@@ -12,6 +12,37 @@ namespace SailwindCoop.Server
 {
     internal static class DedicatedServerApp
     {
+        internal static ServerConfig ResolveStartupConfig(ServerCliOptions opt, out string configPath,
+            out string configDir, out string worldDir, out bool createdNewConfig)
+        {
+            string explicitWorld = opt.WorldArg;
+            bool explicitConfig = !string.IsNullOrWhiteSpace(opt.ConfigArg);
+            bool worldOnly = !explicitConfig && !string.IsNullOrWhiteSpace(explicitWorld);
+            if (!string.IsNullOrWhiteSpace(explicitWorld))
+                CheckpointWriter.RequireNoPendingReplacement(explicitWorld);
+
+            configDir = worldOnly ? explicitWorld
+                : explicitConfig ? Path.GetDirectoryName(opt.ConfigArg) : opt.BaseDir;
+            if (string.IsNullOrWhiteSpace(configDir)) configDir = opt.BaseDir;
+            configPath = explicitConfig ? opt.ConfigArg : Path.Combine(configDir, "server.config.json");
+            CheckpointWriter.RequireNoPendingReplacement(configDir);
+
+            // Use the exact same candidate that will be loaded (including config
+            // backup recovery or new defaults) to resolve the world before writing.
+            string baseDir = configDir;
+            string resolvedWorld = explicitWorld;
+            ServerConfig config = ServerConfig.LoadOrCreateGuarded(configPath, out createdNewConfig,
+                defaultWorldDirectory: worldOnly ? "." : "world",
+                beforeWrite: candidate =>
+                {
+                    if (string.IsNullOrWhiteSpace(explicitWorld)) resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
+                    CheckpointWriter.RequireNoPendingReplacement(resolvedWorld);
+                });
+            config.SecondarySaveSearchDir = worldOnly ? "" : configDir;
+            worldDir = resolvedWorld;
+            return config;
+        }
+
         public static int Run(ServerCliOptions opt, string serverModVersion)
         {
             string configPath;
@@ -21,33 +52,7 @@ namespace SailwindCoop.Server
             bool createdNewConfig;
             try
             {
-                if (!string.IsNullOrWhiteSpace(opt.ConfigArg))
-                {
-                    configPath = opt.ConfigArg;
-                    configDir = Path.GetDirectoryName(configPath);
-                    if (string.IsNullOrWhiteSpace(configDir)) configDir = opt.BaseDir;
-                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: "world");
-                    worldDir = !string.IsNullOrWhiteSpace(opt.WorldArg)
-                        ? opt.WorldArg
-                        : cfg.ResolveWorldDirectory(configDir);
-                    cfg.SecondarySaveSearchDir = configDir;
-                }
-                else if (!string.IsNullOrWhiteSpace(opt.WorldArg))
-                {
-                    worldDir = opt.WorldArg;
-                    configDir = worldDir;
-                    configPath = Path.Combine(worldDir, "server.config.json");
-                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: ".");
-                    cfg.SecondarySaveSearchDir = "";
-                }
-                else
-                {
-                    configDir = opt.BaseDir;
-                    configPath = Path.Combine(opt.BaseDir, "server.config.json");
-                    cfg = ServerConfig.LoadOrCreateFromFile(configPath, out createdNewConfig, defaultWorldDirectory: "world");
-                    worldDir = cfg.ResolveWorldDirectory(opt.BaseDir);
-                    cfg.SecondarySaveSearchDir = opt.BaseDir;
-                }
+                cfg = ResolveStartupConfig(opt, out configPath, out configDir, out worldDir, out createdNewConfig);
             }
             catch (Exception ex)
             {
@@ -194,13 +199,13 @@ namespace SailwindCoop.Server
 
                                 if (!string.IsNullOrWhiteSpace(cfg.PublicEndpoint) && actualPort > 0)
                                     logger.Info("Join link: " + SteamJoinLink.FormatServer(cfg.PublicEndpoint, actualPort));
-                                else if (cfg.AllowSteamFriendJoin && !opt.SmokeBoot && actualPort > 0)
-                                    logger.Info("Tip: Set PublicEndpoint in server.config.json to advertise 1-click internet Steam Friend Join (srv:<PublicEndpoint>:" + actualPort + ").");
+                                else if (cfg.AllowSteamFriendJoin && string.IsNullOrWhiteSpace(cfg.PublicEndpoint))
+                                    logger.Warn("AllowSteamFriendJoin=true but PublicEndpoint is empty. Internet Steam Friend Join cannot advertise this server. Set PublicEndpoint and check UDP forwarding/firewall, or disable AllowSteamFriendJoin for LAN only.");
 
                                 StatusSnapshotWriter.WriteSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
 
                                 if (!opt.SmokeBoot && !Console.IsInputRedirected)
-                                    logger.Info("Commands: help, players, status, save, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, reload-mods, stop (or Ctrl+C)");
+                                    logger.Info("Commands: help, players, status, save, backup, pause [on|off], kick, ban, unban, op, whitelist, modapi, plugins, reload-mods, stop (or Ctrl+C)");
 
                                 if (opt.SmokeBoot)
                                 {
@@ -215,7 +220,8 @@ namespace SailwindCoop.Server
                                     return 0;
                                 }
 
-                                RunInteractiveLoop(host, cfg.TicksPerSecond, logger, () =>
+                                using var backups = new WorldBackupService(host, logger.Info, logger.Error);
+                                RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
                                     StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
                                 host.DrainAndSave();
                                 StatusSnapshotWriter.WriteSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
@@ -238,7 +244,7 @@ namespace SailwindCoop.Server
             }
         }
 
-        private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger, Action onStatusTick)
+        private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger, WorldBackupService backups, Action onStatusTick)
         {
             var stopSignal = new ManualResetEventSlim(false);
             var commands = new ConcurrentQueue<string>();
@@ -319,10 +325,18 @@ namespace SailwindCoop.Server
                     while (commands.TryDequeue(out string cmd))
                     {
                         ranCommand = true;
+                        if (cmd.Equals("backup", StringComparison.OrdinalIgnoreCase))
+                        {
+                            backups.Request();
+                            continue;
+                        }
                         string reply = host.ExecuteAdminCommand(cmd);
+                        if (cmd.Equals("help", StringComparison.OrdinalIgnoreCase) || cmd == "?")
+                            reply += " | Local console: backup";
                         logger.Info("[Admin] " + reply);
                     }
 
+                    if (!host.IsDraining) backups.Tick(sw.ElapsedMilliseconds);
                     long pollAt = Stopwatch.GetTimestamp();
                     if (lastPollAt != 0) performance.RecordPollGap(pollAt - lastPollAt);
                     lastPollAt = pollAt;

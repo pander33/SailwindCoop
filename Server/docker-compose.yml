@@ -1,0 +1,23 @@
+# Build the image first from the repository root (see README-SERVER.md).
+services:
+  sailwind:
+    image: sailwindcoop-server:latest
+    pull_policy: never
+    user: app
+    command: ["--config", "/world/server.config.json", "--no-pause"]
+    restart: unless-stopped
+    stop_grace_period: 2m
+    stdin_open: true
+    ports:
+      - "7777:7777/udp"
+    volumes:
+      - sailwind_data:/world
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  sailwind_data:

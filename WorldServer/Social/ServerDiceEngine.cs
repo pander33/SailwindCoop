@@ -53,6 +53,7 @@ namespace SailwindCoop.WorldServer
             public uint Epoch = 1;
             public uint Revision;
             public bool StakesPaid;
+            public Guid EscrowId;
             public long AnchorClockMs;
             public long? OwnerLeftUtcMs;
             public readonly string ClockEpoch = Guid.NewGuid().ToString("N");
@@ -305,7 +306,7 @@ namespace SailwindCoop.WorldServer
                             }
                             if (allReady)
                             {
-                                if (g.Stake > 0 && _economy != null && !CollectStakes(g, table.TableId, nowUtcMs))
+                                if (g.Stake > 0 && _economy != null && !CollectStakes(table, nowUtcMs))
                                 {
                                     g.SetReady(actorSeat, false);
                                     return false;
@@ -335,7 +336,7 @@ namespace SailwindCoop.WorldServer
                                 if (g.Seats[i].Identity != playerId && !g.Seats[i].Ready)
                                     return false;
                             }
-                            if (_economy != null && !CollectStakes(g, req.TableId, nowUtcMs))
+                            if (_economy != null && !CollectStakes(table, nowUtcMs))
                                 return false;
                         }
                         table.StakesPaid = g.Stake > 0;
@@ -710,66 +711,39 @@ namespace SailwindCoop.WorldServer
             return affectedTables;
         }
 
-        private bool CollectStakes(DiceGame g, uint tableId, long nowUtcMs)
+        private bool CollectStakes(TableSession table, long nowUtcMs)
         {
-            var debited = new List<Guid>();
-            for (int i = 0; i < g.Seats.Count; i++)
-            {
-                OperationReceiptMsg rec = _economy.ApplyBalanceAdjustment(
-                    g.Seats[i].Identity,
-                    Guid.NewGuid(),
-                    g.StakeCurrency,
-                    -g.Stake,
-                    nowUtcMs);
-                if (rec.Status == (byte)OperationReceiptStatus.Rejected)
-                {
-                    for (int r = 0; r < debited.Count; r++)
-                        _economy.ApplyBalanceAdjustment(debited[r], Guid.NewGuid(), g.StakeCurrency, g.Stake, nowUtcMs);
-                    return false;
-                }
-                debited.Add(g.Seats[i].Identity);
-            }
+            DiceGame game = table.Game;
+            Guid id = Guid.NewGuid();
+            var players = new Guid[game.Seats.Count];
+            for (int i = 0; i < players.Length; i++)
+                players[i] = game.Seats[i].Identity;
+            if (!_economy.TryFundDiceEscrow(id, game.StakeCurrency, game.Stake, players, nowUtcMs)) return false;
+            table.EscrowId = id;
             return true;
         }
 
         private void RefundStakes(TableSession table, long nowUtcMs)
         {
-            if (!table.StakesPaid || table.Game.Stake == 0) return;
+            if (!table.StakesPaid || table.EscrowId == Guid.Empty) return;
+            _economy.CloseDiceEscrow(table.EscrowId, winners: null, nowUtcMs);
+            table.EscrowId = Guid.Empty;
             table.StakesPaid = false;
-            for (int i = 0; i < table.Game.Seats.Count; i++)
-            {
-                _economy.ApplyBalanceAdjustment(
-                    table.Game.Seats[i].Identity,
-                    Guid.NewGuid(),
-                    table.Game.StakeCurrency,
-                    table.Game.Stake,
-                    nowUtcMs);
-            }
         }
 
         private void SettleWinners(TableSession table, long nowUtcMs)
         {
-            if (!table.StakesPaid || table.Game.Stake == 0 || _economy == null) return;
+            if (!table.StakesPaid || table.EscrowId == Guid.Empty || _economy == null) return;
+            DiceGame game = table.Game;
+            int[] winners = game.Mode == 1
+                ? (game.Liar.Winner >= 0 && game.Liar.Winner < game.Seats.Count ? new[] { game.Liar.Winner } : Array.Empty<int>())
+                : game.Winners();
+            var players = new Guid[winners.Length];
+            for (int i = 0; i < players.Length; i++)
+                players[i] = game.Seats[winners[i]].Identity;
+            _economy.CloseDiceEscrow(table.EscrowId, players, nowUtcMs);
+            table.EscrowId = Guid.Empty;
             table.StakesPaid = false;
-            DiceGame g = table.Game;
-            long potLong = (long)g.Stake * g.Seats.Count;
-            int pot = potLong > int.MaxValue ? int.MaxValue : (int)potLong;
-            int[] winners = g.Mode == 1
-                ? (g.Liar.Winner >= 0 && g.Liar.Winner < g.Seats.Count ? new[] { g.Liar.Winner } : Array.Empty<int>())
-                : g.Winners();
-            if (winners.Length == 0) return;
-            int share = pot / winners.Length;
-            int remainder = pot - share * winners.Length;
-            for (int i = 0; i < winners.Length; i++)
-            {
-                int seat = winners[i];
-                _economy.ApplyBalanceAdjustment(
-                    g.Seats[seat].Identity,
-                    Guid.NewGuid(),
-                    g.StakeCurrency,
-                    share + (i == 0 ? remainder : 0),
-                    nowUtcMs);
-            }
         }
 
         private static int FindSeat(DiceGame g, Guid playerId)

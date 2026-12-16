@@ -19,6 +19,9 @@ namespace SailwindCoop.Runtime
             !string.IsNullOrEmpty(loadedHash) &&
             string.Equals(loadedHash, serverHash, StringComparison.OrdinalIgnoreCase);
 
+        internal static bool DedicatedEpochMatches(ulong loadedWorldEpoch, ulong serverWorldEpoch)
+            => loadedWorldEpoch != 0UL && loadedWorldEpoch == serverWorldEpoch;
+
         /// <summary>Builds a normalized resume token from a live world GUID and SaveLoadManager.gameVersion.</summary>
         public static string BuildWorldToken(Guid worldGuid, int gameVersion)
         {

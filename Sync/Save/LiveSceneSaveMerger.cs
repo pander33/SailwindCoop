@@ -19,7 +19,6 @@ namespace SailwindCoop.Sync
         public TradeReceipt[] TradeReceipts;
         public int[] Quests;
         public PriceReport[] PlayerKnownPrices;
-        public DaySheet[] DayLogs;
         public DaySheet[][] CurrencyDayLogs;
         public Dictionary<string, string> ModData;
 
@@ -60,8 +59,9 @@ namespace SailwindCoop.Sync
             {
                 return CaptureFromLiveSceneCore();
             }
-            catch
+            catch (Exception e)
             {
+                Plugin.Logger?.LogWarning("[Live export] Using disk fallback: " + e.Message);
                 return null;
             }
         }
@@ -328,7 +328,6 @@ namespace SailwindCoop.Sync
             if (live.TradeReceipts != null) container.tradeReceipts = live.TradeReceipts;
             if (live.Quests != null) container.quests = live.Quests;
             if (live.PlayerKnownPrices != null) container.playerKnownPrices = live.PlayerKnownPrices;
-            if (live.DayLogs != null) container.dayLogs = live.DayLogs;
             if (live.CurrencyDayLogs != null) container.currencyDayLogs = live.CurrencyDayLogs;
 
             if (live.HasWind) container.wind = live.Wind;
@@ -443,9 +442,13 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void TrySafe(Action action)
+        private static void TrySafe(Action action, [CallerLineNumber] int line = 0)
         {
-            try { action(); } catch { }
+            try { action(); }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Live export] Capture failed at line " + line + ": " + e.Message);
+            }
         }
     }
 }

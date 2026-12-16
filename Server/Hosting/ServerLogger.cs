@@ -49,6 +49,7 @@ namespace SailwindCoop.Server
         }
 
         public void Info(string message) => Write("INFO", Console.Out, message);
+        public void Warn(string message) => Write("WARN", Console.Error, message);
         public void Error(string message) => Write("ERROR", Console.Error, message);
 
         private void Write(string level, TextWriter console, string message)

@@ -5,11 +5,13 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Reflection.Emit;
+using System.Runtime.CompilerServices;
 using System.Runtime.Serialization.Formatters.Binary;
 using System.Security.Cryptography;
 using HarmonyLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Sync
 {
@@ -24,6 +26,29 @@ namespace SailwindCoop.Sync
         private static object _cargoCheckpointIterator;
         private static int _cargoCheckpointSlot;
         private static bool _writingCargoCheckpoint;
+        private sealed class EmbeddedNativeSave
+        {
+            public readonly WorldServerHost Host;
+            public readonly long DiceRevision;
+            public readonly int Slot;
+
+            public EmbeddedNativeSave(WorldServerHost host, long diceRevision)
+            {
+                Host = host;
+                DiceRevision = diceRevision;
+                Slot = SaveSlots.currentSlot;
+            }
+        }
+
+        private struct SaveStepState
+        {
+            public bool CargoCheckpoint;
+            public EmbeddedNativeSave Embedded;
+        }
+
+        private static readonly ConditionalWeakTable<object, EmbeddedNativeSave> EmbeddedNativeSaves =
+            new ConditionalWeakTable<object, EmbeddedNativeSave>();
+        private static EmbeddedNativeSave _nextEmbeddedNativeSave, _activeEmbeddedNativeSave;
         private static readonly HashSet<int> FailedSlots = new HashSet<int>();
         internal static bool StagedLoadReady { get; private set; }
         internal static bool CargoSaveReady { get; private set; }
@@ -164,18 +189,22 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (!_requestCargoCheckpoint || __result == null) return;
+                var permission = _nextEmbeddedNativeSave;
+                _nextEmbeddedNativeSave = null;
+                if (__result == null) return;
+                if (permission != null) EmbeddedNativeSaves.Add(__result, permission);
+                if (!_requestCargoCheckpoint) return;
                 _cargoCheckpointIterator = __result;
                 _cargoCheckpointSlot = SaveSlots.currentSlot;
             }
             catch { }
         }
 
-        private static void BeginSaveStep(object __instance, out bool __state)
+        private static void BeginSaveStep(object __instance, out SaveStepState __state)
         {
-            __state = _writingCargoCheckpoint;
-            try { _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator); }
-            catch { _writingCargoCheckpoint = false; }
+            __state = new SaveStepState { CargoCheckpoint = _writingCargoCheckpoint, Embedded = _activeEmbeddedNativeSave };
+            _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
+            EmbeddedNativeSaves.TryGetValue(__instance, out _activeEmbeddedNativeSave);
         }
 
         private static IEnumerable<CodeInstruction> StageWorldSave(IEnumerable<CodeInstruction> instructions)
@@ -210,6 +239,15 @@ namespace SailwindCoop.Sync
         private static void WriteWorld(object data)
         {
             var coopSave = CoopBehaviour.Instance;
+            bool embeddedWorld = coopSave != null && coopSave.IsInOwnHostedBubbleWorld;
+            if (embeddedWorld || _activeEmbeddedNativeSave != null)
+            {
+                var server = embeddedWorld ? coopSave.EmbeddedHost?.Host : null;
+                var permission = _activeEmbeddedNativeSave;
+                if (server == null || permission == null || !ReferenceEquals(server, permission.Host) ||
+                    SaveSlots.currentSlot != permission.Slot || !IsNativeDiceRevisionCurrent(server, permission.DiceRevision))
+                    throw new EmbeddedHostedOnlySaveException();
+            }
             if (data is SaveContainer liveContainer && coopSave != null && coopSave.IsInOwnHostedBubbleWorld)
             {
                 var excludedIds = coopSave.Items != null ? coopSave.Items.CollectRemotePersonalSaveExclusionIds() : null;
@@ -251,10 +289,21 @@ namespace SailwindCoop.Sync
                     error => Plugin.Logger.LogWarning("[SavePatches] Cargo confirmation: " + error.Message));
         }
 
-        private static void FinishSave(object __instance, bool __result, Exception __exception, bool __state)
+        private static bool IsNativeDiceRevisionCurrent(WorldServerHost server, long expectedRevision)
+        {
+            long revision = server.Economy.ReadDiceSaveRevision(out bool unsettled);
+            return EconomyEngine.CanWriteNativeDiceSnapshot(expectedRevision, revision, unsettled);
+        }
+
+        private sealed class EmbeddedHostedOnlySaveException : Exception { }
+
+        private static Exception FinishSave(object __instance, ref bool __result, Exception __exception, SaveStepState __state)
         {
             bool checkpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
-            _writingCargoCheckpoint = __state;
+            _writingCargoCheckpoint = __state.CargoCheckpoint;
+            _activeEmbeddedNativeSave = __state.Embedded;
+            if (__exception != null || !__result)
+                EmbeddedNativeSaves.Remove(__instance);
             if (checkpoint && (__exception != null || !__result)) _cargoCheckpointIterator = null;
             try
             {
@@ -265,6 +314,13 @@ namespace SailwindCoop.Sync
                     // Act on the manager that owned this iterator, even if the singleton changed.
                     var owner = _saveOwner.GetValue(__instance) as SaveLoadManager;
                     if (owner != null) _saveBusy.SetValue(owner, false);
+                    if (__exception is EmbeddedHostedOnlySaveException)
+                    {
+                        __result = false;
+                        CoopBehaviour.Notice(HostedDiceChangedNotice);
+                        Plugin.Logger?.LogInfo("[SavePatches] " + HostedDiceChangedNotice);
+                        return null; // End the iterator without an error from this intended skip.
+                    }
                     Plugin.Logger.LogError("[SavePatches] Save failed in slot " + slot +
                         "; another save can be attempted. " + __exception);
                 }
@@ -274,6 +330,7 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception e) { Plugin.Logger.LogError("[SavePatches] Save recovery failed: " + e); }
+            return __exception;
         }
 
         /// <summary>True while in a client/dedicated session or an unpromoted host world copy — saving the world locally is suppressed.</summary>
@@ -315,15 +372,13 @@ namespace SailwindCoop.Sync
         // Return false to skip vanilla SaveGame on a connected guest or hosted bubble world.
         private static bool PreSaveGame()
         {
+            _nextEmbeddedNativeSave = null;
             try
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
                 if (coop != null && coop.SaveTransfer != null && coop.SaveTransfer.ProtectLocalSlot) return false;
                 if (coop != null && coop.IsInOwnHostedBubbleWorld)
-                {
-                    if (!PrepareEmbeddedBubbleWorldForVanillaSave(coop))
-                        return false;
-                }
+                    return PrepareEmbeddedBubbleWorldForVanillaSave(coop);
                 if (GuestConnected())
                 {
                     if (coop != null && coop.IsDedicatedActive && !coop.IsInOwnHostedBubbleWorld &&
@@ -345,25 +400,66 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        private const string HostedDiceSaveNotice = "Hosted data kept. Vanilla slot skipped while dice funds are unsettled.";
+        private const string HostedDiceChangedNotice = "Hosted data kept. Vanilla slot skipped because its save snapshot is no longer current.";
+        private const string EmbeddedSaveErrorPrefix = "Vanilla slot not saved: ";
+
         private static bool PrepareEmbeddedBubbleWorldForVanillaSave(CoopBehaviour coop)
         {
-            if (GameState.playing && !GameState.currentlyLoading && !GameState.recovering && GameState.currentShipyard == null)
+            try
             {
-                if (CargoSaveReady)
+                if (!GameState.playing || GameState.currentlyLoading || GameState.recovering || GameState.currentShipyard != null)
+                    return false;
+                var host = coop.EmbeddedHost;
+                if (host == null || !host.IsRunning) return false;
+
+                var server = host.Host;
+                if (server == null) return false;
+                long before = server.Economy.ReadDiceSaveRevision(out bool wasUnsettled);
+                bool nativeReady = CargoSaveReady;
+                if (nativeReady || wasUnsettled)
                 {
-                    coop.EmbeddedHost?.FlushNetworkAndWriteCheckpoint(coop.Dedicated);
-                    Plugin.Logger.LogInfo("[SavePatches] Embedded bubble world checkpoint flushed; saving live owner slot (dynamic clones stripped for vanilla compatibility).");
-                    return true;
+                    host.FlushNetworkAndWriteCheckpoint(coop.Dedicated);
+                    if (!ReferenceEquals(server, host.Host)) return false;
+                    // The last host tick can settle funds after the local client's final poll.
+                    long after = server.Economy.ReadDiceSaveRevision(out bool unsettled);
+                    if (unsettled)
+                    {
+                        CoopBehaviour.Notice(HostedDiceSaveNotice);
+                        Plugin.Logger?.LogInfo("[SavePatches] " + HostedDiceSaveNotice);
+                        return false;
+                    }
+                    if (nativeReady && !wasUnsettled &&
+                        EconomyEngine.CanWriteNativeDiceSnapshot(before, after, unsettled))
+                    {
+                        ClearEmbeddedSaveNotice();
+                        Plugin.Logger?.LogInfo("[SavePatches] Embedded bubble world checkpoint flushed; saving live owner slot (dynamic clones stripped for vanilla compatibility).");
+                        _nextEmbeddedNativeSave = new EmbeddedNativeSave(server, after);
+                        return true;
+                    }
                 }
-                if (coop.EmbeddedHost != null && coop.EmbeddedHost.IsRunning)
-                {
-                    coop.EmbeddedHost.SyncWorldToSave(localClient: coop.Dedicated);
-                    FailedSlots.Remove(SaveSlots.currentSlot);
-                    EmbeddedFallbackSaveSeq++;
-                    Plugin.Logger.LogInfo("[SavePatches] Embedded bubble world synced safely via exporter fallback (dynamic clones stripped for vanilla compatibility).");
-                }
+
+                host.SyncWorldToSave(localClient: coop.Dedicated);
+                FailedSlots.Remove(SaveSlots.currentSlot);
+                EmbeddedFallbackSaveSeq++;
+                ClearEmbeddedSaveNotice();
+                Plugin.Logger?.LogInfo("[SavePatches] Embedded bubble world synced safely via exporter fallback (dynamic clones stripped for vanilla compatibility).");
+            }
+            catch (Exception e)
+            {
+                // In this mode a failed checkpoint/export must never fall through to the vanilla writer.
+                CoopBehaviour.Notice(EmbeddedSaveErrorPrefix + e.Message);
+                Plugin.Logger?.LogWarning("[SavePatches] Embedded save: " + e.Message);
             }
             return false;
+        }
+
+        private static void ClearEmbeddedSaveNotice()
+        {
+            string notice = CoopBehaviour.LastNotice;
+            if (notice == HostedDiceSaveNotice || notice == HostedDiceChangedNotice ||
+                notice.StartsWith(EmbeddedSaveErrorPrefix, StringComparison.Ordinal))
+                CoopBehaviour.ClearNotice();
         }
     }
 }

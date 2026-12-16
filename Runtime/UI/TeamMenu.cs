@@ -27,8 +27,22 @@ namespace SailwindCoop.Runtime
         internal void Sync(CrewRosterStateMsg roster)
         {
             if (roster == null || _source != roster.CrewId ||
-                (_pending?.Action == CrewActionKind.AcceptInvite && !CanAcceptInvite(roster, _pending.InviteId)))
+                (_pending?.Action == CrewActionKind.AcceptInvite && !CanAcceptInvite(roster, _pending.InviteId)) ||
+                (IsMemberAction(_pending) && !CanManageMember(roster, _pending.TargetPlayerId)))
                 Cancel();
+        }
+
+        private static bool IsMemberAction(CrewActionRequestMsg request) =>
+            request?.Action == CrewActionKind.PromoteLeader || request?.Action == CrewActionKind.KickMember;
+
+        private static bool CanManageMember(CrewRosterStateMsg roster, Guid playerId)
+        {
+            if (roster.CrewMode != 0 || roster.IsSoloCrew || roster.LocalPlayerId == Guid.Empty ||
+                roster.LeaderPlayerId != roster.LocalPlayerId || playerId == Guid.Empty || playerId == roster.LocalPlayerId)
+                return false;
+            foreach (CrewMemberDto member in roster.Members ?? Array.Empty<CrewMemberDto>())
+                if (member != null && member.PlayerId == playerId && !member.IsLeader) return true;
+            return false;
         }
 
         private static bool CanAcceptInvite(CrewRosterStateMsg roster, uint inviteId)
@@ -46,7 +60,8 @@ namespace SailwindCoop.Runtime
             if (req == null) { Cancel(); return; }
             var latest = session.LatestCrewRoster;
             if (latest == null || latest.CrewId != roster.CrewId ||
-                (req.Action == CrewActionKind.AcceptInvite && !CanAcceptInvite(latest, req.InviteId)))
+                (req.Action == CrewActionKind.AcceptInvite && !CanAcceptInvite(latest, req.InviteId)) ||
+                (IsMemberAction(req) && !CanManageMember(latest, req.TargetPlayerId)))
             {
                 Cancel();
                 return;
@@ -57,7 +72,7 @@ namespace SailwindCoop.Runtime
                 if (roster.CrewId != _source) return;
             }
             else if (req.Action == CrewActionKind.LeaveToSolo || req.Action == CrewActionKind.AcceptInvite || req.Action == CrewActionKind.JoinOpenTeam ||
-                     req.Action == CrewActionKind.RequestJoinTeam || req.Action == CrewActionKind.SetItemAccess)
+                     req.Action == CrewActionKind.RequestJoinTeam || req.Action == CrewActionKind.SetItemAccess || IsMemberAction(req))
             {
                 _pending = req;
                 _source = roster.CrewId;
@@ -74,7 +89,7 @@ namespace SailwindCoop.Runtime
                 return "Leave the team and start a blank solo journal?\nThe last member leaving disbands the team.";
             if (_pending.Action == CrewActionKind.RequestJoinTeam)
                 return _name + "?\nApproval cancels all solo missions and cargo,\nincluding missions taken while waiting.";
-            if (_pending.Action == CrewActionKind.SetItemAccess) return _name + "?";
+            if (_pending.Action == CrewActionKind.SetItemAccess || IsMemberAction(_pending)) return _name + "?";
             if (roster.SoloMissions == 0)
                 return _name + "?";
             return _name + "\nJoining cancels all solo missions\nand their cargo (" + roster.SoloMissions + " active).";

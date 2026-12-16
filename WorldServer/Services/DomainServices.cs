@@ -109,7 +109,7 @@ namespace SailwindCoop.WorldServer
         public ClusterStepResult ForceRecluster()
         {
             _host.Scheduler.AssertServerThread(nameof(ForceRecluster));
-            return _host.StepClustering(_host.ClockMs, forceRun: true);
+            return _host.StepClustering(_host.CurrentLogicMsExternal(), forceRun: true);
         }
     }
 
@@ -189,13 +189,13 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.CatchUpAck, (in PacketDispatchContext ctx) =>
                 HandleCatchUpAck(ctx.Session, (CatchUpAckMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.TimeSync, (in PacketDispatchContext ctx) =>
-                HandleTimeSync(ctx.Session, (TimeSyncMsg)ctx.Message));
+                HandleTimeSync(ctx.Session, (TimeSyncMsg)ctx.Message, ctx.LogicNowMs));
 #if !THUNDERSTORE
             dispatcher.RegisterDecoded(MsgType.ModFileRequest, (in PacketDispatchContext ctx) =>
                 HandleModFileRequest(ctx.Session, (ModFileRequestMsg)ctx.Message, ctx.LogicNowMs));
+#endif
             dispatcher.RegisterDecoded(MsgType.ModSyncResult, (in PacketDispatchContext ctx) =>
                 _host.HandleModSyncResultExternal(ctx.Session, (ModSyncResultMsg)ctx.Message, ctx.LogicNowMs, ctx.WallNowMs));
-#endif
             dispatcher.RegisterDecoded(MsgType.Disconnect, (in PacketDispatchContext ctx) =>
                 _host.OnPeerDisconnected(ctx.Session.SessionId, "client-disconnect"));
         }
@@ -270,8 +270,10 @@ namespace SailwindCoop.WorldServer
             _host.CompleteCatchUpPlayingJoinExternal(session, logicNowMs);
         }
 
-        private void HandleTimeSync(WorldClientSession session, TimeSyncMsg tSync)
+        private void HandleTimeSync(WorldClientSession session, TimeSyncMsg tSync, long logicNowMs)
         {
+            if (!tSync.IsReply && session.Stage == PeerJoinStage.Playing)
+                session.LeaderLink.RecordHeartbeat(logicNowMs);
             _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, new TimeSyncMsg
             {
                 IsReply = true,

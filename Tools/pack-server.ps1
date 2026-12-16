@@ -40,6 +40,8 @@ if (-not (Test-Path -LiteralPath $worldMapPluginProj)) { Fail "Project not found
 
 $bundleSources = @(
     'Server/README-SERVER.md',
+    'Server/docker-compose.yml',
+    'Server/sailwind-server.service',
     'Server/server.config.example.json',
     'Server/start-server.bat',
     'Server/start-server.sh'
@@ -168,6 +170,8 @@ $requiredFiles = @(
     'LiteNetLib.dll',
     'server_plugins/SailwindWorldMap.ServerPlugin.dll',
     'README-SERVER.md',
+    'docker-compose.yml',
+    'sailwind-server.service',
     'server.config.example.json',
     'start-server.bat',
     'start-server.sh'

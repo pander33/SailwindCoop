@@ -26,6 +26,7 @@ namespace SailwindCoop.Sync
             public float ActiveUntilTime;
             public bool HaveLast;
             public bool HaveSent;
+            public BoatPauseSnapshot PauseSnapshot;
         }
 
         // Engaged can also mean a local freeze awaiting the next leader. Only actual
@@ -98,7 +99,7 @@ namespace SailwindCoop.Sync
         private float _sendTimer;
         private float _refreshTimer;
         private uint _firstBoatNetId;
-        private bool _wasWorldPaused;
+        private bool _hasPublishedPauseSnapshots;
         private readonly BoatStateMsg _outboundMsg = new BoatStateMsg();
         private static Type _physSwitcherType;
 
@@ -168,44 +169,68 @@ namespace SailwindCoop.Sync
         private const float IdleRotEpsilonDeg = 0.15f;
         private const float ActiveCrewRadius = 250f;
 
+        private bool FlushPausedBoats()
+        {
+            var auth = Auth;
+            uint bubbleId = auth?.ActiveBubbleId ?? 0u;
+            uint bubbleEpoch = auth?.ActiveBubbleEpoch ?? 0u;
+            bool sent = false;
+            foreach (var hb in _hostBoats.Values)
+            {
+                bool eligible = hb.Boat != null && CanSimulateBoat(hb.Index) &&
+                                !IsHandoverAwaitingSnapshot(hb.Index) && !ShipyardSync.Suspended(hb.Index);
+                if (!hb.PauseSnapshot.ShouldSend(eligible, bubbleId, bubbleEpoch)) continue;
+
+                Vector3 pauseReal = CoordSpace.LocalToReal(hb.Boat.position);
+                Quaternion pauseRot = hb.Boat.rotation;
+                _outboundMsg.NetId = hb.NetId;
+                _outboundMsg.BoatIndex = hb.Index;
+                _outboundMsg.Tick = _net.Clock.ServerTick;
+                _outboundMsg.RealPos = pauseReal;
+                _outboundMsg.Rot = pauseRot;
+                _outboundMsg.RealVel = Vector3.zero;
+                EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                hb.PauseSnapshot.MarkSent(bubbleId, bubbleEpoch);
+                _hasPublishedPauseSnapshots = sent = true;
+
+                hb.LastRealPos = pauseReal;
+                hb.LastRealTimeMs = _net.Clock.LocalTimeMs;
+                hb.HaveLast = true;
+                hb.LastSentPos = pauseReal;
+                hb.LastSentRot = pauseRot;
+                hb.LastSentTime = Time.unscaledTime;
+                hb.HaveSent = true;
+            }
+            return sent;
+        }
+
+        private void ClearPublishedPauseSnapshots()
+        {
+            if (!_hasPublishedPauseSnapshots) return;
+            foreach (var hb in _hostBoats.Values)
+                hb.PauseSnapshot = default;
+            _hasPublishedPauseSnapshots = false;
+        }
+
         public void Tick(float dt)
         {
-            if (!IsAuthoringAny) return;
-            if (!SessionConnected) return;
-            if (!CoordSpace.Ready) return;
-            if (!InWorld()) return;
-
-            RefreshHostBoats(dt);
-            if (_hostBoats.Count == 0) return;
-
-            bool paused = Runtime.CoopBehaviour.Instance?.Pause?.Active == true;
-            bool pauseEdge = paused && !_wasWorldPaused;
-            _wasWorldPaused = paused;
-            if (pauseEdge)
+            if (!IsAuthoringAny || !SessionConnected || !CoordSpace.Ready || !InWorld())
             {
-                long pauseTick = _net.Clock.ServerTick;
-                foreach (var hb in _hostBoats.Values)
-                {
-                    if (!CanSimulateBoat(hb.Index) || hb.Boat == null || ShipyardSync.Suspended(hb.Index)) continue;
-                    Vector3 pauseReal = CoordSpace.LocalToReal(hb.Boat.position);
-                    Quaternion pauseRot = hb.Boat.rotation;
-                    hb.LastRealPos = pauseReal;
-                    hb.LastRealTimeMs = _net.Clock.LocalTimeMs;
-                    hb.HaveLast = true;
-                    hb.LastSentPos = pauseReal;
-                    hb.LastSentRot = pauseRot;
-                    hb.LastSentTime = Time.unscaledTime;
-                    hb.HaveSent = true;
-                    _outboundMsg.NetId = hb.NetId;
-                    _outboundMsg.BoatIndex = hb.Index;
-                    _outboundMsg.Tick = pauseTick;
-                    _outboundMsg.RealPos = pauseReal;
-                    _outboundMsg.Rot = pauseRot;
-                    _outboundMsg.RealVel = Vector3.zero;
-                    EmitBoatState(_outboundMsg, LiteNetLib.DeliveryMethod.ReliableOrdered);
-                }
+                ClearPublishedPauseSnapshots();
                 return;
             }
+
+            var coop = Runtime.CoopBehaviour.Instance;
+            bool paused = coop?.Pause?.Active == true || coop?.HostPause?.Frozen == true;
+            // Keep discovery ticking during a manual pause: a just-loaded/rebound hull still
+            // needs an initial stationary pose even though scaled time is stopped.
+            RefreshHostBoats(paused ? Time.unscaledDeltaTime : dt);
+            if (!paused) ClearPublishedPauseSnapshots();
+            if (_hostBoats.Count == 0) return;
+
+            // Do not overwrite a reliable stop with a normal motion sample. A teleport uses
+            // subsequent unscaled ticks to keep its stationary interpolation buffer fed.
+            if (paused && (FlushPausedBoats() || coop?.Pause?.Settling != true)) return;
 
             // Default 20 Hz config upgrades active boats to 30 Hz; an explicit custom config value is respected.
             int activeHz = SnapshotHz == 20 ? ActiveSnapshotHz : Mathf.Max(1, SnapshotHz);
@@ -249,8 +274,8 @@ namespace SailwindCoop.Sync
                 hb.HaveLast = true;
 
                 if (hb.Rb == null) hb.Rb = FindBody(hb.Boat);
-                Vector3 vel = diffVel;
-                if (!teleport && hb.Rb != null && !hb.Rb.isKinematic)
+                Vector3 vel = paused ? Vector3.zero : diffVel;
+                if (!paused && !teleport && hb.Rb != null && !hb.Rb.isKinematic)
                 {
                     // RealVel is per second of real host time; Rigidbody.velocity is the body's linear
                     // motion per second of scaled game time (without rotational ω × r offset).
@@ -591,6 +616,7 @@ namespace SailwindCoop.Sync
                 {
                     hb.Boat = boat;
                     hb.Rb = null;
+                    hb.PauseSnapshot = default;
                     hb.HaveLast = hb.HaveSent = false;
                     _net.Registry.Register(hb.NetId, NetObjKind.Boat, NetRegistry.HostAuthority, boat);
                     Plugin.Logger.LogInfo("[BoatSync] Boat #" + idx + " rebound ('" + BoatLocator.PathOf(boat) + "')");
@@ -1256,7 +1282,7 @@ namespace SailwindCoop.Sync
             _firstBoatNetId = 0;
             _sendTimer = 0f;
             _refreshTimer = 0f;
-            _wasWorldPaused = false;
+            _hasPublishedPauseSnapshots = false;
             // The session (and possibly the loaded world) is going away — never serve a stale enumeration.
             BoatLocator.Invalidate();
         }

@@ -40,6 +40,7 @@
     <Compile Include="..\Sync\Economy\CargoTradeJournal.cs" Link="Sync\Economy\CargoTradeJournal.cs" />
     <Compile Include="..\Sync\Economy\WalletShare.cs" Link="Sync\Economy\WalletShare.cs" />
     <Compile Include="..\Sync\Save\AtomicSaveFile.cs" Link="Sync\Save\AtomicSaveFile.cs" />
+    <Compile Include="..\Sync\Save\TradeWorldIdentity.cs" Link="Sync\Save\TradeWorldIdentity.cs" />
     <Compile Include="..\Sync\Save\SaveCompression.cs" Link="Sync\Save\SaveCompression.cs" />
     <Compile Include="..\Sync\Dice\DiceGame.cs" Link="Sync\Dice\DiceGame.cs" />
     <Compile Include="..\Sync\Dice\LiarDiceGame.cs" Link="Sync\Dice\LiarDiceGame.cs" />

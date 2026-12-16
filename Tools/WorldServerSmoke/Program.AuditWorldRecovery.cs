@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -61,8 +63,45 @@ internal static partial class Program
         nested.Placement = ItemPlacementKind.Container;
         nested.ParentItemId = held.ItemId;
         db.Items[nested.ItemId] = nested;
-        var transfer = HandoverCoordinator.SynthesizeFromDatabase(new PendingHandover { BoatIndex = ship.BoatIndex }, db);
-        Assert(transfer.LiveItems.Single().ItemId == held.ItemId, "handover changed deck membership");
+        VesselHandoverSnapshotMsg RoundTrip(VesselHandoverSnapshotMsg snapshot)
+        {
+            var reader = new NetDataReader(Protocol.Write(snapshot).CopyData());
+            var decoded = Protocol.ReadBody((MsgType)reader.GetByte(), reader) as VesselHandoverSnapshotMsg;
+            Assert(decoded != null && reader.AvailableBytes == 0, "handover wire round-trip failed");
+            return decoded;
+        }
+
+        var coordinator = new HandoverCoordinator();
+        var freeze = coordinator.BeginHandover(ship.BoatIndex, ship.VesselId, 1, 2, 10, 11, 0);
+        var transfer = RoundTrip(HandoverCoordinator.SynthesizeFromDatabase(new PendingHandover
+        {
+            BoatIndex = ship.BoatIndex, HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch,
+        }, db));
+        Assert(coordinator.OnSnapshotReceived(10, transfer, 100, out uint recipient, out var forwarded) &&
+               recipient == 11 && forwarded.LiveItems.Single().ItemId == held.ItemId &&
+               forwarded.LiveItems[0].ItemRevision == held.ItemRevision && forwarded.LiveItems[0].LocalPos == held.LocalPos,
+            "handover must forward the loose pose, not nested cargo, before commit");
+        Assert(coordinator.OnCommitReceived(11, new VesselHandoverCommitMsg
+        {
+            BoatIndex = ship.BoatIndex, HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch,
+        }, out _) && coordinator.ActiveCount == 0, "cargo handover did not complete");
+
+        // Insert in reverse order to ensure the fallback limit does not depend on dictionary order.
+        const int cap = VesselHandoverSnapshotMsg.MaxLiveItems;
+        for (int i = cap; i >= 1; i--)
+        {
+            var deck = held.Clone();
+            deck.ItemId = (uint)(100 + i);
+            db.Items.Add(deck.ItemId, deck);
+        }
+        coordinator.BeginHandover(ship.BoatIndex, ship.VesselId, 1, 3, 11, 12, 1000);
+        var fallback = coordinator.PollTimeouts(2500, 1500, db).Single();
+        var poses = RoundTrip(fallback.Value).LiveItems;
+        Assert(fallback.Key == 12 && poses.Length == cap && poses[0].ItemId == held.ItemId &&
+               poses.Skip(1).Select(p => p.ItemId).SequenceEqual(Enumerable.Range(101, cap - 1).Select(i => (uint)i)) &&
+               db.Items.Count == cap + 2 && db.Items[100 + cap].Placement == ItemPlacementKind.VesselDeck &&
+               db.Items[nested.ItemId].ParentItemId == held.ItemId,
+            "failover must cap poses deterministically without detaching or removing cargo");
 
         Assert(VesselSpawnService.TryGetSurveyedAnchorage(0, out var anchorage) &&
             anchorage.BaseDist == 40f && anchorage.ColOffsets != null &&

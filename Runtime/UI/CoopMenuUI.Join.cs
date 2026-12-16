@@ -90,7 +90,8 @@ namespace SailwindCoop.Runtime
         internal bool SteamFriendsOnly => _steamFriendsOnly;
         internal SteamFriendInfo[] SteamFriends => _friends;
         /// <summary>The last line the session has for the player: an error, a notice or a status.</summary>
-        internal string ViewMessage => _viewError.Length > 0 ? _viewError : _viewNotice.Length > 0 ? _viewNotice : _viewStatus;
+        internal string ViewMessage => _viewError.Length > 0 ? _viewError : _viewNotice.Length > 0 ? _viewNotice
+            : _viewAdminStatus.Length > 0 ? _viewAdminStatus : _viewStatus;
         /// <summary>What the join field holds: the host's address on the LAN, its Steam ID over Steam.</summary>
         internal string JoinField
         {
@@ -179,16 +180,28 @@ namespace SailwindCoop.Runtime
         internal void FriendsOnly(bool friendsOnly) => SetSteamFriendsOnly(friendsOnly);
         internal void SharedWallet(bool shared) => SetSharedWallet(shared);
 
+        internal static bool CanJoinSteamFriend(SteamFriendInfo friend) => TryResolveSteamFriend(friend, out _);
+
+        private static bool TryResolveSteamFriend(SteamFriendInfo friend, out JoinLinkTarget target) =>
+            SteamJoinLink.TryResolveFriend(friend.Hosting, friend.SameVersion, friend.IsDedicated,
+                friend.Id, friend.DedicatedHost, friend.DedicatedPort, out target);
+
         internal void JoinFriend(SteamFriendInfo friend)
         {
-            if (friend.IsDedicated && !string.IsNullOrEmpty(friend.DedicatedHost) && friend.DedicatedPort > 0)
+            if (!TryResolveSteamFriend(friend, out JoinLinkTarget target))
             {
-                ApplyPlayerName(_playerName);
-                _coop.StartDedicatedClientSession(friend.DedicatedHost, friend.DedicatedPort);
-                _status = "Joining dedicated server " + friend.DedicatedHost + ":" + friend.DedicatedPort;
+                _status = friend.SameVersion ? "This friend is not advertising a joinable session."
+                                             : "This friend is using an incompatible version or has no usable server address.";
                 return;
             }
-            _steamJoinId = friend.Id.ToString();
+            if (target.Kind == JoinLinkTargetKind.DedicatedServer)
+            {
+                ApplyPlayerName(_playerName);
+                _coop.StartDedicatedClientSession(target.Host, target.Port);
+                _status = "Joining dedicated server " + target.Host + ":" + target.Port;
+                return;
+            }
+            _steamJoinId = target.HostSteamId.ToString(System.Globalization.CultureInfo.InvariantCulture);
             JoinSteamFromField();
         }
 
@@ -358,7 +371,7 @@ namespace SailwindCoop.Runtime
                     : friend.IsDedicated ? (friend.SameVersion ? "dedicated server" : "dedicated, other version")
                     : (friend.SameVersion ? "hosting" : "hosting, other version"),
                                 friend.Hosting && friend.SameVersion ? _cellGood : _cell, GUILayout.Width(136f));
-                GUI.enabled = canJoin && friend.Hosting && !_coop.HasPendingWorldJoin;
+                GUI.enabled = canJoin && CanJoinSteamFriend(friend) && !_coop.HasPendingWorldJoin;
                 if (GUILayout.Button("Join", _smallButton, GUILayout.Width(KickColumn - 4f), GUILayout.Height(20f)))
                     JoinFriend(friend);
                 GUI.enabled = true;

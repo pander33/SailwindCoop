@@ -13,6 +13,21 @@ namespace SailwindCoop.Sync
         public const float Deg2Rad = 0.0174532924f;
         public const float DefaultMaxSlewRadPerSec = 0.35f;
 
+        internal static bool HasCompletePrewarmPhaseLayout(int received, int expected, bool missingBoundary)
+            => !missingBoundary && expected > 0 && received == expected;
+
+        // A single low-error frame (or one long hitch) is not evidence of convergence.
+        internal static bool PrewarmConverged(ref float stableSec, float dt,
+            float phaseErrorRad, float weightError, float clockErrorSec)
+        {
+            if (!(dt > 0f && dt <= float.MaxValue && Math.Abs(phaseErrorRad) < 0.01f &&
+                  Math.Abs(weightError) < 0.002f && Math.Abs(clockErrorSec) < 0.05f))
+                stableSec = 0f;
+            else
+                stableSec += Math.Min(0.1f, dt);
+            return stableSec >= 0.75f;
+        }
+
         public static float RepeatPositive(float value, float length)
         {
             if (length <= 0f) return 0f;

@@ -63,6 +63,9 @@ namespace SailwindCoop.Sync
         /// gracefully instead of losing the whole profile.</summary>
         public static bool SaveFromGame()
         {
+            // Legacy mod callbacks may also request saves while a Dedicated world is active.
+            // That character belongs to WorldServer, not to the Classic guest profile.
+            if (SailwindCoop.Runtime.CoopBehaviour.Instance?.IsDedicatedWorldContext == true) return false;
             lock (SaveGate)
             {
                 if (_saving) return false;
@@ -96,6 +99,18 @@ namespace SailwindCoop.Sync
                 }
                 finally { _saving = false; }
             }
+        }
+
+        internal static Dictionary<string, string> ReadLegacyTradeProfile(string directory, int slot)
+        {
+            string legacy = Path.Combine(directory, SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", slot));
+            if (!File.Exists(legacy) && !File.Exists(legacy + ".bak")) return null;
+            return AtomicSaveFile.Read(legacy, stream =>
+            {
+                if (stream.Length > DedicatedTradeProfile.MaxFileBytes)
+                    throw new InvalidDataException("Legacy trade profile exceeds its migration size limit.");
+                return ReadProfile(stream).modData;
+            }, out _);
         }
 
         private static SaveContainer ReadProfile(Stream stream)

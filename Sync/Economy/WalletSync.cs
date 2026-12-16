@@ -592,7 +592,7 @@ namespace SailwindCoop.Sync
                 int value = msg.Currency[i];
                 // Changes the host has not counted yet are still ours to show.
                 foreach (var p in _pending) value += p.Value[i];
-                foreach (var trade in CoopProfile.CargoTrades.Pending)
+                foreach (var trade in ItemSync.Instance?.PendingCargoTradeBatches ?? Array.Empty<TradePurchaseMsg>())
                     if (i < trade.SharedWallet.Length && ItemSync.Instance?.OverlayCargoTrade(trade) == true)
                         value += trade.SharedWallet[i];
                 wallet[i] = value;

@@ -37,6 +37,7 @@
     <Compile Include="..\..\Sync\Items\ItemAuthoring.cs" Link="ItemAuthoring.cs" />
     <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
     <Compile Include="..\..\Sync\Items\ItemStateGate.cs" Link="ItemStateGate.cs" />
+    <Compile Include="..\..\Sync\Items\DedicatedItemPolicy.cs" Link="DedicatedItemPolicy.cs" />
     <Compile Include="..\..\Sync\Items\ItemAgeing.cs" Link="ItemAgeing.cs" />
     <Compile Include="..\..\Net\Messages\ItemDetails.cs" Link="Net\Messages\ItemDetails.cs" />
     <Compile Include="..\..\Sync\Core\SessionCounters.cs" Link="SessionCounters.cs" />
@@ -59,6 +60,8 @@
     <Compile Include="..\..\Sync\Bubbles\CrestPhaseMath.cs" Link="CrestPhaseMath.cs" />
     <Compile Include="..\..\Sync\World\SharedSleepTiming.cs" Link="SharedSleepTiming.cs" />
     <Compile Include="..\..\Sync\Core\WorldPauseClock.cs" Link="WorldPauseClock.cs" />
+    <Compile Include="..\..\Sync\Boats\BoatPauseSnapshot.cs" Link="BoatPauseSnapshot.cs" />
+    <Compile Include="..\..\Runtime\Session\DedicatedAdminReplyHistory.cs" Link="DedicatedAdminReplyHistory.cs" />
     <Compile Include="..\..\Net\WorldPauseReason.cs" Link="Net\WorldPauseReason.cs" />
     <Compile Include="..\..\Net\VoiceFlags.cs" Link="Net\VoiceFlags.cs" />
     <Compile Include="..\..\Voice\VoiceNative.cs" Link="Voice\VoiceNative.cs" />

@@ -455,6 +455,8 @@ namespace SailwindCoop.WorldServer
         public int StartRegion;
         /// <summary>Optional path to a vanilla slot*.save file imported on first world creation.</summary>
         public string ImportSave = "";
+        /// <summary>Verified player UUID allowed to claim private imported profile fields on their first spawn.</summary>
+        public Guid ImportOwnerPlayerId;
         public string BindAddress = "0.0.0.0";
         public int Port = 7777;
         public string PublicEndpoint = "";
@@ -462,6 +464,9 @@ namespace SailwindCoop.WorldServer
         public int CheckpointIntervalSeconds = 60;
         /// <summary>Maximum checkpoint generations retained during automatic pruning (0 = keep all; positive values clamped to >= 3).</summary>
         public int CheckpointKeepGenerations = 10;
+        // Older configs remain opt-in. The standalone first-launch path enables backups.
+        public int BackupIntervalMinutes;
+        public int BackupKeepCount = 24;
         public int BubbleCheckpointIntervalMs = 1500;
         public int HandoverTimeoutMs = 1500;
         public int CatchUpMaxPendingDeltas = 2048;
@@ -499,6 +504,7 @@ namespace SailwindCoop.WorldServer
         public List<string> AdminIds = new List<string>();
         public List<string> WhitelistIds = new List<string>();
         public List<string> BlacklistIds = new List<string>();
+        public bool RequireVerifiedSteamIdentity;
         public List<string> RequiredModGuids = new List<string>();
         public bool PinFirstClientMods;
 #if !THUNDERSTORE
@@ -596,6 +602,8 @@ namespace SailwindCoop.WorldServer
                 { "MaxClients", MaxClients },
                 { "Passcode", Passcode ?? "" },
                 { "PauseWhenEmpty", PauseWhenEmpty },
+                { "BackupIntervalMinutes", BackupIntervalMinutes },
+                { "BackupKeepCount", BackupKeepCount },
                 { "CrewMode", NormalizedCrewMode },
                 { "SharedCrewWalletDefault", IsSingleCrewMode },
                 { "SpawnPolicy", NormalizedSpawnPolicy },
@@ -610,7 +618,9 @@ namespace SailwindCoop.WorldServer
             };
 
             if (!string.IsNullOrWhiteSpace(ImportSave)) dict["ImportSave"] = ImportSave.Trim();
+            if (ImportOwnerPlayerId != Guid.Empty) dict["ImportOwnerPlayerId"] = ImportOwnerPlayerId.ToString("D");
             if (!string.IsNullOrEmpty(AdminToken)) dict["AdminToken"] = AdminToken;
+            if (RequireVerifiedSteamIdentity) dict["RequireVerifiedSteamIdentity"] = true;
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
 #if !THUNDERSTORE
@@ -669,6 +679,7 @@ namespace SailwindCoop.WorldServer
                     cfg.StartRegion = parsedReg;
             }
             cfg.ImportSave = SimpleJson.GetString(map, "ImportSave", cfg.ImportSave) ?? "";
+            Guid.TryParse(SimpleJson.GetString(map, "ImportOwnerPlayerId", ""), out cfg.ImportOwnerPlayerId);
             cfg.BindAddress = SimpleJson.GetString(map, "BindAddress", cfg.BindAddress);
             cfg.Port = SimpleJson.GetInt(map, "Port", cfg.Port);
             if (cfg.Port < 1 || cfg.Port > 65535) cfg.Port = 7777;
@@ -707,6 +718,8 @@ namespace SailwindCoop.WorldServer
                 cfg.ItemOwnershipPolicy = parsedPolicy;
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
+            cfg.BackupIntervalMinutes = Math.Max(0, SimpleJson.GetInt(map, "BackupIntervalMinutes", cfg.BackupIntervalMinutes));
+            cfg.BackupKeepCount = Math.Max(1, SimpleJson.GetInt(map, "BackupKeepCount", cfg.BackupKeepCount));
             cfg.StoreIdleStarterBoatAfterDays = Math.Max(0, SimpleJson.GetInt(map, "StoreIdleStarterBoatAfterDays", cfg.StoreIdleStarterBoatAfterDays));
             cfg.TicksPerSecond = Math.Max(1, Math.Min(60, SimpleJson.GetInt(map, "TicksPerSecond", cfg.TicksPerSecond)));
             cfg.TemplateChunkBytes = Math.Max(1024, Math.Min(65536, SimpleJson.GetInt(map, "TemplateChunkBytes", cfg.TemplateChunkBytes)));
@@ -720,6 +733,7 @@ namespace SailwindCoop.WorldServer
             cfg.AdminIds = SimpleJson.GetStringList(map, "AdminIds");
             cfg.WhitelistIds = SimpleJson.GetStringList(map, "WhitelistIds");
             cfg.BlacklistIds = SimpleJson.GetStringList(map, "BlacklistIds");
+            cfg.RequireVerifiedSteamIdentity = SimpleJson.GetBool(map, "RequireVerifiedSteamIdentity", cfg.RequireVerifiedSteamIdentity);
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
 #if !THUNDERSTORE
@@ -807,20 +821,22 @@ namespace SailwindCoop.WorldServer
         }
 
         public static ServerConfig LoadOrCreateFromFile(string configFilePath, out bool createdNew, string defaultWorldDirectory = "world")
+            => LoadOrCreateGuarded(configFilePath, out createdNew, defaultWorldDirectory, beforeWrite: null);
+
+        internal static ServerConfig LoadOrCreateGuarded(string configFilePath, out bool createdNew,
+            string defaultWorldDirectory, Action<ServerConfig> beforeWrite)
         {
             if (string.IsNullOrWhiteSpace(configFilePath))
                 throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
 
             string fullPath = Path.GetFullPath(configFilePath);
-            string parentDir = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(parentDir))
-                Directory.CreateDirectory(parentDir);
 
             if (File.Exists(fullPath) || File.Exists(fullPath + ".bak"))
             {
                 var fields = ReadFields(fullPath, out ServerConfig loaded, out bool recovered);
                 loaded.UseRealStarterWorld = true;
                 loaded.ConfigFilePath = fullPath;
+                beforeWrite?.Invoke(loaded);
                 if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(fields, "WorldId", "")))
                 {
                     loaded.WorldId = Guid.NewGuid().ToString("N");
@@ -834,9 +850,15 @@ namespace SailwindCoop.WorldServer
             var created = new ServerConfig
             {
                 WorldDirectory = string.IsNullOrWhiteSpace(defaultWorldDirectory) ? "world" : defaultWorldDirectory.Trim(),
+                PauseWhenEmpty = true,
+                BackupIntervalMinutes = 60,
                 UseRealStarterWorld = true,
                 ConfigFilePath = fullPath,
             };
+            beforeWrite?.Invoke(created);
+            string parentDir = Path.GetDirectoryName(fullPath);
+            if (!string.IsNullOrEmpty(parentDir))
+                Directory.CreateDirectory(parentDir);
             created.Save(fullPath);
             createdNew = true;
             return created;

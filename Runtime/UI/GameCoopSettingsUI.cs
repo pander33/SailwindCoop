@@ -295,7 +295,7 @@ namespace SailwindCoop.Runtime
                 GeneralTopY - GeneralStepY * 2, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnHostModePressed, out _hostModeBtn, out _hostModeText);
 
-            CreateSettingRow(kit, parent, rowSource, "wallet", "Host money",
+            CreateSettingRow(kit, parent, rowSource, "wallet", "Money",
                 GeneralTopY - GeneralStepY * 3, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnWalletPressed, out _walletBtn, out _walletText);
 
@@ -910,6 +910,14 @@ namespace SailwindCoop.Runtime
             else RefreshControls();
         }
 
+        internal static string DedicatedWalletLabel(CrewRosterStateMsg roster)
+        {
+            if (roster == null) return "Waiting for crew";
+            bool shared = roster.UseSharedTreasury &&
+                (roster.CrewMode == 1 || !roster.IsSoloCrew || (roster.Members?.Length ?? 0) > 1);
+            return shared ? "Crew treasury" : "Personal wallet";
+        }
+
         private void RefreshGeneral()
         {
             SetPrimaryLayout(narrow: false);
@@ -936,14 +944,20 @@ namespace SailwindCoop.Runtime
                 : "Multi-ship (" + (_window.SteamMode ? "Steam" : "LAN") + ")";
             SetButton(_hostModeBtn, _hostModeText, hostModeLabel, _baseButtonColor, canChangeHostMode);
 
-            bool isClient = (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedActive;
-            string walletLabel = isClient
-                ? (_window.ViewSharedWallet ? "Shared (host)" : "Personal (host)")
-                : (Plugin.Cfg.SharedWallet.Value ? "Shared wallet" : "Personal (split)");
+            bool dedicated = _coop.IsDedicatedActive;
+            bool isClient = (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || dedicated;
+            string walletLabel = dedicated
+                ? DedicatedWalletLabel(_coop.Dedicated.LatestCrewRoster)
+                : isClient
+                    ? (_window.ViewSharedWallet ? "Shared (host)" : "Personal (host)")
+                    : (Plugin.Cfg.SharedWallet.Value ? "Shared wallet" : "Personal (split)");
             SetButton(_walletBtn, _walletText, walletLabel, _baseButtonColor, !isClient);
 
             bool canSlot = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
-            SetButton(_slotBtn, _slotText, CoopSettingsLogic.FormatSaveSlot(Plugin.Cfg.CoopSaveSlot.Value), _baseButtonColor, canSlot);
+            string slotLabel = dedicated
+                ? (_coop.IsInOwnHostedBubbleWorld ? "Current world" : "Co-op (slot6.save)")
+                : CoopSettingsLogic.FormatSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+            SetButton(_slotBtn, _slotText, slotLabel, _baseButtonColor, canSlot);
 
             SetButton(_reconnectBtn, _reconnectText, Plugin.Cfg.AutoReconnect.Value ? "ON" : "OFF", _baseButtonColor, true);
             SetButton(_warningsBtn, _warningsText, Plugin.Cfg.ConnectionIndicator.Value ? "ON" : "OFF", _baseButtonColor, true);
@@ -961,9 +975,11 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     _hintText.color = _baseHintColor;
-                    _hintText.text = isClient
-                        ? "Host money is controlled by the host\nSave slot is used when joining a host"
-                        : "Click a setting to edit or toggle\nSave slot is used when joining a host";
+                    _hintText.text = dedicated
+                        ? "Money follows crew settings\nDedicated guests always use slot6.save"
+                        : isClient
+                            ? "Money is controlled by the host\nGuest save slot is locked while connected"
+                            : "Click a setting to edit or toggle\nGuest slot selection is for Classic P2P";
                 }
             }
         }

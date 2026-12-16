@@ -12,6 +12,7 @@ namespace SailwindCoop.Sync
     public sealed class CrestPhaseSlewer
     {
         public const float MaxWeightSlewPerSec = 0.15f;
+        private const float MaxPrewarmSec = 30f;
 
         private float[] _leaderPhases;
         private int _leaderOriginStepsX;
@@ -21,6 +22,7 @@ namespace SailwindCoop.Sync
         private float _targetCycleTime;
         private long _targetCycleTick;
         private float _cyclePrewarmElapsed;
+        private float _stableSec;
         private bool _hasTargetCycleTime;
 
         public bool IsActive { get; private set; }
@@ -46,10 +48,11 @@ namespace SailwindCoop.Sync
             }
             if (msg.Cycle != null)
             {
-                _targetWindWeight = msg.Cycle.WindWeight;
-                _hasTargetWindWeight = true;
-                if (!float.IsNaN(msg.Cycle.CurrentTime) && !float.IsInfinity(msg.Cycle.CurrentTime) && msg.Cycle.CurrentTime > 0f)
+                // The server sends CurrentTime = -1 when no wave cycle is available.
+                if (Finite(msg.Cycle.CurrentTime) && msg.Cycle.CurrentTime > 0f)
                 {
+                    _targetWindWeight = msg.Cycle.WindWeight;
+                    _hasTargetWindWeight = Finite(_targetWindWeight);
                     _targetCycleTime = msg.Cycle.CurrentTime;
                     _targetCycleTick = msg.Cycle.ServerTick;
                     _hasTargetCycleTime = true;
@@ -62,9 +65,16 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, CrestWaterSync water)
         {
-            if (!IsActive || water == null || dt <= 0f || Time.timeScale <= 0f) return;
+            if (!IsActive || water == null || !Finite(dt) || dt <= 0f || Time.timeScale <= 0f) return;
 
             _cyclePrewarmElapsed += dt;
+            if (_cyclePrewarmElapsed >= MaxPrewarmSec)
+            {
+                // Incomplete data falls back to ordinary Crest updates, not a forever
+                // prewarm clock or a claim that the wave sets converged.
+                Clear();
+                return;
+            }
             if (_hasTargetCycleTime)
             {
                 float age = _cyclePrewarmElapsed;
@@ -78,14 +88,19 @@ namespace SailwindCoop.Sync
                 water.SlewPrewarmTime(_targetCycleTime + age, dt);
             }
 
-            if (_leaderPhases == null) return;
-            if (GameState.waitingForShift || CoordSpace.ShiftingThisFrame) return;
-
             var fom = FloatingOriginManager.instance;
-            if (fom == null) return;
+            if (GameState.waitingForShift || CoordSpace.ShiftingThisFrame || fom == null)
+            {
+                _stableSec = 0f;
+                return;
+            }
 
             ShapeGerstnerBatched[] sets = water.TryGetWaveSets();
-            if (sets == null || sets.Length == 0) return;
+            if (sets == null || sets.Length == 0)
+            {
+                _stableSec = 0f;
+                return;
+            }
 
             float shiftDist = fom.shiftDistance > 1f ? fom.shiftDistance : 1000f;
             float leaderOriginX = _leaderOriginStepsX * shiftDist;
@@ -93,50 +108,85 @@ namespace SailwindCoop.Sync
             float deltaX = leaderOriginX - fom.outCurrentOffset.x;
             float deltaZ = leaderOriginZ - fom.outCurrentOffset.z;
 
-            int offset = 0;
-            float worstErr = 0f;
-            bool anySlewed = false;
-
-            for (int i = 0; i < sets.Length; i++)
+            // TryGetWaveSets returns wind first, then the two inertia sets. Protocol
+            // 142 carries only WindWeight, not independent inertia weights.
+            ShapeGerstnerBatched wind = sets[0];
+            float weightError = 0f;
+            if (_hasTargetWindWeight)
             {
-                ShapeGerstnerBatched set = sets[i];
-                if (set == null || set._phases == null || set._phases.Length == 0) continue;
-
-                int count = set._phases.Length;
-                if (offset + count > _leaderPhases.Length) break;
-
-                if (set._wavelengths != null && set._angleDegs != null &&
-                    set._wavelengths.Length >= count && set._angleDegs.Length >= count)
+                weightError = float.PositiveInfinity;
+                if (wind != null && wind.isActiveAndEnabled)
                 {
-                    int slewed = CrestPhaseMath.SlewPhaseArray(
-                        set._phases,
-                        _leaderPhases,
-                        offset,
-                        count,
-                        set._wavelengths,
-                        set._angleDegs,
-                        set._windDirectionAngle,
-                        deltaX,
-                        deltaZ,
-                        dt,
-                        CrestPhaseMath.DefaultMaxSlewRadPerSec,
-                        out float setErr);
-
-                    if (slewed > 0)
-                    {
-                        anySlewed = true;
-                        if (setErr > worstErr) worstErr = setErr;
-                    }
+                    wind._weight = Finite(wind._weight)
+                        ? Mathf.MoveTowards(wind._weight, _targetWindWeight, MaxWeightSlewPerSec * dt)
+                        : _targetWindWeight;
+                    weightError = Mathf.Abs(wind._weight - _targetWindWeight);
                 }
-                offset += count;
             }
 
-            if (_hasTargetWindWeight && sets[0] != null)
-                sets[0]._weight = Mathf.MoveTowards(sets[0]._weight, _targetWindWeight, MaxWeightSlewPerSec * dt);
+            float phaseError = 0f;
+            if (_leaderPhases != null)
+            {
+                int localCount = 0;
+                bool missingBoundary = false;
+                for (int i = 0; i < sets.Length; i++)
+                {
+                    ShapeGerstnerBatched set = sets[i];
+                    int count = set == null ? 0 : set._phases?.Length ?? 0;
+                    localCount += count;
+                    missingBoundary |= count == 0;
+                }
 
-            if (anySlewed)
-                MaxErrorRad = worstErr;
+                // The wire stream is flattened without per-set lengths. If its
+                // coverage differs, no slice can safely be assumed to map to a set.
+                phaseError = float.PositiveInfinity;
+                if (CrestPhaseMath.HasCompletePrewarmPhaseLayout(_leaderPhases.Length, localCount, missingBoundary))
+                {
+                    int offset = 0;
+                    int activeSets = 0;
+                    int alignedSets = 0;
+                    float worstErr = 0f;
+                    for (int i = 0; i < sets.Length; i++)
+                    {
+                        ShapeGerstnerBatched set = sets[i];
+                        int count = set._phases.Length;
+                        if (set.isActiveAndEnabled)
+                        {
+                            activeSets++;
+                            int slewed = CrestPhaseMath.SlewPhaseArray(
+                                set._phases,
+                                _leaderPhases,
+                                offset,
+                                count,
+                                set._wavelengths,
+                                set._angleDegs,
+                                set._windDirectionAngle,
+                                deltaX,
+                                deltaZ,
+                                dt,
+                                CrestPhaseMath.DefaultMaxSlewRadPerSec,
+                                out float setErr);
+                            if (slewed == count)
+                            {
+                                alignedSets++;
+                                if (setErr > worstErr) worstErr = setErr;
+                            }
+                        }
+                        // Transmitted order includes inactive sets.
+                        offset += count;
+                    }
+                    if (alignedSets > 0) MaxErrorRad = worstErr;
+                    if (alignedSets > 0 && alignedSets == activeSets) phaseError = worstErr;
+                }
+            }
+
+            float clockError = !_hasTargetCycleTime ? 0f
+                : water.Installed ? water.SlewError : float.PositiveInfinity;
+            if (CrestPhaseMath.PrewarmConverged(ref _stableSec, dt, phaseError, weightError, clockError))
+                Clear();
         }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
 
         public void Clear()
         {
@@ -148,6 +198,7 @@ namespace SailwindCoop.Sync
             _targetCycleTime = 0f;
             _targetCycleTick = 0L;
             _cyclePrewarmElapsed = 0f;
+            _stableSec = 0f;
             _hasTargetCycleTime = false;
             IsActive = false;
             MaxErrorRad = 0f;

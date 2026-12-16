@@ -104,6 +104,9 @@ namespace SailwindCoop.Runtime
         private bool _confirmResetStandaloneWorld;
         private bool _crewSubPageOpen;
         private int _crewPageIndex;
+        private bool _crewCreateSharedTreasury;
+        private int _spawnPageIndex;
+        private SpawnOptionsMsg _activeSpawnOptions;
         private ushort _crewTransferBoatIndex;
         private ushort _crewRenameBoatIndex;
         private Guid _crewRenameVesselId;
@@ -947,6 +950,9 @@ namespace SailwindCoop.Runtime
                 {
                     _pauseBody.text = "Game paused";
                 }
+
+                string admin = _coop.DedicatedAdminStatus(pauseMenu: true);
+                if (admin.Length > 0) _pauseBody.text += "\n" + admin;
             }
 
             var entries = new List<Entry>(5)
@@ -954,7 +960,7 @@ namespace SailwindCoop.Runtime
                 new Entry("Resume", ResumeFromPauseMenu),
             };
             if (canWorldPause)
-                entries.Add(new Entry(_coop.WorldPauseLabel, ToggleWorldPauseFromMenu));
+                entries.Add(new Entry(_coop.WorldPauseLabel, ToggleWorldPauseFromMenu, !_coop.DedicatedAdminCommandPending));
             entries.Add(new Entry("Co-op", OpenWorldFromPauseMenu));
             entries.Add(new Entry("Settings", OpenVanillaSettingsFromPauseMenu));
             entries.Add(new Entry("Quit Game", OpenQuitConfirmFromPauseMenu));
@@ -1284,6 +1290,12 @@ namespace SailwindCoop.Runtime
             _window.PageWantsLanSearch = true;
 
             var rows = new List<Entry>();
+            SpawnOptionsMsg spawnOptions = CurrentSpawnOptions();
+            if (!ReferenceEquals(_activeSpawnOptions, spawnOptions))
+            {
+                _activeSpawnOptions = spawnOptions;
+                _spawnPageIndex = 0;
+            }
             Entry primary = default(Entry);
             string body;
             CoopNet net = _coop.Net;
@@ -1397,27 +1409,9 @@ namespace SailwindCoop.Runtime
             }
             else if (mode == CoopMenuUI.Mode.Connecting)
             {
-                if (_coop.Dedicated != null &&
-                    _coop.Dedicated.State == DedicatedClientState.WaitingSpawnSelection &&
-                    _coop.Dedicated.PendingSpawnOptions != null)
+                if (spawnOptions != null)
                 {
-                    SpawnOptionsMsg spawnOpts = _coop.Dedicated.PendingSpawnOptions;
-                    SpawnOptionDto[] opts = spawnOpts.Options ?? Array.Empty<SpawnOptionDto>();
-                    int maxRows = Rows;
-                    int shown = 0;
-                    for (int i = 0; i < opts.Length && rows.Count < maxRows; i++)
-                    {
-                        SpawnOptionDto opt = opts[i];
-                        if (opt == null) continue;
-                        string label = opt.StarterAmount > 0
-                            ? opt.Title + " (" + opt.HullName + ", +" + opt.StarterAmount + ")"
-                            : (string.IsNullOrEmpty(opt.HullName) ? opt.Title : opt.Title + " (" + opt.HullName + ")");
-                        rows.Add(new Entry(Clip(label, RowWidth), () => _coop.Dedicated.SelectSpawnOption(opt)));
-                        shown++;
-                    }
-                    body = "Choose your starting location\n" +
-                           (spawnOpts.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams") +
-                           (opts.Length > shown ? "\nShowing first " + shown + "/" + opts.Length + " (use Crew modal for rest)" : "");
+                    body = BuildSpawnSelection(spawnOptions, rows);
                     primary = new Entry("Cancel", () => _window.EndSession("Connection cancelled"),
                                         !_coop.LeavingWorld && !_coop.SavingBeforeJoin && !_coop.FastReconnectFallbackPending && !GameState.currentlyLoading);
                 }
@@ -1464,12 +1458,42 @@ namespace SailwindCoop.Runtime
             Show(body, rows, primary);
         }
 
-        // In a world the page also hosts it: the primary button is Host this world.
+        private SpawnOptionsMsg CurrentSpawnOptions()
+        {
+            var session = _coop.Dedicated;
+            return session != null && session.State == DedicatedClientState.WaitingSpawnSelection
+                ? session.PendingSpawnOptions
+                : null;
+        }
+
+        private string BuildSpawnSelection(SpawnOptionsMsg options, List<Entry> rows)
+        {
+            var all = new List<Entry>();
+            foreach (SpawnOptionDto option in options.Options ?? Array.Empty<SpawnOptionDto>())
+            {
+                if (option == null) continue;
+                string label = option.StarterAmount > 0
+                    ? option.Title + " (" + option.HullName + ", +" + option.StarterAmount + ")"
+                    : (string.IsNullOrEmpty(option.HullName) ? option.Title : option.Title + " (" + option.HullName + ")");
+                all.Add(new Entry(label, () =>
+                {
+                    // A stale native button must not submit an option against the next offer.
+                    if (ReferenceEquals(options, CurrentSpawnOptions()))
+                        _coop.Dedicated.SelectSpawnOption(option);
+                }));
+            }
+            PaginateEntries(all, rows, ref _spawnPageIndex, delta => { _spawnPageIndex += delta; Refresh(); }, out int pages);
+            return "Choose your starting location\n" +
+                   (options.CrewMode == 1 ? "Mode: Single Server Crew" : "Mode: Solo / Dynamic Teams") +
+                   (pages > 1 ? "\nPage " + (_spawnPageIndex + 1) + "/" + pages : "");
+        }
+
         private void OpenCrewSubPage()
         {
             PlayUiSound(UISounds.buttonClick);
             _crewSubPageOpen = true;
             _crewPageIndex = 0;
+            _crewCreateSharedTreasury = false;
             _crewTransferBoatIndex = 0;
             _crewRenameBoatIndex = 0;
             _crewRenameVesselId = Guid.Empty;
@@ -1786,13 +1810,18 @@ namespace SailwindCoop.Runtime
             {
                 if (roster.IsSoloCrew)
                 {
+                    allEntries.Add(new Entry(_crewCreateSharedTreasury ? "New team: Shared treasury" : "New team: Personal wallets", () =>
+                    {
+                        _crewCreateSharedTreasury = !_crewCreateSharedTreasury;
+                        Refresh();
+                    }));
                     allEntries.Add(new Entry("Create Team", () =>
                     {
                         _coop.Dedicated?.SendCrewAction(new CrewActionRequestMsg
                         {
                             Action = CrewActionKind.CreateOrRename,
                             TextArg = "",
-                            BoolArg = false,
+                            BoolArg = _crewCreateSharedTreasury,
                         });
                         Refresh();
                     }));
@@ -1811,6 +1840,16 @@ namespace SailwindCoop.Runtime
                             });
                             Refresh();
                         }));
+                    }
+                    if (roster.LeaderPlayerId == roster.LocalPlayerId && roster.LocalPlayerId != Guid.Empty)
+                    {
+                        foreach (CrewMemberDto member in members)
+                        {
+                            if (member == null || member.PlayerId == Guid.Empty || member.PlayerId == roster.LocalPlayerId || member.IsLeader)
+                                continue;
+                            AddMemberAction(allEntries, roster, "Promote " + member.Name, CrewActionKind.PromoteLeader, member.PlayerId);
+                            AddMemberAction(allEntries, roster, "Remove " + member.Name, CrewActionKind.KickMember, member.PlayerId);
+                        }
                     }
                     allEntries.Add(new Entry("Leave Crew to Solo", () =>
                     {
@@ -1852,6 +1891,16 @@ namespace SailwindCoop.Runtime
                 ? "Reserve: " + FormatCompactCurrencies(roster.PersonalReserve)
                 : ("Members: " + members.Length + " | Fleet: " + ownedBoats.Length);
             return crewTitle + " (p." + (_crewPageIndex + 1) + "/" + pageCount + ")\n" + walletLine + "\n" + thirdLine;
+        }
+
+        private void AddMemberAction(List<Entry> rows, CrewRosterStateMsg roster, string label, CrewActionKind action, Guid playerId)
+        {
+            rows.Add(new Entry(label, () =>
+            {
+                _teams.Choose(_coop.Dedicated, roster, new TeamMenu.Choice(label,
+                    new CrewActionRequestMsg { Action = action, TargetPlayerId = playerId }));
+                Refresh();
+            }));
         }
 
         private void OpenServersSubPage()
@@ -2053,7 +2102,7 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < hosts.Length; i++)
             {
                 LanHost host = hosts[i];
-                bool sameProtocol = host.ProtocolVersion == Protocol.Version;
+                bool sameProtocol = host.ProtocolVersion == Protocol.VersionForHost(host.IsDedicated);
                 bool full = host.Players >= host.MaxPlayers;
                 list.Add(new Entry(FormatLanHostRow(host),
                                    () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
@@ -2076,7 +2125,7 @@ namespace SailwindCoop.Runtime
                     }
                     SteamFriendInfo chosen = friend;
                     list.Add(new Entry(FormatSteamFriendRow(chosen),
-                                       () => _window.JoinFriend(chosen), canJoin && chosen.SameVersion));
+                                       () => _window.JoinFriend(chosen), canJoin && CoopMenuUI.CanJoinSteamFriend(chosen)));
                 }
             }
 
@@ -2170,7 +2219,7 @@ namespace SailwindCoop.Runtime
 
         private static string FormatLanHostRow(LanHost host)
         {
-            bool sameProtocol = host.ProtocolVersion == Protocol.Version;
+            bool sameProtocol = host.ProtocolVersion == Protocol.VersionForHost(host.IsDedicated);
             bool full = host.Players >= host.MaxPlayers;
             string suffix = !sameProtocol ? " (ver)"
                           : !host.Accepting ? " (lock)"

@@ -160,6 +160,8 @@ namespace SailwindCoop.WorldServer
                 using (var br = new BinaryReader(ms, Encoding.UTF8, true))
                 {
                     byte tag = br.ReadByte();
+                    if (record.OpKind == (ushort)WalOpKind.DiceEscrow && tag != DiceEscrowWalTag && tag != LegacyDiceEscrowWalTag)
+                        throw new InvalidDataException("Invalid dice escrow WAL tag.");
                     switch (tag)
                     {
                         case 1:
@@ -296,6 +298,12 @@ namespace SailwindCoop.WorldServer
                         case 11:
                         {
                             ReplayCrewMutation(br, ms, record.OperationId);
+                            break;
+                        }
+                        case LegacyDiceEscrowWalTag:
+                        case DiceEscrowWalTag:
+                        {
+                            ReplayDiceEscrow(br, record, tag);
                             break;
                         }
                         case 12:
@@ -450,6 +458,7 @@ namespace SailwindCoop.WorldServer
             AdminPlayerPurge = 46,
             AdminVesselTransfer = 47,
             AdminReceipt = 48,
+            ClaimPendingVanillaOwnerImport = 49,
         }
 
         private void AdvanceOp(ulong opId)

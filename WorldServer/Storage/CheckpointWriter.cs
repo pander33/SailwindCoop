@@ -12,6 +12,8 @@ namespace SailwindCoop.WorldServer
     {
         public string WorldId = "";
         public int SchemaVersion = WorldDatabase.CurrentSchemaVersion;
+        // Set only from the verified world-state.bin header, never from manifest JSON.
+        internal int VerifiedWorldStateVersion { get; set; }
         public long Generation;
         public long ServerTick;
         public ulong LastOperationId;
@@ -89,7 +91,33 @@ namespace SailwindCoop.WorldServer
             Directory.CreateDirectory(_generationsDir);
         }
 
+        internal const string PendingReplacementMarker = ".embedded-replacement.pending";
+
+        internal static void RequireNoPendingReplacement(string worldDir)
+        {
+            if (File.Exists(Path.Combine(worldDir, PendingReplacementMarker)))
+                throw new InvalidDataException("A previous world replacement did not finish. Stop all hosts and recover the checkpoint from the .prior-world-* directory before removing .embedded-replacement.pending. No world was initialized.");
+        }
+
         public void AcquireWorldLock()
+        {
+            AcquireWorldLockCore();
+            try { RequireNoPendingReplacement(_worldDir); }
+            catch { Dispose(); throw; }
+        }
+
+        internal void AcquireWorldLockForReplacementRollback(string expectedToken)
+        {
+            AcquireWorldLockCore();
+            try
+            {
+                if (!string.Equals(File.ReadAllText(Path.Combine(_worldDir, PendingReplacementMarker)), expectedToken, StringComparison.Ordinal))
+                    throw new InvalidDataException("Replacement marker does not match this rollback.");
+            }
+            catch { Dispose(); throw; }
+        }
+
+        private void AcquireWorldLockCore()
         {
             if (_lockStream != null) return;
             string lockPath = Path.Combine(_worldDir, "world.lock");
@@ -400,7 +428,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 var loaded = new WorldDatabase();
-                loaded.LoadWorldState(worldBytes);
+                loaded.LoadWorldState(worldBytes, out int sourceFormatVersion);
                 receipts = loaded.LoadProfiles(profilesBytes);
                 loaded.LoadMarkets(marketsBytes);
                 if (loadedSidecars != null)
@@ -410,6 +438,7 @@ namespace SailwindCoop.WorldServer
                 }
                 loaded.RestoreSpawnSidecar();
                 loaded.RestoreHousesSidecar();
+                manifest.VerifiedWorldStateVersion = sourceFormatVersion;
                 db = loaded;
                 return true;
             }

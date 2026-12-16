@@ -14,7 +14,7 @@ namespace SailwindCoop.Sync
         internal readonly List<TradePurchaseMsg> Pending = new List<TradePurchaseMsg>();
         internal readonly List<TradePurchaseMsg> NeedsReconciliation = new List<TradePurchaseMsg>();
 
-        internal void LoadProfile(Dictionary<string, string> data)
+        internal void LoadProfile(Dictionary<string, string> data, Guid? onlyWorld = null)
         {
             Pending.Clear();
             NeedsReconciliation.Clear();
@@ -23,7 +23,10 @@ namespace SailwindCoop.Sync
                                                     entry.Key.StartsWith(ReviewPrefix, StringComparison.Ordinal))
                 .OrderBy(entry => entry.Key, StringComparer.Ordinal))
             {
-                var reader = new NetDataReader(Convert.FromBase64String(entry.Value));
+                byte[] bytes = Convert.FromBase64String(entry.Value);
+                if (onlyWorld.HasValue && (bytes.Length < 17 || TradeSaleMsg.ReadId(new NetDataReader(bytes, 1, bytes.Length)) != onlyWorld.Value))
+                    continue;
+                var reader = new NetDataReader(bytes);
                 if (reader.GetByte() != (byte)MsgType.TradePurchase) throw new FormatException("Invalid pending cargo trade");
                 var batch = new TradePurchaseMsg();
                 batch.Read(reader, profile: true);

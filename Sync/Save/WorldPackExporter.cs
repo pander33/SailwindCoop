@@ -20,17 +20,90 @@ namespace SailwindCoop.Sync
             string targetWorldDir,
             string worldName = null,
             Guid ownerPlayerId = default(Guid))
+            => ExportSaveToWorldDirectoryAtEpoch(sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId, 1UL);
+
+        internal static string PublishNewWorldPack(byte[] sourceSaveBytes, string preferredDestination, string worldName)
+        {
+            if (string.IsNullOrWhiteSpace(preferredDestination))
+                throw new ArgumentException("World pack destination must not be empty.", nameof(preferredDestination));
+
+            string preferred = Path.GetFullPath(preferredDestination).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string parent = Path.GetDirectoryName(preferred);
+            string baseName = Path.GetFileName(preferred);
+            if (string.IsNullOrEmpty(parent) || string.IsNullOrEmpty(baseName))
+                throw new ArgumentException("World pack destination must be a named subdirectory.", nameof(preferredDestination));
+            string suffix = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss", System.Globalization.CultureInfo.InvariantCulture)
+                + "-" + Guid.NewGuid().ToString("N").Substring(0, 12);
+            string stage = Path.Combine(parent, "." + baseName + "-staging-" + suffix);
+
+            // Never replace an existing pack or read its config. A fresh identity
+            // and epoch one are correct for each independently distributable world.
+            GenerationManifest written = ExportSaveToWorldDirectory(sourceSaveBytes, stage, worldName);
+            string configPath = Path.Combine(stage, "server.config.json");
+            if (!CheckpointWriter.TryLoadLatestValidReadOnly(stage, out WorldDatabase state, out _, out GenerationManifest read) ||
+                read.Generation != 1 || read.Generation != written.Generation || state.WorldEpoch != 1UL ||
+                !ServerConfig.TryLoadReadOnlyFromFile(configPath, out ServerConfig cfg, out _) ||
+                !string.Equals(cfg.WorldId, state.WorldId, StringComparison.Ordinal) ||
+                !string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(Path.Combine(stage, "template.save"))),
+                    read.TemplateSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Staged world pack could not be verified and was not published.");
+
+            string destination = PathExists(preferred) ? Path.Combine(parent, baseName + "-" + suffix) : preferred;
+            if (PathExists(Path.Combine(stage, "previous.manifest")) || PathExists(Path.Combine(stage, "previous.manifest.bak")))
+                throw new InvalidDataException("A fresh pack cannot contain a prior checkpoint.");
+            try { Directory.Move(stage, destination); }
+            catch (IOException) when (destination == preferred && PathExists(preferred))
+            {
+                // A concurrent export won the preferred name. Move only our
+                // already verified directory into a different fresh destination.
+                destination = Path.Combine(parent, baseName + "-" + suffix);
+                Directory.Move(stage, destination);
+            }
+            return destination;
+        }
+
+        private static bool PathExists(string path) => File.Exists(path) || Directory.Exists(path);
+
+        private static void RequireFreshCheckpointTarget(string directory)
+        {
+            CheckpointWriter.RequireNoPendingReplacement(directory);
+            foreach (string name in new[] { "current.manifest", "current.manifest.bak", "previous.manifest",
+                "previous.manifest.bak", "template.save", "template.save.bak" })
+                if (PathExists(Path.Combine(directory, name)))
+                    throw new IOException("Destination already contains a world; select a fresh export directory.");
+            foreach (string name in new[] { "generations", "operations" })
+            {
+                string path = Path.Combine(directory, name);
+                if (File.Exists(path))
+                    throw new IOException("Destination already contains a world artifact; select a fresh export directory.");
+                if (!Directory.Exists(path)) continue;
+                using (var files = Directory.EnumerateFileSystemEntries(path).GetEnumerator())
+                    if (files.MoveNext())
+                        throw new IOException("Destination already contains world data; select a fresh export directory.");
+            }
+        }
+
+        internal static GenerationManifest ExportSaveToWorldDirectoryAtEpoch(
+            byte[] sourceSaveBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch)
         {
             if (sourceSaveBytes == null || sourceSaveBytes.Length == 0)
                 throw new ArgumentException("Source save bytes must not be empty.", nameof(sourceSaveBytes));
             if (string.IsNullOrWhiteSpace(targetWorldDir))
                 throw new ArgumentException("Target world directory must not be empty.", nameof(targetWorldDir));
 
-            SaveContainer source;
-            using (var ms = new MemoryStream(sourceSaveBytes, false))
-                source = (SaveContainer)new BinaryFormatter().Deserialize(ms);
+            SaveContainer source = ReadTrustedLocalSave(sourceSaveBytes);
+            return ExportSaveContainerToWorldDirectoryAtEpoch(source, sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId, worldEpoch);
+        }
 
-            return ExportSaveContainerToWorldDirectory(source, sourceSaveBytes, targetWorldDir, worldName, ownerPlayerId);
+        // Share the existing converter parser for the same trusted local vanilla
+        // slot bytes. Do not use this parser for network/bootstrap payloads.
+        internal static SaveContainer ReadTrustedLocalSave(byte[] sourceSaveBytes)
+        {
+            if (sourceSaveBytes == null || sourceSaveBytes.Length == 0)
+                throw new ArgumentException("Source save bytes must not be empty.", nameof(sourceSaveBytes));
+            using (var ms = new MemoryStream(sourceSaveBytes, false))
+                return new BinaryFormatter().Deserialize(ms) as SaveContainer
+                    ?? throw new InvalidDataException("Local save did not contain a vanilla SaveContainer.");
         }
 
         public static GenerationManifest ExportSaveContainerToWorldDirectory(
@@ -39,24 +112,35 @@ namespace SailwindCoop.Sync
             string targetWorldDir,
             string worldName = null,
             Guid ownerPlayerId = default(Guid))
+            => ExportSaveContainerToWorldDirectoryAtEpoch(source, rawSourceBytes, targetWorldDir, worldName, ownerPlayerId, 1UL);
+
+        internal static GenerationManifest ExportSaveContainerToWorldDirectoryAtEpoch(
+            SaveContainer source, byte[] rawSourceBytes, string targetWorldDir, string worldName, Guid ownerPlayerId, ulong worldEpoch)
         {
             if (source == null) throw new ArgumentNullException(nameof(source));
             if (string.IsNullOrWhiteSpace(targetWorldDir))
                 throw new ArgumentException("Target world directory must not be empty.", nameof(targetWorldDir));
 
-            Directory.CreateDirectory(targetWorldDir);
+            if (worldEpoch == 0UL) throw new ArgumentOutOfRangeException(nameof(worldEpoch));
+            RequireFreshCheckpointTarget(targetWorldDir);
+            using var cp = new CheckpointWriter(targetWorldDir);
+            cp.AcquireWorldLock();
+            RequireFreshCheckpointTarget(targetWorldDir);
 
             ServerConfig cfg = ServerConfig.LoadOrCreate(targetWorldDir);
+            var db = WorldDatabase.CreateDefault(cfg.WorldId);
+            db.WorldEpoch = worldEpoch;
+            db.GameDay = Math.Max(1, source.day);
+            VanillaExportState.CaptureCurrencyRates(db, source.currencyRates);
+            VanillaExportState.CaptureModData(db, source.modData);
+            byte[] neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source);
+
             if (!string.IsNullOrWhiteSpace(worldName))
                 cfg.WorldName = worldName.Trim();
             cfg.Save(Path.Combine(targetWorldDir, "server.config.json"));
 
-            byte[] neutralTemplate = BuildNeutralTemplateBytes(rawSourceBytes, source);
-
-            WorldDatabase db = WorldDatabase.CreateDefault(cfg.WorldId);
             db.IsNewWorld = false;
             db.StartRegion = (source.currentCurrency >= 0 && source.currentCurrency <= 2) ? source.currentCurrency : 0;
-            db.GameDay = Math.Max(1, source.day);
             db.TimeOfDay = (float.IsNaN(source.time) || float.IsInfinity(source.time) || source.time < 0f) ? 10.0f : (source.time % 24f);
             db.Vessels.Clear();
             db.VesselByBoatIndex.Clear();
@@ -164,34 +248,32 @@ namespace SailwindCoop.Sync
 
             if (source.playerCurrency != null)
                 Array.Copy(source.playerCurrency, db.ImportedPlayerCurrency, Math.Min(db.ImportedPlayerCurrency.Length, source.playerCurrency.Length));
-            if (source.playerReputation != null)
-                Array.Copy(source.playerReputation, db.ImportedPlayerReputation, Math.Min(db.ImportedPlayerReputation.Length, source.playerReputation.Length));
             db.ImportedCurrencyClaimed = ownerPlayerId != Guid.Empty;
 
-            PlayerRecord ownerRecord = null;
-            if (ownerPlayerId != Guid.Empty)
+            PlayerRecord ownerRecord = ownerPlayerId != Guid.Empty ? db.GetOrCreatePlayer(ownerPlayerId, "", "") : null;
+            var ownerState = ownerRecord ?? new PlayerRecord();
+            if (source.playerCurrency != null)
+                Array.Copy(source.playerCurrency, ownerState.Currencies, Math.Min(ownerState.Currencies.Length, source.playerCurrency.Length));
+            ownerState.CurrentCurrency = Math.Max(0, Math.Min(ownerState.Currencies.Length - 1, source.currentCurrency));
+            if (source.playerReputation != null)
+                Array.Copy(source.playerReputation, ownerState.Reputation, Math.Min(ownerState.Reputation.Length, source.playerReputation.Length));
+            ownerState.Food = VanillaOwnerImport.FiniteOr(source.food, 100f);
+            ownerState.FoodDebt = source.foodDebt > 0f ? VanillaOwnerImport.FiniteOr(source.foodDebt, 100f) : 100f;
+            ownerState.Water = VanillaOwnerImport.FiniteOr(source.water, 100f);
+            ownerState.Sleep = VanillaOwnerImport.FiniteOr(source.sleep, 100f);
+            ownerState.SleepDebt = source.sleepDebt > 0f ? VanillaOwnerImport.FiniteOr(source.sleepDebt, 100f) : 100f;
+            ownerState.Vitamins = source.vitamins > 0f ? VanillaOwnerImport.FiniteOr(source.vitamins, 100f) : 100f;
+            ownerState.Protein = source.protein > 0f ? VanillaOwnerImport.FiniteOr(source.protein, 100f) : 100f;
+            ownerState.Alcohol = VanillaOwnerImport.FiniteOr(source.alcohol, 0f);
+            ownerState.Tobacco = VanillaOwnerImport.FiniteOr(source.tobaccoWhite, 0f);
+            ownerState.TobaccoGreen = VanillaOwnerImport.FiniteOr(source.tobaccoGreen, 0f);
+            ownerState.TobaccoBlack = VanillaOwnerImport.FiniteOr(source.tobaccoBlack, 0f);
+            ownerState.TobaccoBrown = VanillaOwnerImport.FiniteOr(source.tobaccoBrown, 0f);
+            ownerState.LastVisitedPort = (source.lastVisitedPort >= -1 && source.lastVisitedPort <= short.MaxValue)
+                ? (short)source.lastVisitedPort : (short)-1;
+            var ownerJournal = ReadSavedMissions(source.savedMissions);
+            if (ownerRecord != null)
             {
-                ownerRecord = db.GetOrCreatePlayer(ownerPlayerId, "", "");
-                if (source.playerCurrency != null)
-                    Array.Copy(source.playerCurrency, ownerRecord.Currencies, Math.Min(ownerRecord.Currencies.Length, source.playerCurrency.Length));
-                ownerRecord.CurrentCurrency = Math.Max(0, Math.Min(ownerRecord.Currencies.Length - 1, source.currentCurrency));
-                if (source.playerReputation != null)
-                    Array.Copy(source.playerReputation, ownerRecord.Reputation, Math.Min(ownerRecord.Reputation.Length, source.playerReputation.Length));
-                ownerRecord.Food = source.food;
-                ownerRecord.FoodDebt = source.foodDebt > 0f ? source.foodDebt : 100f;
-                ownerRecord.Water = source.water;
-                ownerRecord.Sleep = source.sleep;
-                ownerRecord.SleepDebt = source.sleepDebt > 0f ? source.sleepDebt : 100f;
-                ownerRecord.Vitamins = source.vitamins > 0f ? source.vitamins : 100f;
-                ownerRecord.Protein = source.protein > 0f ? source.protein : 100f;
-                ownerRecord.Alcohol = source.alcohol;
-                ownerRecord.Tobacco = source.tobaccoWhite;
-                ownerRecord.TobaccoGreen = source.tobaccoGreen;
-                ownerRecord.TobaccoBlack = source.tobaccoBlack;
-                ownerRecord.TobaccoBrown = source.tobaccoBrown;
-                ownerRecord.LastVisitedPort = (source.lastVisitedPort >= -1 && source.lastVisitedPort <= short.MaxValue)
-                    ? (short)source.lastVisitedPort
-                    : (short)-1;
                 if (hasPlayerObject)
                 {
                     ownerRecord.SupportPos = db.DefaultSpawnPos;
@@ -202,6 +284,7 @@ namespace SailwindCoop.Sync
                 {
                     ownerCrew.UseSharedTreasury = false;
                     ownerCrew.StarterGrantClaimed = true;
+                    ownerCrew.SavedMissions = ownerJournal;
                     foreach (var v in db.Vessels.Values)
                     {
                         v.OwnerCrewId = ownerCrew.CrewId;
@@ -303,17 +386,19 @@ namespace SailwindCoop.Sync
                         : db.AllocateItemId();
                     if (itemId >= db.NextItemId) db.NextItemId = itemId + 1u;
 
+                    bool isBelt = CoopProfile.IsPersonalBelt(sp) && sp.crateId <= 0;
+                    if (isBelt && (sp.inventorySlot >= ownerState.BeltItemIds.Length ||
+                                   ownerState.BeltItemIds[sp.inventorySlot] != 0))
+                        continue;
                     Guid deckVesselId = Guid.Empty;
-                    bool onDeck = sp.itemParentObject > 0 && boatByScene.TryGetValue(sp.itemParentObject, out deckVesselId);
-                    bool isBelt = CoopProfile.IsPersonalBelt(sp);
+                    bool onDeck = !isBelt && sp.itemParentObject > 0 && boatByScene.TryGetValue(sp.itemParentObject, out deckVesselId);
                     bool inCrate = !isBelt && sp.crateId > 0;
                     ItemPlacementKind placement = isBelt
                         ? ItemPlacementKind.PlayerBelt
                         : (inCrate ? ItemPlacementKind.Container : (onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore));
 
                     byte slotKey = sp.inventorySlot >= 0 && sp.inventorySlot <= 255 ? (byte)sp.inventorySlot : (byte)0;
-                    if (isBelt && ownerRecord != null && slotKey < ownerRecord.BeltItemIds.Length)
-                        ownerRecord.BeltItemIds[slotKey] = itemId;
+                    if (isBelt) ownerState.BeltItemIds[slotKey] = itemId;
 
                     string sceneKey = isBelt
                         ? ""
@@ -335,6 +420,8 @@ namespace SailwindCoop.Sync
                         ItemId = itemId,
                         PrefabIndex = sp.prefabIndex,
                         MissionIndex = sp.itemMissionIndex,
+                        IsSold = sp.isSold,
+                        DaysInStorage = sp.daysInStorage,
                         AccessMode = sp.itemMissionIndex >= 0 && ownerPlayerId != Guid.Empty ? ItemAccessMode.Personal : ItemAccessMode.Public,
                         OwnerPlayerId = sp.itemMissionIndex >= 0 ? ownerPlayerId : Guid.Empty,
                         Placement = placement,
@@ -358,12 +445,34 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            using (var cp = new CheckpointWriter(targetWorldDir))
+            if (ownerRecord == null) VanillaOwnerImport.Capture(db, ownerState, ownerJournal);
+            cp.EnsureTemplate(neutralTemplate);
+            return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+        }
+
+        private static List<MissionEntry> ReadSavedMissions(SaveMissionData[] missions)
+        {
+            var result = new List<MissionEntry>(5);
+            if (missions == null) return result;
+            for (int slot = 0; slot < missions.Length && slot < 5; slot++)
             {
-                cp.AcquireWorldLock();
-                cp.EnsureTemplate(neutralTemplate, overwrite: true);
-                return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
+                SaveMissionData mission = missions[slot];
+                if (mission == null) continue;
+                result.Add(new MissionEntry
+                {
+                    MissionIndex = (byte)slot,
+                    OriginPort = mission.originPort,
+                    DestinationPort = mission.destinationPort,
+                    GoodPrefabIndex = mission.goodPrefabIndex,
+                    GoodCount = mission.goodCount,
+                    TotalPrice = mission.totalPrice,
+                    InsuranceLevel = VanillaOwnerImport.FiniteOr(mission.insuranceLevel, 0f),
+                    Distance = VanillaOwnerImport.FiniteOr(mission.distance, 0f),
+                    DeliveredGoods = mission.deliveredGoods,
+                    DueDay = mission.dueDay,
+                });
             }
+            return result;
         }
 
         private static NetSailConfiguration[] ExtractSailsArray(SaveBoatCustomizationData customization)
@@ -461,7 +570,14 @@ namespace SailwindCoop.Sync
 
             byte[] bootstrapRaw = db.BuildJoinBootstrapRaw(player, db.ServerTick, fullWorldExport: true);
             JoinBootstrapData bootstrap = JoinBootstrapCodec.Decode(bootstrapRaw);
-            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportWithLiveOverlay(templateBytes, bootstrap, preservePersonalBytes, liveOverlay);
+            List<MissionEntry> journal = null;
+            if (bootstrap.Player != null && db.Crews.TryGetValue(bootstrap.Player.CrewId, out CrewRecord crew) &&
+                crew.SavedMissions != null && crew.SavedMissions.Count > 0)
+                journal = crew.SavedMissions;
+            return ClientBootstrapSynthesizer.SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap,
+                preservePersonalBytes, liveOverlay, VanillaExportState.ReadModData(db), db.CurrencyRates,
+                VanillaExportState.HasImportedCurrencyRates(db), journal,
+                ServerModCompatCoordinator.ReadVanillaMarketForExport(db));
         }
 
         private static string ResolveTargetSavePath(string targetSavePath)
@@ -534,12 +650,27 @@ namespace SailwindCoop.Sync
 
             SaveContainer clone = ClientBootstrapSynthesizer.DeserializeOrCreateTemplate(templateBytes);
             ClientBootstrapSynthesizer.ResetPersonalState(clone);
+            // Keep the genuine world clock and scene baseline, not the source
+            // player's condition or old personal day sheets in a guest template.
+            clone.food = 100f;
+            clone.water = 100f;
+            clone.sleep = 100f;
+            clone.vitamins = 100f;
+            clone.protein = 100f;
+            clone.alcohol = 0f;
+            clone.lastVisitedPort = -1;
+            clone.dayLogs = new DaySheet[21];
+            // Guests receive this template. Unknown imported mod values stay in the
+            // server-only checkpoint sidecar and are restored on vanilla export.
+            clone.modData.Clear();
             if (clone.savedObjects != null)
             {
                 for (int i = clone.savedObjects.Count - 1; i >= 0; i--)
                 {
                     SaveObjectData so = clone.savedObjects[i];
-                    if (so == null || so.sceneIndex < 0)
+                    // The player's scene record is rebuilt from the authoritative
+                    // bootstrap profile even when the new spawn is at the origin.
+                    if (so == null || so.sceneIndex <= 0)
                     {
                         clone.savedObjects.RemoveAt(i);
                         continue;

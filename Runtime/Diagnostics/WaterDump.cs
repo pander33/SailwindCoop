@@ -46,7 +46,7 @@ namespace SailwindCoop.Runtime
                 sb.Append("# SailwindCoop water dump\n");
                 Kv(sb, "taken.utc", DateTime.UtcNow.ToString("yyyy-MM-dd HH:mm:ss.fff", ci));
                 Kv(sb, "mod.version", Plugin.Version);
-                Kv(sb, "protocol.version", Protocol.Version.ToString(ci));
+                Kv(sb, "protocol.version", CoopReport.ActiveProtocolVersion(coop));
                 Kv(sb, "role", role);
                 if (net != null)
                 {

@@ -45,12 +45,13 @@ internal static partial class Program
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var host = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Runtime.EmbeddedHostController");
-            var start = host.Methods.Single(method => method.Name == "StartNewOrFromCurrentSave");
+            var start = host.Methods.Single(method => method.Name == "StartNewOrFromCurrentSaveCore");
             var calls = start.Body.Instructions.Select(instruction => instruction.Operand as MethodReference)
                 .Where(method => method != null).Select(method => method.Name).ToList();
             int check = calls.IndexOf("PreflightSave");
-            Assert(check >= 0 && calls.IndexOf("WipeWorldArtifactsLocked") > check && calls.IndexOf("ExportSaveToWorldDirectory") > check,
-                "embedded startup must preflight config before wiping or re-exporting its world");
+            int stage = calls.IndexOf("ExportSaveToWorldDirectoryAtEpoch");
+            Assert(check >= 0 && stage > check && calls.IndexOf("Install") > stage && !calls.Contains("WipeWorldArtifactsLocked"),
+                "embedded startup must preflight config and stage an export before replacing its live world");
             var client = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
             var ack = client.Methods.Single(method => method.Name == "HandleHelloExtAck");
             var ackCalls = ack.Body.Instructions.Select(instruction => instruction.Operand as MethodReference)

@@ -4,7 +4,6 @@ using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Security.Cryptography;
-using System.Text;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
@@ -15,50 +14,6 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        private void HandleShopRequest(WorldClientSession session, ShopRequestMsg shopReq, long wallNowMs)
-        {
-            OperationReceiptMsg shopReceipt;
-            if (shopReq.Kind == ShopKind.Buy)
-            {
-                shopReceipt = Economy.BuyShopItem(
-                    session.PlayerId,
-                    Guid.NewGuid(),
-                    1,
-                    "chandlery",
-                    shopReq.KeeperIndex,
-                    wallNowMs,
-                    out _);
-            }
-            else if (shopReq.Kind == ShopKind.Sell && shopReq.InstanceId > 0)
-            {
-                shopReceipt = Economy.SellTradeCargo(
-                    session.PlayerId,
-                    Guid.NewGuid(),
-                    1,
-                    0,
-                    new[] { unchecked((uint)shopReq.InstanceId) },
-                    0,
-                    wallNowMs);
-            }
-            else
-            {
-                shopReceipt = new OperationReceiptMsg
-                {
-                    OperationId = 0UL,
-                    ClientRequestGuid = Guid.NewGuid(),
-                    Status = (byte)OperationReceiptStatus.Rejected,
-                    DomainRevision = Database.DomainRevision,
-                    ResultPayload = Encoding.UTF8.GetBytes("Unsupported shop operation."),
-                };
-            }
-            _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, shopReceipt);
-            if (shopReceipt.Status == (byte)OperationReceiptStatus.Applied)
-            {
-                EnqueueEconomyReceiptToLoadingPeers(session.SessionId, shopReceipt);
-                BroadcastWalletStateToCrew(session.PlayerId, excludeSessionId: session.SessionId);
-            }
-        }
-
         private bool IsActiveTeamCrew(Guid crewId)
         {
             if (Config.IsSingleCrewMode || crewId == Guid.Empty)
@@ -194,6 +149,33 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private void FlushDiceWalletNotices()
+        {
+            var changed = Economy.TakeDiceWalletNotices();
+            if (changed.Length == 0 || _sessionsById.Count == 0) return;
+            var treasury = new HashSet<Guid>();
+            var personal = new HashSet<Guid>();
+            var reserve = new HashSet<Guid>();
+            foreach (var target in changed)
+            {
+                if (target.Kind == EconomyEngine.DiceWalletKind.Treasury) treasury.Add(target.Id);
+                else if (target.Kind == EconomyEngine.DiceWalletKind.Reserve) reserve.Add(target.Id);
+                else personal.Add(target.Id);
+            }
+            foreach (WorldClientSession session in _sessionsById.Values)
+            {
+                if (session.Stage != PeerJoinStage.Playing ||
+                    !Database.Players.TryGetValue(session.PlayerId, out PlayerRecord player)) continue;
+                // The old crew may still have members after the dice seat switched teams.
+                bool crewChanged = treasury.Contains(player.CrewId);
+                if (crewChanged || personal.Contains(player.PlayerId))
+                    SendPersonalWalletSnapshot(session);
+                // Only each recipient's normal viewer-scoped roster contains their reserve.
+                if (crewChanged || reserve.Contains(player.PlayerId))
+                    SendCrewRosterToSession(session);
+            }
+        }
+
         private void SendPersonalWalletSnapshot(WorldClientSession target)
         {
             if (target == null || !Database.Players.TryGetValue(target.PlayerId, out PlayerRecord pr))
@@ -291,6 +273,13 @@ namespace SailwindCoop.WorldServer
 
             switch (req.Action)
             {
+                case CrewActionKind.RefreshOnlineRoster:
+                    if (logicNowMs >= session.NextOnlineRosterRequestMs)
+                    {
+                        session.NextOnlineRosterRequestMs = logicNowMs + 8000L;
+                        SendCrewRosterToSession(session);
+                    }
+                    return;
                 case CrewActionKind.RequestVesselRoster:
                     if (logicNowMs >= session.NextVesselRosterRequestMs && Config.LockVesselsToCrew &&
                         Database.TryGetVesselByBoatIndex(req.TargetBoatIndex, out var requestedBoat) && !requestedBoat.IsStored)
@@ -1268,6 +1257,9 @@ namespace SailwindCoop.WorldServer
                     CrewId = opr.CrewId,
                     CrewName = cName,
                     IsSolo = IsSoloInviteRecipient(opr),
+                    PingMs = s.HasPingSample
+                        ? (ushort)Math.Min((int)OnlinePlayerEntryDto.UnknownPing - 1, s.PingMs)
+                        : OnlinePlayerEntryDto.UnknownPing,
                 });
                 if (onlinePlayers.Count >= CrewRosterStateMsg.MaxOnlinePlayers)
                     break;

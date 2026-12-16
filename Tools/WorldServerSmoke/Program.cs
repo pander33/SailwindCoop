@@ -78,14 +78,38 @@ internal static partial class Program
         Assert(Port().BuyPrices.Length == 0, "clear prices after leader leaves");
     }
 
+    private static void RunDedicatedParityTests(string tempRoot)
+    {
+        Test("Dedicated pause and resume by token without AdminIds", () => TestDedicatedAdminTokenPause(tempRoot));
+        Test("Dedicated treasury export and retired routes", () => TestDedicatedTreasuryAndRetiredRoutes(tempRoot));
+        Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
+        Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
+        Test("Leader choice uses live network and checkpoint measurements", TestLeaderLinkTelemetry);
+        Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
+        Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
+        Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
+        Test("WST1–7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
+        Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
+        Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
+        Test("Explicit owner imports private profile, belt and crew mission once through WAL", () => TestVanillaOwnerImportClaim(tempRoot));
+        Test("Interrupted Embedded replacement blocks Dedicated configuration writes", () => TestDedicatedStartupReplacementGuard(tempRoot));
+        Test("Embedded manual checkpoint preserves sidecar state", () => TestEmbeddedManualCheckpointSidecar(tempRoot));
+        Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));
+        Test("Dice wallet destinations and safe Embedded export", () => TestDiceWalletDestinationsAndVanillaExport(tempRoot));
+        Test("Dedicated trade routing checks world epoch", () => TestDedicatedTradeEpochRouting(tempRoot));
+        Test("D5 canonical port survey matches all 32 catalog ports", TestDedicatedCanonicalPortSurvey);
+        Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
+    }
+
     private static int Main(string[] args)
     {
         if (args.Contains("--tick-cadence")) return RunTickCadence(args.Contains("--wall"));
         if (args.Contains("--server-perf")) return RunServerPerf();
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
-        if (!auditOnly && !networkPerf) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
-        if (!auditOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
+        bool parityOnly = args.Contains("--dedicated-parity-only");
+        if (!auditOnly && !parityOnly && !networkPerf) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
@@ -95,8 +119,15 @@ internal static partial class Program
                 RunNetworkPerf(tempRoot);
                 return 0;
             }
+            if (parityOnly)
+            {
+                RunDedicatedParityTests(tempRoot);
+                Console.WriteLine("WorldServer dedicated parity: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (auditOnly || !args.Contains("--vessel-admin-only"))
             {
+                RunDedicatedParityTests(tempRoot);
                 Test("Dice tables, disconnect, rematch and owner reconnect", TestAuditDiceLifecycle);
                 Test("Keepsake deduplication and pending painting lifecycle", TestAuditModStorage);
                 Test("Server config restores backup without losing fields or changing strict reads", () => VerifySaveAudit(tempRoot));
@@ -114,7 +145,8 @@ internal static partial class Program
                     return _failed == 0 ? 0 : 1;
                 }
             }
-            Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
+            if (args.Contains("--vessel-admin-only"))
+                Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
             Test("Vessel inspector, quarantine WAL, stale preview and offline restore", () => TestVesselAdmin(tempRoot));
             Test("Vessel quarantine: personal containers, stale moorings and fallback WAL", () => TestAdminFallback(tempRoot));
             Test("Manual starter restore restarts idle period through WAL and restart", () => TestManualRestoreIdle(tempRoot));
@@ -293,7 +325,7 @@ internal static partial class Program
             PlayerName = "Cap",
             IdentityPubKey = id1.PublicKey,
             AuthSignature = sig,
-            SteamTicketOpt = Encoding.UTF8.GetBytes("secret42"),
+            Passcode = "secret42",
         };
         Assert(store.AuthorizeJoin(hello, "w1", Protocol.Version, challenge, out Guid authedId, out _, out string reason) && authedId == id1.PlayerId,
             "AuthorizeJoin failed: " + reason);
@@ -308,7 +340,7 @@ internal static partial class Program
             PlayerName = "Cap",
             IdentityPubKey = id1.PublicKey,
             AuthSignature = sig,
-            SteamTicketOpt = Encoding.UTF8.GetBytes("secret42"),
+            Passcode = "secret42",
         };
         Assert(!store.AuthorizeJoin(emptyWorldHello, "w1", Protocol.Version, challenge, out _, out RejectReason rWorld, out _) && rWorld == RejectReason.WorldMismatch,
             "Empty client WorldId must be rejected with WorldMismatch");
@@ -338,7 +370,7 @@ internal static partial class Program
             PlayerName = "Adm",
             IdentityPubKey = idAdmin.PublicKey,
             AuthSignature = adminSig,
-            SteamTicketOpt = Encoding.UTF8.GetBytes("secret42"),
+            Passcode = "secret42",
         };
         ClientIdentity idOther = IdentityCrypto.GenerateIdentity();
         store.AddWhitelist(IdentityCrypto.ToHex(idOther.PublicKey));
@@ -457,14 +489,14 @@ internal static partial class Program
         }
         using var upgraded = new WorldServerHost(world, new NullTransport(), new ServerConfig { WorldId = "upgrade", Port = 0 });
         Assert(upgraded.Database.Vessels[vessel.VesselId].StorageKind == 1, "idle starter migration");
-        string copy = Directory.GetDirectories(tempRoot, "upgrade.before-v6-*").Single();
+        string copy = Directory.GetDirectories(tempRoot, "upgrade.before-v7-*").Single();
         Assert(CheckpointWriter.TryLoadLatestValidReadOnly(copy, out _, out _, out var saved) && saved.SchemaVersion == 5,
             "missing readable legacy backup");
-        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out var current) && current.SchemaVersion == 6,
-            "migration did not persist v6");
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out var current) && current.SchemaVersion == WorldDatabase.CurrentSchemaVersion,
+            "migration did not persist the current schema");
         string prevPath = Path.Combine(world, "previous.manifest");
-        Assert(File.Exists(prevPath) && GenerationManifest.FromJson(File.ReadAllText(prevPath)).SchemaVersion == 6,
-            "migration did not rotate previous.manifest to v6");
+        Assert(File.Exists(prevPath) && GenerationManifest.FromJson(File.ReadAllText(prevPath)).SchemaVersion == WorldDatabase.CurrentSchemaVersion,
+            "migration did not rotate previous.manifest to the current schema");
     }
 
     private static void TestVesselAdminRegressions(string tempRoot)
@@ -510,16 +542,16 @@ internal static partial class Program
             db.Items.Remove(20033);
             db.Items.Remove(20034);
 
-            // 2b. WST6 trailing garbage after manual-restore trailer must fail LoadWorldState.
+            // 2b. Current world-state format rejects trailing garbage after its final field.
             target.LastManualRestoreUtcMs = 123456789L;
-            byte[] wst6 = db.SerializeWorldState();
+            byte[] currentState = db.SerializeWorldState();
             target.LastManualRestoreUtcMs = 0L;
-            byte[] withGarbage = new byte[wst6.Length + 4];
-            Buffer.BlockCopy(wst6, 0, withGarbage, 0, wst6.Length);
+            byte[] withGarbage = new byte[currentState.Length + 4];
+            Buffer.BlockCopy(currentState, 0, withGarbage, 0, currentState.Length);
             bool rejectedGarbage = false;
             try { new WorldDatabase().LoadWorldState(withGarbage); }
             catch (InvalidDataException) { rejectedGarbage = true; }
-            Assert(rejectedGarbage, "WST6 trailing bytes must be rejected");
+            Assert(rejectedGarbage, "Current world-state trailing bytes must be rejected");
 
             // 3. Cyclic container chain MUST block.
             db.Items[20031] = new ItemRecord { ItemId = 20031, ParentItemId = 20032, Placement = ItemPlacementKind.Container, VesselId = target.VesselId };
@@ -1522,7 +1554,12 @@ internal static partial class Program
                 // 3. C3 queries Port 1 market remotely
                 c3.Send(new MarketQueryMsg { RequestId = 77, PortId = 1, LastKnownPortRevision = 0 });
 
-                // 4. C1 purchases shop shelf slot 0
+                // 4. Retired ShopRequest must not change stock, wallet or item state.
+                var shopPort = host.Database.Markets[1];
+                var shelf = shopPort.Shelves.Single(x => x.MerchantKey == "chandlery" && x.SlotKey == 0);
+                uint portRevisionBefore = shopPort.PortRevision;
+                int itemCountBefore = host.Database.Items.Count;
+                int walletBefore = p1.Currencies[shelf.CurrencyIndex];
                 c1.Send(new ShopRequestMsg { Kind = ShopKind.Buy, KeeperIndex = 0, PrefabIndex = 88 });
 
                 PumpUntil(() => leader.StampedEnvelopes.Count >= 1 &&
@@ -1549,8 +1586,11 @@ internal static partial class Program
                        !c3.ReceivedTypes.Contains(MsgType.RelayStampedEnvelope),
                        "Remote Bubble 2 client C3 received cross-bubble leaked packets!");
                 Assert(c3.ReceivedMarkets[0].PortId == 1 && c3.ReceivedMarkets[0].Goods.Length > 0, "Remote MarketQuery failed");
-                Assert(c1.ReceivedReceipts[0].Status == (byte)OperationReceiptStatus.Applied, "UDP ShopRequest receipt failed");
-                purchasedItemId = BitConverter.ToUInt32(c1.ReceivedReceipts[0].ResultPayload, 0);
+                Assert(c1.ReceivedReceipts[0].Status == (byte)OperationReceiptStatus.Rejected, "Retired UDP ShopRequest must be rejected");
+                Assert(!shelf.Sold && shopPort.PortRevision == portRevisionBefore && host.Database.Items.Count == itemCountBefore &&
+                       p1.Currencies[shelf.CurrencyIndex] == walletBefore, "Retired UDP ShopRequest mutated shop state");
+                var purchase = host.Economy.BuyShopItem(p1.PlayerId, Guid.NewGuid(), 1, "chandlery", 0, 1000, out purchasedItemId);
+                Assert(purchase.Status == (byte)OperationReceiptStatus.Applied && purchasedItemId != 0, "Failed to seed the persistence fixture");
 
                 // Voice 70m vs 135m Shout distance test inside same bubble
                 leader.ReceivedVoices.Clear();

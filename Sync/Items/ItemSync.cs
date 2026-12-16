@@ -613,6 +613,7 @@ namespace SailwindCoop.Sync
 
         internal void SetSaveBaseline(IEnumerable<SavePrefabData> saved)
         {
+            ClearDeferredBootstrapSpawns();
             _saveIdentity.Clear();
             _lastLoadedSaveIdentity.Clear();
             _lastKnownSharedIds.Clear();
@@ -629,6 +630,7 @@ namespace SailwindCoop.Sync
 
         public void ResetLoadedWorldBaseline()
         {
+            ClearDeferredBootstrapSpawns();
             _lastLoadedSaveIdentity.Clear();
             _lastKnownSharedIds.Clear();
             _hasLoadedWorldBaseline = false;
@@ -872,6 +874,7 @@ namespace SailwindCoop.Sync
             ReleaseClientHandsAndControlsForRejoin();
 
             PreserveHostIdsForOfflineRejoin();
+            ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
             _hostIds.Clear();
@@ -1034,7 +1037,7 @@ namespace SailwindCoop.Sync
         internal void ReconcileDedicatedBootstrapItemsInPlace(
             IList<SailwindCoop.WorldServer.ItemRecord> bootstrapItems,
             IList<SailwindCoop.WorldServer.VesselRecord> bootstrapVessels = null,
-            Guid localPlayerId = default, ushort restoredBoat = 0, bool incremental = false)
+            Guid localPlayerId = default, ushort restoredBoat = 0, bool incremental = false, bool retryDeferred = false)
         {
             if (!SessionGateway.IsDedicatedActive && _net.Role != Role.Client) return;
             if (!incremental)
@@ -1109,11 +1112,25 @@ namespace SailwindCoop.Sync
 
                         CoordFrame frame = CoordFrame.Boat;
                         ushort boatIndex = restoredBoat;
-                        if (restoredBoat == 0)
+                        DeferredBootstrapItem deferred = null;
+                        if (retryDeferred)
+                        {
+                            int deferredId = (int)rec.ItemId;
+                            if (!_pendingDedicatedBootstrapSpawns.TryGet(deferredId, out deferred) ||
+                                !ReferenceEquals(rec, deferred.Record)) continue;
+                            if (SupersededBootstrapSpawn(deferredId, rec))
+                            {
+                                _pendingDedicatedBootstrapSpawns.Remove(deferredId);
+                                continue;
+                            }
+                            frame = deferred.Frame;
+                            boatIndex = deferred.Boat;
+                        }
+                        else if (restoredBoat == 0)
                             ResolveDedicatedBootstrapItemFrame(rec, vesselBoatById, itemById, out frame, out boatIndex);
                         ClientBootstrapSynthesizer.DecodeItemMetadataKey(rec.SceneKey, out int metaParentObj, out int metaInvSlot);
                         int cargoPort = metaInvSlot >= 100 ? metaInvSlot - 100 : -1;
-                        int spatialParentObj = metaParentObj;
+                        int spatialParentObj = deferred?.SpatialParent ?? metaParentObj;
                         bool isDirectHouseItem = frame == CoordFrame.World &&
                             metaParentObj > 0 &&
                             SailwindCoop.WorldServer.WorldPortCatalog.IsHouseSceneIndex((ushort)metaParentObj);
@@ -1125,27 +1142,7 @@ namespace SailwindCoop.Sync
                         {
                             spatialParentObj = ResolveHouseAncestorParentObject(rec, itemById);
                         }
-                        SaveableObject houseSo = null;
-                        if (frame == CoordFrame.World &&
-                            spatialParentObj > 0 &&
-                            SailwindCoop.WorldServer.WorldPortCatalog.IsHouseSceneIndex((ushort)spatialParentObj) &&
-                            SaveLoadManager.instance != null)
-                        {
-                            SaveableObject[] objs = SaveLoadManager.instance.GetCurrentObjects();
-                            if (objs != null && spatialParentObj < objs.Length)
-                                houseSo = objs[spatialParentObj];
-                        }
-
-                        bool isHouseItem = frame == CoordFrame.World &&
-                            spatialParentObj > 0 &&
-                            SailwindCoop.WorldServer.WorldPortCatalog.IsHouseSceneIndex((ushort)spatialParentObj);
-                        bool spatialReady = frame == CoordFrame.Boat
-                            ? boatIndex != 0 && BoatLocator.FindByIndex(boatIndex) != null
-                            : (isDirectHouseItem
-                                ? houseSo != null && CoordSpace.Ready
-                                : (isHouseItem
-                                    ? CoordSpace.Ready && (rec.LocalPos != Vector3.zero || houseSo != null)
-                                    : CoordSpace.Ready));
+                        bool spatialReady = BootstrapSpatialReady(frame, boatIndex, spatialParentObj, out var houseSo);
 
                         Vector3 wirePos = rec.LocalPos;
                         Quaternion wireRot = rec.LocalRot;
@@ -1227,6 +1224,10 @@ namespace SailwindCoop.Sync
                                 updatedCount++;
                             }
                         }
+                        else if (!spatialReady && !incremental && SessionGateway.IsDedicatedActive)
+                        {
+                            DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj);
+                        }
                         else if (spatialReady && CanReceiveSharedPrefab(rec.PrefabIndex))
                         {
                             ShipItem spawned = SpawnClientItem(
@@ -1276,6 +1277,7 @@ namespace SailwindCoop.Sync
                                             ExpiresAt = Time.unscaledTime + 10f,
                                         };
                                     }
+                                    if (retryDeferred) _pendingDedicatedBootstrapSpawns.Remove(id);
                                     spawnedCount++;
                                 }
                             }
@@ -1557,6 +1559,7 @@ namespace SailwindCoop.Sync
             bool isLeader = SessionGateway.IsBubbleLeader(_net);
             RefreshItems(dt);
             FlushRestoredItems();
+            if (isMember || isLeader) RetryDeferredBootstrapSpawns();
             if (isMember && _baselineReady && _pendingSpawns.Count != 0)
             {
                 float now = Time.unscaledTime;
@@ -2795,6 +2798,7 @@ namespace SailwindCoop.Sync
             _hostIds.Clear();
             _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;
+            ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
             _pendingStates.Clear();

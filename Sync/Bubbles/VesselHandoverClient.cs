@@ -20,6 +20,7 @@ namespace SailwindCoop.Sync
             public VesselHandoverSnapshotMsg Snapshot;
             public Action<INetMessage, DeliveryMethod> Send;
             public uint BubbleId;
+            public uint Generation;
             public float WaitElapsed;
         }
 
@@ -43,9 +44,20 @@ namespace SailwindCoop.Sync
             {
                 ushort boatIndex = freeze.BoatIndices[i];
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
-                if (boat == null) continue;
+                if (boat == null)
+                {
+                    Plugin.Logger?.LogWarning("[Handover] Cannot freeze missing boat #" + boatIndex);
+                    continue;
+                }
 
-                if (!ShipyardSync.CloseForHandover(boatIndex)) continue;
+                // Closing a valid preview schedules two rebuild frames. Only a refused
+                // close blocks the outgoing snapshot; the receiver waits for readiness.
+                if (!ShipyardSync.CloseForHandover(boatIndex))
+                {
+                    Plugin.Logger?.LogWarning("[Handover] Shipyard not released for boat #" + boatIndex +
+                        "; waiting for server fallback");
+                    continue;
+                }
                 Vector3 realPos = CoordSpace.LocalToReal(boat.position);
                 Quaternion rot = boat.rotation;
                 Vector3 linVel = Vector3.zero;
@@ -60,6 +72,17 @@ namespace SailwindCoop.Sync
                     out bool wheelLocked,
                     out AnchorSnapshotDto anchor,
                     out BoatDamageDto damage);
+
+                // A missing component on one Unity item must not strand a frozen hull.
+                DeckItemPoseDto[] liveItems = Array.Empty<DeckItemPoseDto>();
+                try
+                {
+                    if (ItemSync.Instance != null) liveItems = ItemSync.Instance.CaptureHandoverDeckItems(boat);
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger?.LogWarning("[Handover] Cannot capture deck of boat #" + boatIndex + ": " + e.Message);
+                }
 
                 var snapshot = new VesselHandoverSnapshotMsg
                 {
@@ -78,7 +101,7 @@ namespace SailwindCoop.Sync
                     Anchor = anchor,
                     Moorings = BubbleClientController.CaptureBoatMoorings(boatIndex, boat),
                     Damage = damage,
-                    LiveItems = Array.Empty<DeckItemPoseDto>(),
+                    LiveItems = liveItems,
                 };
 
                 sendReliable(snapshot, DeliveryMethod.ReliableOrdered);
@@ -93,12 +116,33 @@ namespace SailwindCoop.Sync
             if (!_authority.CanApplyVesselHandover(snapshot.BoatIndex, snapshot.NewEpoch))
                 return;
 
-            _pendingTakeovers.RemoveAll(item => item.Snapshot.BoatIndex == snapshot.BoatIndex);
+            // Older senders can omit the generation. Pin those poses to the current
+            // layout at receipt; they must never survive a subsequent refit.
+            uint generation = snapshot.Generation != 0u
+                ? snapshot.Generation : BoatGenerationBook.Session.Get(snapshot.BoatIndex);
+            if (BoatGenerationBook.Session.Compare(snapshot.BoatIndex, generation) == GenerationOrder.Past)
+                return;
+
+            // Duplicate delivery must not extend an existing wait indefinitely.
+            for (int i = 0; i < _pendingTakeovers.Count; i++)
+            {
+                var old = _pendingTakeovers[i];
+                if (old.Snapshot.BoatIndex != snapshot.BoatIndex) continue;
+                if (old.BubbleId == _authority.ActiveBubbleId &&
+                    (old.Snapshot.NewEpoch > snapshot.NewEpoch ||
+                     (old.Snapshot.NewEpoch == snapshot.NewEpoch && old.Snapshot.HandoverId == snapshot.HandoverId &&
+                      old.Generation == generation)))
+                    return;
+                _pendingTakeovers.RemoveAt(i);
+                break;
+            }
+            _bubbles?.NotifyHandoverSnapshot(snapshot.BoatIndex);
             _pendingTakeovers.Add(new PendingTakeover
             {
                 Snapshot = snapshot,
                 Send = sendReliable,
                 BubbleId = _authority.ActiveBubbleId,
+                Generation = generation,
                 WaitElapsed = 0f,
             });
         }
@@ -110,26 +154,56 @@ namespace SailwindCoop.Sync
             for (int i = _pendingTakeovers.Count - 1; i >= 0; i--)
             {
                 PendingTakeover item = _pendingTakeovers[i];
+                ushort boatIndex = item.Snapshot.BoatIndex;
                 if (item.BubbleId != _authority.ActiveBubbleId ||
-                    !_authority.CanApplyVesselHandover(item.Snapshot.BoatIndex, item.Snapshot.NewEpoch))
+                    !_authority.CanApplyVesselHandover(boatIndex, item.Snapshot.NewEpoch) ||
+                    BoatGenerationBook.Session.Compare(boatIndex, item.Generation) == GenerationOrder.Past)
                 {
                     _pendingTakeovers.RemoveAt(i);
                     continue;
                 }
                 if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
                     continue;
-                if (!ShipyardSync.CloseForHandover(item.Snapshot.BoatIndex) || ShipyardSync.Suspended(item.Snapshot.BoatIndex))
-                    continue;
                 item.WaitElapsed += dt;
+                bool closed = ShipyardSync.CloseForHandover(boatIndex);
+                // Closing the editor can install a deferred refit synchronously.
+                GenerationOrder order = BoatGenerationBook.Session.Compare(boatIndex, item.Generation);
+                if (order == GenerationOrder.Past)
+                {
+                    _pendingTakeovers.RemoveAt(i);
+                    continue;
+                }
+                if (!closed || ShipyardSync.Suspended(boatIndex))
+                {
+                    if (item.WaitElapsed >= MaxItemsWaitSec)
+                    {
+                        Plugin.Logger?.LogWarning("[Handover] Timed out waiting for shipyard on boat #" + boatIndex +
+                            (closed ? " (still suspended)" : " (CloseForHandover refused)"));
+                        _pendingTakeovers.RemoveAt(i);
+                    }
+                    continue;
+                }
 
-                Transform boat = _boats != null
-                    ? _boats.GetBoatByIndex(item.Snapshot.BoatIndex)
-                    : BoatLocator.FindByIndex(item.Snapshot.BoatIndex);
+                if (order == GenerationOrder.Future)
+                {
+                    if (item.WaitElapsed >= MaxItemsWaitSec)
+                    {
+                        Plugin.Logger?.LogWarning("[Handover] Timed out waiting for layout " + item.Generation +
+                            " of boat #" + boatIndex);
+                        _pendingTakeovers.RemoveAt(i);
+                    }
+                    continue;
+                }
+
+                Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
 
                 if (boat == null)
                 {
                     if (item.WaitElapsed >= MaxItemsWaitSec)
+                    {
+                        Plugin.Logger?.LogWarning("[Handover] Timed out waiting for boat #" + boatIndex);
                         _pendingTakeovers.RemoveAt(i);
+                    }
                     continue;
                 }
 
@@ -143,6 +217,17 @@ namespace SailwindCoop.Sync
         public void OnCommit(VesselHandoverCommitMsg commit)
         {
             if (commit == null) return;
+            if (_authority.CanApplyVesselHandover(commit.BoatIndex, commit.NewEpoch))
+            {
+                for (int i = _pendingTakeovers.Count - 1; i >= 0; i--)
+                {
+                    var current = _pendingTakeovers[i].Snapshot;
+                    if (current.BoatIndex != commit.BoatIndex) continue;
+                    if (current.HandoverId != commit.HandoverId || current.NewEpoch != commit.NewEpoch) return;
+                    _pendingTakeovers.RemoveAt(i);
+                }
+                _bubbles?.NotifyHandoverCommitted(commit.BoatIndex);
+            }
             Plugin.Logger?.LogInfo("[Handover] Committed boat #" + commit.BoatIndex +
                 " HandoverId=" + commit.HandoverId + " Epoch=" + commit.NewEpoch);
         }
@@ -156,6 +241,11 @@ namespace SailwindCoop.Sync
             _bubbles?.NotifyHandoverPromoted(snap.BoatIndex);
             _boats?.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel);
             BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage);
+            try { ItemSync.Instance?.ApplyHandoverDeckItems(boat, snap.LiveItems); }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Handover] Cannot apply deck poses on boat #" + snap.BoatIndex + ": " + e.Message);
+            }
             AnchorSync.Instance?.InvalidateHull(snap.BoatIndex);
             BoatDamageSync.Instance?.InvalidateHull(snap.BoatIndex);
             ControlsSync.Instance?.InvalidateHull(snap.BoatIndex);

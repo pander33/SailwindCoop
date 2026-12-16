@@ -20,7 +20,6 @@ namespace SailwindCoop.Net
         public const int MaxSettings = 192;
     }
 
-#if !THUNDERSTORE
     public static class DedicatedManifestMeta
     {
         public const string MetaGuid = "com.sailwind.coop";
@@ -29,7 +28,6 @@ namespace SailwindCoop.Net
         public const string BlockingProblemKeyPrefix = "RequiredProblem";
         public const int MaxProblemParts = 8;
     }
-#endif
 
     /// <summary>The value of one config entry of another mod, as the host's config file holds it.
     /// Only entries of <c>ModCatalog.SimulationSettings</c> travel, and only when their plugin is

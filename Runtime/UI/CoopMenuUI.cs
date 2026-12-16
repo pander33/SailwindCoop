@@ -37,8 +37,10 @@ namespace SailwindCoop.Runtime
         private string _port;
         private string _bubblePort;
         private bool _bubbleSteamRelayWanted;
-        private string _adminToken = "";
+        private bool _showAdminToken;
+        private bool _viewShowAdminToken;
         private string _adminTarget = "";
+        private string _adminCommand = "";
         private string _playerName;
         private string _lastSyncedPlayerName = "";
         private string _status = "";
@@ -195,7 +197,7 @@ namespace SailwindCoop.Runtime
         private bool _viewBubbleAcceptingClients;
         private int _viewBubbleHostPort;
         private string _viewBubbleHostSummary = "";
-        private string _viewLastAdminReply = "";
+        private string[] _viewAdminReplies = Array.Empty<string>();
         private bool _viewHasLastAdminReply;
         private string _viewDedicatedSummary = "";
         private bool _viewBubbleSteamRelay;
@@ -236,6 +238,8 @@ namespace SailwindCoop.Runtime
         private uint _viewMyNetId;
         private bool _viewIsHost;
         private bool _viewCanUseWorldPause;
+        private bool _viewAdminCommandPending;
+        private string _viewAdminStatus = "";
         private string _viewWorldPauseLabel = "";
         private int _viewClientSlot;
         private string _viewClientProfileSummary = "";
@@ -591,11 +595,14 @@ namespace SailwindCoop.Runtime
                 _viewOwnedBoats = Array.Empty<BoatCrewOwnerDto>();
             }
             _viewIsBubbleHosting = bubbleHosting;
+            if (!_viewDedicatedPlaying || bubbleHosting) _showAdminToken = false;
+            _viewShowAdminToken = _showAdminToken;
             _viewBubbleAcceptingClients = bubbleHosting && _coop.EmbeddedHost != null && _coop.EmbeddedHost.AcceptingClients;
             _viewBubbleHostPort = _coop.BubbleHostPort > 0 ? _coop.BubbleHostPort : Plugin.Cfg.Port.Value;
             _viewBubbleHostSummary = _coop.BubbleHostSummary ?? "";
-            _viewLastAdminReply = _coop.LastDedicatedAdminReply ?? "";
-            _viewHasLastAdminReply = _viewLastAdminReply.Length > 0;
+            if (!_viewDedicatedPlaying) _adminCommand = _adminTarget = "";
+            _viewAdminReplies = _viewDedicatedPlaying ? _coop.Dedicated.AdminReplies.Snapshot() : Array.Empty<string>();
+            _viewHasLastAdminReply = _viewAdminReplies.Length > 0;
             _viewBubbleSteamRelayWanted = _bubbleSteamRelayWanted;
             _viewBubbleSteamRelay = bubbleHosting && _coop.EmbeddedHost?.SteamRelayActive == true;
             _viewBubbleSteamId = _viewBubbleSteamRelay && SteamLink.Ready ? SteamLink.MyId : 0UL;
@@ -835,6 +842,8 @@ namespace SailwindCoop.Runtime
             _viewInHostWorldCopy = _coop.PendingJoinLeavesHostCopy;
             _viewAdvanced = _technicalSettingsOpen;
             _viewCanUseWorldPause = _coop.CanUseWorldPause;
+            _viewAdminCommandPending = _coop.DedicatedAdminCommandPending;
+            _viewAdminStatus = _coop.DedicatedAdminStatus();
             _viewWorldPauseLabel = _viewCanUseWorldPause ? _coop.WorldPauseLabel : "";
 
             _coop.GetClientProfileSnapshot(out _viewClientSlot, out _viewClientHasSavedStart, out string profileShortId);
@@ -973,8 +982,14 @@ namespace SailwindCoop.Runtime
                 case Mode.Hosting: DrawSessionHosting(); break;
                 default: DrawSessionJoined(); break;
             }
-            if (_viewCanUseWorldPause && GUILayout.Button(_viewWorldPauseLabel, _button, GUILayout.Height(ButtonHeight)))
-                _coop.ToggleWorldPause();
+            if (_viewCanUseWorldPause)
+            {
+                bool enabled = GUI.enabled;
+                GUI.enabled = enabled && !_viewAdminCommandPending;
+                if (GUILayout.Button(_viewWorldPauseLabel, _button, GUILayout.Height(ButtonHeight)))
+                    _coop.ToggleWorldPause();
+                GUI.enabled = enabled;
+            }
             GUILayout.EndVertical();
         }
 
@@ -1210,7 +1225,8 @@ namespace SailwindCoop.Runtime
             for (int i = 0; i < _viewLanHosts.Length; i++)
             {
                 LanHost host = _viewLanHosts[i];
-                bool sameProtocol = host.ProtocolVersion == Protocol.Version;
+                int localProtocol = Protocol.VersionForHost(host.IsDedicated);
+                bool sameProtocol = host.ProtocolVersion == localProtocol;
                 bool full = host.Players >= host.MaxPlayers;
                 GUILayout.BeginHorizontal(_lanRow);
                 string displayName = string.IsNullOrEmpty(host.HostName) ? "Host" : host.HostName;
@@ -1227,7 +1243,7 @@ namespace SailwindCoop.Runtime
                 GUILayout.EndHorizontal();
                 if (!sameProtocol)
                     GUILayout.Label("Cannot join " + (string.IsNullOrEmpty(host.HostName) ? "this host" : host.HostName) + ": " +
-                                    ModVersions.ProtocolMismatch(host.ProtocolVersion, Protocol.Version, host.ModVersion) + ".", _notice);
+                                    ModVersions.ProtocolMismatch(host.ProtocolVersion, localProtocol, host.ModVersion) + ".", _notice);
             }
             GUILayout.Space(4f);
         }
@@ -1668,10 +1684,15 @@ namespace SailwindCoop.Runtime
                 _coop.DisconnectSession("menu");
                 _status = "Session stopped";
             }
-            if (_viewIsDedicated && (_viewIsBubbleHosting || (_viewCrewRoster != null && _viewCrewRoster.ViewerIsAdmin)))
+            if (_viewDedicatedPlaying)
             {
                 GUILayout.Space(6f);
-                DrawDedicatedAdminSection();
+                bool needsToken = !_viewIsBubbleHosting && _viewCrewRoster?.ViewerIsAdmin != true;
+                if (needsToken && GUILayout.Button(_viewShowAdminToken ? "Hide admin controls" : "Admin token...",
+                    _smallButton, GUILayout.Height(ButtonHeight)))
+                    _showAdminToken = !_viewShowAdminToken;
+                if (!needsToken || _viewShowAdminToken)
+                    DrawDedicatedAdminSection();
             }
         }
 
@@ -1681,18 +1702,25 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             GUILayout.Label("Token", _muted, GUILayout.Width(54f));
             GUI.SetNextControlName("CoopMenuField_AdminToken");
-            _adminToken = GUILayout.PasswordField(_adminToken, '*', 128, _textField, GUILayout.Height(FieldHeight));
+            var session = _coop.Dedicated;
+            string entered = GUILayout.PasswordField(session?.EnteredAdminToken ?? "", '*', 128, _textField, GUILayout.Height(FieldHeight));
+            if (session?.State == DedicatedClientState.Playing)
+                session.EnteredAdminToken = entered;
             GUILayout.EndHorizontal();
 
             GUILayout.Space(2f);
+            bool enabled = GUI.enabled;
+            // A token enables an attempt, not admin status. The server verifies privileges.
+            GUI.enabled = enabled && _viewCanUseWorldPause && !_viewAdminCommandPending;
             float quarter = Split(4);
             GUILayout.BeginHorizontal();
             if (GUILayout.Button("Status", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
                 SendAdmin(WorldAdminSubType.StatusQuery);
             if (GUILayout.Button("Save", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
                 SendAdmin(WorldAdminSubType.SaveNow);
-            if (GUILayout.Button("Pause", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
-                SendAdmin(WorldAdminSubType.PauseToggle);
+            if (GUILayout.Button(_viewWorldPauseLabel == "Resume world" ? "Resume" : "Pause",
+                _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
+                _coop.ToggleWorldPause();
             if (GUILayout.Button("Drain", _smallButton, GUILayout.Width(quarter), GUILayout.Height(ButtonHeight)))
                 SendAdmin(WorldAdminSubType.Drain);
             GUILayout.EndHorizontal();
@@ -1731,17 +1759,81 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
             GUILayout.Label("Target: NetId, Name, or PlayerId (Kick / Reset / Ban). Blank token works on embedded host.", _muted);
 
+            GUILayout.Space(4f);
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Command", _muted, GUILayout.Width(66f));
+            GUI.SetNextControlName("CoopMenuField_AdminCommand");
+            _adminCommand = GUILayout.TextField(_adminCommand, 4096, _textField, GUILayout.Height(FieldHeight));
+            if (GUILayout.Button("Send", _smallButton, GUILayout.Width(54f), GUILayout.Height(FieldHeight)))
+                SubmitAdminCommand();
+            GUILayout.EndHorizontal();
+            GUI.enabled = enabled;
+            GUILayout.Label("Type help for available commands. Some commands require an operator identity.", _muted);
+
             if (_viewHasLastAdminReply)
             {
-                GUILayout.Space(2f);
-                GUILayout.Label(_viewLastAdminReply, _notice);
+                GUILayout.Space(4f);
+                GUILayout.Label("LAST SERVER REPLIES", _caption);
+                foreach (string reply in _viewAdminReplies)
+                {
+                    GUILayout.BeginHorizontal(_rowAlt);
+                    GUILayout.Label(AdminReplyPreview(reply), _notice, GUILayout.ExpandWidth(true));
+                    if (GUILayout.Button("Copy", _smallButton, GUILayout.Width(52f), GUILayout.Height(22f)))
+                        GUIUtility.systemCopyBuffer = reply;
+                    GUILayout.EndHorizontal();
+                }
             }
         }
 
-        private void SendAdmin(WorldAdminSubType subType, string arg = "")
+        private static string AdminReplyPreview(string reply)
         {
-            _coop.SendDedicatedAdminCommand(subType, arg ?? "", (_adminToken ?? "").Trim());
-            _status = "Sent admin command: " + subType;
+            const int MaxChars = 512, MaxLines = 4;
+            int lines = 1;
+            int end = 0;
+            while (end < reply.Length && end < MaxChars)
+            {
+                if (reply[end] == '\n' && ++lines > MaxLines) break;
+                end++;
+            }
+            return end < reply.Length ? reply.Substring(0, end) + "..." : reply;
+        }
+
+        private void SubmitAdminCommand()
+        {
+            string cmd = (_adminCommand ?? "").Trim();
+            if (cmd.Length == 0 || cmd.IndexOf('\n') >= 0 || cmd.IndexOf('\r') >= 0)
+            {
+                _status = "Enter one admin command.";
+                return;
+            }
+            if (IsEmbeddedHostSelfResetCommand(cmd))
+            {
+                _status = "Stop the embedded server or use New Bubble World instead of resetting the active host player";
+                return;
+            }
+            if (SendAdmin(WorldAdminSubType.None, cmd)) _adminCommand = "";
+        }
+
+        private bool IsEmbeddedHostSelfResetCommand(string command)
+        {
+            int split = command.IndexOf(' ');
+            if (split < 0) return false;
+            string verb = command.Substring(0, split);
+            return (string.Equals(verb, "reset-player", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(verb, "resetplayer", StringComparison.OrdinalIgnoreCase)) &&
+                   IsEmbeddedHostSelfResetTarget(command.Substring(split + 1));
+        }
+
+        private bool SendAdmin(WorldAdminSubType subType, string arg = "")
+        {
+            if (_coop.DedicatedAdminCommandPending) return false;
+            if (!_coop.CanUseWorldPause || !_coop.TrySendDedicatedAdminCommand(subType, arg ?? "", _coop.Dedicated?.EnteredAdminToken ?? ""))
+            {
+                _status = "Could not send. Check the connection and your admin credentials.";
+                return false;
+            }
+            _status = "";
+            return true;
         }
 
         private void DrawPasscodePrompt()
@@ -1900,6 +1992,7 @@ namespace SailwindCoop.Runtime
             if (_viewError.Length > 0) GUILayout.Label(_viewError, _error);
             if (_viewNotice.Length > 0) GUILayout.Label(_viewNotice, _notice);
             if (_viewStatus.Length > 0) GUILayout.Label(_viewStatus, _muted);
+            if (_viewAdminStatus.Length > 0) GUILayout.Label(_viewAdminStatus, _muted);
         }
 
         private string HeaderStateText()

@@ -1,0 +1,23 @@
+[Unit]
+Description=SailwindCoop dedicated server
+After=network.target
+
+[Service]
+Type=simple
+User=sailwind
+Group=sailwind
+WorkingDirectory=/opt/sailwind-server
+StateDirectory=sailwind-server
+StateDirectoryMode=0700
+UMask=0077
+ExecStart=/opt/sailwind-server/SailwindCoop.Server --config /var/lib/sailwind-server/server.config.json --no-pause
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

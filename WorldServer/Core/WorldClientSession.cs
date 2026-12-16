@@ -45,6 +45,9 @@ namespace SailwindCoop.WorldServer
         public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
 
         public int PingMs = 20;
+        internal bool HasPingSample;
+        internal long NextOnlineRosterRequestMs;
+        internal readonly LeaderLinkMeasurements LeaderLink = new LeaderLinkMeasurements();
         public float JitterMs = 2f;
         public float LossRate;
         public long JoinedPlayingAtMs;
@@ -69,13 +72,13 @@ namespace SailwindCoop.WorldServer
         public long CharStatesApplied;
 
         public readonly PeerEndpointInfo Routing = new PeerEndpointInfo();
-#if !THUNDERSTORE
         internal HelloExtMsg PendingAuthHello;
         internal Guid PendingAuthPlayerId;
         internal string PendingAuthPubKeyHex = "";
         internal string PendingAuthPlayerName = "";
         internal long ModCheckEnteredMs;
         internal long ModCheckLastProgressMs;
+#if !THUNDERSTORE
         internal long ModSyncBytesSent;
         internal int ModSyncFileRequests;
         internal ServerModCatalogSnapshot OfferedModCatalog;
@@ -86,11 +89,7 @@ namespace SailwindCoop.WorldServer
             get
             {
                 if (PlayerId != Guid.Empty) return PlayerId;
-#if !THUNDERSTORE
                 return PendingAuthPlayerId;
-#else
-                return Guid.Empty;
-#endif
             }
         }
 
@@ -99,11 +98,7 @@ namespace SailwindCoop.WorldServer
             get
             {
                 if (!string.IsNullOrEmpty(IdentityPubKeyHex)) return IdentityPubKeyHex;
-#if !THUNDERSTORE
                 return PendingAuthPubKeyHex ?? "";
-#else
-                return "";
-#endif
             }
         }
 
@@ -112,11 +107,7 @@ namespace SailwindCoop.WorldServer
             get
             {
                 if (!string.IsNullOrEmpty(PlayerName)) return PlayerName;
-#if !THUNDERSTORE
                 return PendingAuthPlayerName ?? "";
-#else
-                return "";
-#endif
             }
         }
     }

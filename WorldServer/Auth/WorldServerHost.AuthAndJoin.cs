@@ -103,11 +103,11 @@ namespace SailwindCoop.WorldServer
 #if !THUNDERSTORE
             ModSharing?.DropSession(sessionId);
             session.OfferedModCatalog = null;
+#endif
             session.PendingAuthHello = null;
             session.PendingAuthPlayerId = Guid.Empty;
             session.PendingAuthPubKeyHex = "";
             session.PendingAuthPlayerName = "";
-#endif
             if (session.NetId != 0u)
             {
                 _sessionsByNetId.Remove(session.NetId);
@@ -193,7 +193,19 @@ namespace SailwindCoop.WorldServer
         public void OnPeerLatencyUpdated(uint sessionId, int pingMs)
         {
             if (_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
+            {
                 session.PingMs = Math.Max(0, pingMs);
+                session.HasPingSample = true;
+            }
+        }
+
+        private void OnPeerLinkSampled(uint sessionId, int averageRtt, int sampleRtt, long sent, long retries)
+        {
+            if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
+                return;
+            session.PingMs = Math.Max(0, averageRtt);
+            session.HasPingSample = true;
+            session.LeaderLink.RecordTransportSample(CurrentLogicMs(), sampleRtt, sent, retries);
         }
 
         private void HandleHelloExt(WorldClientSession session, HelloExtMsg hello, long logicNowMs, long wallNowMs)
@@ -210,7 +222,9 @@ namespace SailwindCoop.WorldServer
 
             if (hello == null || hello.ProtocolVersion != Protocol.Version)
             {
-                _transport.DisconnectPeer(session.SessionId, RejectReason.ProtocolMismatch, "Protocol mismatch.");
+                string versionDetail = hello == null ? "Protocol mismatch."
+                    : "Dedicated protocol mismatch: server " + Protocol.Version + ", client " + hello.ProtocolVersion + ".";
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ProtocolMismatch, versionDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -259,12 +273,18 @@ namespace SailwindCoop.WorldServer
             }
             session.ChallengeIssued = false;
 
-            if (!Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge, out Guid playerId, out RejectReason rejectReason, out string detail))
+            bool authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge,
+                out Guid playerId, out RejectReason rejectReason, out string authDetail);
+            // Do not retain credentials during mod verification or invoke plugin hooks with them.
+            hello.Passcode = "";
+            if (hello.SteamTicketOpt != null) Array.Clear(hello.SteamTicketOpt, 0, hello.SteamTicketOpt.Length);
+            hello.SteamTicketOpt = Array.Empty<byte>();
+            if (!authorized)
             {
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
-                    ": " + SanitizeForLog(detail, 120));
-                _transport.DisconnectPeer(session.SessionId, rejectReason, detail);
+                    ": " + SanitizeForLog(authDetail, 120));
+                _transport.DisconnectPeer(session.SessionId, rejectReason, authDetail);
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -302,7 +322,6 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-#if !THUNDERSTORE
             if ((hello.RequestedMode & HelloExtMsg.ModeFlagModCheck) != 0 && ModSharing != null)
             {
                 ServerModCatalogSnapshot catalog = ModSharing.GetSnapshot(logicNowMs);
@@ -361,9 +380,11 @@ namespace SailwindCoop.WorldServer
                     session.PendingAuthPlayerName = SanitizeForLog(hello.PlayerName ?? "");
                     session.ModCheckEnteredMs = enteredMs;
                     session.ModCheckLastProgressMs = enteredMs;
+#if !THUNDERSTORE
                     session.ModSyncBytesSent = 0L;
                     session.ModSyncFileRequests = 0;
                     session.OfferedModCatalog = catalog;
+#endif
                     session.Stage = PeerJoinStage.CheckingMods;
 
                     ModFeatures manifestFeatures = Config.PinFirstClientMods && ModCompat != null
@@ -379,7 +400,9 @@ namespace SailwindCoop.WorldServer
                         DeliveryMethod.ReliableOrdered,
                         new ModManifestMsg
                         {
+#if !THUNDERSTORE
                             FilesOffered = ModSharing.IsShareEnabled,
+#endif
                             Mods = catalog.Entries,
                             Settings = ModSharing.BuildManifestSettings(Config.WorldName, compatProblem),
                             Features = manifestFeatures,
@@ -388,12 +411,10 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
             }
-#endif
 
             CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs);
         }
 
-#if !THUNDERSTORE
         private void HandleModSyncResult(WorldClientSession session, ModSyncResultMsg msg, long logicNowMs, long wallNowMs)
         {
             if (session == null || session.Stage != PeerJoinStage.CheckingMods || msg == null)
@@ -405,8 +426,10 @@ namespace SailwindCoop.WorldServer
             session.PendingAuthPlayerId = Guid.Empty;
             session.PendingAuthPubKeyHex = "";
             session.PendingAuthPlayerName = "";
+#if !THUNDERSTORE
             session.OfferedModCatalog = null;
             ModSharing?.DropSession(session.SessionId);
+#endif
 
             if (_draining)
             {
@@ -446,9 +469,7 @@ namespace SailwindCoop.WorldServer
 
             CompleteAuthenticatedJoin(session, hello, playerId, logicNowMs, wallNowMs);
         }
-#endif
 
-#if !THUNDERSTORE
         private bool EvaluateFirstClientOfferedSimulationMods(HelloExtMsg hello, ServerModCatalogSnapshot catalog, out string detail)
         {
             detail = "";
@@ -520,7 +541,6 @@ namespace SailwindCoop.WorldServer
             detail = sb.ToString();
             return false;
         }
-#endif
 
         private void CompleteAuthenticatedJoin(WorldClientSession session, HelloExtMsg hello, Guid playerId, long logicNowMs, long wallNowMs)
         {
@@ -546,7 +566,6 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-#if !THUNDERSTORE
             ServerModCatalogSnapshot currentCatalog = ModSharing != null ? ModSharing.GetSnapshot(logicNowMs) : null;
             if (currentCatalog != null && !EvaluateFirstClientOfferedSimulationMods(hello, currentCatalog, out string firstClientSimProblem))
             {
@@ -558,14 +577,11 @@ namespace SailwindCoop.WorldServer
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
-#endif
 
             if (ModCompat != null && !ModCompat.EvaluateCapabilities(hello, Config, out RejectReason modReject, out string modDetail, out _, commitPins: true))
             {
-#if !THUNDERSTORE
                 if (currentCatalog != null)
                     modDetail = currentCatalog.EnrichProblemText(modDetail);
-#endif
                 EmitLog("Rejected join from " + SanitizeForLog(session.Endpoint, 64) +
                     (!string.IsNullOrWhiteSpace(hello.PlayerName) ? " (\"" + SanitizeForLog(hello.PlayerName) + "\")" : "") +
                     ": " + SanitizeForLog(modDetail, 120));
@@ -640,6 +656,7 @@ namespace SailwindCoop.WorldServer
             {
                 Mode = 1,
                 WorldId = Database.WorldId,
+                WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,
                 AssignedNetId = netId,
                 PlayerId = playerId,
@@ -656,6 +673,8 @@ namespace SailwindCoop.WorldServer
 
         private void BeginBootstrapForSession(WorldClientSession session, long nowMs)
         {
+            if (session.PlayerId != Guid.Empty && session.PlayerId == Config.ImportOwnerPlayerId)
+                Economy.TryCompletePendingVanillaOwnerImport(session.PlayerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             session.Stage = PeerJoinStage.LoadingBootstrap;
             session.LoadingStartedMs = nowMs;
             session.CatchUpQueue.Clear();
@@ -1076,7 +1095,8 @@ namespace SailwindCoop.WorldServer
                 wallNowMs,
                 out bool createdNewVessel,
                 out VesselRecord affectedVessel,
-                preserveExistingWorldSpawn: preserveExistingWorldSpawn))
+                preserveExistingWorldSpawn: preserveExistingWorldSpawn,
+                claimPrivateImport: session.PlayerId != Guid.Empty && session.PlayerId == Config.ImportOwnerPlayerId))
             {
                 if (session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))
@@ -1324,7 +1344,6 @@ namespace SailwindCoop.WorldServer
                 }
                 else if (s.Stage == PeerJoinStage.CheckingMods)
                 {
-#if !THUNDERSTORE
                     long enteredMs = s.ModCheckEnteredMs > 0 ? s.ModCheckEnteredMs : s.ConnectedAtMs;
                     long lastProgressMs = s.ModCheckLastProgressMs > 0 ? s.ModCheckLastProgressMs : enteredMs;
                     if ((enteredMs > 0 && nowMs - enteredMs > 900000L) ||
@@ -1332,10 +1351,6 @@ namespace SailwindCoop.WorldServer
                     {
                         timedOut.Add(s.SessionId);
                     }
-#else
-                    if (s.ConnectedAtMs > 0 && nowMs - s.ConnectedAtMs > 180000L)
-                        timedOut.Add(s.SessionId);
-#endif
                 }
                 else if (s.Stage == PeerJoinStage.StreamingTemplate)
                 {

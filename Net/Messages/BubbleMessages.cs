@@ -123,6 +123,8 @@ namespace SailwindCoop.Net
     public sealed class HelloExtMsg : INetMessage
     {
         public const int MaxCapabilities = 128;
+        public const int MaxPasscodeBytes = 2048;
+        public const int MaxSteamTicketBytes = 2048;
         public const int MaxClientModApis = 64;
         public const byte ModeFlagModCheck = 0x02;
 
@@ -133,7 +135,10 @@ namespace SailwindCoop.Net
         public string Avatar = "";
         public byte[] IdentityPubKey = Array.Empty<byte>();
         public byte[] AuthSignature = Array.Empty<byte>();
+        // Reserved for challenge-bound evidence delivered by a vetted provider.
+        // The stock UDP client sends no Steam credential here.
         public byte[] SteamTicketOpt = Array.Empty<byte>();
+        public string Passcode = "";
         public string CachedTemplateSha256 = "";
         public ModCapabilityEntry[] Capabilities = Array.Empty<ModCapabilityEntry>();
         public string GameBuild = "";
@@ -151,7 +156,7 @@ namespace SailwindCoop.Net
             BubbleWire.PutBoundedString(w, Avatar, BubbleWire.MaxAvatarChars);
             BubbleWire.PutBytesInt(w, IdentityPubKey, 64);
             BubbleWire.PutBytesInt(w, AuthSignature, 128);
-            BubbleWire.PutBytesInt(w, SteamTicketOpt, 2048);
+            BubbleWire.PutBytesInt(w, SteamTicketOpt, MaxSteamTicketBytes);
             BubbleWire.PutBoundedString(w, CachedTemplateSha256, BubbleWire.MaxHashChars);
             ModCapabilityEntry[] caps = Capabilities ?? Array.Empty<ModCapabilityEntry>();
             if (caps.Length > MaxCapabilities)
@@ -167,6 +172,10 @@ namespace SailwindCoop.Net
             for (int i = 0; i < modApis.Length; i++)
                 (modApis[i] ?? new ModRegistrationRecord()).Write(w);
             w.Put(SupportsInteractiveSpawn);
+            // Keep the mode-zero probe readable by older Dedicated servers so
+            // both directions can report a version mismatch before authentication.
+            if (ProtocolVersion >= Protocol.DedicatedFieldsVersion && RequestedMode != 0)
+                BubbleWire.PutBytesInt(w, System.Text.Encoding.UTF8.GetBytes(Passcode ?? ""), MaxPasscodeBytes);
         }
 
         public void Deserialize(NetDataReader r)
@@ -178,7 +187,7 @@ namespace SailwindCoop.Net
             Avatar = BubbleWire.ReadBoundedString(r, BubbleWire.MaxAvatarChars);
             IdentityPubKey = BubbleWire.ReadBytesInt(r, 64);
             AuthSignature = BubbleWire.ReadBytesInt(r, 128);
-            SteamTicketOpt = BubbleWire.ReadBytesInt(r, 2048);
+            SteamTicketOpt = BubbleWire.ReadBytesInt(r, MaxSteamTicketBytes);
             CachedTemplateSha256 = BubbleWire.ReadBoundedString(r, BubbleWire.MaxHashChars);
             int count = BubbleWire.ReadCheckedCount(r, MaxCapabilities, 12);
             Capabilities = count == 0 ? Array.Empty<ModCapabilityEntry>() : new ModCapabilityEntry[count];
@@ -190,6 +199,9 @@ namespace SailwindCoop.Net
             for (int i = 0; i < modApiCount; i++)
                 ClientModApis[i] = ModRegistrationRecord.Read(r);
             SupportsInteractiveSpawn = r.GetBool();
+            Passcode = ProtocolVersion >= Protocol.DedicatedFieldsVersion && RequestedMode != 0
+                ? System.Text.Encoding.UTF8.GetString(BubbleWire.ReadBytesInt(r, MaxPasscodeBytes))
+                : "";
         }
     }
 
@@ -198,6 +210,7 @@ namespace SailwindCoop.Net
         public byte Mode;
         public string WorldId = "";
         public ulong SessionId;
+        public ulong WorldEpoch;
         public uint AssignedNetId;
         public Guid PlayerId;
         public long ServerTick;
@@ -231,6 +244,7 @@ namespace SailwindCoop.Net
             w.Put((ushort)modApis.Length);
             for (int i = 0; i < modApis.Length; i++)
                 (modApis[i] ?? new NegotiatedModApiEntry()).Write(w);
+            if (Mode == 1) w.Put(WorldEpoch);
         }
 
         public void Deserialize(NetDataReader r)
@@ -251,6 +265,9 @@ namespace SailwindCoop.Net
             EffectiveModApis = modApiCount == 0 ? Array.Empty<NegotiatedModApiEntry>() : new NegotiatedModApiEntry[modApiCount];
             for (int i = 0; i < modApiCount; i++)
                 EffectiveModApis[i] = NegotiatedModApiEntry.Read(r);
+            if (Mode == 1 && r.AvailableBytes < sizeof(ulong))
+                throw new InvalidDataException("Missing authenticated world epoch");
+            WorldEpoch = Mode == 1 ? r.GetULong() : 0UL;
         }
     }
 
@@ -1839,6 +1856,8 @@ namespace SailwindCoop.Net
         public Guid CrewId;
         public string CrewName = "";
         public bool IsSolo;
+        public const ushort UnknownPing = ushort.MaxValue;
+        public ushort PingMs = UnknownPing;
 
         internal void Write(NetDataWriter w)
         {
@@ -1848,6 +1867,7 @@ namespace SailwindCoop.Net
             BubbleWire.PutGuid(w, CrewId);
             BubbleWire.PutBoundedString(w, CrewName, 48);
             w.Put(IsSolo);
+            w.Put(PingMs);
         }
 
         internal static OnlinePlayerEntryDto Read(NetDataReader r)
@@ -1860,6 +1880,7 @@ namespace SailwindCoop.Net
                 CrewId = BubbleWire.ReadGuid(r),
                 CrewName = BubbleWire.ReadBoundedString(r, 48),
                 IsSolo = r.GetBool(),
+                PingMs = r.GetUShort(),
             };
         }
     }
@@ -2060,7 +2081,7 @@ namespace SailwindCoop.Net
             BoatOwners = ownerCount == 0 ? Array.Empty<BoatCrewOwnerDto>() : new BoatCrewOwnerDto[ownerCount];
             for (int i = 0; i < ownerCount; i++) BoatOwners[i] = BoatCrewOwnerDto.Read(r);
 
-            int onlineCount = BubbleWire.ReadCheckedCount(r, MaxOnlinePlayers, 40);
+            int onlineCount = BubbleWire.ReadCheckedCount(r, MaxOnlinePlayers, 43);
             OnlinePlayers = onlineCount == 0 ? Array.Empty<OnlinePlayerEntryDto>() : new OnlinePlayerEntryDto[onlineCount];
             for (int i = 0; i < onlineCount; i++) OnlinePlayers[i] = OnlinePlayerEntryDto.Read(r);
 
@@ -2130,6 +2151,7 @@ namespace SailwindCoop.Net
         SetItemAccess = 21,
         SetVesselAccess = 22,
         RequestVesselRoster = 23,
+        RefreshOnlineRoster = 24,
     }
 
     public sealed class CrewActionRequestMsg : INetMessage

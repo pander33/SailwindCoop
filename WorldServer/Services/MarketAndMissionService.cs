@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.MarketQuery, (in PacketDispatchContext ctx) =>
                 HandleMarketQuery(ctx.Session, (MarketQueryMsg)ctx.Message));
             dispatcher.RegisterDecoded(MsgType.ShopRequest, (in PacketDispatchContext ctx) =>
-                _host.HandleShopRequestExternal(ctx.Session, (ShopRequestMsg)ctx.Message, ctx.WallNowMs));
+                RejectLegacyShopRequest(ctx.Session));
             dispatcher.RegisterDecoded(MsgType.ShopTaken, (in PacketDispatchContext ctx) =>
                 HandleShopTaken(ctx.Session, (ShopTakenMsg)ctx.Message, ctx.LogicNowMs));
             dispatcher.RegisterDecoded(MsgType.CrewMissionRequest, (in PacketDispatchContext ctx) =>
@@ -36,6 +36,22 @@ namespace SailwindCoop.WorldServer
                 HandleMoneyTransfer(ctx.Session, (MoneyTransferMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.WalletDelta, (in PacketDispatchContext ctx) =>
                 HandleWalletDelta(ctx.Session, (WalletDeltaMsg)ctx.Message, ctx.WallNowMs));
+        }
+
+        // Vanilla uses ShopTaken + item sync. Legacy requests carry neither a reliable
+        // market identity nor an operation ID and must never mutate world state.
+        private void RejectLegacyShopRequest(WorldClientSession session)
+        {
+            if (session.Stage != PeerJoinStage.Playing) return;
+            _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                new OperationReceiptMsg
+                {
+                    OperationId = 0UL,
+                    ClientRequestGuid = Guid.Empty,
+                    Status = (byte)OperationReceiptStatus.Rejected,
+                    DomainRevision = _host.Database.DomainRevision,
+                    ResultPayload = System.Text.Encoding.UTF8.GetBytes("Legacy ShopRequest is disabled."),
+                });
         }
 
         private void HandleMarketQuery(WorldClientSession session, MarketQueryMsg msg)

@@ -108,7 +108,7 @@ namespace SailwindCoop.Sync
             if (shiftingNow) return false;
 
             Vector3 offset = m.outCurrentOffset;
-            if (Time.unscaledTime < _hostOffsetUntil && IsClient())
+            if (_hostOffsetPending && TryGetHostOriginSteps(out _, out _))
             {
                 // Where the shifter would stand under the host's offset. Within one step of zero
                 // the game's own loop leaves it alone, so the two machines stay on one offset.
@@ -118,7 +118,9 @@ namespace SailwindCoop.Sync
                     if (!settled) return true;
                     x = _hostX - Mathf.RoundToInt(offset.x / step);
                     z = _hostZ - Mathf.RoundToInt(offset.z / step);
-                    _hostOffsetUntil = 0f;
+                    // Consume the shift once, but keep the exact offset for a late WavePhases
+                    // packet instead of asking Crest to infer it from the previous origin.
+                    _hostOffsetPending = false;
                     Plugin.Logger.LogInfo("[OriginCatchUp] host offset " + _hostX + ", " + _hostZ + " steps taken" +
                                           (x == 0 && z == 0 ? ", already on it" : ": shift " + x + ", " + z));
                     return false;
@@ -140,6 +142,8 @@ namespace SailwindCoop.Sync
         // The host's offset after its jump, in steps, and until when it is worth taking.
         private static int _hostX, _hostZ;
         private static float _hostOffsetUntil;
+        private static bool _hostOffsetPending;
+        private static uint _hostLeaderId, _hostBubbleId;
         private const float HostOffsetSec = 10f;
 
         private static bool IsClient()
@@ -153,6 +157,13 @@ namespace SailwindCoop.Sync
         {
             if (Time.unscaledTime < _hostOffsetUntil && IsClient())
             {
+                var authority = CoopBehaviour.Instance?.Authority;
+                if (_hostLeaderId != (authority?.LeaderNetId ?? 0u) || _hostBubbleId != (authority?.ActiveBubbleId ?? 0u))
+                {
+                    ForgetHostOffset();
+                    x = z = 0;
+                    return false;
+                }
                 x = _hostX;
                 z = _hostZ;
                 return true;
@@ -162,7 +173,11 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>The session is over: its host's offset belongs to no later world.</summary>
-        internal static void ForgetHostOffset() => _hostOffsetUntil = 0f;
+        internal static void ForgetHostOffset()
+        {
+            _hostOffsetPending = false;
+            _hostOffsetUntil = 0f;
+        }
 
         /// <summary>
         /// Client: the host's offset after its teleport or recovery. Computed here from the own
@@ -185,6 +200,10 @@ namespace SailwindCoop.Sync
                     !int.TryParse(parts[1], style, inv, out int z)) return;
                 _hostX = x;
                 _hostZ = z;
+                var authority = CoopBehaviour.Instance?.Authority;
+                _hostLeaderId = authority?.LeaderNetId ?? 0u;
+                _hostBubbleId = authority?.ActiveBubbleId ?? 0u;
+                _hostOffsetPending = true;
                 _hostOffsetUntil = Time.unscaledTime + HostOffsetSec;
             }
             catch (Exception error) { Plugin.Logger.LogWarning("[OriginCatchUp] host offset: " + error.Message); }

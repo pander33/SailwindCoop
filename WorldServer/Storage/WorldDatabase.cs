@@ -14,13 +14,14 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class WorldDatabase
     {
-        public const int CurrentSchemaVersion = 6;
+        public const int CurrentSchemaVersion = 7;
         public const ushort FirstClonedBoatIndex = 1000;
         public const ushort ClonedBoatIndexStride = 10;
         private const string HousesSidecarKey = "world_houses";
 
         public string WorldId = "";
         public int SchemaVersion = CurrentSchemaVersion;
+        public ulong WorldEpoch = 1UL;
         public long ServerTick;
         public int GameDay = 1;
         public float TimeOfDay = 10.0f;
@@ -656,6 +657,7 @@ namespace SailwindCoop.WorldServer
             {
                 WorldId = WorldId,
                 SchemaVersion = SchemaVersion,
+                WorldEpoch = WorldEpoch,
                 ServerTick = ServerTick,
                 GameDay = GameDay,
                 TimeOfDay = TimeOfDay,
@@ -718,7 +720,6 @@ namespace SailwindCoop.WorldServer
                     SupportRot = fullWorldExport ? DefaultSpawnRot : Quaternion.identity,
                 };
             if (playerId != Guid.Empty &&
-                !fullWorldExport &&
                 pr != null &&
                 Crews.TryGetValue(pr.CrewId, out CrewRecord crew) &&
                 crew != null &&
@@ -769,7 +770,7 @@ namespace SailwindCoop.WorldServer
                 if (item.Placement == ItemPlacementKind.PlayerBelt)
                 {
                     if ((playerId != Guid.Empty && item.HolderPlayerId == playerId) ||
-                        (fullWorldExport && item.HolderPlayerId == Guid.Empty))
+                        (fullWorldExport && item.HolderPlayerId == Guid.Empty && !VanillaOwnerImport.HasPending(this)))
                         localItems.Add(item);
                     continue;
                 }
@@ -796,6 +797,7 @@ namespace SailwindCoop.WorldServer
             {
                 WorldId = WorldId,
                 SchemaVersion = CurrentSchemaVersion,
+                WorldEpoch = WorldEpoch,
                 BaselineTick = baselineTick,
                 GameDay = GameDay,
                 TimeOfDay = TimeOfDay,
@@ -874,13 +876,14 @@ namespace SailwindCoop.WorldServer
 
         public byte[] SerializeWorldState()
         {
+            if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
             PersistSpawnSidecar();
             PersistHousesSidecar();
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x57535436u); // "WST6"
-                bw.Write(SchemaVersion);
+                bw.Write(0x57535437u); // "WST7"
+                bw.Write(CurrentSchemaVersion);
                 bw.Write(WorldId ?? "");
                 bw.Write(ServerTick);
                 bw.Write(GameDay);
@@ -922,40 +925,42 @@ namespace SailwindCoop.WorldServer
                     bw.Write(val.Length);
                     if (val.Length > 0) bw.Write(val);
                 }
-                // Optional WST6 trailer. Existing saves end after sidecars, and the
-                // shared vessel codec also serves Protocol 142 and must stay unchanged.
+                // WST6 optionally ended with manual restores. WST7 always frames
+                // this section before appending later world-level metadata.
                 int restoredCount = 0;
                 foreach (var vessel in vessels)
                     if (vessel.LastManualRestoreUtcMs > 0) restoredCount++;
-                if (restoredCount > 0)
+                bw.Write(restoredCount);
+                foreach (var vessel in vessels)
                 {
-                    bw.Write(restoredCount);
-                    foreach (var vessel in vessels)
-                    {
-                        if (vessel.LastManualRestoreUtcMs <= 0) continue;
-                        WriteGuid(bw, vessel.VesselId);
-                        bw.Write(vessel.LastManualRestoreUtcMs);
-                    }
+                    if (vessel.LastManualRestoreUtcMs <= 0) continue;
+                    WriteGuid(bw, vessel.VesselId);
+                    bw.Write(vessel.LastManualRestoreUtcMs);
                 }
+                bw.Write(WorldEpoch);
                 return ms.ToArray();
             }
         }
 
-        public void LoadWorldState(byte[] data)
+        public void LoadWorldState(byte[] data) => LoadWorldState(data, out _);
+
+        internal void LoadWorldState(byte[] data, out int formatVersion)
         {
             using (var ms = new MemoryStream(data, false))
             using (var br = new BinaryReader(ms, Encoding.UTF8, true))
             {
                 uint magic = br.ReadUInt32();
-                int formatVersion;
                 if (magic == 0x57535431u) formatVersion = 1;
                 else if (magic == 0x57535432u) formatVersion = 2;
                 else if (magic == 0x57535433u) formatVersion = 3;
                 else if (magic == 0x57535434u) formatVersion = 4;
                 else if (magic == 0x57535435u) formatVersion = 5;
                 else if (magic == 0x57535436u) formatVersion = 6;
+                else if (magic == 0x57535437u) formatVersion = 7;
                 else throw new InvalidDataException("Invalid world-state.bin magic.");
                 SchemaVersion = br.ReadInt32();
+                if (formatVersion >= 7 && SchemaVersion != formatVersion)
+                    throw new InvalidDataException("Unexpected world-state schema version.");
                 WorldId = br.ReadString();
                 ServerTick = br.ReadInt64();
                 GameDay = br.ReadInt32();
@@ -1000,7 +1005,7 @@ namespace SailwindCoop.WorldServer
                     byte[] blob = ReadCheckedBytes(br, 16 * 1024 * 1024);
                     Sidecars[key] = blob;
                 }
-                if (formatVersion == 6 && ms.Position < ms.Length)
+                if (formatVersion >= 7 || (formatVersion == 6 && ms.Position < ms.Length))
                 {
                     int restoredCount = ReadCheckedCount(br, vCount, 24);
                     for (int i = 0; i < restoredCount; i++)
@@ -1011,9 +1016,11 @@ namespace SailwindCoop.WorldServer
                             throw new InvalidDataException("Invalid manual vessel restore timestamp.");
                         vessel.LastManualRestoreUtcMs = restoredAt;
                     }
-                    if (ms.Position != ms.Length)
-                        throw new InvalidDataException("Unexpected trailing bytes after WST6 manual restore section.");
                 }
+                WorldEpoch = formatVersion >= 7 ? br.ReadUInt64() : 1UL;
+                if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
+                if (formatVersion >= 6 && ms.Position != ms.Length)
+                    throw new InvalidDataException("Unexpected trailing bytes after the world-state trailer.");
                 RestoreSpawnSidecar();
                 RestoreHousesSidecar();
                 if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
@@ -1029,7 +1036,7 @@ namespace SailwindCoop.WorldServer
                 var players = new List<PlayerRecord>(Players.Values);
                 players.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
                 bw.Write(players.Count);
-                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i], CurrentSchemaVersion);
+                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i], version: 5);
 
                 var crews = new List<CrewRecord>(Crews.Values);
                 crews.Sort((a, b) => a.CrewId.CompareTo(b.CrewId));
@@ -1630,6 +1637,11 @@ namespace SailwindCoop.WorldServer
             if (item.AccessMode == ItemAccessMode.Personal) WriteGuid(bw, item.OwnerPlayerId);
             if (item.AccessMode == ItemAccessMode.Crew) WriteGuid(bw, item.OwnerCrewId);
             bw.Write(item.MissionIndex);
+            if (version >= 7)
+            {
+                bw.Write(item.IsSold);
+                bw.Write(item.DaysInStorage);
+            }
         }
 
         internal static ItemRecord ReadItem(BinaryReader br, int version = CurrentSchemaVersion)
@@ -1667,6 +1679,11 @@ namespace SailwindCoop.WorldServer
                 else if (item.AccessMode == ItemAccessMode.Crew) item.OwnerCrewId = ReadGuid(br);
                 else if (item.AccessMode != ItemAccessMode.Public) throw new InvalidDataException("Invalid item access");
                 item.MissionIndex = br.ReadInt32();
+            }
+            if (version >= 7)
+            {
+                item.IsSold = br.ReadBoolean();
+                item.DaysInStorage = br.ReadInt32();
             }
             return item;
         }

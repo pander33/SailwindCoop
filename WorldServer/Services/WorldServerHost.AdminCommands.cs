@@ -15,6 +15,9 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
+        // Set only by the embedding client; never persisted or inferred from an address or token.
+        internal Guid EmbeddedOwnerPlayerId { private get; set; }
+
         private void HandleAdminEnvelope(WorldClientSession session, WorldAdminEnvelopeMsg msg)
         {
             string raw = msg.Payload != null && msg.Payload.Length > 0 ? Encoding.UTF8.GetString(msg.Payload) : "";
@@ -430,8 +433,10 @@ namespace SailwindCoop.WorldServer
                     var toKick = new List<uint>();
                     foreach (var sess in _sessionsById.Values)
                     {
-                        if (sess.EffectivePlayerId == targetPid)
-                            toKick.Add(sess.SessionId);
+                        if (sess.EffectivePlayerId != targetPid) continue;
+                        if (targetPid == EmbeddedOwnerPlayerId)
+                            return "Stop the embedded server or use New Bubble World before resetting the active host player.";
+                        toKick.Add(sess.SessionId);
                     }
                     var deferredDisconnects = new List<uint>();
                     for (int i = 0; i < toKick.Count; i++)

@@ -83,9 +83,14 @@ namespace SailwindCoop.Net
 
         /// <summary>Host: accept Steam peers and optionally advertise the P2P session to friends. Null on failure.</summary>
         public static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence = true)
+            => OpenHost(friendsOnly, publishPresence, rejectVerifiedAccount: null);
+
+        // A server-side rule for the Steam callback only. Never pass decoded game
+        // handshake data to it; the requester is supplied by the Steam API.
+        internal static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence, Func<ulong, bool> rejectVerifiedAccount)
         {
             if (!EnsureReady()) return null;
-            try { return OpenCore(0UL, friendsOnly, publishPresence); }
+            try { return OpenCore(0UL, friendsOnly, publishPresence, rejectVerifiedAccount); }
             catch (Exception e) { Error = Explain(e); return null; }
         }
 
@@ -93,7 +98,7 @@ namespace SailwindCoop.Net
         public static IDatagramRelay OpenClient(ulong hostId)
         {
             if (!EnsureReady()) return null;
-            try { return OpenCore(hostId, false, false); }
+            try { return OpenCore(hostId, false, false, rejectVerifiedAccount: null); }
             catch (Exception e) { Error = Explain(e); return null; }
         }
 
@@ -202,7 +207,9 @@ namespace SailwindCoop.Net
         [MethodImpl(MethodImplOptions.NoInlining)] private static string MyNameCore() => SteamNative.MyName();
         [MethodImpl(MethodImplOptions.NoInlining)] private static SteamFriendInfo[] FriendsCore() => SteamNative.FriendsInGame();
         [MethodImpl(MethodImplOptions.NoInlining)] private static string NameOfCore(ulong id) => SteamNative.NameOf(id);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static IDatagramRelay OpenCore(ulong host, bool friendsOnly, bool publishPresence) => SteamNative.Open(host, friendsOnly, publishPresence);
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static IDatagramRelay OpenCore(ulong host, bool friendsOnly, bool publishPresence, Func<ulong, bool> rejectVerifiedAccount)
+            => SteamNative.Open(host, friendsOnly, publishPresence, rejectVerifiedAccount);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void CloseCore() => SteamNative.Close();
         [MethodImpl(MethodImplOptions.NoInlining)] private static string TakeFailureCore() => SteamNative.TakeFailure();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool FailureIsFinalCore() => SteamNative.FailureIsFinal();
@@ -302,51 +309,25 @@ namespace SailwindCoop.Net
 
         public static SteamFriendInfo[] FriendsInGame()
         {
-            string mine = Protocol.Version.ToString();
             var list = new List<SteamFriendInfo>();
             foreach (Friend friend in SteamFriends.GetFriends())
             {
                 if (!friend.IsPlayingThisGame) continue;
                 string presence = friend.GetRichPresence(PresenceKey) ?? "";
                 string connect = friend.GetRichPresence(ConnectKey) ?? "";
-                bool isDedicated = false;
-                string dedHost = "";
-                int dedPort = 0;
-                string versionToken = presence;
-
-                int pipeIdx = presence.IndexOf('|');
-                if (pipeIdx >= 0)
-                {
-                    versionToken = presence.Substring(0, pipeIdx);
-                    string suffix = presence.Substring(pipeIdx + 1);
-                    if (suffix.StartsWith("srv:", StringComparison.Ordinal))
-                    {
-                        isDedicated = true;
-                        if (SteamJoinLink.TryParseTarget(suffix.Substring(4), out JoinLinkTarget parsed) &&
-                            parsed.Kind == JoinLinkTargetKind.DedicatedServer)
-                        {
-                            dedHost = parsed.Host;
-                            dedPort = parsed.Port;
-                        }
-                    }
-                }
-                if (!isDedicated && SteamJoinLink.TryParseTarget(connect, out JoinLinkTarget connTarget) &&
-                    connTarget.Kind == JoinLinkTargetKind.DedicatedServer)
-                {
-                    isDedicated = true;
-                    dedHost = connTarget.Host;
-                    dedPort = connTarget.Port;
-                }
+                bool compatible = SteamJoinLink.IsCompatiblePresence(presence, connect,
+                    Protocol.ClassicP2PVersion, Protocol.Version, out bool hosting, out bool dedicated,
+                    out JoinLinkTarget server);
 
                 list.Add(new SteamFriendInfo
                 {
                     Id = friend.Id,
                     Name = friend.Name ?? "",
-                    Hosting = !string.IsNullOrEmpty(versionToken),
-                    SameVersion = versionToken == mine,
-                    IsDedicated = isDedicated,
-                    DedicatedHost = dedHost,
-                    DedicatedPort = dedPort,
+                    Hosting = hosting,
+                    SameVersion = compatible,
+                    IsDedicated = dedicated,
+                    DedicatedHost = server.Host ?? "",
+                    DedicatedPort = server.Port,
                 });
             }
             list.Sort((a, b) => a.Hosting != b.Hosting
@@ -355,7 +336,7 @@ namespace SailwindCoop.Net
             return list.ToArray();
         }
 
-        public static IDatagramRelay Open(ulong hostId, bool friendsOnly, bool publishPresence = true)
+        public static IDatagramRelay Open(ulong hostId, bool friendsOnly, bool publishPresence, Func<ulong, bool> rejectVerifiedAccount)
         {
             Close();
             // A session left open would swallow the next request from that peer: Steam asks again only
@@ -364,7 +345,7 @@ namespace SailwindCoop.Net
             _failure = null;
             _failureFinal = false;
             _refusalLogged.Clear();
-            _relay = new SteamRelay(hostId, friendsOnly);
+            _relay = new SteamRelay(hostId, friendsOnly, rejectVerifiedAccount);
             if (hostId == 0UL && publishPresence) Publish(true);
             return _relay;
         }
@@ -410,7 +391,7 @@ namespace SailwindCoop.Net
         /// </summary>
         private static void Publish(bool open)
         {
-            SteamFriends.SetRichPresence(PresenceKey, open ? Protocol.Version.ToString() : "");
+            SteamFriends.SetRichPresence(PresenceKey, open ? Protocol.ClassicP2PVersion.ToString() : "");
             SteamFriends.SetRichPresence(ConnectKey, open ? SteamJoinLink.Format(SteamClient.SteamId) : "");
         }
 
@@ -509,6 +490,9 @@ namespace SailwindCoop.Net
             SteamRelay relay = _relay;
             if (relay == null) return;   // no session: nobody is let in
             ulong id = requester;
+            // Do not log account identifiers for blacklist denials. This check is
+            // before Admit/Accept, using only the identity provided by Steam.
+            if (relay.HostId == 0UL && relay.RejectVerifiedAccount?.Invoke(id) == true) return;
             bool blocked = relay.HostId == 0UL && relay.IsBlocked(id);
             bool allowed = relay.HostId != 0UL
                 ? id == relay.HostId
@@ -583,14 +567,16 @@ namespace SailwindCoop.Net
 
         /// <summary>The host we talk to, or 0 when this side is the host.</summary>
         public readonly ulong HostId;
+        internal readonly Func<ulong, bool> RejectVerifiedAccount;
         /// <summary>Host: admit Steam friends only. Read when a session is requested, so it can change live.</summary>
         public volatile bool FriendsOnly;
         private readonly HashSet<ulong> _blocked = new HashSet<ulong>();   // under the _admitted lock
 
-        public SteamRelay(ulong hostId, bool friendsOnly)
+        public SteamRelay(ulong hostId, bool friendsOnly, Func<ulong, bool> rejectVerifiedAccount)
         {
             HostId = hostId;
             FriendsOnly = friendsOnly;
+            RejectVerifiedAccount = rejectVerifiedAccount;
             if (hostId != 0UL) _admitted.Add(hostId);
         }
 

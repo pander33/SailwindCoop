@@ -82,36 +82,72 @@ namespace SailwindCoop.WorldServer
             return manifest;
         }
 
-        public static void BackupBeforeUpgrade(string world)
+        internal static void BackupBeforeUpgrade(string world, GenerationManifest expected)
         {
-            string target = world.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) +
-                ".before-v6-" + Guid.NewGuid().ToString("N");
-            Directory.CreateDirectory(target);
+            string source = Path.GetFullPath(world).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string parent = Path.GetDirectoryName(source);
+            if (string.IsNullOrEmpty(parent))
+                throw new IOException("Cannot create pre-upgrade backup beside the world root.");
+            string name = Path.GetFileName(source) + ".before-v" +
+                WorldDatabase.CurrentSchemaVersion.ToString(System.Globalization.CultureInfo.InvariantCulture) + "-" +
+                Guid.NewGuid().ToString("N");
+            string target = Path.Combine(parent, name);
+            string staging = target + ".partial";
+            string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save" };
+            Directory.CreateDirectory(staging);
+
             void Copy(string dir, string dest)
             {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
+                    throw new IOException("Cannot verify linked checkpoint or operations directory.");
                 foreach (string file in Directory.GetFiles(dir))
                 {
-                    if (dir == world && !new[] { "current.manifest", "previous.manifest", "template.save" }.Contains(Path.GetFileName(file))) continue;
-                    if (Path.GetFileName(file) == "world.lock" || (File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                    if (dir == source && !rootFiles.Contains(Path.GetFileName(file))) continue;
+                    if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Cannot verify linked checkpoint or operations file.");
                     string copy = Path.Combine(dest, Path.GetFileName(file));
-                    File.Copy(file, copy);
-                    using (var hash = SHA256.Create())
                     using (var a = File.OpenRead(file))
-                    using (var b = File.OpenRead(copy))
-                        if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b))) throw new IOException("Backup verification failed");
+                    using (var b = new FileStream(copy, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 4096, FileOptions.WriteThrough))
+                    using (var hash = SHA256.Create())
+                    {
+                        a.CopyTo(b);
+                        b.Flush(true);
+                        a.Position = 0;
+                        b.Position = 0;
+                        if (!hash.ComputeHash(a).SequenceEqual(hash.ComputeHash(b)))
+                            throw new IOException("Pre-upgrade backup checksum mismatch.");
+                    }
                 }
                 foreach (string child in Directory.GetDirectories(dir))
                 {
-                    if (dir == world && Path.GetFileName(child) != "generations" && Path.GetFileName(child) != "operations") continue;
-                    if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                    if (dir == source && Path.GetFileName(child) != "generations" && Path.GetFileName(child) != "operations") continue;
                     string next = Path.Combine(dest, Path.GetFileName(child));
                     Directory.CreateDirectory(next);
                     Copy(child, next);
                 }
             }
-            Copy(world, target);
-            if (!CheckpointWriter.TryLoadLatestValidReadOnly(target, out _, out _, out _))
-                throw new InvalidDataException("Pre-upgrade checkpoint verification failed");
+
+            try
+            {
+                Copy(source, staging);
+                if (!CheckpointWriter.TryLoadLatestValidReadOnly(staging, out _, out _, out var verified) ||
+                    verified.Generation != expected.Generation || verified.WorldId != expected.WorldId ||
+                    verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion ||
+                    verified.LastOperationId != expected.LastOperationId)
+                    throw new InvalidDataException("Pre-upgrade copy must load the same checkpoint.");
+                if (!string.IsNullOrEmpty(verified.TemplateSha256))
+                {
+                    using var file = File.OpenRead(Path.Combine(staging, "template.save"));
+                    using var hash = SHA256.Create();
+                    if (!string.Equals(IdentityCrypto.ToHex(hash.ComputeHash(file)), verified.TemplateSha256, StringComparison.OrdinalIgnoreCase))
+                        throw new InvalidDataException("Pre-upgrade template checksum mismatch.");
+                }
+                Directory.Move(staging, target);
+            }
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is UnauthorizedAccessException)
+            {
+                throw new IOException("Pre-upgrade backup did not complete; world not upgraded. Partial copy: " + staging + ": " + ex.Message, ex);
+            }
         }
 
         public void Dispose()

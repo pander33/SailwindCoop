@@ -51,7 +51,7 @@ namespace SailwindCoop.WorldServer
         public int LastVisitedPort = -1;
         public int CurrentCurrency;
         public int[] PlayerCurrency = new int[4];
-        public int[] PlayerReputation = new int[4];
+        public int[] PlayerReputation = new int[8];
         public float[] CurrencyRates;
         public float Food = 100f;
         public float Water = 100f;
@@ -64,6 +64,7 @@ namespace SailwindCoop.WorldServer
         public Quaternion PlayerRotation = Quaternion.identity;
         public readonly List<ParsedSaveObject> Objects = new List<ParsedSaveObject>();
         public readonly List<ParsedSavePrefab> Prefabs = new List<ParsedSavePrefab>();
+        public readonly List<MissionEntry> SavedMissions = new List<MissionEntry>(5);
         public readonly Dictionary<string, string> ModData = new Dictionary<string, string>(StringComparer.Ordinal);
     }
 
@@ -202,19 +203,16 @@ namespace SailwindCoop.WorldServer
                 db.DefaultSpawnPos = parsed.PlayerPosition;
                 db.DefaultSpawnRot = parsed.PlayerRotation;
             }
-            if (parsed.CurrencyRates != null && parsed.CurrencyRates.Length >= 4)
+            VanillaExportState.CaptureCurrencyRates(db, parsed.CurrencyRates);
+            try
             {
-                db.CurrencyRates = new CurrencyRatesDto
-                {
-                    Rates = new double[]
-                    {
-                        parsed.CurrencyRates[0],
-                        parsed.CurrencyRates[1],
-                        parsed.CurrencyRates[2],
-                        parsed.CurrencyRates[3],
-                    },
-                    FxDay = db.GameDay,
-                };
+                VanillaExportState.CaptureModData(db, parsed.ModData);
+            }
+            catch (Exception ex) when (ex is InvalidDataException || ex is EncoderFallbackException)
+            {
+                error = "Imported mod data cannot be saved within checkpoint limits.";
+                db = null;
+                return false;
             }
 
             db.Vessels.Clear();
@@ -387,12 +385,32 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            var pendingOwner = new PlayerRecord
+            {
+                Food = VanillaOwnerImport.FiniteOr(parsed.Food, 100f),
+                Water = VanillaOwnerImport.FiniteOr(parsed.Water, 100f),
+                Sleep = VanillaOwnerImport.FiniteOr(parsed.Sleep, 100f),
+                Vitamins = VanillaOwnerImport.FiniteOr(parsed.Vitamins, 100f),
+                Protein = VanillaOwnerImport.FiniteOr(parsed.Protein, 100f),
+                Alcohol = VanillaOwnerImport.FiniteOr(parsed.Alcohol, 0f),
+                LastVisitedPort = (short)(parsed.LastVisitedPort >= -1 && parsed.LastVisitedPort <= short.MaxValue
+                    ? parsed.LastVisitedPort : -1),
+                CurrentCurrency = Math.Max(0, Math.Min(3, parsed.CurrentCurrency)),
+            };
+            Array.Copy(parsed.PlayerReputation, pendingOwner.Reputation,
+                Math.Min(pendingOwner.Reputation.Length, parsed.PlayerReputation.Length));
+            Array.Copy(parsed.PlayerCurrency, pendingOwner.Currencies,
+                Math.Min(pendingOwner.Currencies.Length, parsed.PlayerCurrency.Length));
+
             for (int i = 0; i < parsed.Prefabs.Count; i++)
             {
                 ParsedSavePrefab sp = parsed.Prefabs[i];
                 if (sp == null) continue;
-                // Personal belt slots are 0..4 (< 100); inventorySlot >= 100 identifies CargoCarrier items.
-                if (sp.InventorySlot >= 0 && sp.InventorySlot < 100)
+                // Unclaimed belt items exist in private custody, not in any
+                // participant's join/bootstrap view before owner registration.
+                bool belt = sp.InventorySlot >= 0 && sp.InventorySlot < pendingOwner.BeltItemIds.Length;
+                if (sp.InventorySlot >= 0 && sp.InventorySlot < 100 &&
+                    (!belt || pendingOwner.BeltItemIds[sp.InventorySlot] != 0))
                     continue;
 
                 uint itemId = sp.InstanceId > 0 && !db.Items.ContainsKey((uint)sp.InstanceId)
@@ -400,15 +418,15 @@ namespace SailwindCoop.WorldServer
                     : db.AllocateItemId();
                 if (itemId >= db.NextItemId)
                     db.NextItemId = itemId + 1u;
+                if (belt) pendingOwner.BeltItemIds[sp.InventorySlot] = itemId;
 
                 Guid deckVesselId = Guid.Empty;
-                bool onDeck = sp.ItemParentObject > 0 && boatByScene.TryGetValue(sp.ItemParentObject, out deckVesselId);
-                bool inCrate = sp.CrateId > 0;
-                ItemPlacementKind placement = inCrate
-                    ? ItemPlacementKind.Container
-                    : (onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore);
+                bool onDeck = !belt && sp.ItemParentObject > 0 && boatByScene.TryGetValue(sp.ItemParentObject, out deckVesselId);
+                bool inCrate = !belt && sp.CrateId > 0;
+                ItemPlacementKind placement = belt ? ItemPlacementKind.PlayerBelt :
+                    (inCrate ? ItemPlacementKind.Container : (onDeck ? ItemPlacementKind.VesselDeck : ItemPlacementKind.WorldShore));
 
-                string sceneKey = EncodeItemMetadataKey(
+                string sceneKey = belt ? "" : EncodeItemMetadataKey(
                     nonBoatParent: (!onDeck && sp.ItemParentObject > 0) ? sp.ItemParentObject : 0,
                     nonBeltSlot: sp.InventorySlot >= 100 ? sp.InventorySlot : -1);
 
@@ -427,6 +445,8 @@ namespace SailwindCoop.WorldServer
                     ItemId = itemId,
                     PrefabIndex = sp.PrefabIndex,
                     MissionIndex = sp.ItemMissionIndex,
+                    IsSold = sp.IsSold,
+                    DaysInStorage = sp.DaysInStorage,
                     Placement = placement,
                     VesselId = onDeck ? deckVesselId : Guid.Empty,
                     ParentItemId = inCrate ? (uint)sp.CrateId : 0u,
@@ -451,12 +471,8 @@ namespace SailwindCoop.WorldServer
                 int copyLen = Math.Min(db.ImportedPlayerCurrency.Length, parsed.PlayerCurrency.Length);
                 Array.Copy(parsed.PlayerCurrency, db.ImportedPlayerCurrency, copyLen);
             }
-            if (parsed.PlayerReputation != null)
-            {
-                int copyLen = Math.Min(db.ImportedPlayerReputation.Length, parsed.PlayerReputation.Length);
-                Array.Copy(parsed.PlayerReputation, db.ImportedPlayerReputation, copyLen);
-            }
             db.ImportedCurrencyClaimed = false;
+            VanillaOwnerImport.Capture(db, pendingOwner, parsed.SavedMissions);
 
             db.PersistSpawnSidecar();
             db.PersistHousesSidecar();
@@ -534,6 +550,26 @@ namespace SailwindCoop.WorldServer
                 }
 
                 ExtractStringDictionary(reader, GetField(root, "modData"), parsed.ModData);
+                if (reader.Resolve(GetField(root, "savedMissions")) is object[] journal)
+                {
+                    for (int slot = 0; slot < journal.Length && slot < 5; slot++)
+                    {
+                        if (!(reader.Resolve(journal[slot]) is NrbfInstance mission)) continue;
+                        parsed.SavedMissions.Add(new MissionEntry
+                        {
+                            MissionIndex = (byte)slot,
+                            OriginPort = GetInt(mission, "originPort", 0),
+                            DestinationPort = GetInt(mission, "destinationPort", 0),
+                            GoodPrefabIndex = GetInt(mission, "goodPrefabIndex", 0),
+                            GoodCount = GetInt(mission, "goodCount", 0),
+                            TotalPrice = GetInt(mission, "totalPrice", 0),
+                            InsuranceLevel = VanillaOwnerImport.FiniteOr(GetFloat(mission, "insuranceLevel", 0f), 0f),
+                            Distance = VanillaOwnerImport.FiniteOr(GetFloat(mission, "distance", 0f), 0f),
+                            DeliveredGoods = GetInt(mission, "deliveredGoods", 0),
+                            DueDay = GetInt(mission, "dueDay", 0),
+                        });
+                    }
+                }
 
                 ExtractListElements(reader, GetField(root, "savedObjects"), elem =>
                 {
@@ -700,8 +736,8 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!(reader.Resolve(kvArr[i]) is NrbfInstance kvInst)) continue;
                     string key = GetString(reader, kvInst, "key") ?? GetString(reader, kvInst, "Key") ?? GetString(reader, kvInst, "<Key>k__BackingField");
-                    string val = GetString(reader, kvInst, "value") ?? GetString(reader, kvInst, "Value") ?? GetString(reader, kvInst, "<Value>k__BackingField") ?? "";
-                    if (!string.IsNullOrEmpty(key))
+                    string val = GetString(reader, kvInst, "value") ?? GetString(reader, kvInst, "Value") ?? GetString(reader, kvInst, "<Value>k__BackingField");
+                    if (key != null)
                         dest[key] = val;
                 }
                 return;
@@ -716,8 +752,8 @@ namespace SailwindCoop.WorldServer
                     int hash = GetInt(entryInst, "hashCode", -1);
                     if (hash < 0) continue;
                     string key = GetString(reader, entryInst, "key") ?? GetString(reader, entryInst, "Key");
-                    string val = GetString(reader, entryInst, "value") ?? GetString(reader, entryInst, "Value") ?? "";
-                    if (!string.IsNullOrEmpty(key))
+                    string val = GetString(reader, entryInst, "value") ?? GetString(reader, entryInst, "Value");
+                    if (key != null)
                         dest[key] = val;
                 }
             }

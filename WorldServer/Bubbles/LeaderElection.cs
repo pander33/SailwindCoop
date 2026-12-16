@@ -59,18 +59,24 @@ namespace SailwindCoop.WorldServer
             uint bestNetId = 0u;
             double bestScore = double.NegativeInfinity;
             bool bestSticky = false;
+            int bestAvailability = -1;
 
             for (int i = 0; i < candidates.Count; i++)
             {
                 LeaderCandidate c = candidates[i];
+                if (c.NetId == 0u) continue;
+                // Pick an available simulator before comparing quality. If all are degraded or
+                // still loading, keep the same sticky/score/NetId fallback within that tier.
+                int availability = c.IsLoadingOrTeleporting ? 0 : (c.DegradedHost ? 1 : 2);
+                if (availability < bestAvailability) continue;
                 double score = ScoreCandidate(in c);
 
                 bool better = false;
-                if (bestNetId == 0u || score > bestScore + 1e-6)
+                if (availability > bestAvailability || score > bestScore)
                 {
                     better = true;
                 }
-                else if (Math.Abs(score - bestScore) <= 1e-6)
+                else if (score == bestScore)
                 {
                     if (c.IsCurrentLeader && !bestSticky)
                         better = true;
@@ -82,6 +88,7 @@ namespace SailwindCoop.WorldServer
                 {
                     bestNetId = c.NetId;
                     bestScore = score;
+                    bestAvailability = availability;
                     bestSticky = c.IsCurrentLeader;
                 }
             }

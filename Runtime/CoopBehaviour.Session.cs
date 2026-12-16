@@ -50,6 +50,7 @@ namespace SailwindCoop.Runtime
                 {
                     _loadedDedicatedTarget = joinedDed;
                     if (!string.IsNullOrEmpty(Dedicated.WorldId)) _loadedDedicatedWorldId = Dedicated.WorldId;
+                    _loadedDedicatedWorldEpoch = Dedicated.WorldEpoch;
                     _loadedDedicatedTemplateSha256 = Dedicated.TemplateSha256;
                     if (Dedicated.PlayerId != System.Guid.Empty) _loadedDedicatedPlayerId = Dedicated.PlayerId;
                 }
@@ -394,6 +395,7 @@ namespace SailwindCoop.Runtime
             _loadedHostTarget = null;
             _loadedDedicatedTarget = null;
             _loadedDedicatedWorldId = "";
+            _loadedDedicatedWorldEpoch = 0UL;
             _loadedDedicatedTemplateSha256 = "";
             _loadedDedicatedPlayerId = System.Guid.Empty;
             _hasSessionLostRealtime = false;
@@ -589,7 +591,7 @@ namespace SailwindCoop.Runtime
                 if (_loadedDedicatedTarget == null || !target.SameHost(_loadedDedicatedTarget))
                     return false;
                 if (string.IsNullOrEmpty(_loadedDedicatedWorldId) || string.IsNullOrEmpty(_loadedDedicatedTemplateSha256) ||
-                    _loadedDedicatedPlayerId == System.Guid.Empty)
+                    _loadedDedicatedWorldEpoch == 0UL || _loadedDedicatedPlayerId == System.Guid.Empty)
                     return false;
                 if (Dedicated == null || !Dedicated.TryGetCurrentSlotPlayerId(out System.Guid currentSlotPid) ||
                     currentSlotPid != _loadedDedicatedPlayerId)
@@ -686,6 +688,7 @@ namespace SailwindCoop.Runtime
             if (ded != null)
             {
                 if (!string.IsNullOrEmpty(ded.WorldId)) _loadedDedicatedWorldId = ded.WorldId;
+                _loadedDedicatedWorldEpoch = ded.WorldEpoch;
                 _loadedDedicatedTemplateSha256 = ded.TemplateSha256;
                 if (ded.PlayerId != System.Guid.Empty) _loadedDedicatedPlayerId = ded.PlayerId;
             }
@@ -1031,11 +1034,16 @@ namespace SailwindCoop.Runtime
         {
             if (!SteamLink.EnsureReady())
             {
+                // A dedicated IP link only uses Steam for its optional persona.
+                if (host == 0UL) return true;
                 Notice("Cannot join through Steam: " + SteamLink.Error);
                 return false;
             }
-            Plugin.Cfg.UseSteam.Value = true;
-            Plugin.Cfg.SteamJoinId.Value = host.ToString();
+            if (host != 0UL)
+            {
+                Plugin.Cfg.UseSteam.Value = true;
+                Plugin.Cfg.SteamJoinId.Value = host.ToString();
+            }
             // The same rule as the menu's Join: an untouched default name becomes the Steam name.
             string persona = SteamLink.MyName;
             if (Net.PlayerName == "Player" && !string.IsNullOrWhiteSpace(persona)) Net.PlayerName = persona.Trim();
@@ -1109,6 +1117,7 @@ namespace SailwindCoop.Runtime
                 {
                     _steamDedicatedTarget = default(JoinLinkTarget);
                     Plugin.Logger.LogInfo("[Coop] Joining dedicated server " + ded.Host + ":" + ded.Port + " on a request from Steam");
+                    PrepareSteamRequest(0UL);
                     StartDedicatedClientSession(ded.Host, ded.Port);
                     if (_menuUI != null) _menuUI.Visible = true;
                     return;
@@ -1418,7 +1427,7 @@ namespace SailwindCoop.Runtime
             if (started && fastInPlace)
             {
                 Dedicated.ArmInPlaceReconnect(_loadedDedicatedWorldId, _loadedDedicatedPlayerId,
-                    _loadedDedicatedTemplateSha256, _sessionLostRealtime);
+                    _loadedDedicatedTemplateSha256, _loadedDedicatedWorldEpoch, _sessionLostRealtime);
             }
             if (!started)
             {
@@ -1469,9 +1478,6 @@ namespace SailwindCoop.Runtime
 
             if (GameState.playing && !_inHostWorldCopy)
             {
-                if (IsBubbleHosting || IsDedicatedActive || Net.Role != Role.None)
-                    TeardownSession("rehost-embedded", saveClientProfile: false);
-
                 if (GameState.inBed != null || GameState.currentShipyard != null ||
                     SaveLoadManager.instance == null || !SaveLoadManager.readyToSave ||
                     SaveTransferSync.HostSaveBusy())
@@ -1523,6 +1529,7 @@ namespace SailwindCoop.Runtime
             string path;
             System.DateTime before;
             long oldLength;
+            int prevEmbeddedSaveSeq = SavePatches.EmbeddedFallbackSaveSeq;
             try
             {
                 path = SaveSlots.GetCurrentSavePath();
@@ -1542,28 +1549,33 @@ namespace SailwindCoop.Runtime
             bool written = false;
             try
             {
-                bool started = false;
-                for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
+                written = ConfirmEmbeddedFallbackSave(path, prevEmbeddedSaveSeq, SavePatches.EmbeddedFallbackSaveSeq,
+                    SavePatches.CurrentSlotSaveFailed);
+                if (!written)
                 {
-                    if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
-                    yield return null;
-                }
-                if (started)
-                {
-                    for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
-                        yield return null;
-                    if (SaveTransferSync.HostSaveBusy()) started = false;
-                }
-                if (started && !SavePatches.CurrentSlotSaveFailed)
-                {
-                    try
+                    bool started = false;
+                    for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
                     {
-                        var info = new System.IO.FileInfo(path);
-                        written = info.Exists && info.Length > 0 &&
-                                  (info.LastWriteTimeUtc > before || info.Length != oldLength) &&
-                                  AtomicSaveFile.LooksLikeValidSaveFile(path);
+                        if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
+                        yield return null;
                     }
-                    catch { written = false; }
+                    if (started)
+                    {
+                        for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
+                            yield return null;
+                        if (SaveTransferSync.HostSaveBusy()) started = false;
+                    }
+                    if (started && !SavePatches.CurrentSlotSaveFailed)
+                    {
+                        try
+                        {
+                            var info = new System.IO.FileInfo(path);
+                            written = info.Exists && info.Length > 0 &&
+                                      (info.LastWriteTimeUtc > before || info.Length != oldLength) &&
+                                      AtomicSaveFile.LooksLikeValidSaveFile(path);
+                        }
+                        catch { written = false; }
+                    }
                 }
             }
             finally
@@ -1592,28 +1604,36 @@ namespace SailwindCoop.Runtime
             bool stayInOwnWorld = !standaloneNewWorld && GameState.playing && !GameState.currentlyLoading && !_inHostWorldCopy;
             string worldName = standaloneNewWorld ? EmbeddedHostController.StandaloneNewWorldName : ResolveEmbeddedWorldName();
 
-            Voice?.SetMicTest(false);
-            TeardownSession("start-embedded-host", saveClientProfile: true);
-            _dedicatedLoadGen++;
-            _discardDedicatedWorldOnLoadEnd = false;
-            NeedsPasscodePrompt = false;
-            PasscodePromptWrongAttempt = false;
-            _fastReconnectInFlight = false;
-            _fastReconnectFallbackPending = false;
-            InvalidateLoadedHostWorld();
-            _bubbleStayInOwnWorld = stayInOwnWorld;
+            bool startupReached = false;
+            void PrepareStart()
+            {
+                startupReached = true;
+                Voice?.SetMicTest(false);
+                bool replacingActiveHost = stayInOwnWorld && (IsBubbleHosting || IsDedicatedActive || Net.Role != Role.None);
+                TeardownSession(replacingActiveHost ? "rehost-embedded" : "start-embedded-host",
+                    saveClientProfile: !replacingActiveHost);
+                _dedicatedLoadGen++;
+                _discardDedicatedWorldOnLoadEnd = false;
+                NeedsPasscodePrompt = false;
+                PasscodePromptWrongAttempt = false;
+                _fastReconnectInFlight = false;
+                _fastReconnectFallbackPending = false;
+                InvalidateLoadedHostWorld();
+                _bubbleStayInOwnWorld = stayInOwnWorld;
+            }
 
             bool friendsOnly = Plugin.Cfg?.SteamFriendsOnly?.Value ?? true;
-            if (!EmbeddedHost.StartNewOrFromCurrentSave(
+            if (!EmbeddedHost.StartNewOrFromCurrentSaveCore(
                 port,
                 enableSteam,
                 worldName: worldName,
                 steamFriendsOnly: friendsOnly,
                 forceExportFromSave: stayInOwnWorld,
                 allowVanillaSaveImport: stayInOwnWorld,
-                resetExistingWorld: resetExistingWorld))
+                resetExistingWorld: resetExistingWorld,
+                beforeStart: PrepareStart))
             {
-                _bubbleStayInOwnWorld = false;
+                if (startupReached) _bubbleStayInOwnWorld = false;
                 JoinFailure = EmbeddedHost.LastError ?? "Could not start embedded bubble host.";
                 Notice(JoinFailure);
                 return;
@@ -1634,11 +1654,12 @@ namespace SailwindCoop.Runtime
             _clientCoopWorldLoaded = false;
 
             int coopSlot = stayInOwnWorld ? CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) : CoopSettingsLogic.DedicatedCoopSaveSlot;
-            Dedicated.SkipDiskStageForLocalHost = stayInOwnWorld;
-            Dedicated.IsLocalEmbeddedOwner = true;
-            if (!Dedicated.Connect("127.0.0.1", boundPort, Net.PlayerName, AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName), coopSlot, ""))
+            if (!EmbeddedHost.ConnectLocalOwner(Dedicated, Net.PlayerName,
+                AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName), coopSlot, stayInOwnWorld))
             {
-                string err = Dedicated.LastError ?? "Could not connect local owner to embedded bubble host.";
+                string err = string.IsNullOrEmpty(EmbeddedHost.LastError)
+                    ? Dedicated.LastError : EmbeddedHost.LastError;
+                if (string.IsNullOrEmpty(err)) err = "Could not connect local owner to embedded bubble host.";
                 EmbeddedHost.Stop();
                 Dedicated.SkipDiskStageForLocalHost = false;
                 Dedicated.IsLocalEmbeddedOwner = false;
@@ -1728,18 +1749,18 @@ namespace SailwindCoop.Runtime
 
         public void SendDedicatedAdminCommand(WorldAdminSubType subType, string arg = "", string adminToken = "")
         {
-            if (Dedicated == null || !Dedicated.IsActive)
-            {
-                Notice("Not connected to a dedicated / bubble server.");
-                return;
-            }
+            if (!TrySendDedicatedAdminCommand(subType, arg, adminToken))
+                Notice("Could not send server admin command.");
+        }
+
+        internal bool TrySendDedicatedAdminCommand(WorldAdminSubType subType, string arg, string adminToken)
+        {
+            if (!IsDedicatedPlaying || !Dedicated.IsConnected) return false;
 
             string token = adminToken;
-            if (string.IsNullOrWhiteSpace(token) && IsBubbleHosting)
+            if (string.IsNullOrWhiteSpace(token) && IsBubbleHosting && Dedicated.IsLocalEmbeddedOwner)
                 token = EmbeddedHost.AdminToken ?? "";
-
-            if (!Dedicated.SendAdminCommand(subType, arg, token))
-                Notice("Could not send server admin command.");
+            return Dedicated.SendAdminCommand(subType, arg, token);
         }
 
         internal void StartDedicatedWorldLoad(int slot, SpawnGrantMsg grant)
@@ -1857,6 +1878,7 @@ namespace SailwindCoop.Runtime
                         _loadedDedicatedTarget = _activeJoinTarget ?? _sessionJoinTarget ?? _loadedDedicatedTarget;
                         if (!string.IsNullOrEmpty(Dedicated.WorldId))
                             _loadedDedicatedWorldId = Dedicated.WorldId;
+                        _loadedDedicatedWorldEpoch = Dedicated.WorldEpoch;
                         _loadedDedicatedTemplateSha256 = Dedicated.TemplateSha256;
                         if (Dedicated.PlayerId != System.Guid.Empty)
                             _loadedDedicatedPlayerId = Dedicated.PlayerId;
@@ -2055,20 +2077,21 @@ namespace SailwindCoop.Runtime
             StartCoroutine(CompleteOwnSave(path, before, oldLength, prevEmbeddedSaveSeq, join));
         }
 
+        internal static bool ConfirmEmbeddedFallbackSave(string path, int previousSequence, int currentSequence, bool saveFailed)
+        {
+            // Hosted-only escrow writes and failures never advance the exporter
+            // sequence. A pre-existing vanilla slot is then not a completed save.
+            if (previousSequence == currentSequence || saveFailed) return false;
+            return AtomicSaveFile.LooksLikeValidSaveFile(path);
+        }
+
         private IEnumerator CompleteOwnSave(string path, System.DateTime before, long oldLength, int prevEmbeddedSaveSeq, System.Action join)
         {
             bool written = false;
             try
             {
-                if (SavePatches.EmbeddedFallbackSaveSeq != prevEmbeddedSaveSeq && !SavePatches.CurrentSlotSaveFailed)
-                {
-                    try
-                    {
-                        var info = new System.IO.FileInfo(path);
-                        written = info.Exists && info.Length > 0 && AtomicSaveFile.LooksLikeValidSaveFile(path);
-                    }
-                    catch (System.Exception e) { written = false; Plugin.Logger.LogError("[Coop] Embedded save verification failed: " + e); }
-                }
+                written = ConfirmEmbeddedFallbackSave(path, prevEmbeddedSaveSeq, SavePatches.EmbeddedFallbackSaveSeq,
+                    SavePatches.CurrentSlotSaveFailed);
                 if (!written)
                 {
                     bool started = false;

@@ -52,6 +52,7 @@ namespace SailwindCoop.WorldServer
         private long _lastClusterTickMs = -1000;
         private long _lastIdleStarterSweepMs;
         private long _lastCheckpointMs;
+        private long _nextDiceEscrowRetryMs;
         private long _lastClockBroadcastMs = -2000L;
         private long _sleepWarpCooldownUntilLogicMs;
 
@@ -102,9 +103,7 @@ namespace SailwindCoop.WorldServer
         public ServerPluginHost PluginHost { get; private set; }
         public ModStateStore ModApi { get; private set; }
         public ModApiRouter ModRouter { get; private set; }
-#if !THUNDERSTORE
         internal ServerModSharing ModSharing { get; private set; }
-#endif
 
         public int ConnectedPeerCount => Sessions.ConnectedCount;
         public int PlayingCount => Sessions.PlayingCount;
@@ -130,7 +129,8 @@ namespace SailwindCoop.WorldServer
         }
 
         internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig,
-            CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false)
+            CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
+            IVerifiedSteamAccountResolver steamResolver = null)
         {
             Checkpoints = prelockedCheckpoints;
             _offlineMaintenanceMode = offlineMaintenanceMode;
@@ -144,7 +144,11 @@ namespace SailwindCoop.WorldServer
                 _onlineSessionByPlayerId = Sessions.OnlineByPlayerId;
                 _scheduledDisconnects = Sessions.ScheduledDisconnects;
 
+                if (prelockedCheckpoints == null)
+                    CheckpointWriter.RequireNoPendingReplacement(_worldDir);
                 Config = overrideConfig ?? ServerConfig.LoadOrCreate(_worldDir);
+                if (!offlineMaintenanceMode && Config.RequireVerifiedSteamIdentity && steamResolver == null)
+                    throw new InvalidOperationException("Verified Steam identity is required but no trusted verification provider is configured.");
                 if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
                 {
                     Config.WorldId = Guid.NewGuid().ToString("N");
@@ -157,18 +161,21 @@ namespace SailwindCoop.WorldServer
                 Receipts = Storage.Receipts;
                 Wal = Storage.Wal;
 
-                Identity = new IdentityStore(Config);
+                Identity = new IdentityStore(Config, steamResolver);
                 Clusterer = new BubbleClusterer();
                 Handovers = new HandoverCoordinator();
                 Router = new RelayRouter(_transport);
 
                 List<OperationReceiptRecord> checkpointReceipts;
                 ulong checkpointOpId = 0UL;
+                bool needsCheckpointUpgrade = false;
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
+                    needsCheckpointUpgrade = loadedManifest.VerifiedWorldStateVersion < WorldDatabase.CurrentSchemaVersion;
+                    if (needsCheckpointUpgrade)
+                        WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
                     Checkpoints.EnsureTemplate();
                     Database = loadedDb;
-                    if (loadedManifest.SchemaVersion < 6) WorldStorageService.BackupBeforeUpgrade(_worldDir);
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
                     WorldBootstrapOrigin = "checkpoint-gen-" + loadedManifest.Generation;
@@ -279,12 +286,15 @@ namespace SailwindCoop.WorldServer
                     });
                 }
                 ReplayedWalRecords = WalTx.ReplayAll(replayRecords);
+                if (!offlineMaintenanceMode)
+                    Economy.RecoverDiceEscrows(refundOpen: true, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
                 foreach (var item in Database.Items.Values)
                     if (item.MissionIndex >= 0) _liveMissionCargoItemIds.Add(item.ItemId);
                 LoadUnlockedOnsenSidecar();
-                if (loadedManifest != null && loadedManifest.SchemaVersion < 6)
+                LoadEphemeralWorldSidecar();
+                if (needsCheckpointUpgrade)
                 {
                     WriteAndPruneCheckpoint(adminBaseline: true);
                 }
@@ -310,18 +320,16 @@ namespace SailwindCoop.WorldServer
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config);
                 Services.Register(ModCompat);
-#if !THUNDERSTORE
                 ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
                 if (!offlineMaintenanceMode && !deferModSharingScan)
                     ModSharing.GetSnapshot(0L);
-#endif
 
                 if (_transport is LiteNetLibWorldTransport liteNet)
                 {
                     liteNet.PeerConnected += OnPeerConnected;
                     liteNet.PeerDisconnected += OnPeerDisconnected;
                     liteNet.PacketReceived += OnPacketReceived;
-                    liteNet.PeerLatencyUpdated += OnPeerLatencyUpdated;
+                    liteNet.PeerLinkSampled += OnPeerLinkSampled;
                 }
             }
             catch
@@ -402,6 +410,12 @@ namespace SailwindCoop.WorldServer
 #endif
             CheckLoadingDeadlines(logicNowMs);
             AdvanceDiceTables(logicNowMs);
+            if (logicNowMs >= _nextDiceEscrowRetryMs)
+            {
+                _nextDiceEscrowRetryMs = logicNowMs + 30000L;
+                Economy.RecoverDiceEscrows(refundOpen: false, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            }
+            FlushDiceWalletNotices();
             ModRouter?.PumpMaintenance(logicNowMs);
 
             if (PluginHost != null && PluginHost.PluginCount > 0)
@@ -499,14 +513,37 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            // The final checkpoint must include refunds even for an open game whose seats
+            // were already disconnected. Held stakes without capacity remain pending in WAL.
+            if (!_offlineMaintenanceMode)
+                Economy.RecoverDiceEscrows(refundOpen: true, nowUtcMs);
             try { ShutdownAllV4Plugins(); } catch { }
             try { PluginHost?.ShutdownAll(); } catch { }
             WriteAndPruneCheckpoint();
         }
 
+        internal WorldDatabase CaptureVanillaExportSnapshot(bool shuttingDown)
+        {
+            if (shuttingDown) DrainAndSave();
+            lock (WalTx.SyncRoot)
+            {
+                if (Economy.HasUnsettledDiceEscrow())
+                    throw new InvalidOperationException(shuttingDown
+                        ? "Dice funds still await settlement. The hosted checkpoint kept the pending funds; the vanilla save was not replaced."
+                        : "Finish or cancel staked dice games and clear outstanding refunds before exporting to a vanilla save.");
+                return Database.CloneSnapshot();
+            }
+        }
+
+        internal bool HasEmbeddedOwner(Guid playerId)
+            => playerId != Guid.Empty && playerId == EmbeddedOwnerPlayerId;
+
+        internal GenerationManifest WriteEmbeddedCheckpoint()
+            => WriteAndPruneCheckpoint();
+
         private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false)
         {
-            GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, adminBaseline: adminBaseline);
+            GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar, adminBaseline: adminBaseline);
             if (manifest != null && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>())
             {
                 Events.Publish(new SailwindCoop.Server.Contracts.CheckpointWrittenEvent
@@ -560,7 +597,7 @@ namespace SailwindCoop.WorldServer
                 liteNet.PeerConnected -= OnPeerConnected;
                 liteNet.PeerDisconnected -= OnPeerDisconnected;
                 liteNet.PacketReceived -= OnPacketReceived;
-                liteNet.PeerLatencyUpdated -= OnPeerLatencyUpdated;
+                liteNet.PeerLinkSampled -= OnPeerLinkSampled;
             }
         }
     }

@@ -84,17 +84,23 @@ namespace SailwindCoop.Runtime
             bool forceExportFromSave = false,
             bool allowVanillaSaveImport = true,
             bool resetExistingWorld = false)
+            => StartNewOrFromCurrentSaveCore(port, enableSteam, worldName, overrideConfig, worldDirectory,
+                steamFriendsOnly, forceExportFromSave, allowVanillaSaveImport, resetExistingWorld);
+
+        internal bool StartNewOrFromCurrentSaveCore(
+            int port,
+            bool enableSteam,
+            string worldName = null,
+            ServerConfig overrideConfig = null,
+            string worldDirectory = null,
+            bool steamFriendsOnly = true,
+            bool forceExportFromSave = false,
+            bool allowVanillaSaveImport = true,
+            bool resetExistingWorld = false,
+            Action beforeStart = null)
         {
             if (_disposed)
                 throw new ObjectDisposedException(nameof(EmbeddedHostController));
-
-            Stop();
-            LastError = "";
-            SteamRelayNote = "";
-            SourceSavePath = "";
-            IsStandaloneNewWorld = false;
-            _steamFriendsOnly = steamFriendsOnly;
-            _syncedOnShutdown = false;
 
             if (port < 0 || port > 65535)
             {
@@ -102,22 +108,53 @@ namespace SailwindCoop.Runtime
                 return false;
             }
 
+            string savePath = null;
+            bool hasSave = allowVanillaSaveImport && TryFindCurrentVanillaSave(out savePath);
+            byte[] forcedSaveBytes = null;
+            SaveContainer forcedSource = null;
+            if (forceExportFromSave)
+            {
+                if (!hasSave)
+                {
+                    LastError = "No valid current single-player save was found; the host was not started.";
+                    return false;
+                }
+
+                // Pin the bytes before session teardown. A missing/unreadable source
+                // must not quietly start a different world or alter the active scene.
+                try { forcedSaveBytes = File.ReadAllBytes(savePath); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    LastError = "The current single-player save could not be read; the host was not started.";
+                    return false;
+                }
+                if (!TryParseForcedExportSnapshot(forcedSaveBytes, out forcedSource))
+                {
+                    LastError = "The current single-player save is incomplete or unreadable; the host was not started.";
+                    return false;
+                }
+            }
+
+            beforeStart?.Invoke();
+            Stop();
+            LastError = "";
+            SteamRelayNote = "";
+            SourceSavePath = hasSave ? savePath : "";
+            IsStandaloneNewWorld = !hasSave && string.Equals((worldName ?? "").Trim(), StandaloneNewWorldName, StringComparison.OrdinalIgnoreCase);
+            _steamFriendsOnly = steamFriendsOnly;
+            _syncedOnShutdown = false;
+
             string targetWorldDir = ResolveWorldDirectory(worldDirectory, worldName);
             WorldDirectory = targetWorldDir;
 
             CheckpointWriter prelocked = null;
+            EmbeddedWorldReplacement replacement = null;
             try
             {
                 Directory.CreateDirectory(targetWorldDir);
 
                 prelocked = new CheckpointWriter(targetWorldDir);
                 prelocked.AcquireWorldLock();
-
-                string savePath = null;
-                bool hasSave = allowVanillaSaveImport && TryFindCurrentVanillaSave(out savePath);
-                if (hasSave)
-                    SourceSavePath = savePath;
-                IsStandaloneNewWorld = !hasSave && string.Equals((worldName ?? "").Trim(), StandaloneNewWorldName, StringComparison.OrdinalIgnoreCase);
 
                 ClientIdentity ownerIdentity = LoadOrCreateOwnerIdentity();
                 _ownerPlayerId = ownerIdentity.PlayerId;
@@ -145,24 +182,47 @@ namespace SailwindCoop.Runtime
 
                 cfg.Port = BoundPort > 0 ? BoundPort : port;
 
-                if (resetExistingWorld)
-                    WipeWorldArtifactsLocked(targetWorldDir, includeTemplate: true);
-
                 bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
-                if (shouldReexport)
+                if (resetExistingWorld || shouldReexport)
                 {
-                    if (hasCheckpoint)
-                        WipeWorldArtifactsLocked(targetWorldDir, includeTemplate: false);
-                    byte[] saveBytes = File.ReadAllBytes(savePath);
-                    WorldPackExporter.ExportSaveToWorldDirectory(saveBytes, targetWorldDir, worldName, ownerIdentity.PlayerId);
+                    // Read the previous epoch while holding the live lock. Prepare the
+                    // entire replacement in its own directory before switching artifacts.
+                    ulong epoch = EmbeddedWorldReplacement.NextEpoch(targetWorldDir, prelocked);
+                    replacement = new EmbeddedWorldReplacement(targetWorldDir);
+                    replacement.PrepareConfig(cfg);
+                    if (shouldReexport)
+                    {
+                        if (forcedSource != null)
+                            WorldPackExporter.ExportSaveContainerToWorldDirectoryAtEpoch(forcedSource, forcedSaveBytes,
+                                replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch);
+                        else
+                            WorldPackExporter.ExportSaveToWorldDirectoryAtEpoch(File.ReadAllBytes(savePath),
+                                replacement.Candidate, worldName, ownerIdentity.PlayerId, epoch);
+                    }
+                    else
+                    {
+                        using (var candidate = new CheckpointWriter(replacement.Candidate))
+                        {
+                            candidate.AcquireWorldLock();
+                            candidate.EnsureTemplate();
+                            WorldDatabase next = WorldDatabase.CreateStarterWorld(cfg.WorldId, cfg.StartRegion);
+                            next.WorldEpoch = epoch;
+                            candidate.WriteCheckpoint(next, Array.Empty<OperationReceiptRecord>());
+                        }
+                    }
+                    replacement.Install(epoch);
                 }
-
-                cfg.Save(configPath);
+                else
+                {
+                    cfg.Save(configPath);
+                }
 
                 CheckpointWriter lockTransfer = prelocked;
                 prelocked = null;
-                _host = new WorldServerHost(targetWorldDir, _transport, cfg, lockTransfer, deferModSharingScan: true);
-#if !THUNDERSTORE
+                _host = new WorldServerHost(targetWorldDir, _transport, cfg, lockTransfer, deferModSharingScan: true)
+                {
+                    EmbeddedOwnerPlayerId = _ownerPlayerId,
+                };
                 string bepinPluginsPath = TryGetBepInPluginPathSafe();
                 if (!string.IsNullOrEmpty(bepinPluginsPath))
                 {
@@ -173,15 +233,12 @@ namespace SailwindCoop.Runtime
                             try { return ModSync.LoadedPlugins(); }
                             catch { return new System.Collections.Generic.List<LoadedPlugin>(); }
                         },
-                        () =>
-                        {
-                            try { return ModSync.Excluded(); }
-                            catch { return null; }
-                        },
+                        () => ModSync.Excluded(),
+#if !THUNDERSTORE
                         () => Plugin.Cfg != null && Plugin.Cfg.ShareMods != null && Plugin.Cfg.ShareMods.Value,
+#endif
                         () => ModSync.ReadSettings("Host"));
                 }
-#endif
                 if (_ownerPlayerId != Guid.Empty)
                     _host.Identity?.GrantAdmin(_ownerPlayerId.ToString("N"));
 
@@ -191,6 +248,7 @@ namespace SailwindCoop.Runtime
                 _realtimeCadence = new FixedTickCadence(Stopwatch.Frequency, cfg.TicksPerSecond,
                     Stopwatch.GetTimestamp(), immediate: false);
                 _running = true;
+                replacement?.Complete(_host.Database.WorldEpoch);
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Started in '" + targetWorldDir + "' on port " + BoundPort +
                                        (SteamRelayActive ? " with Steam relay active" : ""));
                 return true;
@@ -200,6 +258,15 @@ namespace SailwindCoop.Runtime
                 LastError = e.Message;
                 Plugin.Logger?.LogError("[EmbeddedHost] Failed to start: " + e);
                 CleanupPartiallyStarted();
+                if (replacement != null)
+                {
+                    try { replacement.RollBack(prelocked); }
+                    catch (Exception rollbackError)
+                    {
+                        LastError += " Prior world retained in " + replacement.RecoveryDirectory + ".";
+                        Plugin.Logger?.LogError("[EmbeddedHost] Restore incomplete: " + rollbackError);
+                    }
+                }
                 return false;
             }
             finally
@@ -239,6 +306,26 @@ namespace SailwindCoop.Runtime
                 Tick(nowClockMs);
         }
 
+        internal bool ConnectLocalOwner(DedicatedClientSession localClient, string playerName,
+            string avatar, int coopSlot, bool preserveOwnScene)
+        {
+            WorldServerHost host = _host;
+            int port = BoundPort;
+            if (!IsRunning || localClient == null || port <= 0 ||
+                !host.HasEmbeddedOwner(_ownerPlayerId))
+            {
+                LastError = "The local embedded host is not ready.";
+                return false;
+            }
+
+            localClient.SkipDiskStageForLocalHost = preserveOwnScene;
+            localClient.IsLocalEmbeddedOwner = true;
+            // Keep the host credential on this one in-process path. Do not copy it
+            // to join targets, preferences, retry state or Steam/LAN advertisements.
+            return localClient.Connect(IPAddress.Loopback.ToString(), port, playerName, avatar, coopSlot,
+                host.Config.Passcode ?? "");
+        }
+
         public void FlushNetworkAndWriteCheckpoint(DedicatedClientSession localClient = null)
         {
             if (!IsRunning || _host == null)
@@ -276,11 +363,13 @@ namespace SailwindCoop.Runtime
             }
 
             Tick(_host.ClockMs);
-            if (_host.Database != null)
-                _host.Checkpoints?.WriteCheckpoint(_host.Database.CloneSnapshot(), _host.Receipts.Snapshot());
+            _host.WriteEmbeddedCheckpoint();
         }
 
         public string SyncWorldToSave(string targetSavePath = null, DedicatedClientSession localClient = null)
+            => SyncWorldToSaveCore(targetSavePath, localClient, shuttingDown: false);
+
+        private string SyncWorldToSaveCore(string targetSavePath, DedicatedClientSession localClient, bool shuttingDown)
         {
             if (!IsRunning || _host?.Database == null)
                 throw new InvalidOperationException("Embedded host is not running.");
@@ -294,9 +383,7 @@ namespace SailwindCoop.Runtime
             LiveSceneExportOverlay liveOverlay = localClient != null
                 ? LiveSceneSaveMerger.TryCaptureFromLiveScene()
                 : null;
-            WorldDatabase dbSnapshot;
-            lock (_host.WalTx.SyncRoot)
-                dbSnapshot = _host.Database.CloneSnapshot();
+            WorldDatabase dbSnapshot = _host.CaptureVanillaExportSnapshot(shuttingDown);
             LiveSceneSaveMerger.CountNonVanillaVessels(dbSnapshot, out int clonedVessels, out int storedVessels);
             LastSyncClonedVesselCount = clonedVessels;
             LastSyncStoredVesselCount = storedVessels;
@@ -345,7 +432,7 @@ namespace SailwindCoop.Runtime
             _syncedOnShutdown = true;
             try
             {
-                SyncWorldToSave(localClient: localClient);
+                SyncWorldToSaveCore(null, localClient, shuttingDown: true);
                 return true;
             }
             catch (Exception e)
@@ -442,7 +529,8 @@ namespace SailwindCoop.Runtime
 
         private void TryStartSteamHostRelay(ServerConfig cfg, bool steamFriendsOnly)
         {
-            IDatagramRelay relay = SteamLink.OpenHost(steamFriendsOnly, publishPresence: false);
+            IDatagramRelay relay = SteamLink.OpenHost(steamFriendsOnly, publishPresence: false,
+                rejectVerifiedAccount: _host.Identity.IsVerifiedSteamAccountBanned);
             if (relay == null)
             {
                 string err = SteamLink.Error;
@@ -521,26 +609,6 @@ namespace SailwindCoop.Runtime
             {
                 try { SteamLink.CloseRelay(); } catch { }
                 _steamHooksOwned = false;
-            }
-        }
-
-        private static void WipeWorldArtifactsLocked(string targetWorldDir, bool includeTemplate)
-        {
-            string genDir = Path.Combine(targetWorldDir, "generations");
-            string opDir = Path.Combine(targetWorldDir, "operations");
-            string curMan = Path.Combine(targetWorldDir, "current.manifest");
-            string prevMan = Path.Combine(targetWorldDir, "previous.manifest");
-            if (Directory.Exists(genDir)) Directory.Delete(genDir, recursive: true);
-            if (Directory.Exists(opDir)) Directory.Delete(opDir, recursive: true);
-            if (File.Exists(curMan)) File.Delete(curMan);
-            if (File.Exists(curMan + ".bak")) File.Delete(curMan + ".bak");
-            if (File.Exists(prevMan)) File.Delete(prevMan);
-            if (File.Exists(prevMan + ".bak")) File.Delete(prevMan + ".bak");
-            if (includeTemplate)
-            {
-                string tpl = Path.Combine(targetWorldDir, "template.save");
-                if (File.Exists(tpl)) File.Delete(tpl);
-                if (File.Exists(tpl + ".bak")) File.Delete(tpl + ".bak");
             }
         }
 
@@ -737,6 +805,20 @@ namespace SailwindCoop.Runtime
             return File.Exists(Path.Combine(worldDir, "template.save")) &&
                    (File.Exists(Path.Combine(worldDir, "current.manifest")) ||
                     File.Exists(Path.Combine(worldDir, "previous.manifest")));
+        }
+
+        internal static bool TryParseForcedExportSnapshot(byte[] bytes, out SaveContainer source)
+        {
+            try
+            {
+                source = WorldPackExporter.ReadTrustedLocalSave(bytes);
+                return true;
+            }
+            catch (Exception)
+            {
+                source = null;
+                return false;
+            }
         }
 
         private static bool TryFindCurrentVanillaSave(out string savePath)

@@ -154,6 +154,8 @@ namespace SailwindCoop.Sync
         public bool TemplateReady => _cachedTemplateBytes != null;
         public bool BootstrapReady { get; private set; }
         public JoinBootstrapData LastBootstrap { get; private set; }
+        private ulong _expectedWorldEpoch;
+        private string _expectedWorldId = "";
         public long AppliedBaselineTick { get; private set; }
         public string LastError { get; private set; } = "";
         public bool SkipDiskStage { get; set; }
@@ -306,6 +308,8 @@ namespace SailwindCoop.Sync
         {
             if (ack == null || send == null) return;
             _expectedTemplateSha = ack.TemplateSha256 ?? "";
+            _expectedWorldEpoch = ack.WorldEpoch;
+            _expectedWorldId = ack.WorldId ?? "";
             _bootstrapSessionId = ack.SessionId;
             _bootstrapChunks.Clear();
             _templateChunks.Clear();
@@ -468,6 +472,12 @@ namespace SailwindCoop.Sync
                 SendBootstrapFailure(send);
                 return false;
             }
+            if (_expectedWorldEpoch != 0UL && !MatchesDedicatedBootstrap(decoded, _expectedWorldId, _expectedWorldEpoch))
+            {
+                LastError = "Dedicated world changed during loading. Rejoin to load the latest world.";
+                SendBootstrapFailure(send);
+                return false;
+            }
             LastBootstrap = decoded;
 
             LastSynthesizedSaveBytes = null;
@@ -548,6 +558,11 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal static bool MatchesDedicatedBootstrap(JoinBootstrapData decoded, string worldId, ulong epoch)
+            => decoded != null && decoded.SchemaVersion == WorldDatabase.CurrentSchemaVersion &&
+               epoch != 0UL && decoded.WorldEpoch == epoch &&
+               string.Equals(decoded.WorldId, worldId, StringComparison.Ordinal);
+
         private void SendBootstrapFailure(Action<INetMessage, DeliveryMethod> send)
         {
             _bootstrapChunks.Clear();
@@ -571,6 +586,10 @@ namespace SailwindCoop.Sync
             Guid worldGuid = DeriveWorldGuid(bootstrap.WorldId);
             if (worldGuid != Guid.Empty)
                 container.modData[DiceJournal.SaveKey] = worldGuid.ToString("N");
+            Guid tradeWorld = TradeWorldIdentity.DeriveDedicated(bootstrap.WorldId, bootstrap.WorldEpoch);
+            container.modData.Remove(TradeWorldIdentity.SaveKey);
+            if (tradeWorld != Guid.Empty)
+                container.modData[TradeWorldIdentity.SaveKey] = tradeWorld.ToString("N");
 
             container.day = bootstrap.GameDay;
             container.time = bootstrap.TimeOfDay;
@@ -674,7 +693,7 @@ namespace SailwindCoop.Sync
                     item.LocalPos,
                     saveRot,
                     item.PrefabIndex,
-                    true,
+                    item.IsSold,
                     item.Nailed,
                     item.Health,
                     item.Amount,
@@ -683,7 +702,7 @@ namespace SailwindCoop.Sync
                     (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != player.PlayerId ||
                      item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId != player.CrewId) ? -1 : item.MissionIndex,
                     parentObj,
-                    0,
+                    item.DaysInStorage,
                     unchecked((int)item.ItemId));
                 if (item.ExtraValues != null && item.ExtraValues.Length >= 5)
                 {
@@ -791,6 +810,7 @@ namespace SailwindCoop.Sync
             {
                 WorldId = source.WorldId,
                 SchemaVersion = source.SchemaVersion,
+                WorldEpoch = source.WorldEpoch,
                 BaselineTick = source.BaselineTick,
                 GameDay = source.GameDay,
                 TimeOfDay = source.TimeOfDay,
@@ -1085,9 +1105,41 @@ namespace SailwindCoop.Sync
             JoinBootstrapData bootstrap,
             byte[] preservePersonalFromSaveBytes,
             LiveSceneExportOverlay liveOverlay)
+            => SynthesizeSaveBytesForExportFromDatabase(templateBytes, bootstrap, preservePersonalFromSaveBytes,
+                liveOverlay, null, null, false, null, null);
+
+        internal static byte[] SynthesizeSaveBytesForExportFromDatabase(
+            byte[] templateBytes,
+            JoinBootstrapData bootstrap,
+            byte[] preservePersonalFromSaveBytes,
+            LiveSceneExportOverlay liveOverlay,
+            Dictionary<string, string> importedModData,
+            CurrencyRatesDto authoritativeRates,
+            bool importedCurrencyRates,
+            IReadOnlyList<MissionEntry> crewJournal,
+            EconomyStateMsg market)
         {
             JoinBootstrapData filtered = bootstrap != null ? FilterBootstrapWithoutDynamicClones(bootstrap) : null;
             SaveContainer container = SynthesizeSaveContainer(templateBytes, filtered);
+            container.currencyRates = VanillaExportState.ExportCurrencyRates(authoritativeRates, importedCurrencyRates, container.currencyRates);
+            // The vanilla market snapshot changes throughout a session while the
+            // profile-side FX may still be the original import. Prefer current FX.
+            if (market != null && market.HasFx && market.FxDay >= (authoritativeRates?.FxDay ?? 0))
+                container.currencyRates = VanillaExportState.ExportCurrencyRates(
+                    new CurrencyRatesDto { Rates = market.Rates, FxDay = market.FxDay }, true, container.currencyRates);
+            if (importedModData != null)
+            {
+                foreach (var kv in importedModData)
+                {
+                    if (string.Equals(kv.Key, DiceJournal.SaveKey, StringComparison.Ordinal) ||
+                        string.Equals(kv.Key, TradeWorldIdentity.SaveKey, StringComparison.Ordinal) ||
+                        string.Equals(kv.Key, SaveTransferSync.LiveHostSessionModKey, StringComparison.Ordinal) ||
+                        kv.Key.StartsWith("SEboatSails.", StringComparison.Ordinal))
+                        continue;
+                    if (!container.modData.ContainsKey(kv.Key)) container.modData[kv.Key] = kv.Value;
+                }
+            }
+
             SaveContainer diskFallback = null;
             if (preservePersonalFromSaveBytes != null && preservePersonalFromSaveBytes.Length > 0)
             {
@@ -1099,9 +1151,131 @@ namespace SailwindCoop.Sync
                 catch { }
             }
             LiveSceneSaveMerger.ApplyOverlay(container, liveOverlay, diskFallback);
+            ApplyVanillaMarketExport(container, market);
+            // The server crew journal represents this player. A current in-game
+            // capture takes precedence; an old empty checkpoint does not erase
+            // the owner's existing disk journal.
+            if (crewJournal != null && liveOverlay?.SavedMissions == null)
+            {
+                var missions = new SaveMissionData[5];
+                foreach (MissionEntry m in crewJournal)
+                {
+                    if (m.MissionIndex >= missions.Length || m.PostalKind != 0) continue;
+                    missions[m.MissionIndex] = new SaveMissionData(m.MissionIndex, m.OriginPort, m.DestinationPort,
+                        m.GoodPrefabIndex, m.GoodCount, m.TotalPrice, m.InsuranceLevel, m.Distance,
+                        m.DeliveredGoods, m.DueDay);
+                }
+                container.savedMissions = missions;
+            }
+            // Old standalone checkpoints can still carry the original save as a
+            // template. Never reactivate its previous live-host identity on export.
+            container.modData?.Remove(SaveTransferSync.LiveHostSessionModKey);
             EnsureLoadSafeFields(container);
             StripDynamicClonesFromSaveContainer(container);
+            TryRestoreVanillaBoatAttachments(container, filtered);
             return SerializeContainer(container);
+        }
+
+        private static void TryRestoreVanillaBoatAttachments(SaveContainer container, JoinBootstrapData bootstrap)
+        {
+            if (bootstrap?.Vessels == null || bootstrap.Vessels.Count == 0 || container.savedObjects == null) return;
+            try { RestoreVanillaBoatAttachmentsInScene(container, bootstrap); }
+            catch (Exception ex)
+            {
+                Plugin.Logger?.LogWarning("[SaveExport] Native anchor/mooring registry unavailable: " + ex.GetType().Name);
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        private static void RestoreVanillaBoatAttachmentsInScene(SaveContainer container, JoinBootstrapData bootstrap)
+        {
+            // Add only scene records whose native Unity components tell us
+            // which exact boat and rope they belong to. Do not invent IDs
+            // for a dry/headless export without the native scene registry.
+            if (SaveLoadManager.instance == null) return;
+            SaveableObject[] registry = SaveLoadManager.instance.GetCurrentObjects();
+            if (registry == null) return;
+            Vector3 worldOffset = FloatingOriginManager.instance != null
+                ? FloatingOriginManager.instance.outCurrentOffset : Vector3.zero;
+            foreach (VesselRecord vessel in bootstrap.Vessels)
+            {
+                if (vessel == null || vessel.IsStored || vessel.BoatIndex >= BoatClonePolicy.FirstClonedSceneIndex)
+                    continue;
+                int scene = vessel.PrefabIndex > 0 ? vessel.PrefabIndex : vessel.BoatIndex;
+                if (scene <= 0 || scene >= registry.Length || !HasVanillaHullRecord(container, scene)) continue;
+                SaveableObject hull = registry[scene];
+                if (hull == null || hull.sceneIndex != scene || hull.customization == null) continue;
+                BoatMooringRopes gear = hull.GetComponentInChildren<BoatMooringRopes>(true);
+                if (gear == null) gear = hull.GetComponentInParent<BoatMooringRopes>();
+                if (gear == null) continue;
+                if (vessel.AnchorSet && gear.anchor != null)
+                {
+                    for (int child = scene + 1; child <= scene + 10 && child < registry.Length; child++)
+                    {
+                        SaveableObject candidate = registry[child];
+                        if (candidate == null || candidate.sceneIndex != child || candidate.anchor != gear.anchor)
+                            continue;
+                        if (TryAddVanillaBoatAttachment(container, vessel, scene, child,
+                            candidate.transform.position - worldOffset, candidate.transform.rotation, true))
+                            break;
+                    }
+                }
+
+                if (gear.ropes == null || vessel.Moorings == null) continue;
+                foreach (MooringLinkDto link in vessel.Moorings)
+                {
+                    if (link == null || !link.IsActive || link.IsVesselTarget || link.MooringIndex >= gear.ropes.Length) continue;
+                    PickupableBoatMooringRope rope = gear.ropes[link.MooringIndex];
+                    if (rope == null) continue;
+                    SaveableObject component = rope.GetComponent<SaveableObject>();
+                    if (component == null || component.sceneIndex <= scene || component.sceneIndex >= registry.Length ||
+                        registry[component.sceneIndex] != component) continue;
+                    TryAddVanillaBoatAttachment(container, vessel, scene, component.sceneIndex,
+                        link.TargetRealPos, component.transform.rotation, false);
+                }
+            }
+        }
+
+        private static bool HasVanillaHullRecord(SaveContainer container, int scene)
+        {
+            foreach (SaveObjectData entry in container.savedObjects)
+                if (entry != null && entry.sceneIndex == scene && entry.extraSetting)
+                    return true;
+            return false;
+        }
+
+        internal static bool TryAddVanillaBoatAttachment(SaveContainer container, VesselRecord vessel,
+            int hullScene, int attachmentScene, Vector3 realPosition, Quaternion rotation, bool anchor)
+        {
+            if (attachmentScene <= hullScene || attachmentScene > hullScene + 10 ||
+                attachmentScene >= BoatClonePolicy.FirstClonedSceneIndex ||
+                WorldPortCatalog.IsHouseSceneIndex((ushort)attachmentScene) ||
+                !((realPosition - vessel.RealPos).sqrMagnitude <= 120f * 120f))
+                return false;
+            float length = anchor ? vessel.AnchorLength : 0f;
+            if (anchor && (!vessel.AnchorSet || !(length > 0.001f && length <= 1.05f))) return false;
+            foreach (SaveObjectData entry in container.savedObjects)
+                if (entry != null && entry.sceneIndex == attachmentScene)
+                    return false;
+            container.savedObjects.Add(new SaveObjectData(realPosition, rotation, Quaternion.identity,
+                attachmentScene, true, length, 0f, 0f, null, null, null));
+            return true;
+        }
+
+        private static void ApplyVanillaMarketExport(SaveContainer container, EconomyStateMsg market)
+        {
+            if (market?.Ports == null || container.marketsSupply == null) return;
+            var supply = (float[][])container.marketsSupply.Clone();
+            foreach (MarketPort port in market.Ports)
+            {
+                int index = port.Port;
+                // Preserve template/live rows whose vanilla table shape cannot
+                // be matched, rather than inventing ports or loading mod values.
+                if (index < 0 || index >= supply.Length || port.Supply == null || supply[index] == null ||
+                    supply[index].Length != port.Supply.Length) continue;
+                supply[index] = (float[])port.Supply.Clone();
+            }
+            container.marketsSupply = supply;
         }
 
         private static byte[] SerializeContainer(SaveContainer container)
@@ -1776,6 +1950,8 @@ namespace SailwindCoop.Sync
             _templateChunks.Clear();
             _bootstrapChunks.Clear();
             _expectedTemplateSha = "";
+            _expectedWorldEpoch = 0UL;
+            _expectedWorldId = "";
             _bootstrapSessionId = 0UL;
             _bootstrapBaselineTick = 0L;
             _cachedTemplateBytes = null;

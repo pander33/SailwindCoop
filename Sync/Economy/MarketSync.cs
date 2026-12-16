@@ -574,7 +574,7 @@ namespace SailwindCoop.Sync
                 }
                 for (int i = 0; i < _pendingRates.Length && i < p.Value.Rates.Length; i++) _pendingRates[i] += p.Value.Rates[i];
             }
-            foreach (var trade in CoopProfile.CargoTrades.Pending)
+            foreach (var trade in ItemSync.Instance?.PendingCargoTradeBatches ?? Array.Empty<TradePurchaseMsg>())
             {
                 if (ItemSync.Instance?.OverlayCargoTrade(trade) != true) continue;
                 foreach (var effect in trade.Market)

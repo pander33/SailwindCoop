@@ -261,7 +261,8 @@ namespace SailwindCoop.Sync
                     _simulatedBoats.Add(boatIdx);
                     nextSimulated.Add(boatIdx);
                     bool wasPreviouslySimulated = prevSimulated != null && prevSimulated.Contains(boatIdx);
-                    if (msg.Reason != BubbleAssignReason.Spawn && _slavedBoats.Contains(boatIdx))
+                    if (msg.Reason != BubbleAssignReason.Spawn &&
+                        (_slavedBoats.Contains(boatIdx) || _pendingHandoverReleaseAt.ContainsKey(boatIdx)))
                     {
                         // Wait for VesselHandoverSnapshot + BoatLocalItems unpack before dropping slave hold.
                         if (!_pendingHandoverReleaseAt.ContainsKey(boatIdx))
@@ -425,7 +426,7 @@ namespace SailwindCoop.Sync
                 List<ushort> releaseNow = null;
                 foreach (var kv in _pendingHandoverReleaseAt)
                 {
-                    if (now - kv.Value >= 3.5f)
+                    if (now - kv.Value >= 3.5f && !ShipyardSync.Suspended(kv.Key))
                         (releaseNow ?? (releaseNow = new List<ushort>())).Add(kv.Key);
                 }
                 if (releaseNow != null)
@@ -478,9 +479,20 @@ namespace SailwindCoop.Sync
         public bool IsPendingColdWakeup(ushort boatIndex)
             => _pendingColdWakeupDeadlines.ContainsKey(boatIndex) || _freshColdWakeupBoats.Contains(boatIndex);
 
+        internal void NotifyHandoverSnapshot(ushort boatIndex)
+        {
+            // Start the fallback grace period from the accepted snapshot, not an earlier
+            // assignment: a server-synthesized snapshot can arrive well after assignment.
+            if (_pendingHandoverReleaseAt.ContainsKey(boatIndex))
+                _pendingHandoverReleaseAt[boatIndex] = SafeUnscaledTime();
+        }
+
+        internal void NotifyHandoverCommitted(ushort boatIndex)
+            => _pendingHandoverReleaseAt.Remove(boatIndex);
+
         internal void NotifyHandoverPromoted(ushort boatIndex)
         {
-            _pendingHandoverReleaseAt.Remove(boatIndex);
+            NotifyHandoverCommitted(boatIndex);
             _pendingColdWakeupDeadlines.Remove(boatIndex);
             _freshColdWakeupBoats.Remove(boatIndex);
         }

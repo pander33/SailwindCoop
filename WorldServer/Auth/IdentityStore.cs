@@ -456,6 +456,18 @@ namespace SailwindCoop.WorldServer
         }
     }
 
+    /// <summary>
+    /// Trusted server composition only. Resolve evidence already obtained using an
+    /// authenticated Steam provider and secure channel; the resolver must validate
+    /// the provider, App ID, expiry, and this join's binding hash before returning an
+    /// account. No packet-supplied SteamID or passcode reaches this interface.
+    /// Must be bounded and non-blocking on the world thread.
+    /// </summary>
+    internal interface IVerifiedSteamAccountResolver
+    {
+        bool TryResolveAccount(byte[] evidence, byte[] helloBindingHash, out ulong verifiedSteamId64);
+    }
+
     public sealed class IdentityStore
     {
         private readonly HashSet<string> _whitelist;
@@ -463,15 +475,21 @@ namespace SailwindCoop.WorldServer
         private readonly HashSet<string> _admins;
         private readonly string _passcode;
         private readonly string _adminToken;
+        private readonly bool _requireVerifiedSteamIdentity;
+        private readonly IVerifiedSteamAccountResolver _steamResolver;
         private readonly Dictionary<Guid, string> _steamBindings = new Dictionary<Guid, string>();
 
-        public IdentityStore(ServerConfig config)
+        public IdentityStore(ServerConfig config) : this(config, steamResolver: null) { }
+
+        internal IdentityStore(ServerConfig config, IVerifiedSteamAccountResolver steamResolver)
         {
             _whitelist = BuildNormalizedSet(config?.WhitelistIds);
             _blacklist = BuildNormalizedSet(config?.BlacklistIds);
             _admins = BuildNormalizedSet(config?.AdminIds);
             _passcode = config?.Passcode ?? "";
             _adminToken = config?.AdminToken ?? "";
+            _requireVerifiedSteamIdentity = config?.RequireVerifiedSteamIdentity == true;
+            _steamResolver = steamResolver;
         }
 
         private static HashSet<string> BuildNormalizedSet(List<string> rawList)
@@ -694,10 +712,49 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        /// <summary>Consult configured SteamID64 entries only for an account supplied by
+        /// a trusted Steam transport callback. Game handshakes do not carry a verified Steam identity.</summary>
+        internal bool IsVerifiedSteamAccountBanned(ulong verifiedSteamId64)
+            => verifiedSteamId64 != 0UL &&
+               _blacklist.Contains(verifiedSteamId64.ToString(CultureInfo.InvariantCulture));
+
+        /// <summary>For trusted in-process integrations that already verified an account.
+        /// Not for raw values from a game packet. An established binding is not reassigned.</summary>
         public void BindSteamId(Guid playerId, string steamId64)
         {
-            if (!string.IsNullOrWhiteSpace(steamId64))
-                _steamBindings[playerId] = steamId64.Trim();
+            if (playerId != Guid.Empty &&
+                ulong.TryParse(steamId64?.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out ulong verifiedSteamId64))
+                TryBindVerifiedSteamAccount(playerId, verifiedSteamId64);
+        }
+
+        private bool TryBindVerifiedSteamAccount(Guid playerId, ulong verifiedSteamId64)
+        {
+            if (playerId == Guid.Empty || verifiedSteamId64 == 0UL) return false;
+            string canonical = verifiedSteamId64.ToString(CultureInfo.InvariantCulture);
+            if (_steamBindings.TryGetValue(playerId, out string previous))
+                return string.Equals(previous, canonical, StringComparison.Ordinal);
+            _steamBindings.Add(playerId, canonical);
+            return true;
+        }
+
+        private bool TryResolveVerifiedSteamAccount(byte[] evidence, byte[] helloBindingHash, out ulong verifiedSteamId64)
+        {
+            verifiedSteamId64 = 0UL;
+            if (_steamResolver == null || evidence == null || evidence.Length == 0 ||
+                evidence.Length > HelloExtMsg.MaxSteamTicketBytes)
+                return false;
+
+            try
+            {
+                return _steamResolver.TryResolveAccount(evidence, helloBindingHash, out verifiedSteamId64) &&
+                       verifiedSteamId64 != 0UL;
+            }
+            catch
+            {
+                // A provider exception may contain evidence or other credentials.
+                verifiedSteamId64 = 0UL;
+                return false;
+            }
         }
 
         public bool AuthorizeJoin(
@@ -744,9 +801,7 @@ namespace SailwindCoop.WorldServer
 
             if (!string.IsNullOrEmpty(_passcode))
             {
-                string supplied = hello.SteamTicketOpt != null && hello.SteamTicketOpt.Length > 0
-                    ? Encoding.UTF8.GetString(hello.SteamTicketOpt)
-                    : "";
+                string supplied = hello.Passcode ?? "";
                 if (!FixedTimeEqualsUtf8(supplied, _passcode))
                 {
                     rejectReason = RejectReason.SessionLocked;
@@ -790,6 +845,30 @@ namespace SailwindCoop.WorldServer
                 rejectReason = RejectReason.SessionLocked;
                 detail = "Player is not on the server allowlist.";
                 return false;
+            }
+
+            if (_requireVerifiedSteamIdentity || (hello.SteamTicketOpt?.Length ?? 0) != 0)
+            {
+                if (!TryResolveVerifiedSteamAccount(hello.SteamTicketOpt, msgHash, out ulong verifiedSteamId64))
+                {
+                    rejectReason = RejectReason.SessionLocked;
+                    detail = "Steam account verification failed.";
+                    return false;
+                }
+
+                if (IsVerifiedSteamAccountBanned(verifiedSteamId64))
+                {
+                    rejectReason = RejectReason.SessionLocked;
+                    detail = "Player is banned from this server.";
+                    return false;
+                }
+
+                if (!TryBindVerifiedSteamAccount(playerId, verifiedSteamId64))
+                {
+                    rejectReason = RejectReason.SessionLocked;
+                    detail = "A different Steam account is already linked to this player identity.";
+                    return false;
+                }
             }
 
             return true;

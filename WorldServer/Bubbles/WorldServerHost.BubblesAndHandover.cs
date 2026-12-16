@@ -149,6 +149,9 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (bubbleVesselIds.Count != 0 && !IsPaused)
+                session.LeaderLink.RecordCheckpoint(cp.BubbleId, cp.BubbleEpoch, logicNowMs);
+
             for (int i = 0; i < cp.SettledItems.Length; i++)
             {
                 SettledItemPoseDto si = cp.SettledItems[i];
@@ -364,6 +367,12 @@ namespace SailwindCoop.WorldServer
             {
                 if (s.Stage != PeerJoinStage.Playing && s.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
                 Guid crewId = Database.Players.TryGetValue(s.PlayerId, out PlayerRecord pr) ? pr.CrewId : Guid.Empty;
+                s.LeaderLink.ReadTransport(nowMs, s.PingMs, out float p95, out s.JitterMs, out s.LossRate);
+                bool expectsCheckpoint = s.Stage == PeerJoinStage.Playing &&
+                    Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out ActiveBubble active) &&
+                    active.LeaderNetId == s.NetId && active.SimulatedBoatIndices.Count > 0;
+                s.DegradedHost = s.LeaderLink.IsDegraded(nowMs, IsPaused, expectsCheckpoint,
+                    s.Routing.BubbleId, s.Routing.BubbleEpoch);
                 playerInputs.Add(new ClusterPlayerInput
                 {
                     NetId = s.NetId,
@@ -372,7 +381,7 @@ namespace SailwindCoop.WorldServer
                     RealPos = s.Routing.RealPos,
                     RealVel = default(Vector3),
                     AboardBoatIndex = s.AboardBoatIndex,
-                    RttP95Ms = s.PingMs,
+                    RttP95Ms = p95,
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing,

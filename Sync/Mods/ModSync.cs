@@ -81,10 +81,12 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
         private bool _downloadAllowed;
         private string _installedNames = "";
+#endif
         private bool _dedicatedClientActive;
         private string _dedicatedHostLabel = "";
         private Func<bool> _dedicatedIsConnected;
         private Action<ModSyncResultMsg> _dedicatedSendResult;
+#if !THUNDERSTORE
         private Action<ModFileRequestMsg> _dedicatedSendFileRequest;
 #endif
         private List<ModDiff> _diffs = new List<ModDiff>();
@@ -109,15 +111,14 @@ namespace SailwindCoop.Sync
         private bool KeepsPhase => _phase == Phase.RestartRequired;
         private bool AwaitingAnswer => _phase == Phase.Deciding || _phase == Phase.Downloading || _phase == Phase.Failed;
         private bool CanAnswer => _phase == Phase.Deciding || _phase == Phase.Failed;
-        private string ActiveHostLabel => _dedicatedClientActive && !string.IsNullOrEmpty(_dedicatedHostLabel)
-            ? _dedicatedHostLabel
-            : (_net.HostLabel ?? "");
 #else
         private bool KeepsPhase => false;
         private bool AwaitingAnswer => _phase == Phase.Deciding;
         private bool CanAnswer => _phase == Phase.Deciding;
-        private string ActiveHostLabel => _net.HostLabel ?? "";
 #endif
+        private string ActiveHostLabel => _dedicatedClientActive && !string.IsNullOrEmpty(_dedicatedHostLabel)
+            ? _dedicatedHostLabel
+            : (_net.HostLabel ?? "");
 
         public ModSync(CoopNet net) { _net = net; }
 
@@ -168,12 +169,8 @@ namespace SailwindCoop.Sync
             DropUploads();
             DropDownload();
             InvalidateDownloadPlanCache();
-            _dedicatedClientActive = false;
-            _dedicatedHostLabel = "";
-            _dedicatedIsConnected = null;
-            _dedicatedSendResult = null;
-            _dedicatedSendFileRequest = null;
 #endif
+            ClearDedicatedContext();
             _awaiting.Clear();
             _hostMods = new ModEntry[0];
             _hostSettings = new ModSetting[0];
@@ -278,20 +275,15 @@ namespace SailwindCoop.Sync
 
             if (AwaitingAnswer)
             {
-                bool linkAlive =
-#if !THUNDERSTORE
-                    _dedicatedClientActive
+                bool linkAlive = _dedicatedClientActive
                         ? (_dedicatedIsConnected != null && _dedicatedIsConnected())
                         : (_net.Role == Role.Client && _net.State == LinkState.Connected);
-#else
-                    _net.Role == Role.Client && _net.State == LinkState.Connected;
-#endif
                 if (!linkAlive)
                 {
 #if !THUNDERSTORE
                     DropDownload();
-                    _dedicatedClientActive = false;
 #endif
+                    ClearDedicatedContext();
                     _phase = Phase.Idle;
                     _message = "The connection ended before the mod check finished.";
                 }
@@ -303,17 +295,22 @@ namespace SailwindCoop.Sync
 
         // Client
 
-        /// <summary>Client: the host's mod list arrived. Answers at once when nothing differs.</summary>
-        public void OnManifest(ModManifestMsg msg)
+        private void ClearDedicatedContext()
         {
-            if (_net.Role != Role.Client) return;
-#if !THUNDERSTORE
             _dedicatedClientActive = false;
             _dedicatedHostLabel = "";
             _dedicatedIsConnected = null;
             _dedicatedSendResult = null;
+#if !THUNDERSTORE
             _dedicatedSendFileRequest = null;
 #endif
+        }
+
+        /// <summary>Client: the host's mod list arrived. Answers at once when nothing differs.</summary>
+        public void OnManifest(ModManifestMsg msg)
+        {
+            if (_net.Role != Role.Client) return;
+            ClearDedicatedContext();
             _simulationChecked = false;
             _clientSimulationProblem = null;
             _remoteSettings = msg.Settings;
@@ -397,23 +394,27 @@ namespace SailwindCoop.Sync
             }
         }
 
-#if !THUNDERSTORE
         /// <summary>
-        /// Dedicated / Embedded WorldServer client mod check &amp; auto-download (Full edition).
-        /// Server authority has already validated required capabilities and ModApi schemas.
+        /// Dedicated and embedded clients compare metadata before the final admission check.
+        /// Required mismatches reported by the server never offer the optional join action.
         /// </summary>
         public void OnDedicatedManifest(
             ModManifestMsg msg,
             string fallbackHostLabel,
             Func<bool> isConnected,
-            Action<ModSyncResultMsg> sendResult,
-            Action<ModFileRequestMsg> sendFileRequest)
+            Action<ModSyncResultMsg> sendResult
+#if !THUNDERSTORE
+            , Action<ModFileRequestMsg> sendFileRequest
+#endif
+        )
         {
             if (msg == null) return;
             _dedicatedClientActive = true;
             _dedicatedIsConnected = isConnected;
             _dedicatedSendResult = sendResult;
+#if !THUNDERSTORE
             _dedicatedSendFileRequest = sendFileRequest;
+#endif
 
             string serverName = ModCatalog.SettingValue(
                 msg.Settings,
@@ -457,6 +458,7 @@ namespace SailwindCoop.Sync
                     mods.Add(entry);
                     rawIndices.Add(i);
                 }
+#if !THUNDERSTORE
                 DropDownload();
                 _downloadAllowed = msg.FilesOffered;
                 foreach (ModEntry entry in mods)
@@ -467,12 +469,15 @@ namespace SailwindCoop.Sync
                                              "' has an invalid " + problem + "; it cannot be downloaded");
                     entry.Complete = false;
                 }
+#endif
 
                 List<LoadedPlugin> local = LoadedPlugins();
                 _diffs = ModCatalog.Compare(mods, PluginsRoot, local);
                 for (int i = 0; i < _diffs.Count; i++)
                     _diffs[i].Index = rawIndices[_diffs[i].Index];
+#if !THUNDERSTORE
                 InvalidateDownloadPlanCache();
+#endif
                 _localOnly = ModCatalog.LocalOnly(mods, local, excludedSet);
                 _settingDiffs = ModCatalog.CompareSettings(_remoteSettings, ReadSettings("Client"));
                 _simulationChecked = true;
@@ -490,7 +495,7 @@ namespace SailwindCoop.Sync
                     AppendSettings(text);
                     _message = text.ToString();
                     SendResult(ModSyncDecision.Proceed);
-                    _dedicatedClientActive = false;
+                    ClearDedicatedContext();
                     return;
                 }
 
@@ -513,10 +518,9 @@ namespace SailwindCoop.Sync
                 _localOnly = new List<string>();
                 _settingDiffs = new List<ModSettingDiff>();
                 SendResult(ModSyncDecision.Proceed);
-                _dedicatedClientActive = false;
+                ClearDedicatedContext();
             }
         }
-#endif
 
         internal string WorldSettingsProblem(bool scrambled, bool shuffled)
         {
@@ -553,9 +557,7 @@ namespace SailwindCoop.Sync
             AppendSettings(text);
             _message = text.ToString();
             SendResult(ModSyncDecision.Proceed);
-#if !THUNDERSTORE
-            _dedicatedClientActive = false;
-#endif
+            ClearDedicatedContext();
         }
 
         /// <summary>Menu: do not join.</summary>
@@ -568,9 +570,7 @@ namespace SailwindCoop.Sync
             _phase = Phase.Idle;
             _message = "";
             SendResult(ModSyncDecision.Abort);
-#if !THUNDERSTORE
-            _dedicatedClientActive = false;
-#endif
+            ClearDedicatedContext();
             ClientLeave?.Invoke("mods-cancelled");
         }
 
@@ -587,13 +587,11 @@ namespace SailwindCoop.Sync
                     Features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion),
                     ClientModApis = ModApiRuntime.BuildHandshakeRecords(),
                 };
-#if !THUNDERSTORE
                 if (_dedicatedClientActive)
                 {
                     _dedicatedSendResult?.Invoke(resultMsg);
                     return;
                 }
-#endif
                 _net.Broadcast(resultMsg, DeliveryMethod.ReliableOrdered);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[Mods] role=Client answer not sent: " + e.Message); }
@@ -844,7 +842,6 @@ namespace SailwindCoop.Sync
             return flat.Length <= maxWidth ? flat : (flat.Substring(0, maxWidth - 3) + "...");
         }
 
-#if !THUNDERSTORE
         private static bool IsOptionalExcludedEntry(ModEntry entry, HashSet<string> excludedSet, string serverProblem)
         {
             if (entry.Plugins == null || entry.Plugins.Length == 0)
@@ -864,7 +861,6 @@ namespace SailwindCoop.Sync
             }
             return true;
         }
-#endif
 
         internal static bool IsEmbeddedHostRequiredSimulationGuid(string guid)
         {

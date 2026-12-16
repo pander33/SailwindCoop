@@ -16,12 +16,12 @@ namespace SailwindCoop.Sync
         public bool Frozen { get; private set; }
         internal WorldPauseReason Reasons { get; private set; }
         internal bool HasState { get; private set; }
-        private uint _revision;
+        internal uint Revision { get; private set; }
 
         internal void OnState(PauseStateMsg msg)
         {
-            if (HasState && msg.Revision < _revision) return;
-            _revision = msg.Revision;
+            if (HasState && msg.Revision < Revision) return;
+            Revision = msg.Revision;
             Reasons = msg.Reasons;
             HasState = true;
         }
@@ -41,7 +41,7 @@ namespace SailwindCoop.Sync
         {
             Frozen = HasState = false;
             Reasons = WorldPauseReason.None;
-            _revision = 0;
+            Revision = 0;
             UpdateControl();
         }
 

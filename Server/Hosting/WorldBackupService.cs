@@ -1,0 +1,186 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.IO.Compression;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
+using System.Threading.Tasks;
+using SailwindCoop.WorldServer;
+
+namespace SailwindCoop.Server
+{
+    // Called only on the host loop. The worker borrows no mutable host state:
+    // handles pin one published checkpoint even if generation pruning runs later.
+    internal sealed class WorldBackupService : IDisposable
+    {
+        private readonly WorldServerHost _host;
+        private readonly Action<string> _info;
+        private readonly Action<string> _error;
+        private readonly long _intervalMs;
+        private long _nextMs;
+        private Task _worker = Task.CompletedTask;
+
+        internal WorldBackupService(WorldServerHost host, Action<string> info, Action<string> error)
+        {
+            _host = host;
+            _info = info;
+            _error = error;
+            _intervalMs = Math.Max(0, host.Config.BackupIntervalMinutes) * 60000L;
+            _nextMs = _intervalMs;
+        }
+
+        internal void Tick(long elapsedMs)
+        {
+            if (_intervalMs == 0 || elapsedMs < _nextMs || !_worker.IsCompleted) return;
+            _nextMs = elapsedMs + _intervalMs;
+            Request();
+        }
+
+        internal void Request()
+        {
+            if (!_worker.IsCompleted)
+            {
+                _info("Backup already in progress.");
+                return;
+            }
+
+            var inputs = new List<(string Name, Stream Source, string Hash)>();
+            try
+            {
+                string world = _host.Storage.WorldDirectory;
+                string dir = Path.Combine(world, "backups");
+                Directory.CreateDirectory(dir);
+                RequireRegular(dir);
+                long before = _host.Checkpoints.CurrentGeneration;
+                _host.ExecuteAdminCommand("save");
+                long generation = _host.Checkpoints.CurrentGeneration;
+                if (generation <= before) throw new IOException("No fresh checkpoint.");
+
+                string pointer = Path.Combine(world, "current.manifest");
+                RequireRegular(pointer);
+                byte[] bytes = File.ReadAllBytes(pointer);
+                var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(bytes));
+                if (manifest.Generation != generation || manifest.WorldId != _host.Database.WorldId)
+                    throw new InvalidDataException("Checkpoint changed during backup.");
+                string prefix = "generations/" + generation.ToString("D6", CultureInfo.InvariantCulture) + "/";
+                RequireRegular(Path.Combine(world, "generations"));
+                RequireRegular(Path.Combine(world, prefix.TrimEnd('/')));
+                RequireRegular(Path.Combine(world, prefix + "sidecars"));
+
+                void Capture(string name, string hash)
+                {
+                    string file = Path.Combine(world, name);
+                    RequireRegular(file);
+                    var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+                    inputs.Add((name, stream, hash));
+                }
+
+                string pointerHash = Convert.ToHexString(SHA256.HashData(bytes));
+                inputs.Add(("current.manifest", new MemoryStream(bytes, false), pointerHash));
+                inputs.Add((prefix + "manifest.json", new MemoryStream(bytes, false), pointerHash));
+                Capture("template.save", manifest.TemplateSha256);
+                Capture(prefix + "world-state.bin", manifest.WorldStateSha256);
+                Capture(prefix + "profiles.bin", manifest.ProfilesSha256);
+                Capture(prefix + "markets.bin", manifest.MarketsSha256);
+                Capture(prefix + "sidecars/sidecars.pack", manifest.SidecarsSha256);
+
+                int keep = Math.Max(1, _host.Config.BackupKeepCount);
+                string owner = "SailwindCoop.Server:backup:v1:" +
+                    Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(manifest.WorldId))) + ":";
+                string stamp = DateTime.UtcNow.ToString("yyyyMMdd-HHmm", CultureInfo.InvariantCulture);
+                string name = "world-" + stamp + ".zip";
+                if (File.Exists(Path.Combine(dir, name)))
+                    name = "world-" + stamp + "-" + generation.ToString(CultureInfo.InvariantCulture) + ".zip";
+                _info("Backing up checkpoint " + generation + " to " + name);
+                _worker = Task.Run(() =>
+                {
+                    try
+                    {
+                        Publish(dir, name, owner, inputs);
+                        _info("Backup complete: " + name);
+                        try { Rotate(dir, name, owner, keep); }
+                        catch (Exception ex) { _error("Backup rotation failed: " + ex.Message); }
+                    }
+                    catch (Exception ex) { _error("Backup failed: " + ex.Message); }
+                    finally { foreach (var input in inputs) input.Source.Dispose(); }
+                });
+            }
+            catch (Exception ex)
+            {
+                foreach (var input in inputs) input.Source.Dispose();
+                _error("Backup failed: " + ex.Message);
+            }
+        }
+
+        private static void RequireRegular(string path)
+        {
+            if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new IOException("Backup paths cannot be links.");
+        }
+
+        private static void Publish(string dir, string name, string owner,
+            List<(string Name, Stream Source, string Hash)> inputs)
+        {
+            RequireRegular(dir);
+            string temp = Path.Combine(dir, "." + Guid.NewGuid().ToString("N") + ".tmp");
+            bool created = false;
+            try
+            {
+                using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None))
+                {
+                    created = true;
+                    using (var archive = new ZipArchive(file, ZipArchiveMode.Create, leaveOpen: true))
+                    {
+                        archive.Comment = owner + name;
+                        foreach (var input in inputs)
+                        {
+                            using var output = archive.CreateEntry(input.Name, CompressionLevel.Fastest).Open();
+                            input.Source.CopyTo(output);
+                        }
+                    }
+                    file.Flush(true);
+                    file.Position = 0;
+                    using var check = new ZipArchive(file, ZipArchiveMode.Read, leaveOpen: true);
+                    foreach (var input in inputs)
+                    {
+                        using var data = check.GetEntry(input.Name).Open();
+                        string hash = Convert.ToHexString(SHA256.HashData(data));
+                        if (!hash.Equals(input.Hash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidDataException("Backup checksum mismatch: " + input.Name);
+                    }
+                }
+                File.Move(temp, Path.Combine(dir, name)); // same directory, never overwrite
+                created = false;
+            }
+            finally
+            {
+                if (created) File.Delete(temp);
+            }
+        }
+
+        private static void Rotate(string dir, string newest, string owner, int keep)
+        {
+            RequireRegular(dir);
+            int retained = 1; // Never prune the archive just published, even after clock rollback.
+            foreach (var file in new DirectoryInfo(dir).EnumerateFiles("world-*.zip")
+                .Where(f => f.Name != newest && (f.Attributes & FileAttributes.ReparsePoint) == 0)
+                .OrderByDescending(f => f.LastWriteTimeUtc).ThenByDescending(f => f.Name, StringComparer.Ordinal))
+            {
+                // A filename alone is not evidence that this server owns an archive.
+                try
+                {
+                    using var archive = ZipFile.OpenRead(file.FullName);
+                    if (archive.Comment != owner + file.Name || archive.GetEntry("current.manifest") == null)
+                        continue;
+                }
+                catch (InvalidDataException) { continue; }
+                catch (IOException) { continue; }
+                if (++retained > keep) file.Delete();
+            }
+        }
+
+        public void Dispose() => _worker.GetAwaiter().GetResult();
+    }
+}

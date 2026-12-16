@@ -138,7 +138,8 @@ namespace SailwindCoop.WorldServer
             long nowUtcMs,
             out bool createdNewVessel,
             out VesselRecord affectedVessel,
-            bool preserveExistingWorldSpawn = false)
+            bool preserveExistingWorldSpawn = false,
+            bool claimPrivateImport = false)
         {
             createdNewVessel = false;
             affectedVessel = null;
@@ -211,7 +212,7 @@ namespace SailwindCoop.WorldServer
                         for (int i = 0; i < 4; i++)
                             if (_db.ImportedPlayerCurrency[i] != 0) { hasImportedValues = true; break; }
                     }
-                    if (!hasImportedValues && _db.ImportedPlayerReputation != null)
+                    if (!hasImportedValues && !VanillaOwnerImport.HasPending(_db) && _db.ImportedPlayerReputation != null)
                     {
                         for (int i = 0; i < 4; i++)
                             if (_db.ImportedPlayerReputation[i] != 0) { hasImportedValues = true; break; }
@@ -228,7 +229,8 @@ namespace SailwindCoop.WorldServer
                             for (int i = 0; i < 4; i++)
                             {
                                 chosenCurrency[i] = _db.ImportedPlayerCurrency != null ? _db.ImportedPlayerCurrency[i] : 0;
-                                starterRep[i] = _db.ImportedPlayerReputation != null ? _db.ImportedPlayerReputation[i] : 0;
+                                starterRep[i] = !VanillaOwnerImport.HasPending(_db) && _db.ImportedPlayerReputation != null
+                                    ? _db.ImportedPlayerReputation[i] : 0;
                             }
                         }
                         markImportedClaimed = true;
@@ -420,13 +422,14 @@ namespace SailwindCoop.WorldServer
                     bw.Write(markImportedClaimed);
                     for (int i = 0; i < 4; i++) bw.Write(starterRep[i]);
                     bw.Write(grantStarterBoat);
+                    bw.Write(claimPrivateImport && !_db.IsNewWorld);
                 }, () => ApplyCompleteInitialSpawn(
                     playerId, isSingle, clampedRegion, sceneKey, chosenCurrency,
                     removeUntouchedStarterId, replaceUntouchedStarter, claimExistingUnowned, claimVesselId,
                     createVessel, allocatedVesselId, allocatedBoatIndex, prefabIdx,
                     vesselPos, vesselRot, anchorSet, anchorLength, needsInitialDockMooring,
                     spawnAboardVessel, spawnVesselId, spawnBoatIdx, spawnPos, spawnRot,
-                    claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat));
+                    claimAllUnowned, markImportedClaimed, starterRep, grantStarterBoat, claimPrivateImport && !_db.IsNewWorld));
 
                 if (createVessel && _db.Vessels.TryGetValue(allocatedVesselId, out VesselRecord createdV))
                     affectedVessel = createdV;
@@ -440,6 +443,26 @@ namespace SailwindCoop.WorldServer
             if (crewChange != null)
                 PluginHooks?.NotifyPlayerCrewChanged(crewChange);
             return true;
+        }
+
+        internal bool TryCompletePendingVanillaOwnerImport(Guid playerId, long nowUtcMs)
+        {
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out var owner) || !owner.HasCompletedInitialSpawn ||
+                    !_db.Crews.TryGetValue(owner.CrewId, out var crew) || !VanillaOwnerImport.CanApply(_db, owner, crew))
+                    return false;
+                CommitCrewMutation(playerId, CrewMutationSubOp.ClaimPendingVanillaOwnerImport, nowUtcMs,
+                    bw => bw.Write(playerId.ToByteArray()), () => ApplyPendingVanillaOwnerImport(playerId));
+                return true;
+            }
+        }
+
+        private void ApplyPendingVanillaOwnerImport(Guid playerId)
+        {
+            if (_db.Players.TryGetValue(playerId, out var owner) && owner.HasCompletedInitialSpawn &&
+                _db.Crews.TryGetValue(owner.CrewId, out var crew))
+                VanillaOwnerImport.Apply(_db, owner, crew);
         }
 
         public bool CreateOrRenameCrew(Guid actorPlayerId, string rawName, bool enableSharedTreasury, long nowUtcMs, out string error)
@@ -968,13 +991,17 @@ namespace SailwindCoop.WorldServer
                         if (br.BaseStream.Position + 1 <= br.BaseStream.Length)
                             grantStarter = br.ReadBoolean();
                     }
+                    bool claimPrivateImport = br.BaseStream.Position < br.BaseStream.Length && br.ReadBoolean();
                     ApplyCompleteInitialSpawn(
                         playerId, isSingle, region, sceneKey, starterCur,
                         removeStarter, replaceStarter, claimUnowned, claimId,
                         createV, newVid, newBIdx, prefabIdx, vPos, vRot, aSet, aLen, needsMoor,
-                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter);
+                        aboard, sVid, sBIdx, sPos, sRot, claimAll, markImp, rep, grantStarter, claimPrivateImport);
                     break;
                 }
+                case CrewMutationSubOp.ClaimPendingVanillaOwnerImport:
+                    ApplyPendingVanillaOwnerImport(new Guid(br.ReadBytes(16)));
+                    break;
                 case CrewMutationSubOp.CreateOrRename:
                 {
                     Guid cid = new Guid(br.ReadBytes(16));
@@ -1479,7 +1506,8 @@ namespace SailwindCoop.WorldServer
             bool claimAllUnowned = false,
             bool markImportedClaimed = false,
             int[] starterReputation = null,
-            bool grantStarterBoat = true)
+            bool grantStarterBoat = true,
+            bool claimPrivateImport = false)
         {
             if (!_db.Players.TryGetValue(playerId, out PlayerRecord pr)) return;
 
@@ -1656,6 +1684,7 @@ namespace SailwindCoop.WorldServer
             pr.SupportPos = spawnPos;
             pr.SupportRot = spawnRot;
             pr.HasCompletedInitialSpawn = true;
+            if (claimPrivateImport) VanillaOwnerImport.Apply(_db, pr, crew);
             if (grantStarterBoat)
                 pr.StarterBoatGranted = true;
         }

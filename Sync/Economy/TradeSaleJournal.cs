@@ -7,7 +7,9 @@ namespace SailwindCoop.Sync
     internal sealed class TradeSaleJournal
     {
         private const string Prefix = "SailwindCoop.TradeSale.";
+        private const string ReviewPrefix = "SailwindCoop.TradeSaleReview.";
         internal readonly Dictionary<Guid, Sale> Pending = new Dictionary<Guid, Sale>();
+        internal readonly Dictionary<Guid, Sale> NeedsReconciliation = new Dictionary<Guid, Sale>();
 
         internal sealed class Sale
         {
@@ -15,17 +17,22 @@ namespace SailwindCoop.Sync
             internal int Instance, Prefab;
         }
 
-        internal void LoadProfile(Dictionary<string, string> data)
+        internal void LoadProfile(Dictionary<string, string> data, Guid? onlyWorld = null)
         {
             Pending.Clear();
+            NeedsReconciliation.Clear();
             if (data == null) return;
             foreach (var entry in data)
             {
-                if (!entry.Key.StartsWith(Prefix, StringComparison.Ordinal) ||
-                    !Guid.TryParseExact(entry.Key.Substring(Prefix.Length), "N", out var id)) continue;
+                bool review = entry.Key.StartsWith(ReviewPrefix, StringComparison.Ordinal);
+                string prefix = review ? ReviewPrefix : Prefix;
+                if (!entry.Key.StartsWith(prefix, StringComparison.Ordinal) ||
+                    !Guid.TryParseExact(entry.Key.Substring(prefix.Length), "N", out var id)) continue;
                 var fields = entry.Value.Split(',');
+                if (onlyWorld.HasValue && (!Guid.TryParseExact(fields[0], "N", out Guid rowWorld) || rowWorld != onlyWorld.Value))
+                    continue;
                 if (fields.Length != 4) throw new FormatException("Invalid pending trade sale");
-                Pending.Add(id, new Sale
+                (review ? NeedsReconciliation : Pending).Add(id, new Sale
                 {
                     World = Guid.ParseExact(fields[0], "N"), Author = Guid.ParseExact(fields[1], "N"),
                     Instance = int.Parse(fields[2], CultureInfo.InvariantCulture),
@@ -36,10 +43,16 @@ namespace SailwindCoop.Sync
 
         internal void SaveProfile(Dictionary<string, string> data)
         {
-            foreach (var entry in Pending)
+            SaveSales(data, Prefix, Pending);
+            SaveSales(data, ReviewPrefix, NeedsReconciliation);
+        }
+
+        private static void SaveSales(Dictionary<string, string> data, string prefix, Dictionary<Guid, Sale> sales)
+        {
+            foreach (var entry in sales)
             {
                 var sale = entry.Value;
-                data[Prefix + entry.Key.ToString("N")] = sale.World.ToString("N") + "," + sale.Author.ToString("N") +
+                data[prefix + entry.Key.ToString("N")] = sale.World.ToString("N") + "," + sale.Author.ToString("N") +
                     "," + sale.Instance.ToString(CultureInfo.InvariantCulture) + "," + sale.Prefab.ToString(CultureInfo.InvariantCulture);
             }
         }

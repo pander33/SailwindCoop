@@ -168,7 +168,6 @@ namespace SailwindCoop.Net
                 case MsgType.ItemRequest:
                 case MsgType.BoatPurchase:
                 case MsgType.AvatarChange:
-                case MsgType.RodState:
                 case MsgType.HouseDoor:
                 case MsgType.MoneyTransfer:
                 case MsgType.MoneyOffer:
@@ -278,7 +277,6 @@ namespace SailwindCoop.Net
                 case MsgType.PlayerState:
                 case MsgType.ItemState:
                 case MsgType.LightState:
-                case MsgType.RodState:
                 case MsgType.BeltState:
                 case MsgType.CrewNote:
                 case MsgType.PlayerSound:

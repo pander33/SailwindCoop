@@ -52,6 +52,16 @@ namespace SailwindCoop.Runtime
 			return result;
 		}
 
+		internal static string ActiveProtocolVersion(CoopBehaviour coop)
+		{
+			if (coop != null && coop.IsDedicatedActive)
+				return Protocol.VersionForHost(dedicated: true).ToString(System.Globalization.CultureInfo.InvariantCulture);
+			CoopNet net = coop == null ? null : coop.Net;
+			if (net != null && net.Role != Role.None && net.State != LinkState.Idle)
+				return Protocol.VersionForHost(dedicated: false).ToString(System.Globalization.CultureInfo.InvariantCulture);
+			return "none";
+		}
+
 		private static string Build(CoopBehaviour coop)
 		{
 			var sb = new StringBuilder(4096);
@@ -60,7 +70,7 @@ namespace SailwindCoop.Runtime
 			Put(sb, "generated.local", DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
 			Put(sb, "mod.version", Plugin.Version);
 			Put(sb, "mod.edition", Plugin.Edition);
-			Put(sb, "protocol.version", Protocol.Version);
+			Put(sb, "protocol.version", ActiveProtocolVersion(coop));
 			Put(sb, "unity.version", Application.unityVersion);
 			Put(sb, "application.version", Application.version);
 			Put(sb, "logging.enabled", Plugin.Logger.Enabled);

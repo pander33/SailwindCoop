@@ -86,6 +86,9 @@ namespace SailwindCoop.Runtime
         public bool IsConnected => _serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected;
         public bool IsServerPeer(NetPeer peer) => peer != null && ReferenceEquals(peer, _serverPeer);
         public bool ReceivingUnreliable { get; private set; }
+        public int LatencyMs { get; private set; }
+        private string _lastSocketError = "";
+        private CoopLog.Repeat _socketFailures;
         public float SilenceMs => _serverPeer != null ? _serverPeer.TimeSinceLastPacket : 0f;
 
         public bool SampleTrafficStats(out long sent, out long lost)
@@ -103,6 +106,7 @@ namespace SailwindCoop.Runtime
         public string Host { get; private set; } = "";
         public int Port { get; private set; }
         public string WorldId { get; private set; } = "";
+        public ulong WorldEpoch { get; private set; }
         internal string TemplateSha256 => _lastKnownTemplateSha;
         public ulong SessionId { get; private set; }
         public uint AssignedNetId { get; private set; }
@@ -130,12 +134,16 @@ namespace SailwindCoop.Runtime
         public string LastError { get; private set; } = "";
         internal string LastDisconnectReason { get; private set; } = "";
         public RejectReason LastRejectReason { get; private set; } = RejectReason.None;
+        // Session-only: never store a remote admin token in preferences, bookmarks or logs.
+        internal string EnteredAdminToken { get; set; } = "";
         public string LastAdminCommandResult { get; private set; } = "";
+        internal DedicatedAdminReplyHistory AdminReplies { get; } = new DedicatedAdminReplyHistory();
         public int LastAdminResultVersion { get; private set; }
         public bool InPlaceReconnectMode { get; private set; }
         public string InPlaceExpectedWorldId { get; private set; } = "";
         public Guid InPlaceExpectedPlayerId { get; private set; }
         private string _inPlaceExpectedTemplateSha = "";
+        private ulong _inPlaceExpectedWorldEpoch;
         private double _inPlaceDisconnectedAt;
 
         public Action<MsgType, INetMessage, NetPeer> OnGameMessage;
@@ -144,18 +152,20 @@ namespace SailwindCoop.Runtime
         public Action<string> OnFastReconnectFallbackRequired;
         public Action<string> OnDisconnected;
         public Action<string> OnAdminCommandResult;
-#if !THUNDERSTORE
         public Action<ModManifestMsg> OnModManifestReceived;
+#if !THUNDERSTORE
         public Action<ModFileChunkMsg> OnModFileChunkReceived;
         public Action<ModFileEndMsg> OnModFileEndReceived;
 #endif
 
-        public void ArmInPlaceReconnect(string expectedWorldId, Guid expectedPlayerId, string expectedTemplateSha, double disconnectedAt)
+        public void ArmInPlaceReconnect(string expectedWorldId, Guid expectedPlayerId, string expectedTemplateSha,
+            ulong expectedWorldEpoch, double disconnectedAt)
         {
             InPlaceReconnectMode = true;
             InPlaceExpectedWorldId = expectedWorldId ?? "";
             InPlaceExpectedPlayerId = expectedPlayerId;
             _inPlaceExpectedTemplateSha = expectedTemplateSha ?? "";
+            _inPlaceExpectedWorldEpoch = expectedWorldEpoch;
             _inPlaceDisconnectedAt = disconnectedAt;
         }
 
@@ -305,10 +315,15 @@ namespace SailwindCoop.Runtime
             _playerName = trimmedName.Length > 128 ? trimmedName.Substring(0, 128) : trimmedName;
             string rawAvatar = avatar ?? "";
             _avatar = rawAvatar.Length > BubbleWire.MaxAvatarChars ? "npc:auto" : rawAvatar;
-            _coopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
+            // A guest must never stage a remote save in a vanilla slot. The in-place
+            // embedded owner is the only caller that keeps its current world on disk.
+            _coopSlot = IsLocalEmbeddedOwner && SkipDiskStageForLocalHost
+                ? CoopSettingsLogic.ClampSaveSlot(coopSlot)
+                : CoopSettingsLogic.DedicatedCoopSaveSlot;
             _passcode = passcode ?? "";
             _cachedCapabilities = CollectCapabilitiesWithRuntimeFlags();
             WorldId = "";
+            WorldEpoch = 0UL;
             SessionId = 0UL;
             AssignedNetId = 0u;
             ServerTick = 0L;
@@ -508,7 +523,7 @@ namespace SailwindCoop.Runtime
 
         public bool SendAdminCommand(WorldAdminSubType subType, string arg = "", string adminToken = "")
         {
-            if (!IsConnected)
+            if (!IsConnected || AdminReplies.CommandPending)
                 return false;
 
             string safeToken = (adminToken ?? "").Replace("\r", "").Replace("\n", "").Trim();
@@ -522,13 +537,16 @@ namespace SailwindCoop.Runtime
                 SubType = (ushort)subType,
                 Payload = payload,
             }, DeliveryMethod.ReliableOrdered);
-            return true;
+            return AdminReplies.TryBeginCommand(Time.unscaledTime, subType == WorldAdminSubType.PauseToggle);
         }
 
         public void Stop(string reason, bool failed = false, bool preserveHouseScene = false)
         {
             if (_stopping) return;
             _stopping = true;
+            EnteredAdminToken = "";
+            LastAdminCommandResult = "";
+            AdminReplies.Clear();
             bool resetHouseScene = !SkipDiskStageForLocalHost && !InPlaceReconnectMode;
             try
             {
@@ -553,6 +571,7 @@ namespace SailwindCoop.Runtime
                     _net = null;
                 }
                 _serverPeer = null;
+                _passcode = "";
 
                 if (_tunnel != null)
                 {
@@ -575,6 +594,7 @@ namespace SailwindCoop.Runtime
                 InPlaceExpectedWorldId = "";
                 InPlaceExpectedPlayerId = Guid.Empty;
                 _inPlaceExpectedTemplateSha = "";
+                _inPlaceExpectedWorldEpoch = 0UL;
                 _inPlaceDisconnectedAt = 0.0;
                 if (!preserveHouseScene)
                     HouseOwnershipSync.Clear(resetScene: resetHouseScene);
@@ -586,6 +606,7 @@ namespace SailwindCoop.Runtime
                 _clock?.Reset();
 
                 WorldId = "";
+                WorldEpoch = 0UL;
                 _lastKnownTemplateSha = "";
                 SessionId = 0UL;
                 AssignedNetId = 0u;
@@ -603,7 +624,9 @@ namespace SailwindCoop.Runtime
                 _worldSceneLoaded = false;
                 EffectiveModFeatures = ModFeatures.None;
                 ServerPublicEndpoint = "";
-                IsEconomyAuthority = false;
+                LatencyMs = 0;
+                _lastSocketError = "";
+                _socketFailures = default;
                 ReceivingUnreliable = false;
 
                 State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
@@ -736,8 +759,23 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency) { }
-        void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError) { }
+        void INetEventListener.OnNetworkLatencyUpdate(NetPeer peer, int latency)
+        {
+            if (_stopping || !IsServerPeer(peer)) return;
+            LatencyMs = Math.Max(0, latency);
+            // A successful ping supersedes transient socket errors, not a server rejection.
+            if (_lastSocketError.Length != 0 && LastError == _lastSocketError) LastError = "";
+            _lastSocketError = "";
+        }
+
+        void INetEventListener.OnNetworkError(IPEndPoint endPoint, SocketError socketError)
+        {
+            if (_stopping || !IsActive || socketError == SocketError.Success) return;
+            if (string.IsNullOrEmpty(LastError) || LastError == _lastSocketError)
+                LastError = _lastSocketError = "Dedicated network error: " + socketError;
+            Plugin.Logger?.ReportError("[Dedicated] Network error", socketError, ref _socketFailures);
+        }
+
         void INetEventListener.OnConnectionRequest(ConnectionRequest request) => request.Reject();
         void INetEventListener.OnNetworkReceiveUnconnected(IPEndPoint remoteEndPoint, NetPacketReader reader, UnconnectedMessageType messageType) => reader.Recycle();
     }
