@@ -3,7 +3,7 @@ using LiteNetLib.Utils;
 
 namespace SailwindCoop.Net
 {
-    internal enum ClassicRentalStep : byte { Quote = 1, Offer, Confirm, Status, Applied, Refused, Snapshot }
+    internal enum ClassicRentalStep : byte { Quote = 1, Offer, Confirm, Status, Applied, Refused, Snapshot, SavedNeedsReload }
     internal enum ClassicRentalAction : byte { Rent = 1, Return, Installment }
 
     // The pinned EO save has one native rental. A replicated snapshot contains
@@ -72,7 +72,8 @@ namespace SailwindCoop.Net
                 if (Request == Guid.Empty || Ship <= 0 || Ship >= 1000 ||
                     (Action != ClassicRentalAction.Rent && Action != ClassicRentalAction.Return &&
                      Action != ClassicRentalAction.Installment)) return false;
-                if (Step == ClassicRentalStep.Offer || Step == ClassicRentalStep.Confirm || Step == ClassicRentalStep.Applied)
+                if (Step == ClassicRentalStep.Offer || Step == ClassicRentalStep.Confirm ||
+                    Step == ClassicRentalStep.Applied || Step == ClassicRentalStep.SavedNeedsReload)
                     return OfferToken != Guid.Empty && Terms.Valid && Terms.Ship == Ship && Terms.Coin == Coin;
                 return Step == ClassicRentalStep.Quote || Step == ClassicRentalStep.Status || Step == ClassicRentalStep.Refused;
             }

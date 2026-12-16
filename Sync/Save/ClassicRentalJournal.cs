@@ -17,6 +17,17 @@ namespace SailwindCoop.Sync
         internal static bool Tracked(IDictionary<string, string> data, ClassicRentalTerms terms) =>
             terms.Valid && data != null && data.TryGetValue(Lease, out string marker) && marker == Stamp(terms);
 
+        // Historical EO leases have no Coop marker. Only the authenticated host
+        // may settle one, and an existing but mismatched marker is not legacy.
+        internal static bool MaySettle(Dictionary<string, string> data, ClassicRentalTerms terms,
+            ClassicRentalAction action, bool localHost)
+        {
+            if (!terms.Valid) return terms.Equals(default) && action == ClassicRentalAction.Rent;
+            if (action == ClassicRentalAction.Rent) return false;
+            return Tracked(data, terms) || (localHost && action == ClassicRentalAction.Return &&
+                (data == null || !data.ContainsKey(Lease)));
+        }
+
         private static string Owner(ulong steam) => Prefix + steam.ToString("x16", CultureInfo.InvariantCulture) + ".";
 
         internal static ClassicRentalMessage Read(IDictionary<string, string> data, ulong steam, ClassicRentalMessage request)

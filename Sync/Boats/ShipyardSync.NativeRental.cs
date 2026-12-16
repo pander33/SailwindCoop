@@ -23,6 +23,46 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<uint, RentalOrder> _rentalOffers = new Dictionary<uint, RentalOrder>();
         private readonly Dictionary<uint, float> _rentalRate = new Dictionary<uint, float>();
         private RentalOrder _rentalPending;
+        // A successful disk write is final. Retain the fence across peer resets
+        // and never retry partially applied native scene effects in this load.
+        private static RentalOrder _rentalWritten;
+        private static ClassicRentalProjectionFence _rentalFence;
+        private static int _rentalWrittenSlot;
+        internal const string RentalRecoveryNotice = "Rental saved, but the live scene is not ready. Reload the world before continuing.";
+
+        internal static void BeforeRentalWorldLoad()
+        {
+            _rentalFence?.BeginLoad();
+        }
+
+        internal static bool RentalRecoveryBlocked
+        {
+            get
+            {
+                if (_rentalWritten == null) return false;
+                var data = GameState.modData;
+                if (_rentalFence?.CanReopen(data, GameState.playing && !GameState.currentlyLoading, () =>
+                {
+                    var q = _rentalWritten.Quote;
+                    // The saved EO state, owned flag and receipt must all match
+                    // before resuming the same world after a partial projection.
+                    if (!data.TryGetValue(DiceJournal.SaveKey, out var raw) || !Guid.TryParse(raw, out Guid world) ||
+                        world == Guid.Empty) return SaveSlots.currentSlot != _rentalWrittenSlot;
+                    if (world != q.World) return true; // newly loaded different world
+                    var scene = RentalScene(q.Ship);
+                    return scene != null && scene.extraSetting == _rentalWritten.Next.Valid &&
+                        EconomyOverhaulCompat.TryNativeRental(out var loaded) && loaded.Equals(_rentalWritten.Next) &&
+                        ClassicRentalJournal.Read(data, _rentalWritten.Steam, q) != null;
+                }) == true) ClearRentalRecovery();
+                return _rentalWritten != null;
+            }
+        }
+
+        private static void ClearRentalRecovery()
+        {
+            _rentalWritten = null;
+            _rentalFence = null;
+        }
         private ClassicRentalMessage _rentalClient, _rentalMirror;
         private bool _rentalMirrorApplied;
         private float _nextRentalSave, _rentalClientRetry;
@@ -31,7 +71,7 @@ namespace SailwindCoop.Sync
         internal static bool AdvertiseClassicRental(CoopNet net) =>
             net != null && net.OverSteam && !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
             EconomyOverhaulCompat.ClassicRentalReady && SavePatches.CargoSaveReady && SavePatches.StagedLoadReady &&
-            Plugin.Cfg.ClassicHostRentals.Value && Plugin.Cfg.SharedWallet.Value;
+            Plugin.Cfg.ClassicHostRentals.Value && Plugin.Cfg.SharedWallet.Value && !RentalRecoveryBlocked;
 
         private bool RentalAuthority => AdvertiseClassicRental(_net) && WalletSync.Instance?.Shared == true && WalletSync.Ready;
         private bool RentalFollower => _net != null && _net.OverSteam && !SessionGateway.IsDedicatedActive &&
@@ -96,6 +136,15 @@ namespace SailwindCoop.Sync
         private void HandleRentalRequest(uint actor, ulong steam, ClassicRentalMessage request)
         {
             if (request.World != NativeRentalWorld() || request.Action == ClassicRentalAction.Installment) return;
+            if (RentalRecoveryBlocked)
+            {
+                var written = _rentalWritten;
+                if (written != null && written.Steam == steam && written.Quote.ScopeMatches(request) &&
+                    (request.Step == ClassicRentalStep.Status || written.Quote.QuoteMatches(request)))
+                    SendRentalReply(actor, steam, written.Quote.With(ClassicRentalStep.SavedNeedsReload));
+                return; // Do not return or replace an Applied receipt from stale scene state.
+            }
+            if (!GameState.playing || GameState.currentlyLoading || !EconomyOverhaulCompat.TryNativeRental(out _)) return;
             var receipt = ClassicRentalJournal.Read(GameState.modData, steam, request);
             if (receipt != null) { SendRentalReply(actor, steam, receipt); return; }
             if (_rentalPending?.Quote.ScopeMatches(request) == true && _rentalPending.Steam == steam &&
@@ -139,7 +188,8 @@ namespace SailwindCoop.Sync
                 (CoordSpace.LocalToReal(boat.transform.position) - actorPos).sqrMagnitude > 35f * 35f ||
                 (request.Action == ClassicRentalAction.Return && !EmptyRentalDeck(boat)) ||
                 !EconomyOverhaulCompat.TryNativeRentalQuote(boat, request.Ship, request.Action, out var prior, out var next, out int debit) ||
-                (prior.Valid && !ClassicRentalJournal.Tracked(GameState.modData, prior)) ||
+                !ClassicRentalJournal.MaySettle(GameState.modData, prior, request.Action,
+                    steam == 0 && actor == _net.MyNetId && SessionGateway.IsP2PHost(_net)) ||
                 (prior.Valid != so.extraSetting)) return false;
             var bound = next.Valid ? next : prior;
             if (!FundsAfter(PlayerGold.currency, bound.Coin, debit, out _)) return false;
@@ -205,6 +255,9 @@ namespace SailwindCoop.Sync
                     CoopBehaviour.Notice(reply.Action == ClassicRentalAction.Return ? "Rental returned and saved."
                         : reply.Action == ClassicRentalAction.Installment ? "Rental installment paid and saved." : "Rental started and saved.");
                     break;
+                case ClassicRentalStep.SavedNeedsReload:
+                    CoopBehaviour.Notice(RentalRecoveryNotice);
+                    break;
                 case ClassicRentalStep.Refused:
                     CoopBehaviour.Notice("The shared rental could not be verified. No fee was charged; check the berth, deck and shared wallet.");
                     break;
@@ -216,7 +269,7 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsDedicatedActive) return;
             var value = ClassicRentalMessage.Decode(msg);
             if (value == null) return;
-            if (RentalAuthority)
+            if (RentalAuthority || (SessionGateway.IsP2PHost(_net) && RentalRecoveryBlocked))
             {
                 if (!_net.CanPeerExchangeItems(peer) || (_net.FeaturesOf(peer) & ClassicRentalMessage.Feature) == 0 ||
                     (value.Step != ClassicRentalStep.Quote && value.Step != ClassicRentalStep.Confirm &&
@@ -241,8 +294,9 @@ namespace SailwindCoop.Sync
                 _rentalClient = value;
                 _rentalClientRetry = Time.unscaledTime + 8f;
             }
-            else if (value.Step == ClassicRentalStep.Applied && _rentalClient.Step == ClassicRentalStep.Confirm &&
-                value.QuoteMatches(_rentalClient) || value.Step == ClassicRentalStep.Refused) _rentalClient = null;
+            else if (((value.Step == ClassicRentalStep.Applied || value.Step == ClassicRentalStep.SavedNeedsReload) &&
+                _rentalClient.Step == ClassicRentalStep.Confirm && value.QuoteMatches(_rentalClient)) ||
+                value.Step == ClassicRentalStep.Refused) _rentalClient = null;
             else return;
             PresentRentalReply(value);
         }
@@ -278,6 +332,7 @@ namespace SailwindCoop.Sync
                 }
                 return;
             }
+            if (RentalRecoveryBlocked) return;
             if (_rentalPending != null &&
                 (!SessionGateway.IsP2PHost(_net) || _rentalPending.Quote.World != NativeRentalWorld() ||
                  Time.unscaledTime >= _rentalPending.Expires))
@@ -302,6 +357,7 @@ namespace SailwindCoop.Sync
 
         internal void ValidateClassicRentalSave(SaveContainer saved)
         {
+            if (RentalRecoveryBlocked) throw new InvalidOperationException(RentalRecoveryNotice);
             var pending = _rentalPending;
             if (pending == null) return;
             pending.Prepared = false;
@@ -342,36 +398,66 @@ namespace SailwindCoop.Sync
         {
             var pending = _rentalPending;
             if (pending?.Prepared != true) return;
-            _rentalPending = null;
             var q = pending.Quote;
-            PlayerGold.currency[q.Coin] = saved.playerCurrency[q.Coin];
-            GameState.modData[EconomyOverhaulCompat.Guid] = saved.modData[EconomyOverhaulCompat.Guid];
-            if (pending.Next.Valid) GameState.modData[ClassicRentalJournal.Lease] = ClassicRentalJournal.Stamp(pending.Next);
-            else GameState.modData.Remove(ClassicRentalJournal.Lease);
+            _rentalWritten = pending;
+            _rentalFence = new ClassicRentalProjectionFence(GameState.modData);
+            _rentalWrittenSlot = SaveSlots.currentSlot;
+            _rentalPending = null;
+
+            if (!_rentalFence.TryProject(() => TryCompleteRentalProjection(saved, pending)))
+            {
+                // Disk already holds the receipt and debited/refunded wallet.
+                // Never re-run the transaction or answer "no fee" after this point.
+                CoopBehaviour.Notice(RentalRecoveryNotice);
+                SendRentalReply(pending.Actor, pending.Steam, q.With(ClassicRentalStep.SavedNeedsReload));
+                return;
+            }
+
+            var scene = RentalScene(q.Ship);
             var receipt = q.With(ClassicRentalStep.Applied);
             ClassicRentalJournal.Record(GameState.modData, pending.Steam, receipt);
-            bool projected = EconomyOverhaulCompat.ApplyClassicRentalSnapshot(pending.Next);
-            var scene = RentalScene(q.Ship);
-            if (projected && scene != null && q.Action != ClassicRentalAction.Installment)
-            {
-                var boat = scene.GetComponent<PurchasableBoat>();
-                scene.extraSetting = pending.Next.Valid;
-                SetPurchaseUiVisible(boat, !scene.extraSetting);
-                EconomyOverhaulCompat.ProjectSavedRentalScene(boat, q.Action);
-                BoatLocator.Invalidate();
-                _ownership[q.Ship] = scene.extraSetting;
+            ClearRentalRecovery();
+
+            if (q.Action != ClassicRentalAction.Installment)
                 _net.Broadcast(new BoatPurchaseMsg { SceneIndex = q.Ship, Owned = scene.extraSetting }, DeliveryMethod.ReliableOrdered);
-                if (!scene.extraSetting) CoopBehaviour.Instance?.Boats?.ReleaseBoat(scene.transform);
-                CoopBehaviour.Instance?.Boats?.RefreshOwnedBoats();
-            }
-            if (projected)
-            {
-                var baseline = RentalBaseline().Encode();
-                foreach (uint id in _net.ReadyClientIds(ClassicRentalMessage.Feature))
-                    _net.SendToPlayer(id, baseline, DeliveryMethod.ReliableOrdered);
-            }
-            else CoopBehaviour.Notice("The rental was saved. Reload this world before continuing the rental.");
+            var baseline = RentalBaseline().Encode();
+            foreach (uint id in _net.ReadyClientIds(ClassicRentalMessage.Feature))
+                _net.SendToPlayer(id, baseline, DeliveryMethod.ReliableOrdered);
             SendRentalReply(pending.Actor, pending.Steam, receipt);
+        }
+
+        private bool TryCompleteRentalProjection(SaveContainer saved, RentalOrder pending)
+        {
+            try
+            {
+                var q = pending.Quote;
+                var scene = RentalScene(q.Ship);
+                if (scene == null || scene.extraSetting != pending.Prior.Valid ||
+                    !ReferenceEquals(PlayerGold.currency, pending.Wallet) || GameState.modData == null) return false;
+                PlayerGold.currency[q.Coin] = saved.playerCurrency[q.Coin];
+                if (!EconomyOverhaulCompat.ApplyClassicRentalSnapshot(pending.Next)) return false;
+
+                if (q.Action != ClassicRentalAction.Installment)
+                {
+                    var boat = scene.GetComponent<PurchasableBoat>();
+                    if (boat == null) return false;
+                    scene.extraSetting = pending.Next.Valid;
+                    if (!TrySetPurchaseUiVisible(boat, !scene.extraSetting) ||
+                        !EconomyOverhaulCompat.TryProjectSavedRentalScene(boat, q.Action)) return false;
+                    BoatLocator.Invalidate();
+                    if (!scene.extraSetting) CoopBehaviour.Instance?.Boats?.ReleaseBoat(scene.transform);
+                    CoopBehaviour.Instance?.Boats?.RefreshOwnedBoats();
+                }
+                if (scene.extraSetting != pending.Next.Valid ||
+                    !EconomyOverhaulCompat.TryNativeRental(out var live) || !live.Equals(pending.Next)) return false;
+
+                _ownership[q.Ship] = scene.extraSetting;
+                GameState.modData[EconomyOverhaulCompat.Guid] = saved.modData[EconomyOverhaulCompat.Guid];
+                if (pending.Next.Valid) GameState.modData[ClassicRentalJournal.Lease] = ClassicRentalJournal.Stamp(pending.Next);
+                else GameState.modData.Remove(ClassicRentalJournal.Lease);
+                return true;
+            }
+            catch (Exception e) { Report("project written rental", e); return false; }
         }
 
         private void ClearClassicRental()

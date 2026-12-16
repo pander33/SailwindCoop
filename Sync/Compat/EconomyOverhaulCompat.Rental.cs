@@ -92,6 +92,11 @@ namespace SailwindCoop.Sync
                 Notify("Native Economy Overhaul rentals are not available on Dedicated worlds.");
                 return false;
             }
+            if (ShipyardSync.RentalRecoveryBlocked)
+            {
+                Notify("Rental saved. Reload the world before using the rental sign.");
+                return false;
+            }
             var shipyard = ShipyardSync.Instance;
             if (shipyard?.UsesClassicRental == true)
             {
@@ -103,6 +108,11 @@ namespace SailwindCoop.Sync
 
         private static bool GuardRentalRefusal(ref string __result)
         {
+            if (ShipyardSync.RentalRecoveryBlocked)
+            {
+                __result = "Rental saved. Reload the world before using the rental sign.";
+                return false;
+            }
             if (!SessionGateway.IsDedicatedActive && (!IsClient || ShipyardSync.Instance?.UsesClassicRental == true))
                 return true;
             __result = SessionGateway.IsDedicatedActive ? "Native rentals are not available on Dedicated worlds." : HostOnlyText;
@@ -121,10 +131,12 @@ namespace SailwindCoop.Sync
         }
 
         private static bool GuardNativeRentalEnding() =>
-            !IsClient && !SessionGateway.IsDedicatedActive && ShipyardSync.Instance?.TracksClassicRental != true;
+            !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
+            ShipyardSync.Instance?.TracksClassicRental != true;
 
         private static bool GuardNativeRentalDay() =>
-            !IsClient && !SessionGateway.IsDedicatedActive && ShipyardSync.Instance?.TracksClassicRental != true;
+            !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
+            ShipyardSync.Instance?.TracksClassicRental != true;
 
         internal static bool TryNativeRental(out ClassicRentalTerms terms)
         {
@@ -228,13 +240,14 @@ namespace SailwindCoop.Sync
                 if (state == null || !(bool)_rentalReady.GetValue(null) || (bool)_rentalLoading.GetValue(null) ||
                     (bool)_rentalSaveBlocked.GetValue(null)) return false;
                 WriteRental(state, next);
-                return true;
+                return ReadRental(state).Equals(next);
             }
             catch (Exception e) { Fault("apply canonical rental data", e); return false; }
         }
 
-        internal static void ProjectSavedRentalScene(PurchasableBoat boat, ClassicRentalAction action)
+        internal static bool TryProjectSavedRentalScene(PurchasableBoat boat, ClassicRentalAction action)
         {
+            if (!boat) return false;
             try
             {
                 if (action == ClassicRentalAction.Rent)
@@ -245,8 +258,9 @@ namespace SailwindCoop.Sync
                 else if (action == ClassicRentalAction.Return) _rentalUnown.Invoke(null, new object[] { boat });
                 if (action != ClassicRentalAction.Installment)
                     _rentalRestore.Invoke(null, new object[] { boat });
+                return true;
             }
-            catch (Exception e) { Fault("project saved rental scene", e); }
+            catch (Exception e) { Fault("project saved rental scene", e); return false; }
         }
     }
 }

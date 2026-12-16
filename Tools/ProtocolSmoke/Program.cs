@@ -1440,6 +1440,37 @@ namespace ProtocolSmoke
             if (!ClassicRentalJournal.TryStage(saved, coins, default, 123, returned, eo, "returned", out var settled, out var credit) ||
                 credit[2] != 810 || ClassicRentalJournal.Tracked(settled, quote.Terms) || coins[2] != 800)
                 failures.Add("Classic rental return must refund and clear same detached save");
+            if (!ClassicRentalJournal.MaySettle(data, quote.Terms, ClassicRentalAction.Return, localHost: true) ||
+                ClassicRentalJournal.MaySettle(data, quote.Terms, ClassicRentalAction.Return, localHost: false) ||
+                ClassicRentalJournal.MaySettle(data, quote.Terms, ClassicRentalAction.Installment, localHost: true) ||
+                !ClassicRentalJournal.MaySettle(saved, quote.Terms, ClassicRentalAction.Return, localHost: false))
+                failures.Add("Legacy rental settlement must be host-only and not start shared installments");
+            var staleMarker = new Dictionary<string, string>(data) { [ClassicRentalJournal.Lease] = "30:40" };
+            if (ClassicRentalJournal.MaySettle(staleMarker, quote.Terms, ClassicRentalAction.Return, localHost: true))
+                failures.Add("A mismatched existing lease stamp is not a legacy rental");
+
+            if (!ClassicRentalJournal.TryStage(data, wallet, default, 0, returned, eo, "native-legacy-return",
+                    out var legacyDisk, out var legacyWallet) ||
+                ClassicRentalJournal.Read(legacyDisk, 0, returned)?.Step != ClassicRentalStep.Applied ||
+                legacyWallet[2] != 910 || ClassicRentalJournal.Read(data, 0, returned) != null)
+                failures.Add("Legacy return should write exactly one private host receipt and refund on disk");
+
+            var fence = new ClassicRentalProjectionFence(data);
+            int attempts = 0;
+            if (fence.TryProject(() => { attempts++; return false; }) ||
+                fence.TryProject(() => { attempts++; return true; }) || attempts != 1 ||
+                fence.CanReopen(legacyDisk, true, () => true))
+                failures.Add("Failed projection must neither succeed nor retry before a real load");
+            fence.BeginLoad();
+            if (fence.CanReopen(data, true, () => true) || fence.CanReopen(legacyDisk, false, () => true) ||
+                fence.CanReopen(legacyDisk, true, () => false) ||
+                !fence.CanReopen(legacyDisk, true, () => legacyDisk[eo] == "native-legacy-return"))
+                failures.Add("Recovery must wait for the loaded EO state and scene");
+            var needsReload = ClassicRentalMessage.Decode(returned.With(ClassicRentalStep.SavedNeedsReload).Encode());
+            if (needsReload?.Step != ClassicRentalStep.SavedNeedsReload || !needsReload.QuoteMatches(returned) ||
+                ClassicRentalJournal.Read(data, 0, returned) != null)
+                failures.Add("Postwrite recovery response must preserve the order but not grant Applied");
+
             if (ClassicRentalJournal.TryStage(data, new[] { 0, 0, 99, 0 }, quote.Terms, 123,
                 quote, eo, "after", out _, out _))
                 failures.Add("Classic rental can stage a charge without funds");

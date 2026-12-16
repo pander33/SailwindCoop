@@ -140,10 +140,11 @@ namespace SailwindCoop.Sync
             var objects = SaveLoadManager.instance != null ? SaveLoadManager.instance.GetCurrentObjects() : null;
             if (objects == null) return;
             bool changed = false;
+            int blockedShip = RentalRecoveryBlocked ? _rentalWritten.Quote.Ship : -1;
             for (int i = 0; i < objects.Length; i++)
             {
                 var so = objects[i];
-                if (so == null || so.GetComponent<PurchasableBoat>() == null) continue;
+                if (i == blockedShip || so == null || so.GetComponent<PurchasableBoat>() == null) continue;
                 bool owned = so.extraSetting;
                 if (_ownership.TryGetValue(i, out bool known) && known == owned) continue;
                 _ownership[i] = owned;
@@ -162,15 +163,19 @@ namespace SailwindCoop.Sync
 
         internal void UnownSceneVessel(SaveableObject so, PurchasableBoat boat) => Unown(so, boat);
 
-        internal static void SetPurchaseUiVisible(PurchasableBoat boat, bool visible)
+        internal static void SetPurchaseUiVisible(PurchasableBoat boat, bool visible) => TrySetPurchaseUiVisible(boat, visible);
+
+        private static bool TrySetPurchaseUiVisible(PurchasableBoat boat, bool visible)
         {
-            if (boat == null) return;
+            if (boat == null) return false;
             try
             {
                 var ui = AccessTools.Field(typeof(PurchasableBoat), "purchaseUI")?.GetValue(boat) as UnityEngine.GameObject;
-                if (ui != null) ui.SetActive(visible);
+                if (ui == null) return false;
+                ui.SetActive(visible);
+                return ui.activeSelf == visible;
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] for-sale sign: " + e.Message); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShipyardSync] for-sale sign: " + e.Message); return false; }
         }
 
         /// <summary>The boat back to the shipyard: not owned, its for-sale sign out again.</summary>

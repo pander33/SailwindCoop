@@ -642,7 +642,8 @@ namespace SailwindCoop.Runtime
             if (Net == null || Net.Role != Role.Host || peer == null ||
                 peer.ConnectionState != LiteNetLib.ConnectionState.Connected || netId == 0)
                 return false;
-            if (!GameState.playing || GameState.currentlyLoading || SavePatches.CurrentSlotSaveFailed)
+            if (!GameState.playing || GameState.currentlyLoading || SavePatches.CurrentSlotSaveFailed ||
+                ShipyardSync.RentalRecoveryBlocked)
                 return false;
             if (!Net.TryGetPeerWorldId(netId, out string clientToken) ||
                 !FastReconnectPolicy.TryParseWorldToken(clientToken, out _, out _))
