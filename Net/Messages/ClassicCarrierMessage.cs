@@ -13,7 +13,9 @@ namespace SailwindCoop.Net
         internal bool Withdraw, Personal;
         internal const ModFeatures PersonalRecovery = ModFeatures.ClassicCarrierPersonalRecovery;
         internal const ModFeatures PersonalCheckout = ModFeatures.ClassicCarrierPersonalCheckout;
-        internal const ModFeatures AnyCheckout = ModFeatures.ClassicCarrierTransactions | PersonalCheckout;
+        internal const ModFeatures SteamCheckout = ModFeatures.ClassicCarrierTransactions | PersonalCheckout;
+        internal const ModFeatures AnyCheckout = SteamCheckout | ModFeatures.ClassicLanCarrierCheckout;
+        internal const ModFeatures AnyRecovery = PersonalRecovery | ModFeatures.ClassicLanCarrierRecovery;
         internal const ModFeatures Feature = ModFeatures.ClassicCarrierTransactions;
         private const int Bytes = 70;
         internal bool Valid => Step >= ClassicCarrierStep.Quote &&

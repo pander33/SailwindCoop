@@ -19,11 +19,22 @@ namespace SailwindCoop.Sync
         internal ClassicCarrierMessage Find(ulong host, ulong actor, Guid world) =>
             host != 0 && actor != 0 && _pending.TryGetValue(Key(host, actor, world), out var terms) ? terms : null;
 
-        internal bool Reserve(ulong host, ulong actor, ClassicCarrierMessage offer, int[] wallet, Func<bool> save)
+        private static string LanKey(ClassicCarrierAccount pair, Guid world) =>
+            pair.Lan ? Prefix + pair.Scope + "." + world.ToString("N") : null;
+
+        internal ClassicCarrierMessage Find(ClassicCarrierAccount pair, Guid world) =>
+            pair.Lan && _pending.TryGetValue(LanKey(pair, world), out var terms) ? terms : null;
+
+        internal bool Reserve(ClassicCarrierAccount pair, ClassicCarrierMessage offer, int[] wallet, Func<bool> save) =>
+            pair.Lan && offer != null && Reserve(LanKey(pair, offer.World), offer, wallet, save);
+
+        internal bool Reserve(ulong host, ulong actor, ClassicCarrierMessage offer, int[] wallet, Func<bool> save) =>
+            host != 0 && actor != 0 && host != actor && offer != null && Reserve(Key(host, actor, offer.World), offer, wallet, save);
+
+        private bool Reserve(string key, ClassicCarrierMessage offer, int[] wallet, Func<bool> save)
         {
-            if (host == 0 || actor == 0 || host == actor || offer?.Personal != true || !offer.Valid ||
+            if (offer?.Personal != true || !offer.Valid ||
                 offer.Step != ClassicCarrierStep.Offer || !ClassicCarrierAccess.CanPay(offer.Coin, offer.Fee, wallet)) return false;
-            string key = Key(host, actor, offer.World);
             if (_pending.ContainsKey(key)) return false;
             _pending.Add(key, offer.Copy(ClassicCarrierStep.Confirm));
             wallet[offer.Coin] -= offer.Fee;
@@ -33,15 +44,20 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        internal bool Finish(ulong host, ulong actor, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save)
+        internal bool Finish(ClassicCarrierAccount pair, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save) =>
+            pair.Lan && terminal != null && Finish(LanKey(pair, terminal.World), terminal, wallet, save);
+
+        internal bool Finish(ulong host, ulong actor, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save) =>
+            host != 0 && actor != 0 && terminal != null && Finish(Key(host, actor, terminal.World), terminal, wallet, save);
+
+        private bool Finish(string key, ClassicCarrierMessage terminal, int[] wallet, Func<bool> save)
         {
             if (terminal?.Personal != true || !terminal.Valid ||
                 (terminal.Step != ClassicCarrierStep.Committed && terminal.Step != ClassicCarrierStep.Refunded)) return false;
-            var held = Find(host, actor, terminal.World);
+            if (!_pending.TryGetValue(key, out var held)) return false;
             if (held == null || !held.SamePayment(terminal) || wallet == null || held.Coin >= wallet.Length) return false;
             bool refund = terminal.Step == ClassicCarrierStep.Refunded;
             if (refund && wallet[held.Coin] > int.MaxValue - held.Fee) return false;
-            string key = Key(host, actor, held.World);
             _pending.Remove(key);
             if (refund) wallet[held.Coin] += held.Fee;
             if (Persist(save)) return true;
@@ -79,10 +95,16 @@ namespace SailwindCoop.Sync
             {
                 if (!row.Key.StartsWith(Prefix, StringComparison.Ordinal)) continue;
                 var scope = row.Key.Substring(Prefix.Length).Split('.');
-                if (scope.Length != 3 || !ulong.TryParse(scope[0], NumberStyles.None, CultureInfo.InvariantCulture, out ulong host) ||
-                    !ulong.TryParse(scope[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong actor) ||
-                    host == 0 || actor == 0 || host == actor || !Guid.TryParseExact(scope[2], "N", out var world))
-                    throw new FormatException("Invalid Classic personal carrier escrow owner.");
+                string key = null;
+                if (!Guid.TryParseExact(scope[scope.Length - 1], "N", out var world))
+                    throw new FormatException("Invalid Classic personal carrier world.");
+                if (scope.Length == 4 && scope[0] == "lan")
+                    key = LanKey(ClassicCarrierAccount.Pair(scope[1], scope[2]), world);
+                else if (scope.Length == 3 && ulong.TryParse(scope[0], NumberStyles.None, CultureInfo.InvariantCulture, out ulong host) &&
+                    ulong.TryParse(scope[1], NumberStyles.None, CultureInfo.InvariantCulture, out ulong actor) &&
+                    host != 0 && actor != 0 && host != actor)
+                    key = Key(host, actor, world);
+                if (key != row.Key) throw new FormatException("Invalid Classic personal carrier escrow owner.");
                 ClassicCarrierMessage terms;
                 try
                 {
@@ -96,7 +118,7 @@ namespace SailwindCoop.Sync
                 catch (FormatException) { terms = null; }
                 if (terms?.Personal != true || terms.Step != ClassicCarrierStep.Confirm || terms.World != world)
                     throw new FormatException("Invalid Classic personal carrier escrow; do not overwrite the character profile.");
-                _pending[Key(host, actor, world)] = terms;
+                _pending.Add(key, terms);
             }
         }
     }

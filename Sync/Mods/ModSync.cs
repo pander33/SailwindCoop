@@ -217,6 +217,11 @@ namespace SailwindCoop.Sync
                     if (ItemSync.AdvertiseClassicPersonalRecovery(_net)) features |= ClassicCarrierMessage.PersonalRecovery;
                     if (ItemSync.AdvertiseClassicPersonalCheckout(_net)) features |= ClassicCarrierMessage.PersonalCheckout;
                 }
+                if (ItemSync.AdvertiseLanCartRecovery(_net))
+                {
+                    features |= ModFeatures.ClassicLanCarrierRecovery;
+                    if (ItemSync.AdvertiseLanCartCheckout(_net)) features |= ModFeatures.ClassicLanCarrierCheckout;
+                }
                 if (session.SteamId != 0 && ShipyardSync.AdvertiseClassicRental(_net))
                     features |= ClassicRentalMessage.Feature;
                 if (_requiresClassicEconomy)
@@ -628,9 +633,18 @@ namespace SailwindCoop.Sync
                 var features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion);
                 if (!_dedicatedClientActive)
                 {
-                    features |= _net.HostModFeatures & ClassicCarrierMessage.PersonalRecovery;
-                    if (PaidCartNativeHooks.ClassicReady)
-                        features |= _net.HostModFeatures & ClassicCarrierMessage.AnyCheckout;
+                    if (_net.OverSteam)
+                    {
+                        features |= _net.HostModFeatures & ClassicCarrierMessage.PersonalRecovery;
+                        if (PaidCartNativeHooks.ClassicReady)
+                            features |= _net.HostModFeatures & ClassicCarrierMessage.SteamCheckout;
+                    }
+                    else if (Plugin.LanCartPair != null)
+                    {
+                        features |= _net.HostModFeatures & ModFeatures.ClassicLanCarrierRecovery;
+                        if (PaidCartNativeHooks.ClassicReady && EconomyOverhaulCompat.ClassicCarrierGuardReady)
+                            features |= _net.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout;
+                    }
                 }
                 if (!_dedicatedClientActive && EconomyOverhaulCompat.ClassicRentalReady)
                     features |= _net.HostModFeatures & ClassicRentalMessage.Feature;

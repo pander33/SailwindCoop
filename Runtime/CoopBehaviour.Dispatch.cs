@@ -385,6 +385,8 @@ namespace SailwindCoop.Runtime
                     var admin = (WorldAdminEnvelopeMsg)msg;
                     if (admin.SubType == (ushort)WorldAdminSubType.ClassicCarrierTransactions)
                         Items?.OnClassicCarrier(admin, fromPeer);
+                    else if (admin.SubType == (ushort)WorldAdminSubType.ClassicLanCarrier)
+                        Items?.OnClassicLanCart(admin, fromPeer);
                     else if (admin.SubType == (ushort)WorldAdminSubType.ClassicNativeRental)
                         Shipyard?.OnClassicRental(admin, fromPeer);
                     else Offices?.ReceivePayWages(admin, fromPeer);

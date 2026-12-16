@@ -1711,6 +1711,7 @@ namespace SailwindCoop.Net
         EconomyOfficeWagesProposal = 153,
         EconomyOfficeWagesResult = 154,
         ClassicNativeRental = 157,
+        ClassicLanCarrier = 161,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage

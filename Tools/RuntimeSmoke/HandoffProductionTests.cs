@@ -95,6 +95,26 @@ internal static class HandoffProductionTests
                     "authoritative denial can still leave a ghost hand or echo a drop");
             }
         });
+        test("Classic LAN carts require mutual proof and signed frames before entering the checkpoint path", () =>
+        {
+            using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+            {
+                var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+                var hook = plugin.MainModule.Types.Single(t => t.Name == "PaidCartNativeHooks");
+                var ingress = items.Methods.Single(m => m.Name == "OnClassicLanCart");
+                var click = items.Methods.Single(m => m.Name == "HandleClassicCarrierClick");
+                assert(Calls(ingress, "TryOpen") && Calls(ingress, "FinishHost") && Calls(ingress, "FinishActor") &&
+                    Calls(ingress, "IsHostPeer") && Calls(ingress, "ReceiveClassicCarrierOrder") &&
+                    Calls(ingress, "ReceiveClassicCarrierReply") && Calls(ingress, "get_IsDedicatedActive") &&
+                    Calls(items.Methods.Single(m => m.Name == "OnTradeSaleReceipt"), "BeginLanCart"),
+                    "handshake or authenticated ingress missing");
+                assert(Calls(hook.Methods.Single(m => m.Name == "BeginInsert"), "HandleClassicCarrierClick") &&
+                    Calls(click, "get_PairedHost") && Calls(click, "Reserve") && Calls(click, "SendLanCart") &&
+                    Calls(items.Methods.Single(m => m.Name == "SendLanCart"), "TrySeal") &&
+                    Calls(items.Methods.Single(m => m.Name == "ClearClassicCarrier"), "ClearLanCart"),
+                    "native insert bypasses paired checkout or disconnect does not retire session");
+            }
+        });
         test("Classic host carrier checkout uses native fees, verified Steam actor, and a saved shared-wallet receipt", () =>
         {
             using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))

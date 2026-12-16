@@ -72,6 +72,7 @@ namespace SailwindCoop
         /// Same method names as <see cref="ManualLogSource"/>, so call sites are unchanged.</summary>
         internal new static Runtime.CoopLog Logger { get; private set; }
 
+        internal static Net.ClassicLanCarrierPair LanCartPair { get; private set; }
         internal static CoopConfig Cfg { get; private set; }
 
         private void Awake()
@@ -92,6 +93,15 @@ namespace SailwindCoop
                 coopCfgDir,
                 Application.persistentDataPath,
                 msg => Logger.LogInfo(msg));
+            try
+            {
+                string key = Sync.CoopProfile.ProfilePath + ".lan-cart.key";
+                if (Cfg.ClassicLanCartIdentity.Value == "create")
+                    Cfg.ClassicLanCartIdentity.Value = Net.ClassicLanCarrierPair.Provision(key);
+                else
+                    LanCartPair = Net.ClassicLanCarrierPair.Load(key, Cfg.ClassicLanCartIdentity.Value, Cfg.ClassicLanCartPeer.Value);
+            }
+            catch (System.Exception error) { Logger.LogWarning("LAN cart pairing unavailable: " + error.Message); }
             Avatar.AvatarCatalog.Initialize();
 
             Logger.LogInfo("Sailwind LAN Co-op " + Version + " (" + Edition + " edition) loading...");
@@ -172,6 +182,7 @@ namespace SailwindCoop
         public readonly ConfigEntry<bool> EmoteHintShown;
         public readonly ConfigEntry<bool> SharedWallet;
         public readonly ConfigEntry<bool> ClassicHostCarrierTransactions;
+        public readonly ConfigEntry<string> ClassicLanCartIdentity, ClassicLanCartPeer;
         public readonly ConfigEntry<bool> ClassicHostRentals;
         public readonly ConfigEntry<KeyCode> GiveKey;
         public readonly ConfigEntry<bool> DiceStakes;
@@ -270,8 +281,12 @@ namespace SailwindCoop
             SharedWallet = c.Bind("Economy", "SharedWallet", false, "Host: the whole crew uses the host's money. Every purchase, sale and reward of any player changes the host's wallet, and everyone sees the same balance. Guests' own money stays in their profiles and comes back when they leave or when this is turned off. Off: every player has a personal wallet and mission rewards are divided equally. Toggle it in the co-op menu (F8) while hosting.");
             ClassicHostRentals = c.Bind("Economy", "ClassicHostRentals", true,
                 "Classic Steam host with a shared wallet and Economy Overhaul 1.2.4: allow checkpointed enrollment and returns for the one native rental. Personal wallets and Dedicated worlds are not used.");
+            ClassicLanCartIdentity = c.Bind("Economy", "ClassicLanCartIdentity", "",
+                "Optional personal LAN carts. Set to create once to generate your own public key for this profile. Exchange only this public value over a trusted channel, then restart. Never share the private file.");
+            ClassicLanCartPeer = c.Bind("Economy", "ClassicLanCartPeer", "",
+                "Verified public key of the other player. Both players must pin each other and restart. Empty disables LAN checkout. Keep pairing to recover pending transactions.");
             ClassicHostCarrierTransactions = c.Bind("Economy", "ClassicHostCarrierTransactions", false,
-                "Opt-in at join: Steam Classic guests confirm native cart fees using the shared host wallet or their own saved profile wallet. Only ordinary sealed trade crates; accepted withdrawals are placed next to the cart. Restart hosting to renegotiate.");
+                "Opt-in at join: paired LAN guests (personal only) and Steam Classic guests confirm native cart fees using the shared host wallet or their own saved profile wallet. Only ordinary sealed trade crates; accepted withdrawals are placed next to the cart. Restart hosting to renegotiate.");
             GiveKey = c.Bind("UI", "GiveKey", KeyCode.H, "Look at a crewmate standing next to you and hold this key to hold out money: the mouse wheel changes the amount, the middle mouse button changes the currency. The other player looks at you and presses the same key to take it. Change it if the key is bound to something else in the game.");
             DiceStakes = c.Bind("Dice", "AllowStakes", true, "Host: allow players at a dice table to agree on a stake in the lobby (mouse wheel on the score board). Enabled by default; turn off to disable stakes. When the party ends, every loser pays the stake to the winner from a personal wallet. Not available with the shared wallet.");
             DiceLitMaterials = c.Bind("Dice", "LitMaterials", true, "The dice table uses a material of the game that reacts to light. Turn it off if the table looks wrong: it then uses a plain material that does not react to light.");

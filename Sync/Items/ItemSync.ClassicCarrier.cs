@@ -13,7 +13,7 @@ namespace SailwindCoop.Sync
             internal ClassicCarrierMessage Offer;
             internal ItemEntry Entry;
             internal uint Actor, Revision;
-            internal ulong Steam;
+            internal ClassicCarrierAccount Account;
             internal float Expires;
             internal Vector3 WithdrawRealPosition, SourceRealPosition;
             internal Quaternion SourceRotation;
@@ -43,23 +43,32 @@ namespace SailwindCoop.Sync
             PaidCartNativeHooks.ClassicReady && ItemPatches.ClassicCarrierFenceReady && EconomyOverhaulCompat.ClassicCarrierGuardReady;
 
         internal bool BlocksClassicNativeCartBulk =>
-            !SessionGateway.IsDedicatedActive && _net.OverSteam &&
-            (IsHostSession ? (AdvertiseClassicCarrier(_net) || AdvertiseClassicPersonalCheckout(_net)) :
-             IsClientSession && (_net.HostModFeatures & ClassicCarrierMessage.AnyCheckout) != 0);
+            !SessionGateway.IsDedicatedActive &&
+            (IsHostSession ? (AdvertiseClassicCarrier(_net) || AdvertiseClassicPersonalCheckout(_net) || AdvertiseLanCartCheckout(_net)) :
+             IsClientSession && ClassicCheckoutOffered);
 
-        private bool ClassicCarrierCanSave => AdvertiseClassicPersonalRecovery(_net) &&
+        private bool ClassicCheckoutOffered => _net.OverSteam
+            ? (_net.HostModFeatures & ClassicCarrierMessage.SteamCheckout) != 0
+            : Plugin.LanCartPair != null && (_net.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout) != 0;
+
+        private bool ClassicCarrierCanSave => (AdvertiseClassicPersonalRecovery(_net) || AdvertiseLanCartRecovery(_net)) &&
             GameState.playing && !GameState.currentlyLoading && !GameState.inBed && !GameState.currentShipyard &&
             SaveLoadManager.instance != null && SaveLoadManager.readyToSave;
 
         private bool ClassicCarrierHostReady(bool personal) => ClassicCarrierCanSave && WalletSync.Ready &&
-            (personal ? AdvertiseClassicPersonalCheckout(_net) && WalletSync.Instance?.Shared == false :
+            (personal ? (AdvertiseClassicPersonalCheckout(_net) || AdvertiseLanCartCheckout(_net)) && WalletSync.Instance?.Shared == false :
              AdvertiseClassicCarrier(_net) && WalletSync.Instance?.Shared == true);
 
         internal bool HandleClassicCarrierClick(CargoCarrier carrier, ShipItem item, bool withdraw)
         {
-            if (InteractionContext.Suppressed || !IsClientSession || !_net.OverSteam || SessionGateway.IsDedicatedActive ||
-                (_net.HostModFeatures & ClassicCarrierMessage.AnyCheckout) == 0) return false;
-            bool personal = (_net.HostModFeatures & ClassicCarrierMessage.PersonalCheckout) != 0;
+            if (InteractionContext.Suppressed || !IsClientSession || SessionGateway.IsDedicatedActive ||
+                !ClassicCheckoutOffered) return false;
+            if (!_net.OverSteam && (!PairedHost.Lan || !EconomyOverhaulCompat.ClassicCarrierGuardReady))
+            {
+                Runtime.CoopBehaviour.Notice("LAN cart requires a verified key pair on both PCs. No fee was charged.");
+                return true;
+            }
+            bool personal = !_net.OverSteam || (_net.HostModFeatures & ClassicCarrierMessage.PersonalCheckout) != 0;
             if (personal && FindPersonalCarrierEscrow() != null)
             {
                 Runtime.CoopBehaviour.Notice("A private cart payment is awaiting its saved result from this host.");
@@ -85,8 +94,11 @@ namespace SailwindCoop.Sync
                 _classicCarrierClient = active.Copy(ClassicCarrierStep.Confirm);
                 if (active.Personal)
                 {
-                    if (!CoopProfile.CarrierPayments.Reserve(_net.AuthenticatedClassicSteamHost, SteamLink.MyId, active,
-                        WalletSync.WalletForProfile, CoopProfile.SaveFromGame))
+                    bool reserved = _net.OverSteam ?
+                        CoopProfile.CarrierPayments.Reserve(_net.AuthenticatedClassicSteamHost, SteamLink.MyId, active,
+                            WalletSync.WalletForProfile, CoopProfile.SaveFromGame) :
+                        CoopProfile.CarrierPayments.Reserve(PairedHost, active, WalletSync.WalletForProfile, CoopProfile.SaveFromGame);
+                    if (!reserved)
                     {
                         _classicCarrierClient = null;
                         Runtime.CoopBehaviour.Notice("Cart fee could not be reserved safely. No order was submitted.");
@@ -103,7 +115,8 @@ namespace SailwindCoop.Sync
                     }
                 }
                 _nextClassicCarrierStatus = Time.unscaledTime + 2f;
-                SessionGateway.Send(_net, _classicCarrierClient.Encode(), DeliveryMethod.ReliableOrdered);
+                if (_net.OverSteam) SessionGateway.Send(_net, _classicCarrierClient.Encode(), DeliveryMethod.ReliableOrdered);
+                else SendLanCart(_lanHost, _classicCarrierClient);
                 return true;
             }
             var order = new ClassicCarrierMessage
@@ -114,7 +127,8 @@ namespace SailwindCoop.Sync
             if (!order.Valid) return true;
             _classicCarrierClient = order;
             _nextClassicCarrierStatus = Time.unscaledTime + (personal ? 12f : 3f);
-            SessionGateway.Send(_net, order.Encode(), DeliveryMethod.ReliableOrdered);
+            if (_net.OverSteam) SessionGateway.Send(_net, order.Encode(), DeliveryMethod.ReliableOrdered);
+            else SendLanCart(_lanHost, order);
             return true;
         }
 
@@ -150,15 +164,19 @@ namespace SailwindCoop.Sync
         }
 
         private ClassicCarrierMessage FindPersonalCarrierEscrow() =>
-            CoopProfile.CarrierPayments.Find(_net.AuthenticatedClassicSteamHost, SteamLink.MyId, _tradeWorld);
+            _net.OverSteam ? CoopProfile.CarrierPayments.Find(_net.AuthenticatedClassicSteamHost, SteamLink.MyId, _tradeWorld) :
+                CoopProfile.CarrierPayments.Find(PairedHost, _tradeWorld);
 
         private void ReceiveClassicCarrierReply(ClassicCarrierMessage reply)
         {
             if (reply.Personal && (reply.Step == ClassicCarrierStep.Committed || reply.Step == ClassicCarrierStep.Refunded))
             {
-                if (!WalletSync.Ready || GameState.currentlyLoading ||
-                    !CoopProfile.CarrierPayments.Finish(_net.AuthenticatedClassicSteamHost, SteamLink.MyId, reply,
-                    WalletSync.WalletForProfile, CoopProfile.SaveFromGame)) return;
+                if (!WalletSync.Ready || GameState.currentlyLoading) return;
+                bool settled = _net.OverSteam ?
+                    CoopProfile.CarrierPayments.Finish(_net.AuthenticatedClassicSteamHost, SteamLink.MyId, reply,
+                        WalletSync.WalletForProfile, CoopProfile.SaveFromGame) :
+                    CoopProfile.CarrierPayments.Finish(PairedHost, reply, WalletSync.WalletForProfile, CoopProfile.SaveFromGame);
+                if (!settled) return;
                 if (reply.SameOrder(_classicCarrierClient)) _classicCarrierClient = null;
                 if (reply.Step == ClassicCarrierStep.Committed) ReleaseConfirmedClassicDeposit(reply);
                 Runtime.CoopBehaviour.Notice(reply.Step == ClassicCarrierStep.Refunded ?
@@ -216,15 +234,15 @@ namespace SailwindCoop.Sync
                     ReleaseHeldFromPointer(item.held, item);
         }
 
-        private void ReceiveClassicCarrierOrder(ClassicCarrierMessage order, uint actor, ulong steam, NetPeer peer)
+        private void ReceiveClassicCarrierOrder(ClassicCarrierMessage order, uint actor, ClassicCarrierAccount account, NetPeer peer)
         {
             if (_classicCarrierSaving.TryGetValue(order.Order, out var saving))
             {
-                if (saving.Steam == steam && saving.Offer.SameOrder(order))
+                if (saving.Account.Scope == account.Scope && saving.Offer.SameOrder(order))
                     SendClassicCarrierReply(peer, saving.Offer.Copy(ClassicCarrierStep.Saving));
                 return;
             }
-            var paid = ClassicCarrierJournal.Find(GameState.modData, order.World, steam, order.Order);
+            var paid = ClassicCarrierJournal.Find(GameState.modData, order.World, account, order.Order);
             if (paid != null)
             {
                 if (!paid.SameOrder(order) || (order.Personal && order.Step != ClassicCarrierStep.Quote &&
@@ -241,7 +259,7 @@ namespace SailwindCoop.Sync
                         _classicCarrierOffers.Remove(actor);
                         _classicCarrierSaving.Add(order.Order, new HostCarrierOrder
                         {
-                            Offer = paid, Actor = actor, Steam = steam, Expires = Time.unscaledTime + 20f,
+                            Offer = paid, Actor = actor, Account = account, Expires = Time.unscaledTime + 20f,
                             PendingReceipt = ClassicCarrierStep.Refunded
                         });
                         _nextClassicCarrierSave = 0f;
@@ -269,14 +287,16 @@ namespace SailwindCoop.Sync
                 }
                 var offered = new HostCarrierOrder
                 {
-                    Offer = quote, Actor = actor, Steam = steam, Entry = entry, Revision = GetTrackedRevision(entry.InstanceId),
+                    Offer = quote, Actor = actor, Account = account, Entry = entry, Revision = GetTrackedRevision(entry.InstanceId),
                     Expires = Time.unscaledTime + 10f,
                 };
                 if (order.Personal)
                 {
-                    if (!ClassicCarrierJournal.CanTransitionPersonal(GameState.modData, steam, quote, ClassicCarrierStep.Offer) ||
+                    if (!ClassicCarrierJournal.CanTransitionPersonal(GameState.modData, account, quote, ClassicCarrierStep.Offer) ||
                         _classicCarrierSaving.Count != 0)
                     {
+                        if (!ClassicCarrierJournal.Available(GameState.modData, order.World, account.Lan))
+                            Runtime.CoopBehaviour.Notice("Cart receipt limit reached. New orders are paused; existing reservations can still settle.");
                         SendClassicCarrierReply(peer, quote.Copy(ClassicCarrierStep.Declined));
                         return;
                     }
@@ -292,7 +312,7 @@ namespace SailwindCoop.Sync
                 }
                 return;
             }
-            if (!_classicCarrierOffers.TryGetValue(actor, out var pending) || pending.Steam != steam ||
+            if (!_classicCarrierOffers.TryGetValue(actor, out var pending) || pending.Account.Scope != account.Scope ||
                 !pending.Offer.SameOrder(order) || pending.Offer.Token != order.Token ||
                 Time.unscaledTime >= pending.Expires)
             {
@@ -301,8 +321,8 @@ namespace SailwindCoop.Sync
             }
             _classicCarrierOffers.Remove(actor);
             bool journalReady = order.Personal ?
-                ClassicCarrierJournal.CanTransitionPersonal(GameState.modData, steam, order, ClassicCarrierStep.Committed) :
-                ClassicCarrierJournal.CanAppend(GameState.modData, steam, order);
+                ClassicCarrierJournal.CanTransitionPersonal(GameState.modData, account, order, ClassicCarrierStep.Committed) :
+                ClassicCarrierJournal.CanAppend(GameState.modData, account, order);
             if (SavePatches.WorldSaveBusy || !journalReady ||
                 _classicCarrierSaving.Count != 0 ||
                 !TryQuoteClassicCarrier(order, actor, out var current, out var actual, out var carrier, out var landing) ||
@@ -537,26 +557,38 @@ namespace SailwindCoop.Sync
         private void SendClassicCarrierResult(HostCarrierOrder order, ClassicCarrierStep step)
         {
             if (!SessionGateway.IsP2PHost(_net)) return;
+            if (order.Account.Lan)
+            {
+                foreach (var guest in _lanGuests.Values)
+                    if (guest.Account.Scope == order.Account.Scope)
+                        SendLanCart(guest, order.Offer.Copy(step));
+                return;
+            }
             foreach (uint player in _net.ReadyClientIds(order.Offer.Personal ?
                 ClassicCarrierMessage.PersonalRecovery : ClassicCarrierMessage.Feature))
-                if (_net.AuthenticatedClassicSteamId(player) == order.Steam)
+                if (_net.AuthenticatedClassicSteamId(player) == order.Account.Steam)
                     _net.SendToPlayer(player, order.Offer.Copy(step).Encode(), DeliveryMethod.ReliableOrdered);
         }
 
-        private void SendClassicCarrierReply(NetPeer peer, ClassicCarrierMessage reply) =>
-            SessionGateway.Send(_net, peer, reply.Encode(), DeliveryMethod.ReliableOrdered);
+        private void SendClassicCarrierReply(NetPeer peer, ClassicCarrierMessage reply)
+        {
+            if (_net.OverSteam) SessionGateway.Send(_net, peer, reply.Encode(), DeliveryMethod.ReliableOrdered);
+            else if (_lanGuests.TryGetValue(_net.PlayerNetIdForPeer(peer), out var link) && link.Peer == peer)
+                SendLanCart(link, reply);
+        }
 
         private void TickClassicCarrier()
         {
             if (SessionGateway.IsDedicatedActive) return;
             if (IsClientSession && Time.unscaledTime >= _nextClassicCarrierStatus &&
-                (_net.HostModFeatures & ClassicCarrierMessage.PersonalRecovery) != 0 &&
+                (_net.HostModFeatures & ClassicCarrierMessage.AnyRecovery) != 0 &&
                 FindPersonalCarrierEscrow() is ClassicCarrierMessage reserved)
             {
                 // A reconnect never resubmits the purchase. Ask this exact
                 // authenticated host to replay its receipt or durably cancel.
                 _nextClassicCarrierStatus = Time.unscaledTime + 3f;
-                SessionGateway.Send(_net, reserved.Copy(ClassicCarrierStep.Cancel).Encode(), DeliveryMethod.ReliableOrdered);
+                if (_net.OverSteam) SessionGateway.Send(_net, reserved.Copy(ClassicCarrierStep.Cancel).Encode(), DeliveryMethod.ReliableOrdered);
+                else SendLanCart(_lanHost, reserved.Copy(ClassicCarrierStep.Cancel));
             }
             if (IsClientSession && _classicCarrierClient != null && Time.unscaledTime >= _nextClassicCarrierStatus)
             {
@@ -626,13 +658,13 @@ namespace SailwindCoop.Sync
             if (offer.Personal && pending.PendingReceipt != ClassicCarrierStep.Committed)
             {
                 if (Time.unscaledTime >= pending.Expires || saved?.modData == null ||
-                    !ClassicCarrierJournal.CanTransitionPersonal(saved.modData, pending.Steam, offer, pending.PendingReceipt))
+                    !ClassicCarrierJournal.CanTransitionPersonal(saved.modData, pending.Account, offer, pending.PendingReceipt))
                 {
                     CancelClassicCarrierSave(pending);
                     return;
                 }
                 saved.modData = new Dictionary<string, string>(saved.modData);
-                ClassicCarrierJournal.RecordPersonal(saved.modData, pending.Steam, offer, pending.PendingReceipt);
+                ClassicCarrierJournal.RecordPersonal(saved.modData, pending.Account, offer, pending.PendingReceipt);
                 return;
             }
             bool validWallet = offer.Personal ||
@@ -640,8 +672,8 @@ namespace SailwindCoop.Sync
                  ReferenceEquals(PlayerGold.currency, pending.Wallet) &&
                  ClassicCarrierAccess.CanPay(offer.Coin, offer.Fee, pending.Wallet));
             bool validJournal = offer.Personal ?
-                ClassicCarrierJournal.CanTransitionPersonal(saved?.modData, pending.Steam, offer, ClassicCarrierStep.Committed) :
-                ClassicCarrierJournal.CanAppend(saved?.modData, pending.Steam, offer);
+                ClassicCarrierJournal.CanTransitionPersonal(saved?.modData, pending.Account, offer, ClassicCarrierStep.Committed) :
+                ClassicCarrierJournal.CanAppend(saved?.modData, pending.Account, offer);
             if (Time.unscaledTime >= pending.Expires || !validWallet || !validJournal ||
                 !ClassicCarrierSnapshotMatches(saved, pending))
             {
@@ -653,12 +685,12 @@ namespace SailwindCoop.Sync
             }
             saved.modData = new Dictionary<string, string>(saved.modData);
             if (offer.Personal)
-                ClassicCarrierJournal.RecordPersonal(saved.modData, pending.Steam, offer, ClassicCarrierStep.Committed);
+                ClassicCarrierJournal.RecordPersonal(saved.modData, pending.Account, offer, ClassicCarrierStep.Committed);
             else
             {
                 saved.playerCurrency = (int[])saved.playerCurrency.Clone();
                 saved.playerCurrency[offer.Coin] -= offer.Fee;
-                ClassicCarrierJournal.Put(saved.modData, pending.Steam, offer);
+                ClassicCarrierJournal.Put(saved.modData, pending.Account, offer);
             }
         }
 
@@ -693,13 +725,13 @@ namespace SailwindCoop.Sync
                 foreach (var pair in _classicCarrierSaving)
                 {
                     var order = pair.Value;
-                    var receipt = ClassicCarrierJournal.Find(saved.modData, order.Offer.World, order.Steam, order.Offer.Order);
+                    var receipt = ClassicCarrierJournal.Find(saved.modData, order.Offer.World, order.Account, order.Offer.Order);
                     if (!order.Offer.SamePayment(receipt) || receipt.Step != order.PendingReceipt) continue;
                     if (receipt.Personal)
-                        ClassicCarrierJournal.RecordPersonal(GameState.modData, order.Steam, order.Offer, receipt.Step);
+                        ClassicCarrierJournal.RecordPersonal(GameState.modData, order.Account, order.Offer, receipt.Step);
                     else
                     {
-                        ClassicCarrierJournal.Put(GameState.modData, order.Steam, order.Offer);
+                        ClassicCarrierJournal.Put(GameState.modData, order.Account, order.Offer);
                         order.Wallet[receipt.Coin] = saved.playerCurrency[receipt.Coin];
                     }
                     _classicCarrierSaved.Add(pair.Key);
@@ -758,10 +790,13 @@ namespace SailwindCoop.Sync
         {
             _classicCarrierOffers.Remove(actor);
             _classicCarrierRate.Remove(actor);
+            if (_lanGuests.TryGetValue(actor, out var link)) link.Dispose();
+            _lanGuests.Remove(actor);
         }
 
         private void ClearClassicCarrier()
         {
+            ClearLanCart();
             _classicCarrierOffers.Clear();
             _classicCarrierRate.Clear();
             // Hosting can stop and restart without reloading the same live world.

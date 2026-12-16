@@ -7,6 +7,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <Compile Include="..\..\Sync\Economy\ClassicCarrierJournal.cs" Link="ClassicCarrierJournal.cs" />
+    <Compile Include="..\..\Sync\Economy\ClassicCarrierEscrow.cs" Link="ClassicCarrierEscrow.cs" />
+    <Compile Include="..\..\Sync\Items\ClassicCarrierAccess.cs" Link="ClassicCarrierAccess.cs" />
     <ProjectReference Include="..\..\Server\SailwindCoop.Server.csproj" />
     <Reference Include="LiteNetLib">
       <HintPath>..\..\libs\LiteNetLib.dll</HintPath>

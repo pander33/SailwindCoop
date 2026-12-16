@@ -3,8 +3,9 @@
 This pilot supports **Steam Classic P2P** with either shared or personal
 wallets. Enable **ClassicHostCarrierTransactions** under **Economy** on the
 host before players join. **SharedWallet** selects whose wallet pays the fee.
-Use updated clients. The default and LAN still use the existing local cart
-path; LAN does not authenticate both accounts durably.
+Use updated clients. [Paired Classic LAN](CLASSIC-LAN-CARRIER-AUTH.md)
+also supports the personal wallet option. Default, unpaired sessions still
+use the existing local cart path.
 
 1. With the cart's load mode active and empty hands, alt-click an ordinary
    sealed trade crate sitting loose on the dock. The host checks the actual
@@ -23,7 +24,8 @@ In personal-wallet mode, the host first saves the quote, and the guest reserves
 the fee in both copies of their own character profile before confirming.
 A completed host checkpoint consumes the reservation; a saved cancellation
 returns it. A disconnect or timeout does not refund a fee by itself. Rejoin the
-same Steam host with the same Steam account and world to resolve a pending
+same Steam host with the same Steam account and world, or use the same
+verified LAN key pair, guest profile and host world to resolve a pending
 payment. Reconnect will ask for the result or a saved cancellation, never buy
 again. If that host no longer has the world or its receipt data, the extension
 cannot automatically resolve the reservation.
