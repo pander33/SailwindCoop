@@ -3299,7 +3299,7 @@ internal static partial class Program
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var synth = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ClientBootstrapSynthesizer");
-            var synthSave = synth.Methods.Single(m => m.Name == "SynthesizeSaveContainer");
+            var synthSave = synth.Methods.Single(m => m.Name == "SynthesizeSaveContainer" && m.Parameters.Count == 3);
             Assert(synthSave.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "DeriveWorldGuid") &&
                    synthSave.Body.Instructions.Any(i => Equals(i.Operand, DiceJournal.SaveKey)),
                 "SynthesizeSaveContainer must derive deterministic world GUID into modData[DiceJournal.SaveKey]");
@@ -4077,6 +4077,22 @@ internal static partial class Program
                         if (iid == 504 && ipar == 900) foundHouse = true;
                     }
                     Assert(foundCrate && foundCarrier && foundHouse, "Expected crateId/extraValue/CargoCarrier/house parent round-trip in SynthesizeSaveContainer");
+
+                    // This is the actual cold network save synthesis entry point, with the
+                    // native CargoCarrier registry absent in the host process.
+                    MethodInfo staging = synthType.GetMethod("SynthesizeSaveContainer", BindingFlags.NonPublic | BindingFlags.Static);
+                    var omitted = (System.Collections.IList)Activator.CreateInstance(staging.GetParameters()[2].ParameterType);
+                    object cold = staging.Invoke(null, new object[] { richBytes, expDto, omitted });
+                    var coldPrefs = (System.Collections.IList)scType.GetField("savedPrefabs").GetValue(cold);
+                    int PrefabId(object prefabRow) => (int)spdType.GetField("instanceId").GetValue(prefabRow);
+                    var coldIds = coldPrefs.Cast<object>().Select(PrefabId).ToArray();
+                    var omittedIds = omitted.Cast<object>().Select(row => (uint)row.GetType().GetField("ItemId").GetValue(row)).ToArray();
+                    Assert(!coldIds.Contains(501) && !coldIds.Contains(503) && coldIds.Contains(500) && coldIds.Contains(504),
+                        "cold join cannot drop loose child/cart copies into the native loader");
+                    Assert(omittedIds.Contains(501u) && omittedIds.Contains(503u) &&
+                        omitted.Cast<object>().Any(row => (uint)row.GetType().GetField("ItemId").GetValue(row) == 503 &&
+                            (string)row.GetType().GetField("SceneKey").GetValue(row) == "inv:105"),
+                        "the exact server identities and carrier index are retained for late application");
 
                     // Iteration 1 Regression: SynthesizeSaveBytesForExport preserves owner loggedMissions/modData while stripping >= 1000 clones
                     Type loggedMissionType = acs.GetType("LoggedMission", throwOnError: true);

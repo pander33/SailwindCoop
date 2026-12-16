@@ -154,6 +154,14 @@ namespace SailwindCoop.Sync
         public bool TemplateReady => _cachedTemplateBytes != null;
         public bool BootstrapReady { get; private set; }
         public JoinBootstrapData LastBootstrap { get; private set; }
+        private List<ItemRecord> _deferredSceneItems;
+
+        internal List<ItemRecord> TakeDeferredSceneItems()
+        {
+            var pending = _deferredSceneItems;
+            _deferredSceneItems = null;
+            return pending;
+        }
         private ulong _expectedWorldEpoch;
         private string _expectedWorldId = "";
         public long AppliedBaselineTick { get; private set; }
@@ -479,6 +487,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
             LastBootstrap = decoded;
+            _deferredSceneItems = null;
 
             LastSynthesizedSaveBytes = null;
             // Embedded hosting and in-place reconnect already have a scene to reconcile.
@@ -488,8 +497,12 @@ namespace SailwindCoop.Sync
                 byte[] synthesized;
                 try
                 {
-                    synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded);
+                    var deferred = new List<ItemRecord>();
+                    synthesizedContainer = SynthesizeSaveContainer(_cachedTemplateBytes, decoded, deferred);
+                    if (deferred.Count > DeferredBootstrapSpawns<ItemRecord>.Capacity)
+                        throw new InvalidDataException("Too many stored items for a safe cold join. Ask the server operator to reduce the stored item count.");
                     synthesized = SerializeContainer(synthesizedContainer);
+                    _deferredSceneItems = deferred;
                 }
                 catch (Exception e)
                 {
@@ -576,6 +589,10 @@ namespace SailwindCoop.Sync
         }
 
         public static SaveContainer SynthesizeSaveContainer(byte[] templateBytes, JoinBootstrapData bootstrap)
+            => SynthesizeSaveContainer(templateBytes, bootstrap, null);
+
+        internal static SaveContainer SynthesizeSaveContainer(byte[] templateBytes, JoinBootstrapData bootstrap,
+            List<ItemRecord> deferredSceneItems)
         {
             SaveContainer container = DeserializeOrCreateTemplate(templateBytes);
             if (bootstrap == null) return container;
@@ -656,6 +673,15 @@ namespace SailwindCoop.Sync
             {
                 ItemRecord item = bootstrap.Items[i];
                 DecodeItemMetadataKey(item.SceneKey, out int encodedParentObj, out int encodedInvSlot);
+                if (deferredSceneItems != null && (encodedInvSlot >= 100 ||
+                    (item.Placement == ItemPlacementKind.Container && item.ParentItemId != 0)))
+                {
+                    // The native save loader indexes CargoCarrier.carriers after two frames,
+                    // before remote islands or mod-added carts necessarily exist. Keep these
+                    // records in the server bootstrap, out of the temporary native load image.
+                    deferredSceneItems.Add(item);
+                    continue;
+                }
 
                 int parentObj = encodedParentObj;
                 VesselRecord itemVessel = null;
@@ -1959,6 +1985,7 @@ namespace SailwindCoop.Sync
             _bootstrapCrc32 = 0u;
             BootstrapReady = false;
             LastBootstrap = null;
+            _deferredSceneItems = null;
             LastSynthesizedSaveBytes = null;
             AppliedBaselineTick = 0L;
             LastError = "";

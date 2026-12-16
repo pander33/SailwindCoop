@@ -465,16 +465,16 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, uint> _seededServerRevisions = new Dictionary<int, uint>();
         // Dedicated client: belt items whose shared IDs were reassigned during offline rejoin before CatchUpAck.
         private readonly List<ItemRequestMsg> _deferredDedicatedBeltConsumes = new List<ItemRequestMsg>();
-        private readonly Dictionary<int, PendingBootstrapMembership> _pendingBootstrapMemberships = new Dictionary<int, PendingBootstrapMembership>();
-        private readonly List<int> _pendingMembershipScratch = new List<int>();
+        private readonly DeferredBootstrapSpawns<PendingBootstrapMembership> _pendingBootstrapMemberships =
+            new DeferredBootstrapSpawns<PendingBootstrapMembership>();
+        private float _nextBootstrapMembershipRetry;
 
-        private struct PendingBootstrapMembership
+        private sealed class PendingBootstrapMembership
         {
-            public bool HasCrate;
-            public int CrateId;
-            public bool HasCargo;
-            public int CargoPort;
-            public float ExpiresAt;
+            internal ShipItem Item;
+            internal bool HasCrate, HasCargo;
+            internal int CrateId, CargoPort, DaysInStorage, Attempts;
+            internal SailwindCoop.WorldServer.ItemRecord ShoreAnchor;
         }
 
         private GoPointer _gp;
@@ -903,7 +903,7 @@ namespace SailwindCoop.Sync
             _droppedBeforeBind.Clear();
             _deferredDedicatedBeltConsumes.Clear();
             _pendingBootstrapMemberships.Clear();
-            _pendingMembershipScratch.Clear();
+            _nextBootstrapMembershipRetry = 0f;
             _baselineItems.Clear();
             _pendingHeldItem = null;
             SharedPrefabSessionProblem = null;
@@ -1174,6 +1174,9 @@ namespace SailwindCoop.Sync
                         }
 
                         int id = (int)rec.ItemId;
+                        int desiredCrate = BootstrapCrateId(rec);
+                        bool attachmentReady = BootstrapAttachmentReady(cargoPort, desiredCrate);
+                        var cartAnchor = cargoPort >= 0 && frame == CoordFrame.World && spatialParentObj <= 0 ? rec : null;
                         if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
                         {
                             if (incremental && live.Revision > rec.ItemRevision) continue;
@@ -1183,7 +1186,7 @@ namespace SailwindCoop.Sync
                             {
                                 ApplyScalarState(live.Item, rec.Amount, rec.Health, sold: true, rec.Nailed);
                                 ApplyMissionIndex(live.Item, id, rec.MissionIndex);
-                                if (spatialReady)
+                                if (spatialReady && attachmentReady)
                                 {
                                     ApplyWirePose(
                                         live.Item,
@@ -1206,38 +1209,16 @@ namespace SailwindCoop.Sync
                                     }
                                 }
                                 ItemComponents.RestoreSavedValues(live.Item, rec);
-                                int desiredCrate = rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container
-                                    ? unchecked((int)rec.ParentItemId)
-                                    : 0;
-                                bool hasCrateOp = false;
-                                if (CrateIdOf(live) != desiredCrate)
-                                    hasCrateOp = TryApplyCrateMembership(live.Item, desiredCrate) == ItemApplyStatus.Pending;
-
-                                bool hasCargoOp = false;
-                                if (cargoPort >= 0)
-                                    hasCargoOp = TryApplyCargoMembership(live.Item, cargoPort) == ItemApplyStatus.Pending;
-                                else if (CargoPortOf(live.Item) >= 0)
-                                    hasCargoOp = TryApplyCargoMembership(live.Item, -1) == ItemApplyStatus.Pending;
-
-                                if (hasCrateOp || hasCargoOp)
-                                {
-                                    _pendingBootstrapMemberships[id] = new PendingBootstrapMembership
-                                    {
-                                        HasCrate = hasCrateOp,
-                                        CrateId = desiredCrate,
-                                        HasCargo = hasCargoOp,
-                                        CargoPort = cargoPort,
-                                        ExpiresAt = Time.unscaledTime + 10f,
-                                    };
-                                }
+                                ReconcileBootstrapMembership(live.Item, id, desiredCrate, cargoPort, rec.DaysInStorage, attachmentReady, cartAnchor);
                                 updatedCount++;
                             }
                         }
-                        else if (!spatialReady && !incremental && SessionGateway.IsDedicatedActive)
+                        else if (!spatialReady || !attachmentReady)
                         {
-                            DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj);
+                            if (!retryDeferred && SessionGateway.IsDedicatedActive)
+                                DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj);
                         }
-                        else if (spatialReady && CanReceiveSharedPrefab(rec.PrefabIndex))
+                        else if (CanReceiveSharedPrefab(rec.PrefabIndex))
                         {
                             ShipItem spawned = SpawnClientItem(
                                 id,
@@ -1267,25 +1248,7 @@ namespace SailwindCoop.Sync
                                     ApplyScalarState(spawned, rec.Amount, rec.Health, sold: true, rec.Nailed);
                                     ApplyMissionIndex(spawned, id, rec.MissionIndex);
                                     ItemComponents.RestoreSavedValues(spawned, rec);
-                                    bool hasCrateOp = false;
-                                    int desiredCrate = rec.ParentItemId != 0u && rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container
-                                        ? unchecked((int)rec.ParentItemId)
-                                        : 0;
-                                    if (desiredCrate != 0)
-                                        hasCrateOp = TryApplyCrateMembership(spawned, desiredCrate) == ItemApplyStatus.Pending;
-
-                                    bool hasCargoOp = cargoPort >= 0 && TryApplyCargoMembership(spawned, cargoPort) == ItemApplyStatus.Pending;
-                                    if (hasCrateOp || hasCargoOp)
-                                    {
-                                        _pendingBootstrapMemberships[id] = new PendingBootstrapMembership
-                                        {
-                                            HasCrate = hasCrateOp,
-                                            CrateId = desiredCrate,
-                                            HasCargo = hasCargoOp,
-                                            CargoPort = cargoPort,
-                                            ExpiresAt = Time.unscaledTime + 10f,
-                                        };
-                                    }
+                                    ReconcileBootstrapMembership(spawned, id, desiredCrate, cargoPort, rec.DaysInStorage, true, cartAnchor);
                                     if (retryDeferred) _pendingDedicatedBootstrapSpawns.Remove(id);
                                     spawnedCount++;
                                 }
@@ -1355,43 +1318,87 @@ namespace SailwindCoop.Sync
             return 0;
         }
 
+        private void ReconcileBootstrapMembership(ShipItem item, int id, int crate, int carrier, int age,
+            bool attachmentReady, SailwindCoop.WorldServer.ItemRecord cartAnchor)
+        {
+            bool hasCrate = crate > 0 || CrateIdOf(item) != 0;
+            bool hasCargo = carrier >= 0 || CargoPortOf(item) >= 0;
+            if (attachmentReady)
+            {
+                if (hasCrate) hasCrate = TryApplyCrateMembership(item, crate) != ItemApplyStatus.Applied;
+                if (hasCargo) hasCargo = TryApplyCargoMembership(item, carrier) != ItemApplyStatus.Applied;
+            }
+            if (!hasCargo && carrier >= 0) item.daysInStorage = Math.Max(0, age);
+            if (!hasCrate && !hasCargo)
+            {
+                FinishBootstrapMembershipVisual(item, crate, carrier);
+                _pendingBootstrapMemberships.Remove(id);
+                return;
+            }
+
+            // The object may need Start to create its rigidbody: hide its renderers and
+            // collision without deactivating it. Don't publish its placeholder placement.
+            SetRemoteInventoryVisual(item, hidden: true);
+            MoveProxyToItem(item, kinematic: true, Vector3.zero);
+            if (!_pendingBootstrapMemberships.Enqueue(id, new PendingBootstrapMembership
+            {
+                Item = item, HasCrate = hasCrate, CrateId = crate,
+                HasCargo = hasCargo, CargoPort = carrier, DaysInStorage = age, ShoreAnchor = cartAnchor,
+            }) && !_bootstrapOverflowReported)
+            {
+                _bootstrapOverflowReported = true;
+                Plugin.Logger.LogWarning("[ItemSync] Stored items await a fresh manifest; bootstrap membership queue is full.");
+            }
+        }
+
+        private static void FinishBootstrapMembershipVisual(ShipItem item, int crate, int carrier)
+        {
+            if (!_hiddenVisuals.ContainsKey(item)) return;
+            RestoreHiddenVisualsOnly(item, restoreScale: false);
+            if (crate <= 0 && carrier < 0 && !ItemComponents.InStove(item))
+                SetRemoteInventoryVisual(item, hidden: false);
+        }
+
         private void RetryPendingBootstrapMemberships()
         {
-            if (_pendingBootstrapMemberships.Count == 0) return;
-            float now = Time.unscaledTime;
-            _pendingMembershipScratch.Clear();
-            foreach (var kv in _pendingBootstrapMemberships)
-                _pendingMembershipScratch.Add(kv.Key);
-            for (int i = 0; i < _pendingMembershipScratch.Count; i++)
+            var queue = _pendingBootstrapMemberships;
+            if (queue.Count == 0 || Time.unscaledTime < _nextBootstrapMembershipRetry) return;
+            _nextBootstrapMembershipRetry = Time.unscaledTime + 0.25f;
+            int scans = Math.Min(queue.Count, DeferredBootstrapSpawns<PendingBootstrapMembership>.ScanBudget);
+            for (int i = 0; i < scans && queue.Count != 0; i++)
             {
-                int id = _pendingMembershipScratch[i];
-                if (!_pendingBootstrapMemberships.TryGetValue(id, out PendingBootstrapMembership pending))
-                    continue;
-                if (now >= pending.ExpiresAt ||
-                    _tombstones.Contains(id) ||
-                    !_byInstanceId.TryGetValue(id, out ItemEntry e) ||
-                    e == null || e.Item == null ||
+                int id = queue.Rotate(out var pending);
+                _byInstanceId.TryGetValue(id, out var e);
+                if (_tombstones.Contains(id) || e?.Item == null || !ReferenceEquals(e.Item, pending.Item) ||
                     LocalHand(e.Item) || e.Item.held != null || InPersonalInventory(e.Item))
                 {
-                    _pendingBootstrapMemberships.Remove(id);
+                    if (e?.Item != null && ReferenceEquals(e.Item, pending.Item))
+                        RestoreHiddenVisualsOnly(e.Item, restoreScale: false);
+                    queue.Remove(id);
                     continue;
                 }
 
-                if (pending.HasCrate && TryApplyCrateMembership(e.Item, pending.CrateId) != ItemApplyStatus.Pending)
-                    pending.HasCrate = false;
-                if (pending.HasCargo)
+                if (!BootstrapAttachmentReady(pending.CargoPort, pending.CrateId) ||
+                    e.Item.itemRigidbodyC?.GetBody() == null)
                 {
-                    int targetPort = pending.CargoPort >= 0 ? pending.CargoPort : -1;
-                    if (TryApplyCargoMembership(e.Item, targetPort) != ItemApplyStatus.Pending)
-                        pending.HasCargo = false;
+                    pending.Attempts = 0;
+                    continue;
                 }
-
+                if (pending.Attempts >= DeferredBootstrapSpawns<PendingBootstrapMembership>.MaxAttempts) continue;
+                pending.Attempts++;
+                if (pending.HasCrate && TryApplyCrateMembership(e.Item, pending.CrateId) == ItemApplyStatus.Applied)
+                    pending.HasCrate = false;
+                if (pending.HasCargo && TryApplyCargoMembership(e.Item, pending.CargoPort) == ItemApplyStatus.Applied)
+                {
+                    pending.HasCargo = false;
+                    if (pending.CargoPort >= 0) e.Item.daysInStorage = Math.Max(0, pending.DaysInStorage);
+                }
                 if (!pending.HasCrate && !pending.HasCargo)
-                    _pendingBootstrapMemberships.Remove(id);
-                else
-                    _pendingBootstrapMemberships[id] = pending;
+                {
+                    FinishBootstrapMembershipVisual(e.Item, pending.CrateId, pending.CargoPort);
+                    queue.Remove(id);
+                }
             }
-            _pendingMembershipScratch.Clear();
         }
 
         internal void FlushDeferredDedicatedBeltConsumes()
@@ -2860,7 +2867,7 @@ namespace SailwindCoop.Sync
             _deferredDedicatedBeltConsumes.Clear();
             _serverBeltIds.Clear();
             _pendingBootstrapMemberships.Clear();
-            _pendingMembershipScratch.Clear();
+            _nextBootstrapMembershipRetry = 0f;
             _pendingClientItems.Clear();
             _hostPrefabCatalog = null;
             _verifiedPrefabs.Clear();

@@ -221,6 +221,21 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (!_baselineReady) { _pendingSpawns[msg.InstanceId] = msg; return; }
+            bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);
+            if (sceneWasDeferred && (msg.PrefabIndex != stored.Record.PrefabIndex ||
+                msg.Revision < stored.Record.ItemRevision)) return;
+            if (SessionGateway.IsDedicatedActive && !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId))
+            {
+                if (sceneWasDeferred && msg.Revision <= stored.Record.ItemRevision)
+                    return; // the original durable record already waits for its scene
+                if (!_pendingSpawns.TryGetValue(msg.InstanceId, out var queued) ||
+                    msg.Revision > queued.Revision || (msg.Revision == queued.Revision && msg.Tick >= queued.Tick))
+                {
+                    if (queued != null || _pendingSpawns.Count < DeferredBootstrapSpawns<SpawnObjectMsg>.Capacity)
+                        _pendingSpawns[msg.InstanceId] = msg;
+                }
+                return;
+            }
             using (InteractionContext.Begin(InteractionSource.Baseline))
             {
                 var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
@@ -235,6 +250,12 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (e == null || e.Item == null) { _pendingSpawns[msg.InstanceId] = msg; return; }
+                if (sceneWasDeferred)
+                {
+                    if (msg.CargoPort >= 0) e.Item.daysInStorage = Math.Max(0, stored.Record.DaysInStorage);
+                    SetRemoteInventoryVisual(e.Item, hidden: true);
+                    _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
+                }
                 if (msg.FarLod) ApplyFarLod(e.Item);
                 // Before the state: applying it rebuilds the look text, which reads the mission.
                 ApplyMissionIndex(e.Item, msg.InstanceId, msg.MissionIndex);
@@ -305,6 +326,7 @@ namespace SailwindCoop.Sync
             _pendingSpawns.Remove(msg.InstanceId);
             _spawnWait.Remove(msg.InstanceId);
             _pendingMissionGoods.Remove(msg.InstanceId);
+            _pendingBootstrapMemberships.Remove(msg.InstanceId);
             // Our own copy may already sit in a BoatLocalItems cache (we left the boat's or house's range
             // before the host did). The host brings the item back under a NEW id, so a cached entry with
             // this one would respawn as a ghost next to it.
@@ -1026,7 +1048,8 @@ namespace SailwindCoop.Sync
 
             if (!_baselineReady) return null;   // wait until our own save items are loaded
 
-            if (_saveIdentity.Contains(instanceId, prefabIndex))
+            if (_saveIdentity.Contains(instanceId, prefabIndex) &&
+                !_pendingDedicatedBootstrapSpawns.TryGet(instanceId, out _))
             {
                 if (!_byInstanceId.TryGetValue(instanceId, out var saved) || saved.PrefabIndex != prefabIndex ||
                     saved.Item == null || _pendingClientItems.Contains(saved.Item) || IsOperationCreated(saved.Item)) return null;

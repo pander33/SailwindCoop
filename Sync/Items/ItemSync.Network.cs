@@ -743,8 +743,11 @@ namespace SailwindCoop.Sync
         private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false)
         {
             if (!SessionGateway.IsBubbleMember(_net) || _tombstones.Contains(msg.InstanceId)) return ItemApplyStatus.Applied;
-            if (!_hostIds.Contains(msg.InstanceId) || !_byInstanceId.TryGetValue(msg.InstanceId, out var e) || e.Item == null)
+            if (!_hostIds.Contains(msg.InstanceId))
                 return WaitForItemState(msg, "item identity");
+            if (!_byInstanceId.TryGetValue(msg.InstanceId, out var e) || e.Item == null)
+                e = TryMaterializeDeferredState(msg);
+            if (e == null || e.Item == null) return WaitForItemState(msg, "item identity");
             if (e.PrefabIndex != msg.PrefabIndex) return WaitForItemState(msg, "prefab mismatch");
             uint myNetId = SessionGateway.LocalNetId(_net);
             var accepted = e.Gate.CaptureSnapshot();
@@ -761,6 +764,7 @@ namespace SailwindCoop.Sync
             bool locallyBelted = localBeltSlot >= 0;
             bool locallyHeld = locallyBelted || (msg.HolderNetId == myNetId && HeldItem() == e.Item);
             if (!operationResult && !semantic && !locallyHeld && msg.HolderNetId != myNetId &&
+                !_pendingBootstrapMemberships.TryGet(msg.InstanceId, out _) &&
                 e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
             {
@@ -1294,6 +1298,22 @@ namespace SailwindCoop.Sync
             state.CrateId = CrateIdOf(e);
             state.CargoPort = inventorySlot >= 0 ? -1 : cargoPort;
             if (inventorySlot >= 0) state.CrateId = 0;
+            if (holder == 0 && inventorySlot < 0 && _pendingBootstrapMemberships.TryGet(e.InstanceId, out var stored) &&
+                ReferenceEquals(stored.Item, e.Item))
+            {
+                state.CrateId = stored.CrateId;
+                state.CargoPort = stored.CargoPort;
+                if (includePose && stored.ShoreAnchor != null)
+                {
+                    // Preserve the saved world anchor; an unready cart's hidden
+                    // replica may still be at the previous hand or deck pose.
+                    state.Frame = CoordFrame.World;
+                    state.BoatIndex = BoatLocator.NoBoat;
+                    state.Pos = stored.ShoreAnchor.LocalPos;
+                    state.Rot = stored.ShoreAnchor.LocalRot;
+                    state.Vel = Vector3.zero;
+                }
+            }
             state.InventorySlot = inventorySlot;
             state.Attached = IsProxyAttached(e.Item);
             // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning

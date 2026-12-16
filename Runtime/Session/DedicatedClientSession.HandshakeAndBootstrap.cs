@@ -58,7 +58,10 @@ namespace SailwindCoop.Runtime
                 DynamicBoatCloneManager.HideConflictingUnownedStarterVanillaVessels(Bootstrap.LastBootstrap.Vessels);
             var coop = Runtime.CoopBehaviour.Instance;
             if (coop != null && coop.Items != null)
+            {
+                coop.Items.QueueColdBootstrapMemberships(Bootstrap.LastBootstrap, Bootstrap.TakeDeferredSceneItems());
                 coop.Items.FlushDeferredDedicatedBeltConsumes();
+            }
             Guid bootstrapCrewId = LatestCrewRoster != null
                 ? LatestCrewRoster.CrewId
                 : (Bootstrap.LastBootstrap != null && Bootstrap.LastBootstrap.Player != null ? Bootstrap.LastBootstrap.Player.CrewId : Guid.Empty);

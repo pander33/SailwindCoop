@@ -113,6 +113,11 @@ internal static class DedicatedItemTests
             Check(Calls("ReconcileDedicatedBootstrapItemsInPlace", "DeferBootstrapSpawn") &&
                   Calls("Tick", "RetryDeferredBootstrapSpawns") &&
                   Calls("RetryDeferredBootstrapSpawns", "ReconcileDedicatedBootstrapItemsInPlace") &&
+                  Calls("RetryDeferredBootstrapSpawns", "BootstrapAttachmentReady") &&
+                  Calls("ReconcileDedicatedBootstrapItemsInPlace", "BootstrapAttachmentReady") &&
+                  Calls("ReconcileBootstrapMembership", "SetRemoteInventoryVisual") &&
+                  Calls("RetryPendingBootstrapMemberships", "Rotate") &&
+                  Calls("TryApplyItemState", "TryMaterializeDeferredState") &&
                   Calls("PrepareInPlaceRejoin", "ClearDeferredBootstrapSpawns") &&
                   Calls("ResetLoadedWorldBaseline", "ClearDeferredBootstrapSpawns") &&
                   Calls("Clear", "ClearDeferredBootstrapSpawns"), "missing bootstrap lifecycle");

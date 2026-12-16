@@ -40,6 +40,57 @@ namespace SailwindCoop.Sync
             return house != null;
         }
 
+        internal void QueueColdBootstrapMemberships(JoinBootstrapData bootstrap, List<ItemRecord> omitted)
+        {
+            if (bootstrap == null || omitted == null || omitted.Count == 0) return;
+            var itemsById = new Dictionary<uint, ItemRecord>(bootstrap.Items.Count);
+            var boatsById = new Dictionary<Guid, ushort>(bootstrap.Vessels.Count);
+            foreach (var row in bootstrap.Items)
+                if (row != null) itemsById[row.ItemId] = row;
+            foreach (var row in bootstrap.Vessels)
+                if (row != null) boatsById[row.VesselId] = row.BoatIndex;
+            foreach (var row in omitted)
+            {
+                if (row.ItemId == 0 || row.ItemId > int.MaxValue) continue;
+                int id = (int)row.ItemId;
+                _hostIds.Add(id);
+                _lastKnownSharedIds.Add(id);
+                ResolveDedicatedBootstrapItemFrame(row, boatsById, itemsById, out var frame, out ushort boat);
+                ClientBootstrapSynthesizer.DecodeItemMetadataKey(row.SceneKey, out int spatialParent, out _);
+                if (spatialParent <= 0 && frame == CoordFrame.World && row.ParentItemId != 0)
+                    spatialParent = ResolveHouseAncestorParentObject(row, itemsById);
+                DeferBootstrapSpawn(row, frame, boat, spatialParent);
+            }
+        }
+
+        private static bool BootstrapCarrierReady(int carrier)
+        {
+            if (carrier < 0) return true;
+            var carriers = CargoCarrier.carriers;
+            return carriers != null && carrier < carriers.Length && carriers[carrier] != null &&
+                carriers[carrier].gameObject.activeInHierarchy && carriers[carrier].cargo != null;
+        }
+
+        private bool BootstrapAttachmentReady(int carrier, int crateId)
+        {
+            if (!BootstrapCarrierReady(carrier)) return false;
+            if (crateId <= 0) return true;
+            // Do not bind a child while its parent's stored placement is unresolved.
+            if (_pendingBootstrapMemberships.TryGet(crateId, out _)) return false;
+            var crate = CrateInventoryFor(crateId);
+            return crate != null && CrateBodyReady(crate);
+        }
+
+        private static int BootstrapCrateId(ItemRecord row) =>
+            row.Placement == ItemPlacementKind.Container && row.ParentItemId <= int.MaxValue
+                ? (int)row.ParentItemId : 0;
+
+        private static int BootstrapCarrierId(ItemRecord row)
+        {
+            ClientBootstrapSynthesizer.DecodeItemMetadataKey(row.SceneKey, out _, out int slot);
+            return slot >= 100 ? slot - 100 : -1;
+        }
+
         private void DeferBootstrapSpawn(ItemRecord record, CoordFrame frame, ushort boat, int spatialParent)
         {
             // Save resolved ancestry, not the whole bootstrap: the retry may contain
@@ -51,10 +102,38 @@ namespace SailwindCoop.Sync
             Plugin.Logger.LogWarning("[ItemSync] Deferred bootstrap queue full; additional items need a fresh manifest.");
         }
 
+        private ItemEntry TryMaterializeDeferredState(ItemStateMsg msg)
+        {
+            if (!_pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var pending) ||
+                pending.Record.PrefabIndex != msg.PrefabIndex || msg.Revision < pending.Record.ItemRevision ||
+                !CanReceiveSharedPrefab(msg.PrefabIndex) || !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId) ||
+                !BootstrapSpatialReady(msg.Frame, msg.BoatIndex, 0, out _)) return null;
+            var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+            if (DedicatedItemPolicy.Superseded(ledger, (uint)msg.InstanceId, msg.Revision, GetTrackedRevision(msg.InstanceId)) ||
+                (_restoringItems.TryGetValue(msg.InstanceId, out var restoring) && restoring.Revision > msg.Revision) ||
+                (_pendingSpawns.TryGetValue(msg.InstanceId, out var spawning) && spawning.Revision > msg.Revision)) return null;
+
+            // A newer authoritative loose/held state can resolve an omitted
+            // object before its old cart ever loads. Do not retain both copies.
+            using (InteractionContext.Begin(InteractionSource.Baseline))
+            {
+                var item = SpawnClientItem(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot,
+                    msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                if (item == null) return null;
+                var entry = BindClientSpawn(item, msg.InstanceId, msg.PrefabIndex);
+                if (entry == null) return null;
+                ApplyMissionIndex(item, msg.InstanceId, pending.Record.MissionIndex);
+                if (msg.CargoPort >= 0)
+                    item.daysInStorage = Math.Max(0, pending.Record.DaysInStorage);
+                SetRemoteInventoryVisual(item, hidden: true);
+                _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
+                return entry;
+            }
+        }
+
         private bool SupersededBootstrapSpawn(int id, ItemRecord record)
         {
             if (_tombstones.Contains(id) || _localClaimed.Contains(id) || _serverBeltIds.Contains(id) ||
-                _restoringItems.ContainsKey(id) || _pendingSpawns.ContainsKey(id) ||
                 (_byInstanceId.TryGetValue(id, out var live) && live?.Item != null))
                 return true;
             var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
@@ -74,6 +153,11 @@ namespace SailwindCoop.Sync
             {
                 int id = queue.Rotate(out var deferred);
                 var record = deferred.Record;
+                // Keep the omitted identity until the newer spawn binds a live object.
+                // Otherwise ResolveClient may wait forever for a never-created save prefab.
+                if ((_restoringItems.TryGetValue(id, out var restoring) && restoring.Revision >= record.ItemRevision) ||
+                    (_pendingSpawns.TryGetValue(id, out var spawning) && spawning.Revision >= record.ItemRevision) ||
+                    (_pendingStates.TryGetValue(id, out var state) && state.Revision > record.ItemRevision)) continue;
                 if (SupersededBootstrapSpawn(id, record))
                 {
                     queue.Remove(id);
@@ -82,7 +166,8 @@ namespace SailwindCoop.Sync
                 // Restore the container first, even when it and its contents were
                 // split across two scan windows. Do not spend a spawn attempt here.
                 if (record.ParentItemId != 0 && queue.TryGet((int)record.ParentItemId, out _)) continue;
-                if (!BootstrapSpatialReady(deferred.Frame, deferred.Boat, deferred.SpatialParent, out _)) continue;
+                if (!BootstrapSpatialReady(deferred.Frame, deferred.Boat, deferred.SpatialParent, out _) ||
+                    !BootstrapAttachmentReady(BootstrapCarrierId(record), BootstrapCrateId(record))) continue;
                 if (!queue.BeginAttempt(id))
                 {
                     Plugin.Logger.LogWarning("[ItemSync] Deferred bootstrap spawn failed repeatedly: " + id);
