@@ -26,10 +26,11 @@ internal static partial class Program
         bool Price(bool withdraw, int days, int fee) => catalog.TryQuote(1, 53, days, withdraw, out byte currency, out int coins) &&
             currency == 0 && coins == fee;
         Assert(Price(false, 0, 2) && Price(true, 0, 0) && Price(true, 1, 0) && Price(true, 2, 6) &&
-            Price(true, 29, 12) && Price(true, 30, 12), "Native ToEven each time including cap, days zero and single free day");
-        Assert(!catalog.TryQuote(1, 53, -1, true, out _, out _) && !catalog.TryQuote(1, 53, 31, true, out _, out _) &&
+            Price(true, 29, 12) && Price(true, 30, 12) && Price(true, 31, 12) && Price(true, int.MaxValue, 12),
+            "Native ToEven each time including free first day; proved plateau keeps old cargo withdrawable at the oldest canonical age");
+        Assert(!catalog.TryQuote(1, 53, -1, true, out _, out _) &&
             !catalog.TryQuote(1, 54, 2, true, out _, out _) && !catalog.TryQuote(99, 53, 2, true, out _, out _),
-            "No extrapolated ages, unverified prefab or unknown cart");
+            "No negative age, unverified prefab or unknown cart");
         var item = new ItemRecord { PrefabIndex = 53, Health = 100, Amount = 1 };
         Assert(catalog.IsEligible(1, item), "paired static prefab/fill/condition shape");
         item.Amount = 0.5f;
@@ -45,6 +46,13 @@ internal static partial class Program
         RejectProfile(json.Replace(@"""ObservedStoreFee"":2", @"""ObservedStoreFee"":3"));
         RejectProfile(json.Replace(@"""30"":12", @"""30"":11"));
         RejectProfile(json.Replace(@"""2"":6,", ""));
+        // All observations fit the native curve but two days do not prove
+        // a plateau. Never admit deposits under this permanently unsafe profile.
+        RejectProfile(json.Replace(@"""MaximumDays"":30", @"""MaximumDays"":2").Replace(@",""30"":12", ""));
+        var flat = Parse(json.Replace(@"""StorageMultiplier"":1", @"""StorageMultiplier"":0")
+            .Replace(@"""2"":6", @"""2"":0").Replace(@"""30"":12", @"""30"":0"));
+        Assert(flat.TryQuote(1, 53, int.MaxValue, true, out byte flatCurrency, out int flatCoins) &&
+            flatCurrency == 0 && flatCoins == 0, "A true zero-storage curve needs no positive value cap and never expires");
         RejectProfile(json.Replace(@"""Currency"":0", @"""Currency"":4"));
         RejectProfile(json.Replace(@"""CarrierId"":1", @"""CarrierId"":50"));
         RejectProfile(json.Replace(@"""Reach"":10", @"""Reach"":40"));

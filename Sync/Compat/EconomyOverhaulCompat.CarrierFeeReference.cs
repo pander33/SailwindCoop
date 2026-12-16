@@ -18,7 +18,7 @@ namespace SailwindCoop.Sync
         private static string _carrierReferenceDirectory;
         private static readonly HashSet<int> CarrierReferenceWritten = new HashSet<int>();
         private static readonly HashSet<int> CarrierReferenceFaulted = new HashSet<int>();
-        private const int CarrierReferenceBound = 60;
+        private const int CarrierReferenceBound = 3660;
 
         internal static void InstallCarrierFeeReference(Harmony harmony)
         {

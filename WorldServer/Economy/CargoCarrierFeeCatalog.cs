@@ -32,7 +32,7 @@ namespace SailwindCoop.WorldServer
         {
             public int Value;
             public float Mass, Amount, Health;
-            public int StoreFee;
+            public int StoreFee, SaturatedWithdrawFee;
         }
 
         private readonly Dictionary<int, Carrier> _carriers = new Dictionary<int, Carrier>();
@@ -66,7 +66,10 @@ namespace SailwindCoop.WorldServer
                 return false;
             currency = carrier.Currency;
             if (!withdraw) { coins = item.StoreFee; return true; }
-            if (daysInStorage < 0 || daysInStorage > _maximumDays) return false;
+            if (daysInStorage < 0) return false;
+            // Each accepted row has already reached its final rounded native
+            // fee at the proof age. Advancing the calendar cannot raise it.
+            if (daysInStorage >= _maximumDays) { coins = item.SaturatedWithdrawFee; return true; }
             return TryWithdraw(item.StoreFee, daysInStorage, carrier.StorageMultiplier, item.Value, _rates[currency], out coins);
         }
 
@@ -90,6 +93,17 @@ namespace SailwindCoop.WorldServer
             amount *= multiplier;
             amount *= 2.5f;
             return TryCoins(Math.Min(amount, (float)value), rate, out coins);
+        }
+
+        private static bool TrySaturatedWithdrawFee(int storeFee, int proofAge, float multiplier, int value, float rate, out int coins)
+        {
+            coins = 0;
+            if (!TryWithdraw(storeFee, proofAge, multiplier, value, rate, out int atProofAge)) return false;
+            // Flat-zero curves are valid even when the ordinary value cap
+            // would be positive. Otherwise all factors are nonnegative: the
+            // rounded fee can only rise until the rounded native value cap.
+            if (storeFee == 0 || multiplier == 0f) return atProofAge == 0;
+            return TryCoins((float)value, rate, out coins) && atProofAge == coins;
         }
 
         private static bool TryCoins(float amount, float rate, out int coins)
@@ -207,6 +221,10 @@ namespace SailwindCoop.WorldServer
                             observedFee != expected)
                             throw new InvalidDataException("Carrier withdrawal observation does not match native formula.");
                     }
+                    if (!TrySaturatedWithdrawFee(item.StoreFee, result._maximumDays, row.StorageMultiplier, item.Value,
+                        rate, out item.SaturatedWithdrawFee))
+                        throw new InvalidDataException("Carrier withdrawal must prove its final native fee at MaximumDays; " +
+                            "capture a later proof age or exclude the unsupported item before activation.");
                     row.Items.Add(prefab, item);
                 }
                 result._carriers.Add(id, row);
