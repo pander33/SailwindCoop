@@ -70,6 +70,7 @@ namespace SailwindCoop.Sync
         {
             if (e == null) return;
             _tombstones.Add(e.InstanceId);
+            ForgetRetiredCargoAge(e.InstanceId);
             if (e.InstanceId > 0)
             {
                 ItemOwnership.Forget((uint)e.InstanceId);
@@ -323,6 +324,7 @@ namespace SailwindCoop.Sync
             }
             EconomyOverhaulCompat.ForgetCondition(msg.InstanceId);
             _tombstones.Add(msg.InstanceId);
+            ForgetRetiredCargoAge(msg.InstanceId);
             _saveIdentity.Remove(msg.InstanceId);
             _lastLoadedSaveIdentity.Remove(msg.InstanceId);
             _lastKnownSharedIds.Remove(msg.InstanceId);

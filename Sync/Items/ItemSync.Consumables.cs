@@ -116,6 +116,7 @@ namespace SailwindCoop.Sync
             _spawnWait.Remove(id);
             ItemOwnership.Forget((uint)id);
             ItemDedicatedBridge.RecordDedicatedDespawn(id);
+            ForgetRetiredCargoAge(id);
             RemoveCachedLocalItem(id);
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 if (entry != null) DestroyClientEntry(entry, id);

@@ -1,4 +1,3 @@
-using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
@@ -7,7 +6,7 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
-        private readonly Dictionary<int, CargoStorageAgeReplica> _cargoAge = new Dictionary<int, CargoStorageAgeReplica>();
+        private readonly CargoStorageAgeCache _cargoAge = new CargoStorageAgeCache();
         internal static bool UsesAuthoritativeCargoAge =>
             SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.SupportsCargoStorageAge == true;
 
@@ -20,29 +19,45 @@ namespace SailwindCoop.Sync
 
             foreach (var row in msg.Rows)
             {
-                if (!row.Valid || !_cargoAge.TryGetValue(row.ItemId, out var replica) &&
-                    (row.Carrier < 0 || !TryTrackCargoAge(row.ItemId, out replica))) continue;
-
-                // Server updates can arrive before the item or its native
-                // CargoCarrier exists. Keep the row for actual membership apply.
-                if (replica.Receive(row) && _byInstanceId.TryGetValue(row.ItemId, out var current))
+                bool retired = IsCargoAgeRetired(row.ItemId, out uint floor);
+                // Valid rows can arrive before the native replica. Retirement
+                // checks use the authoritative ledger, not the live-object map.
+                if (_cargoAge.Receive(row, retired, floor) && _byInstanceId.TryGetValue(row.ItemId, out var current))
                     ApplyAuthoritativeCargoAge(current.Item);
             }
         }
 
         private bool TryTrackCargoAge(int id, out CargoStorageAgeReplica replica)
         {
-            if (_cargoAge.TryGetValue(id, out replica)) return true;
-            if (id <= 0 || _cargoAge.Count >= 32768) return false;
-            _cargoAge[id] = replica = new CargoStorageAgeReplica();
-            return true;
+            if (!IsCargoAgeRetired(id, out _)) return _cargoAge.TryTrack(id, out replica);
+            replica = null;
+            return false;
+        }
+
+        private bool IsCargoAgeRetired(int id, out uint floor)
+        {
+            var ledger = CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+            if (id > 0 && ledger != null && ledger.TryGet((uint)id, out var known))
+            {
+                floor = known.CargoAgeGenerationFloor;
+                return known.IsTombstone || _tombstones.Contains(id);
+            }
+            floor = 0;
+            return _tombstones.Contains(id);
+        }
+
+        private void ForgetRetiredCargoAge(int id)
+        {
+            uint prior = _cargoAge.Forget(id);
+            if (id > 0 && prior > 0)
+                CoopBehaviour.Instance?.Dedicated?.ItemLedger?.RecordRetiredCargoAge((uint)id, prior);
         }
 
         internal void ConfirmAuthoritativeCargoMembership(ShipItem item, int carrier, uint revision)
         {
             if (!UsesAuthoritativeCargoAge || item == null) return;
             int id = InstanceIdOf(item);
-            if ((carrier < 0 && !_cargoAge.ContainsKey(id)) || !TryTrackCargoAge(id, out var replica)) return;
+            if ((carrier < 0 && !_cargoAge.TryGet(id, out _)) || !TryTrackCargoAge(id, out var replica)) return;
             replica.ConfirmMembership(carrier, revision);
             ApplyAuthoritativeCargoAge(item);
         }
@@ -60,8 +75,8 @@ namespace SailwindCoop.Sync
         {
             if (!UsesAuthoritativeCargoAge || item == null) return;
             int id = InstanceIdOf(item);
-            if (_cargoAge.TryGetValue(id, out var replica) &&
-                replica.TryGetDays(PrefabIndexOf(item), CargoPortOf(item), out int days))
+            if (!IsCargoAgeRetired(id, out uint floor) && _cargoAge.TryGet(id, out var replica) &&
+                replica.TryGetDays(PrefabIndexOf(item), CargoPortOf(item), out int days, floor))
                 item.daysInStorage = days;
         }
     }

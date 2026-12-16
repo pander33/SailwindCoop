@@ -160,6 +160,39 @@ namespace ProtocolSmoke
                 failures.Add("Age-before-item-state applies after matching carrier materializes.");
         }
 
+        private static void TestCargoAgeRetirement(List<string> failures)
+        {
+            var cache = new CargoStorageAgeCache(1);
+            var ledger = new ClientItemLedger();
+            CargoStorageAgeMsg.Row Row(int id, int days, uint stay) => new CargoStorageAgeMsg.Row
+                { ItemId = id, PrefabIndex = 53, Carrier = 1, Days = days, Revision = stay };
+            bool Receive(CargoStorageAgeMsg.Row row)
+            {
+                ledger.TryGet((uint)row.ItemId, out var item);
+                return cache.Receive(row, item.IsTombstone, item.CargoAgeGenerationFloor);
+            }
+            // No live item exists yet; a trusted pending bootstrap age may reserve a slot.
+            if (!Receive(Row(101, 6, 12)) || Receive(Row(102, 3, 10)))
+                failures.Add("Cargo age cache did not buffer a pending replica within its capacity.");
+            ledger.MarkTombstone(101, 12);
+            ledger.RecordRetiredCargoAge(101, cache.Forget(101));
+            if (Receive(Row(101, 7, 12)) || cache.TryGet(101, out _) || !Receive(Row(102, 3, 10)))
+                failures.Add("Late age resurrected a retired replica or consumed the released capacity.");
+
+            cache.Forget(102);
+            ledger.TryAcceptSnapshot(101, 13, 0, 0, isBaseline: true, explicitRestore: true);
+            if (Receive(Row(101, 7, 12)) || !Receive(Row(101, 0, 13)) ||
+                !cache.TryGet(101, out var restored) || !restored.TryGetDays(53, 1, out int seen) || seen != 0)
+                failures.Add("A same-ID authoritative restore accepted the retired stay or lost its current age.");
+
+            // This and the authoritative item ledger are both cleared at the
+            // session boundary. An old world must not pin capacity in a new one.
+            cache.Clear();
+            ledger.Clear();
+            if (cache.TryGet(101, out _) || !Receive(Row(101, 2, 1)))
+                failures.Add("World teardown retained the previous age or its generation fence.");
+        }
+
         private static int Main(string[] args)
         {
             var failures = new List<string>();
@@ -169,6 +202,7 @@ namespace ProtocolSmoke
             TestHorizonVisualWire(failures);
             TestCargoAgeNegotiationWire(failures);
             TestCargoAgeReplica(failures);
+            TestCargoAgeRetirement(failures);
             if (args.Contains("--dedicated-parity-only"))
             {
                 TestDirection(failures);

@@ -13,6 +13,7 @@ namespace SailwindCoop.Sync
         public byte AccessMode;
         public bool IsTombstone;
         public bool IsBaseline;
+        internal uint CargoAgeGenerationFloor;
     }
 
     /// <summary>
@@ -55,6 +56,7 @@ namespace SailwindCoop.Sync
                 if (revision != 0u && cur.Revision != 0u && revision < cur.Revision)
                     return false;
 
+                if (cur.IsTombstone) BeginRestoredCargoAgeGeneration(ref cur, revision);
                 cur.Revision = revision > cur.Revision ? revision : cur.Revision;
                 cur.BoatIndex = boatIndex;
                 cur.ParentItemId = parentItemId;
@@ -107,10 +109,27 @@ namespace SailwindCoop.Sync
                 return false;
             if (!cur.IsTombstone)
                 return false;
+            BeginRestoredCargoAgeGeneration(ref cur, revision);
             cur.IsTombstone = false;
             if (revision > cur.Revision) cur.Revision = revision;
             _entries[itemId] = cur;
             return true;
+        }
+
+        private static void BeginRestoredCargoAgeGeneration(ref ClientItemLedgerEntry entry, uint revision)
+        {
+            // A restore may reuse the ID. Accept a new deposit's age, but no
+            // previously observed stay, even if its item ID and cart match.
+            uint afterRetired = entry.Revision == uint.MaxValue ? uint.MaxValue : entry.Revision + 1u;
+            entry.CargoAgeGenerationFloor = Math.Max(entry.CargoAgeGenerationFloor, Math.Max(revision, afterRetired));
+        }
+
+        internal void RecordRetiredCargoAge(uint itemId, uint priorStay)
+        {
+            if (priorStay == 0 || !_entries.TryGetValue(itemId, out var cur)) return;
+            uint floor = priorStay == uint.MaxValue ? uint.MaxValue : priorStay + 1u;
+            cur.CargoAgeGenerationFloor = Math.Max(cur.CargoAgeGenerationFloor, floor);
+            _entries[itemId] = cur;
         }
 
         public bool TryUpdateOwnership(uint itemId, Guid ownerId, byte accessMode)

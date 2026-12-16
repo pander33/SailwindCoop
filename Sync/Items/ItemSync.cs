@@ -888,6 +888,7 @@ namespace SailwindCoop.Sync
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
+            ClearAuthoritativeCargoAge();
             _hostIds.Clear();
             _pendingSpawns.Clear();
             _pendingSpawnScratch.Clear();
@@ -2850,6 +2851,7 @@ namespace SailwindCoop.Sync
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
+            ClearAuthoritativeCargoAge();
             _pendingStates.Clear();
             _lastOriginOffset = Vector3.zero;
             _originEpoch = 1;

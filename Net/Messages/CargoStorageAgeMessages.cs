@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using LiteNetLib.Utils;
 
@@ -80,13 +81,54 @@ namespace SailwindCoop.Net
             return true;
         }
 
-        internal bool TryGetDays(int prefab, int carrier, out int days)
+        internal uint AgeRevision => _hasAge ? _age.Revision : 0;
+
+        internal bool TryGetDays(int prefab, int carrier, out int days, uint generationFloor = 0)
         {
             days = 0;
             if (!_hasAge || _age.PrefabIndex != prefab || _age.Carrier != carrier ||
-                _age.Revision <= _blockedThrough || _age.Revision < _confirmedFloor) return false;
+                _age.Revision <= _blockedThrough || _age.Revision < _confirmedFloor ||
+                generationFloor == uint.MaxValue || _age.Revision < generationFloor) return false;
             days = _age.Days;
             return true;
         }
+    }
+
+    // Only tracked or pending age replicas consume the budget. Retirement
+    // fencing belongs to the existing authoritative item lifecycle ledger.
+    internal sealed class CargoStorageAgeCache
+    {
+        private readonly Dictionary<int, CargoStorageAgeReplica> _rows = new Dictionary<int, CargoStorageAgeReplica>();
+        private readonly int _limit;
+
+        internal CargoStorageAgeCache(int limit = 32768) => _limit = limit;
+
+        internal bool TryGet(int id, out CargoStorageAgeReplica replica) => _rows.TryGetValue(id, out replica);
+
+        internal bool TryTrack(int id, out CargoStorageAgeReplica replica)
+        {
+            if (_rows.TryGetValue(id, out replica)) return true;
+            if (id <= 0 || _rows.Count >= _limit) return false;
+            _rows[id] = replica = new CargoStorageAgeReplica();
+            return true;
+        }
+
+        internal bool Receive(CargoStorageAgeMsg.Row row, bool retired, uint floor)
+        {
+            if (retired) { Forget(row.ItemId); return false; }
+            if (!row.Valid || floor == uint.MaxValue || row.Revision < floor ||
+                !_rows.TryGetValue(row.ItemId, out var replica) &&
+                    (row.Carrier < 0 || !TryTrack(row.ItemId, out replica))) return false;
+            return replica.Receive(row);
+        }
+
+        internal uint Forget(int id)
+        {
+            if (!_rows.TryGetValue(id, out var replica)) return 0;
+            _rows.Remove(id);
+            return replica.AgeRevision;
+        }
+
+        internal void Clear() => _rows.Clear();
     }
 }
