@@ -48,12 +48,12 @@ internal static partial class Program
         using (var host = new WorldServerHost(world, transport, config))
         {
             uint actor = AuthenticateModClient(host, transport, 70, first, "Payer", null, out bool rejected,
-                gameVersion: "1.0.2", coreFeatures: flags);
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected && transport.Sent.Any(s => s.SessionId == 70 && s.Msg is HelloExtAckMsg ack && ack.Mode == 1 &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0),
                 "negotiated carrier fee support survives authenticated join");
             uint rival = AuthenticateModClient(host, transport, 71, other, "Rival", null, out rejected,
-                gameVersion: "1.0.2", coreFeatures: flags);
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected, "competing actor authenticated");
             SendModWireMsg(host, 70, new PlayerStateMsg { NetId = actor, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
             SendModWireMsg(host, 71, new PlayerStateMsg { NetId = rival, Frame = CoordFrame.World, Pos = anchor, Rot = Quaternion.identity });
@@ -139,7 +139,7 @@ internal static partial class Program
                 recovered.HolderPlayerId == first.PlayerId && recovered.CargoStorageStayRevision == removedRevision,
                 "crash replays both debit and exact placement, including storage phase");
             uint actor = AuthenticateModClient(host, transport, 72, first, "Returned", null, out bool rejected,
-                gameVersion: "1.0.2", coreFeatures: flags);
+                gameVersion: "1.0.2", coreFeatures: flags, carrierGame: CargoPriceGridProvider.GameAssemblyDigest);
             Assert(!rejected && actor != 0, "payer can reconnect");
             SendModWireMsg(host, 72, new CarrierStatusMsg { RequestId = paidStore.RequestId, WorldEpoch = paidStore.WorldEpoch });
             var prior = Reply<CarrierReceiptMsg>(72, paidStore.RequestId);
