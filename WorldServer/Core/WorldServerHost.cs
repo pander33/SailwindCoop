@@ -322,7 +322,8 @@ namespace SailwindCoop.WorldServer
                         WriteAndPruneCheckpoint();
                 }
 
-                ModCompat = new ServerModCompatCoordinator(Database, Config);
+                ModCompat = new ServerModCompatCoordinator(Database, Config)
+                { CargoPriceGridActive = _cargoTradeCatalog?.PriceGrid != null };
                 if (!offlineMaintenanceMode && Config.AddSignalFlaresConsumablesToWorld && ModCompat.ApplySignalFlaresConsumablesMigration())
                 {
                     if (WriteAndPruneCheckpoint(adminBaseline: true) == null)

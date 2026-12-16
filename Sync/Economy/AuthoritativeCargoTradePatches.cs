@@ -59,28 +59,31 @@ namespace SailwindCoop.Sync
                 return false;
             }
             if (!RequiresAuthoritativeCargo) return true; // Legacy server has not negotiated the feature.
-            if (EconomyOverhaulCompat.Present)
+            bool eo = EconomyOverhaulCompat.Present;
+            if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
             {
                 Notify("This server's cargo trading requires the vanilla economy.");
                 return false;
             }
-            try { coop.Dedicated.CargoTrade.Select(ui, buy); }
+            try { coop.Dedicated.CargoTrade.Select(ui, buy, eo); }
             catch (Exception e)
             {
-                Plugin.Logger?.LogWarning("[Cargo trade] Could not read the vanilla selection: " + e.Message);
+                Plugin.Logger?.LogWarning("[Cargo trade] Could not read the trade selection: " + e.Message);
                 Notify("This cargo selection is not available for server trading.");
             }
             return false;
         }
 
+        internal static IslandMarket ReadSelectedMarket(EconomyUI ui) => ui == null ? null : _market?.GetValue(ui) as IslandMarket;
+
         internal static bool TryRead(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
-            out int displayedPrice, out string error)
+            out int displayedPrice, out string error, bool readDisplayedPrice = true, System.Func<ShipItem, bool> saleFilter = null)
         {
             request = null;
             displayedPrice = 0;
             error = "This cargo selection is not available for server trading.";
             if (ui == null || !ui.uiActive) return false;
-            var market = _market.GetValue(ui) as IslandMarket;
+            var market = ReadSelectedMarket(ui);
             if (market == null) return false;
             int local = market.GetPortRegion();
             int currency = Convert.ToInt32(_currency.GetValue(ui));
@@ -92,7 +95,7 @@ namespace SailwindCoop.Sync
 
             int good = ui.currentSelectedGood;
             int port = market.GetPortIndex();
-            if (port < 0 || good <= 0 || market.currentSupply == null || good >= market.currentSupply.Length ||
+            if (port < 0 || good <= 0 || (readDisplayedPrice && (market.currentSupply == null || good >= market.currentSupply.Length)) ||
                 PrefabsDirectory.instance == null || PrefabsDirectory.instance.GetGood(good) == null)
                 return false;
 
@@ -112,7 +115,8 @@ namespace SailwindCoop.Sync
                     if (save == null || PrefabsDirectory.ItemToGoodIndex(save.prefabIndex) != good ||
                         !((bool)_validGood.Invoke(warehouse, new object[] { offered }))) continue;
                     var item = offered.GetComponent<ShipItem>();
-                    if (item == null || !item.sold || offered.GetMissionIndex() != -1) continue;
+                    if (item == null || !item.sold || offered.GetMissionIndex() != -1 ||
+                        (saleFilter != null && !saleFilter(item))) continue;
                     if (ItemSync.Instance == null || !ItemSync.Instance.TryGetAuthoritativeCargoIdentity(item, out uint id, out uint rev))
                     {
                         error = "Waiting for this cargo to sync before selling.";
@@ -128,10 +132,13 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            // This is the exact read-only price the vanilla UI displays, including local conversion rounding.
-            int price = (int)(buy ? _buyPrice : _sellPrice).Invoke(ui, new object[] { port, good });
-            if (price < 0) return false;
-            displayedPrice = buy ? price : -price;
+            if (readDisplayedPrice)
+            {
+                // Vanilla keeps the exact read-only displayed price for its fast confirmation path.
+                int price = (int)(buy ? _buyPrice : _sellPrice).Invoke(ui, new object[] { port, good });
+                if (price < 0) return false;
+                displayedPrice = buy ? price : -price;
+            }
             request = input;
             return true;
         }

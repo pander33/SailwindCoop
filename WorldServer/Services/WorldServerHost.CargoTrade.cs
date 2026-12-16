@@ -24,6 +24,8 @@ namespace SailwindCoop.WorldServer
             var catalog = CargoTradeCatalog.Read(Path.Combine(_worldDir, CargoTradeCatalog.FileName));
             if (pinned == null)
             {
+                if (catalog.PriceGrid != null && !string.Equals(WorldBootstrapOrigin, "new-world", StringComparison.Ordinal))
+                    throw new InvalidDataException("A price-grid pilot must start in a fresh disposable world; importing financed cargo is unsupported.");
                 if (!Config.AllowCargoMarketReseed &&
                     !string.Equals(WorldBootstrapOrigin, "new-world", StringComparison.Ordinal))
                     throw new InvalidDataException("This existing world must explicitly accept a new cargo stock ledger with AllowCargoMarketReseed.");
@@ -40,7 +42,9 @@ namespace SailwindCoop.WorldServer
         }
 
         internal MarketSnapshotMsg QueryAuthoritativeCargoMarket(MarketQueryMsg query)
-            => Economy.CargoMarketSnapshot(_cargoTradeCatalog, query);
+            => Economy.CargoMarketSnapshot(_cargoTradeCatalog, query) ??
+                (_cargoTradeCatalog?.PriceGrid != null && query != null ? new MarketSnapshotMsg
+                { RequestId = query.RequestId, PortId = query.PortId } : null);
 
         internal void CargoTradePacket(in PacketDispatchContext context)
         {

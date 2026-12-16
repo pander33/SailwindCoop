@@ -62,7 +62,7 @@ namespace SailwindCoop.Sync
             get
             {
                 var net = CoopBehaviour.Instance?.Net;
-                return SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net);
+                return CargoPilotActive || (SessionGateway.IsGameplayConnected(net) && !SessionGateway.IsEconomyAuthority(net));
             }
         }
 
@@ -128,7 +128,7 @@ namespace SailwindCoop.Sync
                 Prefix("OfficeFleet", "Trade", nameof(SkipOnClient));
                 Prefix("ClerkPlacer", "Begin", nameof(RefuseOfficeVoid));
                 Prefix("ClerkLook", "Edit", nameof(RefuseOffice));
-                total++; if (Patch(harmony, "OfficeItems", "Buy", postfix: nameof(OfficeItemBought))) ok++;
+                total++; if (Patch(harmony, "OfficeItems", "Buy", prefix: nameof(AllowOutsideCargoPilot), postfix: nameof(OfficeItemBought))) ok++;
             }
             if (T("WoodPoles") != null && AccessTools.Method(T("WoodPoles"), "ResizeAttached") != null)
             {
@@ -222,6 +222,7 @@ namespace SailwindCoop.Sync
         // A guest purchase bypasses EO's local purchase-button finalizer on the host.
         internal static void CompleteRemoteBuyback(PurchasableBoat boat)
         {
+            if (CargoPilotActive) return;
             try { _boughtBack?.Invoke(null, new object[] { boat }); }
             catch (Exception e) { Fault("complete remote buyback", e); }
         }
@@ -421,7 +422,18 @@ namespace SailwindCoop.Sync
         {
             if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
             {
-                Notify("Economy Overhaul bulk trading is not supported by this server's cargo market.");
+                var coop = CoopBehaviour.Instance;
+                if (coop?.Dedicated?.SupportsCargoPriceGrid == true && __args?.Length == 3 && __args[0] is EconomyUI ui &&
+                    __args[1] is Enum action && __args[2] is int count && count == 1)
+                {
+                    int pilotAction = Convert.ToInt32(action);
+                    if (pilotAction == 0 || pilotAction == TradeSell)
+                    {
+                        coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction == 0, economyOverhaul: true);
+                        return false;
+                    }
+                }
+                Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
                 return false;
             }
             bool ecoFollower = IsClient;

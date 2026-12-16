@@ -1,0 +1,126 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestCargoPriceGrid(string temp)
+    {
+        const string assembly = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        const string settings = "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
+        string world = Path.Combine(temp, "cargo-price-grid");
+        Directory.CreateDirectory(world);
+        string file = Path.Combine(world, CargoTradeCatalog.FileName);
+        // Synthetic fixed prices exercise server behavior only; not EO market data.
+        string json = @"{""Format"":1,""GameBuild"":""fixture"",""GameVersion"":""fixture1"",
+            ""AssemblySha256"":""" + assembly + @""",
+            ""Provider"":{""Kind"":""PriceGridV1"",""ModGuid"":""DogEggz.EconomyOverhaul"",""ModVersion"":""1.2.4"",
+            ""AssemblySha256"":""" + assembly + @""",""SettingsSha256"":""" + settings + @"""},
+            ""PriceCap"":100,""PositivePriceMult"":0.2,""NegativePriceMult"":0.1,""FX"":[1,1,1,1],
+            ""Ports"":[{""PortId"":0,""Currency"":0,""X"":-43635,""Y"":3,""Z"":-44085,
+            ""SpawnX"":-43635,""SpawnY"":4,""SpawnZ"":-44085,""Qx"":0,""Qy"":0,""Qz"":0,""Qw"":1,
+            ""WarehouseX"":-43634,""WarehouseY"":3,""WarehouseZ"":-44085,
+            ""TriggerX"":-43634,""TriggerY"":3,""TriggerZ"":-44085,""TriggerSizeX"":12,""TriggerSizeY"":10,""TriggerSizeZ"":10,
+            ""Goods"":[{""Good"":10,""Prefab"":10,""Production"":5,""PurchaseLimit"":0,""BasePrice"":200,""Variation"":1,
+            ""Amount"":8,""Health"":1,""MinAmount"":8,""MinHealth"":1,""Buyable"":true,
+            ""PriceSteps"":[{""Stock"":4,""Buy"":140,""Sell"":90},{""Stock"":5,""Buy"":120,""Sell"":80},{""Stock"":6,""Buy"":100,""Sell"":60}]}]}]}";
+        File.WriteAllText(file, json);
+        var catalog = CargoTradeCatalog.Read(file);
+        string invalid = Path.Combine(world, "gap.json");
+        File.WriteAllText(invalid, json.Replace(@"""Stock"":6", @"""Stock"":7"));
+        bool failed = false;
+        try { CargoTradeCatalog.Read(invalid); }
+        catch (InvalidDataException) { failed = true; }
+        Assert(failed, "price grid cannot interpolate across missing verified rows");
+
+        var config = new ServerConfig { WorldId = "cargo-grid", Port = 0, ShareMods = false,
+            AuthoritativeCargoTrade = true, UseRealStarterWorld = false };
+        var client = IdentityCrypto.GenerateIdentity();
+        var observer = IdentityCrypto.GenerateIdentity();
+        var capabilities = new[] { new ModCapabilityEntry { Guid = CargoPriceGridProvider.EconomyOverhaulGuid,
+            Version = CargoPriceGridProvider.EconomyOverhaulVersion, FeatureFlags = (ulong)(ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets) } };
+        byte mode = HelloExtMsg.ModeFlagCargoTrade | HelloExtMsg.ModeFlagCargoPriceGrid;
+        var transport = new ModApiSmokeTransport();
+        var position = catalog.Ports[0].Anchor;
+        var buy = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
+            Buys = new[] { new CargoBuyLine { Good = 10, Quantity = 1 } } };
+        CargoTradeCommitMsg buyCommit;
+        uint itemId;
+        using (var host = new WorldServerHost(world, transport, config))
+        {
+            AuthenticateModClient(host, transport, 70, client, "Wrong settings", null, out bool rejected, capabilities, mode,
+                "fixture1", assembly, assembly);
+            Assert(rejected, "client must match pinned EO DLL and settings");
+            AuthenticateModClient(host, transport, 71, client, "Legacy", null, out rejected, capabilities,
+                HelloExtMsg.ModeFlagCargoTrade, "fixture1");
+            Assert(rejected, "vanilla cargo client does not get pilot authority");
+            uint buyer = AuthenticateModClient(host, transport, 72, client, "Buyer", null, out rejected, capabilities, mode,
+                "fixture1", assembly, settings);
+            Assert(!rejected && transport.Sent.Any(s => s.SessionId == 72 && s.Msg is HelloExtAckMsg m && m.Mode == 1 &&
+                (m.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0u), "matching pilot negotiation");
+            uint peer = AuthenticateModClient(host, transport, 73, observer, "Observer", null, out rejected, capabilities, mode,
+                "fixture1", assembly, settings);
+            Assert(!rejected, "second pilot client admitted");
+            SendModWireMsg(host, 72, new PlayerStateMsg { NetId = buyer, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+            SendModWireMsg(host, 73, new PlayerStateMsg { NetId = peer, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            var first = host.Database.Players[client.PlayerId];
+            var second = host.Database.Players[observer.PlayerId];
+            host.Economy.ResolveActiveWallet(first, out _)[0] = 1000;
+            host.Economy.ResolveActiveWallet(second, out _)[0] = 1000;
+            host.WriteEmbeddedCheckpoint();
+
+            transport.Sent.Clear();
+            SendModWireMsg(host, 72, buy);
+            var quote = transport.Sent.Where(p => p.SessionId == 72).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+            Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == 120 &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single().CurrentPrice == 120,
+                "trade read model matches exact provider buy quote");
+            var nextBuy = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
+                Buys = new[] { new CargoBuyLine { Good = 10, Quantity = 1 } } };
+            SendModWireMsg(host, 73, nextBuy);
+            var competing = transport.Sent.Where(p => p.SessionId == 73).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+            Assert(competing.Code == CargoTxCode.Ok && competing.NetCost == 120, "both clients quoted last verified unit");
+            buyCommit = new CargoTradeCommitMsg { RequestId = buy.RequestId, QuoteId = quote.QuoteId, WorldEpoch = host.Database.WorldEpoch };
+            SendModWireMsg(host, 72, buyCommit);
+            var receipt = transport.Sent.Where(p => p.SessionId == 72).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
+            itemId = receipt.GrantedIds.Single();
+            Assert(receipt.NetCost == 120 && host.Economy.ResolveActiveWallet(first, out _)[0] == 880 &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single().Supply == 4 &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single().CurrentPrice == MarketGoodsDto.UnavailablePrice &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 1 }).Goods.Length == 0,
+                "server atomically applies stock/debit; no vanilla price outside pilot");
+            SendModWireMsg(host, 73, new CargoTradeCommitMsg
+            { RequestId = nextBuy.RequestId, QuoteId = competing.QuoteId, WorldEpoch = host.Database.WorldEpoch });
+            Assert(transport.Sent.Where(p => p.SessionId == 73).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single().Code != CargoTxCode.Ok &&
+                host.Economy.ResolveActiveWallet(second, out _)[0] == 1000, "competing checkout does not charge for unavailable stock");
+            var legacyLeader = new ModCompatSenderContext { IsPlaying = true, IsBubbleLeader = true, NetId = buyer,
+                ModFeatures = ModFeatures.EconomyOverhaul | ModFeatures.SharedMarkets | ModFeatures.EconomicEvents };
+            Assert(!host.ModCompat.HandleModMessage(new FinancedCargoMsg { Enabled = true, InstanceIds = Array.Empty<int>() },
+                legacyLeader, transport, new[] { legacyLeader }) &&
+                !host.ModCompat.HandleModMessage(new EconomyStateMsg { VanillaStock = false },
+                    legacyLeader, transport, new[] { legacyLeader }), "legacy EO ledger writes are disabled in this pilot");
+            host.SimulateCrashDispose();
+        }
+        using (var restored = new WorldServerHost(world, new ModApiSmokeTransport(), config))
+        {
+            var first = restored.Database.Players[client.PlayerId];
+            Assert(restored.Economy.CommitCargo(catalog, client.PlayerId, position, buyCommit, 2_000, out bool applied, out _, out _).GrantedIds.Single() == itemId &&
+                !applied && restored.Economy.ResolveActiveWallet(first, out _)[0] == 880,
+                "paid grant, stock, and duplicate receipt survive journal replay");
+            var paid = restored.Database.Items[itemId];
+            paid.LocalPos = catalog.Ports[0].Warehouse;
+            var sell = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
+                Sales = new[] { new CargoSellLine { ItemId = itemId, Revision = paid.ItemRevision } } };
+            var quote = restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 2000);
+            Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == -90, "EO grid sells at verified pre-trade stock, not vanilla post-trade");
+            var result = restored.Economy.CommitCargo(catalog, client.PlayerId, position, new CargoTradeCommitMsg
+            { RequestId = sell.RequestId, QuoteId = quote.QuoteId, WorldEpoch = restored.Database.WorldEpoch }, 2100, out applied, out _, out _);
+            Assert(applied && result.SoldIds.Single() == itemId && restored.Economy.ResolveActiveWallet(first, out _)[0] == 970,
+                "one server credit for previously purchased qualified cargo");
+        }
+    }
+}

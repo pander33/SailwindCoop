@@ -12,9 +12,11 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class ServerModCompatCoordinator
     {
+        internal bool CargoPriceGridActive { get; set; }
+
         private bool HandleEconomicEvents(EconomicEventsStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomicEvents) == 0 || msg.Entries == null)
+            if (CargoPriceGridActive || !IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomicEvents) == 0 || msg.Entries == null)
                 return false;
             if (msg.Entries.Length > 512) return false;
 
@@ -45,7 +47,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleFinancedCargo(FinancedCargoMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
+            if (CargoPriceGridActive || !IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
                 msg.InstanceIds == null || msg.InstanceIds.Length > MaxEntriesPerMap)
                 return false;
 
@@ -59,7 +61,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleOfficeState(OfficeStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
-            if (!IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
+            if (CargoPriceGridActive || !IsEconomyAuthoritySender(sender) || (sender.ModFeatures & ModFeatures.EconomyOverhaul) == 0 ||
                 msg.Data == null || msg.Data.Length > OfficeStateMsg.MaxBytes)
                 return false;
 
@@ -71,6 +73,7 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleEconomyState(EconomyStateMsg msg, ModCompatSenderContext sender, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> peers)
         {
+            if (CargoPriceGridActive) return false;
             ModFeatures feature = msg.VanillaStock ? ModFeatures.None : ModFeatures.SharedMarkets;
             if (!sender.IsBubbleLeader || (feature != ModFeatures.None && (sender.ModFeatures & feature) == 0))
                 return false;
