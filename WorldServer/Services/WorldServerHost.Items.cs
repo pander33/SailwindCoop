@@ -410,6 +410,10 @@ namespace SailwindCoop.WorldServer
                     return true;
                 if (!IsItemInBubbleScope(existing, stateBubble))
                     return false;
+                // The spawn wire can identify carts, crates and boats, not a
+                // preexisting non-boat scene parent. Only a separate validated
+                // hand transition may withdraw a scene-stored item.
+                if (HasSceneStorageParent(existing.SceneKey)) return false;
             }
 
             if (iid < 0x80000000u && iid >= Database.NextItemId)
@@ -655,6 +659,9 @@ namespace SailwindCoop.WorldServer
                 return true;
             if (rec.PrefabIndex != st.PrefabIndex)
                 return false;
+            bool sceneStored = HasSceneStorageParent(rec.SceneKey);
+            if (sceneStored && (holderSess == null || st.InventorySlot >= 0 || st.CrateId > 0 || st.CargoPort >= 0))
+                return false;
 
             // Loose motion can be unreliable while a newer resting pose is
             // reliable. Frames/boat anchors do not bump item semantic revision.
@@ -732,7 +739,7 @@ namespace SailwindCoop.WorldServer
 
                 if (rec.Placement == ItemPlacementKind.PlayerBelt)
                     ClearBeltSlot(Database, rec);
-                if (rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.Container)
+                if (sceneStored || rec.Placement == ItemPlacementKind.PlayerBelt || rec.Placement == ItemPlacementKind.Container)
                 {
                     // Preserve ordinary deck/shore pickup history. A withdrawal instead
                     // starts with no usable loose pose; pin the first hand sample only.
@@ -863,9 +870,11 @@ namespace SailwindCoop.WorldServer
         {
             if (string.IsNullOrEmpty(sceneKey))
                 return false;
-            return sceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0 ||
-                   sceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0;
+            return HasSceneStorageParent(sceneKey) || sceneKey.IndexOf("inv:", StringComparison.Ordinal) >= 0;
         }
+
+        private static bool HasSceneStorageParent(string sceneKey) =>
+            !string.IsNullOrEmpty(sceneKey) && sceneKey.IndexOf("parent:", StringComparison.Ordinal) >= 0;
 
         internal static bool TryExtractCargoInventorySlot(string sceneKey, out int invSlot)
         {

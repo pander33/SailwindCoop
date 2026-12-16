@@ -8,6 +8,7 @@
   <ItemGroup>
     <Compile Include="..\..\Net\ModManifest.cs" Link="Net\ModManifest.cs" />
     <Compile Include="..\..\Sync\Mods\ModCatalog.cs" Link="Sync\Mods\ModCatalog.cs" />
+    <Compile Include="..\..\Sync\Compat\ClassicCartRoute.cs" Link="Sync\ClassicCartRoute.cs" />
     <Reference Include="Mono.Cecil">
       <HintPath>$(GameDir)\BepInEx\core\Mono.Cecil.dll</HintPath>
     </Reference>

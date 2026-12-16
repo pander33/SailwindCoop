@@ -279,7 +279,9 @@ namespace SailwindCoop.Sync
                         (_net.FeaturesOf(peer) & ModFeatures.ClassicEconomyPersonalFees) != 0
                         ? MarketSync.Instance.ClassicPersonalFeeLevels(actor)
                         : null; // older Classic peer receives and uses the legacy host-wide levels
-                    settlement = EconomyOverhaulCompat.QuoteClassic(trade, inputs.Select(input => input.Item).ToArray(), quoteLevels);
+                    if (inputs.Any(input => input.Item != null && _byItem.TryGetValue(input.Item, out var live) && live.HolderNetId != 0))
+                        throw new InvalidOperationException("Put held cargo down before selling.");
+                    settlement = EconomyOverhaulCompat.QuoteClassic(trade, inputs.Select(input => input.Item).ToArray(), quoteLevels, actor);
                 }
                 if (!PrepareTradePurchases(preparation)) return;
                 RegisterTradePurchases(preparation, actor, settlement);

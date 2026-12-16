@@ -111,6 +111,62 @@ internal static partial class Program
                 .OfType<CargoTradeQuoteMsg>().Single().Code == CargoTxCode.Rejected,
                 "nearby cargo outside the warehouse trigger does not qualify");
             sold.LocalPos = catalog.Ports[0].Warehouse;
+            // Cart IDs and market IDs are different namespaces, even if the
+            // values match. Non-strict vanilla checkout cannot sell storage.
+            foreach (string storage in new[] { "inv:100", "inv:104", "parent:201", "parent:201;inv:100" })
+            {
+                sold.SceneKey = storage;
+                transport.Sent.Clear();
+                SendModWireMsg(host, 70, order);
+                Assert(transport.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single().Code == CargoTxCode.Rejected,
+                    "nonstrict merchant cannot buy cargo stored in " + storage);
+            }
+            // The vanilla import format keeps a house/scene attachment in
+            // SceneKey. Generic pose/spawn messages do not prove a withdrawal.
+            sold.SceneKey = sold.LastConfirmedSceneKey = "parent:201";
+            uint leader = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(buyer)).LeaderNetId;
+            uint leaderSession = leader == buyer ? 70u : 71u;
+            SendModWireMsg(host, leaderSession, new SpawnObjectMsg { Kind = (byte)NetObjKind.Item,
+                InstanceId = (int)sold.ItemId, PrefabIndex = sold.PrefabIndex, Sold = true,
+                Pos = sold.LocalPos, Rot = Quaternion.identity, Frame = CoordFrame.World,
+                Amount = sold.Amount, Health = sold.Health, Revision = sold.ItemRevision });
+            var pose = new ItemStateMsg { InstanceId = (int)sold.ItemId, PrefabIndex = sold.PrefabIndex, Sold = true,
+                Pos = sold.LocalPos, Rot = Quaternion.identity, Frame = CoordFrame.World,
+                Amount = sold.Amount, Health = sold.Health, Revision = sold.ItemRevision + 1 };
+            SendModWireMsg(host, leaderSession, pose);
+            Assert(sold.SceneKey == "parent:201" && sold.LastConfirmedSceneKey == "parent:201",
+                "ordinary world spawn/pose cannot erase an imported scene-storage scope");
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70, order);
+            Assert(transport.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single().Code == CargoTxCode.Rejected,
+                "anchored house cargo remains ineligible after pose replay");
+            pose.HolderNetId = buyer;
+            SendModWireMsg(host, leaderSession, pose);
+            Assert(sold.Placement == ItemPlacementKind.PlayerHand && sold.HolderPlayerId == player.PlayerId &&
+                sold.SceneKey == "" && sold.LastConfirmedSceneKey == "",
+                "validated pickup releases old scene anchor and clears the stored fallback");
+            pose.HolderNetId = 0;
+            pose.Revision++;
+            SendModWireMsg(host, leaderSession, pose);
+            Assert(sold.Placement == ItemPlacementKind.WorldShore && sold.SceneKey == "",
+                "player can put withdrawn cargo down on the warehouse floor");
+            order.Sales = new[] { new CargoSellLine { ItemId = sold.ItemId, Revision = sold.ItemRevision } };
+            sold.SceneKey = "Port_0"; // ordinary world scene labels are not storage
+            var moved = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = order.PortId,
+                Currency = order.Currency, Sales = order.Sales, Buys = order.Buys };
+            transport.Sent.Clear();
+            SendModWireMsg(host, 70, moved);
+            var movableQuote = transport.Sent.Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+            Assert(movableQuote.Code == CargoTxCode.Ok, "loose warehouse cargo is still quotable");
+            var beforeStorage = host.Database.LastOperationId;
+            sold.SceneKey = "inv:100";
+            SendModWireMsg(host, 70, new CargoTradeCommitMsg { RequestId = moved.RequestId,
+                QuoteId = movableQuote.QuoteId, WorldEpoch = host.Database.WorldEpoch });
+            Assert(transport.Sent.Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single().Code == CargoTxCode.Rejected &&
+                host.Database.LastOperationId == beforeStorage && crew.Treasury[0] == 2000 &&
+                sold.Placement == ItemPlacementKind.WorldShore,
+                "moving to storage invalidates an existing quote without settling the item or wallet");
+            sold.SceneKey = "Port_0";
             transport.Sent.Clear();
             SendModWireMsg(host, 70, order);
             var quote = transport.Sent.Where(p => p.SessionId == 70).Select(s => s.Msg).OfType<CargoTradeQuoteMsg>().Single();

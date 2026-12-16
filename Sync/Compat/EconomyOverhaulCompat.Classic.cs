@@ -12,7 +12,7 @@ namespace SailwindCoop.Sync
     internal static partial class EconomyOverhaulCompat
     {
         private static MethodInfo _batchCurrency, _batchQuote, _batchSpread, _batchOrigin, _batchTrack,
-            _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible;
+            _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible, _batchWharfGoods;
         private static object _batchSource;
         private static MethodInfo _fxReputation, _reputationLevelAt;
         private static FieldInfo _classicFxState;
@@ -50,6 +50,7 @@ namespace SailwindCoop.Sync
                 _batchFactor = Method("CargoCondition", "Factor");
                 _batchCartFee = Method("CartDelivery", "Fee");
                 _batchEligible = Method("BulkTrade", "SaleGoods");
+                _batchWharfGoods = Method("WharfGoods", "AtPort");
                 _batchSource = Enum.Parse(T("TradeSource"), "Cargo");
                 var begin = Hook(nameof(ClassicFeeBegin));
                 var end = Hook(nameof(ClassicFeeEnd));
@@ -222,7 +223,7 @@ namespace SailwindCoop.Sync
         // Requote from the host's current stock one unit at a time. Never use the guest's
         // pressure, fees, supply or balance as authority. A stale local receipt is reversed
         // by the normal rejection path; no alternate price is charged without the player.
-        internal static ClassicSettlement QuoteClassic(TradePurchaseMsg trade, ShipItem[] sales, byte[] hostQuoteLevels)
+        internal static ClassicSettlement QuoteClassic(TradePurchaseMsg trade, ShipItem[] sales, byte[] hostQuoteLevels, uint actor)
         {
             bool buy = trade.Purchases.Length > 0;
             int n = buy ? trade.Purchases.Length : sales.Length;
@@ -234,9 +235,10 @@ namespace SailwindCoop.Sync
             int good = effect.Good, port = effect.Port;
             if (port < 0 || port >= Port.ports.Length || good <= 0 || good == 45 || good == 51)
                 throw new InvalidOperationException("Unknown cargo market.");
-            var market = Port.ports[port].GetComponent<IslandMarket>();
+            var market = Port.ports[port]?.GetComponent<IslandMarket>();
             var prefab = PrefabsDirectory.instance.GetGood(good);
             if (market == null || market.GetPortIndex() != port || prefab == null ||
+                market.currentSupply == null || good >= market.currentSupply.Length ||
                 (currency != (int)_batchCurrency.Invoke(null, new object[] { market }) && !market.allowCurrencyConversion) ||
                 (buy && !(bool)_batchOrigin.Invoke(null, new object[] { port, good })))
                 throw new InvalidOperationException("This market does not allow that order.");
@@ -256,9 +258,8 @@ namespace SailwindCoop.Sync
             float step = ClassicStockStep(buy, office, absent);
             if (Math.Abs(effect.Supply - step * n) > .001f || float.IsNaN(effect.Supply))
                 throw new InvalidOperationException("Office availability or cargo supply changed.");
-            var cart = trade.ClassicCart >= 0 ? CargoCarrier.carriers[trade.ClassicCart] : null;
-            if (trade.ClassicCart >= 0 && (cart == null || cart.portIndex != trade.ClassicCart))
-                throw new InvalidOperationException("Cart unavailable.");
+            var cart = ResolveClassicCart(market, trade.ClassicCart, actor);
+            HashSet<Good> wharf = null;
             HashSet<Good> eligible = buy ? null : new HashSet<Good>((IEnumerable<Good>)
                 _batchEligible.Invoke(null, new object[] { market, good, cart }));
             var result = new ClassicSettlement { Port = port, Currency = currency, Office = office, Absent = absent,
@@ -277,8 +278,28 @@ namespace SailwindCoop.Sync
                         purchase.CargoPort != trade.ClassicCart)
                         throw new InvalidOperationException("Stock or delivery has changed.");
                 }
-                else if (item == null || !eligible.Remove(item.GetComponent<Good>()) || LocalFinanced(item))
-                    throw new InvalidOperationException("Cargo is no longer available for sale.");
+                else
+                {
+                    if (item == null || !eligible.Remove(item.GetComponent<Good>()) || LocalFinanced(item) ||
+                        !ItemSync.TryNativeCargoScope(item, out int slot, out int parent))
+                        throw new InvalidOperationException("Cargo is no longer available for sale.");
+                    if (cart != null && (slot != 100 + trade.ClassicCart || !cart.cargo.Contains(item)))
+                        throw new InvalidOperationException("Cargo is not stored in that cart.");
+                    if (cart == null)
+                    {
+                        if (slot >= 0) throw new InvalidOperationException("Withdraw stored cargo before selling.");
+                        if (parent > 0)
+                        {
+                            // EO explicitly includes vessels docked at a registered
+                            // wharf serving this market. Other house/scene parents
+                            // do not acquire warehouse sale permission by proximity.
+                            if (wharf == null)
+                                wharf = new HashSet<Good>((IEnumerable<Good>)_batchWharfGoods.Invoke(null, new object[] { market }));
+                            if (!wharf.Contains(item.GetComponent<Good>()))
+                                throw new InvalidOperationException("Move cargo out of its house or scene storage to the warehouse.");
+                        }
+                    }
+                }
                 if (cart != null)
                 {
                     int fee = (int)_batchCartFee.Invoke(null, new object[] { cart, item, buy ? 10 : 20 });

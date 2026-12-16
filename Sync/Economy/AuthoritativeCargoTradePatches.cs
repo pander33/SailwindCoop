@@ -118,6 +118,7 @@ namespace SailwindCoop.Sync
                         !((bool)_validGood.Invoke(warehouse, new object[] { offered }))) continue;
                     var item = offered.GetComponent<ShipItem>();
                     if (item == null || !item.sold || offered.GetMissionIndex() != -1 ||
+                        !ItemSync.IsLooseWarehouseCargo(item) ||
                         (saleFilter != null && !saleFilter(item))) continue;
                     if (ItemSync.Instance == null || !ItemSync.Instance.TryGetAuthoritativeCargoIdentity(item, out uint id, out uint rev))
                     {
@@ -129,7 +130,7 @@ namespace SailwindCoop.Sync
                 }
                 if (sales.Count != quantity)
                 {
-                    error = "Not enough eligible full cargo is in the warehouse.";
+                    error = "Place eligible full cargo loose on the warehouse floor before selling.";
                     return false;
                 }
                 input.Sales = sales.ToArray();
