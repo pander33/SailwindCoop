@@ -181,6 +181,7 @@ namespace SailwindCoop.Sync
 
             // One set of markets (MarketSync).
             int beforeMarkets = total - ok;
+            InstallCargoPilotBook(harmony, tradeHookReady && financeGuardsReady && financeHooksReady);
             ApplyMarkets(harmony, ref ok, ref total);
             total++;
             if (ShopPatches.PatchPurchaseDebit(harmony, T("FxShops"), "Trade",

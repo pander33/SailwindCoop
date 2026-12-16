@@ -36,6 +36,26 @@ internal static partial class Program
         catch (InvalidDataException) { failed = true; }
         Assert(failed, "price grid cannot interpolate across missing verified rows");
 
+        // Combine two goods and two markets, retaining the original pilot's
+        // narrow contract unless the operator explicitly opts into MultiMarket.
+        int begin = json.IndexOf(@"{""PortId"":0", StringComparison.Ordinal);
+        int start = json.IndexOf(@"{""Good"":10", StringComparison.Ordinal);
+        var secondGood = json.Substring(start, json.Length - 4 - start)
+            .Replace(@"""Good"":10", @"""Good"":11").Replace(@"""Prefab"":10", @"""Prefab"":11")
+            .Replace(@"""Buy"":120", @"""Buy"":130");
+        var destination = json.Substring(begin, json.Length - 2 - begin)
+            .Replace(@"""PortId"":0", @"""PortId"":1").Replace("-43635", "-49032").Replace("-43634", "-49031")
+            .Replace("-44085", "-42919").Replace(@"""Sell"":80", @"""Sell"":150");
+        json = json.Insert(json.Length - 2, "," + destination).Insert(json.Length - 4, "," + secondGood);
+        File.WriteAllText(invalid, json);
+        failed = false;
+        try { CargoTradeCatalog.Read(invalid); }
+        catch (InvalidDataException) { failed = true; }
+        Assert(failed, "legacy pilot requires one port/good unless explicitly expanded");
+        json = json.Replace(@"""Kind"":""PriceGridV1""", @"""Kind"":""PriceGridV1"",""MultiMarket"":true");
+        File.WriteAllText(file, json);
+        catalog = CargoTradeCatalog.Read(file);
+
         var config = new ServerConfig { WorldId = "cargo-grid", Port = 0, ShareMods = false,
             AuthoritativeCargoTrade = true, UseRealStarterWorld = false };
         var client = IdentityCrypto.GenerateIdentity();
@@ -77,7 +97,7 @@ internal static partial class Program
             SendModWireMsg(host, 72, buy);
             var quote = transport.Sent.Where(p => p.SessionId == 72).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
             Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == 120 &&
-                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single().CurrentPrice == 120,
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single(g => g.GoodId == 10).CurrentPrice == 120,
                 "trade read model matches exact provider buy quote");
             var nextBuy = new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = 0, Currency = 0,
                 Buys = new[] { new CargoBuyLine { Good = 10, Quantity = 1 } } };
@@ -89,10 +109,36 @@ internal static partial class Program
             var receipt = transport.Sent.Where(p => p.SessionId == 72).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
             itemId = receipt.GrantedIds.Single();
             Assert(receipt.NetCost == 120 && host.Economy.ResolveActiveWallet(first, out _)[0] == 880 &&
-                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single().Supply == 4 &&
-                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single().CurrentPrice == MarketGoodsDto.UnavailablePrice &&
-                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 1 }).Goods.Length == 0,
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single(g => g.GoodId == 10).Supply == 4 &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single(g => g.GoodId == 10).CurrentPrice == MarketGoodsDto.UnavailablePrice &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 2 }).Goods.Length == 0,
                 "server atomically applies stock/debit; no vanilla price outside pilot");
+            SendModWireMsg(host, 73, new MarketQueryMsg { PortId = 0, RequestId = 123 });
+            var view = transport.Sent.Where(p => p.SessionId == 73).Select(p => p.Msg).OfType<MarketSnapshotMsg>()
+                .Single(x => x.RequestId == 123);
+            Assert(view.PortRevision == receipt.PortRevision &&
+                view.Goods.Single(x => x.GoodId == 10).CurrentPrice == MarketGoodsDto.UnavailablePrice &&
+                view.Goods.Single(x => x.GoodId == 11).CurrentPrice == 130 &&
+                host.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 1 }).Goods.Single().Supply == 5,
+                "another player's book sees the debit without mutating unrelated goods or ports");
+            var book = new CargoMarketView();
+            var initial = book.Query(0);
+            var old = new MarketSnapshotMsg { PortId = 0, PortRevision = 1, RequestId = initial.RequestId,
+                Goods = new[] { new MarketGoodsDto { GoodId = 10, Supply = 5, CurrentPrice = 120 } } };
+            var push = new MarketSnapshotMsg { PortId = 0, PortRevision = view.PortRevision, Goods = view.Goods };
+            Assert(book.Apply(push) && !book.Apply(old) && book.Find(10).CurrentPrice == MarketGoodsDto.UnavailablePrice &&
+                book.Find(11).CurrentPrice == 130, "a late query cannot roll back a newer pushed price or stock");
+            var remote = book.Query(1);
+            Assert(!book.Loaded && !book.Apply(push) && book.Apply(host.QueryAuthoritativeCargoMarket(remote)) &&
+                book.Find(10).Supply == 5 && book.Find(11) == null, "book isolates ports and goods");
+            book.Close();
+            Assert(!book.Apply(push) && !book.Loaded, "a closed book ignores server pushes");
+            var reopening = book.Query(0);
+            Assert(!book.Apply(old) && book.Apply(host.QueryAuthoritativeCargoMarket(reopening)),
+                "old replies are discarded across close and reopen");
+            Assert(!book.Apply(new MarketSnapshotMsg { PortId = 0, PortRevision = view.PortRevision + 1,
+                Goods = new[] { view.Goods[0], view.Goods[0] } }) && book.Revision == view.PortRevision,
+                "malformed book does not partially mutate stock");
             SendModWireMsg(host, 73, new CargoTradeCommitMsg
             { RequestId = nextBuy.RequestId, QuoteId = competing.QuoteId, WorldEpoch = host.Database.WorldEpoch });
             Assert(transport.Sent.Where(p => p.SessionId == 73).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single().Code != CargoTxCode.Ok &&
@@ -117,10 +163,24 @@ internal static partial class Program
                 Sales = new[] { new CargoSellLine { ItemId = itemId, Revision = paid.ItemRevision } } };
             var quote = restored.Economy.QuoteCargo(catalog, client.PlayerId, position, sell, 2000);
             Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == -90, "EO grid sells at verified pre-trade stock, not vanilla post-trade");
-            var result = restored.Economy.CommitCargo(catalog, client.PlayerId, position, new CargoTradeCommitMsg
+            var arrival = catalog.Ports[1];
+            paid.LocalPos = arrival.Warehouse;
+            sell.PortId = 1;
+            sell.RequestId = Guid.NewGuid();
+            quote = restored.Economy.QuoteCargo(catalog, client.PlayerId, arrival.Anchor, sell, 2050);
+            Assert(quote.Code == CargoTxCode.Ok && quote.NetCost == -150, "sale uses destination observations");
+            var result = restored.Economy.CommitCargo(catalog, client.PlayerId, arrival.Anchor, new CargoTradeCommitMsg
             { RequestId = sell.RequestId, QuoteId = quote.QuoteId, WorldEpoch = restored.Database.WorldEpoch }, 2100, out applied, out _, out _);
-            Assert(applied && result.SoldIds.Single() == itemId && restored.Economy.ResolveActiveWallet(first, out _)[0] == 970,
+            Assert(applied && result.SoldIds.Single() == itemId && restored.Economy.ResolveActiveWallet(first, out _)[0] == 1030,
                 "one server credit for previously purchased qualified cargo");
+            restored.WriteEmbeddedCheckpoint();
+        }
+        using (var again = new WorldServerHost(world, new ModApiSmokeTransport(), config))
+        {
+            Assert(again.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 1 }).Goods.Single().Supply == 6 &&
+                again.QueryAuthoritativeCargoMarket(new MarketQueryMsg { PortId = 0 }).Goods.Single(g => g.GoodId == 10).Supply == 4 &&
+                again.Economy.ResolveActiveWallet(again.Database.Players[client.PlayerId], out _)[0] == 1030,
+                "independent market revisions and round-trip wallet survive checkpoint");
         }
     }
 }

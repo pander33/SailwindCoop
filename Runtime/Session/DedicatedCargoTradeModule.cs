@@ -22,6 +22,9 @@ namespace SailwindCoop.Runtime
         private bool _buy, _economyOverhaul;
         private int _shownCost;
         private float _expires;
+        private readonly CargoMarketView _book = new CargoMarketView();
+        private float _nextQuery;
+        private int _selectedGood;
         public override string ModuleId => "core.cargo_trade";
 
         internal DedicatedCargoTradeModule(DedicatedClientSession session) => _session = session;
@@ -30,6 +33,13 @@ namespace SailwindCoop.Runtime
         {
             // Only direct Dedicated packets go through this router. Relayed peer game
             // messages are dispatched separately and cannot complete a cargo intent.
+            router.Register(MsgType.MarketSnapshot, (msg, peer) =>
+            {
+                if (_session.SupportsCargoPriceGrid && _session.IsServerPeer(peer) && !_session.ReceivingUnreliable &&
+                    Connected && _book.Apply((MarketSnapshotMsg)msg) && _economyOverhaul &&
+                    _quote != null && _book.Port == _input?.PortId && _book.Revision > _quote.PortRevision)
+                    ClearQuote();
+            });
             router.Register(MsgType.CargoTradeQuote, (msg, peer) =>
             {
                 if (_session.IsServerPeer(peer) && !_session.ReceivingUnreliable)
@@ -99,12 +109,13 @@ namespace SailwindCoop.Runtime
             }
 
             float now = Time.unscaledTime;
-            if (now < _expires && _ui == ui && _buy == buy && _economyOverhaul == economyOverhaul && SameSelection(input, _input))
+            if (now < _expires && _ui == ui && _selectedGood == ui.currentSelectedGood && _buy == buy && _economyOverhaul == economyOverhaul && SameSelection(input, _input))
             {
                 if (_quote != null) Commit();
                 return;
             }
             input.RequestId = Guid.NewGuid();
+            _selectedGood = ui.currentSelectedGood;
             _input = input;
             _quote = null;
             _ui = ui;
@@ -137,6 +148,12 @@ namespace SailwindCoop.Runtime
             // No background confirmations after closing the book or changing selection.
             if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, out var current, out var price, out _) ||
                 !SameSelection(current, _input))
+            {
+                ClearQuote();
+                return;
+            }
+            if (_economyOverhaul && (_ui.currentSelectedGood != _selectedGood ||
+                (_book.Port == _input.PortId && msg.PortRevision < _book.Revision)))
             {
                 ClearQuote();
                 return;
@@ -203,6 +220,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger?.LogWarning("[Cargo trade] Cannot close the local intent: " + e.Message);
                 return;
             }
+            _nextQuery = 0f;
             // A receipt confirms the outcome only. Normal server wallet, market and item
             // snapshots project all state, including after reconnect. Never run the vanilla action.
             AuthoritativeCargoTradePatches.Notify(msg.Code == CargoTxCode.Ok
@@ -213,8 +231,66 @@ namespace SailwindCoop.Runtime
                 EconomyUI.instance.RefreshPage();
         }
 
+        private void TickMarketBook()
+        {
+            var ui = EconomyUI.instance;
+            var market = Connected && ui != null && ui.uiActive ? AuthoritativeCargoTradePatches.ReadSelectedMarket(ui) : null;
+            int port = market == null ? -1 : market.GetPortIndex();
+            if (port < 0) { _book.Close(); return; }
+            if (_input != null && (_input.PortId != port || ui.currentSelectedGood != _selectedGood)) ClearQuote();
+            float now = Time.unscaledTime;
+            if (_book.Port == port && now < _nextQuery) return;
+            _session.Send(_book.Query(port));
+            _nextQuery = now + (_book.Loaded ? 10f : 2f);
+        }
+
+        internal void RenderPilotBook(EconomyUI ui, EconomyUIButton buy, EconomyUIButton sell, TextMesh amounts, Material[] materials)
+        {
+            var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
+            if (market == null || buy == null || sell == null) return;
+            int port = market.GetPortIndex();
+            int good = ui.currentSelectedGood;
+            bool loaded = _book.Port == port && _book.Loaded;
+            var row = loaded ? _book.Find(good) : null;
+            bool ready = Connected && CanTradeNow() && _intent?.Pending != true;
+            bool local = AuthoritativeCargoTradePatches.ReadCurrency(ui) == market.GetPortRegion();
+            bool single = EconomyOverhaulCompat.IsSinglePilotTrade();
+            bool allowed = ready && row != null && local && single;
+            string detail = !ready ? "Waiting for server trading." : !loaded ? "Reading server stock." :
+                row == null ? "This good is outside the verified market." : !local ? "Select the local currency." :
+                !single ? "Trade one cargo at a time." :
+                "Server stock: " + row.Supply.ToString("G9") + ". Request a quote before confirming.";
+            if (amounts != null)
+            {
+                int count = market.currentPlayerGoods != null && good >= 0 && good < market.currentPlayerGoods.Length
+                    ? market.currentPlayerGoods[good] : 0;
+                amounts.text = (row == null ? "-" : row.Supply.ToString("0.##")) + "\n" + count;
+            }
+            bool quoted = _quote != null && _input != null && _ui == ui && _selectedGood == good &&
+                _input.PortId == port && _expires > Time.unscaledTime && _quote.PortRevision >= _book.Revision;
+            void UpdateButton(EconomyUIButton button, bool buying)
+            {
+                bool active = allowed && (!buying || row.CurrentPrice != MarketGoodsDto.UnavailablePrice);
+                string label = buying ? "Buy" : "Sell";
+                // MarketSnapshot only carries float buy prices. Never use a rounded
+                // float as a confirmation or substitute a local sale estimate.
+                if (!active) label += loaded && ready ? " unavailable" : " ...";
+                else if (quoted && _buy == buying) label = "Confirm (" + Math.Abs((long)_quote.NetCost) + ")";
+                else if (buying && row.CurrentPrice < 16777216f) label += " (" + (int)row.CurrentPrice + ")";
+                else label += " (quote)";
+                button.unclickable = !active;
+                button.description = detail;
+                button.SetButtonText(label);
+                if (materials != null && materials.Length >= 2) button.SetButtonMaterial(materials[active ? 0 : 1]);
+            }
+            UpdateButton(buy, true);
+            UpdateButton(sell, false);
+        }
+
         public override void OnFrameTick(float dt)
         {
+            if (_session.SupportsCargoPriceGrid) TickMarketBook();
+            else if (_book.Port >= 0) _book.Close();
             if (_input != null && (Time.unscaledTime >= _expires || _ui == null || !_ui.uiActive)) ClearQuote();
             if (!EnsureIntent() || !_intent.Pending || Time.unscaledTime < _nextStatus) return;
             _nextStatus = Time.unscaledTime + 3f;
@@ -235,6 +311,8 @@ namespace SailwindCoop.Runtime
 
         public override void OnTeardown()
         {
+            _book.Close();
+            _nextQuery = 0f;
             _intent = null;
             _intentScope = _intentPlayer = Guid.Empty;
             _nextOpen = _nextStatus = 0f;

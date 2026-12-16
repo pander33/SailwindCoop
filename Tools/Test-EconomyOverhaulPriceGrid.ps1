@@ -44,3 +44,32 @@ Reject initial @("3.25,8,7,$h","4.25,7,6,$h","5.25,6,5,$h") "Initial stock"
 try { & $exporter -GameDir $game -BaseCatalog $vanilla -Settings $s -QuotesCsv $c -OutputPath $o; throw 'Overwrite permitted' }
 catch [System.IO.IOException] { Write-Host "PASS existing file unchanged" }
 Write-Host "Synthetic catalog path: $o"
+
+# A second independently approved profile for a different port, plus another good at port 0.
+$profiles = @($s)
+$csvs = @($c)
+foreach ($p in @($port, $base.Ports[1])) {
+    $id = $profiles.Length
+    $sample = Get-Content $s -Raw | ConvertFrom-Json
+    $sample.PortId = $p.PortId
+    $sample.PaymentCurrency = $p.Currency
+    $sample.GoodId = ($p.Goods | Where-Object { $_.Buyable -and $_.BasePrice -gt 0 -and $_.Good -ne $good.Good } | Select-Object -First 1).Good
+    $profiles += Join-Path $run "$id.json"
+    $csvs += Join-Path $run "$id.csv"
+    $sample | ConvertTo-Json | Set-Content -LiteralPath $profiles[$id] -Encoding utf8NoBOM
+    $hash=(Get-FileHash $profiles[$id]).Hash.ToLowerInvariant()
+    @("Stock,Buy,Sell,ProfileSha256","1.25,8,7,$hash","2.25,7,6,$hash","3.25,6,5,$hash") | Set-Content -LiteralPath $csvs[$id] -Encoding utf8NoBOM
+}
+$multi = Join-Path $run 'synthetic-multi.json'
+& $exporter -GameDir $game -BaseCatalog $vanilla -Settings $profiles -QuotesCsv $csvs -OutputPath $multi
+$grid=Get-Content $multi -Raw | ConvertFrom-Json
+if (!$grid.Provider.MultiMarket -or $grid.Ports.Count -ne 2 -or $grid.Ports[0].Goods.Count -ne 2 -or
+    $grid.Ports[1].Goods.Count -ne 1 -or $grid.Ports[1].Goods[0].PriceSteps.Count -ne 3) { throw 'Incorrect combined grid.' }
+Write-Host 'PASS combine independently approved markets'
+try { & $exporter -GameDir $game -BaseCatalog $vanilla -Settings @($s,$s) -QuotesCsv @($csvs[0],$csvs[0]) -OutputPath $multi; throw 'Duplicate pair permitted' }
+catch { if ($_.Exception.Message -notmatch 'Repeated port/good') { throw } }
+$sample.GameDay++
+$sample | ConvertTo-Json | Set-Content -LiteralPath $profiles[2] -Encoding utf8NoBOM
+try { & $exporter -GameDir $game -BaseCatalog $vanilla -Settings $profiles -QuotesCsv $csvs -OutputPath $multi; throw 'Time drift permitted' }
+catch { if ($_.Exception.Message -notmatch 'must share settings') { throw } }
+Write-Host 'PASS reject repeated market and reference-day drift'

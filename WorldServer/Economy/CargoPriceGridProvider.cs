@@ -13,6 +13,7 @@ namespace SailwindCoop.WorldServer
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
         internal const string EconomyOverhaulVersion = "1.2.4";
         internal string AssemblySha256, SettingsSha256;
+        internal bool MultiMarket;
 
         internal sealed class PriceSteps
         {
@@ -73,6 +74,7 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Unsupported cargo price provider or upstream version.");
             return new CargoPriceGridProvider
             {
+                MultiMarket = SimpleJson.GetBool(row, "MultiMarket", false),
                 AssemblySha256 = ReadDigest(row, "AssemblySha256"),
                 SettingsSha256 = ReadDigest(row, "SettingsSha256")
             };

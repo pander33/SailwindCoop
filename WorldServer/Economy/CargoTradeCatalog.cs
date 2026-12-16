@@ -150,7 +150,7 @@ namespace SailwindCoop.WorldServer
                 if (port.Goods.Count == 0) throw new InvalidDataException("Empty cargo catalog port.");
                 result.Ports.Add(id, port);
             }
-            if (result.PriceGrid != null)
+            if (result.PriceGrid != null && !result.PriceGrid.MultiMarket)
             {
                 if (result.Ports.Count != 1) throw new InvalidDataException("Price grid pilots require exactly one port.");
                 foreach (var port in result.Ports.Values)

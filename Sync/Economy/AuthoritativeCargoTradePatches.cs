@@ -74,6 +74,7 @@ namespace SailwindCoop.Sync
             return false;
         }
 
+        internal static int ReadCurrency(EconomyUI ui) => Convert.ToInt32(_currency.GetValue(ui));
         internal static IslandMarket ReadSelectedMarket(EconomyUI ui) => ui == null ? null : _market?.GetValue(ui) as IslandMarket;
 
         internal static bool TryRead(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
@@ -86,7 +87,7 @@ namespace SailwindCoop.Sync
             var market = ReadSelectedMarket(ui);
             if (market == null) return false;
             int local = market.GetPortRegion();
-            int currency = Convert.ToInt32(_currency.GetValue(ui));
+            int currency = ReadCurrency(ui);
             if (local < 0 || local > 2 || currency != local)
             {
                 error = "Select the port's local currency for server trading.";

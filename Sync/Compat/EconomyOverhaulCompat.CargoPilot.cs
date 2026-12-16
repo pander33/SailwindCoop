@@ -13,6 +13,34 @@ namespace SailwindCoop.Sync
     internal static partial class EconomyOverhaulCompat
     {
         private static string _pilotAssemblySha;
+        private static bool _pilotBookReady;
+        private static System.Reflection.FieldInfo _pilotAmounts, _pilotMaterials;
+
+        internal static void InstallCargoPilotBook(Harmony harmony, bool checkoutReady)
+        {
+            if (!checkoutReady || !TradeSalesOn) return;
+            _pilotAmounts = AccessTools.DeclaredField(typeof(EconomyUI), "textGoodAmounts");
+            _pilotMaterials = AccessTools.DeclaredField(typeof(EconomyUI), "buttonMaterials");
+            _pilotBookReady = _pilotAmounts != null && _pilotMaterials != null &&
+                Patch(harmony, "BulkTradeUI", "RefreshLabels", postfix: nameof(PilotBookLabels));
+        }
+
+        // EO recalculates both prices and button.unclickable from local state
+        // every 0.15 s. Its local validation must not shadow the canonical ledger.
+        private static void PilotBookLabels(EconomyUI ___ui, EconomyUIButton ___buy, EconomyUIButton ___sell,
+            UnityEngine.TextMesh ___loanText, GoPointerButton ___loan)
+        {
+            if (!CargoPilotActive || ___ui == null || !___ui.uiActive) return;
+            try
+            {
+                if (___loan != null) ___loan.unclickable = true;
+                if (___loanText != null) ___loanText.text = "Loan unavailable";
+                CoopBehaviour.Instance.Dedicated.CargoTrade.RenderPilotBook(___ui, ___buy, ___sell,
+                    _pilotAmounts.GetValue(___ui) as UnityEngine.TextMesh, _pilotMaterials.GetValue(___ui) as UnityEngine.Material[]);
+            }
+            catch (Exception ex) { Fault("cargo pilot labels", ex); }
+        }
+
         private static bool CargoPilotActive => CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true;
 
         private static bool AllowOutsideCargoPilot()
@@ -29,7 +57,7 @@ namespace SailwindCoop.Sync
             assembly = settings = "";
             try
             {
-                if (!Present || !MarketsOn || FindPilotOffice() == null || FindPilotCart() == null ||
+                if (!Present || !MarketsOn || !_pilotBookReady || FindPilotOffice() == null || FindPilotCart() == null ||
                     !BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) ||
                     info?.Instance == null || info.Metadata.Version?.ToString() != "1.2.4")
                     return false;
