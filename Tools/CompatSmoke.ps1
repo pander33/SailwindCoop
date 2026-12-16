@@ -85,6 +85,14 @@ namespace SailwindCoop.Net {
  public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; }
 }
 namespace SailwindCoop.Sync {
+ // This fixture covers market/finance and ordinary office snapshot mirroring.
+ // Tools/OfficeCompatSmoke exercises the real office wage receipt lifecycle.
+ public sealed partial class OfficeStateSync {
+  private bool OfficeWagesPending => false;
+  private void TickWageReceipts() {}
+  private void ClearWagePreview() {}
+  private void ClearWageReceipts() {}
+ }
  public static class SessionGateway {
   public static bool SupportsTradeBookQuotes, IsDedicatedPlaying, AtomicCargoCredit;
   public static bool DedicatedEconomyAuthority;
@@ -135,7 +143,7 @@ namespace SailwindCoop.Sync {
     public static bool CanUseLocal(object item, string deny = null) => true;
     public static void MarkPurchase(ShipItem item) {}
  }
- public partial class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
+ public partial class ItemSync { public static ItemSync Instance=new ItemSync();public int Forwarded;public bool ForwardUnseal(ShipItemCrate item){Forwarded++;return true;} public bool ClassicCarrierSaveProtects(ShipItem item)=>false; public IReadOnlyList<TradePurchaseMsg> PendingCargoTradeBatches => Array.Empty<TradePurchaseMsg>(); public bool OverlayCargoTrade(TradePurchaseMsg e)=>false; }
  public static partial class ItemPatches { private static void WarnPatch(string s){throw new Exception(s);}public static bool Forward(ShipItemCrate item,bool run)=>PreUnseal(item,run); }
  internal static partial class EconomyOverhaulCompat {
  private static bool IsClient=>true;
