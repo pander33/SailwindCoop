@@ -58,6 +58,7 @@ namespace SailwindCoop.WorldServer
         CargoCheckout = 24,
         ManagedCarrier = 25,
         EconomyOfficeWages = 26,
+        EconomyRental = 27,
     }
 
     public sealed class VesselRecord

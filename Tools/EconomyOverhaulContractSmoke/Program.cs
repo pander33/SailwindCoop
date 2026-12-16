@@ -236,8 +236,18 @@ try
     Method("Rentals", "Restore", V, "PurchasableBoat");
     Method("Rentals", "ResetJibs", V, "PurchasableBoat");
     Method("Pledges", "Unown", V, "PurchasableBoat");
-    Method("Rules", "RentalDeposit", I, D);
-    Method("Rules", "RentalDaily", I, D);
+    Method("Rules", "RentalValue", D, I, D, D);
+    Method("Rules", "RentalDays", I, I, I, I);
+    Method("Rentals", "Moored", B, "PurchasableBoat");
+    Method("Rentals", "ForRent", B, "PurchasableBoat");
+    foreach (var term in new[] { ("RentalDeposit", 0.2), ("RentalDaily", 0.05) })
+    {
+        var formula = Method("Rules", term.Item1, I, D);
+        Check(formula?.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldc_R8 &&
+            i.Operand is double factor && factor == term.Item2) == true &&
+            formula.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "Round"),
+            term.Item1 + " pinned tariff and rounding");
+    }
     Method("Rules", "NextRentDay", I, I, I);
     Method("StateCodec", "Encode", S, E + "SaveState");
     Method("StateCodec", "Decode", E + "SaveState", S);

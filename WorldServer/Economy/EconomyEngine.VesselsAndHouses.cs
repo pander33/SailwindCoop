@@ -141,6 +141,9 @@ namespace SailwindCoop.WorldServer
                     vessel.IsStored)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown or stored vessel.");
 
+                if (RentalWal.IsLeased(_db, vesselId))
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Rented vessels cannot be refitted.");
+
                 if (vessel.ActiveYardVisitId != Guid.Empty && vessel.ActiveYardVisitId != yardVisitId)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Vessel is currently being refitted.");
 
@@ -378,6 +381,11 @@ namespace SailwindCoop.WorldServer
                 if (vr == null)
                 {
                     error = "Vessel not found.";
+                    return false;
+                }
+                if (RentalWal.IsLeased(_db, vr.VesselId))
+                {
+                    error = "A rented vessel must be returned to its home berth.";
                     return false;
                 }
                 if (vr.IsStored)
@@ -1089,6 +1097,11 @@ namespace SailwindCoop.WorldServer
                     error = "Vessel not found.";
                     return false;
                 }
+                if (RentalWal.IsLeased(_db, vr.VesselId))
+                {
+                    error = "A rented vessel must be returned to its home berth.";
+                    return false;
+                }
                 if (vr.IsStored)
                 {
                     error = "Stored vessel cannot be sold until restored.";
@@ -1237,7 +1250,8 @@ namespace SailwindCoop.WorldServer
             int portId;
             lock (_txLock)
             {
-                if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null || vr.IsStored)
+                if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null || vr.IsStored ||
+                    RentalWal.IsLeased(_db, vr.VesselId))
                     return false;
                 portId = ResolveNearestPortIdOrNone(vr.RealPos, 650f);
                 if (PluginHooks != null)

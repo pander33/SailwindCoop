@@ -130,6 +130,7 @@ internal static partial class Program
         Test("Dedicated Economy Overhaul office clear survives late join and restart", () => TestDedicatedEconomyOverhaulOfficeClear(tempRoot));
         Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));
+        Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 
@@ -175,6 +176,7 @@ internal static partial class Program
                 Test("Dedicated Economy Overhaul office clear survives late join and restart", () => TestDedicatedEconomyOverhaulOfficeClear(tempRoot));
                 Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));
+        Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
                 Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
                 Console.WriteLine("Economy Overhaul server smoke: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
