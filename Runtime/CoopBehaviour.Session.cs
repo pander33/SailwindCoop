@@ -142,6 +142,7 @@ namespace SailwindCoop.Runtime
                 if (GameState.playing)
                 {
                     _inHostWorldCopy = false;
+                    _loadedDedicatedWorldCopy = false;
                     _clientCoopWorldLoaded = false;
                     Guarded("Returning to the title screen", ReloadGameScenes);
                 }
@@ -679,6 +680,7 @@ namespace SailwindCoop.Runtime
         private void HandleDedicatedInPlaceReconnectCompleted(DedicatedClientSession ded)
         {
             _inHostWorldCopy = true;
+            _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
             _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
             _clientCoopWorldLoaded = true;
             _fastReconnectInFlight = false;
@@ -784,6 +786,7 @@ namespace SailwindCoop.Runtime
             RestoreDedicatedSlotState();
             // Hosting a copy of a host's world makes it this player's own world.
             _inHostWorldCopy = false;
+            _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
             Items?.ResetLoadedWorldBaseline();
             EnsureHostLiveSessionGuid();
@@ -1619,6 +1622,7 @@ namespace SailwindCoop.Runtime
                 _fastReconnectInFlight = false;
                 _fastReconnectFallbackPending = false;
                 InvalidateLoadedHostWorld();
+                _loadedDedicatedWorldCopy = false;
                 _bubbleStayInOwnWorld = stayInOwnWorld;
             }
 
@@ -1780,6 +1784,7 @@ namespace SailwindCoop.Runtime
                 {
                     Dedicated?.Bootstrap?.CommitStagedLoadFile();
                     _inHostWorldCopy = true;
+                    _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
                     _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
                 }
                 else
@@ -1859,6 +1864,7 @@ namespace SailwindCoop.Runtime
                         if (GameState.playing)
                         {
                             _inHostWorldCopy = false;
+                            _loadedDedicatedWorldCopy = false;
                             _clientCoopWorldLoaded = false;
                             Guarded("Returning to title after cancelled dedicated join", ReloadGameScenes);
                         }
@@ -1874,6 +1880,7 @@ namespace SailwindCoop.Runtime
                     {
                         Dedicated.Bootstrap?.CommitStagedLoadFile();
                         _inHostWorldCopy = true;
+                        _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
                         _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
                         _loadedDedicatedTarget = _activeJoinTarget ?? _sessionJoinTarget ?? _loadedDedicatedTarget;
                         if (!string.IsNullOrEmpty(Dedicated.WorldId))
@@ -1900,6 +1907,7 @@ namespace SailwindCoop.Runtime
                     TeardownSession("dedicated-load-timeout", saveClientProfile: false);
                     _activeJoinTarget = null;
                     _inHostWorldCopy = false;
+                    _loadedDedicatedWorldCopy = false;
                     _clientCoopWorldLoaded = false;
                     JoinFailure = "Dedicated world load timed out.";
                     Notice(JoinFailure);
@@ -2150,6 +2158,7 @@ namespace SailwindCoop.Runtime
             Plugin.Logger.LogInfo("[Coop] Leaving the loaded world to join a session");
             TeardownSession("leave-world", saveClientProfile: true);
             SaveProfileAfterSession("leave-world");
+            _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
             RestoreDedicatedSlotState();
             Notice("Leaving this world to join...");
@@ -2188,6 +2197,7 @@ namespace SailwindCoop.Runtime
             catch (System.Exception e) { Plugin.Logger.LogWarning("[Coop] Recovery ports not cleared: " + e.Message); }
             ForgetCargoCarriers();
             _inHostWorldCopy = false;
+            _loadedDedicatedWorldCopy = false;
             _loadedHostWorldProfileSlot = -1;
             _loadingDedicatedStagedWorld = false;
             Dedicated?.Bootstrap?.ClearStagedLoadFile();

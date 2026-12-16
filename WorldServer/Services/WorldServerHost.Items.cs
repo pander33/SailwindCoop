@@ -297,6 +297,16 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        private bool IsOperatorDebugSession(WorldClientSession session)
+        {
+            if (session == null) return false;
+            if (!string.IsNullOrEmpty(session.Endpoint) &&
+                session.Endpoint.StartsWith("inproc:", StringComparison.OrdinalIgnoreCase)) return true;
+            if (HasEmbeddedOwner(session.PlayerId)) return true;
+            return session.PlayerId != Guid.Empty && Identity != null &&
+                   Identity.IsAdmin(session.PlayerId, session.IdentityPubKeyHex, "");
+        }
+
         private bool HandleBubbleLeaderSpawnObject(ActiveBubble stateBubble, WorldClientSession leaderSess, SpawnObjectMsg sp, long wallNowMs)
         {
             if (sp == null)
@@ -312,10 +322,18 @@ namespace SailwindCoop.WorldServer
                 existing != null && IsManagedConsumablePrefab(leaderSess, existing.PrefabIndex))
             {
                 // In a physical-items world only the journal can mint an item or
-                // change its amount. A leader may still forward its existing baseline.
-                return existing != null && existing.Placement != ItemPlacementKind.Tombstone &&
-                    existing.PrefabIndex == sp.PrefabIndex && sp.Amount == existing.Amount &&
-                    IsItemInBubbleScope(existing, stateBubble);
+                // change its amount. A leader may still forward its existing baseline,
+                // and the F8 debug panel (operator/embedded owner only) may create one
+                // new item so debug-spawned boxes and flares are real server items.
+                bool validAmount = sp.PrefabIndex >= ModConsumable.FirstBox && sp.PrefabIndex < ModConsumable.FirstUnit
+                    ? sp.Amount >= 1f && sp.Amount <= ModConsumable.Capacity && sp.Amount == (int)sp.Amount
+                    : sp.Amount == 1f;
+                bool operatorDebugSpawn = existing == null && !sp.IsSnapshot && sp.Sold && sp.MissionIndex < 0 &&
+                    ModConsumable.IsPrefab(sp.PrefabIndex) && validAmount && IsOperatorDebugSession(leaderSess);
+                if (!operatorDebugSpawn)
+                    return existing != null && existing.Placement != ItemPlacementKind.Tombstone &&
+                        existing.PrefabIndex == sp.PrefabIndex && sp.Amount == existing.Amount &&
+                        IsItemInBubbleScope(existing, stateBubble);
             }
             if (sp.IsSnapshot) return true;
             if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))

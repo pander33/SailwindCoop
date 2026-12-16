@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
@@ -92,6 +93,117 @@ internal static partial class Program
         Assert(transport.Sent.Count(s => s.Msg is SpawnObjectMsg change && change.InstanceId == box.GrantedId &&
             change.Amount == 6 && change.Frame == CoordFrame.Boat && change.BoatIndex == vessel.BoatIndex &&
             change.Pos.sqrMagnitude < 0.001f) == 2, "deck snapshots in body-local coordinates for both clients");
+    }
+
+    private static void TestOperatorConsumableDebugSpawn(string tempRoot)
+    {
+        var mod = MakeModRec(ModConsumable.ModGuid, ModRequirementPolicy.WorldCritical, ModConsumable.Schema,
+            ModConsumable.PrefabFingerprint, ModConsumable.ModVersion);
+        mod.ConfigFingerprint = ModConsumable.ConfigFingerprint;
+        var position = EconomyEngine.MerchantAnchor(0);
+
+        ModConsumable.Reply Submit(WorldServerHost host, ModApiSmokeTransport transport, uint session, ModConsumable.Request request)
+        {
+            transport.Sent.Clear();
+            SendModWireMsg(host, session, new ModPacketReliableMsg
+            {
+                RoutingTarget = ModRoutingTarget.ToWorldServer,
+                ModId = ModConsumable.ModId, MessageId = ModConsumable.RequestId,
+                Payload = ModConsumable.Encode(request)
+            });
+            var packet = transport.Sent.Where(s => s.SessionId == session).Select(s => s.Msg)
+                .OfType<ModPacketReliableMsg>().Single(m => m.MessageId == ModConsumable.ResponseId);
+            Assert(ModConsumable.TryRead(packet.Payload, out ModConsumable.Reply reply) && reply.Id == request.Id,
+                "reply codec");
+            return reply;
+        }
+
+        SpawnObjectMsg FlareSpawn(int id, int prefab, float amount) => new SpawnObjectMsg
+        {
+            Kind = (byte)NetObjKind.Item, InstanceId = id, PrefabIndex = prefab, Frame = CoordFrame.World,
+            BoatIndex = 0, Pos = position + new Vector3(0f, 1f, 0f), Rot = Quaternion.identity,
+            Vel = Vector3.zero, Amount = amount, Health = 1f, Sold = true, MissionIndex = -1, Revision = 1u,
+        };
+
+        // Operator bubble leader: the F8 debug panel's new-item SpawnObject becomes a real server item.
+        var admin = IdentityCrypto.GenerateIdentity();
+        var config = new ServerConfig
+        {
+            WorldId = "consumable-debug-admin", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+            AdminIds = new List<string> { admin.PlayerId.ToString("N") },
+        };
+        var transport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "consumable-debug-admin"), transport, config))
+        {
+            host.Database.AddStarterVessel(10, position);
+            host.Database.GetOrCreatePlayer(admin.PlayerId, "Admin", "");
+            uint netId = AuthenticateModClient(host, transport, 90, admin, "Admin", new[] { mod }, out bool rejected);
+            Assert(!rejected, "operator admitted");
+            SendModWireMsg(host, 90, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(netId));
+            Assert(bubble.LeaderNetId == netId && bubble.LeaderNetId == host.SessionsByIdInternal[90].NetId,
+                "operator is bubble leader");
+
+            transport.Sent.Clear();
+            SendModWireMsg(host, 90, FlareSpawn(700001, ModConsumable.FirstUnit, 1f));
+            Assert(host.Database.Items.TryGetValue(700001u, out ItemRecord single) &&
+                single.PrefabIndex == ModConsumable.FirstUnit && single.Amount == 1f && single.IsSold &&
+                single.MissionIndex < 0, "F8 single spawn stored as server item");
+            var held = new ItemStateMsg
+            {
+                InstanceId = 700001, PrefabIndex = ModConsumable.FirstUnit, Revision = 2u,
+                Frame = CoordFrame.World, BoatIndex = 0, Pos = position + new Vector3(0f, 1f, 0f),
+                Rot = Quaternion.identity, Vel = Vector3.zero, HolderNetId = netId, Amount = 1f,
+                Health = 1f, Sold = true, CrateId = 0, CargoPort = -1, InventorySlot = -1,
+            };
+            SendModWireMsg(host, 90, held);
+            Assert(single.Placement == ItemPlacementKind.PlayerHand && single.HolderPlayerId == admin.PlayerId,
+                "F8 single held on server");
+            var use = Submit(host, transport, 90, new ModConsumable.Request
+            {
+                Id = Guid.NewGuid(), Op = 3, SourceId = 700001, PrefabIndex = ModConsumable.FirstUnit, ExpectedAmount = 1,
+            });
+            Assert(use.Success && use.GrantedId == 0 && use.Remaining == 0 &&
+                host.Database.Items[700001u].Placement == ItemPlacementKind.Tombstone,
+                "F8 single launches through consumable validation (success=" + use.Success + " granted=" + use.GrantedId +
+                " remaining=" + use.Remaining + " reason='" + use.Reason + "' placement=" +
+                host.Database.Items[700001u].Placement + ")");
+
+            SendModWireMsg(host, 90, FlareSpawn(700002, ModConsumable.FirstBox, 8f));
+            Assert(host.Database.Items.TryGetValue(700002u, out ItemRecord box) &&
+                box.Amount == 8f && box.IsSold, "F8 box spawn keeps all 8 flares");
+            var take = Submit(host, transport, 90, new ModConsumable.Request
+            {
+                Id = Guid.NewGuid(), Op = 2, SourceId = 700002, PrefabIndex = ModConsumable.FirstBox, ExpectedAmount = 8,
+            });
+            Assert(take.Success && take.GrantedId > 0 && take.Remaining == 7 && host.Database.Items[700002u].Amount == 7f,
+                "F8 box yields one flare");
+
+            SendModWireMsg(host, 90, FlareSpawn(700010, ModConsumable.FirstUnit, 8f));
+            SendModWireMsg(host, 90, FlareSpawn(700011, ModConsumable.FirstBox, 99f));
+            Assert(!host.Database.Items.ContainsKey(700010u) && !host.Database.Items.ContainsKey(700011u),
+                "invalid debug spawn quantities are rejected");
+        }
+
+        // A non-operator leader cannot mint consumables through the same packet.
+        var guest = IdentityCrypto.GenerateIdentity();
+        var guestConfig = new ServerConfig
+        {
+            WorldId = "consumable-debug-guest", Port = 0, UseRealStarterWorld = false, ShareMods = false,
+        };
+        var guestTransport = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(Path.Combine(tempRoot, "consumable-debug-guest"), guestTransport, guestConfig))
+        {
+            host.Database.AddStarterVessel(10, position);
+            host.Database.GetOrCreatePlayer(guest.PlayerId, "Guest", "");
+            uint netId = AuthenticateModClient(host, guestTransport, 91, guest, "Guest", new[] { mod }, out bool rejected);
+            Assert(!rejected, "guest admitted");
+            SendModWireMsg(host, 91, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World, Pos = position, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500L);
+            SendModWireMsg(host, 91, FlareSpawn(700005, ModConsumable.FirstUnit, 1f));
+            Assert(!host.Database.Items.ContainsKey(700005u), "non-operator F8 consumable spawn rejected");
+        }
     }
 
     private static void TestModConsumableTransactions(string tempRoot)

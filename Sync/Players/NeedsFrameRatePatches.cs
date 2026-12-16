@@ -39,7 +39,7 @@ namespace SailwindCoop.Sync
             try
             {
                 var coop = CoopBehaviour.Instance;
-                return coop == null || !coop.WorldGameplayPaused;
+                return coop == null || (!coop.WorldGameplayPaused && !coop.DetachedFromDedicatedWorld);
             }
             catch (Exception error) { PatchGuard.Fail(Report, error); return true; }
         }

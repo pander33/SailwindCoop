@@ -103,6 +103,8 @@ internal static partial class Program
         Test("Dedicated SignalFlares opt-in world migration", () => TestSignalFlareWorldMigration(tempRoot));
         Test("Dedicated consumable box transactions, replay and restock", () => TestModConsumableTransactions(tempRoot));
         Test("Dedicated consumable two-client packet flow", () => TestModConsumableRoute(tempRoot));
+        Test("Dedicated operator F8 consumable debug spawn", () => TestOperatorConsumableDebugSpawn(tempRoot));
+        Test("Dedicated disconnected player needs stay frozen", () => TestDisconnectedPlayerNeedsFrozen(tempRoot));
         Test("Dedicated operator-pinned World Content catalog and transactions", () => TestWorldContentCatalog(tempRoot));
         Test("Dedicated cargo quote, settlement and durable restart receipt", () => TestCargoCheckoutRoute(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));

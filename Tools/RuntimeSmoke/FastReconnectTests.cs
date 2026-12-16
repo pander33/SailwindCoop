@@ -481,6 +481,12 @@ internal static class FastReconnectTests
                 "CoopBehaviour missing Dedicated fast-reconnect arming/completion/slot-restore wiring");
             Assert(Calls(Method(needsFps, "FoodDebtStep"), "NeedsDeltaTime"),
                 "NeedsFrameRatePatches.FoodDebtStep must check SleepSync.NeedsDeltaTime() to prevent AFK starvation");
+            var detached = Method(coop, "get_DetachedFromDedicatedWorld");
+            Assert(Calls(Method(needsFps, "NeedsTickAllowed"), "get_DetachedFromDedicatedWorld") &&
+                Calls(detached, "get_IsDedicatedWorldContext") &&
+                Calls(detached, "get_IsDedicatedPlaying") &&
+                detached.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_loadedDedicatedWorldCopy"),
+                "NeedsFrameRatePatches.NeedsTickAllowed must freeze needs in a detached dedicated world copy");
 
             // Cycle 1 Unity client hardening invariants.
             var gameMenuUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.GameMenuUI");

@@ -129,6 +129,9 @@ namespace SailwindCoop.Runtime
         // The loaded world is the copy of a host's world, connected or not. A guest who lost the session
         // goes on playing in it, and its character still belongs to the profile.
         private bool _inHostWorldCopy;
+        // True while the loaded scene is a dedicated server's world (not this player's own world),
+        // even after the server identity was cleared by a kick or rejection.
+        private bool _loadedDedicatedWorldCopy;
         private int _loadedHostWorldProfileSlot = -1;
         private int _clientProfileRevision;
         private int _cachedProfileRev = -1;
@@ -269,6 +272,11 @@ namespace SailwindCoop.Runtime
             GameState.playing &&
             !GameState.currentlyLoading;
         internal bool WorldGameplayPaused => PlayingCoop && (Pause?.Active == true || HostPause?.Frozen == true);
+        /// <summary>A dedicated server's world is loaded, but this client is not playing in it
+        /// (disconnected, kicked, rejected or reconnecting). The server keeps the character's
+        /// needs until the next bootstrap, so they must stay frozen in the detached copy.</summary>
+        internal bool DetachedFromDedicatedWorld =>
+            GameState.playing && !IsDedicatedPlaying && (_loadedDedicatedWorldCopy || IsDedicatedWorldContext);
 
         public bool OverlayVisible
         {
