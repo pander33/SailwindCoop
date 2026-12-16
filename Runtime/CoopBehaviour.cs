@@ -1001,6 +1001,8 @@ namespace SailwindCoop.Runtime
                 try { DynamicBoatCloneManager.CaptureAllVanillaStockRigsIfNeeded(); } catch { }
             }
 
+            EconomyOverhaulCompat.TickTraderFleet(Net);
+
             try { TickJoinFlow(); }
             catch (System.Exception e)
             {

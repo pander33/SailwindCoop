@@ -284,7 +284,8 @@ namespace SailwindCoop.WorldServer
 
             if (handshaked && (ServerModCompatCoordinator.IsHandledMsgType(type) || (ModCompat != null && ModCompat.HandlesCustomMsgType(type))))
             {
-                if (session.Stage == PeerJoinStage.Playing)
+                if (session.Stage == PeerJoinStage.Playing &&
+                    (type != MsgType.EoTraderFleet || method == DeliveryMethod.ReliableOrdered && channel == PeerExt.MarketChannel))
                 {
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble compatBubble);
                     ModCompat?.HandleModMessage(type, payload, BuildModCompatSender(session, compatBubble), _transport, BuildActiveModCompatPeers());
@@ -761,6 +762,8 @@ namespace SailwindCoop.WorldServer
                     return ModFeatures.BetterNpcBoats;
                 case MsgType.EoTraderVisual:
                     return ModFeatures.EoTraderVisual124;
+                case MsgType.EoTraderFleet:
+                    return EoTraderFleetMsg.Feature;
                 case MsgType.FinancedCargo:
                 case MsgType.OfficeState:
                     return ModFeatures.EconomyOverhaul;
@@ -825,6 +828,8 @@ namespace SailwindCoop.WorldServer
                 foreach (var baseline in baselines)
                     _transport.SendToPeer(newEco.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, baseline.Message);
                 SendEconomyAuthorityToSession(newEco);
+                Clusterer.CurrentBubbles.TryGetValue(newEco.Routing.BubbleId, out ActiveBubble fleetBubble);
+                ModCompat.SendEoFleetGrant(_transport, BuildModCompatSender(newEco, fleetBubble));
             }
         }
 

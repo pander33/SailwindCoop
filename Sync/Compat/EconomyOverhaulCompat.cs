@@ -210,6 +210,7 @@ namespace SailwindCoop.Sync
             ApplyManagedCarrierTradeGuard(harmony, ref ok, ref total);
             ApplyPhysical(harmony, ref ok, ref total);
             ApplyTraderVisuals(harmony, ref ok, ref total);
+            ApplyTraderFleet(harmony, ref ok, ref total);
             _offers = Field("Missions", "offerModifiers");
             _sources = Field("Missions", "sources");
             _offeredCounts = Field("Missions", "offered");   // 1.2.0

@@ -213,6 +213,9 @@ namespace SailwindCoop.WorldServer
                 CurrentEoTraders() is EoTraderVisualMsg traders)
                 AddBaseline(list, traders);
 
+            if ((peerFeatures & EoTraderFleetMsg.Feature) == EoTraderFleetMsg.Feature && CurrentEoFleetView() is EoTraderFleetMsg fleet)
+                AddBaseline(list, fleet);
+
             ModFeatures marketFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade;
             if (_hasMarket && (_marketVanillaStock || (peerFeatures & marketFeatures) != 0))
                 AddBaseline(list, BuildMarketSnapshotMsg(0u, (peerFeatures & ModFeatures.EoMarketContinuation124) != 0));

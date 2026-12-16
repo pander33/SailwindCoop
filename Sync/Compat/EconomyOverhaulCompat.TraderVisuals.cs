@@ -145,7 +145,8 @@ namespace SailwindCoop.Sync
             var net = CoopBehaviour.Instance?.Net;
             try
             {
-                if (!SessionGateway.IsGameplayConnected(net) || CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true)
+                if (!SessionGateway.IsGameplayConnected(net) || FleetOwnsTraderVisuals(net) ||
+                    CoopBehaviour.Instance?.Dedicated?.SupportsCargoPriceGrid == true)
                 {
                     StopMirroring();
                     return;
@@ -416,6 +417,7 @@ namespace SailwindCoop.Sync
             StopMirroring();
             TraderView.LastSent = null; TraderView.SendAt = TraderView.RetryAt = 0;
             TraderView.Remote.Clear();
+            ClearTraderFleet();
             // The sequence stays monotone across authority changes in this process.
         }
     }

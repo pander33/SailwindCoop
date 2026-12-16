@@ -685,7 +685,7 @@ namespace SailwindCoop.WorldServer
                 if (entry != null && !string.IsNullOrWhiteSpace(entry.Guid))
                     capsMask |= ModCapabilityMap.ClampClientFlags(entry.Guid, entry.FeatureFlags);
             }
-            const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | OfficeWagesReceipt.Feature |
+            const ModFeatures perPeerEconomyFeatures = ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124 | OfficeWagesReceipt.Feature |
                 ModFeatures.EoMarketContinuation124;
             if (_cargoTradeCatalog?.PriceGrid == null &&
                 (capsMask & ModFeatures.EoMarketContinuation124) != 0 &&

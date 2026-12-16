@@ -346,6 +346,7 @@ namespace SailwindCoop.WorldServer
             if (_primaryEconomyNetId == netId) return;
             RetireEoTraders(transport, observers);
             _primaryEconomyNetId = netId;
+            RenewEoFleetWriter();
             InvalidateQuotes(_marketRevision);
             _compatEconomyRevision++;
         }
@@ -427,6 +428,7 @@ namespace SailwindCoop.WorldServer
                 case MsgType.PetState:
                 case MsgType.FinancedCargo:
                 case MsgType.EoTraderVisual:
+                case MsgType.EoTraderFleet:
                 case MsgType.OfficeState:
                 case MsgType.TradeBookQuotes:
                 case MsgType.MarketQuotes:
@@ -531,6 +533,8 @@ namespace SailwindCoop.WorldServer
                     return HandleFinancedCargo(financed, sender, transport, activePeers);
                 case EoTraderVisualMsg traders:
                     return HandleEoTraders(traders, sender, transport, activePeers);
+                case EoTraderFleetMsg fleet:
+                    return HandleEoFleet(fleet, sender, transport, activePeers);
                 case OfficeStateMsg office:
                     return HandleOfficeState(office, sender, transport, activePeers);
                 case MarketQuotesMsg quotes:
@@ -779,7 +783,12 @@ namespace SailwindCoop.WorldServer
         public void OnPeerDisconnected(uint netId, IWorldServerTransport transport, IReadOnlyList<ModCompatSenderContext> activePeers)
         {
             if (netId == 0u) return;
-            if (netId == _primaryEconomyNetId) RetireEoTraders(transport, activePeers);
+            _fleetQueries.Remove(netId);
+            if (netId == _primaryEconomyNetId)
+            {
+                RetireEoTraders(transport, activePeers);
+                RenewEoFleetWriter();
+            }
             SweepPendingPaintings(transport, netId);
             NotifyRegisteredModulesPeerDisconnected(netId, transport, activePeers);
             var ownedSeaLife = new List<KeyValuePair<uint, SeaLifeStoredEntry>>();
@@ -1107,6 +1116,7 @@ namespace SailwindCoop.WorldServer
             LoadLoanBook();
             LoadOfficeState();
             LoadMarket();
+            LoadEoFleet();
             LoadSailDamage();
             LoadPlayerHomes();
             LoadTarps();

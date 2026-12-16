@@ -294,6 +294,7 @@ namespace SailwindCoop.Net
                 case MsgType.FinancedCargo: return new FinancedCargoMsg();
                 case MsgType.OfficeState: return new OfficeStateMsg();
                 case MsgType.EoTraderVisual: return new EoTraderVisualMsg();
+                case MsgType.EoTraderFleet: return new EoTraderFleetMsg();
                 case MsgType.CrewNote: return new CrewNoteMsg();
                 case MsgType.HookAttachment: return new HookAttachmentMsg();
                 case MsgType.SailDamage: return new SailDamageMsg();
@@ -527,6 +528,7 @@ namespace SailwindCoop.Net
                 case MsgType.MissionReward:
                 case MsgType.PostalBoard:
                 case MsgType.EconomicEventsState:
+                case MsgType.EoTraderFleet:
                 case MsgType.TradeSale:
                 case MsgType.TradePurchase:
                 case MsgType.TradeSaleReceipt:

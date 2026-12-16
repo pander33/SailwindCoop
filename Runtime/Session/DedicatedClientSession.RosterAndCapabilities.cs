@@ -51,6 +51,8 @@ namespace SailwindCoop.Runtime
                         baseFlags |= (ulong)ModFeatures.EoMarketContinuation124;
                     if (EconomyOverhaulCompat.TraderVisualsReady)
                         baseFlags |= (ulong)ModFeatures.EoTraderVisual124;
+                    if (EconomyOverhaulCompat.TraderFleetReady)
+                        baseFlags |= (ulong)ModFeatures.EoTraderFleet124;
                     if (EconomyOverhaulCompat.CargoConditionReady)
                         baseFlags |= (ulong)ModFeatures.EconomyCargoCondition124;
                     if (EconomyOverhaulCompat.TradeSalesOn)

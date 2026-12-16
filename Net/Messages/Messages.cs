@@ -174,7 +174,8 @@ namespace SailwindCoop.Net
         CarrierStatus = 178,
         CarrierReceipt = 179,
         CarrierPlacement = 180, // direct canonical carrier transition, Dedicated server -> simulator
-        // 181..199 reserved for parallel development on main.
+        EoTraderFleet = 181,   // negotiated, full native EO 1.2.4 NPC fleet and authority lease
+        // 182..199 reserved for parallel development on main.
 
         // Protocol 200+: unified WorldServer + Bubble Authority
         HelloExt = 200,

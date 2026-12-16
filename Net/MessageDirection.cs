@@ -129,6 +129,7 @@ namespace SailwindCoop.Net
                 case MsgType.EconomyState:
                 case MsgType.FinancedCargo:
                 case MsgType.EoTraderVisual:
+                case MsgType.EoTraderFleet:
                 case MsgType.OfficeState:
                 case MsgType.TradeSaleReceipt:
                 case MsgType.DiceState:
@@ -357,6 +358,7 @@ namespace SailwindCoop.Net
             {
                 case MsgType.FinancedCargo:
                 case MsgType.EoTraderVisual:
+                case MsgType.EoTraderFleet:
                 case MsgType.OfficeState:
                 case MsgType.EconomyState:
                     return true;

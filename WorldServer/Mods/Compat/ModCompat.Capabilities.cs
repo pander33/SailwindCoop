@@ -428,12 +428,12 @@ namespace SailwindCoop.WorldServer
             }
 
             if (clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var physical) &&
-                (physical.FeatureFlags & (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EoTraderVisual124)) != 0 &&
+                (physical.FeatureFlags & (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124)) != 0 &&
                 ((physical.FeatureFlags & (ulong)ModFeatures.EconomyOverhaul) == 0 ||
                  (physical.Version != "1.2.4" && physical.Version != "1.2.4.0")))
             {
                 reason = RejectReason.ModVersionMismatch;
-                detail = "Cargo condition and trader visuals require Economy Overhaul 1.2.4.";
+                detail = "Cargo condition and trader synchronization require Economy Overhaul 1.2.4.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -598,7 +598,7 @@ namespace SailwindCoop.WorldServer
                     allowedExtras |= (ulong)(ModFeatures.EconomyNativeQuotes124 | ModFeatures.EoMarketContinuation124 | ModFeatures.EconomyNativeCredit124);
                 // Negotiate these adapters per peer. Visuals are cosmetic; the wage
                 // receipt is a private optional route, not a requirement for older pins.
-                ulong optionalFeatures = isEconomyOverhaul ? (ulong)ModFeatures.EoTraderVisual124 : 0;
+                ulong optionalFeatures = isEconomyOverhaul ? (ulong)(ModFeatures.EoTraderVisual124 | ModFeatures.EoTraderFleet124) : 0;
                 if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
                     optionalFeatures |= (ulong)OfficeWagesReceipt.Feature;
                 if (((c.FeatureFlags & p.FeatureFlags) | optionalFeatures) != (p.FeatureFlags | optionalFeatures) ||
