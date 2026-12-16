@@ -4831,7 +4831,7 @@ internal static partial class Program
             }
 
             var handoverCtrl = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VesselHandoverClient");
-            foreach (string mName in new[] { "OnFreeze", "Tick" })
+            foreach (string mName in new[] { "OnFreeze", "TickInWorld" })
             {
                 var hm = handoverCtrl.Methods.Single(m => m.Name == mName && m.HasBody);
                 var calls = hm.Body.Instructions.Select(i => i.Operand as MethodReference).Where(m => m != null).ToList();
