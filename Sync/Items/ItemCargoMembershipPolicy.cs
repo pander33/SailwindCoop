@@ -14,6 +14,15 @@ namespace SailwindCoop.Sync
 
         internal static bool ValidPort(int port) => port >= -1 && port < CarrierCount;
 
+        internal static bool CompetingActor(uint current, uint incoming) => current != 0 && current != incoming;
+
+        // A successful withdrawal is carried by the requester and outside the
+        // cart. A correlated reply that restores storage explicitly refused it.
+        internal static bool IsRejectedWithdrawal(uint expected, uint pending, uint request, uint requester, uint local,
+            uint holder, int carrier, int belt, int container, bool holdsSameItem) =>
+            expected != 0 && expected == pending && expected == request && local != 0 && requester == local &&
+            holder == 0 && carrier >= 0 && ValidPort(carrier) && belt < 0 && container == 0 && holdsSameItem;
+
         internal static CargoMembershipRetryDecision Decide(bool current, bool expired, ItemApplyStatus status)
         {
             if (!current) return CargoMembershipRetryDecision.Discard;

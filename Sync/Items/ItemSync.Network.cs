@@ -304,6 +304,17 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            // Decline competing cart requests explicitly even if the first
+            // actor still holds the item. This path can only report current
+            // state; it cannot reassign the holder or replace the first queue.
+            if (msg.Action == ItemAction.Cargo && _pendingCargoRequests.TryGetValue(e.InstanceId, out var firstCargo) &&
+                ItemCargoMembershipPolicy.CompetingActor(firstCargo.Actor, actor))
+            {
+                if (e.Requests.Accept(actor, msg.RequestId, pose: false))
+                    BeginCargoRequest(e, msg, actor, fromPeer);
+                return;
+            }
+
             // Access ownership and physical possession are independent. Never move or consume
             // another player's currently held copy (including the local leader's pointer).
             if ((e.HolderNetId != 0 && e.HolderNetId != actor) || LocalHand(e.Item) ||
@@ -773,6 +784,8 @@ namespace SailwindCoop.Sync
                 return WaitForItemState(msg, "stove binding");
             if (!locallyHeld && (msg.CrateId != 0 || msg.CargoPort >= 0) && !MembershipTargetsReady(e.Item, msg))
                 return WaitForItemState(msg, "container target");
+            if (!locallyHeld && !ReleaseRejectedCargoHand(e, msg, myNetId))
+                return WaitForItemState(msg, "rejected cargo handoff");
             // The writes below can partially succeed before a container or binding fails.
             e.AppliedRemoteState = null;
             e.PuppetSettled = false;
@@ -1143,6 +1156,8 @@ namespace SailwindCoop.Sync
                     vel = ProxyToWireAxes(e.Item, frame, rbVel);
             }
             ReadInventoryAndCargo(e.Item, out int personalSlot, out int cargoPort);
+            if (action == ItemAction.Cargo)
+                e.LastLocalCargoWithdrawal = cargoPort < 0 ? e.LastLocalRequest : 0;
             return new ItemRequestMsg
             {
                 Action = action,

@@ -272,12 +272,8 @@ namespace SailwindCoop.Sync
         {
             if (item == null) return ItemApplyStatus.Pending;
             var carriers = CargoCarrier.carriers;
-            var target = port >= 0 && carriers != null && port < carriers.Length ? carriers[port] : null;
-            var result = _cargoMembership.Apply(item,
-                () => ItemComponents.Read<CargoCarrier>(item, "currentCargoCarrier") == target &&
-                    CargoListsMatch(item, target) && (port < 0
-                        ? item.itemRigidbodyC?.GetCurrentInventorySlot()?.GetComponent<CargoCarrier>() == null
-                        : target != null && target.cargo != null && target.cargo.Contains(item)),
+            var target = TargetCargoCarrier(port);
+            var result = _cargoMembership.Apply(item, () => CargoMembershipMatches(item, port),
                 () => item.itemRigidbodyC?.GetBody() != null && item.GetComponent<Collider>() != null &&
                     (port < 0 || (target != null && target.cargo != null)),
                 () => {
@@ -308,6 +304,23 @@ namespace SailwindCoop.Sync
             if (projectAge && result == ItemApplyStatus.Applied) ApplyAuthoritativeCargoAge(item);
             return result;
         }
+        private static CargoCarrier TargetCargoCarrier(int port)
+        {
+            var carriers = CargoCarrier.carriers;
+            return port >= 0 && carriers != null && port < carriers.Length ? carriers[port] : null;
+        }
+
+        private static bool CargoMembershipMatches(ShipItem item, int port)
+        {
+            if (item == null || item.itemRigidbodyC == null) return false;
+            var target = TargetCargoCarrier(port);
+            var slot = item.itemRigidbodyC.GetCurrentInventorySlot();
+            return ItemComponents.Read<CargoCarrier>(item, "currentCargoCarrier") == target &&
+                CargoListsMatch(item, target) && (port < 0
+                    ? slot == null || slot.GetComponent<CargoCarrier>() == null
+                    : target != null && target.cargo != null && target.cargo.Contains(item) && slot == target.transform);
+        }
+
         private static bool CargoListsMatch(ShipItem item, CargoCarrier target)
         {
             if (CargoCarrier.carriers != null)

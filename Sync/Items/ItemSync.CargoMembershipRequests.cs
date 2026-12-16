@@ -33,11 +33,19 @@ namespace SailwindCoop.Sync
                 Bubble = auth?.ActiveBubbleId ?? 0, Epoch = auth?.ActiveBubbleEpoch ?? 0,
                 OriginalPort = CargoPortOf(entry.Item), Deadline = Time.unscaledTime + ItemCargoMembershipPolicy.RequestLifetime
             };
-            // Keep the accepted operation immutable across reliable duplicates.
-            // Zero-request old peers still get one outstanding request per item.
-            if (_pendingCargoRequests.TryGetValue(entry.InstanceId, out var previous) &&
-                previous.Actor == actor && request.RequestId == previous.Message.RequestId &&
-                request.CargoPort == previous.Message.CargoPort) return;
+            // Neither a competing actor nor a duplicate can displace an
+            // already accepted operation while its carrier is initializing.
+            if (_pendingCargoRequests.TryGetValue(entry.InstanceId, out var previous))
+            {
+                if (ItemCargoMembershipPolicy.CompetingActor(previous.Actor, actor))
+                {
+                    pending.OriginalPort = previous.OriginalPort;
+                    RejectCargoRequest(pending, "another cargo movement is still pending", allowRepair: false);
+                    return;
+                }
+                if (request.RequestId == previous.Message.RequestId &&
+                    request.CargoPort == previous.Message.CargoPort) return;
+            }
             _pendingCargoRequests.Remove(entry.InstanceId);
             if (!ItemCargoMembershipPolicy.ValidPort(request.CargoPort))
             {
@@ -153,7 +161,20 @@ namespace SailwindCoop.Sync
             Remember("in cargo #" + entry.Index + "->" + msg.CargoPort + " actor=" + pending.Actor);
         }
 
-        private void RejectCargoRequest(PendingCargoRequest pending, string reason)
+        private bool ReleaseRejectedCargoHand(ItemEntry entry, ItemStateMsg state, uint local)
+        {
+            var pointer = entry.Item.held;
+            if (!ItemCargoMembershipPolicy.IsRejectedWithdrawal(entry.LastLocalCargoWithdrawal,
+                entry.Gate.PendingRequest, state.RequestId, state.Requester, local, state.HolderNetId,
+                state.CargoPort, state.InventorySlot, state.CrateId,
+                pointer != null && pointer.GetHeldItem() == entry.Item)) return true;
+
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                ReleaseHeldFromPointer(pointer, entry.Item);
+            return pointer == null || pointer.GetHeldItem() != entry.Item;
+        }
+
+        private void RejectCargoRequest(PendingCargoRequest pending, string reason, bool allowRepair = true)
         {
             if (Time.unscaledTime >= _nextCargoRejectLog)
             {
@@ -171,8 +192,12 @@ namespace SailwindCoop.Sync
             var lastRequest = pending.Companions.Last ?? pending.Message;
             pending.Companions.Complete(false, null);
             if (lastRequest.RequestId == 0 || _pendingBootstrapMemberships.TryGet(entry.InstanceId, out _) ||
-                CargoPortOf(entry.Item) != pending.OriginalPort ||
-                TryApplyCargoMembership(entry.Item, pending.OriginalPort, reportFault: false) != ItemApplyStatus.Applied) return;
+                CargoPortOf(entry.Item) != pending.OriginalPort) return;
+            if (allowRepair)
+            {
+                if (TryApplyCargoMembership(entry.Item, pending.OriginalPort, reportFault: false) != ItemApplyStatus.Applied) return;
+            }
+            else if (!CargoMembershipMatches(entry.Item, pending.OriginalPort)) return;
             var state = BuildState(entry, _net.Clock.ServerTick);
             state.Requester = pending.Actor;
             state.RequestId = lastRequest.RequestId;

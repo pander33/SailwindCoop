@@ -34,6 +34,17 @@ internal static class ItemReliabilityTests
                 "cart readiness completes the original item and acknowledgement");
             Assert(Apply() == ItemApplyStatus.Applied && nativeCalls == 1, "same state cannot load the item twice");
         });
+        test("only a correlated refused cart withdrawal releases the same local hand", () => {
+            bool TryRelease(uint expected, uint pending, uint request, uint actor, uint holder, int port, bool exact)
+                => ItemCargoMembershipPolicy.IsRejectedWithdrawal(expected, pending, request, actor, 7, holder, port, -1, 0, exact);
+            Assert(TryRelease(30, 30, 30, 7, 0, 4, true), "authoritative return to cart cannot leave the item held");
+            Assert(!TryRelease(30, 30, 30, 7, 7, -1, true) && !TryRelease(30, 30, 30, 7, 0, 4, false) &&
+                !TryRelease(30, 31, 30, 7, 0, 4, true) && !TryRelease(30, 30, 31, 7, 0, 4, true) &&
+                !TryRelease(30, 30, 30, 8, 0, 4, true) && !TryRelease(30, 0, 30, 7, 0, 4, true),
+                "success, newer input, a different player, or another pointer can never be rejected by this receipt");
+            Assert(ItemCargoMembershipPolicy.CompetingActor(7, 8) &&
+                !ItemCargoMembershipPolicy.CompetingActor(7, 7), "another actor may not replace an accepted cargo request");
+        });
         test("cart companion movement waits for confirmation and replays in accepted order once", () => {
             var pending = new OrderedCargoCompanions<string>();
             var observed = new List<string>();
@@ -414,7 +425,10 @@ internal static class ItemReliabilityTests
                 Calls(Method(items, "ApplyAcceptedItemRequest"), "TryQueue") &&
                 Calls(Method(items, "AdvanceCargoRequest"), "TryApplyCargoMembership") &&
                 Calls(Method(items, "AdvanceCargoRequest"), "PublishCargoRequest") &&
-                Calls(Method(items, "RejectCargoRequest"), "NotifyActor"),
+                Calls(Method(items, "RejectCargoRequest"), "NotifyActor") &&
+                Calls(Method(items, "BeginCargoRequest"), "CompetingActor") &&
+                Calls(Method(items, "TryApplyItemState"), "ReleaseRejectedCargoHand") &&
+                Calls(Method(items, "ReleaseRejectedCargoHand"), "ReleaseHeldFromPointer"),
                 "ordinary cargo is no longer wired through bounded retry, ordered companions, and distinct failure notice");
         }
     }
