@@ -24,6 +24,8 @@ namespace SailwindCoop.WorldServer
         public HandoverStage Stage;
         public long StartedAtMs;
         public long SnapshotAtMs;
+        internal VesselHandoverSnapshotMsg OfferedSnapshot;
+        internal int SnapshotRetries;
     }
 
     /// <summary>
@@ -39,6 +41,9 @@ namespace SailwindCoop.WorldServer
         public int ActiveCount => _activeById.Count;
 
         public bool HasActiveHandover(ushort boatIndex) => _activeByBoat.ContainsKey(boatIndex);
+
+        internal bool TryGetActive(ushort boatIndex, out PendingHandover handover) =>
+            _activeByBoat.TryGetValue(boatIndex, out handover);
 
         public bool CancelBoat(ushort boatIndex)
         {
@@ -150,6 +155,7 @@ namespace SailwindCoop.WorldServer
 
             pending.Stage = HandoverStage.SnapshotForwarded;
             pending.SnapshotAtMs = nowMs;
+            pending.OfferedSnapshot = snapshot;
             forwardToLeaderNetId = pending.NewLeaderNetId;
             forwardMsg = snapshot;
             return true;
@@ -161,7 +167,9 @@ namespace SailwindCoop.WorldServer
             if (commit == null) return false;
             if (!_activeById.TryGetValue(commit.HandoverId, out PendingHandover pending)) return false;
             if (pending.NewLeaderNetId != senderNetId || pending.NewEpoch != commit.NewEpoch) return false;
-            if (pending.BoatIndex != commit.BoatIndex) return false;
+            if (pending.BoatIndex != commit.BoatIndex || pending.OfferedSnapshot == null ||
+                (pending.Stage != HandoverStage.SnapshotForwarded && pending.Stage != HandoverStage.FailedOver))
+                return false;
 
             pending.Stage = HandoverStage.Committed;
             completed = pending;
@@ -185,7 +193,6 @@ namespace SailwindCoop.WorldServer
                 if (h.Stage == HandoverStage.FreezeSent && nowMs - h.StartedAtMs >= handoverTimeoutMs)
                     due.Add(h);
                 else if ((h.Stage == HandoverStage.SnapshotForwarded || h.Stage == HandoverStage.FailedOver) &&
-                         h.SnapshotAtMs > 0 &&
                          nowMs - h.SnapshotAtMs >= (long)handoverTimeoutMs * 2L)
                     staleCommit.Add(h);
             }
@@ -195,14 +202,28 @@ namespace SailwindCoop.WorldServer
                 PendingHandover h = due[i];
                 h.Stage = HandoverStage.FailedOver;
                 h.SnapshotAtMs = nowMs;
-                VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
-                synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
+                h.OfferedSnapshot = SynthesizeFromDatabase(h, db);
+                synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, h.OfferedSnapshot));
             }
             for (int i = 0; i < staleCommit.Count; i++)
             {
                 PendingHandover h = staleCommit[i];
+                // First retry the exact reliable offer. Then retire an old
+                // leader overlay and rebase on a fresh canonical manifest and
+                // snapshot, with a new ID so no late confirmation can grant it.
+                if (h.SnapshotRetries++ == 0)
+                {
+                    h.SnapshotAtMs = nowMs;
+                    synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, h.OfferedSnapshot));
+                    continue;
+                }
                 _activeById.Remove(h.HandoverId);
-                _activeByBoat.Remove(h.BoatIndex);
+                BeginHandover(h.BoatIndex, h.VesselId, h.NewBubbleId, h.NewEpoch, 0u, h.NewLeaderNetId, nowMs);
+                PendingHandover rebased = _activeByBoat[h.BoatIndex];
+                rebased.Stage = HandoverStage.FailedOver;
+                rebased.SnapshotAtMs = nowMs;
+                rebased.OfferedSnapshot = SynthesizeFromDatabase(rebased, db);
+                synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(rebased.NewLeaderNetId, rebased.OfferedSnapshot));
             }
             return synthesized;
         }
@@ -243,8 +264,9 @@ namespace SailwindCoop.WorldServer
                 {
                     h.Stage = HandoverStage.FailedOver;
                     h.SnapshotAtMs = nowMs;
-                    VesselHandoverSnapshotMsg snap = SynthesizeFromDatabase(h, db);
-                    synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, snap));
+                    h.SnapshotRetries = 0;
+                    h.OfferedSnapshot = SynthesizeFromDatabase(h, db);
+                    synthesized.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, h.OfferedSnapshot));
                 }
             }
             return synthesized;
@@ -254,7 +276,7 @@ namespace SailwindCoop.WorldServer
         // not claim shore items, change membership, or unpack a crate/carrier.
         internal static bool IsLooseDeckItem(ItemRecord item, VesselRecord vessel)
             => item != null && vessel != null && !vessel.IsStored && vessel.VesselId != Guid.Empty &&
-               item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId &&
+               item.Placement == ItemPlacementKind.VesselDeck && item.VesselId == vessel.VesselId && !item.Nailed &&
                item.ParentItemId == 0 && item.HolderPlayerId == Guid.Empty &&
                !WorldServerHost.HasNonWorldSceneMetadata(item.SceneKey);
 

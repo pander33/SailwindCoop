@@ -143,11 +143,14 @@ namespace SailwindCoop.WorldServer
                 {
                     // Ownership applies to market/contract settlement below, not physical use.
                     // Keep scope and live custody checks separate from the item's economic owner.
-                    if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader || _cargoTradeCatalog?.Credit != null))
+                    if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader ||
+                        _cargoTradeCatalog?.Credit != null || Handovers.ActiveCount != 0))
                     {
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
-                            !Database.Players.ContainsKey(session.PlayerId)) return;
+                            !Database.Players.ContainsKey(session.PlayerId) ||
+                            IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
+                                (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId))) return;
                         if (IsManagedCarrierItem(action.InstanceId) ||
                             (action.Action == ItemAction.Cargo && BlocksLegacyManagedCarrier(null, action.CargoPort))) return;
                         if (action.InstanceId > 0 && Database.Items.TryGetValue((uint)action.InstanceId, out var item))
@@ -245,10 +248,22 @@ namespace SailwindCoop.WorldServer
                             ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
                         }
                     }
-                    if (_carrierFeeCatalog != null && type == MsgType.ItemOperationRequest)
+                    if (type == MsgType.ItemOperationRequest && (_carrierFeeCatalog != null || Handovers.ActiveCount != 0))
                     {
                         var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op) || BlocksLegacyManagedOperation(op)) return;
+                        if (Handovers.ActiveCount != 0)
+                        {
+                            foreach (var change in op.Changes)
+                                if (IsHandoverItemState(change.Values) ||
+                                    IsDeckAuthorityPending(itemId: (uint)Math.Max(0, change.IngredientId)) ||
+                                    IsDeckAuthorityPending(itemId: (uint)Math.Max(0, change.OilSourceId)) ||
+                                    IsDeckAuthorityPending(itemId: (uint)Math.Max(0, change.SaltTargetId))) return;
+                            foreach (var created in op.Created)
+                                if (IsHandoverItemState(created.State)) return;
+                            foreach (int id in op.Consumed)
+                                if (IsDeckAuthorityPending(itemId: (uint)Math.Max(0, id))) return;
+                        }
                     }
                     if (type == MsgType.MissionDeliver || type == MsgType.TradeSale || type == MsgType.TradePurchase)
                     {
@@ -436,6 +451,15 @@ namespace SailwindCoop.WorldServer
                             var operationReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result) ||
                                 BlocksLegacyManagedOperation(result)) return;
+                            if (Handovers.ActiveCount != 0)
+                            {
+                                foreach (var changed in result.Changed)
+                                    if (IsHandoverItemState(changed)) return;
+                                foreach (var created in result.Created)
+                                    if (IsHandoverItemState(created.State)) return;
+                                foreach (int id in result.Consumed)
+                                    if (IsDeckAuthorityPending(itemId: (uint)Math.Max(0, id))) return;
+                            }
                             if (_cargoTradeCatalog?.Credit != null)
                             {
                                 foreach (int id in result.Consumed)
@@ -493,7 +517,8 @@ namespace SailwindCoop.WorldServer
                     IsFinite(fb.Rot) &&
                     IsFinite(fb.RealVel) &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble fbBubble) &&
-                    fbBubble.SimulatedBoatIndices.Contains(fb.BoatIndex))
+                    fbBubble.SimulatedBoatIndices.Contains(fb.BoatIndex) &&
+                    !Handovers.HasActiveHandover(fb.BoatIndex))
                 {
                     if (Database.TryGetVesselByBoatIndex(fb.BoatIndex, out VesselRecord vr))
                     {
@@ -659,8 +684,8 @@ namespace SailwindCoop.WorldServer
         internal MooringLinkDto[] FilterStoredMooringsExternal(MooringLinkDto[] links)
             => FilterStoredMoorings(links);
 
-        internal void ApplyHandoverSnapshotToDbExternal(VesselHandoverSnapshotMsg hSnap)
-            => ApplyHandoverSnapshotToDb(hSnap);
+        internal bool ApplyHandoverSnapshotToDbExternal(VesselHandoverSnapshotMsg hSnap, bool commit)
+            => ApplyHandoverSnapshotToDb(hSnap, commit);
 
         internal void SendModBaselinesExternal(WorldClientSession target, List<ModStateBaselineMsg> baselines, byte channel)
             => SendModBaselines(target, baselines, channel);

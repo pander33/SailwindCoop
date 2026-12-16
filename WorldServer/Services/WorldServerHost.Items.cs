@@ -15,6 +15,40 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
+        // A leader assignment is not deck authority until the handover commits.
+        // Match both the current anchor and the requested one, including nested
+        // crates. A hand/belt row is player custody, not deck membership.
+        private bool IsDeckAuthorityPending(ushort boatIndex = 0, uint itemId = 0, uint parentId = 0)
+        {
+            if (Handovers.ActiveCount == 0) return false;
+            if (Handovers.HasActiveHandover(boatIndex)) return true;
+            return HasPendingDeckAnchor(itemId) || HasPendingDeckAnchor(parentId);
+        }
+
+        private bool HasPendingDeckAnchor(uint itemId)
+        {
+            for (int depth = 0; itemId != 0 && depth < 8; depth++)
+            {
+                if (!Database.Items.TryGetValue(itemId, out var item) || item == null ||
+                    item.Placement == ItemPlacementKind.PlayerHand || item.Placement == ItemPlacementKind.PlayerBelt)
+                    return false;
+                if (item.ParentItemId != 0)
+                {
+                    itemId = item.ParentItemId;
+                    continue;
+                }
+                return (item.Placement == ItemPlacementKind.VesselDeck || item.Placement == ItemPlacementKind.Container ||
+                        item.Placement == ItemPlacementKind.Fixture) &&
+                    Database.Vessels.TryGetValue(item.VesselId, out var vessel) &&
+                    Handovers.HasActiveHandover(vessel.BoatIndex);
+            }
+            return false;
+        }
+
+        private bool IsHandoverItemState(ItemStateMsg state) =>
+            IsDeckAuthorityPending(state.Frame == CoordFrame.Boat ? state.BoatIndex : (ushort)0,
+                (uint)Math.Max(0, state.InstanceId), (uint)Math.Max(0, state.CrateId));
+
         private bool IsItemInBubbleScope(ItemRecord rec, ActiveBubble bubble)
         {
             if (rec == null || bubble == null)
@@ -361,7 +395,9 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
                 return true;
-            if (!CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
+            if (IsDeckAuthorityPending(sp.Frame == CoordFrame.Boat ? sp.BoatIndex : (ushort)0,
+                (uint)sp.InstanceId, (uint)Math.Max(0, sp.CrateId)) ||
+                !CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
             if (Database.Items.TryGetValue((uint)sp.InstanceId, out var existing) &&
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
@@ -609,6 +645,7 @@ namespace SailwindCoop.WorldServer
             if (dso.Kind != (byte)NetObjKind.Item || dso.InstanceId <= 0)
                 return true;
             uint iid = unchecked((uint)dso.InstanceId);
+            if (IsDeckAuthorityPending(itemId: iid)) return false;
             if (_cargoTradeCatalog?.Credit != null && Economy.IsCargoCreditCollateral(iid)) return false;
             if (IsManagedCarrierItem(dso.InstanceId)) return false;
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
@@ -633,7 +670,7 @@ namespace SailwindCoop.WorldServer
         private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st,
             DeliveryMethod delivery, long wallNowMs)
         {
-            if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0)
+            if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0 || IsHandoverItemState(st))
                 return false;
             if (!IsFinite(st.Pos) || !IsFinite(st.Rot) || !IsFinite(st.Vel))
                 return false;
@@ -911,6 +948,7 @@ namespace SailwindCoop.WorldServer
             if (extra == null || extra.InstanceId <= 0 || !AreFloatsFinite(extra.Values))
                 return false;
             uint iid = unchecked((uint)extra.InstanceId);
+            if (IsDeckAuthorityPending(itemId: iid)) return false;
             if (!Database.Items.TryGetValue(iid, out ItemRecord rec) || rec == null)
                 return true;
             if (rec.Placement == ItemPlacementKind.Tombstone)

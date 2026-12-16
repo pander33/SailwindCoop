@@ -74,7 +74,12 @@ namespace SailwindCoop.WorldServer
             if (_host.Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
             {
                 hSnap.Moorings = _host.FilterStoredMooringsExternal(hSnap.Moorings);
-                _host.ApplyHandoverSnapshotToDbExternal(hSnap);
+                if (!_host.ApplyHandoverSnapshotToDbExternal(hSnap, commit: false) &&
+                    _host.Handovers.TryGetActive(hSnap.BoatIndex, out var pending))
+                {
+                    pending.Stage = HandoverStage.FailedOver;
+                    fwd = pending.OfferedSnapshot = HandoverCoordinator.SynthesizeFromDatabase(pending, _host.Database);
+                }
                 if (_host.SessionsByNetIdInternal.TryGetValue(nextLeaderNetId, out WorldClientSession leaderSess))
                 {
                     if (_host.ModApi != null)
@@ -93,8 +98,28 @@ namespace SailwindCoop.WorldServer
 
         private void HandleVesselHandoverCommit(WorldClientSession session, VesselHandoverCommitMsg hCommit)
         {
-            if (_host.Handovers.OnCommitReceived(session.NetId, hCommit, out PendingHandover committed) &&
-                _host.Clusterer.CurrentBubbles.TryGetValue(committed.NewBubbleId, out ActiveBubble cBubble))
+            if (session.Stage != PeerJoinStage.Playing ||
+                !_host.Handovers.TryGetActive(hCommit.BoatIndex, out var pending) ||
+                pending.OfferedSnapshot == null || pending.HandoverId != hCommit.HandoverId ||
+                pending.NewLeaderNetId != session.NetId || pending.NewEpoch != hCommit.NewEpoch ||
+                !_host.Database.TryGetVesselByBoatIndex(hCommit.BoatIndex, out var vessel) ||
+                vessel.IsStored || vessel.VesselId != pending.VesselId ||
+                (pending.OfferedSnapshot.Generation != 0 && vessel.Generation != pending.OfferedSnapshot.Generation) ||
+                vessel.AssignedBubbleId != pending.NewBubbleId ||
+                session.Routing.BubbleId != pending.NewBubbleId || session.Routing.BubbleEpoch != pending.NewEpoch ||
+                !_host.Clusterer.CurrentBubbles.TryGetValue(pending.NewBubbleId, out ActiveBubble cBubble) ||
+                cBubble.BubbleEpoch != pending.NewEpoch || cBubble.LeaderNetId != session.NetId ||
+                !cBubble.SimulatedBoatIndices.Contains(hCommit.BoatIndex)) return;
+            // Validate and install before giving up the barrier. A failed
+            // application is not a commit; require a fresh canonical offer/ID.
+            if (pending.Stage == HandoverStage.SnapshotForwarded &&
+                !_host.ApplyHandoverSnapshotToDbExternal(pending.OfferedSnapshot, commit: true))
+            {
+                _host.Handovers.BeginHandover(vessel.BoatIndex, vessel.VesselId, pending.NewBubbleId, pending.NewEpoch,
+                    0u, pending.NewLeaderNetId, _host.CurrentLogicMsExternal());
+                return;
+            }
+            if (_host.Handovers.OnCommitReceived(session.NetId, hCommit, out _))
             {
                 for (int i = 0; i < cBubble.MemberNetIds.Count; i++)
                 {

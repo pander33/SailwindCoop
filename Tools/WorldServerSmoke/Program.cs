@@ -130,6 +130,7 @@ internal static partial class Program
         Test("Dedicated Economy Overhaul office clear survives late join and restart", () => TestDedicatedEconomyOverhaulOfficeClear(tempRoot));
         Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));
+        Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
         Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
@@ -157,6 +158,11 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--deck-handover-only"))
+            {
+                Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--classic-lan-only"))
             {
                 Test("Classic LAN signed checkout and recovery", () => TestClassicLanCarrierAuth(tempRoot));
@@ -183,6 +189,7 @@ internal static partial class Program
                 Test("Dedicated Economy Overhaul office clear survives late join and restart", () => TestDedicatedEconomyOverhaulOfficeClear(tempRoot));
                 Test("Economy Overhaul office wages validate snapshot and route only to native authority", () => TestEconomyOverhaulOfficeWages(tempRoot));
         Test("Dedicated EO clerk wages: canonical snapshot, handover fencing and WAL receipt", () => TestEconomyOverhaulWageReceipt(tempRoot));
+        Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
         Test("EO dedicated rental ledger, defaults and replay", () => TestRentalLedger(tempRoot));
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
                 Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
@@ -2119,14 +2126,22 @@ internal static partial class Program
                 "Expected Sidecars dictionary to survive checkpoint reload");
         }
 
-        // 3. HandoverCoordinator Commit timeout cleans up active handovers
+        // 3. HandoverCoordinator retries commit timeout without releasing authority
         var hc = new HandoverCoordinator();
         Guid vId = Guid.NewGuid();
         var freeze = hc.BeginHandover(7, vId, 1, 2, 10u, 11u, 1000L);
         hc.OnSnapshotReceived(10u, new VesselHandoverSnapshotMsg { HandoverId = freeze.HandoverId, NewEpoch = 2, BoatIndex = 7 }, 1100L, out _, out _);
         Assert(hc.ActiveCount == 1, "Expected 1 active handover after SnapshotForwarded");
-        hc.PollTimeouts(5000L, 1500, null);
-        Assert(hc.ActiveCount == 0, "Expected SnapshotForwarded commit timeout to clear active handover");
+        var offerRetry = hc.PollTimeouts(5000L, 1500, null).Single();
+        Assert(hc.ActiveCount == 1 && offerRetry.Value.HandoverId == freeze.HandoverId,
+            "Expected SnapshotForwarded commit timeout to retry the same transfer");
+
+        var rebasedOffer = hc.PollTimeouts(8500L, 1500, null).Single().Value;
+        Assert(hc.ActiveCount == 1 && rebasedOffer.HandoverId != freeze.HandoverId &&
+            rebasedOffer.BoatIndex == freeze.BoatIndices[0] &&
+            !hc.OnCommitReceived(11u, new VesselHandoverCommitMsg
+            { BoatIndex = rebasedOffer.BoatIndex, NewEpoch = freeze.NewEpoch, HandoverId = freeze.HandoverId }, out _),
+            "stalled transfer did not rebase or a retired offer accepted a late commit");
 
         // 4. BubbleClusterer min-node Prewarm check: player at x=4500 in large bubble reaches foreign ship at x=6500 even if centroid is at x=0
         var clusterer = new BubbleClusterer();

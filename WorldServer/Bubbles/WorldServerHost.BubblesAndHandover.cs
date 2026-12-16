@@ -111,7 +111,7 @@ namespace SailwindCoop.WorldServer
                 if (!Database.Vessels.TryGetValue(dto.VesselId, out VesselRecord vr) &&
                     !Database.TryGetVesselByBoatIndex(dto.BoatIndex, out vr))
                     continue;
-                if (vr.IsStored)
+                if (vr.IsStored || Handovers.HasActiveHandover(vr.BoatIndex))
                     continue;
                 if (vr.AssignedBubbleId != cp.BubbleId || !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
                     continue;
@@ -171,6 +171,7 @@ namespace SailwindCoop.WorldServer
                 if (effectiveVesselId == Guid.Empty)
                     continue;
                 if (!Database.Vessels.TryGetValue(effectiveVesselId, out VesselRecord targetVessel) ||
+                    IsDeckAuthorityPending(targetVessel.BoatIndex, si.ItemId) ||
                     targetVessel.AssignedBubbleId != cp.BubbleId ||
                     !bubble.SimulatedBoatIndices.Contains(targetVessel.BoatIndex))
                     continue;
@@ -204,13 +205,13 @@ namespace SailwindCoop.WorldServer
             item.ItemRevision = Math.Max(item.ItemRevision, revision);
         }
 
-        private void ApplyHandoverSnapshotToDb(VesselHandoverSnapshotMsg snap)
+        private bool ApplyHandoverSnapshotToDb(VesselHandoverSnapshotMsg snap, bool commit)
         {
-            if (snap == null) return;
-            // OnSnapshotReceived forwards this same object. Only publish accepted
-            // poses, including when a stale vessel snapshot short-circuits below.
+            if (snap == null) return false;
+            // Validate an old leader's overlay before sending it, but only
+            // publish it to the canonical DB after the new leader commits.
             DeckItemPoseDto[] incoming = snap.LiveItems;
-            snap.LiveItems = Array.Empty<DeckItemPoseDto>();
+            if (!commit) snap.LiveItems = Array.Empty<DeckItemPoseDto>();
             if (!IsReasonablePos(snap.RealPos) ||
                 !IsFinite(snap.Rot) ||
                 !IsFinite(snap.LinearVel) ||
@@ -223,40 +224,44 @@ namespace SailwindCoop.WorldServer
                 !AreFloatsFinite(snap.RopeLengths) ||
                 !AreMooringsFinite(snap.Moorings) ||
                 !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
-                return;
-            if (vr.IsStored || CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || snap.Tick < vr.LastCheckpointTick)
-                return;
+                return false;
+            if (vr.IsStored || (snap.Generation != 0 && vr.Generation != snap.Generation) ||
+                CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || snap.Tick < vr.LastCheckpointTick)
+                return false;
 
-            vr.RealPos = snap.RealPos;
-            vr.Rot = snap.Rot;
-            vr.LinearVel = snap.LinearVel;
-            vr.AngularVel = snap.AngularVel;
-            UpdateStarterHarbourLeftFlag(vr);
-            vr.RopeLengths = (float[])(snap.RopeLengths ?? Array.Empty<float>()).Clone();
-            vr.RudderInput = snap.RudderInput;
-            vr.WheelLocked = snap.WheelLocked;
-            vr.AnchorSet = snap.Anchor.Set;
-            vr.AnchorHeld = snap.Anchor.Held;
-            vr.AnchorLength = snap.Anchor.CurrentLength;
-            vr.HullDamage = snap.Damage.HullDamage;
-            vr.WaterLevel = snap.Damage.WaterLevel;
-            vr.Oakum = snap.Damage.Oakum;
-            vr.LastCheckpointTick = snap.Tick;
-            vr.Moorings.Clear();
-            if (snap.Moorings != null)
-                vr.Moorings.AddRange(snap.Moorings);
-            if (vr.NeedsInitialDockMooring &&
-                ((snap.Moorings != null && snap.Moorings.Length > 0) ||
-                 snap.Anchor.Set ||
-                 snap.LinearVel.sqrMagnitude > 1.0f))
+            if (commit)
             {
-                vr.NeedsInitialDockMooring = false;
+                vr.RealPos = snap.RealPos;
+                vr.Rot = snap.Rot;
+                vr.LinearVel = snap.LinearVel;
+                vr.AngularVel = snap.AngularVel;
+                UpdateStarterHarbourLeftFlag(vr);
+                vr.RopeLengths = (float[])(snap.RopeLengths ?? Array.Empty<float>()).Clone();
+                vr.RudderInput = snap.RudderInput;
+                vr.WheelLocked = snap.WheelLocked;
+                vr.AnchorSet = snap.Anchor.Set;
+                vr.AnchorHeld = snap.Anchor.Held;
+                vr.AnchorLength = snap.Anchor.CurrentLength;
+                vr.HullDamage = snap.Damage.HullDamage;
+                vr.WaterLevel = snap.Damage.WaterLevel;
+                vr.Oakum = snap.Damage.Oakum;
+                vr.LastCheckpointTick = snap.Tick;
+                vr.Moorings.Clear();
+                if (snap.Moorings != null)
+                    vr.Moorings.AddRange(snap.Moorings);
+                if (vr.NeedsInitialDockMooring &&
+                    ((snap.Moorings != null && snap.Moorings.Length > 0) ||
+                     snap.Anchor.Set ||
+                     snap.LinearVel.sqrMagnitude > 1.0f))
+                {
+                    vr.NeedsInitialDockMooring = false;
+                }
             }
 
             if (incoming == null || incoming.Length == 0 ||
                 !Clusterer.CurrentBubbles.TryGetValue(vr.AssignedBubbleId, out ActiveBubble bubble) ||
                 !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
-                return;
+                return true;
 
             var accepted = new List<DeckItemPoseDto>(incoming.Length);
             foreach (DeckItemPoseDto live in incoming)
@@ -268,10 +273,11 @@ namespace SailwindCoop.WorldServer
                     live.ItemRevision < ir.ItemRevision || !IsItemInBubbleScope(ir, bubble))
                     continue;
 
-                ApplyDeckPose(ir, vr.VesselId, live.LocalPos, live.LocalRot, live.ItemRevision);
-                accepted.Add(live);
+                if (commit) ApplyDeckPose(ir, vr.VesselId, live.LocalPos, live.LocalRot, live.ItemRevision);
+                else accepted.Add(live);
             }
-            snap.LiveItems = accepted.ToArray();
+            if (!commit) snap.LiveItems = accepted.ToArray();
+            return true;
         }
 
         private void UpdatePlayerPoseFromState(WorldClientSession session, PlayerStateMsg state)
@@ -491,20 +497,24 @@ namespace SailwindCoop.WorldServer
                         vr.AssignedBubbleId = bubble.BubbleId;
                     }
 
-                    if (prevLeaders.TryGetValue(boatIdx, out uint oldLeader) &&
-                        oldLeader != 0u &&
-                        oldLeader != bubble.LeaderNetId && bubble.LeaderNetId != 0u)
+                    prevLeaders.TryGetValue(boatIdx, out uint oldLeader);
+                    bool replacingHandover = Handovers.TryGetActive(boatIdx, out var ongoing) &&
+                        (ongoing.NewLeaderNetId != bubble.LeaderNetId || ongoing.NewBubbleId != bubble.BubbleId ||
+                         ongoing.NewEpoch != bubble.BubbleEpoch);
+                    if (bubble.LeaderNetId != 0u &&
+                        (replacingHandover || oldLeader != 0u && oldLeader != bubble.LeaderNetId))
                     {
                         VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
                             boatIdx,
                             vr != null ? vr.VesselId : Guid.Empty,
                             bubble.BubbleId,
                             bubble.BubbleEpoch,
-                            oldLeader,
+                            replacingHandover ? 0u : oldLeader,
                             bubble.LeaderNetId,
                             nowMs);
 
-                        if (_sessionsByNetId.TryGetValue(oldLeader, out WorldClientSession oldLeaderSess))
+                        if (Handovers.TryGetActive(boatIdx, out var current) &&
+                            _sessionsByNetId.TryGetValue(current.OldLeaderNetId, out WorldClientSession oldLeaderSess))
                             _transport.SendToPeer(oldLeaderSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, freeze);
                     }
                 }
@@ -937,7 +947,7 @@ namespace SailwindCoop.WorldServer
                                     : leaderPr.SupportPos;
                                 if (IsFinite(leaderPos))
                                 {
-                                    // FloatingOriginManager.outCurrentOffset ≈ -realPos
+                                    // FloatingOriginManager.outCurrentOffset в‰€ -realPos
                                     originStepsX = -(int)Math.Round(leaderPos.x / 1000.0);
                                     originStepsZ = -(int)Math.Round(leaderPos.z / 1000.0);
                                 }
@@ -1082,8 +1092,10 @@ namespace SailwindCoop.WorldServer
         private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
         {
             if (snapshot == null) return;
-            // Transfer the current starter-berth intent before the new leader applies the snapshot.
-            if (Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out VesselRecord vessel) && vessel.IsStarterVessel)
+            // Prewarm canonical membership before pose overlays, including
+            // retries to leaders that missed a previous replica baseline. The
+            // prewarm is not a grant and still reads the pinned canonical DB.
+            if (Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out VesselRecord vessel) && !vessel.IsStored)
             {
                 SendPrewarmManifestChunks(session, enqueueIfLoading: false, 0u, 0, 0,
                     new List<VesselManifestDto> { BuildVesselManifest(vessel) }, null, null, nowMs);
