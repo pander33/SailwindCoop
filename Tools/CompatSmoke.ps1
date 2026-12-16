@@ -5,6 +5,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $stub = @'
 using System;
 using System.Linq;
+using System.IO;
 using System.Collections.Generic;
 using System.Collections;
 using System.Reflection;
@@ -67,7 +68,7 @@ namespace SailwindCoop.Net {
  public void SendMod(object m,ModFeatures required,DeliveryMethod d){Sent.Add(m);}
  }
  public struct MarketPort { public short Port; public float Bonus; public float[] Supply; }
- public struct MarketEvent {}
+ public struct MarketEvent { public short Demand,Good; }
  public struct MarketChange { public short Port,Good; public float Delta; }
  public struct TradeMarketEffect { public short Port,Good; public float Supply; public int Traded; }
  public struct MissionEntry {}
@@ -187,8 +188,14 @@ namespace SailwindCoop.Sync {
  public static bool RefreshMarket(IslandMarket m){PriceRefreshes++;int port=Array.FindIndex(Port.ports,p=>p.Market==m);if(m.knownPrices==null)m.knownPrices=new PriceReport[Port.ports.Length]; if(m.knownPrices[port]==null)m.knownPrices[port]=new PriceReport();m.knownPrices[port].day=GameState.day;m.knownPrices[port].approved=true;return true;}
  public static void CheckDemand(int p,int g){} public static void RefreshTradeBook(){} public static void AddFx(double[] a,double[] b,double[] c){}
  public static bool PreservedFxPressure;
+ public static double[] CargoPressure = new double[4], ShopPressure = new double[4];
+ public static int NativeFxDay;
+ public static bool RestoreGrantedPressure(DedicatedFxGrant grant,out bool expired){
+  expired=NativeFxDay>grant.Day;
+  return grant.Replace(NativeFxDay,CargoPressure,ShopPressure);
+ }
  public static bool SetMarketBonus(int p,float b)=>false;
- public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){Fx=a;PreservedFxPressure=preservePressure;return true;}
+ public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){Fx=a;NativeFxDay=d;PreservedFxPressure=preservePressure;return true;}
  public static void WriteDemand(MarketEvent[] e){}
  public static void ReadFxQueues(out double[] a,out double[] b,out double[] c){a=b=new double[0];c=(double[])Fx.Clone();}
  }
@@ -430,6 +437,19 @@ public static class CompatChecks {
      Ports=new[]{new MarketPort{Port=0,Supply=new[]{11f}}},HasFx=true,Rates=new[]{1.75,1.0,1.0,1.0}});
  Check(Port.ports[0].Market.currentSupply[0]==11 && EconomyOverhaulCompat.Fx[0]==1.75,
        "the leader applies the acknowledged trade exactly once");
+ // The same pure packet decoder and production MarketSync execute against stub EO arrays.
+ EconomyOverhaulCompat.CargoPressure[0]=99;
+ sync.ReceiveDedicatedFxGrant(DedicatedFxGrant.Encode(3,0,new[]{4d,0d,0d,0d},new double[4]));
+ Check(EconomyOverhaulCompat.CargoPressure[0]==99,"handoff ignores pressure from an older market revision");
+ sync.ReceiveDedicatedFxGrant(DedicatedFxGrant.Encode(4,1,new[]{4d,0d,0d,0d},new double[4]));
+ Check(EconomyOverhaulCompat.CargoPressure[0]==99,"handoff ignores pressure for a different FX day");
+ var fxGrant=DedicatedFxGrant.Encode(4,0,new[]{4d,0d,0d,0d},new[]{0d,8d,0d,0d});
+ sync.OnEconomyAuthorityChanged(true);
+ sync.ReceiveDedicatedFxGrant(fxGrant);
+ Check(EconomyOverhaulCompat.CargoPressure[0]==4 && EconomyOverhaulCompat.ShopPressure[1]==8,
+       "promotion installs absolute server pressure instead of adding it to local queues");
+ EconomyOverhaulCompat.CargoPressure[0]=5;Time.unscaledTime+=2;sync.Tick();
+ Check(EconomyOverhaulCompat.CargoPressure[0]==5,"later market ticks do not replay a processed grant");
  SessionGateway.DedicatedEconomyAuthority=false;
  finance=new FinancedCargoSync(net);
  EconomyOverhaulCompat.Loans=Array.Empty<int>();
@@ -571,7 +591,7 @@ public static class CompatChecks {
  }
 }
 '@
-$sources = @('Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs') | ForEach-Object {
+$sources = @('Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.
