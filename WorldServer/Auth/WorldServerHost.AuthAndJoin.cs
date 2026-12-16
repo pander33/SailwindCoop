@@ -241,6 +241,7 @@ namespace SailwindCoop.WorldServer
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
             if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
             if (_cargoTradeCatalog?.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
+            if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
             if (_worldContent != null) flags |= (uint)HelloExtServerFlags.WorldContent;
             flags |= (uint)(HelloExtServerFlags.HorizonVisual | HelloExtServerFlags.CrestVisualPrewarm);
 
@@ -610,6 +611,7 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
                     flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
+                    if (_cargoTradeCatalog.PriceGrid.NativeQuotes) flags |= (uint)HelloExtServerFlags.EconomyNativeQuotes124;
                 }
                 if (_cargoTradeCatalog.Credit != null) flags |= (uint)HelloExtServerFlags.AtomicCargoCredit;
                 flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
@@ -678,6 +680,8 @@ namespace SailwindCoop.WorldServer
             bool strictCargoCondition = _cargoTradeCatalog?.PriceGrid?.RequiresVerifiedCondition == true;
             const ModFeatures conditionRequirements = ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124;
             if (strictCargoCondition) capsMask |= conditionRequirements;
+            if (_cargoTradeCatalog?.PriceGrid?.NativeQuotes == true)
+                capsMask |= ModFeatures.EconomyNativeQuotes124; // The catalog already proved client readiness.
             if (strictCargoCondition ||
                 (Config.PinFirstClientMods && (capsMask & conditionRequirements) == conditionRequirements))
                 flags |= (uint)HelloExtServerFlags.VerifiedCargoCondition;

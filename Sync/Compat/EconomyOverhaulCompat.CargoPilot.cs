@@ -41,7 +41,8 @@ namespace SailwindCoop.Sync
         private static void PilotBookLabels(EconomyUI ___ui, EconomyUIButton ___buy, EconomyUIButton ___sell,
             UnityEngine.TextMesh ___loanText, GoPointerButton ___loan, GoPointerButton ___cart, bool ___cartSelected)
         {
-            if (!CargoPilotActive || ___ui == null || !___ui.uiActive) return;
+            if (___ui == null || !___ui.uiActive) return;
+            if (!CargoPilotActive) { CaptureNativeQuoteReference(___ui, ___cartSelected); return; }
             try
             {
                 // The island list uses local rumours and EO conversion estimates,
@@ -49,7 +50,8 @@ namespace SailwindCoop.Sync
                 foreach (var field in _pilotLocalReports)
                     if (field.GetValue(___ui) is UnityEngine.TextMesh text && text != null) text.text = "";
                 if (_pilotNotice.GetValue(___ui) is UnityEngine.TextMesh notice && notice != null)
-                    notice.text = "Server quotes only. Local warehouse, one unit.";
+                    notice.text = CoopBehaviour.Instance.Dedicated.SupportsNativeCargoQuotes
+                        ? "Server quotes only. Local warehouse." : "Server quotes only. Local warehouse, one unit.";
                 if (___cart != null)
                 {
                     ___cart.unclickable = !___cartSelected;
@@ -116,13 +118,13 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Fault("cargo pilot fingerprint", ex); return false; }
         }
 
-        internal static bool IsSinglePilotTrade()
+        internal static int PilotQuantity()
         {
             try
             {
-                return _pilotQuantity != null && _pilotQuantity.Invoke(null, null) is int value && value == 1;
+                return _pilotQuantity != null && _pilotQuantity.Invoke(null, null) is int value ? value : 0;
             }
-            catch (Exception ex) { Fault("cargo pilot quantity", ex); return false; }
+            catch (Exception ex) { Fault("cargo pilot quantity", ex); return 0; }
         }
 
         private static System.Reflection.MethodInfo FindPilotOffice() =>
@@ -133,7 +135,9 @@ namespace SailwindCoop.Sync
 
         private static string PilotSelectionError(EconomyUI ui)
         {
-            if (!IsSinglePilotTrade()) return "Trade one cargo at a time.";
+            int quantity = PilotQuantity();
+            if (quantity < 1 || quantity > (CoopBehaviour.Instance?.Dedicated?.SupportsNativeCargoQuotes == true ? CargoTxWire.NativeLimit : 1))
+                return "This market does not allow that order size.";
             var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
             if (market == null || !(_pilotOffice.Invoke(null, new object[] { ui }) is int office) || office != 0 ||
                 (_pilotCart.Invoke(null, new object[] { market, null }) is CargoCarrier carrier && carrier != null))
@@ -160,7 +164,9 @@ namespace SailwindCoop.Sync
                 // Don't ask EO to validate a transaction against its local stock,
                 // gold or cached UI prices. Only the server can quote/settle the grid.
                 return AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out displayedPrice, out error,
-                    readDisplayedPrice: false, saleFilter: item => !LocalFinanced(item) && (SessionGateway.AtomicCargoCredit || !(FinancedCargoSync.Instance?.Blocks(item) ?? false)));
+                    readDisplayedPrice: false, saleFilter: item => !LocalFinanced(item) &&
+                        (SessionGateway.AtomicCargoCredit || !(FinancedCargoSync.Instance?.Blocks(item) ?? false)),
+                    quantity: PilotQuantity());
             }
             catch (Exception ex) { Fault("cargo pilot selection", ex); return false; }
         }

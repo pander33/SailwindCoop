@@ -448,10 +448,11 @@ namespace SailwindCoop.Sync
             {
                 var coop = CoopBehaviour.Instance;
                 if (coop?.Dedicated?.SupportsCargoPriceGrid == true && __args?.Length == 3 && __args[0] is EconomyUI ui &&
-                    __args[1] is Enum action && __args[2] is int count && count == 1)
+                    __args[1] is Enum action && __args[2] is int count &&
+                    (count == 1 || (coop.Dedicated.SupportsNativeCargoQuotes && count > 0 && count <= CargoTxWire.NativeLimit)))
                 {
                     int pilotAction = Convert.ToInt32(action);
-                    bool borrow = pilotAction == TradeLoan && SessionGateway.AtomicCargoCredit;
+                    bool borrow = pilotAction == TradeLoan && count == 1 && SessionGateway.AtomicCargoCredit;
                     if (pilotAction == 0 || pilotAction == TradeSell || borrow)
                     {
                         coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction != TradeSell, economyOverhaul: true, borrow: borrow);

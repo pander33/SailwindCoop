@@ -112,12 +112,18 @@ try
     Fields("BulkTradeUI", "EconomyUI", "ui");
     Fields("BulkTradeUI", "EconomyUIButton", "buy sell");
     Fields("BulkTradeUI", U + "TextMesh", "loanText");
+    Fields("BulkTradeUI", E + "LoanAction", "loan cart");
+    Fields("BulkTradeUI", B, "cartSelected");
     Fields("TradeBatch", ListOf + E + "TradeUnit>", "Units");
     Fields("TradeBatch", I, "Currency Office Good");
     Fields("TradeBatch", S, "Error");
     Fields("TradeBatch", "IslandMarket", "Market");
     Fields("TradeBatch", "CargoCarrier", "Carrier");
     Fields("TradeBatch", B, "Absent");
+    Check(eo.GetType(E + "TradeBatch")?.Properties.Any(p => p.Name == "Valid" &&
+        p.PropertyType.FullName == B && p.GetMethod?.HasBody == true) == true, "TradeBatch.Valid native quote preview");
+    Check(eo.GetType(E + "TradeBatch")?.Properties.Any(p => p.Name == "Total" &&
+        p.PropertyType.FullName == "System.Int64" && p.GetMethod?.HasBody == true) == true, "TradeBatch.Total native quote preview");
     Fields("TradeUnit", "Good", "Cargo");
     Fields("MoneyQuote", I, "Gross Total");
     Method("OfficeBook", "Active", I, "EconomyUI");
@@ -127,6 +133,9 @@ try
     Method("CargoCondition", "Factor", F, "ShipItem");
     Method("Rules", "Spread", D, D);
     Method("Rules", "PurchaseOriginAllowed", B, I, I);
+    Method("game:IslandMarket", "GetGoodPriceAtSupply", I, I, F);
+    Method("Reputations", "Account", I, "IslandMarket");
+    Method("Reputations", "Level", I, I);
     Method("Fx", "Currency", I, "IslandMarket");
     Method("Fx", "Quote", E + "MoneyQuote", D, "IslandMarket", I, B, D, B);
     Method("Fx", "Reputation", I, I);

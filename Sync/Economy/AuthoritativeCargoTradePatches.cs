@@ -78,12 +78,12 @@ namespace SailwindCoop.Sync
         internal static IslandMarket ReadSelectedMarket(EconomyUI ui) => ui == null ? null : _market?.GetValue(ui) as IslandMarket;
 
         internal static bool TryRead(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
-            out int displayedPrice, out string error, bool readDisplayedPrice = true, System.Func<ShipItem, bool> saleFilter = null)
+            out int displayedPrice, out string error, bool readDisplayedPrice = true, System.Func<ShipItem, bool> saleFilter = null, int quantity = 1)
         {
             request = null;
             displayedPrice = 0;
             error = "This cargo selection is not available for server trading.";
-            if (ui == null || !ui.uiActive) return false;
+            if (ui == null || !ui.uiActive || quantity < 1 || quantity > CargoTxWire.NativeLimit) return false;
             var market = ReadSelectedMarket(ui);
             if (market == null) return false;
             int local = market.GetPortRegion();
@@ -103,12 +103,13 @@ namespace SailwindCoop.Sync
             var input = new CargoTradeQuoteRequestMsg { PortId = port, Currency = (byte)local };
             if (buy)
             {
-                input.Buys = new[] { new CargoBuyLine { Good = good, Quantity = 1 } };
+                input.Buys = new[] { new CargoBuyLine { Good = good, Quantity = (ushort)quantity } };
             }
             else
             {
                 var warehouse = market.GetWarehouseArea();
                 if (warehouse == null || !(_warehouseGoods.GetValue(warehouse) is List<Good> candidates)) return false;
+                var sales = new List<CargoSellLine>(quantity);
                 foreach (var offered in candidates)
                 {
                     if (offered == null) continue;
@@ -123,14 +124,15 @@ namespace SailwindCoop.Sync
                         error = "Waiting for this cargo to sync before selling.";
                         return false;
                     }
-                    input.Sales = new[] { new CargoSellLine { ItemId = id, Revision = rev } };
-                    break;
+                    sales.Add(new CargoSellLine { ItemId = id, Revision = rev });
+                    if (sales.Count == quantity) break;
                 }
-                if (input.Sales.Length == 0)
+                if (sales.Count != quantity)
                 {
-                    error = "No eligible full cargo is in the warehouse.";
+                    error = "Not enough eligible full cargo is in the warehouse.";
                     return false;
                 }
+                input.Sales = sales.ToArray();
             }
 
             if (readDisplayedPrice)

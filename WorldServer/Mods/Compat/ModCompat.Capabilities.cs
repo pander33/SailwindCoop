@@ -509,8 +509,11 @@ namespace SailwindCoop.WorldServer
                         normalizedList.RemoveAll(entry => explicitlyRequired?.Contains(entry.Guid) != true &&
                             IsKnownOptionalInventory(entry, hello.ClientModApis));
                         _pinnedCaps = CloneCapabilities(normalizedList);
-                        if (!CargoCreditActive)
-                            foreach (var cap in _pinnedCaps) cap.FeatureFlags &= ~(ulong)ModFeatures.AtomicCargoCredit124;
+                        // Native cargo quote readiness is enforced by the pinned
+                        // provider descriptor, not by an ordinary inventory pin.
+                        ulong nonPinned = (ulong)ModFeatures.EconomyNativeQuotes124;
+                        if (!CargoCreditActive) nonPinned |= (ulong)ModFeatures.AtomicCargoCredit124;
+                        foreach (var cap in _pinnedCaps) cap.FeatureFlags &= ~nonPinned;
                         _hasPinnedCaps = true;
                         SavePinnedCapabilities();
                     }
@@ -591,6 +594,8 @@ namespace SailwindCoop.WorldServer
                     allowedExtras |= (ulong)(ModFeatures.DedicatedFinancedCargo124 | ModFeatures.AtomicCargoCredit124);
                 if (isEconomyOverhaul && (p.Version == "1.2.4" || p.Version == "1.2.4.0"))
                     allowedExtras |= (ulong)(ModFeatures.EconomyCargoCondition124 | ModFeatures.EconomyOfficeActions124);
+                if (isEconomyOverhaul && p.Version == CargoPriceGridProvider.EconomyOverhaulVersion)
+                    allowedExtras |= (ulong)ModFeatures.EconomyNativeQuotes124;
                 if ((c.FeatureFlags & p.FeatureFlags) != p.FeatureFlags ||
                     ((c.FeatureFlags ^ p.FeatureFlags) & ~allowedExtras) != 0)
                 {

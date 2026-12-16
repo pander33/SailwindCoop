@@ -265,17 +265,20 @@ namespace SailwindCoop.Runtime
                     ? market.currentPlayerGoods[good] : 0;
                 amounts.text = (row == null ? "-" : row.Supply.ToString("0.##")) + "\n" + count;
             }
+            int quantity = EconomyOverhaulCompat.PilotQuantity();
             bool quoted = _quote != null && _input != null && _ui == ui && _selectedGood == good &&
-                _input.PortId == port && _expires > Time.unscaledTime && _quote.PortRevision >= _book.Revision;
+                _input.PortId == port && (_buy ? _input.Buys[0].Quantity : _input.Sales.Length) == quantity &&
+                _expires > Time.unscaledTime && _quote.PortRevision >= _book.Revision;
             void UpdateButton(EconomyUIButton button, bool buying)
             {
                 bool active = allowed && (!buying || row.CurrentPrice != MarketGoodsDto.UnavailablePrice);
                 string label = buying ? "Buy" : "Sell";
+                if (quantity > 1) label += " " + quantity;
                 // MarketSnapshot only carries float buy prices. Never use a rounded
                 // float as a confirmation or substitute a local sale estimate.
                 if (!active) label += loaded && ready ? " unavailable" : " ...";
                 else if (quoted && !_input.Borrow && _buy == buying) label = "Confirm (" + Math.Abs((long)_quote.NetCost) + ")";
-                else if (buying && row.CurrentPrice < 16777216f) label += " (" + (int)row.CurrentPrice + ")";
+                else if (buying && quantity == 1 && row.CurrentPrice < 16777216f) label += " (" + (int)row.CurrentPrice + ")";
                 else label += " (quote)";
                 button.unclickable = !active;
                 button.description = detail;

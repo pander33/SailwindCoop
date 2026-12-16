@@ -12,6 +12,7 @@ namespace SailwindCoop.Net
     internal static class CargoTxWire
     {
         public const int Limit = 12;
+        public const int NativeLimit = 20;
         public static void End(NetDataReader r)
         {
             if (r.AvailableBytes != 0) throw new FormatException("Unexpected cargo data.");
@@ -19,12 +20,12 @@ namespace SailwindCoop.Net
         public static byte ReadCount(NetDataReader r)
         {
             var n = r.GetByte();
-            if (n > Limit) throw new FormatException("Too many cargo lines.");
+            if (n > NativeLimit) throw new FormatException("Too many cargo lines.");
             return n;
         }
         public static byte Count(int n)
         {
-            if (n > Limit) throw new ArgumentOutOfRangeException(nameof(n));
+            if (n > NativeLimit) throw new ArgumentOutOfRangeException(nameof(n));
             return (byte)n;
         }
         public static CargoTxCode ReadCode(NetDataReader r)

@@ -202,9 +202,11 @@ namespace SailwindCoop.WorldServer
             plan = null; code = CargoTxCode.Rejected;
             if (catalog == null || WalTx.IsReadOnly)
             { code = CargoTxCode.Disabled; detail = "Authoritative cargo trading is unavailable."; return false; }
+            bool native = catalog.PriceGrid?.NativeQuotes == true;
+            int units = native ? CargoTxWire.NativeLimit : CargoTxWire.Limit;
             if (actor == Guid.Empty || request.RequestId == Guid.Empty ||
                 (request.Sales.Length == 0 && request.Buys.Length == 0) ||
-                request.Sales.Length > CargoTxWire.Limit || request.Buys.Length > CargoTxWire.Limit)
+                request.Sales.Length > units || request.Buys.Length > units)
             { code = CargoTxCode.Invalid; detail = "Invalid cargo basket."; return false; }
             if (!catalog.Ports.TryGetValue(request.PortId, out var port) || port.Currency != request.Currency)
             { detail = "This port or currency is not in the server cargo catalog."; return false; }
@@ -222,14 +224,16 @@ namespace SailwindCoop.WorldServer
             bool grid = catalog.PriceGrid != null;
             var paidCargo = grid ? ReadPriceGridCargo() : null;
             var loans = ReadCreditLedger();
-            if (request.Borrow && (!grid || catalog.Credit == null || request.Buys.Length != 1 || request.Sales.Length != 0 ||
+            if (request.Borrow && (!grid || native || catalog.Credit == null || request.Buys.Length != 1 || request.Sales.Length != 0 ||
                 request.Buys[0].Quantity != 1 || loans.Count >= PriceGridCargoLimit))
             { detail = "Cargo credit is unavailable for this request."; return false; }
             if (grid) PruneRetiredPriceGridCargo(paidCargo);
-            if (grid && (request.Sales.Length + request.Buys.Length != 1 ||
+            if (native && !(request.Buys.Length == 0 || (request.Buys.Length == 1 && request.Sales.Length == 0)))
+            { detail = "Select one cargo good and one action per quote."; return false; }
+            if (grid && !native && (request.Sales.Length + request.Buys.Length != 1 ||
                 (request.Buys.Length != 0 && request.Buys[0].Quantity != 1)))
             { detail = "This pilot supports a single ordinary cargo per transaction."; return false; }
-            if (grid && request.Buys.Length != 0 && paidCargo.Count >= PriceGridCargoLimit)
+            if (grid && request.Buys.Length != 0 && paidCargo.Count + (int)request.Buys[0].Quantity > PriceGridCargoLimit)
             { detail = "The cargo pilot has reached its outstanding item limit."; return false; }
             var result = new CargoPlan { Request = request, Port = port, Revision = revision, Stock = state,
                 TreasuryId = treasury?.CrewId ?? Guid.Empty, WalletAtQuote = wallet[port.Currency] };
@@ -267,6 +271,8 @@ namespace SailwindCoop.WorldServer
                 foreach (var child in _db.Items.Values)
                     if (child.ParentItemId == item.ItemId && child.Placement != ItemPlacementKind.Tombstone)
                     { detail = "A nonempty container cannot be sold."; return false; }
+                if (native && result.Sales.Count > 0 && result.Sales[0].PrefabIndex != item.PrefabIndex)
+                { detail = "Select one cargo good and one action per quote."; return false; }
                 float next = state[good.Id] + 1f;
                 if (!port.TryPrice(good, grid ? state[good.Id] : next, buy: false, out int price))
                 { detail = "This item cannot be priced at the current stock."; return false; }
@@ -280,7 +286,7 @@ namespace SailwindCoop.WorldServer
             }
             foreach (var line in request.Buys)
             {
-                if (line.Quantity == 0 || line.Quantity + result.Buys.Count > CargoTxWire.Limit ||
+                if (line.Quantity == 0 || line.Quantity + result.Buys.Count > units ||
                     !port.Goods.TryGetValue(line.Good, out var good) || !good.CanBuy)
                 { detail = "Requested cargo is not available."; return false; }
                 for (int i = 0; i < line.Quantity; i++)
@@ -322,7 +328,7 @@ namespace SailwindCoop.WorldServer
                 return new MarketSnapshotMsg
                 {
                     RequestId = query.RequestId, PortId = query.PortId, PortRevision = rev, Goods = goods.ToArray(),
-                    CurrencyRates = new CurrencyRatesDto { Rates = (double[])catalog.Rates.Clone(), FxDay = 0 },
+                    CurrencyRates = new CurrencyRatesDto { Rates = (double[])catalog.Rates.Clone(), FxDay = catalog.PriceGrid?.FxDay ?? 0 },
                     Events = Array.Empty<ActiveEventsDto>(),
                 };
             }
@@ -472,7 +478,7 @@ namespace SailwindCoop.WorldServer
             List<ItemRecord> ReadItems()
             {
                 int count = r.ReadByte();
-                if (count > CargoTxWire.Limit) throw new InvalidDataException("Invalid cargo checkout item count.");
+                if (count > CargoTxWire.NativeLimit) throw new InvalidDataException("Invalid cargo checkout item count.");
                 var items = new List<ItemRecord>(count);
                 for (int i = 0; i < count; i++) items.Add(WorldDatabase.ReadItem(r, 7));
                 return items;

@@ -36,4 +36,10 @@ The trade button sends only a quote request. The client always shows the server 
 
 Before promoting beyond an isolated trial, compare actual 1.2.4 captured quotes for both actions; join from two game clients, buy/sell on the supported row, contend for the last unit, and verify stock, explicit confirmation, wallet, reconnect and restart. Automated tests use synthetic prices and do not verify Unity UI behavior or actual Economy Overhaul prices.
 
-The grid does not implement live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, valuation of damaged cargo, or mission parity. The [owner-bound collateral mode](ECONOMY-OVERHAUL-CARGO-LOANS.md) cannot be enabled alongside authoritative cargo trade. Classic P2P uses its host's native EO economy, not this grid.
+An additional opt-in [NativeQuotesV2 provider](../../Tools/README-economy-overhaul-native-quotes.md)
+records the actual EO unit quotes on a disposable offline client, then allows
+server-settled ordinary orders up to 20 units. Its catalog binds the original
+EO/Sailwind binaries and sampled profile. It is an alternative to PriceGridV1,
+not a switch for an already pinned world.
+
+The original grid does not implement live production or demand, trader NPCs, price discovery, changing FX, offices, loans, rentals, cart/bulk trading, valuation of damaged cargo, or mission parity. The [owner-bound collateral mode](ECONOMY-OVERHAUL-CARGO-LOANS.md) cannot be enabled alongside authoritative cargo trade. Classic P2P uses its host's native EO economy, not this grid.

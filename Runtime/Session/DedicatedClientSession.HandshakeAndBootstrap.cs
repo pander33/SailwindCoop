@@ -477,7 +477,9 @@ namespace SailwindCoop.Runtime
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0;
             SupportsCargoPriceGrid = SupportsAuthoritativeCargoTrade && (ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0;
             SupportsVerifiedCargoCondition = (ack.ServerFlags & (uint)HelloExtServerFlags.VerifiedCargoCondition) != 0;
-            SupportsAtomicCargoCredit = SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
+            SupportsNativeCargoQuotes = SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.EconomyNativeQuotes124) != 0;
+            SupportsAtomicCargoCredit = !SupportsNativeCargoQuotes && SupportsCargoPriceGrid && SupportsVerifiedCargoCondition &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0;
             AllowSteamFriendJoin = (ack.ServerFlags & (uint)HelloExtServerFlags.AllowSteamFriendJoin) != 0u;
             EffectiveModFeatures = (ModFeatures)ack.EffectiveModFeatures;

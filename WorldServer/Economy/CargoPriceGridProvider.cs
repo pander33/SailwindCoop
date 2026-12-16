@@ -10,10 +10,14 @@ namespace SailwindCoop.WorldServer
     internal sealed class CargoPriceGridProvider
     {
         internal const string Kind = "PriceGridV1";
+        internal const string NativeKind = "NativeQuotesV2";
+        internal const string ReleasedEoDigest = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
+        internal const string GameAssemblyDigest = "218c096056c1838ac54bd9fa1a059b8bdd83549fa5ed3d5060739bcb134c6ec4";
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
         internal const string EconomyOverhaulVersion = "1.2.4";
         internal string AssemblySha256, SettingsSha256;
-        internal bool MultiMarket;
+        internal bool MultiMarket, NativeQuotes;
+        internal int FxDay;
         internal bool RequiresVerifiedCondition => MultiMarket;
 
         internal sealed class PriceSteps
@@ -69,14 +73,23 @@ namespace SailwindCoop.WorldServer
         internal static CargoPriceGridProvider Read(object descriptor)
         {
             if (!(descriptor is Dictionary<string, object> row) ||
-                !string.Equals(SimpleJson.GetString(row, "Kind", ""), Kind, StringComparison.Ordinal) ||
                 !string.Equals(SimpleJson.GetString(row, "ModGuid", ""), EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(SimpleJson.GetString(row, "ModVersion", ""), EconomyOverhaulVersion, StringComparison.Ordinal))
                 throw new InvalidDataException("Unsupported cargo price provider or upstream version.");
+            string kind = SimpleJson.GetString(row, "Kind", "");
+            bool native = kind == NativeKind;
+            string assembly = ReadDigest(row, "AssemblySha256");
+            if ((kind != Kind && !native) || (native && assembly != ReleasedEoDigest))
+                throw new InvalidDataException("Unsupported native quote binary or provider.");
+            int day = native ? SimpleJson.GetInt(row, "FxDay", -1) : 0;
+            if (day < 0 || day > 1000000)
+                throw new InvalidDataException("Invalid native quote reference FX day.");
             return new CargoPriceGridProvider
             {
-                MultiMarket = SimpleJson.GetBool(row, "MultiMarket", false),
-                AssemblySha256 = ReadDigest(row, "AssemblySha256"),
+                FxDay = day,
+                NativeQuotes = native,
+                MultiMarket = native || SimpleJson.GetBool(row, "MultiMarket", false),
+                AssemblySha256 = assembly,
                 SettingsSha256 = ReadDigest(row, "SettingsSha256")
             };
         }
@@ -89,6 +102,7 @@ namespace SailwindCoop.WorldServer
             ModFeatures required = ModFeatures.SharedMarkets;
             if (RequiresVerifiedCondition)
                 required |= ModFeatures.EconomyOverhaul | ModFeatures.EconomyCargoCondition124;
+            if (NativeQuotes) required |= ModFeatures.EconomyNativeQuotes124;
             foreach (var row in hello.Capabilities ?? Array.Empty<ModCapabilityEntry>())
                 if (row != null && string.Equals(row.Guid, EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
                     string.Equals(row.Version, EconomyOverhaulVersion, StringComparison.Ordinal) &&

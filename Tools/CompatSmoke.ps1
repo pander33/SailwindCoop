@@ -77,6 +77,7 @@ namespace SailwindCoop.Net {
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
  public class EconomyStateMsg { public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
+ internal static class CargoTxWire { internal const int NativeLimit=20; }
  public struct CargoLoanTerms { public int Id, Principal; public bool Valid=>Id>0 && Principal>0; }
  public class FinancedCargoMsg { public const int Limit=1024; public bool Enabled; public int[] InstanceIds=new int[0]; public ulong Revision,WorldEpoch; public CargoLoanTerms[] Owned=new CargoLoanTerms[0], Closed=new CargoLoanTerms[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
@@ -122,7 +123,7 @@ namespace SailwindCoop.Sync {
   internal static CoopBehaviour Instance;
   internal DedicatedCargoPilotStub Dedicated;
   internal sealed class DedicatedCargoPilotStub {
-   internal bool SupportsCargoPriceGrid;
+   internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes;
    internal CargoTradeStub CargoTrade;
   }
   internal sealed class CargoTradeStub {
