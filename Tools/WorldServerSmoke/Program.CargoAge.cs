@@ -14,7 +14,7 @@ internal static partial class Program
         var first = IdentityCrypto.GenerateIdentity();
         var second = IdentityCrypto.GenerateIdentity();
         var tx = new ModApiSmokeTransport();
-        uint imported, fresh;
+        uint imported, fresh, composite, malformed;
         int rewindDay;
         using (var host = new WorldServerHost(world, tx, cfg))
         {
@@ -22,6 +22,12 @@ internal static partial class Program
             imported = host.Database.AllocateItemId();
             host.Database.Items[imported] = new ItemRecord { ItemId = imported,
                 PrefabIndex = 53, LocalPos = at, LastConfirmedPos = at, SceneKey = "inv:101", DaysInStorage = 6 };
+            composite = host.Database.AllocateItemId();
+            malformed = host.Database.AllocateItemId();
+            host.Database.Items[composite] = new ItemRecord { ItemId = composite, PrefabIndex = 53,
+                LocalPos = at, LastConfirmedPos = at, SceneKey = "parent:201;inv:100", DaysInStorage = 4 };
+            host.Database.Items[malformed] = new ItemRecord { ItemId = malformed, PrefabIndex = 53,
+                LocalPos = at, LastConfirmedPos = at, SceneKey = "inv:100junk", DaysInStorage = 3 };
             uint a = AuthenticateModClient(host, tx, 80, first, "Storage Observer", null, out bool rejected,
                 coreFeatures: HelloExtClientFeatures.CargoStorageAge);
             Assert(!rejected && tx.Sent.Any(s=>s.SessionId==80 && s.Msg is HelloExtAckMsg m && m.Mode==1 &&
@@ -58,6 +64,11 @@ internal static partial class Program
             Assert(host.Database.GameDay == previous + 1 && item.DaysInStorage == 1 &&
                 host.Database.Items[imported].DaysInStorage == 7 &&
                 SawAge(imported, 7, 1) && SawAge(fresh, 1, 1), "one world midnight projects both imported and new deposits");
+            Assert(host.Database.Items[composite].DaysInStorage == 4 &&
+                host.Database.Items[malformed].DaysInStorage == 3 &&
+                !tx.Sent.Any(s=>s.Msg is CargoStorageAgeMsg age &&
+                    age.Rows.Any(r=>r.ItemId==(int)composite || r.ItemId==(int)malformed)),
+                "composite and partial inv metadata cannot accrue or publish carrier age");
 
             Store(1, 2);
             Assert(item.DaysInStorage == 1, "same carrier and repeated item revision do not restart storage");
@@ -65,6 +76,9 @@ internal static partial class Program
             Assert(bootstrap.Items.Single(i=>i.ItemId==fresh).DaysInStorage == 1 &&
                 bootstrap.Items.Single(i=>i.ItemId==imported).DaysInStorage == 7,
                 "cold native save gets exactly the warm projected age");
+            Assert(bootstrap.Items.Single(i=>i.ItemId==composite).DaysInStorage == 4 &&
+                bootstrap.Items.Single(i=>i.ItemId==malformed).DaysInStorage == 3,
+                "cold transfer retains existing age without interpreting noncanonical metadata as a new deposit");
 
             SendModWireMsg(host, 80, new CargoStorageAgeMsg { Rows = new[] { new CargoStorageAgeMsg.Row
             { ItemId = (int)fresh, PrefabIndex = 53, Carrier = 1, Days = 1000, Revision = 2 } } });
@@ -89,6 +103,9 @@ internal static partial class Program
             var prior = restored.Database.Items[imported];
             Assert(restored.Database.GameDay == rewindDay && item.DaysInStorage == 2 && prior.DaysInStorage == 9,
                 "stored ages persisted through host restart");
+            Assert(restored.Database.Items[composite].DaysInStorage == 4 &&
+                restored.Database.Items[malformed].DaysInStorage == 3,
+                "noncanonical legacy data and its age survive checkpoint restart untouched");
             restored.ExecuteAdminCommand("debug time 48");
             Assert(item.DaysInStorage == 2 && prior.DaysInStorage == 9,
                 "previously billed calendar days do not count twice after restart");

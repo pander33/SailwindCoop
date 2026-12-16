@@ -15,7 +15,9 @@ namespace SailwindCoop.WorldServer
         {
             return item != null && item.ItemId != 0 && item.Placement == ItemPlacementKind.WorldShore && item.ParentItemId == 0 &&
                 item.HolderPlayerId == Guid.Empty && item.VesselId == Guid.Empty &&
-                TryExtractCargoInventorySlot(item.SceneKey, out int slot) && slot >= 100 ? slot - 100 : -1;
+                TryExtractCargoInventorySlot(item.SceneKey, out int slot) && slot >= 100 &&
+                string.Equals(item.SceneKey, VanillaSaveImporter.EncodeItemMetadataKey(0, slot), StringComparison.Ordinal)
+                ? slot - 100 : -1;
         }
 
         private void CommitCargoStorageAge(ItemRecord item, int previousCarrier, Vector3 previousCarrierPos)
