@@ -1,6 +1,6 @@
 # 01. Sessions, the shared `WorldServer` daemon, routing, and the protocol
 
-[Project map](README.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Economy and persistence](04-ECONOMY-AND-SAVE.md) · [Roadmap](08-IMPLEMENTATION-ROADMAP.md)
+[Project map](README.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Economy and persistence](04-ECONOMY-AND-SAVE.md)
 
 ## Roles and the two ways to run the `WorldServer` core
 

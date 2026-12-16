@@ -1,6 +1,6 @@
 # 07. Bubble clustering, bandwidth, and edge cases
 
-[Project map](README.md) · [Session and protocol](01-SESSION.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Roadmap](08-IMPLEMENTATION-ROADMAP.md)
+[Project map](README.md) · [Session and protocol](01-SESSION.md) · [World and bubbles](02-WORLD-AND-VESSELS.md)
 
 ## `WorldServer` clustering algorithm (spatial hash + union-find, 4 Hz)
 

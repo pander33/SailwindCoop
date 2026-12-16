@@ -1,6 +1,6 @@
 # 03. Players, the shared item registry, and communication
 
-[Project map](README.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Economy and persistence](04-ECONOMY-AND-SAVE.md) · [Roadmap](08-IMPLEMENTATION-ROADMAP.md)
+[Project map](README.md) · [World and bubbles](02-WORLD-AND-VESSELS.md) · [Economy and persistence](04-ECONOMY-AND-SAVE.md)
 
 ## Replacing `Role.Host` checks with an authority context (`CoopSessionContext`)
 
