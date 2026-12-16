@@ -75,6 +75,12 @@ internal static partial class Program
             !compat.HandleModMessage(view, authority, wire, peers) &&
             compat.HandleModMessage(view, otherCrew, wire, peers),
             "handoff clears old server visuals, accepts new generation and does not persist NPCs");
+        wire.Sent.Clear();
+        compat.SetPrimaryEconomyLeader(authority.NetId, wire, peers);
+        var handoff = wire.Sent.Select(packet => packet.Msg).OfType<EoTraderVisualMsg>().ToArray();
+        Assert(handoff.Length == 2 && handoff.All(x => x.Source == otherCrew.NetId && x.Actors.Length == 0) &&
+            !compat.BuildBaselineMessages(feature).Any(item => item.Message is EoTraderVisualMsg),
+            "normal authority replacement withdraws immediately and invalidates the late-join cache");
         compat.CargoPriceGridActive = true;
         Assert(!compat.HandleModMessage(view, otherCrew, wire, peers) &&
             !compat.BuildBaselineMessages(feature).Any(item => item.Message is EoTraderVisualMsg),

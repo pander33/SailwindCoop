@@ -337,11 +337,14 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<string, PendingRequester> _petPurchaseTargets = new Dictionary<string, PendingRequester>(StringComparer.Ordinal);
 
         public uint PrimaryEconomyNetId => _primaryEconomyNetId;
-        public void SetPrimaryEconomyLeader(uint netId)
+        public void SetPrimaryEconomyLeader(uint netId) => SetPrimaryEconomyLeader(netId, null, null);
+
+        internal void SetPrimaryEconomyLeader(uint netId, IWorldServerTransport transport,
+            IReadOnlyList<ModCompatSenderContext> observers)
         {
             if (_primaryEconomyNetId == netId) return;
+            RetireEoTraders(transport, observers);
             _primaryEconomyNetId = netId;
-            ResetEoTraders();
             InvalidateQuotes(_marketRevision);
             _compatEconomyRevision++;
         }

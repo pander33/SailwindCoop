@@ -781,7 +781,7 @@ namespace SailwindCoop.WorldServer
 
             const ModFeatures economyFeatures = ModFeatures.SharedMarkets | ModFeatures.BetterTradeBook |
                 ModFeatures.VirtualCrewTrade | ModFeatures.EconomyOverhaul | ModFeatures.EconomicEvents | ModFeatures.DedicatedFinancedCargo124;
-            ModCompat.SetPrimaryEconomyLeader(nextId);
+            ModCompat.SetPrimaryEconomyLeader(nextId, _transport, BuildActiveModCompatPeers());
             if (prevId != 0u && _sessionsByNetId.TryGetValue(prevId, out WorldClientSession oldEco) &&
                 oldEco.Stage == PeerJoinStage.Playing)
             {
