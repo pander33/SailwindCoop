@@ -43,6 +43,8 @@ namespace SailwindCoop.Runtime
                     if (!EconomyOverhaulCompat.Present) return 0UL;
                     if (EconomyOverhaulCompat.TradeSalesOn)
                         baseFlags |= (ulong)ModFeatures.EconomyTradeSales;
+                    if (EconomyOverhaulCompat.FinanceReady)
+                        baseFlags |= (ulong)ModFeatures.DedicatedFinancedCargo124;
                     if (EconomyOverhaulCompat.MarketsOn)
                         baseFlags |= (ulong)ModFeatures.SharedMarkets;
                 }

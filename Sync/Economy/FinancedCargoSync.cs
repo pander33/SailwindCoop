@@ -16,12 +16,89 @@ namespace SailwindCoop.Sync
         private readonly HashSet<int> _inherited = new HashSet<int>();
         private bool _received, _enabled;
         private float _scanAt;
+        private ulong _epoch, _revision;
+        private float _retryAt;
+        private readonly Dictionary<int, CargoLoanTerms> _mine = new Dictionary<int, CargoLoanTerms>();
+        private readonly Dictionary<int, CargoLoanTerms> _closing = new Dictionary<int, CargoLoanTerms>();
+        private FinancedCargoMsg _pending;
+
+        internal bool OwnerBound => _revision != 0 && (SessionGateway.IsDedicatedPlaying || SessionGateway.IsDedicatedCatchingUp);
+
+        internal bool CanOpen(int count) => !OwnerBound || (EconomyOverhaulCompat.NativeLoansReady &&
+            _pending == null && count > 0 && count <= FinancedCargoMsg.Limit - _ids.Count);
+
+        internal bool CanSettle(int id) => OwnerBound && SessionGateway.IsEconomyAuthority(_net) &&
+            !_closing.ContainsKey(id) && _mine.TryGetValue(id, out var expected) &&
+            EconomyOverhaulCompat.TryLoan(id, out var native) && native.Equals(expected);
+
+        internal void ConfirmClose(int id)
+        {
+            if (!OwnerBound || !_mine.TryGetValue(id, out var terms)) return;
+            _closing[id] = terms;
+            _scanAt = 0;
+        }
+
+        // Do not infer settlement from a missing native object: unloading,
+        // disconnection and leader changes can all produce an empty scan.
+        private void PublishLoans()
+        {
+            if (!EconomyOverhaulCompat.NativeLoansReady) return;
+            if (_pending != null && Time.unscaledTime < _retryAt) return;
+            if (_pending == null)
+            {
+                if (!EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
+                var added = new List<CargoLoanTerms>();
+                foreach (int id in _scanned)
+                    if (!_ids.Contains(id) && EconomyOverhaulCompat.TryLoan(id, out var terms))
+                        added.Add(terms);
+                if (added.Count == 0 && _closing.Count == 0) return;
+                if (_ids.Count + added.Count - _closing.Count > FinancedCargoMsg.Limit) return;
+                _pending = new FinancedCargoMsg { Enabled = true, WorldEpoch = _epoch, Revision = _revision,
+                    Owned = added.ToArray(), Closed = new List<CargoLoanTerms>(_closing.Values).ToArray() };
+            }
+            _retryAt = Time.unscaledTime + 2f;
+            SessionGateway.SendMod(_net, _pending, ModFeatures.EconomyOverhaul, DeliveryMethod.ReliableOrdered);
+        }
+
+        private void ReceiveLoanView(FinancedCargoMsg msg)
+        {
+            if ((!SessionGateway.IsDedicatedPlaying && !SessionGateway.IsDedicatedCatchingUp) ||
+                !EconomyOverhaulCompat.FinanceReady || !msg.Enabled || msg.WorldEpoch == 0 ||
+                msg.Closed.Length != 0 || msg.Revision < _revision || (_epoch != 0 && msg.WorldEpoch != _epoch) ||
+                !SessionGateway.HasRemoteModFeature(_net, ModFeatures.DedicatedFinancedCargo124)) return;
+
+            var locked = new HashSet<int>();
+            foreach (int id in msg.InstanceIds) if (id <= 0 || !locked.Add(id)) return;
+            var mine = new HashSet<int>();
+            foreach (var t in msg.Owned)
+                if (!t.Valid || !locked.Contains(t.Id) || !mine.Add(t.Id)) return;
+
+            _received = _enabled = true;
+            _epoch = msg.WorldEpoch;
+            _revision = msg.Revision;
+            _ids.Clear(); _ids.UnionWith(locked);
+            _mine.Clear();
+            foreach (var t in msg.Owned) _mine.Add(t.Id, t);
+            foreach (int id in new List<int>(_closing.Keys))
+                if (!_mine.TryGetValue(id, out var t) || !_closing[id].Equals(t)) _closing.Remove(id);
+            _pending = null;
+            // Do not manufacture a loan, touch the wallet or overwrite EO
+            // terms. A restored collateral lock without its row stays locked.
+            if (!SessionGateway.IsEconomyAuthority(_net)) EconomyOverhaulCompat.ClearSettledLoans(mine);
+        }
         public FinancedCargoSync(CoopNet net) { _net = net; Instance = this; }
 
         internal bool Blocks(ShipItem item)
         {
             if (!SessionGateway.CanReceiveClientModState(_net) || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul) || item == null) return false;
+            if (OwnerBound)
+            {
+                var prefab = item.GetComponent<SaveablePrefab>();
+                if (prefab == null) return false;
+                int id = prefab.instanceId;
+                return _ids.Contains(id) ? !CanSettle(id) : EconomyOverhaulCompat.LocalFinanced(item);
+            }
             if (SessionGateway.IsEconomyAuthority(_net))
             {
                 var financed = item.GetComponent<SaveablePrefab>();
@@ -41,6 +118,7 @@ namespace SailwindCoop.Sync
             _scanAt = Time.unscaledTime + .25f;
             if (SessionGateway.IsDedicatedPlaying)
             {
+                if (OwnerBound) { PublishLoans(); return; }
                 if (!EconomyOverhaulCompat.ReadFinanced(_scanned)) return;
                 // A promoted peer can know about a loan before its native record is present.
                 // Keep that cargo protected until EO can manage the active loan itself.
@@ -89,9 +167,10 @@ namespace SailwindCoop.Sync
 
         public void Receive(FinancedCargoMsg msg)
         {
-            if ((!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net)) ||
-                !SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
+            if (!SessionGateway.CanReceiveClientModState(_net) || msg == null || !EconomyOverhaulCompat.Present ||
                 !SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul)) return;
+            if (msg.Revision != 0) { ReceiveLoanView(msg); return; }
+            if (OwnerBound || (!SessionGateway.IsDedicatedCatchingUp && SessionGateway.IsEconomyAuthority(_net))) return;
             _received = true; _enabled = msg.Enabled;
             _ids.Clear(); _ids.UnionWith(msg.InstanceIds);
             EconomyOverhaulCompat.ClearSettledLoans(_ids);
@@ -102,6 +181,7 @@ namespace SailwindCoop.Sync
             _inherited.Clear();
             _scanned.Clear();
             _scanAt = 0f;
+            _pending = null;
             if (isAuthority)
             {
                 if (_received && _enabled) _inherited.UnionWith(_ids);
@@ -111,6 +191,10 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _epoch = _revision = 0;
+            _mine.Clear();
+            _closing.Clear();
+            _pending = null;
             _ids.Clear();
             _scanned.Clear();
             _inherited.Clear();

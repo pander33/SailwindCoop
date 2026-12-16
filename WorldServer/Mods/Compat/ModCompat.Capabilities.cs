@@ -375,6 +375,7 @@ namespace SailwindCoop.WorldServer
         internal bool RequiresEconomyOverhaulAdapter(ServerConfig config)
         {
             var cfg = config ?? _config;
+            if (cfg?.OwnerBoundFinancedCargo == true) return true;
             if (cfg?.RequiredModGuids != null)
                 foreach (string spec in cfg.RequiredModGuids)
                 {
@@ -411,6 +412,17 @@ namespace SailwindCoop.WorldServer
             {
                 reason = RejectReason.ModVersionMismatch;
                 detail = malformed;
+                pinnedMods = GetPinnedCapabilities();
+                return false;
+            }
+
+            if (cfg.OwnerBoundFinancedCargo &&
+                (!clientMap.TryGetValue(CargoPriceGridProvider.EconomyOverhaulGuid, out var finance) ||
+                 finance.Version != CargoPriceGridProvider.EconomyOverhaulVersion ||
+                 ((ModFeatures)finance.FeatureFlags & LoanFeatures) != LoanFeatures))
+            {
+                reason = RejectReason.ModVersionMismatch;
+                detail = "This world requires Economy Overhaul 1.2.4 with shared markets and owner-bound cargo loans.";
                 pinnedMods = GetPinnedCapabilities();
                 return false;
             }
@@ -559,6 +571,14 @@ namespace SailwindCoop.WorldServer
                 }
                 if (p.FeatureFlags != c.FeatureFlags)
                 {
+                    // A client may support the new optional protocol while
+                    // joining a 1.2.4 world pinned before this adapter existed.
+                    // Never tolerate missing pins, other bits or other mods.
+                    if (string.Equals(p.Guid, CargoPriceGridProvider.EconomyOverhaulGuid, StringComparison.OrdinalIgnoreCase) &&
+                        p.Version == CargoPriceGridProvider.EconomyOverhaulVersion &&
+                        (c.FeatureFlags & p.FeatureFlags) == p.FeatureFlags &&
+                        (c.FeatureFlags ^ p.FeatureFlags) == (ulong)ModFeatures.DedicatedFinancedCargo124)
+                        continue;
                     detail = $"Pinned mod feature flags mismatch for {p.Guid}: expected 0x{p.FeatureFlags:X16}, client has 0x{c.FeatureFlags:X16}.";
                     return false;
                 }

@@ -61,6 +61,9 @@ namespace SailwindCoop.WorldServer
                 msg.InstanceIds == null || msg.InstanceIds.Length > MaxEntriesPerMap)
                 return false;
 
+            if (_config.OwnerBoundFinancedCargo)
+                return ApplyLoanChange(msg, sender, transport, peers);
+            if (msg.Revision != 0) return false;
             _hasFinancedCargo = true;
             _financedEnabled = msg.Enabled;
             _financedInstanceIds = (int[])msg.InstanceIds.Clone();

@@ -1313,7 +1313,7 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(session.SessionId, queued.Key, DeliveryMethod.ReliableOrdered, queued.Value);
             }
 
-            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId);
+            ModCompat?.SendBaselineSidecars(_transport, session.SessionId, session.ModFeatures, session.Routing.BubbleId, session.PlayerId);
             if (ModApi != null)
             {
                 double joinElapsedHours = 0.0;

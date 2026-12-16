@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
         public bool CanSellCargo(PlayerRecord actor, ItemRecord cargo)
         {
             lock (_host.WalTx.SyncRoot)
-                return ItemAccessPolicyEngine.CanSellCargo(_host.Database, _host.Economy.OwnershipPolicy, actor, cargo);
+                return _host.Economy.CanSellCargo(actor, cargo);
         }
 
         /// <summary>

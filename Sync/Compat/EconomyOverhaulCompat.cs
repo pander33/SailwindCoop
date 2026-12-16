@@ -196,6 +196,7 @@ namespace SailwindCoop.Sync
                 cargo != null && cargo.IsStatic && typeof(IDictionary).IsAssignableFrom(cargo.FieldType) &&
                 loan != null && !loan.IsStatic && loan.FieldType == typeof(bool);
 
+            FinanceReady = ClassicP2PReady && InstallFinanceGuards(harmony);
             _offers = Field("Missions", "offerModifiers");
             _sources = Field("Missions", "sources");
             _offeredCounts = Field("Missions", "offered");   // 1.2.0
@@ -458,6 +459,12 @@ namespace SailwindCoop.Sync
             try
             {
                 int action = __args != null && __args.Length > 1 ? Convert.ToInt32(__args[1]) : -1;
+                if (action == TradeLoan && __args?.Length == 3 && __args[2] is int loanCount &&
+                    FinancedCargoSync.Instance?.CanOpen(loanCount) == false)
+                {
+                    Notify("Cargo finance is unavailable or the world has reached its loan limit.");
+                    return false;
+                }
                 if (ecoFollower && action == TradeLoan)
                 {
                     Notify(HostOnlyText);
@@ -483,7 +490,11 @@ namespace SailwindCoop.Sync
                                 return false;
                             }
                     }
-                    catch (Exception e) { Fault("trade finance check", e); }
+                    catch (Exception e)
+                    {
+                        Fault("trade finance check", e);
+                        if (FinancedCargoSync.Instance?.OwnerBound == true) return false;
+                    }
                 }
                 // A sale removes cargo. Track purchases on the leader too so new goods get an owner.
                 _tradeIds = null;

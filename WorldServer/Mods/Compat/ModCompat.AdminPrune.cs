@@ -95,6 +95,9 @@ namespace SailwindCoop.WorldServer
                 if (keepsakesChanged)
                     SaveKeepsakes();
 
+                if (_config.OwnerBoundFinancedCargo)
+                    removed += PruneLoanBook(itemSet);
+
                 if (_hasFinancedCargo && _financedInstanceIds != null && _financedInstanceIds.Length > 0)
                 {
                     var kept = new List<int>(_financedInstanceIds.Length);

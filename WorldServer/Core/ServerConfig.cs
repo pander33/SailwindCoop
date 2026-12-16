@@ -511,6 +511,7 @@ namespace SailwindCoop.WorldServer
         public bool AddSignalFlaresConsumablesToWorld;
         public bool AuthoritativeCargoTrade;
         public bool AllowCargoMarketReseed;
+        public bool OwnerBoundFinancedCargo;
 #if !THUNDERSTORE
         public bool ShareMods = true;
         public string ClientModsDirectory = "";
@@ -629,6 +630,7 @@ namespace SailwindCoop.WorldServer
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
             if (AuthoritativeCargoTrade) dict["AuthoritativeCargoTrade"] = true;
+            if (OwnerBoundFinancedCargo) dict["OwnerBoundFinancedCargo"] = true;
             if (AllowCargoMarketReseed) dict["AllowCargoMarketReseed"] = true;
 #if !THUNDERSTORE
             if (ShareMods != defaults.ShareMods) dict["ShareMods"] = ShareMods;
@@ -745,6 +747,7 @@ namespace SailwindCoop.WorldServer
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
             cfg.AuthoritativeCargoTrade = SimpleJson.GetBool(map, "AuthoritativeCargoTrade", false);
+            cfg.OwnerBoundFinancedCargo = SimpleJson.GetBool(map, "OwnerBoundFinancedCargo", false);
             cfg.AllowCargoMarketReseed = SimpleJson.GetBool(map, "AllowCargoMarketReseed", false);
 #if !THUNDERSTORE
             cfg.ShareMods = SimpleJson.GetBool(map, "ShareMods", cfg.ShareMods);

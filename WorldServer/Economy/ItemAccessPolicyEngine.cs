@@ -42,6 +42,10 @@ namespace SailwindCoop.WorldServer
         }
 
         public static bool CanSellCargo(WorldDatabase db, ItemOwnershipPolicy policy, PlayerRecord seller, ItemRecord item)
+            => CanSellCargo(db, policy, seller, item, null);
+
+        internal static bool CanSellCargo(WorldDatabase db, ItemOwnershipPolicy policy, PlayerRecord seller, ItemRecord item,
+            Func<uint, bool> collateralLocked)
         {
             if (db == null || seller == null || item == null) return false;
             var pending = new Queue<ItemRecord>();
@@ -50,7 +54,7 @@ namespace SailwindCoop.WorldServer
             while (pending.Count > 0)
             {
                 ItemRecord next = pending.Dequeue();
-                if (!seen.Add(next.ItemId) || next.MissionIndex >= 0 ||
+                if (!seen.Add(next.ItemId) || next.MissionIndex >= 0 || collateralLocked?.Invoke(next.ItemId) == true ||
                     (policy != ItemOwnershipPolicy.Open && !CanUse(seller, next)))
                     return false;
                 foreach (var contract in db.Contracts.Values)

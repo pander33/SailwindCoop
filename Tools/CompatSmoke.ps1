@@ -54,7 +54,7 @@ namespace SailwindCoop {
 }
 namespace SailwindCoop.Net {
  public enum Role { Host,Client } public enum LinkState { Connected,Disconnected }
- [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2,BetterTradeBook=4,VirtualCrewTrade=8 }
+ [Flags] public enum ModFeatures { None=0,EconomyOverhaul=1,SharedMarkets=2,BetterTradeBook=4,VirtualCrewTrade=8,DedicatedFinancedCargo124=16 }
  public class CoopNet {
  public class ClockStub { public long LocalTick=1000; public double LocalTimeMs=1000.0; public double OffsetMs; } public ClockStub Clock=new ClockStub();
  public Role Role; public LinkState State; public List<object> Sent=new List<object>();
@@ -75,7 +75,8 @@ namespace SailwindCoop.Net {
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
  public class EconomyStateMsg { public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
- public class FinancedCargoMsg { public bool Enabled; public int[] InstanceIds=new int[0]; }
+ public struct CargoLoanTerms { public int Id, Principal; public bool Valid=>Id>0 && Principal>0; }
+ public class FinancedCargoMsg { public const int Limit=1024; public bool Enabled; public int[] InstanceIds=new int[0]; public ulong Revision,WorldEpoch; public CargoLoanTerms[] Owned=new CargoLoanTerms[0], Closed=new CargoLoanTerms[0]; }
  public class OfficeStateMsg { public const int MaxBytes=65536; public byte[] Data; }
  public class ShopTakenMsg { public const int RespawnMs=120000; public int PrefabIndex,RemainingMs=RespawnMs; public Vector3 Pos; }
  public class BoatStateMsg { public ushort BoatIndex; public uint NetId; public long Tick; public Vector3 RealPos,RealVel; public Quaternion Rot; }
@@ -156,12 +157,22 @@ namespace SailwindCoop.Sync {
  public static bool Use(ShipItem item){bool result=true;return RefuseFinancedUse(item,ref result);}
  public static ShipItem Sale(ShipItem item){RefuseFinancedSale(ref item);return item;}
  public static bool MarketsOn=true, Present=true;
+ public static bool NativeLoansReady=true, FinanceReady=true;
+ public static CargoLoanTerms LocalTerms;
+ public static bool TryLoan(int id,out CargoLoanTerms terms){terms=LocalTerms;return terms.Id==id&&terms.Valid;}
  public static byte[] Office;
  public static byte[] ReadOffice()=>Office;
  public static void WriteOffice(byte[] data){Office=data;}
  public static int[] Loans=new int[0]; public static double[] Fx={1,2,3,4};
  public static bool LocalFinanced(ShipItem item)=>item.Save!=null && item.Save.instanceId==7;
- public sealed class LoanRecord { public bool loan; }
+ public sealed class LoanRecord { public bool loan; public int id; }
+ private static readonly FieldInfo _loanId = typeof(LoanRecord).GetField("id");
+ public static int NativeDebits;
+ public static void CollectTest(LoanRecord row){
+   if(!AllowLoanDebit(row))return;
+   NativeDebits++;
+   if(BeforeLoanClose(row,out int id)){row.loan=false;AfterLoanClose(row,id);}
+ }
  public static Dictionary<int,LoanRecord> TestCargo=new Dictionary<int,LoanRecord>();
  public static int MissionClears;
  private static void MirrorRecords(MissionEntry[] entries){if(entries.Length==0)MissionClears++;}
@@ -423,6 +434,35 @@ public static class CompatChecks {
        "the new finance snapshot includes both inherited and locally recorded loans");
  EconomyOverhaulCompat.Loans=new[]{99,100};finance.Tick(true);
  Check(!finance.Blocks(item),"native loan handling resumes once the inherited loan record is present");
+ net.HostModFeatures |= ModFeatures.DedicatedFinancedCargo124;
+ finance=new FinancedCargoSync(net);
+ net.Sent.Clear();
+ var local=new CargoLoanTerms{Id=99,Principal=10};
+ EconomyOverhaulCompat.LocalTerms=local;
+ EconomyOverhaulCompat.Loans=new[]{99};
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=1,WorldEpoch=1,InstanceIds=new[]{99}});
+ finance.Tick(true);
+ Check(finance.Blocks(item) && !finance.CanSettle(99) && net.Sent.Count==0,"a matching local row cannot spend foreign collateral");
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=2,WorldEpoch=1,InstanceIds=new[]{99},Owned=new[]{local}});
+ Check(finance.CanSettle(99) && !finance.Blocks(item),"exact native owner row can settle");
+ EconomyOverhaulCompat.LocalTerms.Principal++;
+ Check(!finance.CanSettle(99) && finance.Blocks(item),"terms mismatch stays blocked");
+ EconomyOverhaulCompat.LocalTerms=default;
+ EconomyOverhaulCompat.Loans=Array.Empty<int>();finance.Tick(true);
+ Check(net.Sent.Count==0 && finance.Blocks(item),"missing native row never implies settlement");
+ EconomyOverhaulCompat.LocalTerms=local;
+ var nativeRow=EconomyOverhaulCompat.TestCargo[99]=new EconomyOverhaulCompat.LoanRecord{id=99,loan=true};
+ EconomyOverhaulCompat.CollectTest(new EconomyOverhaulCompat.LoanRecord{id=99,loan=true});
+ Check(EconomyOverhaulCompat.NativeDebits==0,"refuse a stale object with the correct item ID");
+ EconomyOverhaulCompat.CollectTest(nativeRow);EconomyOverhaulCompat.CollectTest(nativeRow);
+ Check(EconomyOverhaulCompat.NativeDebits==1,"native settlement guard allows only one debit");
+ finance.Tick(true); finance.Tick(true);
+ Check(!finance.CanSettle(99) && ((FinancedCargoMsg)net.Sent.Single()).Closed.Single().Equals(local),"close once and block duplicate debit before ACK");
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=3,WorldEpoch=1});
+ finance.Receive(new FinancedCargoMsg{Enabled=true,Revision=2,WorldEpoch=1,InstanceIds=new[]{99},Owned=new[]{local}});
+ Check(!finance.CanSettle(99) && !finance.Blocks(item),"stale ACK cannot reintroduce a loan");
+ finance.Clear();
+ net.HostModFeatures &= ~ModFeatures.DedicatedFinancedCargo124;
  var shelfReplay=new ShelfPurchaseReplay();
  var shelfPos=new Vector3{x=12,y=2,z=20};
  shelfReplay.Record(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=45000},10f);
@@ -498,6 +538,10 @@ $guards = foreach ($signature in @('private static bool RefuseFinancedUnseal(', 
 $batch = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.Classic.cs') -Raw
 $guards += Get-ProductionMethod $batch 'internal static bool ClassicOrderMatches('
 $guards += Get-ProductionMethod $batch 'internal static float ClassicStockStep('
+$financeSource = Get-Content (Join-Path $repo 'Sync/Compat/EconomyOverhaulCompat.Finance.cs') -Raw
+foreach ($signature in @('private static bool AllowLoanDebit(', 'private static bool BeforeLoanClose(', 'private static void AfterLoanClose(')) {
+    $guards += Get-ProductionMethod $financeSource $signature
+}
 $guardSource = 'namespace SailwindCoop.Sync { internal static partial class EconomyOverhaulCompat {' + ($guards -join "`n") + '}}'
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'

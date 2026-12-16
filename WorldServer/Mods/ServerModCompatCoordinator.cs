@@ -1094,6 +1094,7 @@ namespace SailwindCoop.WorldServer
             LoadHooks();
             LoadBetterPorts();
             LoadFinancedCargo();
+            LoadLoanBook();
             LoadOfficeState();
             LoadMarket();
             LoadSailDamage();

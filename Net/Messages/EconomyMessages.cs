@@ -777,17 +777,70 @@ namespace SailwindCoop.Net
         }
     }
 
+    // EO loan terms, not wallet instructions. Only the authenticated origin sees
+    // its own terms. Others receive the public list of locked cargo IDs.
+    public struct CargoLoanTerms : System.IEquatable<CargoLoanTerms>
+    {
+        public int Id, Principal, Interest, Region, Port;
+        public double Reservation;
+        public bool Gold;
+
+        public bool Valid => Id > 0 && Principal > 0 && Interest >= 0 &&
+            Principal <= int.MaxValue - Interest && Region >= 0 && Port >= 0 &&
+            Reservation > 0 && !double.IsInfinity(Reservation);
+
+        public bool Equals(CargoLoanTerms t) => Id == t.Id && Principal == t.Principal &&
+            Interest == t.Interest && Region == t.Region && Port == t.Port &&
+            Reservation == t.Reservation && Gold == t.Gold;
+
+        internal void Write(NetDataWriter w)
+        {
+            w.Put(Id); w.Put(Principal); w.Put(Interest); w.Put(Region);
+            w.Put(Port); w.Put(Reservation); w.Put(Gold);
+        }
+
+        internal static CargoLoanTerms Read(NetDataReader r) => new CargoLoanTerms
+        {
+            Id = r.GetInt(), Principal = r.GetInt(), Interest = r.GetInt(), Region = r.GetInt(),
+            Port = r.GetInt(), Reservation = r.GetDouble(), Gold = r.GetBool()
+        };
+    }
+
     public sealed class FinancedCargoMsg : INetMessage
     {
         public bool Enabled;
         public int[] InstanceIds = new int[0];
+        public const int Limit = 1024;
+        public ulong WorldEpoch, Revision; // 0 = original ID-only wire shape
+        public CargoLoanTerms[] Owned = System.Array.Empty<CargoLoanTerms>();
+        public CargoLoanTerms[] Closed = System.Array.Empty<CargoLoanTerms>();
         public MsgType Type => MsgType.FinancedCargo;
         public void Serialize(NetDataWriter w)
         {
             w.Put(Enabled);
             w.Put(InstanceIds.Length);
             foreach (int id in InstanceIds) w.Put(id);
+            if (Revision == 0) return;
+            w.Put((byte)1); w.Put(WorldEpoch); w.Put(Revision);
+            w.Put((ushort)Owned.Length);
+            foreach (var t in Owned) t.Write(w);
+            w.Put((ushort)Closed.Length);
+            foreach (var t in Closed) t.Write(w);
         }
+
+        private static CargoLoanTerms[] ReadTerms(NetDataReader r)
+        {
+            int n = r.GetUShort();
+            if (n > Limit || n > r.AvailableBytes / 29) throw new System.FormatException("Invalid loan count");
+            var rows = new CargoLoanTerms[n];
+            for (int i = 0; i < n; i++)
+            {
+                rows[i] = CargoLoanTerms.Read(r);
+                if (!rows[i].Valid) throw new System.FormatException("Invalid cargo loan");
+            }
+            return rows;
+        }
+
         public void Deserialize(NetDataReader r)
         {
             Enabled = r.GetBool();
@@ -795,6 +848,10 @@ namespace SailwindCoop.Net
             if (count < 0 || count > r.AvailableBytes / sizeof(int)) throw new System.FormatException("financed cargo count " + count);
             InstanceIds = new int[count];
             for (int i = 0; i < count; i++) InstanceIds[i] = r.GetInt();
+            if (r.AvailableBytes == 0) return;
+            if (count > Limit || r.GetByte() != 1 || (WorldEpoch = r.GetULong()) == 0 || (Revision = r.GetULong()) == 0)
+                throw new System.FormatException("Invalid cargo loan revision");
+            Owned = ReadTerms(r); Closed = ReadTerms(r);
         }
     }
 

@@ -13,9 +13,12 @@ namespace SailwindCoop.WorldServer
     public sealed partial class ServerModCompatCoordinator
     {
         public IReadOnlyList<ModCompatBaselineItem> BuildBaselineMessages(ModFeatures peerFeatures = ~ModFeatures.None, uint bubbleId = 0u)
+            => BuildBaselineMessages(peerFeatures, Guid.Empty, bubbleId);
+
+        internal IReadOnlyList<ModCompatBaselineItem> BuildBaselineMessages(ModFeatures peerFeatures, Guid playerId, uint bubbleId = 0u)
         {
             var list = new List<ModCompatBaselineItem>();
-            AppendGlobalBaselineMessages(list, peerFeatures);
+            AppendGlobalBaselineMessages(list, peerFeatures, playerId);
             AppendRegisteredModulesGlobalBaseline(list, peerFeatures);
             AppendBubbleScopedBaselineMessages(list, peerFeatures, bubbleId);
             AppendRegisteredModulesBubbleBaseline(list, peerFeatures, bubbleId);
@@ -30,7 +33,7 @@ namespace SailwindCoop.WorldServer
             return list;
         }
 
-        private void AppendGlobalBaselineMessages(List<ModCompatBaselineItem> list, ModFeatures peerFeatures)
+        private void AppendGlobalBaselineMessages(List<ModCompatBaselineItem> list, ModFeatures peerFeatures, Guid playerId)
         {
             if ((peerFeatures & ModFeatures.BoatColors) != 0 && _boatColors.Count > 0)
             {
@@ -185,7 +188,9 @@ namespace SailwindCoop.WorldServer
 
             if ((peerFeatures & ModFeatures.EconomyOverhaul) != 0)
             {
-                if (_hasFinancedCargo)
+                if (_config.OwnerBoundFinancedCargo && (peerFeatures & LoanFeatures) == LoanFeatures)
+                    AddBaseline(list, LoanView(playerId));
+                else if (_hasFinancedCargo)
                 {
                     AddBaseline(list, new FinancedCargoMsg
                     {
@@ -320,9 +325,13 @@ namespace SailwindCoop.WorldServer
             uint sessionId,
             ModFeatures peerFeatures = ~ModFeatures.None,
             uint bubbleId = 0u)
+            => SendBaselineSidecars(transport, sessionId, peerFeatures, bubbleId, Guid.Empty);
+
+        internal int SendBaselineSidecars(IWorldServerTransport transport, uint sessionId,
+            ModFeatures peerFeatures, uint bubbleId, Guid playerId)
         {
             if (transport == null || sessionId == 0u) return 0;
-            return SendItems(transport, sessionId, BuildBaselineMessages(peerFeatures, bubbleId));
+            return SendItems(transport, sessionId, BuildBaselineMessages(peerFeatures, playerId, bubbleId));
         }
 
         /// <summary>
