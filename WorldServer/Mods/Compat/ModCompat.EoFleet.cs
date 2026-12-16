@@ -68,7 +68,7 @@ namespace SailwindCoop.WorldServer
             return false; // Standalone fleet offers must never become durable without their market checkpoint.
         }
 
-        private bool TryPreparePairedFleet(EoTraderFleetMsg msg, ModCompatSenderContext sender, out double clock)
+        private bool TryPreparePairedFleet(EoTraderFleetMsg msg, EoMarketContinuation continuation, ModCompatSenderContext sender, out double clock)
         {
             clock = 0;
             if (msg == null || !EoLogicalFleetEnabled || !SupportsEoFleet(sender) ||
@@ -80,7 +80,7 @@ namespace SailwindCoop.WorldServer
             try { snapshot = EoTraderFleetState.Decode(msg.Data); }
             catch (Exception ex) when (ex is System.IO.IOException || ex is System.IO.InvalidDataException || ex is ArgumentException || ex is FormatException)
             { return false; }
-            if (snapshot.TrafficTime < _eoFleetClock || (_eoFleet != null && snapshot.Boats.Length == 0 && EoTraderFleetState.Decode(_eoFleet).Boats.Length != 0)) return false;
+            if (!snapshot.Covers(continuation) || snapshot.TrafficTime < _eoFleetClock || (_eoFleet != null && snapshot.Boats.Length == 0 && EoTraderFleetState.Decode(_eoFleet).Boats.Length != 0)) return false;
             clock = snapshot.TrafficTime;
             return true;
         }

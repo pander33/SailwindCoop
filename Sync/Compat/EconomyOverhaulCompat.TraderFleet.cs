@@ -25,8 +25,36 @@ namespace SailwindCoop.Sync
             internal static EoTraderFleetMsg Seed, LatestClassic;
             internal static EoTraderFleetState View;
             internal static object AppliedSeedTo, AppliedViewTo;
-            internal static bool ViewPending, WasAuthority;
+            internal static bool ViewPending;
             internal static float NextPublish, NextQuery;
+
+            internal static FieldInfo PlayerBook, Indexed, Reclassed;
+            internal static FieldInfo[] PortHistory, Entry, Departure;
+            internal static ConstructorInfo NewEntry, NewEntryList, NewDeparture;
+
+            private static bool BindHistory(Type reportList)
+            {
+                var entry = T("BookEntry"); var departure = T("DepartureState");
+                var market = T("MarketState");
+                if (entry == null || departure == null || market == null || _worldMarkets == null || _marketData == null) return false;
+                var entryList = typeof(List<>).MakeGenericType(entry);
+                PlayerBook = Field("SaveState", "playerBook");
+                Indexed = Field("TradeBook", "indexed"); Reclassed = Field("TradeBook", "reclassed");
+                PortHistory = Shape(market, F("reports", reportList), F("incoming", reportList), F("book", entryList),
+                    F("bookIncoming", entryList), F("released", typeof(List<int>)), F("lastDeparture", departure),
+                    F("reportIds", typeof(int[])), F("incomingIds", typeof(int[])));
+                Entry = Shape(entry, F("snapshot", typeof(int)), F("port", typeof(int)), F("boat", typeof(int)),
+                    F("home", typeof(int)), F("group", typeof(string)), F("seen", typeof(double)));
+                Departure = Shape(departure, F("boat", typeof(int)), F("origin", typeof(int)), F("destination", typeof(int)),
+                    F("group", typeof(string)), F("departure", typeof(double)), F("arrival", typeof(double)),
+                    F("calendarHour", typeof(double)), F("goods", typeof(int[])));
+                NewEntry = entry.GetConstructor(Type.EmptyTypes);
+                NewEntryList = entryList.GetConstructor(Type.EmptyTypes);
+                NewDeparture = departure.GetConstructor(Type.EmptyTypes);
+                return Indexed?.IsStatic == true && Reclassed?.IsStatic == true && PlayerBook?.FieldType == typeof(List<int>) &&
+                    PortHistory != null && Entry != null && Departure != null && NewEntry != null &&
+                    NewEntryList != null && NewDeparture != null;
+            }
 
             internal static bool Bind()
             {
@@ -55,7 +83,7 @@ namespace SailwindCoop.Sync
                     F("buy", typeof(int[])), F("sell", typeof(int[])), F("surplus", typeof(float)), F("deficit", typeof(float)));
                 Book = Shape(book, F("id", typeof(int)), F("port", typeof(int)), F("day", typeof(int)), F("seen", typeof(double)),
                     F("buy", typeof(int[])), F("sell", typeof(int[])));
-                if (Boat == null || Report == null || Book == null) return false;
+                if (Boat == null || Report == null || Book == null || !BindHistory(reportList)) return false;
                 Id = Boat[0];
                 NewBoat = boat.GetConstructor(Type.EmptyTypes); NewReport = report.GetConstructor(Type.EmptyTypes);
                 NewBook = book.GetConstructor(Type.EmptyTypes); NewBoatList = Fleet.FieldType.GetConstructor(Type.EmptyTypes);
@@ -104,15 +132,15 @@ namespace SailwindCoop.Sync
                 var result = new EoTraderFleetState
                 {
                     TrafficTime = (double)Traffic.GetValue(world), NextBook = (int)NextBook.GetValue(world),
-                    Boats = new EoTraderFleetState.Boat[nativeFleet.Count], Books = new EoTraderFleetState.Book[nativeBooks.Count]
+                    Boats = new EoTraderFleetState.Boat[nativeFleet.Count]
                 };
                 var table = new List<EoTraderFleetState.Report>();
                 var index = new Dictionary<object, int>();
-                for (int i = 0; i < nativeFleet.Count; i++)
+                var references = new HashSet<int>();
+                int[] CaptureReports(object list)
                 {
-                    var row = nativeFleet[i];
                     var reports = new List<int>();
-                    if (Boat[13].GetValue(row) is IList from)
+                    if (list is IList from)
                         foreach (var report in from)
                         {
                             if (report == null) continue;
@@ -132,6 +160,52 @@ namespace SailwindCoop.Sync
                             }
                             reports.Add(key);
                         }
+                    return reports.ToArray();
+                }
+                EoTraderFleetState.Entry[] CaptureEntries(object list)
+                {
+                    var entries = new List<EoTraderFleetState.Entry>();
+                    if (list is IList from)
+                        foreach (var e in from)
+                        {
+                            var snapshot = Get<int>(Entry, e, 0);
+                            references.Add(snapshot);
+                            entries.Add(new EoTraderFleetState.Entry
+                            {
+                                Snapshot = snapshot, Port = Get<int>(Entry, e, 1), BoatId = Get<int>(Entry, e, 2),
+                                Home = Get<int>(Entry, e, 3), Group = Get<string>(Entry, e, 4), Seen = Get<double>(Entry, e, 5)
+                            });
+                        }
+                    return entries.ToArray();
+                }
+                var history = new List<EoTraderFleetState.PortHistory>();
+                foreach (DictionaryEntry item in (IDictionary)_worldMarkets.GetValue(null))
+                {
+                    var market = item.Value;
+                    var port = new EoTraderFleetState.PortHistory
+                    {
+                        Port = (int)item.Key, Reports = CaptureReports(PortHistory[0].GetValue(market)),
+                        Incoming = CaptureReports(PortHistory[1].GetValue(market)),
+                        Book = CaptureEntries(PortHistory[2].GetValue(market)),
+                        BookIncoming = CaptureEntries(PortHistory[3].GetValue(market)),
+                        Released = IntList(PortHistory[4].GetValue(market))
+                    };
+                    if (port.Released != null) references.UnionWith(port.Released);
+                    var d = PortHistory[5].GetValue(market);
+                    if (d != null)
+                        port.Last = new EoTraderFleetState.Departure
+                        {
+                            BoatId = Get<int>(Departure, d, 0), Origin = Get<int>(Departure, d, 1),
+                            Destination = Get<int>(Departure, d, 2), Group = Get<string>(Departure, d, 3),
+                            DepartureTime = Get<double>(Departure, d, 4), Arrival = Get<double>(Departure, d, 5),
+                            CalendarHour = Get<double>(Departure, d, 6), Goods = Copy(Get<int[]>(Departure, d, 7))
+                        };
+                    history.Add(port);
+                }
+                result.Ports = history.ToArray();
+                for (int i = 0; i < nativeFleet.Count; i++)
+                {
+                    var row = nativeFleet[i];
                     result.Boats[i] = new EoTraderFleetState.Boat
                     {
                         Id = Get<int>(Boat, row, 0), Home = Get<int>(Boat, row, 1), Origin = Get<int>(Boat, row, 2),
@@ -139,20 +213,28 @@ namespace SailwindCoop.Sync
                         Weight = Get<int>(Boat, row, 6), Speed = Get<float>(Boat, row, 7), Wait = Get<float>(Boat, row, 8),
                         Remaining = Get<double>(Boat, row, 9), Trip = Get<double>(Boat, row, 10),
                         Network = Copy(Get<int[]>(Boat, row, 11)), Goods = Copy(Get<int[]>(Boat, row, 12)),
-                        Reports = reports.ToArray(), Books = IntList(Boat[14].GetValue(row)), Known = IntList(Boat[15].GetValue(row)),
+                        Reports = CaptureReports(Boat[13].GetValue(row)), Books = IntList(Boat[14].GetValue(row)), Known = IntList(Boat[15].GetValue(row)),
                         Lane = Get<int>(Boat, row, 16)
                     };
                 }
                 result.Reports = table.ToArray();
+                foreach (var boat in result.Boats)
+                    if (boat.Books != null) references.UnionWith(boat.Books);
+                // The native snapshot table also holds the local player's private observations.
+                // Export only IDs reachable from the shared route and port graph.
+                var publicBooks = new List<EoTraderFleetState.Book>();
                 for (int i = 0; i < nativeBooks.Count; i++)
                 {
                     var row = nativeBooks[i];
-                    result.Books[i] = new EoTraderFleetState.Book
+                    int id = Get<int>(Book, row, 0);
+                    if (!references.Contains(id)) continue;
+                    publicBooks.Add(new EoTraderFleetState.Book
                     {
-                        Id = Get<int>(Book, row, 0), Port = Get<int>(Book, row, 1), Day = Get<int>(Book, row, 2),
+                        Id = id, Port = Get<int>(Book, row, 1), Day = Get<int>(Book, row, 2),
                         Seen = Get<double>(Book, row, 3), Buy = Copy(Get<int[]>(Book, row, 4)), Sell = Copy(Get<int[]>(Book, row, 5))
-                    };
+                    });
                 }
+                result.Books = publicBooks.ToArray();
                 return result;
             }
 
@@ -207,6 +289,70 @@ namespace SailwindCoop.Sync
                         sameMembership = false;
                 }
 
+                IList NativeReports(int[] indices)
+                {
+                    if (indices == null) return null;
+                    var list = (IList)NewReportList.Invoke(null);
+                    foreach (int i in indices) list.Add(reports[i]);
+                    return list;
+                }
+                IList NativeEntries(EoTraderFleetState.Entry[] entries)
+                {
+                    var list = (IList)NewEntryList.Invoke(null);
+                    foreach (var e in entries)
+                    {
+                        var entry = NewEntry.Invoke(null);
+                        Put(Entry, entry, e.Snapshot, e.Port, e.BoatId, e.Home, e.Group, e.Seen);
+                        list.Add(entry);
+                    }
+                    return list;
+                }
+                var history = new List<KeyValuePair<object, object[]>>();
+                foreach (var port in incoming.Ports)
+                {
+                    var state = _marketData.Invoke(null, new object[] { port.Port });
+                    if (state == null) throw new InvalidOperationException("Native trader port is not available.");
+                    object last = null;
+                    var d = port.Last;
+                    if (d != null)
+                    {
+                        last = NewDeparture.Invoke(null);
+                        Put(Departure, last, d.BoatId, d.Origin, d.Destination, d.Group,
+                            d.DepartureTime, d.Arrival, d.CalendarHour, Copy(d.Goods));
+                    }
+                    history.Add(new KeyValuePair<object, object[]>(state, new object[] {
+                        NativeReports(port.Reports), NativeReports(port.Incoming),
+                        NativeEntries(port.Book), NativeEntries(port.BookIncoming),
+                        port.Released == null ? null : new List<int>(port.Released), last, null, null }));
+                }
+                // EO keeps local discoveries and public port/boat reports in one indexed table.
+                // Preserve local rows even if the writer used the same ID for another observation.
+                int next = incoming.NextBook;
+                List<int> personal = null;
+                if (PlayerBook.GetValue(world) is List<int> local && local.Count != 0)
+                {
+                    var used = new HashSet<int>();
+                    foreach (var row in incoming.Books) used.Add(row.Id);
+                    var remap = new Dictionary<int, int>();
+                    var localIds = new HashSet<int>(local);
+                    foreach (int id in local) next = Math.Max(next, id);
+                    if (Books.GetValue(world) is IList previous)
+                        foreach (var row in previous)
+                        {
+                            int id = Get<int>(Book, row, 0);
+                            if (!localIds.Contains(id) || remap.ContainsKey(id)) continue;
+                            int reserved = used.Contains(id) ? checked(++next) : id;
+                            var copy = NewBook.Invoke(null);
+                            Put(Book, copy, reserved, Get<int>(Book, row, 1), Get<int>(Book, row, 2),
+                                Get<double>(Book, row, 3), Copy(Get<int[]>(Book, row, 4)), Copy(Get<int[]>(Book, row, 5)));
+                            remap.Add(id, reserved);
+                            books.Add(copy);
+                        }
+                    personal = new List<int>(local.Count);
+                    foreach (int id in local)
+                        if (remap.TryGetValue(id, out int replacement)) personal.Add(replacement);
+                }
+
                 for (int i = 0; i < incoming.Boats.Length; i++)
                 {
                     var row = incoming.Boats[i];
@@ -233,8 +379,12 @@ namespace SailwindCoop.Sync
                 }
                 if (!sameMembership) Fleet.SetValue(world, newFleet);
                 Traffic.SetValue(world, incoming.TrafficTime);
-                NextBook.SetValue(world, incoming.NextBook);
+                foreach (var pair in history) Put(PortHistory, pair.Key, pair.Value);
+                NextBook.SetValue(world, next);
                 Books.SetValue(world, books);
+                if (personal != null) PlayerBook.SetValue(world, personal);
+                Indexed.SetValue(null, null);
+                Reclassed.SetValue(null, null);
                 if (!sameMembership) TraderView.NextScan.SetValue(null, 0f);
             }
         }
@@ -273,6 +423,8 @@ namespace SailwindCoop.Sync
         {
             if (!TraderFleetReady) return true;
             var net = CoopBehaviour.Instance?.Net;
+            if (SessionGateway.IsDedicatedCatchingUp &&
+                SessionGateway.HasRemoteModFeature(net, EoTraderFleetMsg.Feature | ModFeatures.EoMarketContinuation124)) return false;
             if (!SessionGateway.IsGameplayConnected(net)) return true;
             if (LogicalDedicated(net))
             {
@@ -333,6 +485,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (msg.Stage != EoTraderFleetMsg.Phase.View || SessionGateway.IsP2PHost(net) ||
+                    (LogicalFleet.Viewer != System.Guid.Empty && msg.Lease != LogicalFleet.Viewer) ||
                     (msg.Lease == LogicalFleet.Viewer && msg.Sequence <= LogicalFleet.Viewed)) return;
                 var snapshot = EoTraderFleetState.Decode(msg.Data);
                 LogicalFleet.View = snapshot;
@@ -350,13 +503,6 @@ namespace SailwindCoop.Sync
             {
                 bool dedicated = LogicalDedicated(net);
                 bool authority = dedicated && SessionGateway.IsEconomyAuthority(net);
-                if (!authority && LogicalFleet.WasAuthority)
-                {
-                    LogicalFleet.Writer = System.Guid.Empty;
-                    LogicalFleet.AppliedSeedTo = null;
-                    LogicalFleet.Seed = null;
-                }
-                LogicalFleet.WasAuthority = authority;
                 if (dedicated && Time.unscaledTime >= LogicalFleet.NextQuery &&
                     (authority ? LogicalFleet.Writer == System.Guid.Empty : LogicalFleet.View == null))
                 {
@@ -422,6 +568,15 @@ namespace SailwindCoop.Sync
         private static bool FleetOwnsTraderVisuals(CoopNet net) => TraderFleetReady &&
             LogicalFleet.AppliedViewTo != null && !SessionGateway.IsEconomyAuthority(net);
 
+        // Handle demotion in receive order, including a loss and re-grant in one Unity frame.
+        internal static void RevokeTraderFleetGrant()
+        {
+            LogicalFleet.Writer = System.Guid.Empty;
+            LogicalFleet.AppliedSeedTo = null;
+            LogicalFleet.Seed = null;
+            LogicalFleet.NextQuery = 0;
+        }
+
         private static void ClearTraderFleet()
         {
             LogicalFleet.Seed = LogicalFleet.LatestClassic = null;
@@ -429,7 +584,7 @@ namespace SailwindCoop.Sync
             LogicalFleet.Writer = LogicalFleet.Viewer = LogicalFleet.Classic = System.Guid.Empty;
             LogicalFleet.Published = LogicalFleet.Viewed = 0;
             LogicalFleet.AppliedSeedTo = LogicalFleet.AppliedViewTo = null;
-            LogicalFleet.ViewPending = LogicalFleet.WasAuthority = false;
+            LogicalFleet.ViewPending = false;
             LogicalFleet.NextPublish = LogicalFleet.NextQuery = 0;
         }
     }

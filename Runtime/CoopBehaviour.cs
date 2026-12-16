@@ -569,6 +569,7 @@ namespace SailwindCoop.Runtime
             Dedicated.OnCrewRosterUpdated += _ => Voice?.OnRosterChanged();
             Dedicated.OnEconomyAuthorityChanged += isAuthority =>
             {
+                if (!isAuthority) EconomyOverhaulCompat.RevokeTraderFleetGrant();
                 Markets?.OnEconomyAuthorityChanged(isAuthority);
                 FinancedCargo?.OnEconomyAuthorityChanged(isAuthority);
                 Offices?.OnEconomyAuthorityChanged(isAuthority);

@@ -73,6 +73,12 @@ internal static partial class Program
                 TrafficTime = traffic, NextBook = 3,
                 Books = new[] { new EoTraderFleetState.Book { Id = 2, Port = 0, Day = 19, Seen = 1, Buy = new[] { 4 }, Sell = new[] { 5 } } },
                 Reports = new[] { new EoTraderFleetState.Report { Port = 0, Day = 20, Supply = new[] { 2.5f } } },
+                Ports = new[] { new EoTraderFleetState.PortHistory
+                {
+                    Port = 0, Incoming = new[] { 0 }, Released = new[] { 2 },
+                    Book = new[] { new EoTraderFleetState.Entry { Snapshot = 2, Seen = 1, Group = "fixture" } },
+                    Last = new EoTraderFleetState.Departure { BoatId = 4, Destination = 1, Goods = new[] { 1, 0 } }
+                } },
                 Boats = new[] { new EoTraderFleetState.Boat
                 {
                     Id = 4, Home = 0, Origin = 0, Destination = 1, Lane = 2, Group = "fixture",
@@ -97,6 +103,9 @@ internal static partial class Program
                 !host.ModCompat.HandleModMessage(Make(0, 20, 101, 100), old, transport, peers) &&
                 !host.ModCompat.HandleModMessage(offer, next, transport, peers),
                 "standalone routes, unpaired stock and wrong writer rejected");
+            var detached = Pair(oldLease, 1, 0, 13);
+            detached.NativeContinuation.Clocks[0].Port = 5;
+            Assert(!host.ModCompat.HandleModMessage(detached, old, transport, peers), "port history cannot detach from native clocks");
             var broken = Pair(oldLease, 1, 0, 14);
             broken.NativeFleet.Data = new byte[] { 1, 2, 3 };
             Assert(!host.ModCompat.HandleModMessage(broken, old, transport, peers) && !host.ModCompat.HasPairedFleet,
@@ -122,6 +131,8 @@ internal static partial class Program
             var boat = restored.Boats.Single();
             Assert(grant.Lease != oldLease && restored.TrafficTime == 12.5 && boat.Remaining == 87.5 &&
                 restored.Reports[boat.Reports.Single()].Supply[0] == 2.5f && boat.Books[0] == restored.Books[0].Id &&
+                restored.Ports.Single().Incoming.Single() == boat.Reports.Single() &&
+                restored.Ports.Single().Last.BoatId == boat.Id && restored.Ports[0].Book[0].Snapshot == boat.Books[0] &&
                 Read(host, native).MarketRevision == 1 && Read(host, native).Ports[0].Supply[1] == 12.5f,
                 "restart restores clock/route/book/report with market and rotates the lease");
             var baseline = host.ModCompat.BuildBaselineMessages(native).Select(x => x.Message).OfType<EoTraderFleetMsg>().Single();

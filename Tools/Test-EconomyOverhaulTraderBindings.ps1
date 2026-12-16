@@ -41,7 +41,15 @@ try {
     CheckField (TypeOf 'SaveState') 'fleet' 'List`1'
     CheckField (TypeOf 'SaveState') 'bookSnapshots' 'List`1'
     CheckField (TypeOf 'SaveState') 'bookNextId' 'Int32'
-    foreach ($row in @('BoatState','ReportState','BookSnapshot')) {
+    CheckField (TypeOf 'SaveState') 'playerBook' 'List`1'
+    CheckField (TypeOf 'TradeBook') 'indexed' 'SaveState'
+    CheckField (TypeOf 'TradeBook') 'reclassed' 'SaveState'
+    foreach ($field in @('reports','incoming','book','bookIncoming','released')) {
+        CheckField (TypeOf 'MarketState') $field 'List`1'
+    }
+    CheckField (TypeOf 'MarketState') 'lastDeparture' 'DepartureState'
+    CheckField (TypeOf 'BookEntry') 'snapshot' 'Int32'
+    foreach ($row in @('BoatState','ReportState','BookSnapshot','BookEntry','DepartureState')) {
         $native = TypeOf $row
         if (!($native.Methods | Where-Object { $_.IsPublic -and $_.IsConstructor -and !$_.IsStatic -and $_.Parameters.Count -eq 0 })) {
             throw "Missing native constructor: $row"

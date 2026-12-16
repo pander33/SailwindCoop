@@ -134,7 +134,7 @@ namespace SailwindCoop.WorldServer
             double fleetClock = 0;
             // Do not advance demand/FX without the same observation's routes (or vice versa).
             if (_eoFleetInvalid || (msg.NativeFleet != null
-                ? continuation == null || !TryPreparePairedFleet(msg.NativeFleet, sender, out fleetClock)
+                ? continuation == null || !TryPreparePairedFleet(msg.NativeFleet, continuation, sender, out fleetClock)
                 : HasPairedFleet || !msg.VanillaStock && SupportsEoFleet(sender))) return false;
             if (continuation != null &&
                 ((sender.ModFeatures & ModFeatures.EoMarketContinuation124) == 0 || !continuation.IsValid(msg) ||
@@ -598,13 +598,18 @@ namespace SailwindCoop.WorldServer
                         int size = ReadBoundedCount(r, EoTraderFleetMsg.MaxPayload);
                         fleet = r.ReadBytes(size);
                         if (fleet.Length != size) return;
-                        clock = EoTraderFleetState.Decode(fleet).TrafficTime;
                     }
                     else if (marker != EoMarketContinuation.Marker) return;
                     int length = ReadBoundedCount(r, 64 * 1024);
                     if (r.BaseStream.Length - r.BaseStream.Position != length) return;
                     native = EoMarketContinuation.Read(new NetDataReader(r.ReadBytes(length)));
                     if (!native.IsValid(msg)) return;
+                    if (fleet != null)
+                    {
+                        var routes = EoTraderFleetState.Decode(fleet);
+                        if (!routes.Covers(native)) return;
+                        clock = routes.TrafficTime;
+                    }
                 }
                 if (r.BaseStream.Position != r.BaseStream.Length) return;
                 _hasMarket = true;

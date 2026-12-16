@@ -53,7 +53,7 @@ namespace SailwindCoop.Net
     // references. Never reflects or serializes player treasury, rental or saved credentials.
     internal sealed class EoTraderFleetState
     {
-        internal const int Version = 1, MaxBoats = 1024, MaxReports = 4096, MaxBooks = 4096;
+        internal const int Version = 2, MaxBoats = 1024, MaxReports = 4096, MaxBooks = 4096;
         private const int MaxDecoded = 2097152, MaxVector = 256, MaxGroup = 96;
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
 
@@ -80,11 +80,42 @@ namespace SailwindCoop.Net
             internal int[] Buy, Sell;
         }
 
+        internal sealed class PortHistory
+        {
+            internal int Port;
+            internal int[] Reports, Incoming, Released;
+            internal Entry[] Book, BookIncoming;
+            internal Departure Last;
+        }
+        internal sealed class Entry
+        {
+            internal int Snapshot, Port, BoatId, Home;
+            internal string Group;
+            internal double Seen;
+        }
+        internal sealed class Departure
+        {
+            internal int BoatId, Origin, Destination;
+            internal string Group;
+            internal double DepartureTime, Arrival, CalendarHour;
+            internal int[] Goods;
+        }
+        internal PortHistory[] Ports = Array.Empty<PortHistory>();
+
         internal double TrafficTime;
         internal int NextBook;
         internal Boat[] Boats = Array.Empty<Boat>();
         internal Report[] Reports = Array.Empty<Report>();
         internal Book[] Books = Array.Empty<Book>();
+
+        internal bool Covers(EoMarketContinuation continuation)
+        {
+            if (continuation?.Clocks == null || Ports.Length != continuation.Clocks.Length) return false;
+            var ports = new HashSet<int>();
+            foreach (var port in Ports) ports.Add(port.Port);
+            foreach (var row in continuation.Clocks) if (!ports.Remove(row.Port)) return false;
+            return ports.Count == 0;
+        }
 
         internal byte[] Encode()
         {
@@ -176,6 +207,55 @@ namespace SailwindCoop.Net
                 boat.Known = io.Ints(boat.Known);
                 boat.Reports = io.Ints(boat.Reports, 0, Reports.Length - 1) ?? Array.Empty<int>();
             }
+            var bookIds = new HashSet<int>();
+            foreach (var book in Books)
+                if (book.Id > NextBook || !bookIds.Add(book.Id)) throw Invalid("book sequence");
+            void CheckBook(int id)
+            {
+                if (!bookIds.Contains(id)) throw Invalid("unresolved book");
+            }
+            foreach (var boat in Boats)
+                if (boat.Books != null) foreach (int id in boat.Books) CheckBook(id);
+            Entry[] Entries(Entry[] rows)
+            {
+                int n = io.Count(rows, MaxVector);
+                if (io.Reading) rows = new Entry[n];
+                for (int j = 0; j < n; j++)
+                {
+                    var e = rows[j] ?? (io.Reading ? rows[j] = new Entry() : throw Invalid("missing book entry"));
+                    e.Snapshot = io.Int(e.Snapshot);
+                    CheckBook(e.Snapshot);
+                    e.Port = io.Int(e.Port, -1, 4095); e.BoatId = io.Int(e.BoatId); e.Home = io.Int(e.Home, -1, 4095);
+                    e.Group = io.OptionalGroup(e.Group);
+                    e.Seen = io.Double(e.Seen, -1e15, 1e15);
+                }
+                return rows ?? Array.Empty<Entry>();
+            }
+
+            count = io.Count(Ports, EconomyStateMsg.MaxPorts);
+            if (io.Reading) Ports = new PortHistory[count];
+            ids.Clear();
+            for (int i = 0; i < count; i++)
+            {
+                var history = Ports[i] ?? (io.Reading ? Ports[i] = new PortHistory() : throw Invalid("missing port history"));
+                history.Port = io.Int(history.Port, 0, 4095);
+                if (!ids.Add(history.Port)) throw Invalid("duplicate port history");
+                history.Reports = io.Ints(history.Reports, 0, Reports.Length - 1);
+                history.Incoming = io.Ints(history.Incoming, 0, Reports.Length - 1);
+                history.Released = io.Ints(history.Released);
+                if (history.Released != null) foreach (int id in history.Released) CheckBook(id);
+                history.Book = Entries(history.Book);
+                history.BookIncoming = Entries(history.BookIncoming);
+                if (io.Byte(history.Last == null ? (byte)0 : (byte)1, 1) == 0) continue;
+                var d = history.Last ?? (history.Last = new Departure());
+                d.BoatId = io.Int(d.BoatId); d.Origin = io.Int(d.Origin, -1, 4095);
+                d.Destination = io.Int(d.Destination, -1, 4095);
+                d.Group = io.OptionalGroup(d.Group);
+                d.DepartureTime = io.Double(d.DepartureTime, -1e15, 1e15);
+                d.Arrival = io.Double(d.Arrival, -1e15, 1e15);
+                d.CalendarHour = io.Double(d.CalendarHour, -1e15, 1e15);
+                d.Goods = io.Ints(d.Goods);
+            }
         }
 
         private static InvalidDataException Invalid(string name) =>
@@ -246,6 +326,8 @@ namespace SailwindCoop.Net
                 if (!Reading) _w.Write((ushort)n);
                 return n == ushort.MaxValue ? -1 : n;
             }
+            internal string OptionalGroup(string value) =>
+                Byte(string.IsNullOrEmpty(value) ? (byte)0 : (byte)1, 1) == 0 ? null : Group(value);
             internal string Group(string value)
             {
                 if (!Reading && string.IsNullOrEmpty(value)) throw Invalid("group");

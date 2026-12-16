@@ -77,7 +77,7 @@ namespace SailwindCoop.Net {
  public class MarketQuotesMsg { public ulong MarketRevision; public short Port; public byte CurrencyIndex; public int[] Buy,Sell; }
  public class TradeBookQuotesMsg : MarketQuotesMsg { public byte LocalCurrency; public bool AllowsConversion; public int[] Available; }
  public sealed class EoMarketContinuation { public struct Clock {public short Port;} public Clock[] Clocks=Array.Empty<Clock>(); public bool IsValid(EconomyStateMsg message)=>message!=null; }
- public class EconomyStateMsg { public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
+ public class EconomyStateMsg { public object NativeFleet; public EoMarketContinuation NativeContinuation; public const int MaxGoods=1024; public uint AckSeq; public ulong MarketRevision; public bool VanillaStock; public MarketPort[] Ports=new MarketPort[0]; public bool HasFx,HasDemand; public int FxDay; public double[] Rates=new double[0],Basis=new double[0],Smooth=new double[0],Closes=new double[0]; public MarketEvent[] Events; }
  public class EconomyDeltaMsg { public uint Seq; public MarketChange[] Changes=new MarketChange[0]; public double[] Cargo=new double[0],Shops=new double[0],Rates=new double[0]; }
  internal static class CargoTxWire { internal const int NativeLimit=20; }
  public struct CargoLoanTerms { public int Id, Principal; public bool Valid=>Id>0 && Principal>0; }
@@ -211,6 +211,9 @@ namespace SailwindCoop.Sync {
  public static bool WriteFx(int d,double[] a,double[] b,double[] c,double[] e,bool preservePressure){if(Continuation!=null && preservePressure && d<NativeFxDay)return false;Fx=a;NativeFxDay=d;PreservedFxPressure=preservePressure;return true;}
  public static void WriteDemand(MarketEvent[] e){}
  public static bool NativeOrdinaryMarketQuotes=true, BoundMarketSettingsReady=true;
+ public static bool WaitingForFleet;
+ public static bool AwaitingFleetSeed(CoopNet net)=>WaitingForFleet;
+ public static bool TryPairTraderFleet(CoopNet net,EconomyStateMsg message){message.NativeFleet=new object();return !WaitingForFleet;}
  public static int NativeOrdinaryMarketCurrency(IslandMarket market)=>market.GetPortRegion();
  public static bool NativeOrdinaryPurchaseAllowed(IslandMarket market,int good)=>true;
  public static int NativeOrdinaryMarketUnit(IslandMarket market,int good,float stock,int currency,bool buy)=>
@@ -688,13 +691,16 @@ public static class CompatChecks {
  Time.unscaledTime+=2;clockSync.Tick();
  Check(clockSync.CanAdvanceLiveMarket(late.Market) && !clockSync.PauseNativeMarketProgress && late.Market.currentSupply[0]==8f,
     "replacement stock is repainted before the next simulation");
+ EconomyOverhaulCompat.WaitingForFleet=true;
+ Check(clockSync.PauseNativeMarketProgress,"promoted leader waits for the fleet seed even after stock is painted");
+ EconomyOverhaulCompat.WaitingForFleet=false;
  EconomyOverhaulCompat.BoundMarketSettingsReady=false;
  Check(clockSync.PauseNativeMarketProgress,"config changes suspend an active native lease");
  EconomyOverhaulCompat.BoundMarketSettingsReady=true;
  clockNet.Sent.Clear();EconomyOverhaulCompat.NativeFxDay=5;
  clockSync.OnEconomyState(new EconomyStateMsg{MarketRevision=6,HasFx=true,FxDay=4,Rates=new[]{1d,2d,3d,4d}});
  Time.unscaledTime+=22;clockSync.Tick();
- Check(clockNet.Sent.OfType<EconomyStateMsg>().Any(m=>m.MarketRevision==6 && m.FxDay==5 && m.HasFx && m.NativeContinuation!=null),
+ Check(clockNet.Sent.OfType<EconomyStateMsg>().Any(m=>m.MarketRevision==6 && m.FxDay==5 && m.HasFx && m.NativeContinuation!=null && m.NativeFleet!=null),
     "leader publishes the settled day despite a late previous-day ACK");
  var seedNet=new CoopNet{Role=Role.Client,HostModFeatures=clockNet.HostModFeatures};
  var seedSync=new MarketSync(seedNet);
