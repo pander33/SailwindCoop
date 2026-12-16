@@ -75,6 +75,7 @@ namespace SailwindCoop.Sync
         private ModSetting[] _remoteSettings = new ModSetting[0];
         private readonly HashSet<uint> _awaiting = new HashSet<uint>();
         private string _hostSimulationProblem;
+        private bool _requiresClassicEconomy, _validatedClassicEconomy;
 
         // Client.
         private Phase _phase;
@@ -150,7 +151,10 @@ namespace SailwindCoop.Sync
             }
             var settings = new List<ModSetting>();
             _hostSimulationProblem = AddRequiredSimulationBuilds(settings);
-            settings.AddRange(ReadSettings("Host"));
+            _requiresClassicEconomy = TryGetClassicEconomy(out var economy);
+            settings.AddRange(ReadSettings("Host", _requiresClassicEconomy));
+            if (_requiresClassicEconomy && _hostSimulationProblem == null)
+                _hostSimulationProblem = PrepareClassicEconomyHost(economy, settings);
             _hostSettings = settings.ToArray();
             if (_hostSettings.Length > 0)
                 Plugin.Logger.LogInfo("[Mods] role=Host simulation settings: " + DescribeValues(_hostSettings));
@@ -176,6 +180,7 @@ namespace SailwindCoop.Sync
             _hostSettings = new ModSetting[0];
             _remoteSettings = new ModSetting[0];
             _hostSimulationProblem = _clientSimulationProblem = null;
+            _requiresClassicEconomy = _validatedClassicEconomy = false;
             _simulationChecked = false;
             _diffs = new List<ModDiff>();
             _settingDiffs = new List<ModSettingDiff>(); _economyOnlyHere = false;
@@ -205,11 +210,13 @@ namespace SailwindCoop.Sync
             }
             try
             {
+                var features = LocalFeatures;
+                if (_requiresClassicEconomy) features |= ModFeatures.ClassicEconomyOverhaul124;
 #if !THUNDERSTORE
-                session.Peer.Send(new ModManifestMsg { FilesOffered = HostOffersDownloads, Mods = _hostMods, Settings = _hostSettings, Features = LocalFeatures, HostModApis = ModApiRuntime.BuildHandshakeRecords() },
+                session.Peer.Send(new ModManifestMsg { FilesOffered = HostOffersDownloads, Mods = _hostMods, Settings = _hostSettings, Features = features, HostModApis = ModApiRuntime.BuildHandshakeRecords() },
                                   DeliveryMethod.ReliableOrdered);
 #else
-                session.Peer.Send(new ModManifestMsg { Mods = _hostMods, Settings = _hostSettings, Features = LocalFeatures, HostModApis = ModApiRuntime.BuildHandshakeRecords() }, DeliveryMethod.ReliableOrdered);
+                session.Peer.Send(new ModManifestMsg { Mods = _hostMods, Settings = _hostSettings, Features = features, HostModApis = ModApiRuntime.BuildHandshakeRecords() }, DeliveryMethod.ReliableOrdered);
 #endif
                 _awaiting.Add(session.PlayerNetId);
                 _net.SetMemberState(session.PlayerNetId, MemberJoinState.CheckingMods);
@@ -219,7 +226,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogError("[Mods] role=Host manifest not sent to NetId=" + session.PlayerNetId +
                                        ": " + e);
                 _awaiting.Remove(session.PlayerNetId);
-                if ((LocalFeatures & RequiredSimulationFeatures) != 0 ||
+                if (_requiresClassicEconomy || (LocalFeatures & RequiredSimulationFeatures) != 0 ||
                     HasRequiredModApi(ModApiRuntime.BuildHandshakeRecords()))
                 {
                     _net.DisconnectPlayer(session.PlayerNetId, "The host could not send its required mod list.", kicked: false);
@@ -245,6 +252,20 @@ namespace SailwindCoop.Sync
             {
                 _net.DisconnectPlayer(netId, "Required simulation mods must match on the host and guest.", kicked: false);
                 return;
+            }
+            if (_requiresClassicEconomy)
+            {
+                if (!ModCatalog.CanAcceptClassicEconomyGuest(msg.Features))
+                {
+                    _net.DisconnectPlayer(netId, "Economy Overhaul 1.2.4 needs matching settings and updated Sailwind Co-op on both machines.", kicked: false);
+                    return;
+                }
+                string settingsProblem = ModCatalog.ClassicEconomySettingsProblem(_hostSettings, ReadSettings("Host", classicEconomy: true));
+                if (settingsProblem != null)
+                {
+                    _net.DisconnectPlayer(netId, "The host changed or could not read Economy Overhaul settings. Restart the co-op session.", kicked: false);
+                    return;
+                }
             }
             string modApiProblem = ValidateP2PModApis(msg.ClientModApis, ModApiRuntime.BuildHandshakeRecords(), remoteIsHost: false);
             if (modApiProblem != null)
@@ -315,6 +336,11 @@ namespace SailwindCoop.Sync
             _clientSimulationProblem = null;
             _remoteSettings = msg.Settings;
             _net.HostModFeatures = msg.Features;
+            _validatedClassicEconomy = false;
+            bool localClassicEconomy = TryGetClassicEconomy(out var economy);
+            bool hostListsClassicEconomy = ModCatalog.ManifestHasClassicEconomy(msg.Mods);
+            bool checkClassicEconomy = localClassicEconomy || hostListsClassicEconomy ||
+                (msg.Features & ModFeatures.ClassicEconomyOverhaul124) != 0;
             if (!PostalExpansionCompat.MatchesHost(msg.Mods))
                 _net.HostModFeatures &= ~ModFeatures.PostalExpansion;
             try
@@ -337,8 +363,13 @@ namespace SailwindCoop.Sync
 #if !THUNDERSTORE
                 InvalidateDownloadPlanCache();
 #endif
-                var localSettings = ReadSettings("Client");
+                var localSettings = ReadSettings("Client", checkClassicEconomy && localClassicEconomy);
                 _clientSimulationProblem = CheckRequiredSimulation(msg, _diffs, localSettings);
+                if (_clientSimulationProblem == null && checkClassicEconomy)
+                {
+                    _clientSimulationProblem = CheckClassicEconomyGuest(msg, hostListsClassicEconomy, economy, localSettings);
+                    _validatedClassicEconomy = _clientSimulationProblem == null;
+                }
                 if (_clientSimulationProblem == null)
                     _clientSimulationProblem = ValidateP2PModApis(msg.HostModApis, ModApiRuntime.BuildHandshakeRecords(), remoteIsHost: true);
                 if (_clientSimulationProblem == null)
@@ -378,7 +409,7 @@ namespace SailwindCoop.Sync
             {
                 _simulationChecked = false;
                 Plugin.Logger.LogError("[Mods] role=Client mod check failed: " + e);
-                if ((msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation() ||
+                if (checkClassicEconomy || (msg.Features & RequiredSimulationFeatures) != 0 || HasRequiredSimulation() ||
                     HasRequiredModApi(msg.HostModApis) || HasRequiredModApi(ModApiRuntime.BuildHandshakeRecords()))
                 {
                     _clientSimulationProblem = "Could not verify the required simulation plugins. Rejoin after checking your installed plugins.";
@@ -525,7 +556,8 @@ namespace SailwindCoop.Sync
         internal string WorldSettingsProblem(bool scrambled, bool shuffled)
         {
             if (_clientSimulationProblem != null) return _clientSimulationProblem;
-            if (!_simulationChecked && HasRequiredSimulation()) return "could not verify the required simulation mods on the host";
+            if (!_simulationChecked && (HasRequiredSimulation() || TryGetClassicEconomy(out _)))
+                return "could not verify the required simulation mods on the host";
             if (scrambled)
             {
                 string host = ModCatalog.SettingValue(_remoteSettings, ModCatalog.ScrambledSeasGuid, ModCatalog.RegionsSection, ModCatalog.RegionsKey);
@@ -579,12 +611,25 @@ namespace SailwindCoop.Sync
             Count(out int missing, out int different);
             try
             {
+                var features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion);
+                if (!_dedicatedClientActive && _validatedClassicEconomy && decision == ModSyncDecision.Proceed)
+                {
+                    _clientSimulationProblem = ModCatalog.ClassicEconomySettingsProblem(
+                        _remoteSettings, ReadSettings("Client", classicEconomy: true));
+                    if (_clientSimulationProblem != null)
+                    {
+                        _phase = Phase.Deciding;
+                        NeedsAttention?.Invoke();
+                        return;
+                    }
+                    features |= ModFeatures.ClassicEconomyOverhaul124;
+                }
                 var resultMsg = new ModSyncResultMsg
                 {
                     Decision = decision,
                     Missing = (byte)Math.Min(missing, 255),
                     Different = (byte)Math.Min(different, 255),
-                    Features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion),
+                    Features = features,
                     ClientModApis = ModApiRuntime.BuildHandshakeRecords(),
                 };
                 if (_dedicatedClientActive)
@@ -1047,6 +1092,49 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        private static bool TryGetClassicEconomy(out BepInEx.PluginInfo info)
+        {
+            if (BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.ClassicEconomyGuid, out info) &&
+                info?.Instance != null && info.Instance.enabled &&
+                ModCatalog.IsClassicEconomyVersion(info.Metadata.Version?.ToString()))
+                return true;
+            info = null;
+            return false;
+        }
+
+        private string PrepareClassicEconomyHost(BepInEx.PluginInfo info, List<ModSetting> settings)
+        {
+            if (!EconomyOverhaulCompat.ClassicP2PReady)
+                return "The host's Economy Overhaul 1.2.4 co-op adapter did not start. Check the game log.";
+            if (!ModCatalog.ManifestHasClassicEconomy(_hostMods))
+                return "Could not list Economy Overhaul 1.2.4 in the host's mod manifest. Check that the package is not excluded.";
+            string problem = ModCatalog.ClassicEconomySettingsProblem(settings, settings);
+            if (problem != null) return problem;
+            if (settings.Count >= ModLimits.MaxSettings)
+                return "Too many shared settings to verify Economy Overhaul 1.2.4 on this host.";
+            try
+            {
+                settings.Add(new ModSetting { Guid = ModCatalog.ClassicEconomyGuid, Section = ModCatalog.ClassicEconomySection,
+                    Key = ModCatalog.ClassicEconomyBuildKey, Value = BuildSignature(info) });
+                return null;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[Mods] Could not verify the host's Economy Overhaul 1.2.4 build: " + e.Message);
+                return "Could not verify the host's Economy Overhaul 1.2.4 DLL.";
+            }
+        }
+
+        private string CheckClassicEconomyGuest(ModManifestMsg msg, bool hostListsClassicEconomy, BepInEx.PluginInfo economy,
+            List<ModSetting> localSettings)
+        {
+            bool supportsGate = (msg.Features & ModFeatures.ClassicEconomyOverhaul124) != 0;
+            string localBuild = economy != null && supportsGate && EconomyOverhaulCompat.ClassicP2PReady ? BuildSignature(economy) : null;
+            string problem = ModCatalog.ClassicEconomyProblem(msg.Features, hostListsClassicEconomy, economy != null,
+                EconomyOverhaulCompat.ClassicP2PReady, localBuild, msg.Settings, localSettings);
+            return problem ?? ModCatalog.ClassicEconomyPackageProblem(_diffs);
+        }
+
         private static bool HasRequiredModApi(ModRegistrationRecord[] records)
         {
             if (records == null) return false;
@@ -1268,7 +1356,7 @@ namespace SailwindCoop.Sync
         /// <summary>This machine's values of <see cref="ModCatalog.SimulationSettings"/> for the plugins
         /// that are loaded. Read through each plugin's own config by section and key; no reference to
         /// the mods themselves. An entry that cannot be read is left out and logged.</summary>
-        internal static List<ModSetting> ReadSettings(string role)
+        internal static List<ModSetting> ReadSettings(string role, bool classicEconomy = false)
         {
             var list = new List<ModSetting>();
             if (role == "Host")
@@ -1279,9 +1367,18 @@ namespace SailwindCoop.Sync
                      GameState.modData?.ContainsKey(ShipShuffleCompat.SaveKey) == true) && ShipShuffleCompat.HostEnabled is bool enabled)
                     list.Add(new ModSetting { Guid = ModCatalog.ShipShuffleGuid, Section = ShipShuffleCompat.Section, Key = ShipShuffleCompat.Key, Value = enabled.ToString() });
             }
-            foreach (ModSettingRule rule in ModCatalog.SimulationSettings)
+            ReadSettingRules(ModCatalog.SimulationSettings, role, list);
+            if (classicEconomy)
+                ReadSettingRules(ModCatalog.ClassicEconomySettings, role, list, skipKnown: true);
+            return list;
+        }
+
+        private static void ReadSettingRules(ModSettingRule[] rules, string role, List<ModSetting> list, bool skipKnown = false)
+        {
+            foreach (ModSettingRule rule in rules)
             {
                 if (role == "Host" && rule.Guid == ModCatalog.ShipShuffleGuid) continue;
+                if (skipKnown && ModCatalog.SettingValue(list, rule.Guid, rule.Section, rule.Key) != null) continue;
                 try
                 {
                     if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(rule.Guid, out BepInEx.PluginInfo info)) continue;
@@ -1302,7 +1399,6 @@ namespace SailwindCoop.Sync
                                              "] " + rule.Key + ": " + e.Message);
                 }
             }
-            return list;
         }
 
         private static string Names(ModEntry[] mods)
