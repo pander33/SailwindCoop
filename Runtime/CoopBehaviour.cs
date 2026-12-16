@@ -555,6 +555,7 @@ namespace SailwindCoop.Runtime
             {
                 OriginCatchUp.ForgetHostOffset();
                 Boats?.ResetRemotePoseReadiness();
+                NpcBoats?.OnDedicatedAuthorityRouteChanged();
                 if (!Authority.IsBubbleLeader)
                 {
                     Storms?.ResetClientResync();

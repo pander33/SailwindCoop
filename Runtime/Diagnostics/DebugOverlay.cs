@@ -402,19 +402,14 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        /// <summary>
-        /// Сколько AI-кораблей нашлось и сколько из них ведётся по сети. Число найденных сравнивают
-        /// между окнами хоста и клиента — оно обязано совпасть. Пометка <c>by-path</c> означает, что
-        /// нумерация взята не из сейва, а по иерархии (запасной путь <see cref="Sync.NpcBoatLocator"/>);
-        /// сама по себе она рабочая, но если пометка стоит только на одной машине — номера разные.
-        /// </summary>
+        /// <summary>Native NPC slot and follower binding counts for diagnosing visibility.</summary>
         private static string NpcBoatText(CoopBehaviour coop)
         {
             try
             {
-                int found = Sync.NpcBoatLocator.FindBoats().Count;
-                string s = found.ToString();
-                if (Sync.NpcBoatLocator.UsingFallback) s += " by-path";
+                string s = Sync.NpcBoatLocator.TryNetworkBoats(out var boats)
+                    ? boats.Length.ToString()
+                    : "native slots unavailable";
                 if (coop.NpcBoats != null && SessionGateway.IsBubbleMember(coop.Net))
                     s += ", slaved " + coop.NpcBoats.SlavedCount;
                 return s;

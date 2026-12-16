@@ -109,6 +109,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly Dictionary<int, ClientBoat> _client = new Dictionary<int, ClientBoat>();
+        private readonly List<int> _staleSlots = new List<int>();
         private Coroutine _afterPhysicsRoutine;
         private int _engagedLogged = -1;
         private Runtime.CoopLog.Repeat _hostReport;
@@ -140,6 +141,11 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_client.Count > 0) ReleaseSlavedBoats();
+            if (!InWorld() || !CoordSpace.Ready)
+            {
+                _sent.Clear();
+                return;
+            }
 
             // На паузе хоста мир стоит, ИИ не считается и клиент всё равно заморожен
             // (см. HostPauseSync) — гнать keepalive в это время незачем.
@@ -151,14 +157,17 @@ namespace SailwindCoop.Sync
 
             try
             {
-                var boats = NpcBoatLocator.FindBoats();
-                if (boats.Count == 0) return;
+                if (!NpcBoatLocator.TryNetworkBoats(out var boats) || boats.Length == 0)
+                {
+                    _sent.Clear();
+                    return;
+                }
 
                 CollectActorPositions(_actorPositions);
                 _urgentBatch.Clear();
                 int urgentCap = NpcBoatStateMsg.MaxPerPacket * MaxUrgentBatches;
 
-                for (int idx = 0; idx < boats.Count; idx++)
+                for (int idx = 0; idx < boats.Length && idx <= ushort.MaxValue; idx++)
                 {
                     var c = boats[idx];
                     if (c == null) continue;
@@ -207,7 +216,7 @@ namespace SailwindCoop.Sync
             while (scanned < boats.Count && added < budget && _batch.Count < NpcBoatStateMsg.MaxPerPacket)
             {
                 var c = boats[i];
-                if (c != null && !IsUrgentBoat(i, c, out var prev) && (prev == null || now - prev.Stamp >= KeepaliveSec))
+                if (i <= ushort.MaxValue && c != null && !IsUrgentBoat(i, c, out var prev) && (prev == null || now - prev.Stamp >= KeepaliveSec))
                 {
                     _batch.Add(Capture(i, c));
                     added++;
@@ -278,7 +287,7 @@ namespace SailwindCoop.Sync
 
         private static bool HasMotionOrAiChange(HostEntry prev, NPCBoatController c)
         {
-            if (prev == null) return true;
+            if (prev == null || !ReferenceEquals(prev.Controller, c)) return true;
             if (c.currentTargetIndex != prev.Target || c.currentDockIndex != prev.Dock) return true;
             Transform t = c.transform;
             if ((t.position - prev.Pos).sqrMagnitude > PosEpsilon * PosEpsilon) return true;
@@ -335,7 +344,7 @@ namespace SailwindCoop.Sync
         public void OnNpcBoatState(NpcBoatStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
             if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsFromServerOrHost(_net, fromPeer) || msg == null || msg.Boats == null) return;
-            if (!InWorld()) return;
+            if (!InWorld() || !NpcBoatLocator.TryNetworkBoats(out var boats)) return;
 
             try
             {
@@ -344,7 +353,7 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < msg.Boats.Length; i++)
                 {
                     var e = msg.Boats[i];
-                    var cb = Engage(e.Index);
+                    var cb = Engage(boats, e.Index);
                     if (cb == null) continue;
 
                     cb.Net.Push(msg.Tick, e.RealPos, e.Rot, e.RealVel);
@@ -371,8 +380,7 @@ namespace SailwindCoop.Sync
                 if (_engagedLogged != _client.Count)
                 {
                     _engagedLogged = _client.Count;
-                    Plugin.Logger.LogInfo("[NpcBoatSync] slaving " + _client.Count + " AI boats" +
-                                          (NpcBoatLocator.UsingFallback ? " (hierarchy numbering)" : ""));
+                    Plugin.Logger.LogInfo("[NpcBoatSync] slaving " + _client.Count + " AI boats by native save slot");
                 }
             }
             catch (Exception e)
@@ -388,16 +396,17 @@ namespace SailwindCoop.Sync
         /// теле становится пустышкой сам собой, а <c>Update</c> нужен: именно он анимирует паруса из
         /// зеркалимых нами полей ИИ.
         /// </summary>
-        private ClientBoat Engage(int index)
+        private ClientBoat Engage(NPCBoatController[] boats, int index)
         {
             ClientBoat cb;
             if (_client.TryGetValue(index, out cb))
             {
-                if (cb.Controller == null) { RestoreSails(cb); _client.Remove(index); }   // сцену выгрузили
-                else return cb;
+                if (NpcBoatLocator.OwnsSlot(boats, index, cb.Controller)) return cb;
+                ReleaseSlavedBoat(cb, inheritVelocity: false);
+                _client.Remove(index);
             }
 
-            var c = NpcBoatLocator.FindByIndex(index);
+            var c = NpcBoatLocator.At(boats, index);
             if (c == null) return null;
 
             cb = new ClientBoat { Controller = c, Rb = c.GetComponent<Rigidbody>(),
@@ -458,10 +467,13 @@ namespace SailwindCoop.Sync
             {
                 yield return wait;
                 if (!SessionGateway.IsBubbleMember(_net) || !SessionGateway.IsConnected(_net) || _client.Count == 0) break;
+                if (!NpcBoatLocator.TryNetworkBoats(out var boats)) continue;
                 bool paused = PauseRemoteMotion();
-                foreach (var cb in _client.Values)
+                foreach (var binding in _client)
                 {
-                    if (!cb.Engaged || cb.Rb == null || !cb.Rb.isKinematic) continue;
+                    var cb = binding.Value;
+                    if (!cb.Engaged || cb.Rb == null || !cb.Rb.isKinematic ||
+                        !NpcBoatLocator.OwnsSlot(boats, binding.Key, cb.Controller)) continue;
                     cb.Rb.velocity = paused ? Vector3.zero : cb.Velocity;
                     if (paused) cb.Rb.angularVelocity = Vector3.zero;
                 }
@@ -533,7 +545,22 @@ namespace SailwindCoop.Sync
                 return;
             }
             if (_client.Count == 0) return;
-            if (!InWorld() || !CoordSpace.Ready) return;
+            if (!InWorld() || !NpcBoatLocator.TryNetworkBoats(out var boats))
+            {
+                ReleaseSlavedBoats();
+                return;
+            }
+            _staleSlots.Clear();
+            foreach (var binding in _client)
+                if (!NpcBoatLocator.OwnsSlot(boats, binding.Key, binding.Value.Controller))
+                    _staleSlots.Add(binding.Key);
+            foreach (int index in _staleSlots)
+            {
+                ReleaseSlavedBoat(_client[index], inheritVelocity: false);
+                _client.Remove(index);
+            }
+            _staleSlots.Clear();
+            if (_client.Count == 0 || !CoordSpace.Ready) return;
             if (PauseRemoteMotion())
             {
                 foreach (var cb in _client.Values)
@@ -571,9 +598,10 @@ namespace SailwindCoop.Sync
         /// <summary>Ведём ли мы эту лодку по сети — спрашивают патчи в <see cref="NpcBoatPatches"/>.</summary>
         public bool IsSlaved(Transform boatRoot)
         {
-            if (boatRoot == null || _client.Count == 0) return false;
-            foreach (var cb in _client.Values)
-                if (cb.Controller != null && cb.Controller.transform == boatRoot) return true;
+            if (boatRoot == null || _client.Count == 0 || !NpcBoatLocator.TryNetworkBoats(out var boats)) return false;
+            foreach (var binding in _client)
+                if (NpcBoatLocator.OwnsSlot(boats, binding.Key, binding.Value.Controller) &&
+                    binding.Value.Controller.transform == boatRoot) return true;
             return false;
         }
 
@@ -585,27 +613,35 @@ namespace SailwindCoop.Sync
                 catch { }
                 _afterPhysicsRoutine = null;
             }
-            foreach (var cb in _client.Values)
-            {
-                RestoreSails(cb);
-                if (!cb.Engaged || cb.Rb == null) continue;
-                try
-                {
-                    cb.Rb.isKinematic = cb.PrevKinematic;
-                    cb.Rb.interpolation = cb.PrevInterp;
-                    if (!cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
-                        cb.Rb.velocity = cb.Velocity;
-                }
-                catch { }
-            }
+            foreach (var cb in _client.Values) ReleaseSlavedBoat(cb, inheritVelocity: true);
             NpcBoatPatches.ClearSlavedSailBodies();
             _client.Clear();
             _engagedLogged = -1;
         }
 
+        private static void ReleaseSlavedBoat(ClientBoat cb, bool inheritVelocity)
+        {
+            RestoreSails(cb);
+            if (!cb.Engaged || cb.Rb == null) return;
+            try
+            {
+                cb.Rb.isKinematic = cb.PrevKinematic;
+                cb.Rb.interpolation = cb.PrevInterp;
+                if (inheritVelocity && !cb.Rb.isKinematic && cb.Velocity.sqrMagnitude > 0f)
+                    cb.Rb.velocity = cb.Velocity;
+            }
+            catch { }
+        }
+
+        // Called when a different leader/bubble is assigned, even when this
+        // machine stays a follower. Don't interpolate into its new stream
+        // using the previous leader's samples or last pose timestamps.
+        internal void OnDedicatedAuthorityRouteChanged() => Clear();
+
         public void Clear()
         {
             ReleaseSlavedBoats();
+            _staleSlots.Clear();
             _sent.Clear();
             _batch.Clear();
             _urgentBatch.Clear();
