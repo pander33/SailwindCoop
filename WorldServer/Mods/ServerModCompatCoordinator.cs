@@ -344,7 +344,9 @@ namespace SailwindCoop.WorldServer
             _compatEconomyRevision++;
         }
         private bool IsEconomyAuthoritySender(ModCompatSenderContext sender) =>
-            sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u || sender.NetId == _primaryEconomyNetId);
+            sender != null && sender.IsBubbleLeader && (_primaryEconomyNetId == 0u
+                ? !RequiresEconomyOverhaulAdapter(_config)
+                : sender.NetId == _primaryEconomyNetId);
 
         private sealed class KeepsakeRackEntry
         {

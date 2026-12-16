@@ -4,6 +4,12 @@ Experimental, disabled by default. This is a fixed price-grid adapter for one or
 
 The older compatibility path remains available with `AuthoritativeCargoTrade=false`. Ordinary vanilla authoritative cargo uses the previous catalog when no `Provider` field is present. The pilot additionally requires an operator-supplied catalog, a fresh disposable world, exact reference game version, Economy Overhaul 1.2.4, and matching client DLL and settings SHA-256 digests.
 
+## Legacy shared Economy Overhaul (outside the pilot)
+
+With the pilot disabled, an Economy Overhaul client with its shared-market adapter active runs the native economy. A Dedicated world can explicitly require it with `"RequiredModGuids": ["DogEggz.EconomyOverhaul@1.2.4"]`. A plugin that loads without working market hooks is not eligible. The server prioritizes a ready leader and does not replace required EO stock with vanilla stock when that leader changes. A world without a required or pinned EO adapter retains the previous option to return to vanilla when all EO peers are gone.
+
+The server persists accepted stock, FX rates/day and demand together with their market revision. This improves clean checkpoint restarts and leader changes; it is not a journal for every legacy trade. Pending native FX pressure, NPC trading, offices, loans and late-join behavior still require separate live proof. To test, use two approved clients and a disposable copy, change leader, and reconnect after a checkpoint. Verify quantities and FX against the saved state. Do not mix this mode with the experimental grid or claim that a headless checkpoint test proves native economy parity.
+
 ## Operator-owned input
 
 Start from an installed-game `cargo-market-v1.json` fixture on a disposable test copy. Use the existing vanilla canonical merchant, warehouse, spawn, good and local currency fields, reduced to one port and one good. Add this object, replacing the placeholders with observed SHA-256 values:
