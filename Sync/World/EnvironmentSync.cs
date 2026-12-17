@@ -264,8 +264,10 @@ namespace SailwindCoop.Sync
             {
                 var sun = Sun.sun;
                 bool hasSun = msg.HasSun && sun != null;
+                bool photoMode = FreeCamCompat.IsPhotoModeOpen;
                 bool newClassicDay = false;
-                bool applyCalendar = dedicated || _classicCalendar.TryApply(GameState.day, msg.Day, hasSun, out newClassicDay);
+                bool applyCalendar = dedicated || _classicCalendar.TryApply(GameState.day, msg.Day,
+                    hasSun && !photoMode && GameState.playing && !GameState.currentlyLoading, out newClassicDay);
                 if (hasSun)
                 {
                     if (_drivenSun != sun)
@@ -282,7 +284,7 @@ namespace SailwindCoop.Sync
                     // Sun.Update derives timescale from initialTimescale on every frame, including sleep.
                     if (!float.IsNaN(msg.InitialTimescale) && !float.IsInfinity(msg.InitialTimescale) && msg.InitialTimescale >= 0f)
                         _appliedInitialTimescale = sun.initialTimescale = msg.InitialTimescale;
-                    if (applyCalendar && !FreeCamCompat.IsPhotoModeOpen)
+                    if (applyCalendar && !photoMode)
                     {
                         sun.globalTime = msg.GlobalTime;
                         sun.localTime = msg.LocalTime;

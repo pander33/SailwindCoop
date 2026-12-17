@@ -6,18 +6,21 @@ namespace SailwindCoop.Sync
     {
         private bool _anchored;
 
-        internal bool TryApply(int currentDay, int hostDay, bool hasSun, out bool newDay)
+        internal bool TryApply(int currentDay, int hostDay, bool canPlaceSolarClock, out bool newDay)
         {
             newDay = false;
+            // Do not move the day independently of its hour (including for
+            // the first frame). Photo mode deliberately keeps the hour local.
+            if (!canPlaceSolarClock) return false;
             if (!_anchored)
             {
-                _anchored = hasSun;
+                _anchored = true;
                 return true;
             }
 
             // Sun.Update may have already fired the local transition. Never
             // restore yesterday's clock and replay it, even with a newer packet.
-            if (hostDay < currentDay || (!hasSun && hostDay != currentDay)) return false;
+            if (hostDay < currentDay) return false;
             newDay = hostDay > currentDay;
             return true;
         }
