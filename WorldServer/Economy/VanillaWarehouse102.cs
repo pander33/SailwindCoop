@@ -3,7 +3,9 @@ using UnityEngine;
 namespace SailwindCoop.WorldServer
 {
     // Immutable verification facts only. No starting supply or exchange rates.
-    // Survey: Tools/export-vanilla-cargo-catalog.py, Steam 27229928, SHA-256 below.
+    // Keep the original survey identity and data for every world. Steam 27456040
+    // warehouse facts match at game float precision; admission is feature-scoped
+    // and does not replace this survey or choose a new catalog on peer join.
     internal static class VanillaWarehouse102
     {
         internal static CargoTradeCatalog Create()

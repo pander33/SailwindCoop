@@ -17,6 +17,10 @@ internal static partial class Program
                 Calls(initialize, "OpenRead") && Calls(initialize, "get_ModuleVersionId") && Calls(initialize, "FindClient") &&
                 !Calls(Find("NativeSailwindBuild", "Supports"), "Initialize"),
                 "the production path reads only during startup and matches both the loaded module and disk bytes");
+            var warehouse = Find("AuthoritativeCargoTradePatches", "CanUseVanillaCheckout");
+            Assert(warehouse.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == "Supports" &&
+                r.DeclaringType.Name == "NativeSailwindBuild") && !Calls(warehouse, "OpenRead"),
+                "warehouse checkout uses the independently qualified and once-cached native profile");
             var verified = Find("PaidCartNativeHooks", "VerifiedGame");
             var transpile = Find("PaidCartNativeHooks", "Transpile");
             Assert(Calls(verified, "Supports") && !Calls(verified, "OpenRead") && Calls(transpile, "VerifiedGame") &&

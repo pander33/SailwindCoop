@@ -29,11 +29,11 @@ namespace SailwindCoop.Net
                 SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaShelf |
                 SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.CarrierFees | SailwindBuildCapability.EconomyNativeQuotes |
                 SailwindBuildCapability.EconomyMarketContinuation | SailwindBuildCapability.EconomyTraderFleet),
-            // Both native debit/placement routines and their pricing and input
-            // paths were matched against the exact 27229928 assembly. This does
-            // not certify the 1.0.3 scene, economy data or EO adapter.
+            // The cart IL matches 27229928. The optional warehouse checkout also
+            // matches the native menu/warehouse/FX IL and all its compiled static
+            // stock keys and geometry. No shelf, tariff or EO certification.
             new SailwindBuildProfile("1.0.3", "27456040", Assembly103, "4faf6eb3-f8f7-4713-af9c-79463d20a494",
-                SailwindBuildCapability.PaidCart),
+                SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse),
         };
 
         internal readonly string GameVersion, SteamBuild, AssemblySha256;
@@ -52,6 +52,16 @@ namespace SailwindCoop.Net
 
         internal bool Supports(SailwindBuildCapability required) =>
             required != SailwindBuildCapability.None && (_capabilities & required) == required;
+
+        // A regular Hello does not attest a DLL. Use this only alongside
+        // the independently negotiated feature bit, never as hash validation.
+        internal static bool SupportsClaimedVersion(string gameVersion, SailwindBuildCapability required)
+        {
+            foreach (var profile in Profiles)
+                if (string.Equals(profile.GameVersion, gameVersion, StringComparison.Ordinal) && profile.Supports(required))
+                    return true;
+            return false;
+        }
 
         internal static SailwindBuildProfile FindClient(string gameVersion, string assemblySha256)
         {

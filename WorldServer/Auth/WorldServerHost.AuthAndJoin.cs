@@ -636,17 +636,19 @@ namespace SailwindCoop.WorldServer
 
             if (_warehouseProfile != null)
             {
-                bool incompatible = (hello.CoreFeatures & HelloExtClientFeatures.VanillaWarehouseCheckout) == 0 ||
-                    hello.GameBuild != _warehouseProfile.GameVersion;
+                string incompatible = null;
+                if (!SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild, SailwindBuildCapability.VanillaWarehouse))
+                    incompatible = "This server requires a verified Sailwind build for vanilla warehouse checkout (1.0.2 or 1.0.3).";
+                else if ((hello.CoreFeatures & HelloExtClientFeatures.VanillaWarehouseCheckout) == 0)
+                    incompatible = "This server requires vanilla warehouse checkout. Update Sailwind Co-op and verify the vanilla game files.";
                 foreach (var cap in hello.Capabilities ?? Array.Empty<ModCapabilityEntry>())
                     if (cap != null && !string.IsNullOrWhiteSpace(cap.Guid) &&
                         (ModCapabilityMap.ClampClientFlags(cap.Guid, cap.FeatureFlags) &
                             (ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade)) != 0)
-                        incompatible = true;
-                if (incompatible)
+                        incompatible = "Vanilla warehouse checkout cannot use economy mods, trade book mods or Virtual Crew.";
+                if (incompatible != null)
                 {
-                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                        "This server requires vanilla warehouse checkout. Update SailwindCoop, use Sailwind 1.0.2 and disable economy mods, trade book mods and Virtual Crew.");
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, incompatible);
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }

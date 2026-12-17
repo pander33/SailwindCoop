@@ -49,16 +49,9 @@ namespace SailwindCoop.Sync
 
         internal static bool CanUseVanillaCheckout()
         {
-            if (!Installed || EconomyOverhaulCompat.Present || BetterTradeBookCompat.Present ||
-                BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(VirtualCrewCompat.PluginGuid) ||
-                UnityEngine.Application.version != "1.0.2") return false;
-            try
-            {
-                using var input = System.IO.File.OpenRead(typeof(EconomyUI).Assembly.Location);
-                using var hash = System.Security.Cryptography.SHA256.Create();
-                return WorldServer.IdentityCrypto.ToHex(hash.ComputeHash(input)) == WorldServer.CargoPriceGridProvider.GameAssemblyDigest;
-            }
-            catch { return false; }
+            return Installed && !EconomyOverhaulCompat.Present && !BetterTradeBookCompat.Present &&
+                !BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(VirtualCrewCompat.PluginGuid) &&
+                NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaWarehouse);
         }
 
         private static bool BeforeBuy(EconomyUI __instance) => BeforeTrade(__instance, true);

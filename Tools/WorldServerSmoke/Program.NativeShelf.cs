@@ -22,7 +22,10 @@ internal static partial class Program
             gameVersion: "1.0.2", coreFeatures: warehouse);
         AuthenticateModClient(host, tx, 152, IdentityCrypto.GenerateIdentity(), "Shelf only", null, out bool noWarehouse,
             gameVersion: "1.0.2", coreFeatures: shelf);
-        Assert(noShelf && noWarehouse, "both requested native hooks must be available before admission");
+        AuthenticateModClient(host, tx, 154, IdentityCrypto.GenerateIdentity(), "Warehouse 1.0.3, unqualified shelves", null,
+            out bool unqualifiedShelf, gameVersion: "1.0.3", coreFeatures: shelf | warehouse);
+        Assert(noShelf && noWarehouse && unqualifiedShelf,
+            "both requested native hooks and independently qualified scenes are required before admission");
         AuthenticateModClient(host, tx, 153, IdentityCrypto.GenerateIdentity(), "Both", null, out bool denied,
             gameVersion: "1.0.2", coreFeatures: shelf | warehouse);
         uint flags = (uint)(HelloExtServerFlags.VanillaShelfReservations | HelloExtServerFlags.VanillaWarehouseCheckout);

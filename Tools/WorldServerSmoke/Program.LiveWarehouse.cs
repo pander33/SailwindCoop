@@ -48,10 +48,10 @@ internal static partial class Program
         Assert(!profile.Ports[1].AllowsConversion && port.AllowsConversion &&
             profile.Ports[22].Currency == 1 && !port.Goods[64].CanBuy && profile.Ports[33].Goods[64].CanBuy,
             "actual conversion and origin restrictions, including Laguna");
-        uint Join(uint sid, ClientIdentity identity)
+        uint Join(uint sid, ClientIdentity identity, string game = "1.0.2")
         {
             uint net = AuthenticateModClient(host, tx, sid, identity, "Trader " + sid, null, out bool rejected,
-                gameVersion: "1.0.2", coreFeatures: HelloExtClientFeatures.VanillaWarehouseCheckout);
+                gameVersion: game, coreFeatures: HelloExtClientFeatures.VanillaWarehouseCheckout);
             Assert(!rejected && tx.Sent.Any(p => p.SessionId == sid && p.Msg is HelloExtAckMsg a &&
                 a.Mode != 0 && (a.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0 &&
                 (a.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) == 0), "opt-in route only");
@@ -122,9 +122,14 @@ internal static partial class Program
                 gameVersion: "1.0.2", coreFeatures: HelloExtClientFeatures.VanillaWarehouseCheckout,
                 capabilities: new[] { new ModCapabilityEntry { Guid = "com.zorkinian.virtualcrew",
                     Version = "1.0", FeatureFlags = (ulong)ModFeatures.VirtualCrewTrade } });
-            Assert(legacy && modded && automatic, "legacy and alternate market writers cannot enter protected checkout");
+            AuthenticateModClient(host, tx, 66, IdentityCrypto.GenerateIdentity(), "Unproved", null, out bool unknown,
+                gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.VanillaWarehouseCheckout);
+            AuthenticateModClient(host, tx, 67, IdentityCrypto.GenerateIdentity(), "No Hook", null, out bool noHook,
+                gameVersion: "1.0.3");
+            Assert(legacy && modded && automatic && unknown && noHook,
+                "alternate market writers, unqualified versions and missing capabilities cannot enter protected checkout");
             var authority = Join(61, trader);
-            var peer = Join(62, mate);
+            var peer = Join(62, mate, "1.0.3");
             host.Tick(host.ClockMs + 500);
             int[] wallet = host.Database.Players[trader.PlayerId].Currencies;
             int[] other = host.Database.Players[mate.PlayerId].Currencies;
@@ -181,7 +186,7 @@ internal static partial class Program
         int final;
         try
         {
-            Join(61, trader);
+            Join(61, trader, "1.0.3");
             host.Tick(host.ClockMs + 500);
             var wallet = host.Database.Players[trader.PlayerId].Currencies;
             Assert(host.ReplayedWalRecords == 1 && wallet[1] == balance &&
