@@ -186,6 +186,45 @@ namespace SailwindCoop.Sync
             return err;
         }
 
+        // An ordinary snapshot has no spectrum frequency metadata. Use its
+        // spatial basis only; never inject even a valid raw phase in one step
+        // into a set which formerly used an atomic time projection.
+        internal static bool SlewLegacySet(float[] local, float[] raw, float[] wavelengths, float[] angles,
+            float direction, float dx, float dz, float dt, out bool settled)
+        {
+            settled = false;
+            if (local == null || raw == null || local.Length == 0 || local.Length != raw.Length ||
+                !(dt > 0f && dt <= float.MaxValue) ||
+                !(Math.Abs(dx) <= 20000000f && Math.Abs(dz) <= 20000000f)) return false;
+
+            bool shift = dx != 0f || dz != 0f;
+            if (shift && (wavelengths == null || wavelengths.Length < raw.Length ||
+                angles == null || angles.Length < raw.Length || !(Math.Abs(direction) <= 1440f))) return false;
+
+            for (int i = 0; i < raw.Length; i++)
+            {
+                if (!(Math.Abs(raw[i]) <= 100000000f && Math.Abs(local[i]) <= 100000000f) ||
+                    (shift && (!(wavelengths[i] > 0.0001f && wavelengths[i] <= 100000f) ||
+                        !(Math.Abs(angles[i]) <= 1440f)))) return false;
+            }
+            float step = Math.Min(dt, .1f);
+            float maxDelta = DefaultMaxSlewRadPerSec * step;
+            settled = true;
+            for (int i = 0; i < raw.Length; i++)
+            {
+                float dest = shift
+                    ? ComputeTimeOriginAdjustedTargetPhase(raw[i], wavelengths[i], direction, angles[i], dx, dz, 0f, 0d)
+                    : RepeatPositive(raw[i], TwoPi);
+                if (Math.Abs(ShortestPhaseError(dest, local[i])) <= maxDelta) local[i] = dest;
+                else
+                {
+                    local[i] = SlewPhase(local[i], dest, step);
+                    settled = false;
+                }
+            }
+            return true;
+        }
+
         public static float SlewPhase(
             float currentRad,
             float targetRad,

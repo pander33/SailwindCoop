@@ -4,6 +4,16 @@ using LiteNetLib.Utils;
 
 namespace SailwindCoop.Net
 {
+    internal static class CrestWaveRouting
+    {
+        internal static bool IsLegacyStream(MsgType type) => type == MsgType.EnvState || type == MsgType.WavePhases;
+
+        internal static bool MatchesFollowerRoute(RelayStampedEnvelopeMsg env, uint bubble, uint epoch, uint leader) =>
+            env != null && IsLegacyStream(env.InnerMsgType) &&
+            bubble != 0u && epoch != 0u && leader != 0u &&
+            env.BubbleId == bubble && env.BubbleEpoch == epoch && env.TrueSenderNetId == leader;
+    }
+
     // One compatible leader sample, captured atomically from a single local Crest frame.
     // Upload receiver fields are zero; server stamps them before sending to an eligible
     // observer. A same-bubble sample is used only by negotiated follower playback.

@@ -333,7 +333,7 @@ namespace SailwindCoop.Sync
                 worst = aligned == target.Phases.Length ? Mathf.Max(worst, phaseError) : float.PositiveInfinity;
             }
             MaxErrorRad = worst;
-            if (projectsTime && Finite(worst)) water.RecordPhaseTimeProjection(timeOffset);
+            if (projectsTime && Finite(worst)) water.RecordPhaseTimeProjection(timeOffset, msg);
             if (follower) return true;
             float clockError = projectsTime ? 0f : water.Installed ? water.SlewError : float.PositiveInfinity;
             if (CrestPhaseMath.PrewarmConverged(ref _stableSec, step, worst, weightError, clockError))
@@ -365,6 +365,7 @@ namespace SailwindCoop.Sync
                 any = true;
             }
             if (!any) return false;
+            water.RememberWindPhaseReference(sets[0]);
             water.CommitPrewarmEvaluationTime();
             timeOffset = delta;
             return true;

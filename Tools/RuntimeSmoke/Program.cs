@@ -238,6 +238,7 @@ internal static partial class Program
             }
             Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
             Test("Crest prewarm projects both clock directions across origin changes", TestCrestClockProjection);
+            Test("Crest expired projection reacquires ordinary phases along bounded arcs", TestCrestLegacyReacquisition);
             if (args.Contains("--crest-clock-only"))
             {
                 Console.WriteLine("Runtime Crest clocks: " + _passed + " passed, " + _failed + " failed");

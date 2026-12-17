@@ -61,19 +61,6 @@ internal static partial class Program
         Assert(!CrestPhaseMath.TrySharedTimeFrequency(10f, 9.81f, 1f, 1f, double.NaN, out _),
             "invalid clock samples cannot arm a phase projection");
 
-        var fence = new CrestPhaseProjectionFence();
-        Assert(fence.ObserveNativeTime(1500f), "the prewarm observes the local presentation clock");
-        fence.Record(10f, -60d);
-        Assert(!fence.AllowLegacyPhases(11f, -60d) && fence.TargetInNativeBasis(1440f, 11f) == 1500d,
-            "after prewarm, a delayed raw frame must not overwrite the projected basis of the new primary stream");
-        Assert(!fence.ObserveNativeTime(10f) && fence.ObserveNativeTime(1501f),
-            "a provider replacement cannot make an earlier time eligible for phase projection");
-        Assert(!fence.AllowLegacyPhases(14f, -59d) && fence.TargetInNativeBasis(1440f, 14f) == 1440d,
-            "loss of atomic samples takes the monotonic legacy convergence lane without overwriting unmatched phases");
-        Assert(fence.AllowLegacyPhases(15f, -.01d) && !fence.HasProjection,
-            "only a converged legacy clock can release the retimed phase basis");
-        fence.Clear();
-        Assert(fence.ObserveNativeTime(10f), "a new ocean can establish its own monotonic baseline");
 
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
@@ -90,10 +77,105 @@ internal static partial class Program
                 slewer.Methods.Single(m => m.Name == "TryPrepareTimeProjection").Body.Instructions.Any(i =>
                     i.Operand is MethodReference call && call.Name == "CommitPrewarmEvaluationTime"),
                 "an incompatible spectrum must not consume the frame before legacy clock fallback");
-            Assert(water.Methods.Single(m => m.Name == "OnWavePhases").Body.Instructions.Any(i =>
-                i.Operand is MethodReference call && call.Name == "AllowLegacyWavePhases"),
-                "the actual raw receiver enforces the post-prewarm phase fence");
+            bool Calls(string method, string target) => water.Methods.Single(m => m.Name == method)
+                .Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == target);
+            Assert(Calls("OnWavePhases", "QueueLegacyPhases") && Calls("Tick", "TickLegacyWaveReacquisition") &&
+                Calls("TickLegacyWaveReacquisition", "TryObserveNativeTime") && Calls("TickLegacyWaveReacquisition", "SlewLegacySet"),
+                "the compiled raw receiver retains its sample and the render loop, not the packet handler, applies bounded phases");
         }
+    }
+
+    private static void TestCrestLegacyReacquisition()
+    {
+        float[] wavelengths = { 8.7f, 19.42f, 44.6f };
+        float[] angles = { 14f, 28f, 67f };
+        float[] raw = { 0.1f, 2.8f, 5.3f };
+        const float ox = 1000f;
+        const float oz = -250f;
+        foreach (double bias in new[] { -60d, 60d })
+        {
+            var fence = new CrestPhaseProjectionFence();
+            Assert(fence.SetPrimary(7u, 8u, 9u) && fence.ObserveNativeTime(1500f), "establish current renderer and source");
+            fence.Record(10f, bias, 7u, 8u, 9u);
+            fence.QueueLegacyPhases(11f, new[] { raw }, ox, oz);
+            Assert(!fence.TryGetLegacyTarget(11f, 0d, out _, out _, out _) &&
+                fence.TargetInNativeBasis(1500f + (float)bias, 11f) == 1500d,
+                "fresh compatible atomic samples own the primary renderer's phase basis");
+            Assert(!fence.ObserveNativeTime(10f) && fence.ObserveNativeTime(1501f),
+                "provider replacement must not move this renderer's evaluation backwards");
+            Assert(!fence.TryGetLegacyTarget(14f, bias, out _, out _, out _) &&
+                fence.TargetInNativeBasis(1500f, 14f) == 1500d,
+                "the loss of atomic samples makes the legacy clock converge before raw phases can move");
+
+            var local = new float[raw.Length];
+            for (int i = 0; i < local.Length; i++)
+            {
+                Assert(CrestPhaseMath.TrySharedTimeFrequency(wavelengths[i], 9.81f, 1f, 1f, bias, out float f),
+                    "fixture spectrum accepts both bias directions");
+                local[i] = CrestPhaseMath.ComputeTimeOriginAdjustedTargetPhase(raw[i], wavelengths[i], 20f, angles[i], ox, oz, f, bias);
+            }
+            float dt = .04f, lx = 0f, lz = 0f;
+            bool converged = false;
+            for (int frame = 0; frame < 250; frame++)
+            {
+                float now = 15f + frame * dt;
+                if (frame == 125) fence.QueueLegacyPhases(now, new[] { raw }, ox, oz);
+                if (frame == 10)
+                {
+                    lx = 1000f; lz = -1000f;
+                    for (int i = 0; i < local.Length; i++)
+                        local[i] = CrestPhaseMath.ComputeTimeOriginAdjustedTargetPhase(local[i], wavelengths[i], 20f, angles[i],
+                            -lx, -lz, 0f, 0d);
+                }
+                Assert(fence.TryGetLegacyTarget(now, -.01d, out float[][] sets, out float sx, out float sz) &&
+                    sx == ox && sz == oz, "catch-up with aligned clocks retains the source's snapshot and origin");
+                float elapsed = frame == 0 ? 1f : dt; // a hitch may not release the stored phase error in one update
+                var previous = (float[])local.Clone();
+                Assert(CrestPhaseMath.SlewLegacySet(local, sets[0], wavelengths, angles, 20f, sx - lx, sz - lz, elapsed, out converged),
+                    "an ordinary sample with no temporal spectrum data remains usable");
+                for (int i = 0; i < local.Length; i++)
+                {
+                    Assert(System.Math.Abs(CrestPhaseMath.ShortestPhaseError(local[i], previous[i])) <=
+                        CrestPhaseMath.DefaultMaxSlewRadPerSec * System.Math.Min(.1f, elapsed) + .00001f,
+                        "the first resumed raw frame and every later render step use a bounded shortest arc");
+                }
+                if (frame == 0)
+                    Assert(!converged, "equal clocks still leave significant retimed phase residual, not an instantaneous raw copy");
+                if (converged) break;
+            }
+            Assert(converged && fence.HasProjection, "both signs settle within 10 seconds, without reopening hard-copy on later packets");
+            for (int i = 0; i < local.Length; i++)
+            {
+                float dest = CrestPhaseMath.ComputeTimeOriginAdjustedTargetPhase(raw[i], wavelengths[i], 20f, angles[i],
+                    ox - lx, oz - lz, 0f, 0d);
+                Assert(System.Math.Abs(CrestPhaseMath.ShortestPhaseError(dest, local[i])) < .01f,
+                    "settled legacy phases use the current local origin");
+            }
+
+            fence.QueueLegacyPhases(26f, new[] { raw }, ox, oz);
+            Assert(!fence.SetPrimary(7u, 8u, 9u) && fence.TryGetLegacyTarget(26f, 0d, out _, out _, out _),
+                "an identical assignment does not drop the same producer's target");
+            fence.Record(26f, bias, 7u, 8u, 9u);
+            Assert(fence.SetPrimary(7u, 9u, 9u) && !fence.TryGetLegacyTarget(26f, 0d, out _, out _, out _) &&
+                fence.TargetInNativeBasis(1500f, 26f) == 1500d,
+                "a same-leader epoch change may reuse neither the old basis nor its queued phases");
+            fence.QueueLegacyPhases(26f, new[] { raw }, ox, oz);
+            Assert(fence.TryGetLegacyTarget(26f, 0d, out _, out _, out _) && fence.SetPrimary(7u, 9u, 10u) &&
+                !fence.TryGetLegacyTarget(26f, 0d, out _, out _, out _),
+                "leader replacement also drops the queue without unpinning the presentation time");
+            fence.QueueLegacyPhases(27f, new[] { raw }, ox, oz);
+            Assert(!fence.TryGetLegacyTarget(39f, 0d, out _, out _, out _),
+                "an expired sample cannot nudge the current scene");
+            fence.Clear(keepPrimary: true);
+            Assert(!fence.HasProjection && fence.ObserveNativeTime(10f), "a new renderer reopens the original raw path");
+        }
+
+        float[] stable = { .5f, 1.5f };
+        Assert(!CrestPhaseMath.SlewLegacySet(stable, new[] { 1f, float.NaN }, null, null, 0f, 0f, 0f, .04f, out _) &&
+            stable[0] == .5f && stable[1] == 1.5f,
+            "an unsupported or unusable phase array does not partially mutate a wave set");
+        Assert(CrestPhaseMath.SlewLegacySet(stable, new[] { 1f, 2f }, null, null, 0f, 0f, 0f, .04f, out _),
+            "no-shift fallback does not require the atomic projection's wavelength or spectrum metadata");
     }
 
     private static void TestClassicCalendarReconcile()

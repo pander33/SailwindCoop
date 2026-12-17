@@ -127,6 +127,7 @@ namespace SailwindCoop.Sync
         private int _lastClockAdvanceFrame = -1;
         private float[] _windInitPhases;
         private Vector3 _windInitOriginOffset;
+        private OceanRenderer _windInitOcean;
 
         /// <summary>Нужен только ради <c>Clock.ServerTick</c> — см. поправку на возраст снапшота.</summary>
         private Net.CoopNet _net;
@@ -149,9 +150,9 @@ namespace SailwindCoop.Sync
         /// </summary>
         public void Tick()
         {
-            if (_failed) return;
             try
             {
+                if (_failed) { TickLegacyWaveReacquisition(OceanRenderer.Instance); return; }
                 if (!_haveHostTime) { Remove(); return; }
 
                 var ocean = OceanRenderer.Instance;
@@ -166,6 +167,7 @@ namespace SailwindCoop.Sync
                     _autonomousTime = false;
                     AdvanceClock();
                 }
+                TickLegacyWaveReacquisition(ocean);
             }
             catch (Exception e)
             {
@@ -249,11 +251,13 @@ namespace SailwindCoop.Sync
 
         private bool TryObserveNativeTime(OceanRenderer ocean, out float time)
         {
+            time = 0f;
+            if (ocean.TimeProvider == null) return false;
             time = ocean.CurrentTime;
             if (_phaseProjectionOcean != ocean)
             {
                 _phaseProjectionOcean = ocean;
-                _phaseProjection.Clear();
+                _phaseProjection.Clear(keepPrimary: true);
             }
             return _phaseProjection.ObserveNativeTime(time);
         }
@@ -283,22 +287,50 @@ namespace SailwindCoop.Sync
             else if (_autonomousTime) AdvanceAutonomousClock();
         }
 
-        internal void RecordPhaseTimeProjection(double timeOffset)
+        internal void RecordPhaseTimeProjection(double timeOffset, CrestPrewarmVisualMsg sample)
         {
-            // Keep the basis over BubbleAssign: its raw baseline can arrive on
-            // another channel before the new leader's full atomic sample.
-            _phaseProjection.Record(Time.unscaledTime, timeOffset);
+            // The compensation only interprets clock samples from the same
+            // producer and epoch. Its phase continuity survives BubbleAssign.
+            _phaseProjection.Record(Time.unscaledTime, timeOffset,
+                sample.SourceBubble, sample.SourceEpoch, sample.SourceLeader);
         }
 
-        private bool AllowLegacyWavePhases()
+        internal void OnPrimaryWaveSource(uint bubble, uint epoch, uint leader)
         {
-            var ocean = OceanRenderer.Instance;
-            if (ocean == null || _phaseProjectionOcean != ocean || !_phaseProjection.HasProjection) return true;
-            float age = Time.unscaledTime - _rawHostReceived;
-            double error = _haveHostTime && age >= 0f && age <= 1f
-                ? (double)_rawHostTarget + age * _hostTimeScale - ocean.CurrentTime
-                : double.PositiveInfinity;
-            return _phaseProjection.AllowLegacyPhases(Time.unscaledTime, error);
+            if (!_phaseProjection.SetPrimary(bubble, epoch, leader)) return;
+            OriginCatchUp.ForgetHostOffset();
+            ResetRemoteAtmosphere();
+        }
+
+        private void TickLegacyWaveReacquisition(OceanRenderer ocean)
+        {
+            if (ocean == null || _phaseProjectionOcean != ocean || !_phaseProjection.HasProjection ||
+                !_haveHostTime || !GameState.playing || GameState.currentlyLoading ||
+                GameState.waitingForShift || CoordSpace.ShiftingThisFrame ||
+                !(Time.deltaTime > 0f) || !TryObserveNativeTime(ocean, out float localTime)) return;
+
+            var fom = FloatingOriginManager.instance;
+            if (fom == null) return;
+            float now = Time.unscaledTime;
+            float age = now - _rawHostReceived;
+            double error = age >= 0f && age <= 1f
+                ? (double)_rawHostTarget + age * _hostTimeScale - localTime : double.PositiveInfinity;
+            if (!_phaseProjection.TryGetLegacyTarget(now, error, out float[][] targets, out float ox, out float oz))
+                return;
+            var sets = TryGetWaveSets();
+            if (sets == null) return;
+            float dx = ox - fom.outCurrentOffset.x, dz = oz - fom.outCurrentOffset.z;
+            bool applied = false, settled = true;
+            for (int i = 0; i < sets.Length && i < targets.Length; i++)
+            {
+                var set = sets[i];
+                if (set == null || !CrestPhaseMath.SlewLegacySet(set._phases, targets[i], set._wavelengths,
+                        set._angleDegs, set._windDirectionAngle, dx, dz, Time.deltaTime, out bool setSettled)) continue;
+                applied = true;
+                settled &= setSettled;
+            }
+            if (applied) PhasesApplied = true;
+            if (applied && settled) _phaseProjection.FinishLegacyTarget();
         }
 
         internal static bool TryFillTemporalFrequencies(ShapeGerstnerBatched set, float gravity,
@@ -685,21 +717,32 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>Клиент: принять фазы хоста.</summary>
+        internal void RememberWindPhaseReference(ShapeGerstnerBatched wind)
+        {
+            var ocean = OceanRenderer.Instance;
+            if (_windInitOcean != ocean)
+            {
+                _windInitOcean = ocean;
+                _windInitPhases = null;
+            }
+            if (_windInitPhases != null || wind == null || wind._phases == null || wind._phases.Length == 0) return;
+            _windInitPhases = (float[])wind._phases.Clone();
+            var fom = FloatingOriginManager.instance;
+            _windInitOriginOffset = fom != null ? fom.outCurrentOffset : Vector3.zero;
+        }
+
         public void OnWavePhases(Net.WavePhasesMsg msg)
         {
-            if (msg == null || msg.Sets == null || !AllowLegacyWavePhases()) return;
+            if (msg == null || msg.Sets == null) return;
+            var ocean = OceanRenderer.Instance;
+            bool reacquire = ocean != null && _phaseProjectionOcean == ocean && _phaseProjection.HasProjection;
             var updater = Updater();
             if (updater == null) return;
             try
             {
                 var sets = PhaseSets(updater);
                 if (sets == null) return;
-                if (_windInitPhases == null && sets[0] != null && sets[0]._phases != null && sets[0]._phases.Length > 0)
-                {
-                    _windInitPhases = (float[])sets[0]._phases.Clone();
-                    var initFom = FloatingOriginManager.instance;
-                    _windInitOriginOffset = initFom != null ? initFom.outCurrentOffset : Vector3.zero;
-                }
+                RememberWindPhaseReference(sets[0]);
 
                 float deltaX = 0f;
                 float deltaZ = 0f;
@@ -730,6 +773,16 @@ namespace SailwindCoop.Sync
                             out deltaX,
                             out deltaZ);
                     }
+                }
+
+                if (reacquire)
+                {
+                    // Freeze the source's origin in this snapshot. Only the
+                    // local origin may be updated while the saved phases slew.
+                    if (fom != null)
+                        _phaseProjection.QueueLegacyPhases(Time.unscaledTime, msg.Sets,
+                            deltaX + fom.outCurrentOffset.x, deltaZ + fom.outCurrentOffset.z);
+                    return;
                 }
 
                 for (int i = 0; i < sets.Length && i < msg.Sets.Length; i++)
@@ -844,6 +897,7 @@ namespace SailwindCoop.Sync
             _lastClockAdvanceFrame = -1;
             _windInitPhases = null;
             _windInitOriginOffset = Vector3.zero;
+            _windInitOcean = null;
             _phaseProjectionOcean = null;
             _phaseProjection.Clear();
             ResetRemoteAtmosphere();

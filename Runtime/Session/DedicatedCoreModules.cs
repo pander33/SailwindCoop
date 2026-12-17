@@ -45,6 +45,15 @@ namespace SailwindCoop.Runtime
             if (sample != null) _session.Send(sample, DeliveryMethod.ReliableUnordered);
         }
 
+        public override void OnBubbleRoleChanged(uint bubbleId, bool isLeader)
+        {
+            if (!_session.SupportsCrestAtomicFollowerClock) return;
+            var authority = _session.AuthorityInternal;
+            bool following = authority.HasBubbleAssignment && !authority.IsBubbleLeader;
+            _session.CrestWaterInternal?.OnPrimaryWaveSource(following ? authority.ActiveBubbleId : 0u,
+                following ? authority.ActiveBubbleEpoch : 0u, following ? authority.LeaderNetId : 0u);
+        }
+
         public override void OnTeardown()
         {
             _nextCrestSample = 0f;
@@ -161,6 +170,20 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.RelayStampedEnvelope, (msg, peer) =>
             {
                 var env = (RelayStampedEnvelopeMsg)msg;
+                if (CrestWaveRouting.IsLegacyStream(env.InnerMsgType))
+                {
+                    var authority = _session.AuthorityInternal;
+                    if (!_session.SupportsCrestAtomicFollowerClock || !_session.IsServerPeer(peer) ||
+                        _session.State != DedicatedClientState.Playing || !authority.HasBubbleAssignment || authority.IsBubbleLeader ||
+                        !CrestWaveRouting.MatchesFollowerRoute(env, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                        return;
+                    byte[] data = env.InnerPayload ?? System.Array.Empty<byte>();
+                    var reader = new LiteNetLib.Utils.NetDataReader(data, 0, data.Length);
+                    var sample = Protocol.ReadBody(env.InnerMsgType, reader);
+                    if (sample != null && reader.AvailableBytes == 0)
+                        _session.RaiseGameMessageInternal(env.InnerMsgType, sample, peer);
+                    return;
+                }
                 if (env.InnerMsgType == MsgType.NpcBoatState)
                 {
                     var authority = _session.AuthorityInternal;

@@ -41,6 +41,9 @@ namespace SailwindCoop.WorldServer
             RelayCrestFollowerSample(bubble, accepted, nowMs);
         }
 
+        private bool UsesScopedCrestFallback(PeerEndpointInfo member) =>
+            _sessionsByNetId.TryGetValue(member.NetId, out WorldClientSession peer) && peer.SupportsCrestAtomicFollowerClock;
+
         private void RelayCrestFollowerSample(ActiveBubble bubble, CrestSample sample, long nowMs)
         {
             if (bubble.MemberNetIds.Count < 2 || !AllMembersSupportCrest(bubble, atomicClock: true) ||

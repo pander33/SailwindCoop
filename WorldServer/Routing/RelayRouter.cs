@@ -116,6 +116,17 @@ namespace SailwindCoop.WorldServer
             ArraySegment<byte> payload,
             DeliveryMethod method,
             uint excludeNetId = 0u)
+            => RelayBubbleBroadcast(sender, bubble, peersByNetId, msgType, payload, method, excludeNetId, null);
+
+        internal int RelayBubbleBroadcast(
+            PeerEndpointInfo sender,
+            ActiveBubble bubble,
+            IReadOnlyDictionary<uint, PeerEndpointInfo> peersByNetId,
+            MsgType msgType,
+            ArraySegment<byte> payload,
+            DeliveryMethod method,
+            uint excludeNetId,
+            Func<PeerEndpointInfo, bool> stampFor)
         {
             if (sender == null || bubble == null || peersByNetId == null ||
                 sender.BubbleId == 0 || sender.BubbleId != bubble.BubbleId)
@@ -141,7 +152,13 @@ namespace SailwindCoop.WorldServer
                 if (!peersByNetId.TryGetValue(targetNetId, out PeerEndpointInfo member) || !member.IsPlaying) continue;
                 if (member.BubbleId != bubble.BubbleId) continue;
 
-                broadcast.Send(member.PeerSessionId, channel, method);
+                if (stampFor != null && stampFor(member))
+                {
+                    if (member.BubbleEpoch != bubble.BubbleEpoch) continue;
+                    _transport.SendRawEnvelope(member.PeerSessionId, channel, method, bubble.BubbleId,
+                        bubble.BubbleEpoch, sender.NetId, msgType, payload);
+                }
+                else broadcast.Send(member.PeerSessionId, channel, method);
                 sent++;
             }
 

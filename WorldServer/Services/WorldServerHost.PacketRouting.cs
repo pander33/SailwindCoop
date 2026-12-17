@@ -565,7 +565,11 @@ namespace SailwindCoop.WorldServer
                                 return;
                         }
                     }
-                    Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload, method);
+                    if (CrestWaveRouting.IsLegacyStream(type))
+                        Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
+                            method, excludeNetId: 0u, stampFor: UsesScopedCrestFallback);
+                    else
+                        Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload, method);
                 }
                 return;
             }

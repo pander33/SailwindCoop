@@ -54,7 +54,33 @@ internal static partial class Program
 
         tx.Sent.Clear();
         Sample(host.Sessions.ByNetId[bubble.LeaderNetId].SessionId, bubble, bubble.BubbleEpoch);
-        Assert(!tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg), "mixed groups keep their old phase streams");
+        Assert(!tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg), "mixed groups keep their ordinary phase stream");
+
+        uint leaderSession = host.Sessions.ByNetId[bubble.LeaderNetId].SessionId;
+        uint scopedFollower = leaderSession == 80u ? 81u : 80u;
+        foreach (var fallback in new INetMessage[]
+        {
+            new WavePhasesMsg { Sets = new[] { new[] { .1f, .2f } } },
+            new EnvStateMsg { Tick = host.CurrentLogicMsExternal(), HasCrest = true, CrestOceanTime = 5000f, HostTimeScale = 1f },
+        })
+        {
+            tx.Sent.Clear();
+            SendModWireMsg(host, scopedFollower, fallback);
+            Assert(!tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg || p.Msg.Type == fallback.Type),
+                "followers cannot impersonate the current legacy phase or time producer");
+
+            SendModWireMsg(host, leaderSession, fallback);
+            var stamped = tx.Sent.Single(p => p.Msg is RelayStampedEnvelopeMsg);
+            var scoped = (RelayStampedEnvelopeMsg)stamped.Msg;
+            Assert(stamped.SessionId == scopedFollower && stamped.Channel == PeerExt.ChannelFor(fallback.Type) &&
+                scoped.InnerMsgType == fallback.Type &&
+                CrestWaveRouting.MatchesFollowerRoute(scoped, bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId) &&
+                !CrestWaveRouting.MatchesFollowerRoute(scoped, bubble.BubbleId, bubble.BubbleEpoch + 1u, bubble.LeaderNetId) &&
+                !CrestWaveRouting.MatchesFollowerRoute(scoped, bubble.BubbleId, bubble.BubbleEpoch, host.Sessions.ById[scopedFollower].NetId),
+                "mixed groups stamp only for the opted-in client, with exact epoch and leader");
+            Assert(tx.Sent.Where(p => p.Msg.Type == fallback.Type).Select(p => p.SessionId).OrderBy(n => n).SequenceEqual(new[] { 82u, 83u }),
+                "old and opted-out clients still receive the original fallback type with no envelope");
+        }
 
         uint oldEpoch = bubble.BubbleEpoch;
         host.OnPeerDisconnected(82u, "fixture legacy departure");
