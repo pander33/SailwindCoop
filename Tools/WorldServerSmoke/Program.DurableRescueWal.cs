@@ -135,5 +135,31 @@ internal static partial class Program
         }
         readerOnlyCfg.DurableRescueV1 = true;
         AssertLayoutRefused(() => { using var fail = new WorldServerHost(readerOnlyWorld, new NullTransport(), readerOnlyCfg); });
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(readerOnlyWorld, out _, out _, out var current),
+            "baseline WST8 publishes a verified current checkpoint");
+        // Even when all constituent hashes are valid and the external flag agrees with the marker,
+        // an already-decoded world-state cannot be reinterpreted with a packed feature mask.
+        string packPath = Path.Combine(readerOnlyWorld, "generations", current.Generation.ToString("D6"), "sidecars", "sidecars.pack");
+        byte[] packed;
+        using (var buffer = new MemoryStream())
+        {
+            using var writer = new BinaryWriter(buffer, System.Text.Encoding.UTF8, leaveOpen: true);
+            byte[] marker = DurableWorldLayout.Encode(DurableWorldFeatures.RescueV1);
+            writer.Write(1);
+            writer.Write(DurableWorldLayout.FeatureSidecar);
+            writer.Write(marker.Length);
+            writer.Write(marker);
+            writer.Flush();
+            packed = buffer.ToArray();
+        }
+        Directory.CreateDirectory(Path.GetDirectoryName(packPath));
+        File.WriteAllBytes(packPath, packed);
+        File.WriteAllBytes(Path.Combine(readerOnlyWorld, "generations", "requires-wst8"),
+            DurableWorldLayout.Encode(DurableWorldFeatures.RescueV1));
+        current.RequiredDurableFeatures = DurableWorldFeatures.RescueV1;
+        current.SidecarsSha256 = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(packed)).ToLowerInvariant();
+        File.WriteAllText(Path.Combine(readerOnlyWorld, "current.manifest"), current.ToJson());
+        Assert(!CheckpointWriter.TryLoadCurrentValidReadOnly(readerOnlyWorld, out _, out _, out _),
+            "the manifest and packed hash must not substitute for the embedded WST8 feature stamp");
     }
 }

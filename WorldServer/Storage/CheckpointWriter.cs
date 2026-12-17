@@ -592,6 +592,17 @@ namespace SailwindCoop.WorldServer
 
                 var loaded = new WorldDatabase();
                 loaded.LoadWorldState(worldBytes, out int sourceFormatVersion);
+                if (loaded.IsDurableCommandWorld)
+                {
+                    // Extension readers may already have used the embedded mask to decode typed rows.
+                    // A separately verified pack must not supply, remove or change that layout.
+                    loaded.Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] embeddedFeatures);
+                    byte[] packedFeatures = null;
+                    loadedSidecars?.TryGetValue(DurableWorldLayout.FeatureSidecar, out packedFeatures);
+                    if (embeddedFeatures == null ? packedFeatures != null :
+                        packedFeatures == null || !embeddedFeatures.AsSpan().SequenceEqual(packedFeatures))
+                        return false;
+                }
                 receipts = loaded.LoadProfiles(profilesBytes);
                 loaded.LoadMarkets(marketsBytes);
                 if (loadedSidecars != null)
