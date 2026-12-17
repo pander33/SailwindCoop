@@ -34,7 +34,8 @@ namespace SailwindCoop.Sync
             internal float Deadline, NextSend;
         }
         private const float DockRetrySeconds = 1f, ThrowVisualSeconds = 0.85f;
-        private const float NativeCancelRetrySeconds = 0.5f, NativeCancelDeadlineSeconds = 5f;
+        // Allow a current same-controller scoped Prepare (15 s) before abandoning this bounded retry.
+        private const float NativeCancelRetrySeconds = 0.75f, NativeCancelDeadlineSeconds = 18f;
         private readonly Dictionary<ushort, DeferredDock> _dockRequests = new Dictionary<ushort, DeferredDock>();
         private readonly List<KeyValuePair<ushort, DeferredDock>> _dockRetryScratch = new List<KeyValuePair<ushort, DeferredDock>>();
         private readonly Dictionary<ushort, MooringRecovery> _recoveries = new Dictionary<ushort, MooringRecovery>();
@@ -251,7 +252,8 @@ namespace SailwindCoop.Sync
                     session.SessionId != pickup.Session || session.WorldEpoch != pickup.World ||
                     session.AssignedNetId != pickup.Actor || pickup.Generation == 0 || pickup.LayoutHash == 0 ||
                     pickup.Generation != BoatGenerationBook.Session.Get(_boatId) || pickup.LayoutHash != _layoutHash ||
-                    cancel.Rope == null || !ReferenceEquals(ResolveRope(pair.Key), cancel.Rope) || cancel.Rope.held != null ||
+                    cancel.Rope == null || !ReferenceEquals(ResolveRope(pair.Key), cancel.Rope) ||
+                    cancel.Rope.held != null || cancel.Rope.IsMoored() ||
                     (authority?.HasBubbleAssignment == true &&
                         (authority.ActiveBubbleId != pickup.Bubble || authority.LeaderNetId != pickup.Leader)))
                 {

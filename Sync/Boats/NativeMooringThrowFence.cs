@@ -12,6 +12,16 @@ namespace SailwindCoop.Sync
         internal static bool MatchesHold(uint holder, uint acceptedPickup, uint actor, uint pickup)
             => actor != 0 && pickup != 0 && holder == actor && acceptedPickup == pickup;
 
+        internal static bool CanAcceptPickup(uint holder, uint actor, bool heldByLocalHand)
+            => actor != 0 && !heldByLocalHand && (holder == 0 || holder == actor);
+
+        internal static bool RejectsPredictedPickup(uint actor, uint pickup, uint requester, uint request, uint authoritativeHolder)
+            => MatchesHold(requester, request, actor, pickup) && authoritativeHolder != 0 && authoritativeHolder != actor;
+
+        // Both IDs come from the sender's shared mooring action counter.
+        internal static bool IsAfterPickup(uint action, uint pickup)
+            => action != 0 && pickup != 0 && unchecked((int)(action - pickup)) > 0;
+
         internal static bool DockAvailable(bool springPresent, bool occupied, bool sameRope, bool sameBody)
             => springPresent && (!occupied || (sameRope && sameBody));
 
@@ -53,7 +63,7 @@ namespace SailwindCoop.Sync
         [ThreadStatic] private static NativeMooringThrowFence _running;
         private readonly IEnumerator _native;
         private readonly object _rope, _dock;
-        private readonly Func<bool> _scopeCurrent, _dockAllowed;
+        private readonly Func<bool> _scopeCurrent, _dockAllowed, _commitAllowed;
         private readonly Action _refused;
         private readonly bool _remote;
         private bool _finished;
@@ -61,10 +71,11 @@ namespace SailwindCoop.Sync
         internal bool CompletedVisual => _finished && !Cancelled;
 
         internal NativeMooringThrowFence(IEnumerator native, object rope, object dock,
-            Func<bool> scopeCurrent, Func<bool> dockAllowed, Action refused, bool remote)
+            Func<bool> scopeCurrent, Func<bool> dockAllowed, Action refused, bool remote, Func<bool> commitAllowed = null)
         {
             _native = native; _rope = rope; _dock = dock;
             _scopeCurrent = scopeCurrent; _dockAllowed = dockAllowed; _refused = refused; _remote = remote;
+            _commitAllowed = commitAllowed;
         }
 
         internal bool IsFor(object dock) => ReferenceEquals(_dock, dock);
@@ -84,7 +95,10 @@ namespace SailwindCoop.Sync
         {
             var current = _running;
             if (current == null || !ReferenceEquals(current._rope, rope) || !current.IsFor(dock)) return true;
-            bool allowed = !current.Cancelled && current.ScopeCurrent && current.DockCurrent;
+            bool allowed;
+            try { allowed = !current.Cancelled && current.ScopeCurrent && current.DockCurrent &&
+                (current._commitAllowed == null || current._commitAllowed()); }
+            catch { allowed = false; }
             if (!allowed) current.Cancel();
             // On a follower the original trigger was already suppressed. The
             // pending throw requests the authoritative Moor followed by Drop.

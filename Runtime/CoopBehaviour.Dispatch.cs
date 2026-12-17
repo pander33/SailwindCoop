@@ -139,6 +139,13 @@ namespace SailwindCoop.Runtime
                 Mooring?.OnCarryCancel((MooringCarryCancelMsg)msg, fromPeer);
                 return;
             }
+            // A live 1.0.3 Moor refers to a particular authenticated remote hand, not a future refit.
+            if (IsDedicatedPlaying && MooringCarryPatches.UsesVerifiedNativeThrow &&
+                msg is MooringRequestMsg nativeMoor && nativeMoor.Kind == MooringKind.Moor)
+            {
+                Mooring?.OnMooringRequest(nativeMoor, fromPeer);
+                return;
+            }
             Items.BeforeReceive(type, msg);
             if (Shipyard.Defer(type, msg, fromPeer)) return;
             switch (type)

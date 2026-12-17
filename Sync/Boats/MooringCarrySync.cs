@@ -141,16 +141,24 @@ namespace SailwindCoop.Sync
         }
         private void SendCarryRequest(Carry carry, MooringCarryAction action)
         {
+            NativePickupContext nativePickup = null;
+            bool nativeEndpoint = MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying && carry.Part == 0;
+            if (nativeEndpoint)
+            {
+                if (action == MooringCarryAction.Pickup &&
+                    (carry.Item.held == null || (nativePickup = CaptureNativePickup(carry)) == null)) return;
+                if (action == MooringCarryAction.Pose && carry.NativePickup?.ScopeCurrent() != true) return;
+            }
             if (action != MooringCarryAction.Pose)
             { if (++_nextRequestId == 0) ++_nextRequestId; carry.Request = _nextRequestId; carry.Gate.Begin(carry.Request); }
             var msg = new MooringCarryRequestMsg { Action = action, RequestId = carry.Request };
-            if (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying && carry.Part == 0)
+            if (nativePickup != null)
             {
-                if (action == MooringCarryAction.Pickup && carry.Item.held != null)
-                    carry.NativePickup = CaptureNativePickup(carry);
-                else if (action == MooringCarryAction.Drop)
-                    carry.NativePickup = null;
+                nativePickup.Request = carry.Request;
+                carry.NativePickup = nativePickup;
             }
+            else if (nativeEndpoint && action == MooringCarryAction.Drop)
+                carry.NativePickup = null;
             CaptureCarry(carry, msg);
             if (action == MooringCarryAction.Drop) carry.HasVelHistory = false;
             else RecordVelSample(carry, msg);
@@ -170,28 +178,29 @@ namespace SailwindCoop.Sync
             var coop = Runtime.CoopBehaviour.Instance;
             var session = coop?.Dedicated;
             var authority = coop?.Authority;
-            if (session == null || authority == null || carry.Request == 0 ||
+            if (session == null || authority == null ||
                 !(carry.Item is PickupableBoatMooringRope rope)) return null;
             var scope = CaptureNativeThrowScope(rope, out bool remote, out _);
             return scope == null || !remote ? null : new NativePickupContext
             {
                 Session = session.SessionId, Actor = session.AssignedNetId, Leader = authority.LeaderNetId,
                 Bubble = authority.ActiveBubbleId,
-                Request = carry.Request, Generation = BoatGenerationBook.Session.Get(_boatId),
+                Generation = BoatGenerationBook.Session.Get(_boatId),
                 LayoutHash = _layoutHash, World = session.WorldEpoch, ScopeCurrent = scope
             };
         }
 
         private readonly MooringCarryStateMsg _outboundState = new MooringCarryStateMsg();
 
-        private void SendCarryState(Carry carry, bool reliable, bool periodic = false)
+        private void SendCarryState(Carry carry, bool reliable, bool periodic = false, uint replyActor = 0, uint replyRequest = 0)
         {
             var msg = _outboundState;
             msg.Generation = 0;
             msg.Action = MooringCarryAction.Pickup;
             msg.Revision = carry.Revision = SessionCounters.NextRevision();
-            msg.Requester = carry.AckActor;
-            msg.RequestId = carry.AckRequest;
+            // A rejected prediction gets an explicit reply without replacing the accepted holder's pickup proof.
+            msg.Requester = replyActor != 0 ? replyActor : carry.AckActor;
+            msg.RequestId = replyActor != 0 ? replyRequest : carry.AckRequest;
             msg.Vel = Vector3.zero;
             CaptureCarry(carry, msg);
             RecordVelSample(carry, msg);
@@ -318,17 +327,25 @@ namespace SailwindCoop.Sync
             bool nativeEndpoint = msg.Part == 0 && MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying;
             if (nativeEndpoint)
             {
-                if (msg.RequestId == 0 || carry.Item.held != null ||
-                    carry.NativeCancelLedger?.IsRetired(actor, msg.RequestId, msg.LayoutHash) == true) return;
+                if (msg.RequestId == 0 || carry.NativeCancelLedger?.IsRetired(actor, msg.RequestId, msg.LayoutHash) == true)
+                    return;
                 switch (msg.Action)
                 {
-                    case MooringCarryAction.Pickup: if (!msg.Held) return; break;
+                    case MooringCarryAction.Pickup:
+                        if (!msg.Held) return;
+                        if (!NativeMooringCarryAuthority.CanAcceptPickup(carry.Holder, actor, carry.Item.held != null))
+                        {
+                            if (carry.Order.Accept(actor, msg.RequestId, pose: false))
+                                SendCarryState(carry, true, replyActor: actor, replyRequest: msg.RequestId);
+                            return;
+                        }
+                        break;
                     case MooringCarryAction.Pose:
-                        if (!msg.Held || !NativeMooringCarryAuthority.MatchesHold(carry.Holder, carry.AcceptedPickup,
+                        if (carry.Item.held != null || !msg.Held || !NativeMooringCarryAuthority.MatchesHold(carry.Holder, carry.AcceptedPickup,
                             actor, msg.RequestId) || carry.AcceptedPickupLayout != msg.LayoutHash) return;
                         break;
                     case MooringCarryAction.Drop:
-                        if (msg.Held || carry.AcceptedPickup == 0 || carry.AckActor != actor ||
+                        if (carry.Item.held != null || msg.Held || carry.AcceptedPickup == 0 || carry.AckActor != actor ||
                             carry.AcceptedPickupLayout != msg.LayoutHash ||
                             (carry.Holder != actor && (carry.Holder != 0 || !(carry.Item is PickupableBoatMooringRope end) ||
                                 !end.IsMoored()))) return;
@@ -409,18 +426,28 @@ namespace SailwindCoop.Sync
             if (carry.NativeCancelLedger == null) carry.NativeCancelLedger = new NativeMooringCancelLedger();
             // A legitimate peer's layout hash can differ from our local scene names. Match its own pickup's hash.
             if (!carry.NativeCancelLedger.Record(carry.Holder, carry.AcceptedPickup, carry.AcceptedPickupLayout,
-                actor, msg.PickupRequestId, msg.LayoutHash, rope.held != null || rope.IsMoored())) return;
+                actor, msg.PickupRequestId, msg.LayoutHash, rope.held != null || rope.IsMoored()))
+            {
+                // A follower may have observed but not projected this newer holder while its throw was pending.
+                // A fresh exact reply repairs that local view without touching the actual hold.
+                c.SendCarryState(carry, true, replyActor: actor, replyRequest: msg.PickupRequestId);
+                return;
+            }
 
             // Clear exactly this old holder, not the current hand, joint, or another participant's carry.
-            carry.Holder = 0; carry.AcceptedPickup = 0;
+            carry.Holder = 0; carry.AcceptedPickup = 0; carry.AcceptedPickupLayout = 0;
             carry.RemoteHeldPose = null; carry.Pose.Clear(); carry.HasVelHistory = false;
             carry.AckActor = actor; carry.AckRequest = msg.PickupRequestId;
-            RestoreCarry(carry);
-            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+            try
             {
-                StopRopeMotion(rope);
-                MooringCarryPatches.ResetUnheldNativeRopeVisual(rope);
+                RestoreCarry(carry);
+                using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                {
+                    StopRopeMotion(rope);
+                    MooringCarryPatches.ResetUnheldNativeRopeVisual(rope);
+                }
             }
+            catch (Exception error) { Plugin.Logger?.LogWarning("[MooringSync] Failed native carry visual reset: " + error.Message); }
             c.SendCarryState(carry, true);
         }
 
@@ -436,9 +463,23 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId)) return;
             var carry = CarryFor(msg.Index, msg.Part);
             if (carry?.Item == null || !carry.Gate.Receive(msg.Revision, msg.Tick, msg.Requester, msg.RequestId, SessionGateway.LocalNetId(_net), out var revision, out var pose)) return;
-            if (msg.Part == 0 && !msg.Held && _nativeThrowCancels.TryGetValue(msg.Index, out var cancel) &&
-                msg.Requester == cancel.Pickup.Actor && msg.RequestId == cancel.Pickup.Request)
-                _nativeThrowCancels.Remove(msg.Index);
+            if (msg.Part == 0 && _nativeThrowCancels.TryGetValue(msg.Index, out var cancel) &&
+                msg.Requester == cancel.Pickup.Actor && msg.RequestId == cancel.Pickup.Request &&
+                (!msg.Held || msg.HolderNetId != cancel.Pickup.Actor))
+                _nativeThrowCancels.Remove(msg.Index); // old positive Pickup ACK is not a cancel receipt
+            if (carry.Item.held != null && msg.Part == 0 && msg.Held && carry.NativePickup is NativePickupContext pickup &&
+                pickup.ScopeCurrent() && NativeMooringCarryAuthority.RejectsPredictedPickup(pickup.Actor, pickup.Request,
+                    msg.Requester, msg.RequestId, msg.HolderNetId))
+            {
+                var pointer = carry.Item.held;
+                // Clear only the real pointer's exact rejected rope. No OnDrop() and no outbound Drop.
+                if (pointer != null && ReferenceEquals(pointer.GetHeldItem(), carry.Item))
+                {
+                    using (InteractionContext.Begin(InteractionSource.RemoteApply))
+                        pointer.DropItem();
+                    carry.NativePickup = null;
+                }
+            }
             if (carry.Item.held != null || (msg.Part == 0 && HasPendingThrow(msg.Index)) || (msg.LinkPending && msg.Part == 0 && !msg.Held)) return;
             uint previous = carry.Holder; bool previousFromDock = carry.FromDock;
             carry.Holder = msg.HolderNetId; carry.FromDock = msg.FromDock;

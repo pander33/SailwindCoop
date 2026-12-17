@@ -454,6 +454,11 @@ namespace SailwindCoop.Sync
         /// <summary>Host: a client's mooring request — apply authoritatively, then relay to the others.</summary>
         public void OnMooringRequest(MooringRequestMsg msg, LiteNetLib.NetPeer fromPeer)
         {
+            bool nativeMoor = msg.Kind == MooringKind.Moor && MooringCarryPatches.UsesVerifiedNativeThrow &&
+                SessionGateway.IsDedicatedPlaying;
+            if (nativeMoor && (!SessionGateway.IsFromServerOrHost(_net, fromPeer) ||
+                msg.Generation != BoatGenerationBook.Session.Get(msg.BoatIndex) || ShipyardSync.Suspended(msg.BoatIndex)))
+                return;
             if (_fleet != null)
             {
                 if (!GameState.playing || GameState.currentlyLoading) return;
@@ -476,11 +481,12 @@ namespace SailwindCoop.Sync
                 return;
             }
             Func<bool> deferredScope = null;
-            if (msg.Kind == MooringKind.Moor && MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying)
+            if (nativeMoor)
             {
                 var rope = ropes[msg.Index];
                 if (rope.held != null || !_carries.TryGetValue(msg.Index * 2, out var carry) ||
-                    carry.Holder != actor || carry.AcceptedPickup == 0 || carry.AcceptedPickupLayout != msg.LayoutHash ||
+                    carry.Holder != actor || !NativeMooringCarryAuthority.IsAfterPickup(msg.RequestId, carry.AcceptedPickup) ||
+                    carry.AcceptedPickupLayout != msg.LayoutHash ||
                     (deferredScope = CaptureNativeThrowScope(rope, out _, out _)) == null)
                 { SendMissingObject(msg, actor); return; }
             }
@@ -899,7 +905,8 @@ namespace SailwindCoop.Sync
             __state = default;
             if (!NativeMooringThrowFence.AllowsMoor(__instance, __0) ||
                 (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
-                    !MooringCarryPatches.DockAvailable(__0, __instance))) return false;
+                    (!MooringCarryPatches.DockAvailable(__0, __instance) ||
+                        (__instance.IsMoored() && MooringSync.GetMooredSpring(__instance) != __0.spring)))) return false;
             PreState(__instance, out __state);
             return true;
         }

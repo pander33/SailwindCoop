@@ -75,6 +75,22 @@ internal static partial class Program
         Assert(!ledger.Record(actor, pickup, senderLayout, actor, pickup, senderLayout, true) &&
             !NativeMooringCarryAuthority.MatchesHold(actor, 0, actor, pickup),
             "actual native hand, spring attachment and pose-only records are not a releasable hold");
+        Assert(NativeMooringCarryAuthority.CanAcceptPickup(0, actor, false) &&
+            NativeMooringCarryAuthority.CanAcceptPickup(actor, actor, false) &&
+            !NativeMooringCarryAuthority.CanAcceptPickup(other, actor, false) &&
+            !NativeMooringCarryAuthority.CanAcceptPickup(0, actor, true),
+            "a member's real-hand reassertion can recover a vacant or their own hold, never another participant's");
+        Assert(NativeMooringCarryAuthority.RejectsPredictedPickup(actor, pickup, actor, pickup, other) &&
+            !NativeMooringCarryAuthority.RejectsPredictedPickup(actor, newer, actor, pickup, other) &&
+            !NativeMooringCarryAuthority.RejectsPredictedPickup(actor, pickup, other, pickup, other) &&
+            !NativeMooringCarryAuthority.RejectsPredictedPickup(actor, pickup, actor, pickup, actor),
+            "only an explicit reply to the current predicted hand triggers its release");
+        Assert(NativeMooringCarryAuthority.IsAfterPickup(newer, pickup) &&
+            NativeMooringCarryAuthority.IsAfterPickup(1, uint.MaxValue - 1) &&
+            !NativeMooringCarryAuthority.IsAfterPickup(pickup, newer) &&
+            !NativeMooringCarryAuthority.IsAfterPickup(pickup, pickup) &&
+            !NativeMooringCarryAuthority.IsAfterPickup(0, pickup),
+            "an older Moor must not target a new pickup after a refit or input race");
 
         Assert(NativeMooringCarryAuthority.DockAvailable(true, false, false, false), "a free spring allows mooring");
         Assert(NativeMooringCarryAuthority.DockAvailable(true, true, true, true), "exact committed spring is idempotent");
@@ -117,6 +133,20 @@ internal static partial class Program
         timedOut.Cancel();
         Assert(!timedOut.MoveNext() && !timedOut.CompletedVisual && repairs == 3 && collider,
             "deadline cleanup cannot be treated as a finished throw");
+
+        var rope = new object(); var dock = new object();
+        bool renewedHold = false, committed = false;
+        IEnumerator LateCommit()
+        {
+            yield return null;
+            committed = NativeMooringThrowFence.AllowsMoor(rope, dock);
+        }
+        var heldAgain = new NativeMooringThrowFence(LateCommit(), rope, dock, () => true, () => true,
+            () => repairs++, false, commitAllowed: () => !renewedHold);
+        Assert(heldAgain.MoveNext(), "starting a throw from a genuine hand is allowed");
+        renewedHold = true;
+        Assert(!heldAgain.MoveNext() && heldAgain.Cancelled && !committed && repairs == 4,
+            "a newly held endpoint cannot be overwritten by the old native finalizer");
     }
 
     private static void VerifyNativeMooringThrowWiring()
@@ -147,6 +177,9 @@ internal static partial class Program
             Calls(Find("MooringSync", "OnCarryCancel"), "ResetUnheldNativeRopeVisual") &&
             !Calls(Find("MooringSync", "OnCarryCancel"), "ReturnRope") &&
             Calls(Find("MooringSync", "OnCarryRequest"), "MatchesHold") &&
+            Calls(Find("MooringSync", "OnCarryRequest"), "CanAcceptPickup") &&
+            Calls(Find("MooringSync", "OnCarryState"), "RejectsPredictedPickup") &&
+            Calls(Find("MooringSync", "OnMooringRequest"), "IsAfterPickup") &&
             Calls(Find("MooringSync", "OnCarryRequest"), "IsRetired"),
             "the real incoming paths require a matching pickup and cannot start a stale return tween");
         Assert(Calls(Find("MooringSync", "TickPendingThrows"), "get_CompletedVisual") &&

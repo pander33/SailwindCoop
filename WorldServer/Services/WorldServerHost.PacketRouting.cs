@@ -218,11 +218,14 @@ namespace SailwindCoop.WorldServer
                             cancelReader.AvailableBytes != 0 || cancel.PickupRequestId == 0 || cancel.LayoutHash == 0 ||
                             cancel.Generation == 0 || cancel.PreviousLeader != reqBubble.LeaderNetId ||
                             cancel.Bubble != reqBubble.BubbleId || cancel.Epoch != reqBubble.BubbleEpoch ||
+                            session.Routing.BubbleEpoch != cancel.Epoch ||
                             cancel.PreviousLeader == session.NetId || !reqBubble.MemberNetIds.Contains(session.NetId) ||
                             !reqBubble.SimulatedBoatIndices.Contains(cancel.BoatIndex) ||
                             !Database.TryGetVesselByBoatIndex(cancel.BoatIndex, out var vessel) ||
                             vessel.IsStored || vessel.Generation != cancel.Generation ||
                             !_sessionsByNetId.TryGetValue(reqBubble.LeaderNetId, out var controller) ||
+                            controller.Stage != PeerJoinStage.Playing || !controller.Routing.IsBubbleLeader ||
+                            controller.Routing.BubbleId != cancel.Bubble || controller.Routing.BubbleEpoch != cancel.Epoch ||
                             !CanPublishScopedVessel(controller, cancel.BoatIndex)) return;
                         Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
                         return;

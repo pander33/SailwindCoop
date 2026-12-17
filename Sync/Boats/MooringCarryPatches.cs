@@ -120,8 +120,10 @@ namespace SailwindCoop.Sync
                 NativeMooringThrowFence fence = null;
                 bool IsLatest() => NativeThrows.TryGetValue(__instance, out var latest) && ReferenceEquals(latest, fence);
                 fence = new NativeMooringThrowFence(__result, __instance, __1, () => IsLatest() && scope?.Invoke() == true,
-                    () => DockAvailable(__1, __instance) && DedicatedBoatAccess.CanUseDockMooring(__1, __instance, notify: false),
-                    () => RestoreCancelledNativeThrow(__instance, IsLatest()), remote);
+                    () => __instance != null && !__instance.IsMoored() && DockAvailable(__1, __instance) &&
+                        DedicatedBoatAccess.CanUseDockMooring(__1, __instance, notify: false),
+                    () => RestoreCancelledNativeThrow(__instance, IsLatest()), remote,
+                    commitAllowed: () => __instance.held == null && MooringSync.Instance?.HasAnotherRopeHolder(__instance) != true);
                 NativeThrows.Remove(__instance);
                 NativeThrows.Add(__instance, fence);
                 __result = fence;
