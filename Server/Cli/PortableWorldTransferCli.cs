@@ -10,9 +10,10 @@ using UnityEngine;
 
 namespace SailwindCoop.Server
 {
-    internal static class PortableWorldTransferCli
+    internal static partial class PortableWorldTransferCli
     {
         private const string Format = "sailwind-world-transfer.v1";
+        private const string Format2 = "sailwind-world-transfer.v2";
         private const int MaxOutputBytes = 64 * 1024 * 1024;
         private const int MaxItems = 50000;
         private static readonly JsonSerializerOptions Json = new JsonSerializerOptions { MaxDepth = 24 };
@@ -23,8 +24,9 @@ namespace SailwindCoop.Server
         {
             try
             {
-                if (string.IsNullOrWhiteSpace(options.WorldArg) || !options.TransferWorldOnly)
-                    throw new ArgumentException("Supply an explicit --world directory and --world-only for the v1 partial handoff.");
+                bool ownerMode = options.TransferOwner != Guid.Empty;
+                if (string.IsNullOrWhiteSpace(options.WorldArg) || options.TransferWorldOnly == ownerMode)
+                    throw new ArgumentException("Supply --world and exactly one of --world-only or --owner-copy <verified UUID>.");
                 if (options.RpcId != null || options.ResetPlayerArg != null || options.ImportSaveArg != null ||
                     options.InspectSavePath != null || options.InspectSaveJsonPath != null ||
                     options.InspectWorldJsonDir != null || options.SmokeBoot)
@@ -33,12 +35,14 @@ namespace SailwindCoop.Server
                 if (!File.Exists(configPath) ||
                     !ServerConfig.TryLoadReadOnlyFromFile(configPath, out ServerConfig config, out _))
                     throw new InvalidDataException("The effective source configuration is required. Pass --config if it is outside the world.");
-                WriteWorldOnly(options.WorldArg, options.ExportTransferPath, config);
-                Console.WriteLine("Verified partial world handoff written to " + options.ExportTransferPath +
-                    ". This is not a vanilla save and contains no player profiles.");
+                WriteCopy(options.WorldArg, options.ExportTransferPath, config, options.TransferOwner);
+                Console.WriteLine(ownerMode
+                    ? "Private owner handoff written to " + options.ExportTransferPath + ". Keep it private. Preview with the same owner's offline client."
+                    : "Verified partial world handoff written to " + options.ExportTransferPath +
+                        ". This is not a vanilla save and contains no player profiles.");
                 return 0;
             }
-            catch (Exception ex) when (ex is IOException || ex is ArgumentException ||
+            catch (Exception ex) when (ex is IOException || ex is InvalidDataException || ex is ArgumentException ||
                 ex is InvalidOperationException || ex is UnauthorizedAccessException || ex is JsonException)
             {
                 Console.Error.WriteLine("Transfer export failed: " + ex.Message);
@@ -50,7 +54,8 @@ namespace SailwindCoop.Server
         {
             string root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
             string full = Path.GetFullPath(destination);
-            if (!string.Equals(Path.GetExtension(full), ".json", StringComparison.OrdinalIgnoreCase))
+            if ((OperatingSystem.IsWindows() && Path.GetFileName(full).Contains(':')) ||
+                !string.Equals(Path.GetExtension(full), ".json", StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("A new .json path outside the world directory is required.");
             string relative = Path.GetRelativePath(root, full);
             if (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
@@ -67,23 +72,33 @@ namespace SailwindCoop.Server
         }
 
         internal static void WriteWorldOnly(string source, string destination, ServerConfig config)
+            => WriteCopy(source, destination, config, Guid.Empty);
+
+        internal static void WriteCopy(string source, string destination, ServerConfig config, Guid requestedOwner)
         {
             string full = ResolveOutput(source, destination);
+            if (requestedOwner != Guid.Empty && config?.ImportOwnerPlayerId != requestedOwner)
+                throw new InvalidDataException("The selected player must match the configured ImportOwnerPlayerId.");
             var snapshot = PortableWorldTransfer.ReadSnapshot(source, config);
             var db = snapshot.Database;
+            var owner = requestedOwner == Guid.Empty ? null : new OwnerSelection(db, requestedOwner);
+            bool v2 = owner != null || db.IsDurableCommandWorld;
+            string format = v2 ? Format2 : Format;
+            string mode = owner != null ? "owner-copy" : "world-only-partial";
 
             if (db.Items.Count > MaxItems || db.Vessels.Count > 8192 || db.Markets.Count > 1024)
-                throw new InvalidDataException("World exceeds v1 transfer limits.");
-            var ships = db.Vessels.Values.Where(v => v != null && !v.IsStored && !v.PrivateControls &&
-                v.BoatIndex < WorldDatabase.FirstClonedBoatIndex &&
+                throw new InvalidDataException("World exceeds transfer limits.");
+            var ships = db.Vessels.Values.Where(v => v != null && !v.IsStored &&
+                (owner != null ? owner.IncludeVessel(v) : !v.PrivateControls && v.BoatIndex < WorldDatabase.FirstClonedBoatIndex) &&
                 string.IsNullOrEmpty(v.ModRig) && VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull) &&
                 !hull.IsHouse).OrderBy(v => v.BoatIndex).ToArray();
             if (ships.Any(v => (v.Moorings?.Count ?? 0) > 256 || (v.Sails?.Length ?? 0) > 256 ||
                 (v.PartLayout?.Length ?? 0) > 256 || (v.HullColors?.Length ?? 0) > 256) ||
                 db.Markets.Values.Any(m => m.Goods.Count > 1024))
-                throw new InvalidDataException("A vessel or market exceeds v1 transfer limits.");
+                throw new InvalidDataException("A vessel or market exceeds transfer limits.");
             var shipIds = new HashSet<Guid>(ships.Select(v => v.VesselId));
-            var items = db.Items.Values.Where(i => IsWorldItem(i, db, shipIds)).OrderBy(i => i.ItemId).ToArray();
+            var items = owner != null ? owner.SelectItems(shipIds)
+                : db.Items.Values.Where(i => IsWorldItem(i, db, shipIds)).OrderBy(i => i.ItemId).ToArray();
             int omittedDockLinks = ships.Sum(s => s.Moorings.Count(m => m != null && m.IsActive && m.IsVesselTarget));
             bool hasCargoLedger = config?.AuthoritativeCargoTrade == true ||
                 db.Sidecars.Keys.Any(k => k.StartsWith("cargo.v1.stock.", StringComparison.Ordinal));
@@ -124,7 +139,7 @@ namespace SailwindCoop.Server
                     vesselsExcluded = db.Vessels.Count - ships.Length,
                     crossVesselMooringsExcluded = omittedDockLinks,
                     itemsExcluded = db.Items.Count - items.Length,
-                    domains = new[]
+                    domains = owner != null ? PortableTransferReader.OwnerOmissions : new[]
                     {
                         "profiles, wallets, ownership, houses, private items, missions and contracts",
                         "mods, custom rigs, plugin files, scene props, chart drawings, logs and receipts",
@@ -132,7 +147,12 @@ namespace SailwindCoop.Server
                     },
                 },
             };
-            byte[] data = JsonSerializer.SerializeToUtf8Bytes(payload, Json);
+            byte[] data = v2 ? JsonSerializer.SerializeToUtf8Bytes(new
+            {
+                requiredFeatures = (byte)db.RequiredDurableFeatures,
+                world = payload,
+                owner = owner?.BuildMetadata(items),
+            }, Json) : JsonSerializer.SerializeToUtf8Bytes(payload, Json);
             if (data.Length > MaxOutputBytes)
                 throw new InvalidDataException("Transfer output exceeds 64 MiB.");
 
@@ -140,14 +160,17 @@ namespace SailwindCoop.Server
             bool stageCreated = false;
             try
             {
-                using (var stream = new FileStream(stage, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                var creation = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+                if (owner != null && !OperatingSystem.IsWindows())
+                    creation.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+                using (var stream = new FileStream(stage, creation))
                 {
                     stageCreated = true;
                     using (var writer = new Utf8JsonWriter(stream))
                     {
                         writer.WriteStartObject();
-                        writer.WriteString("format", Format);
-                        writer.WriteString("mode", "world-only-partial");
+                        writer.WriteString("format", format);
+                        writer.WriteString("mode", mode);
                         writer.WriteString("payloadSha256", Convert.ToHexString(SHA256.HashData(data)));
                         writer.WritePropertyName("payload");
                         writer.WriteRawValue(data, skipInputValidation: false);
@@ -159,12 +182,17 @@ namespace SailwindCoop.Server
                 using (var check = JsonDocument.Parse(stream, new JsonDocumentOptions { MaxDepth = 28 }))
                 {
                     var envelope = check.RootElement;
-                    if (envelope.GetProperty("format").GetString() != Format ||
+                    if (envelope.GetProperty("format").GetString() != format ||
                         !SHA256.HashData(Encoding.UTF8.GetBytes(envelope.GetProperty("payload").GetRawText()))
                             .SequenceEqual(SHA256.HashData(data)) ||
                         envelope.GetProperty("payloadSha256").GetString() != Convert.ToHexString(SHA256.HashData(data)))
                         throw new InvalidDataException("Staged transfer validation failed.");
                 }
+                // Re-read with the same bounded grammar and semantic checks used by the game.
+                var checkTransfer = PortableTransferReader.Parse(File.ReadAllBytes(stage));
+                checkTransfer.RequireOwner(requestedOwner);
+                if (checkTransfer.HasOwner != (owner != null) || checkTransfer.RequiredFeatures != db.RequiredDurableFeatures)
+                    throw new InvalidDataException("Staged transfer scope differs from the requested copy.");
                 File.Move(stage, full); // Same-directory atomic publication, never overwrite.
             }
             finally
@@ -178,7 +206,8 @@ namespace SailwindCoop.Server
             ItemRecord current = item;
             for (int depth = 0; depth < 16; depth++)
             {
-                if (current == null || !ItemCatalogService.Default.TryGetItem(current.PrefabIndex, out _) ||
+                if (current == null || current.NativeSocket != NativeSocketKind.None ||
+                    !ItemCatalogService.Default.TryGetItem(current.PrefabIndex, out _) ||
                     current.AccessMode != ItemAccessMode.Public || current.OwnerPlayerId != Guid.Empty ||
                     current.OwnerCrewId != Guid.Empty || current.HolderPlayerId != Guid.Empty ||
                     current.MissionIndex >= 0 ||

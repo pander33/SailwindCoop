@@ -26,11 +26,11 @@ namespace SailwindCoop.Server
                 return 0;
             }
 
-            if (options.ExportTransferPath != null || options.TransferWorldOnly)
+            if (options.ExportTransferPath != null || options.TransferWorldOnly || options.TransferOwner != Guid.Empty)
             {
                 if (options.ExportTransferPath == null)
                 {
-                    Console.Error.WriteLine("--world-only requires --export-transfer.");
+                    Console.Error.WriteLine("Transfer modes require --export-transfer.");
                     return 2;
                 }
                 return PortableWorldTransferCli.Run(options);

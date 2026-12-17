@@ -13,6 +13,7 @@ internal static partial class Program
 {
     private static void TestPortableWorldTransfer(string tempRoot)
     {
+        TestPortableOwnerTransfer(tempRoot);
         string world = Path.Combine(tempRoot, "transfer-world");
         string output = Path.Combine(tempRoot, "portable-world.json");
         var db = WorldDatabase.CreateDefault("transfer-world");
