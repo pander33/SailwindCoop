@@ -168,7 +168,10 @@ namespace SailwindCoop.Sync {
  }
  public static class BoatLocator { public static Transform Boat; public static bool IndicesAuthoritative=true;
  public static Transform FindByIndex(ushort id,out bool unowned){unowned=Boat?.Purchase?.Save?.extraSetting==false;return Boat;} public static int SceneIndexOf(ushort id)=>id; }
+ public sealed class CoopSessionContext { public ushort PendingScopedBoat; public bool IsScopedLeasePending(ushort id) => id != 0 && id == PendingScopedBoat; }
  public sealed partial class BoatSync {
+ public readonly CoopSessionContext Scoped = new CoopSessionContext();
+ private object Auth => Scoped;
  private const float IdlePosEpsilon=0.02f, IdleRotEpsilonDeg=0.15f;
  private CoopNet _net;private HashSet<ushort> _warnedUnknown=new HashSet<ushort>();
  private Dictionary<ushort,ClientBoat> _clientBoats=new Dictionary<ushort,ClientBoat>();
@@ -991,6 +994,10 @@ public static class CompatChecks {
  Check(boats.Tracked==1,"repurchased hull accepts production BoatState again");
  boats.ReleaseBoat(root);root.Purchase=null;boats.OnBoatState(pose,null);
  Check(boats.Tracked==1,"non-purchasable mod hull remains eligible for host poses");
+ boats.ReleaseBoat(root);boats.Scoped.PendingScopedBoat=10;pose.Tick=4;boats.OnBoatState(pose,null);
+ Check(boats.Tracked==0,"scoped staging blocks a late near pose from recreating its remote stream");
+ boats.Scoped.PendingScopedBoat=0;pose.Tick=5;boats.OnBoatState(pose,null);
+ Check(boats.Tracked==1,"when no scoped staging is pending the legacy receive path remains available");
  Console.WriteLine("Compatibility logic: "+passed+" passed (stub game/transport; Unity acceptance remains open)");
  }
 }
@@ -1035,7 +1042,9 @@ $cargoQueueSource = 'namespace SailwindCoop.Sync { public partial class ItemSync
     (Get-ProductionMethod $cargoQueue 'internal static bool CanDispatchCargoTrade(') + '}}'
 $guardSource = 'namespace SailwindCoop.Sync { internal static partial class EconomyOverhaulCompat {' + ($guards -join "`n") + '}}'
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
-$boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'
+$scopedNearGuard = @($boat -split "\r?\n" | Where-Object { $_ -match '^\s*private bool HoldsScopedNearBoat\(' })
+if ($scopedNearGuard.Count -ne 1) { throw 'Missing production scoped near-pose guard' }
+$boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + ($scopedNearGuard -join "`n") + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'
 $items = Get-Content (Join-Path $repo 'Sync/Items/ItemPatches.cs') -Raw
 # Keep this harness on the actual warehouse code without compiling unrelated
 # Harmony/Unity IL hooks. RuntimeSmoke validates the native eviction binding.
