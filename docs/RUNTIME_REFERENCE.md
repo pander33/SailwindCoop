@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.13.0 (Protocol 132), Sailwind 0.41.1 / 1.0. The Hello handshake compares
+Current implementation: plugin 0.14.0 (Protocol 132), Classic co-op on Sailwind 1.0.3. The Hello handshake compares
 the players' game versions before the host sends the world.
 Architecture and mandatory development rules: [CLAUDE.md](../CLAUDE.md).
 Verification status and the only active task list: [СОСТОЯНИЕ.md](../СОСТОЯНИЕ.md).

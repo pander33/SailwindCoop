@@ -4,8 +4,9 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Every machine needs a build with the same protocol number and game version. The current build (0.13.0) uses **protocol 132** for Sailwind 0.41.1 / 1.0.
-Earlier releases use different protocols. Some features still await end-to-end in-game verification.
+Use Sailwind 1.0.3 and Sailwind Co-op 0.14.0 on the host and on every guest. This release uses
+**protocol 132** for player-hosted Classic co-op over Steam, LAN or VPN. Standalone dedicated
+servers are not supported by this release. Some features still await end-to-end in-game verification.
 
 <!--full-->
 ## Editions
@@ -14,7 +15,7 @@ The mod comes in two editions that use the same protocol and can play together. 
 edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) plays over LAN, VPN or Steam and
 compares mods when joining. The **full edition** adds
 downloading missing mods from the host. The title of the status overlay shows the edition,
-for example `Sailwind Co-op 0.13.0 (Thunderstore)`. Sections below that apply to one edition say so.
+for example `Sailwind Co-op 0.14.0 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 

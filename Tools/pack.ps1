@@ -39,7 +39,7 @@ $dist = if ($OutputDirectory) { [System.IO.Path]::GetFullPath($OutputDirectory) 
 if ($PublishedArchive) { $PublishedArchive = [System.IO.Path]::GetFullPath($PublishedArchive) }
 
 # manifest.json in the repository describes the Thunderstore edition; the full archive gets this text.
-$fullDescription = 'Play Sailwind with friends over Steam, LAN or VPN. Shared sailing, mod sharing, shared wallet, gestures and crew sleep.'
+$fullDescription = 'Play Sailwind 1.0.3 with friends over Steam, LAN or VPN. Shared sailing, mod sharing, shared wallet, gestures and crew sleep.'
 
 # The Steam libraries. Both editions carry them: Thunderstore allows them (support, 2026-10-07).
 $steamLibraries = @('steam_api64.dll', 'Facepunch.Steamworks.Win64.dll')
@@ -181,7 +181,7 @@ function Pack([string]$name) {
         Remove-Item $newReadme
     }
     else {
-        & dotnet build (Join-Path $repo 'SailwindCoop.csproj') -c Release --nologo -v quiet "-p:Edition=$name" "-p:OutputPath=$stage\"
+        & dotnet build (Join-Path $repo 'SailwindCoop.csproj') -c Release --nologo -v quiet "-p:Edition=$name" "-p:PluginDir=$stage\" "-p:OutputPath=$stage\"
         if ($LASTEXITCODE -ne 0) { Fail "$name build failed" }
         Get-ChildItem $stage -Filter *.pdb | Remove-Item -Force
 

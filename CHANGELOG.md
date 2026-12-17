@@ -2,13 +2,16 @@
 
 All notable user-facing changes are documented in this file.
 
-## [Unreleased]
+## [0.14.0] - 2026-12-17
 
-Sailwind 1.0.3 compatibility patch for the stable LAN/Steam edition. Wire protocol **132** is unchanged.
+Sailwind 1.0.3 compatibility release for Classic player-hosted co-op over Steam, LAN or VPN.
+Wire protocol **132** is unchanged. This release does not include a standalone dedicated server.
 
-- The title menu restores its Co-op button with the new Settings layout. The pause menu opens native Settings and Recovery with the new signatures and restores the pause controls if a settings page fails.
-- A multiplayer shipyard only resets the anchor of the edited boat on the host. A guest throw shows the rope animation without reapplying the host's mooring.
-- Fixed a false join rejection when stock Better Fishing 1.7.2 uses a different name for the same tool mesh. The player joining the world needs the fix; real item conflicts still block the join.
+### Fixed
+
+- Restored the title-screen Co-op button in Sailwind's updated Settings layout. The pause menu opens the game's Settings and Recovery pages and restores its controls if a page fails to open.
+- Refitting a boat in co-op no longer resets unrelated anchors. Guests can see a mooring throw without creating a duplicate rope attachment while waiting for the host.
+- Stock Better Fishing 1.7.2 can use different names for identical tool meshes. Joining with this release accepts the eight known matches; real item conflicts still block entry.
 
 ## [0.13.0] - 2026-12-06
 

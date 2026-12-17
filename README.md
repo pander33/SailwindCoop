@@ -9,12 +9,16 @@
 A co-op multiplayer mod for Sailwind: sail one world together with up to ten friends, over a
 local network, a VPN, or Steam.
 
-**Current Version:** 0.13.0
-**Wire Protocol:** 132. Every machine needs a build with protocol 132.
-**Current source on `main`:** Includes the Sailwind 1.0.3 (Steam build 27456040) compatibility
-patch; requires BepInEx 5.x. The previously released 0.13.0 download predates this patch.
+**Current version:** 0.14.0
 
-The mod is in early development (v0.13.0). Expect bugs, and please report them.
+**Game:** Sailwind 1.0.3 (Steam build 27456040), Windows x64, with BepInEx 5.x.
+
+**Wire protocol:** 132. Use 0.14.0 on the host and all guests to get these fixes.
+
+This is Classic co-op: one player hosts a world from their game. This release does not include
+or connect to a standalone dedicated server.
+
+The mod is in early development. Expect bugs, and please report them.
 
 ## Features
 
@@ -54,7 +58,7 @@ The mod comes in two editions that play together. The **Thunderstore edition** i
 a mod manager: <https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>. The **full
 edition** (GitHub) can also download mods the host has and you are missing. The title of the
 status overlay (F8 -> Settings -> Show Status) shows the edition, for example
-`Sailwind Co-op 0.13.0 (Thunderstore)`.
+`Sailwind Co-op 0.14.0 (Thunderstore)`.
 
 Manual install of the full edition:
 
@@ -129,8 +133,10 @@ in the file. The ones most often changed:
 
 ## Troubleshooting
 
-- **Friends can't connect:** all machines need the same protocol (the version line above). Allow
-  the game through the firewall on the host; over the internet without a VPN, forward UDP 7777.
+- **Friends can't connect:** use Sailwind 1.0.3 and Sailwind Co-op 0.14.0 on both machines.
+  Allow the game through the firewall on the host; over the internet without a VPN, forward UDP 7777.
+- **Better Fishing 1.7.2 reports an item mismatch:** install the same Better Fishing package
+  on both machines and update the joining player's Sailwind Co-op to 0.14.0.
 - **The mod does not start:** check that BepInEx is installed (a `BepInEx/LogOutput.log` appears
   after a start) and that `SailwindCoop.dll` is in `BepInEx/plugins/SailwindCoop/`. If a notice
   appears on screen at start, it reports the game version or the startup error.
