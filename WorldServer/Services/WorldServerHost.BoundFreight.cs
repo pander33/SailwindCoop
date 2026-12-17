@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using SailwindCoop.Net;
 
@@ -6,6 +7,20 @@ namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
+        internal void AdvanceMissionTimers(int previousDay)
+        {
+            if (Config.MissionTimerMode != ServerConfig.CrewOnlineTime || Database.GameDay <= previousDay) return;
+            var online = new HashSet<Guid>();
+            foreach (var session in _sessionsById.Values)
+                if (session.Stage == PeerJoinStage.Playing && Database.Players.TryGetValue(session.PlayerId, out var player))
+                    online.Add(player.CrewId);
+            var offline = new List<Guid>();
+            foreach (var crew in Database.Crews.Values)
+                if (!online.Contains(crew.CrewId) && crew.SavedMissions.Exists(m => m.PostalKind == 0 && m.GoodCount > 0))
+                    offline.Add(crew.CrewId);
+            if (offline.Count != 0) Economy.ExtendOfflineMissions(previousDay, offline);
+        }
+
         private Guid[] FreightProjection(WorldClientSession session, CrewRecord crew)
         {
             if (!session.SupportsBoundMissionCargo) return null;

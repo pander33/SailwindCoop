@@ -465,6 +465,7 @@ namespace SailwindCoop.WorldServer
                     _clockRemainder = nextHour - _clockProjection;
                     Database.GameDay++;
                     _clockProjectionDay = Database.GameDay;
+                    AdvanceMissionTimers(prevDay);
                     AdvanceCargoStorageAge(prevDay);
                     double nowHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
                     var expiredSpots = new List<int>();

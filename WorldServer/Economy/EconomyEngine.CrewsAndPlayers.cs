@@ -1359,6 +1359,9 @@ namespace SailwindCoop.WorldServer
                     ApplyRestoreStoredVessel(vid, vPos, vRot, aSet, aLen, needsMoor);
                     break;
                 }
+                case CrewMutationSubOp.OfflineMissionDays:
+                    ApplyOfflineMissionDays(br);
+                    break;
                 case CrewMutationSubOp.BoundMissionCargo:
                     ApplyFreightChange(br);
                     break;

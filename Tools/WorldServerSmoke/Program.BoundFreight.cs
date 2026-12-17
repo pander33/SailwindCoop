@@ -7,10 +7,45 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void TestMissionCalendar(string root)
+    {
+        foreach (var mode in new[] { ServerConfig.WorldTime, ServerConfig.CrewOnlineTime, ServerConfig.NoDeadline })
+        {
+            var cfg = new ServerConfig { WorldId = "timer-" + mode, Port = 0, UseRealStarterWorld = false,
+                MissionTimerMode = mode, PauseWhenEmpty = true, TicksPerSecond = 20 };
+            var dir = Path.Combine(root, cfg.WorldId);
+            Guid crewId;
+            int expected = mode == ServerConfig.CrewOnlineTime ? 6 : 5;
+            using (var host = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg))
+            {
+                crewId = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Offline", "").CrewId;
+                var crew = host.Database.Crews[crewId];
+                crew.SavedMissions.Add(new MissionEntry { GoodCount = 1, GoodPrefabIndex = 55, DueDay = 5 });
+                crew.SavedMissions.Add(new MissionEntry { MissionIndex = 1, GoodCount = 1, GoodPrefabIndex = 55, PostalKind = 1, DueDay = 5 });
+                host.Database.TimeOfDay = 23.9999f;
+                host.Tick(host.ClockMs + 100);
+                Assert(host.Database.GameDay == 1 && crew.SavedMissions[0].DueDay == 5, "paused empty clock");
+                cfg.PauseWhenEmpty = false;
+                host.Tick(host.ClockMs + 100);
+                Assert(host.Database.GameDay == 2 && crew.SavedMissions[0].DueDay == expected &&
+                    crew.SavedMissions[1].DueDay == 5, "only offline crew freight extends under crew time");
+                host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
+            }
+            using var restored = new WorldServerHost(dir, new ModApiSmokeTransport(), cfg);
+            Assert(restored.Database.Crews[crewId].SavedMissions[0].DueDay == expected, "no double extension on restart");
+        }
+    }
+
     private static void TestBoundFreight(string root)
     {
         var config = new ServerConfig { WorldId = "mission-bound-freight", Port = 0, UseRealStarterWorld = false,
             CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        Assert(ServerConfig.FromJson("{}").MissionTimerMode == ServerConfig.WorldTime, "legacy world clock");
+        foreach (var mode in new[] { ServerConfig.WorldTime, ServerConfig.NoDeadline, ServerConfig.CrewOnlineTime })
+        {
+            config.MissionTimerMode = mode;
+            Assert(ServerConfig.FromJson(config.ToJson()).MissionTimerMode == mode, "timer round-trip");
+        }
         string dir = Path.Combine(root, config.WorldId);
         const HelloExtClientFeatures flags = HelloExtClientFeatures.PreparedMissionDelivery |
             HelloExtClientFeatures.CrewPreparedMissionDelivery | HelloExtClientFeatures.PreparedMissionReputationFence |
@@ -75,6 +110,16 @@ internal static partial class Program
             SendModWireMsg(host, 94, new MissionDeliverMsg { InstanceId = 581, PrefabIndex = 55, PortIndex = 0, RequestId = 0x80000081 });
             Assert(crew.SavedMissions.Single().DeliveredGoods == 1 && host.Database.Items[581].Placement == ItemPlacementKind.Tombstone,
                 "partial hand-in through the native dedicated entry point");
+            var peer = host.SessionsByIdInternal[94];
+            int initialDay = host.Database.GameDay;
+            host.Database.GameDay++;
+            host.AdvanceMissionTimers(initialDay);
+            Assert(crew.SavedMissions.Single().DueDay == 7, "playing crew uses world time");
+            peer.Stage = PeerJoinStage.LoadingBootstrap;
+            host.Database.GameDay += 3;
+            host.AdvanceMissionTimers(initialDay + 1);
+            Assert(crew.SavedMissions.Single().DueDay == 10 &&
+                host.Economy.CanDeliverCargo(player, host.Database.Items[582], 55, 0), "extended partial freight still matches");
             rep = player.Reputation[1];
             cash = player.Currencies[0];
         }
@@ -87,6 +132,7 @@ internal static partial class Program
             var player = Auth();
             var crew = host.Database.Crews[crewId];
             var current = crew.SavedMissions.Single();
+            Assert(current.DueDay == 10 && host.Database.GameDay == 5, "crash replays offline days and calendar once");
             Assert(current.DeliveredGoods == 1 && host.Database.Items.ContainsKey(582) &&
                 tx.Sent.Select(x => x.Msg).OfType<CrewMissionStateMsg>().Last().FreightIds?[0] == first, "fresh auth projects recovered binding");
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
@@ -173,6 +219,12 @@ internal static partial class Program
             var abandon = new CrewMissionRequestMsg { SourceCrewId = crewId, Op = CrewMissionOp.AbandonSlot,
                 BaseMissions = new[] { journal }, FreightId = stalled };
             var author = host.SessionsByIdInternal[94];
+            author.Stage = PeerJoinStage.LoadingBootstrap;
+            int day = host.Database.GameDay++;
+            host.AdvanceMissionTimers(day);
+            Assert(host.Database.Crews[crewId].SavedMissions.Single().DueDay == journal.DueDay,
+                "another playing crew member keeps the mission timer running");
+            author.Stage = PeerJoinStage.Playing;
             long expires = author.SpawningFreight[0].WaitUntilTick;
             Assert(expires > host.Database.ServerTick, "new freight has a bounded spawn grace period");
             host.Database.ServerTick = expires - 1;

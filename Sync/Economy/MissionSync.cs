@@ -1211,6 +1211,10 @@ namespace SailwindCoop.Sync
         public static void Apply(Harmony harmony)
         {
             bool deliver = TryPatch(harmony, "DeliverGood", nameof(PreDeliver), nameof(PostDeliver));
+            bool price = PatchDeadlineRead(harmony, "GetDeliveryPrice");
+            bool rep = PatchDeadlineRead(harmony, "GetDeliveryRep");
+            bool due = TryPatchMissionMethod(harmony, "GetDueText", Type.EmptyTypes, nameof(NoDueText));
+            if (!price || !rep || !due) Plugin.Logger.LogWarning("[MissionPatches] NoDeadline hooks incomplete.");
             bool good = TryPatchCreditCargoDelivery(harmony);
             bool registerGood = TryPatchMissionMethod(harmony, "RegisterGood", new[] { typeof(GameObject) }, nameof(PostRegisterGood));
             // Accept/abandon are host-authoritative: a connected client forwards the request and skips the
@@ -1378,6 +1382,55 @@ namespace SailwindCoop.Sync
                 return true;
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] " + method + ": " + e.Message); return false; }
+        }
+
+        // Keep the accepted date intact for journal comparisons and later mode changes.
+        private static bool IgnoreDeadline(Mission mission)
+        {
+            if (!SessionGateway.IsDedicatedPlaying || Runtime.CoopBehaviour.Instance?.Dedicated?.NoMissionDeadline != true ||
+                mission == null || mission.goodCount <= 0) return false;
+            PostalExpansionCompat.Describe(mission, out byte kind, out _);
+            return kind == PostalExpansionCompat.KindNone;
+        }
+
+        // Change just the date used by vanilla's late fee. Leave the actual price,
+        // rounding, reputation and other mods' reward adjustments alone.
+        private static int RewardDueDay(Mission mission) =>
+            IgnoreDeadline(mission) ? GameState.day : mission.dueDay;
+
+        private static bool PatchDeadlineRead(Harmony harmony, string method)
+        {
+            try
+            {
+                var target = AccessTools.Method(typeof(Mission), method, Type.EmptyTypes);
+                harmony.Patch(target, transpiler: new HarmonyMethod(typeof(MissionPatches), nameof(ReplaceDeadlineRead)));
+                return true;
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] " + method + ": " + e.Message); return false; }
+        }
+
+        private static IEnumerable<CodeInstruction> ReplaceDeadlineRead(IEnumerable<CodeInstruction> instructions)
+        {
+            var field = AccessTools.Field(typeof(Mission), nameof(Mission.dueDay));
+            var read = AccessTools.Method(typeof(MissionPatches), nameof(RewardDueDay));
+            bool found = false;
+            foreach (var instruction in instructions)
+            {
+                if (instruction.opcode == System.Reflection.Emit.OpCodes.Ldfld && Equals(instruction.operand, field))
+                {
+                    instruction.opcode = System.Reflection.Emit.OpCodes.Call;
+                    instruction.operand = read;
+                    found = true;
+                }
+                yield return instruction;
+            }
+            if (!found) Plugin.Logger.LogWarning("[MissionPatches] Missing native mission deadline read.");
+        }
+
+        private static void NoDueText(Mission __instance, ref string __result)
+        {
+            try { if (IgnoreDeadline(__instance)) __result = "No deadline"; }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] NoDueText: " + e.Message); }
         }
 
         private static void PostRegisterGood(Mission __instance, GameObject __0)

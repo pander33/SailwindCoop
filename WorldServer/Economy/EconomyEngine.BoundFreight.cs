@@ -90,6 +90,59 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Record the offline set once. Replay cannot infer it from current connections.
+        internal void ExtendOfflineMissions(int previousDay, List<Guid> offline)
+        {
+            lock (_txLock)
+            {
+                var facts = EncodeFacts(w =>
+                {
+                    w.Write(previousDay);
+                    w.Write(_db.GameDay);
+                    w.Write(_db.TimeOfDay);
+                    w.Write(offline.Count);
+                    foreach (var id in offline) w.Write(id.ToByteArray());
+                });
+                CommitCrewMutation(Guid.Empty, CrewMutationSubOp.OfflineMissionDays,
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), w => w.Write(facts), () =>
+                    {
+                        using var reader = new BinaryReader(new MemoryStream(facts, false));
+                        ApplyOfflineMissionDays(reader);
+                    });
+            }
+        }
+
+        private void ApplyOfflineMissionDays(BinaryReader r)
+        {
+            int before = r.ReadInt32(), day = r.ReadInt32();
+            float hour = r.ReadSingle();
+            int count = r.ReadInt32();
+            if (before < 0 || day <= before || !(hour >= 0 && hour < 24) ||
+                count < 1 || count > _db.Crews.Count || r.BaseStream.Length - r.BaseStream.Position != 16L * count)
+                throw new InvalidDataException("Invalid offline mission calendar.");
+            // Recover the clock boundary with its extensions after a crash, so
+            // the same midnight cannot grant extra days on the next boot.
+            _db.GameDay = day;
+            _db.TimeOfDay = hour;
+            for (int i = 0; i < count; ++i)
+            {
+                var crew = _db.Crews[new Guid(r.ReadBytes(16))];
+                for (int j = 0; j < crew.SavedMissions.Count; ++j)
+                {
+                    var entry = crew.SavedMissions[j];
+                    if (entry.PostalKind != 0 || entry.GoodCount <= 0) continue;
+                    var freight = ReadFreight(_db, crew.CrewId, entry.MissionIndex);
+                    if (freight != null && !freight.Matches(entry))
+                        throw new InvalidDataException("Mission and bound cargo disagree.");
+                    entry.DueDay = (int)Math.Min(int.MaxValue, (long)entry.DueDay + day - before);
+                    crew.SavedMissions[j] = entry;
+                    if (freight == null) continue;
+                    freight.Accepted.DueDay = entry.DueDay;
+                    _db.Sidecars[FreightKey(crew.CrewId, entry.MissionIndex)] = EncodeFacts(freight.Write);
+                }
+            }
+        }
+
         internal bool AcceptFreight(PlayerRecord actor, CrewRecord crew, MissionEntry mission, Guid id, long now)
         {
             lock (_txLock)

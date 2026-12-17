@@ -495,6 +495,16 @@ namespace SailwindCoop.WorldServer
         public bool LockVesselsToCrew;
         public ItemOwnershipPolicy ItemOwnershipPolicy;
         public bool PauseWhenEmpty;
+        public const string WorldTime = "WorldTime", CrewOnlineTime = "CrewOnlineTime", NoDeadline = "NoDeadline";
+        public string MissionTimerMode = WorldTime;
+
+        private static string ParseMissionTimerMode(string value)
+        {
+            foreach (string mode in new[] { WorldTime, CrewOnlineTime, NoDeadline })
+                if (string.Equals(value?.Trim(), mode, StringComparison.OrdinalIgnoreCase)) return mode;
+            throw new InvalidDataException("MissionTimerMode must be WorldTime, CrewOnlineTime or NoDeadline.");
+        }
+
         /// <summary>Days of owner inactivity before an untouched starter boat still in its starter harbour is moved to storage (0 = disabled).</summary>
         public int StoreIdleStarterBoatAfterDays = 7;
 
@@ -637,6 +647,7 @@ namespace SailwindCoop.WorldServer
                 { "MaxClients", MaxClients },
                 { "Passcode", Passcode ?? "" },
                 { "PauseWhenEmpty", PauseWhenEmpty },
+                { "MissionTimerMode", MissionTimerMode },
                 { "BackupIntervalMinutes", BackupIntervalMinutes },
                 { "BackupKeepCount", BackupKeepCount },
                 { "CrewMode", NormalizedCrewMode },
@@ -775,6 +786,7 @@ namespace SailwindCoop.WorldServer
                 Enum.IsDefined(typeof(ItemOwnershipPolicy), parsedPolicy))
                 cfg.ItemOwnershipPolicy = parsedPolicy;
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
+            if (map.TryGetValue("MissionTimerMode", out object timer)) cfg.MissionTimerMode = ParseMissionTimerMode(timer as string);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
             cfg.BackupIntervalMinutes = Math.Max(0, SimpleJson.GetInt(map, "BackupIntervalMinutes", cfg.BackupIntervalMinutes));
             cfg.BackupKeepCount = Math.Max(1, SimpleJson.GetInt(map, "BackupKeepCount", cfg.BackupKeepCount));

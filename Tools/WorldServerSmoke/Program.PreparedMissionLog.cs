@@ -9,11 +9,16 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestPreparedMissionLog(string root, bool shared, bool zero, int threeWayPrice = 0)
+    private static void TestPreparedMissionLog(string root, bool shared, bool zero, int threeWayPrice = 0, bool noDeadline = false)
     {
         bool lateSplit = threeWayPrice != 0;
         var config = new ServerConfig { WorldId = "mission-actor-log-" + shared + "-" + threeWayPrice, Port = 0,
             UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        if (noDeadline)
+        {
+            config.WorldId += "-untimed";
+            config.MissionTimerMode = ServerConfig.NoDeadline;
+        }
         string dir = Path.Combine(root, config.WorldId);
         var originator = IdentityCrypto.GenerateIdentity();
         var witness = IdentityCrypto.GenerateIdentity();
@@ -33,6 +38,9 @@ internal static partial class Program
             uint net = AuthenticateModClient(host, tx, sid, id, p.Name, null, out bool rejected, gameVersion: "1.0.2",
                 coreFeatures: actor ? flags : HelloExtClientFeatures.PreparedMissionDelivery);
             Assert(!rejected && net != 0, "shipping fixture admitted");
+            var ack = tx.Sent.Where(s => s.SessionId == sid).Select(s => s.Msg).OfType<HelloExtAckMsg>().Last();
+            Assert(((ack.ServerFlags & (uint)HelloExtServerFlags.NoMissionDeadline) != 0) == noDeadline,
+                "client sees the server deadline policy");
             SendModWireMsg(host, sid, new PlayerStateMsg { NetId = net, Frame = CoordFrame.World,
                 Pos = center, Rot = Quaternion.identity });
             return net;
@@ -43,7 +51,7 @@ internal static partial class Program
         Guid crewId = Guid.Empty;
         int treasuryBefore = 0, actorBefore = 0, witnessBefore = 0, thirdBefore = 0, repBefore = 0;
         var journal = new MissionEntry { MissionIndex = 0, OriginPort = 9, DestinationPort = 0, GoodPrefabIndex = 55,
-            GoodCount = 1, TotalPrice = expectedPrice, Distance = 2f, DueDay = zero || lateSplit ? 1 : 180 };
+            GoodCount = 1, TotalPrice = expectedPrice, Distance = 2f, DueDay = zero || lateSplit || noDeadline ? 1 : 180 };
         try
         {
             host.Database.AddStarterVessel(10, center);

@@ -372,7 +372,8 @@ namespace SailwindCoop.WorldServer
             // Vanilla Mission.DeliverGood: integer division before the fee, single-
             // precision arithmetic and Mathf.RoundToInt (ties to even). No Unity
             // preview: EndMission charges nothing when the final crate is delivered.
-            int daysLate = (int)Math.Max(0L, Math.Min(10L, (long)Database.GameDay - prior.DueDay));
+            int daysLate = Config.MissionTimerMode == ServerConfig.NoDeadline ? 0 :
+                (int)Math.Max(0L, Math.Min(10L, (long)Database.GameDay - prior.DueDay));
             int price = prior.TotalPrice / prior.GoodCount;
             float baseRep = prior.Distance / prior.GoodCount * 3f;
             if (!IsFinite(baseRep) || baseRep >= int.MaxValue || (float)price >= int.MaxValue) return false;

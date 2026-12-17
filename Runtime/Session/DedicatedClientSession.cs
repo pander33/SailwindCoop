@@ -171,6 +171,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsCrewPreparedMissionDelivery { get; private set; }
         internal bool SupportsReleasedMissionDelivery { get; private set; }
         internal bool SupportsPreparedMissionReputationFence { get; private set; }
+        internal bool NoMissionDeadline { get; private set; }
         internal bool SupportsBoundMissionCargo { get; private set; }
         private ulong _appliedMissionReputationGeneration;
         internal bool SupportsVanillaWarehouseStockFence { get; private set; }
@@ -395,7 +396,7 @@ namespace SailwindCoop.Runtime
             SupportsCrestAtomicFollowerClock = false;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
-            SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
+            NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
             _appliedMissionReputationGeneration = 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
@@ -704,7 +705,7 @@ namespace SailwindCoop.Runtime
                 SupportsTradeBookQuotes = false;
                 SupportsCrestAtomicFollowerClock = false;
                 SupportsAuthoritativeCargoTrade = false;
-                SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
+                NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
                 _appliedMissionReputationGeneration = 0;
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;

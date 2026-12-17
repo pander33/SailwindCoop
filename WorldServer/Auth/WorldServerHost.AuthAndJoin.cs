@@ -237,6 +237,7 @@ namespace SailwindCoop.WorldServer
             }
 
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
+            if (Config.MissionTimerMode == ServerConfig.NoDeadline) flags |= (uint)HelloExtServerFlags.NoMissionDeadline;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
             if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 
@@ -629,6 +630,7 @@ namespace SailwindCoop.WorldServer
             }
 
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
+            if (Config.MissionTimerMode == ServerConfig.NoDeadline) flags |= (uint)HelloExtServerFlags.NoMissionDeadline;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
             if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 

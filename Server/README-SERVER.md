@@ -257,6 +257,7 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `PublicEndpoint` | string | `""` | Public hostname or IP (without port) advertised in Steam Rich Presence (`+sailwind_coop_join srv:<PublicEndpoint>:<Port>`) when `AllowSteamFriendJoin` is `true`. |
 | `MaxClients` | int | `16` | Maximum simultaneous connected clients (`1..250`). |
 | `Passcode` | string | `""` | Optional server passcode checked during `HelloExt` authentication. Empty string disables passcode prompt/check. |
+| `MissionTimerMode` | string | `WorldTime` | Native cargo missions. `WorldTime` uses normal deadlines. `CrewOnlineTime` extends the due date by one day for every in-game midnight with no crew member playing. `NoDeadline` waives late fees and reputation loss from lateness without changing the saved date. Restart the server after changing modes. Update clients for the journal and client-calculated rewards. |
 | `PauseWhenEmpty` | bool | `true` for new configs | Pause game time with no players in `Playing`. Older configs without this key keep `false`. |
 | `BackupIntervalMinutes` | int | `60` for new configs | Standalone server uptime between backups. `0` disables the timer (also the default for older configs without this key). |
 | `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |

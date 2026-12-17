@@ -571,6 +571,7 @@ namespace SailwindCoop.Runtime
             SupportsCrewPreparedMissionDelivery = (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;
+            NoMissionDeadline = (ack.ServerFlags & (uint)HelloExtServerFlags.NoMissionDeadline) != 0;
             SupportsBoundMissionCargo = (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
             SupportsPreparedMissionReputationFence = (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
             SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;

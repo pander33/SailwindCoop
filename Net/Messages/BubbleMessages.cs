@@ -125,6 +125,7 @@ namespace SailwindCoop.Net
         WorldContent = 1u << 7,
         CargoPriceGrid = 1u << 8,
         VerifiedCargoCondition = 1u << 9,
+        NoMissionDeadline = 1u << 10,
         ExactMoneyOffers = 1u << 11,
         EconomyNativeQuotes124 = 1u << 12,
         AtomicCargoCredit = 1u << 14,

@@ -220,8 +220,9 @@ namespace SailwindCoop.WorldServer
                 if (!CanEditCalendarDay(day)) return NativeMarketRewindError;
                 int previousDay = Database.GameDay;
                 Database.GameDay = day;
-                AdvanceCargoStorageAge(previousDay);
                 Database.TimeOfDay = (float)(total - day * 24.0);
+                AdvanceMissionTimers(previousDay);
+                AdvanceCargoStorageAge(previousDay);
                 BroadcastWorldClockState(CurrentLogicMs());
                 EmitLog("[Admin] Debug time " + (hours >= 0.0 ? "+" : "") + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.");
                 return "Time advanced by " + hours.ToString("0.##", CultureInfo.InvariantCulture) + " h.";

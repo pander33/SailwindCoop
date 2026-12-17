@@ -92,6 +92,9 @@ internal static partial class Program
         Test("Negotiated native shelf contention, cancellation and recovery", () => TestNativeShelfReservations(tempRoot));
         Test("Dedicated retained operation excludes retired outputs but keeps siblings", () => TestRetiredOperationProjection(tempRoot));
         Test("Dedicated mission hand-in targets one journal and never a neighboring crew", () => TestMissionDeliveryRoute(tempRoot));
+        Test("Mission calendar handles empty servers, postal exclusions and checkpoint reload", () => TestMissionCalendar(tempRoot));
+        Test("NoDeadline pays full cash and reputation for overdue cargo", () =>
+            TestPreparedMissionLog(tempRoot, shared: true, zero: false, noDeadline: true));
         Test("Bound native freight: partial hand-in, cancellation, crash replay and recycled slot", () => TestBoundFreight(tempRoot));
         Test("Vanilla freight uses native Lagoon currency and reputation regions", () => TestPreparedMissionNativeRegions(tempRoot));
         Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));

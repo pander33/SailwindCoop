@@ -493,6 +493,7 @@ namespace SailwindCoop.WorldServer
                 { "paused", paused },
                 { "draining", draining },
                 { "pauseWhenEmpty", config.PauseWhenEmpty },
+                { "missionTimerMode", config.MissionTimerMode },
                 { "crewMode", config.NormalizedCrewMode },
                 { "spawnPolicy", config.NormalizedSpawnPolicy },
                 { "allowCrewVesselTeleport", config.AllowCrewVesselTeleport },
