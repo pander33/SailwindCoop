@@ -34,7 +34,6 @@ namespace SailwindCoop.WorldServer
         private readonly HashSet<uint> _liveMissionCargoItemIds = new HashSet<uint>();
         private readonly HashSet<string> _unlockedOnsenPaths = new HashSet<string>(StringComparer.Ordinal);
         private readonly Dictionary<ulong, AuthorizedRefitLease> _authorizedRefitLeases = new Dictionary<ulong, AuthorizedRefitLease>();
-        private readonly Dictionary<ushort, long> _lastFarStateTickByBoat = new Dictionary<ushort, long>();
         private readonly List<ScheduledPeerDisconnect> _scheduledDisconnects;
         private readonly Dictionary<uint, double[]> _pendingJoinWakeElapsedByNetId = new Dictionary<uint, double[]>();
         private readonly HashSet<uint> _warpTavernMorningReachedPeers = new HashSet<uint>();

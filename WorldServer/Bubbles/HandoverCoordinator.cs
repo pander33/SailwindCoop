@@ -25,6 +25,7 @@ namespace SailwindCoop.WorldServer
         public long StartedAtMs;
         public long SnapshotAtMs;
         internal VesselHandoverSnapshotMsg OfferedSnapshot;
+        internal long CheckpointTickAtOffer;
         internal int SnapshotRetries;
     }
 

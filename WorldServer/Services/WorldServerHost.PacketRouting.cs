@@ -559,47 +559,21 @@ namespace SailwindCoop.WorldServer
                     IsFinite(fb.Rot) &&
                     IsFinite(fb.RealVel) &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble fbBubble) &&
+                    fbBubble.LeaderNetId == session.NetId &&
+                    fbBubble.BubbleEpoch == session.Routing.BubbleEpoch &&
                     fbBubble.SimulatedBoatIndices.Contains(fb.BoatIndex) &&
                     !Handovers.HasActiveHandover(fb.BoatIndex))
                 {
                     if (Database.TryGetVesselByBoatIndex(fb.BoatIndex, out VesselRecord vr))
                     {
-                        if (vr.IsStored)
+                        if (vr.IsStored || vr.AssignedBubbleId != fbBubble.BubbleId ||
+                            CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs ||
+                            (fb.Generation != 0u && vr.Generation != 0u && fb.Generation != vr.Generation))
                             return;
-                        if (CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs)
+                        if (ApplyVesselPoseSample(vr, session.NetId, fb.Tick, VesselPoseSource.Far,
+                            fb.RealPos, fb.Rot, fb.RealVel, null) == VesselPosePart.None)
                             return;
-                        if (fb.Generation != 0u && vr.Generation != 0u && fb.Generation != vr.Generation)
-                            return;
-                        if (fb.Tick > 0L && _lastFarStateTickByBoat.TryGetValue(fb.BoatIndex, out long lastFbTick) && fb.Tick < lastFbTick)
-                            return;
-                        if (fb.Tick > 0L)
-                            _lastFarStateTickByBoat[fb.BoatIndex] = fb.Tick;
-                        vr.RealPos = fb.RealPos;
-                        vr.Rot = fb.Rot;
-                        vr.LinearVel = fb.RealVel;
                         RelayHorizonVisual(fbBubble, session, fb, vr);
-                        UpdateStarterHarbourLeftFlag(vr);
-                        foreach (var s in _sessionsById.Values)
-                        {
-                            if (s.Stage != PeerJoinStage.Playing ||
-                                s.AboardBoatIndex != fb.BoatIndex ||
-                                s.PendingTeleportGuardUntilMs > 0L)
-                                continue;
-                            Vector3 updatedPos = fb.RealPos;
-                            if (s.PlayerId != Guid.Empty &&
-                                Database.Players.TryGetValue(s.PlayerId, out PlayerRecord apr) &&
-                                apr != null &&
-                                apr.SupportKind == SupportAnchorKind.Vessel &&
-                                apr.SupportBoatIndex == fb.BoatIndex &&
-                                IsFinite(apr.SupportPos))
-                            {
-                                Vector3 candidatePos = fb.RealPos + (fb.Rot * apr.SupportPos);
-                                if (IsReasonablePos(candidatePos))
-                                    updatedPos = candidatePos;
-                            }
-                            if (IsReasonablePos(updatedPos))
-                                s.Routing.RealPos = updatedPos;
-                        }
                     }
                     var list = new List<ActiveBubble>(Clusterer.CurrentBubbles.Values);
                     Router.RelayFarBoatState(fb.BoatIndex, session.Routing, list, _routingByNetId, payload);
@@ -729,8 +703,8 @@ namespace SailwindCoop.WorldServer
         internal MooringLinkDto[] FilterStoredMooringsExternal(MooringLinkDto[] links)
             => FilterStoredMoorings(links);
 
-        internal bool ApplyHandoverSnapshotToDbExternal(VesselHandoverSnapshotMsg hSnap, bool commit)
-            => ApplyHandoverSnapshotToDb(hSnap, commit);
+        internal bool ApplyHandoverSnapshotToDbExternal(VesselHandoverSnapshotMsg hSnap, uint producer, bool commit)
+            => ApplyHandoverSnapshotToDb(hSnap, producer, commit);
 
         internal void SendModBaselinesExternal(WorldClientSession target, List<ModStateBaselineMsg> baselines, byte channel)
             => SendModBaselines(target, baselines, channel);

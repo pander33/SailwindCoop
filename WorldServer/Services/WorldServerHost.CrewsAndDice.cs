@@ -707,7 +707,7 @@ namespace SailwindCoop.WorldServer
                     }
 
                     InvalidateRefitLeasesForBoat(soldVr.BoatIndex);
-                    _lastFarStateTickByBoat.Remove(soldVr.BoatIndex);
+                    ResetVesselPoseHead(soldVr.BoatIndex);
                     Handovers.PurgeMissingVessels(Database);
                     var modDeleteDeltas = ModApi != null ? new List<ModStateDeltaEntry>() : null;
                     if (ModApi != null)

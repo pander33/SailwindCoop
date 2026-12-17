@@ -333,7 +333,7 @@ namespace SailwindCoop.WorldServer
 
             ApplyPlayerShoreRecovery(pr, session, port, portShorePos, logicNowMs);
             InvalidateRefitLeasesForBoat(vr.BoatIndex);
-            _lastFarStateTickByBoat.Remove(vr.BoatIndex);
+            ResetVesselPoseHead(vr.BoatIndex);
 
             vr.Moorings.Clear();
             foreach (VesselRecord otherV in Database.Vessels.Values)
@@ -512,7 +512,7 @@ namespace SailwindCoop.WorldServer
                     continue;
 
                 InvalidateRefitLeasesForBoat(storedVr.BoatIndex);
-                _lastFarStateTickByBoat.Remove(storedVr.BoatIndex);
+                ResetVesselPoseHead(storedVr.BoatIndex);
                 Handovers.PurgeMissingVessels(Database);
 
                 var recipients = new List<WorldClientSession>(_sessionsById.Values);

@@ -334,7 +334,7 @@ namespace SailwindCoop.WorldServer
                 if (host._sessionsById.Count > 0)
                 {
                     host.InvalidateRefitLeasesForBoat(storedVr.BoatIndex);
-                    host._lastFarStateTickByBoat.Remove(storedVr.BoatIndex);
+                    host.ResetVesselPoseHead(storedVr.BoatIndex);
                     host.Handovers.CancelBoat(storedVr.BoatIndex);
                     host.Clusterer.ResetVesselBubbleAffinity(storedVr.BoatIndex);
                     foreach (var bubble in host.Clusterer.CurrentBubbles.Values) bubble.SimulatedBoatIndices.Remove(storedVr.BoatIndex);

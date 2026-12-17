@@ -658,7 +658,7 @@ namespace SailwindCoop.WorldServer
                         {
                             deletedResetVessels.Add(oldV);
                             InvalidateRefitLeasesForBoat(oldV.BoatIndex);
-                            _lastFarStateTickByBoat.Remove(oldV.BoatIndex);
+                            ResetVesselPoseHead(oldV.BoatIndex);
                         }
                     }
 

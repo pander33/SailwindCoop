@@ -68,17 +68,24 @@ namespace SailwindCoop.WorldServer
 
         private void HandleVesselHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg hSnap, long logicNowMs)
         {
-            if (!_host.Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
+            if (session.Stage != PeerJoinStage.Playing ||
+                !_host.Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
                 (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation))
                 return;
             if (_host.Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
             {
                 hSnap.Moorings = _host.FilterStoredMooringsExternal(hSnap.Moorings);
-                if (!_host.ApplyHandoverSnapshotToDbExternal(hSnap, commit: false) &&
-                    _host.Handovers.TryGetActive(hSnap.BoatIndex, out var pending))
+                if (!_host.Handovers.TryGetActive(hSnap.BoatIndex, out var pending)) return;
+                if (!_host.ApplyHandoverSnapshotToDbExternal(hSnap, session.NetId, commit: false))
                 {
                     pending.Stage = HandoverStage.FailedOver;
                     fwd = pending.OfferedSnapshot = HandoverCoordinator.SynthesizeFromDatabase(pending, _host.Database);
+                }
+                else
+                {
+                    // A canonical write between offer and commit invalidates this
+                    // view regardless of which producer's clock the offer used.
+                    pending.CheckpointTickAtOffer = sourceVessel.LastCheckpointTick;
                 }
                 if (_host.SessionsByNetIdInternal.TryGetValue(nextLeaderNetId, out WorldClientSession leaderSess))
                 {
@@ -113,7 +120,8 @@ namespace SailwindCoop.WorldServer
             // Validate and install before giving up the barrier. A failed
             // application is not a commit; require a fresh canonical offer/ID.
             if (pending.Stage == HandoverStage.SnapshotForwarded &&
-                !_host.ApplyHandoverSnapshotToDbExternal(pending.OfferedSnapshot, commit: true))
+                (pending.CheckpointTickAtOffer != vessel.LastCheckpointTick ||
+                 !_host.ApplyHandoverSnapshotToDbExternal(pending.OfferedSnapshot, pending.OldLeaderNetId, commit: true)))
             {
                 _host.Handovers.BeginHandover(vessel.BoatIndex, vessel.VesselId, pending.NewBubbleId, pending.NewEpoch,
                     0u, pending.NewLeaderNetId, _host.CurrentLogicMsExternal());

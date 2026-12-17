@@ -622,7 +622,7 @@ namespace SailwindCoop.WorldServer
             if (!maintenance)
             {
                 InvalidateRefitLeasesForBoat(v.BoatIndex);
-                _lastFarStateTickByBoat.Remove(v.BoatIndex);
+                ResetVesselPoseHead(v.BoatIndex);
                 Handovers.CancelBoat(v.BoatIndex);
                 Clusterer.ResetVesselBubbleAffinity(v.BoatIndex);
                 foreach (var bubble in Clusterer.CurrentBubbles.Values) bubble.SimulatedBoatIndices.Remove(v.BoatIndex);
