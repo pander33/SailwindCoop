@@ -29,11 +29,12 @@ namespace SailwindCoop.Net
                 SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaShelf |
                 SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.CarrierFees | SailwindBuildCapability.EconomyNativeQuotes |
                 SailwindBuildCapability.EconomyMarketContinuation | SailwindBuildCapability.EconomyTraderFleet),
-            // The cart IL matches 27229928. The optional warehouse checkout also
-            // matches the native menu/warehouse/FX IL and all its compiled static
-            // stock keys and geometry. No shelf, tariff or EO certification.
+            // Independent evidence: cart debit and input IL; warehouse UI/FX
+            // and static catalog facts; native mission Port.region and trigger.
+            // None of these qualifies shelves, managed tariffs or EO.
             new SailwindBuildProfile("1.0.3", "27456040", Assembly103, "4faf6eb3-f8f7-4713-af9c-79463d20a494",
-                SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse),
+                SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse |
+                SailwindBuildCapability.VanillaMissionScene),
         };
 
         internal readonly string GameVersion, SteamBuild, AssemblySha256;
@@ -71,6 +72,16 @@ namespace SailwindCoop.Net
                     string.Equals(profile.AssemblySha256, assemblySha256, StringComparison.OrdinalIgnoreCase))
                     return profile;
             return null;
+        }
+
+        // HelloExt.GameBuild is the reported game version, not binary
+        // attestation. Intersect this policy with the negotiated feature bits.
+        internal static bool SupportsClaimedVersion(string gameVersion, SailwindBuildCapability required)
+        {
+            foreach (var profile in Profiles)
+                if (string.Equals(profile.GameVersion, gameVersion, StringComparison.Ordinal))
+                    return profile.Supports(required);
+            return false;
         }
 
         internal static SailwindBuildProfile FindCatalog(string gameVersion, string steamBuild, string assemblySha256)

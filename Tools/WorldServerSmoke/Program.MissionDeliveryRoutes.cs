@@ -11,11 +11,15 @@ internal static partial class Program
     {
         CheckStaleMissionRouteRetry(root, disconnectLeader: true);
         CheckStaleMissionRouteRetry(root, disconnectLeader: false);
+        CheckStaleMissionRouteRetry(root, disconnectLeader: true, nextLeaderVersion: "1.0.3");
+        CheckStaleMissionRouteRetry(root, disconnectLeader: false, requesterVersion: "1.0.3");
     }
 
-    private static void CheckStaleMissionRouteRetry(string root, bool disconnectLeader)
+    private static void CheckStaleMissionRouteRetry(string root, bool disconnectLeader, string nextLeaderVersion = "1.0.2",
+        string requesterVersion = "1.0.2")
     {
-        string world = disconnectLeader ? "mission-retry-leader" : "mission-retry-requester";
+        string world = (disconnectLeader ? "mission-retry-leader" : "mission-retry-requester") +
+            "-" + nextLeaderVersion + "-" + requesterVersion;
         var config = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
             CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
         var tx = new ModApiSmokeTransport();
@@ -35,9 +39,10 @@ internal static partial class Program
             player.SupportKind = SupportAnchorKind.Shore;
             player.SupportPos = position;
             nets[index] = AuthenticateModClient(host, tx, session, id, player.Name, null, out bool rejected,
-                gameVersion: "1.0.2", coreFeatures: HelloExtClientFeatures.PreparedMissionDelivery |
-                    HelloExtClientFeatures.CrewPreparedMissionDelivery);
-            Assert(!rejected && nets[index] != 0, "freight member admitted");
+                gameVersion: index == 1 ? nextLeaderVersion : index == 2 ? requesterVersion : "1.0.2",
+                coreFeatures: HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery);
+            Assert(!rejected && nets[index] != 0 && host.SessionsByIdInternal[session].SupportsCrewPreparedMissionDelivery,
+                "same or mixed surveyed mission cohort admitted");
             SendModWireMsg(host, session, new PlayerStateMsg { NetId = nets[index], Frame = CoordFrame.World,
                 Pos = position, Rot = Quaternion.identity });
         }

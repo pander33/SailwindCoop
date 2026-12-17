@@ -16,7 +16,7 @@ internal static partial class Program
                 PreparedMissionPorts.TryResolve(ports, id, true, out var port) && port.Region == 1,
                 "Freight follows the native Port.region at each Lagoon port without changing market regions");
             Assert(!PreparedMissionPorts.TryResolve(ports, id, false, out _),
-                "A non-surveyed client must not inherit the 1.0.2 Lagoon correction");
+                "A non-surveyed client must not inherit the native Lagoon correction");
         }
         ports.RegisterCustomPort(new CustomPortRegistration { PortIndex = 22, Region = 2,
             Name = "Operator override", Position = new Vector3(110f, 0f, 120f) });
@@ -27,11 +27,14 @@ internal static partial class Program
         CheckPreparedMissionNativeReward(root, originId: 0, destId: 22, originRegion: 0, currency: 1);
         CheckPreparedMissionNativeReward(root, originId: 23, destId: 0, originRegion: 1, currency: 0);
         CheckPreparedMissionNativeReward(root, originId: 24, destId: 9, originRegion: 1, currency: 1);
+        CheckPreparedMissionNativeReward(root, originId: 25, destId: 0, originRegion: 1, currency: 0, gameVersion: "1.0.3");
+        CheckPreparedMissionNativeReward(root, originId: 0, destId: 24, originRegion: 0, currency: 1, gameVersion: "1.0.3");
     }
 
-    private static void CheckPreparedMissionNativeReward(string root, int originId, int destId, int originRegion, int currency)
+    private static void CheckPreparedMissionNativeReward(string root, int originId, int destId, int originRegion, int currency,
+        string gameVersion = "1.0.2")
     {
-        string world = "native-mission-region-" + originId + "-" + destId;
+        string world = "native-mission-region-" + originId + "-" + destId + "-" + gameVersion;
         var cfg = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
             CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
         var tx = new ModApiSmokeTransport();
@@ -47,8 +50,9 @@ internal static partial class Program
         const HelloExtClientFeatures flags = HelloExtClientFeatures.PreparedMissionDelivery |
             HelloExtClientFeatures.CrewPreparedMissionDelivery;
         uint net = AuthenticateModClient(host, tx, sid, id, "Sailor", null, out bool rejected,
-            gameVersion: "1.0.2", coreFeatures: flags);
-        Assert(!rejected && net != 0, "vanilla 1.0.2 mission client admitted");
+            gameVersion: gameVersion, coreFeatures: flags);
+        Assert(!rejected && net != 0 && host.SessionsByIdInternal[sid].SupportsCrewPreparedMissionDelivery,
+            "the surveyed vanilla mission client negotiated prepared delivery: " + gameVersion);
         SendModWireMsg(host, sid, new PlayerStateMsg { NetId = net, Frame = CoordFrame.World,
             Pos = pos, Rot = Quaternion.identity });
         host.Tick(host.ClockMs + 2000L);

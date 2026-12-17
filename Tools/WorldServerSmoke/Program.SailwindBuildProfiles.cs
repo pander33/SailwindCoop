@@ -12,10 +12,13 @@ internal static partial class Program
             SailwindBuildCapability.EconomyMarketContinuation | SailwindBuildCapability.EconomyTraderFleet;
         Assert(old != null && next != null && old.ModuleId != next.ModuleId &&
             old.Supports(data | SailwindBuildCapability.PaidCart) &&
-            next.Supports(SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse),
-            "old qualified routes and the equal native cart path remain available");
+            next.Supports(SailwindBuildCapability.PaidCart | SailwindBuildCapability.VanillaWarehouse |
+                SailwindBuildCapability.VanillaMissionScene),
+            "old qualified routes and independently proved native cart, warehouse and mission paths remain available");
+        const SailwindBuildCapability qualified103 = SailwindBuildCapability.PaidCart |
+            SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaMissionScene;
         foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
-            if (feature != SailwindBuildCapability.PaidCart && feature != SailwindBuildCapability.VanillaWarehouse)
+            if ((feature & qualified103) == 0)
                 Assert(!next.Supports(feature), "a new assembly identity cannot itself grant " + feature);
         Assert(SailwindBuildProfile.FindClient("1.0.3", SailwindBuildProfile.Assembly102) == null &&
             SailwindBuildProfile.FindClient("1.0.2", SailwindBuildProfile.Assembly103) == null &&

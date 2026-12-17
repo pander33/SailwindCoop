@@ -77,7 +77,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;
         internal bool SupportsReleasedMissionDelivery;
-        internal bool SurveyedMissionScene102;
+        internal bool SurveyedVanillaMissionScene;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
         public Guid PendingTeleportVesselId;

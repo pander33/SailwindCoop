@@ -59,14 +59,15 @@ internal static partial class Program
         var tx = new ModApiSmokeTransport();
         var host = new WorldServerHost(dir, tx, config);
         Guid crewId = Guid.Empty;
-        PlayerRecord Auth()
+        PlayerRecord Auth(string gameVersion = "1.0.2")
         {
             var p = host.Database.GetOrCreatePlayer(id.PlayerId, "Sailor", "");
             p.SupportKind = SupportAnchorKind.Shore;
             p.SupportPos = center;
             uint net = AuthenticateModClient(host, tx, 94, id, p.Name, null, out bool denied,
-                gameVersion: "1.0.2", coreFeatures: flags);
-            Assert(!denied && net != 0 && host.SessionsByIdInternal[94].SupportsBoundMissionCargo, "bound freight negotiated");
+                gameVersion: gameVersion, coreFeatures: flags);
+            Assert(!denied && net != 0 && host.SessionsByIdInternal[94].SupportsBoundMissionCargo,
+                "bound freight negotiated under the requested game profile");
             SendModWireMsg(host, 94, new PlayerStateMsg { NetId = net, Frame = CoordFrame.World,
                 Pos = center, Rot = Quaternion.identity });
             host.Tick(host.ClockMs + 2000L);
@@ -129,7 +130,7 @@ internal static partial class Program
         host = new WorldServerHost(dir, tx, config);
         try
         {
-            var player = Auth();
+            var player = Auth("1.0.3");
             var crew = host.Database.Crews[crewId];
             var current = crew.SavedMissions.Single();
             Assert(current.DueDay == 10 && host.Database.GameDay == 5, "crash replays offline days and calendar once");

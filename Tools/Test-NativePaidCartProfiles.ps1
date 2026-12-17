@@ -4,7 +4,9 @@
 param(
     [Parameter(Mandatory)][string]$Assembly102,
     [Parameter(Mandatory)][string]$Assembly103,
-    [Parameter(Mandatory)][string]$CecilPath
+    [Parameter(Mandatory)][string]$CecilPath,
+    [string]$MissionSceneData,
+    [string]$Python = 'python'
 )
 $ErrorActionPreference = 'Stop'
 [Threading.Thread]::CurrentThread.CurrentCulture = [Globalization.CultureInfo]::InvariantCulture
@@ -77,4 +79,18 @@ try {
           @(CallSites (Method $new 'CargoStorageUI' 'ActivateButton') 'CargoCarrier::WithdrawItem\(GoPointer,System.Int32\)$').Count -eq 1 -and
           !(Method $new 'CargoCarrier' 'LoadSavedItem').Body.Instructions.Where({$_.Operand.FullName -match 'PlayerGold::|GetTransportPrice|GetWithdrawPrice'}).Count) 'native input and debit-free reconstruction'
     'Static native cart contracts match: seven body pairs, two exact debits, both input paths and debit-free reconstruction.'
+    if ($MissionSceneData) {
+        foreach ($entry in @('PortDude.Awake','PortDude.OnTriggerEnter','Mission.DeliverGood','PlayerMissions.CompleteMission',
+                'PlayerReputation.Init','PlayerReputation.GetSaveData','PlayerReputation.ChangeReputation','PlayerReputation.UpdateReputation')) {
+            $type, $name = $entry -split '\.'
+            Need ((@(Signature (Method $old $type $name)) -join "`n") -ceq
+                  (@(Signature (Method $new $type $name)) -join "`n")) "changed native mission body: $entry"
+        }
+        $rep = Method $new 'PlayerReputation' 'Init'
+        $arrays = @($rep.Body.Instructions | Where-Object { $_.OpCode.Name -ceq 'newarr' })
+        Need ($arrays.Count -eq 4 -and @($arrays | Where-Object { $_.Previous.OpCode.Name -ceq 'ldc.i4.4' }).Count -eq 4) 'native reputation arrays'
+        & $Python -B (Join-Path $PSScriptRoot 'verify-vanilla-mission-scene103.py') --data $MissionSceneData
+        Need ($LASTEXITCODE -eq 0) 'native mission scene data'
+        'Static native mission contracts match: eight body pairs and four native reputation currency slots.'
+    }
 } finally { $old.Dispose(); $new.Dispose() }

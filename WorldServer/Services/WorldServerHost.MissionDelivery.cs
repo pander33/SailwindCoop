@@ -19,7 +19,7 @@ namespace SailwindCoop.WorldServer
             public long Expires;
             public MissionEntry? BoundJournal;
             public bool ForeignCrew;
-            public bool PrepareOnly, SurveyedAtRequest, DeferredLeaderPose, Vanilla102Ports;
+            public bool PrepareOnly, SurveyedAtRequest, DeferredLeaderPose, SurveyedVanillaPorts;
             public uint Lifecycle;
         }
 
@@ -58,14 +58,14 @@ namespace SailwindCoop.WorldServer
             bool peersReady = foreignCrew
                 ? source.SupportsPreparedMissionDelivery && leader.SupportsPreparedMissionDelivery
                 : source.SupportsCrewPreparedMissionDelivery && leader.SupportsCrewPreparedMissionDelivery;
-            bool vanilla102Ports = source.SurveyedMissionScene102 && leader.SurveyedMissionScene102 &&
+            bool surveyedVanillaPorts = source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene &&
                 ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0;
             request.PrepareOnly = journal.HasValue && journal.Value.PostalKind == 0 &&
                 !request.StagedCargo && peersReady && (request.RequestId != 0 || witnessedRelease) && !HasCanonicalCargoCredit &&
                 journal.Value.ModFlags == 0 && (foreignCrew || cargo.AccessMode != ItemAccessMode.Public) &&
                 ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0 &&
-                PreparedMissionPorts.TryResolve(Ports, journal.Value.OriginPort, vanilla102Ports, out _) &&
-                PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, vanilla102Ports, out _);
+                PreparedMissionPorts.TryResolve(Ports, journal.Value.OriginPort, surveyedVanillaPorts, out _) &&
+                PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, surveyedVanillaPorts, out _);
             // A release witness already came from the physical authority. It is
             // never a destructive legacy relay or an instruction to run vanilla.
             if (witnessedRelease && !request.PrepareOnly) return;
@@ -82,8 +82,7 @@ namespace SailwindCoop.WorldServer
                 return; // A legacy leader runs the vanilla trigger locally, never a self relay.
             }
             bool surveyed = request.PrepareOnly && request.PortIndex == 0 &&
-                source.SurveyedMissionScene102 && leader.SurveyedMissionScene102 && !Ports.HasPortOverride(0) &&
-                ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0;
+                surveyedVanillaPorts && !Ports.HasPortOverride(0);
             long now = CurrentLogicMs();
             int queued = 0;
             bool blocked = false;
@@ -131,7 +130,7 @@ namespace SailwindCoop.WorldServer
             {
                 Session = source.SessionId, Subscription = source.SubscriptionId, Crew = actor.CrewId,
                 LeaderSubscription = leader.SubscriptionId, Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
-                PrepareOnly = request.PrepareOnly, ForeignCrew = foreignCrew, Vanilla102Ports = vanilla102Ports,
+                PrepareOnly = request.PrepareOnly, ForeignCrew = foreignCrew, SurveyedVanillaPorts = surveyedVanillaPorts,
                 Lifecycle = request.PrepareOnly ? cargo.LifecycleRevision : 0,
                 SurveyedAtRequest = surveyed && TryMissionCargoWorldPos(cargo, out var requestPos) &&
                     (requestPos - GoldRockHandInCenter).sqrMagnitude <= 6.5f * 6.5f,
@@ -279,8 +278,8 @@ namespace SailwindCoop.WorldServer
                 DeliveryMethod.ReliableOrdered, new MissionDeliverResultMsg { RequestId = requestId, Delivered = delivered, Text = text });
         }
 
-        // Sailwind 1.0.2 level24: Gold Rock City PortDude object 9858 -> active
-        // SphereCollider, transformed through the island and _shifting world.
+        // Both surveyed level24 scenes match this recorded Gold Rock PortDude
+        // center at millimetre precision. Keep one stable server gate for both.
         // This is the mission trigger, not a berth or a consumable merchant.
         internal static readonly Vector3 GoldRockHandInCenter = new Vector3(-43632.662f, 2.515f, -44079.317f);
 
@@ -351,8 +350,8 @@ namespace SailwindCoop.WorldServer
             if (HasCanonicalCargoCredit || !Database.Items.TryGetValue((uint)route.Item, out var cargo) ||
                 !IsItemInBubbleScope(cargo, bubble) || IsDeckAuthorityPending(itemId: cargo.ItemId) ||
                 cargo.Placement == ItemPlacementKind.PlayerBelt || IsManagedCarrierItem(route.Item) ||
-                !PreparedMissionPorts.TryResolve(Ports, prior.OriginPort, route.Vanilla102Ports, out var start) ||
-                !PreparedMissionPorts.TryResolve(Ports, prior.DestinationPort, route.Vanilla102Ports, out var end) ||
+                !PreparedMissionPorts.TryResolve(Ports, prior.OriginPort, route.SurveyedVanillaPorts, out var start) ||
+                !PreparedMissionPorts.TryResolve(Ports, prior.DestinationPort, route.SurveyedVanillaPorts, out var end) ||
                 prior.TotalPrice < 0 || !IsFinite(prior.Distance) || prior.Distance < 0 || prior.GoodCount <= 0 ||
                 prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
 

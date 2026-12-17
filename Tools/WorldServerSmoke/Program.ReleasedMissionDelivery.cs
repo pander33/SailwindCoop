@@ -31,7 +31,7 @@ internal static partial class Program
                 HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo;
             if (enabled) flags |= HelloExtClientFeatures.ReleasedMissionDelivery;
             nets[index] = AuthenticateModClient(host, tx, sid, key, sailor.Name, null, out bool rejected,
-                gameVersion: "1.0.2", coreFeatures: flags);
+                gameVersion: index == 1 ? "1.0.3" : "1.0.2", coreFeatures: flags);
             var ack = tx.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<HelloExtAckMsg>().Last(x => x.Mode != 0);
             Assert(!rejected && nets[index] != 0 &&
                 ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0) == enabled,

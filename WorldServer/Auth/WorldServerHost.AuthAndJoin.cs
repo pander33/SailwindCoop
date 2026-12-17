@@ -864,14 +864,15 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
             if (_transport is LiteNetLibWorldTransport) flags |= (uint)HelloExtServerFlags.CharacterOnDisconnect;
             session.SupportsPreparedMissionDelivery = (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionDelivery) != 0;
-            session.SurveyedMissionScene102 = string.Equals(hello.GameBuild, "1.0.2", StringComparison.Ordinal);
-            session.SupportsCrewPreparedMissionDelivery = session.SupportsPreparedMissionDelivery && session.SurveyedMissionScene102 &&
+            session.SurveyedVanillaMissionScene = SailwindBuildProfile.SupportsClaimedVersion(
+                hello.GameBuild, SailwindBuildCapability.VanillaMissionScene);
+            session.SupportsCrewPreparedMissionDelivery = session.SupportsPreparedMissionDelivery && session.SurveyedVanillaMissionScene &&
                 (hello.CoreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0;
             if (session.SupportsCrewPreparedMissionDelivery) flags |= (uint)HelloExtServerFlags.CrewPreparedMissionDelivery;
             session.SupportsReleasedMissionDelivery = session.SupportsCrewPreparedMissionDelivery &&
                 (hello.CoreFeatures & HelloExtClientFeatures.ReleasedMissionDelivery) != 0;
             if (session.SupportsReleasedMissionDelivery) flags |= (uint)HelloExtServerFlags.ReleasedMissionDelivery;
-            session.SupportsPreparedMissionReputationFence = session.SurveyedMissionScene102 &&
+            session.SupportsPreparedMissionReputationFence = session.SurveyedVanillaMissionScene &&
                 (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0;
             if (session.SupportsPreparedMissionReputationFence) flags |= (uint)HelloExtServerFlags.PreparedMissionReputationFence;
             session.SupportsBoundMissionCargo = session.SupportsPreparedMissionReputationFence && session.SupportsCrewPreparedMissionDelivery &&

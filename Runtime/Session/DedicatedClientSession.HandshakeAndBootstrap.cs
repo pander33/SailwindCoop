@@ -482,7 +482,7 @@ namespace SailwindCoop.Runtime
                 {
                     coreFeatures |= HelloExtClientFeatures.PreparedMissionDelivery;
                     if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0 &&
-                        string.Equals(Application.version, "1.0.2", StringComparison.Ordinal))
+                        NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene))
                     {
                         coreFeatures |= HelloExtClientFeatures.CrewPreparedMissionDelivery;
                         if ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0)
@@ -499,7 +499,7 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0 && MissionPatches.CreditMissionFenceReady)
                     coreFeatures |= HelloExtClientFeatures.CreditNativeMissionFence;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0 &&
-                    string.Equals(Application.version, "1.0.2", StringComparison.Ordinal))
+                    NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene))
                     coreFeatures |= HelloExtClientFeatures.PreparedMissionReputationFence;
                 if (MissionPatches.BoundFreightReady && (coreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0 &&
                     (coreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0 &&
@@ -568,12 +568,16 @@ namespace SailwindCoop.Runtime
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
             SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
-            SupportsCrewPreparedMissionDelivery = (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
+            bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
+            SupportsCrewPreparedMissionDelivery = nativeMissionScene && MissionPatches.CreditMissionFenceReady &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;
             NoMissionDeadline = (ack.ServerFlags & (uint)HelloExtServerFlags.NoMissionDeadline) != 0;
-            SupportsBoundMissionCargo = (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
-            SupportsPreparedMissionReputationFence = (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
+            SupportsPreparedMissionReputationFence = nativeMissionScene &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
+            SupportsBoundMissionCargo = MissionPatches.BoundFreightReady && SupportsCrewPreparedMissionDelivery &&
+                SupportsPreparedMissionReputationFence && (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
             SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;
             SupportsVanillaWarehouseStockFence = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseStockFence) != 0;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;

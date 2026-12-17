@@ -41,8 +41,8 @@ namespace SailwindCoop.WorldServer
             ItemRecord[] retired = null;
             if (session.SupportsBoundMissionCargo && !HasCanonicalCargoCredit && target.MissionIndex == req.Slot &&
                 target.GoodCount > 0 && target.PostalKind == 0 && target.ModFlags == 0 &&
-                PreparedMissionPorts.TryResolve(Ports, target.OriginPort, true, out var start) &&
-                PreparedMissionPorts.TryResolve(Ports, target.DestinationPort, true, out _) &&
+                PreparedMissionPorts.TryResolve(Ports, target.OriginPort, session.SurveyedVanillaMissionScene, out var start) &&
+                PreparedMissionPorts.TryResolve(Ports, target.DestinationPort, session.SurveyedVanillaMissionScene, out _) &&
                 crew.SavedMissions.Where(m => m.MissionIndex != req.Slot).SequenceEqual(merged.Where(m => m.MissionIndex != req.Slot)))
             {
                 if (accept && session.Routing.IsBubbleLeader && !req.BaseMissions.Any(m => m.MissionIndex == req.Slot))

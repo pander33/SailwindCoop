@@ -35,7 +35,8 @@ internal static partial class Program
             var p = host.Database.GetOrCreatePlayer(id.PlayerId, actor ? "Freighter" : "Crewmate", "");
             p.SupportKind = SupportAnchorKind.Shore;
             p.SupportPos = center;
-            uint net = AuthenticateModClient(host, tx, sid, id, p.Name, null, out bool rejected, gameVersion: "1.0.2",
+            uint net = AuthenticateModClient(host, tx, sid, id, p.Name, null, out bool rejected,
+                gameVersion: actor && noDeadline ? "1.0.3" : "1.0.2",
                 coreFeatures: actor ? flags : HelloExtClientFeatures.PreparedMissionDelivery);
             Assert(!rejected && net != 0, "shipping fixture admitted");
             var ack = tx.Sent.Where(s => s.SessionId == sid).Select(s => s.Msg).OfType<HelloExtAckMsg>().Last();
