@@ -15,7 +15,7 @@ internal static partial class Program
         const string example =
             @"{""requiredFeatures"":3,""world"":{""worldId"":""owner-smoke"",""worldEpoch"":1,""sourceSchema"":8,""checkpointGeneration"":2," +
             @"""checkpointTick"":12,""throughOperationId"":7,""day"":9,""timeOfDay"":8,""fx"":{""FxDay"":2,""Rates"":[1,1.25,2,3]}," +
-            @"""ships"":[],""items"":[{""ItemId"":71,""PrefabIndex"":10,""Placement"":4," +
+            @"""ships"":[],""items"":[{""ItemId"":71,""PrefabIndex"":370,""Placement"":4," +
             @"""VesselId"":""00000000-0000-0000-0000-000000000000"",""ParentItemId"":0,""position"":[0,0,0],""orientation"":[0,0,0,1]," +
             @"""Nailed"":false,""Health"":100,""Amount"":1,""IsSold"":true,""DaysInStorage"":0},{""ItemId"":72,""PrefabIndex"":10," +
             @"""Placement"":0,""VesselId"":""00000000-0000-0000-0000-000000000000"",""ParentItemId"":0,""position"":[0,0,0]," +
@@ -69,7 +69,8 @@ internal static partial class Program
         var prefabs = (IList)Get(native, "savedPrefabs");
         foreach (object item in (IList)Get(bootstrap, "Items"))
             prefabs.Add(Call(author, "ProjectItem", item, null, pilot));
-        Assert((int)Get(prefabs[0], "inventorySlot") == 1 && (int)Get(prefabs[0], "itemParentObject") == 0 &&
+        Assert((int)Get(prefabs[0], "prefabIndex") == 370 && (int)Get(prefabs[0], "inventorySlot") == 1 &&
+            (int)Get(prefabs[0], "itemParentObject") == 0 &&
             (float)Get(Get(prefabs[0], "position"), "x") == 12 && (float)Get(prefabs[0], "extraValue0") == 4 &&
             (int)Get(prefabs[1], "itemMissionIndex") == 1 && (int)Get(prefabs[1], "inventorySlot") == -1 &&
             ((int[])Get(native, "playerReputation")).Length == 4, "Owner slot, native item or reputation projection changed.");

@@ -43,11 +43,11 @@ internal static partial class Program
         };
         // A public descendant cannot smuggle an unrelated owner's crate into the
         // selected tree. A neutral child of the selected owner's crate is allowed.
-        db.Items[404] = new ItemRecord { ItemId = 404, PrefabIndex = 10, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = foreign };
-        db.Items[405] = new ItemRecord { ItemId = 405, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 404 };
-        db.Items[406] = new ItemRecord { ItemId = 406, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 405 };
-        db.Items[407] = new ItemRecord { ItemId = 407, PrefabIndex = 10, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = owner };
-        db.Items[408] = new ItemRecord { ItemId = 408, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 407 };
+        db.Items[404] = new ItemRecord { ItemId = 404, PrefabIndex = 1, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = foreign };
+        db.Items[405] = new ItemRecord { ItemId = 405, PrefabIndex = 1, Placement = ItemPlacementKind.Container, ParentItemId = 404 };
+        db.Items[406] = new ItemRecord { ItemId = 406, PrefabIndex = 80, Placement = ItemPlacementKind.Container, ParentItemId = 405 };
+        db.Items[407] = new ItemRecord { ItemId = 407, PrefabIndex = 104, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = owner };
+        db.Items[408] = new ItemRecord { ItemId = 408, PrefabIndex = 80, Placement = ItemPlacementKind.Container, ParentItemId = 407 };
         void Save(bool initial = false)
         {
             using var cp = new CheckpointWriter(world);
@@ -81,6 +81,15 @@ internal static partial class Program
 
     private static void TestPortableOwnerTransfer(string root)
     {
+        // SHA-256 of ASCII "slot:concreteType\n", ascending, from the pinned 1.0.3 game metadata.
+        var ids = Enumerable.Range(0, 390).Where(i => PortableItemCatalog103.ItemType(i) != null).ToArray();
+        var rows = string.Concat(ids.Select(i => FormattableString.Invariant($"{i}:{PortableItemCatalog103.ItemType(i)}\n")));
+        Assert(ids.Length == 306 && ids.Count(PortableItemCatalog103.IsMissionGood) == 63 &&
+            Convert.ToHexString(SHA256.HashData(Encoding.ASCII.GetBytes(rows))) ==
+            "212CDB506CAC59FA15521F7A74735135D789575D8D447A8EB24558472C3EB46C" &&
+            PortableItemCatalog103.IsCrate(104) && !PortableItemCatalog103.IsCrate(10) &&
+            PortableItemCatalog103.ItemType(370) == "ShipItemKnife" && !PortableItemCatalog103.IsMissionGood(370),
+            "Portable item identities or mission cargo have diverged from Sailwind 1.0.3.");
         TestPortableAttachmentTransfer(root);
         const DurableWorldFeatures features = DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeLampSocketsV1;
         string world = Path.Combine(root, "private-owner-world");
@@ -110,7 +119,7 @@ internal static partial class Program
         player.BeltItemIds[3] = 71;
         db.Items[71] = new ItemRecord
         {
-            ItemId = 71, PrefabIndex = 10, Placement = ItemPlacementKind.PlayerBelt,
+            ItemId = 71, PrefabIndex = 370, Placement = ItemPlacementKind.PlayerBelt,
             HolderPlayerId = id, OwnerPlayerId = id, AccessMode = ItemAccessMode.Personal, SlotKey = 3,
             LocalPos = new Vector3(200000, 1, 0), ExtraValues = new float[] { 4, 3, 2, 1, 0 },
         };
@@ -161,6 +170,7 @@ internal static partial class Program
             p.Currencies[1] == 1213 && p.Food == 71 && p.TobaccoBrown == 0.25f && p.Reputation[2] == 942 &&
             p.SupportKind == SupportAnchorKind.Vessel && p.SupportVesselId == ship.VesselId &&
             p.BeltItemIds[3] == 71 && copy.Bootstrap.Items.Count == 2 && copy.Bootstrap.Items[0].SlotKey == 3 &&
+            copy.Bootstrap.Items[0].PrefabIndex == 370 &&
             copy.Bootstrap.Items[0].LocalPos.sqrMagnitude == 0 && copy.Bootstrap.Items[0].ExtraValues[2] == 2 &&
             copy.Bootstrap.PlayerCrewHouses.Single() == 201 && copy.Missions.Single().DeliveredGoods == 1 &&
             copy.Bootstrap.Items[1].MissionIndex == 1, "Owner state did not round-trip.");
@@ -174,6 +184,10 @@ internal static partial class Program
             Refused(() => PortableTransferReader.Parse(Encoding.UTF8.GetBytes(changed)), "Invalid private transfer: " + from);
         }
         Reject("\"slot\":3", "\"slot\":4");
+        Reject("\"PrefabIndex\":370", "\"PrefabIndex\":59");
+        Reject("\"PrefabIndex\":370", "\"PrefabIndex\":169");
+        Reject("\"PrefabIndex\":370", "\"PrefabIndex\":800");
+        Reject("\"GoodPrefabIndex\":10", "\"GoodPrefabIndex\":370");
         Reject("\"requiredFeatures\":3", "\"requiredFeatures\":128");
         Reject("\"sourceSchema\":8", "\"sourceSchema\":7");
         Reject("\"DeliveredGoods\":1", "\"DeliveredGoods\":0");

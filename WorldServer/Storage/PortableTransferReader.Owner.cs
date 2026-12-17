@@ -112,7 +112,7 @@ namespace SailwindCoop.WorldServer
                 Next("DueDay"); m.DueDay = Int(0, int.MaxValue);
                 Expect("}");
                 Require(!journal.ContainsKey(m.MissionIndex) &&
-                    ItemCatalogService.Default.TryGetItem(m.GoodPrefabIndex, out _), "Invalid or duplicate mission.");
+                    PortableItemCatalog103.IsMissionGood(m.GoodPrefabIndex), "Invalid or duplicate mission.");
                 journal.Add(m.MissionIndex, m);
                 return m;
             }));

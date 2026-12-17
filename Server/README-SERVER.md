@@ -182,16 +182,19 @@ Choose exactly one mode. Neither replaces a server backup or installs a game slo
 
 - **World only:** `--world <stopped-world-dir> --export-transfer <new-file.json> --world-only`
   gives a new pilot at Neverdin with empty pockets. It copies supported public ships,
-  loose/deck/container items, the clock and available vanilla market quantities. No profiles,
+  loose/deck/container cargo, the clock and available vanilla market quantities. No profiles,
   wallets or private inventory are included.
 - **Private owner:** `--world <stopped-world-dir> --export-transfer <new-file.json> --owner-copy <UUID>`
   requires the verified co-op PlayerId to match `ImportOwnerPlayerId` in the supplied configuration.
   Use an offline copy of that configuration when necessary, not a change to the running server.
   Only an existing solo crew with a personal wallet qualifies. The copy adds that pilot's
   position, needs, four balances including personal reserve, native reputations, belt, supported
-  houses, items and fully accounted ordinary missions. The same local co-op identity must be
-  active when previewing and creating the save. No keys, names, avatars or other profiles are
-  exported. The identity check prevents accidental mix-ups; it does **not** encrypt the JSON.
+  houses, items and fully accounted ordinary missions. Owner copies accept verified vanilla
+  equipment such as knives and compasses, not just trade goods. The client checks each
+  item's prefab ID and native type; it does not guess replacements for mismatched IDs.
+  Use the same local co-op identity to preview and create the save. No keys, names,
+  avatars or other profiles are exported. The identity check prevents accidental mix-ups;
+  it does **not** encrypt the JSON.
 
 Keep both files private. Use only a trusted original export from your own server. Copy the
 unchanged JSON into `BepInEx/WorldTransfer.json` on a matching client. In an offline vanilla
