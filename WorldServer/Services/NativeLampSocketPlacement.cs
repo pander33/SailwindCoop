@@ -32,7 +32,7 @@ namespace SailwindCoop.WorldServer
         internal bool IsWellFormed =>
             (Action == NativeLampSocketAction.AttachFromHand || Action == NativeLampSocketAction.DetachToHand) &&
             Vessel != Guid.Empty && Generation != 0 && Item > 0 && Item <= int.MaxValue &&
-            Hook > 0 && Hook <= int.MaxValue && Item != Hook && ItemPrefab > 0 && HookPrefab > 0 &&
+            Hook > 0 && Hook <= int.MaxValue && Item != Hook && NativeLampSocketCatalog.Matches(HookPrefab, ItemPrefab) &&
             ItemRevision > 0 && ItemRevision < uint.MaxValue && ItemLife > 0 && ItemLife < uint.MaxValue &&
             HookRevision > 0 && HookRevision < uint.MaxValue && HookLife > 0 && HookLife < uint.MaxValue;
 
@@ -136,6 +136,7 @@ namespace SailwindCoop.WorldServer
         internal static bool MatchesAttached(ItemRecord item, ItemRecord hook) =>
             item != null && hook != null && item.ItemId != 0 && item.ItemId != hook.ItemId &&
             item.VesselId != Guid.Empty && item.VesselId == hook.VesselId &&
+            NativeLampSocketCatalog.Matches(hook.PrefabIndex, item.PrefabIndex) &&
             item.IsSold && item.MissionIndex < 0 && !item.Nailed &&
             item.Placement == ItemPlacementKind.Fixture && item.HolderPlayerId == Guid.Empty &&
             item.ParentItemId == hook.ItemId && item.SlotKey == 0 && string.IsNullOrEmpty(item.SceneKey) &&

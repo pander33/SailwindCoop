@@ -82,6 +82,10 @@ namespace SailwindCoop.WorldServer
             {
                 try { writer.AcquireWorldLock(); }
                 catch (IOException) { return AdminError("locked"); }
+                // A reader-only layout may be inspected or archived, but
+                // legacy admin writes do not preserve its typed bond graph.
+                if (CheckpointWriter.RequiresNativeSocketMutationFence(world))
+                    return AdminError("nativeLampSocketsReadOnly");
                 var read = InspectWorldOfflineObject(world, cfg, "", request);
                 if (!read.ContainsKey("ready")) return read;
                 using (var host = new WorldServerHost(world, new OfflineNoOpTransport(), cfg, writer, offlineMaintenanceMode: true))
@@ -155,6 +159,7 @@ namespace SailwindCoop.WorldServer
         {
             if (db == null || req == null) return AdminError("invalid");
             string mode = Field(req, "mode").Trim().ToLowerInvariant();
+            if (mode == "apply" && db.RequiresNativeLampSockets) return AdminError("nativeLampSocketsReadOnly");
             string entity = Field(req, "entity").Trim().ToLowerInvariant();
             if (string.IsNullOrEmpty(entity)) entity = "vessel";
 

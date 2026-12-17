@@ -19,12 +19,12 @@ internal static partial class Program
         var vessel = db.AddStarterVessel(101, new Vector3(1, 0, 3));
         var hook = new ItemRecord
         {
-            ItemId = 3036, PrefabIndex = 202, Placement = ItemPlacementKind.VesselDeck, Nailed = true,
+            ItemId = 3036, PrefabIndex = NativeLampSocketCatalog.LampHook, Placement = ItemPlacementKind.VesselDeck, Nailed = true,
             VesselId = vessel.VesselId, LocalPos = new Vector3(1, 2, 1),
         };
         var lamp = new ItemRecord
         {
-            ItemId = 3037, PrefabIndex = 203, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = actor,
+            ItemId = 3037, PrefabIndex = 110, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = actor,
             VesselId = vessel.VesselId,
         };
         db.Items.Add(hook.ItemId, hook);
@@ -90,7 +90,30 @@ internal static partial class Program
             checkpoints.WriteAdminBaseline(recovered.CloneSnapshot(), tx.Receipts.Snapshot());
         }
 
-        AssertLayoutRefused(() => { using var host = new WorldServerHost(world, new NullTransport(), new ServerConfig { WorldId = db.WorldId }); });
+        var config = new ServerConfig { WorldId = db.WorldId };
+        AssertLayoutRefused(() => { using var host = new WorldServerHost(world, new NullTransport(), config); });
+        string[] SaveFingerprint() => Directory.GetFiles(world, "*", SearchOption.AllDirectories)
+            .Where(file => Path.GetFileName(file) != "world.lock" && Path.GetFileName(file) != "server.config.json")
+            .OrderBy(file => file, StringComparer.Ordinal).Select(file => file + ":" +
+                Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(file)))).ToArray();
+        var beforeOfflineCommands = SaveFingerprint();
+        var preview = WorldServerHost.OfflineVesselAdmin(world, config, new System.Collections.Generic.Dictionary<string, object>
+        {
+            ["entity"] = "item", ["mode"] = "preview", ["action"] = "delete", ["id"] = lamp.ItemId.ToString(),
+        });
+        Assert(preview.ContainsKey("fingerprint"), "read-only item inspection still reaches the real stored item");
+        var refusedDelete = WorldServerHost.OfflineVesselAdmin(world, config, new System.Collections.Generic.Dictionary<string, object>
+        {
+            ["entity"] = "item", ["mode"] = "apply", ["action"] = "delete", ["id"] = lamp.ItemId.ToString(),
+            ["operationId"] = Guid.NewGuid().ToString("N"), ["fingerprint"] = preview["fingerprint"],
+            ["confirm"] = "DELETE " + lamp.ItemId, ["backupId"] = "pre-cleanup-test.zip",
+        });
+        Assert((string)refusedDelete["error"] == "nativeLampSocketsReadOnly" &&
+               WorldServerHost.RunOfflineResetPlayer(world, config, actor.ToString("N"), out _, out var resetError) == 2 &&
+               resetError.Contains("cannot modify", StringComparison.Ordinal) && beforeOfflineCommands.SequenceEqual(SaveFingerprint()) &&
+               CheckpointWriter.TryLoadLatestValidReadOnly(world, out var guarded, out _, out _) &&
+               guarded.LastOperationId == operation && guarded.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp,
+            "offline mutators must refuse the typed world before opening the writable journal or touching a checkpoint");
         string officialArchive = Path.Combine(tempRoot, "d5-native-lamp-archive");
         using (var offline = new WorldServerHost(world, new NullTransport(),
             new ServerConfig { WorldId = db.WorldId }, prelockedCheckpoints: null, offlineMaintenanceMode: true))
@@ -144,12 +167,12 @@ internal static partial class Program
         world.Vessels.Add(vesselId, vessel);
         var hook = new ItemRecord
         {
-            ItemId = 12, PrefabIndex = 231, Placement = ItemPlacementKind.VesselDeck, Nailed = true,
+            ItemId = 12, PrefabIndex = NativeLampSocketCatalog.LampHook, Placement = ItemPlacementKind.VesselDeck, Nailed = true,
             VesselId = vesselId, LocalPos = new Vector3(1, 2, 3), LocalRot = Quaternion.identity,
         };
         var lamp = new ItemRecord
         {
-            ItemId = 13, PrefabIndex = 245, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = actor,
+            ItemId = 13, PrefabIndex = 136, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = actor,
             OwnerPlayerId = owner, VesselId = vesselId, Amount = 0.5f, Health = 84f,
         };
         world.Items.Add(hook.ItemId, hook);
@@ -176,6 +199,14 @@ internal static partial class Program
         hook.Nailed = false;
         Assert(!NativeLampSocketPlacement.TryPlan(world, actor, decoded, out _), "a loose hook is not a mounted deck support");
         hook.Nailed = true;
+        hook.PrefabIndex = 231;
+        Assert(!NativeLampSocketPlacement.TryPlan(world, actor, Change(NativeLampSocketAction.AttachFromHand, lamp), out _),
+            "a nailed object with a matching identity receipt is not a native lamp socket");
+        hook.PrefabIndex = NativeLampSocketCatalog.LampHook;
+        lamp.PrefabIndex = 245;
+        Assert(!NativeLampSocketPlacement.TryPlan(world, actor, Change(NativeLampSocketAction.AttachFromHand, lamp), out _),
+            "a mod or an unrelated item is not in the native hangable catalog");
+        lamp.PrefabIndex = 136;
         Assert(!NativeLampSocketPlacement.TryPlan(world, owner, decoded, out _), "being the economic owner is not hand custody");
         Assert(NativeLampSocketPlacement.TryPlan(world, actor, decoded, out var attached) &&
                lamp.ParentItemId == 0 && lamp.Placement == ItemPlacementKind.PlayerHand &&

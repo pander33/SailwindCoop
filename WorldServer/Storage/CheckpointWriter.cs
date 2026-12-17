@@ -105,6 +105,11 @@ namespace SailwindCoop.WorldServer
         internal static bool HasDurableCommandLayoutIn(string worldDir)
             => File.Exists(Path.Combine(worldDir, DurableCommandArchiveMarker));
 
+        internal static bool RequiresNativeSocketMutationFence(string worldDir) =>
+            HasDurableCommandLayoutIn(worldDir) &&
+            (DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(worldDir)) &
+                DurableWorldFeatures.NativeLampSocketsV1) != 0;
+
         internal static byte[] ReadVerifiedDurableCommandMarker(string worldDir)
         {
             string path = Path.Combine(worldDir, DurableCommandArchiveMarker);

@@ -1321,6 +1321,11 @@ namespace SailwindCoop.WorldServer
             WorldServerHost host = null;
             try
             {
+                if (CheckpointWriter.RequiresNativeSocketMutationFence(worldDir))
+                {
+                    errorMessage = "This server can inspect native lamp socket worlds, but cannot modify them yet.";
+                    return 2;
+                }
                 host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints, offlineMaintenanceMode: true);
                 if (!host.Database.Players.TryGetValue(targetPid, out PlayerRecord existingPlayer) || existingPlayer == null)
                 {
@@ -1364,6 +1369,9 @@ namespace SailwindCoop.WorldServer
             finally
             {
                 try { if (host != null) host.SimulateCrashDispose(); } catch { }
+                // Ownership transfers to the host only after a successful
+                // open. Ensure the preflight-return and error paths release it.
+                lockedCheckpoints.Dispose();
             }
         }
 
