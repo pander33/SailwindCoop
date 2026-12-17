@@ -1110,6 +1110,7 @@ namespace SailwindCoop.WorldServer
                 if (refresh || req.Op == CrewMissionOp.DeliverCargo) SendCrewMissionsToSession(session);
                 return;
             }
+            if (!journalUnchanged) FenceLegacyReleasedMissions(crew, merged);
             byte safeCurrencyRegion = req.CurrencyRegion < 4 ? req.CurrencyRegion : (byte)0;
             byte safeRepRegion = req.RepRegion < 4 ? req.RepRegion : (byte)0;
 

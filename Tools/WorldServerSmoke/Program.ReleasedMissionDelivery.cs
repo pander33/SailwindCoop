@@ -27,7 +27,8 @@ internal static partial class Program
             var sailor = host.Database.GetOrCreatePlayer(key.PlayerId, "Sailor" + index, "");
             sailor.SupportKind = SupportAnchorKind.Shore;
             sailor.SupportPos = center;
-            var flags = HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery;
+            var flags = HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
+                HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo;
             if (enabled) flags |= HelloExtClientFeatures.ReleasedMissionDelivery;
             nets[index] = AuthenticateModClient(host, tx, sid, key, sailor.Name, null, out bool rejected,
                 gameVersion: "1.0.2", coreFeatures: flags);
@@ -52,38 +53,40 @@ internal static partial class Program
             OwnerCrewId = crew.CrewId, LocalPos = center };
         host.Database.Items[id] = item;
         uint rev = 1, active = leader, holder = member;
-        void Pose(bool held, uint request, float offset = 0)
+        void Pose(bool held, uint request, float offset = 0, int cargoId = id)
         {
-            SendModWireMsg(host, active, new ItemStateMsg { InstanceId = id, PrefabIndex = prefab, Sold = true,
+            var row = host.Database.Items[(uint)cargoId];
+            SendModWireMsg(host, active, new ItemStateMsg { InstanceId = cargoId, PrefabIndex = prefab, Sold = true,
                 Frame = CoordFrame.World, Pos = center + new Vector3(offset, 0, 0), Rot = Quaternion.identity,
                 Revision = ++rev, HolderNetId = held ? nets[2] : 0, Requester = nets[2], RequestId = request });
-            Assert(item.ItemRevision == rev && item.Placement == (held ? ItemPlacementKind.PlayerHand : ItemPlacementKind.WorldShore),
+            Assert(row.ItemRevision == rev && row.Placement == (held ? ItemPlacementKind.PlayerHand : ItemPlacementKind.WorldShore),
                 "leader pose accepted by item ledger");
         }
-        MissionDeliverMsg Release(uint request, bool submit = true, float offset = 0, bool reordered = false)
+        MissionDeliverMsg Release(uint request, bool submit = true, float offset = 0, bool reordered = false, int cargoId = id)
         {
-            Pose(true, request - 1);
+            var row = host.Database.Items[(uint)cargoId];
+            Pose(true, request - 1, cargoId: cargoId);
             if (submit)
                 SendModWireMsg(host, holder, new ItemRequestMsg { Action = ItemAction.Drop, RequestId = request,
-                    InstanceId = id, PrefabIndex = prefab, Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Sold = true });
+                    InstanceId = cargoId, PrefabIndex = prefab, Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Sold = true });
             if (reordered)
             {
-                var motion = new ItemStateMsg { InstanceId = id, PrefabIndex = prefab, Sold = true,
+                var motion = new ItemStateMsg { InstanceId = cargoId, PrefabIndex = prefab, Sold = true,
                     Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Tick = 200,
                     Revision = ++rev, Requester = nets[2], RequestId = request };
                 var wire = new NetDataWriter();
                 motion.Serialize(wire);
                 host.OnPacketReceived(active, PeerExt.ChannelFor(motion.Type), DeliveryMethod.Unreliable,
                     motion.Type, new ArraySegment<byte>(wire.CopyData()));
-                Assert(item.Placement == ItemPlacementKind.WorldShore && item.ItemRevision == rev,
+                Assert(row.Placement == ItemPlacementKind.WorldShore && row.ItemRevision == rev,
                     "newer loose motion arrives first");
                 motion.Tick = 100;
                 motion.Pos = center + new Vector3(22, 0, 0);
                 SendModWireMsg(host, active, motion);
-                Assert((item.LocalPos - center).sqrMagnitude < 0.1f, "late reliable ACK cannot rewind the accepted loose pose");
+                Assert((row.LocalPos - center).sqrMagnitude < 0.1f, "late reliable ACK cannot rewind the accepted loose pose");
             }
-            else Pose(false, request, offset);
-            return new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = 0,
+            else Pose(false, request, offset, cargoId);
+            return new MissionDeliverMsg { InstanceId = cargoId, PrefabIndex = prefab, PortIndex = 0,
                 RequestId = request, ReleaseActor = nets[2], ReleaseRevision = rev };
         }
         int cash = actor.Currencies[0];
@@ -138,5 +141,95 @@ internal static partial class Program
             tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == 0) == 1 &&
             !tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.MissionDeliver),
             "fresh foreign crew drop after handoff: one atomic hand-in, actor notice, no native relay");
+
+        ItemRecord NewCargo(int cargoId) => new ItemRecord
+        {
+            ItemId = (uint)cargoId, PrefabIndex = prefab, MissionIndex = mission.MissionIndex,
+            AccessMode = ItemAccessMode.Crew, OwnerCrewId = crew.CrewId, LocalPos = center,
+            Placement = ItemPlacementKind.WorldShore,
+        };
+        Guid Bind(MissionEntry entry, params int[] cargoIds)
+        {
+            var token = Guid.NewGuid();
+            Assert(host.SessionsByIdInternal[holder].SupportsBoundMissionCargo &&
+                host.Economy.AcceptFreight(actor, crew, entry, token, host.ClockMs), "fixture accepts a bound freight generation");
+            foreach (int cargoId in cargoIds)
+                Assert(host.Economy.RegisterFreight(actor, NewCargo(cargoId), token, host.ClockMs, out _),
+                    "fixture registers an exact freight crate");
+            return token;
+        }
+
+        // Both valid Drops reach the server before either native trigger witness.
+        var multi = mission;
+        multi.GoodCount = 2;
+        multi.TotalPrice = 160;
+        Bind(multi, 26001, 26002);
+        var first = Release(30, cargoId: 26001);
+        var second = Release(32, cargoId: 26002);
+        cash = actor.Currencies[0];
+        ulong before = host.Database.LastOperationId;
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, first);
+        Assert(crew.SavedMissions.Single().DeliveredGoods == 1 && host.Database.Items[26001].Placement == ItemPlacementKind.Tombstone,
+            "the first released crate advances the same bound mission");
+        SendModWireMsg(host, active, second);
+        SendModWireMsg(host, active, first);
+        SendModWireMsg(host, active, second);
+        Assert(crew.SavedMissions.Count == 0 && actor.Currencies[0] == cash + 160 &&
+            host.Database.Items[26002].Placement == ItemPlacementKind.Tombstone && host.Database.LastOperationId == before + 2 &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == 0) == 2,
+            "each stacked release settles exactly once after progress on the same bound freight");
+
+        var old = Bind(mission, 26003);
+        var cancelled = Release(34, cargoId: 26003);
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = mission.MissionIndex,
+            Op = CrewMissionOp.AbandonSlot, FreightId = old, BaseMissions = new[] { mission } });
+        Assert(crew.SavedMissions.Count == 0 && host.Database.Items[26003].TombstoneReason == "MissionAbandon",
+            "abandon retires released cargo before its witness can settle");
+        var replacement = Bind(mission, 26004);
+        Assert(replacement != old, "identical journal terms have a different freight generation");
+        cash = actor.Currencies[0];
+        before = host.Database.LastOperationId;
+        SendModWireMsg(host, active, cancelled);
+        Assert(crew.SavedMissions.Single().Equals(mission) && actor.Currencies[0] == cash &&
+            host.Database.LastOperationId == before && host.Database.Items[26004].Placement != ItemPlacementKind.Tombstone,
+            "a stale release cannot settle the replacement in the same slot");
+        SendModWireMsg(host, active, Release(36, cargoId: 26004));
+        Assert(crew.SavedMissions.Count == 0 && actor.Currencies[0] == cash + 80, "fresh bound release still settles");
+
+        // Imported/legacy freight has no identity to prove continuity across journal changes.
+        crew.SavedMissions.Add(multi);
+        host.Database.Items[26005] = NewCargo(26005);
+        host.Database.Items[26006] = NewCargo(26006);
+        var legacyFirst = Release(38, cargoId: 26005);
+        var legacySecond = Release(40, cargoId: 26006);
+        SendModWireMsg(host, active, legacyFirst);
+        cash = actor.Currencies[0];
+        before = host.Database.LastOperationId;
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, legacySecond);
+        SendModWireMsg(host, active, legacySecond);
+        Assert(actor.Currencies[0] == cash && host.Database.LastOperationId == before &&
+            crew.SavedMissions.Single().DeliveredGoods == 1 && host.Database.Items[26006].Placement != ItemPlacementKind.Tombstone &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && !m.Delivered &&
+                m.RequestId == 0 && m.Text.Contains("try again")) == 1,
+            "changed legacy journal is conservative and tells the dropper once to retry");
+        SendModWireMsg(host, active, Release(42, cargoId: 26006));
+        Assert(crew.SavedMissions.Count == 0 && actor.Currencies[0] == cash + 80, "fresh legacy evidence can settle");
+
+        crew.SavedMissions.Add(mission);
+        host.Database.Items[26007] = NewCargo(26007);
+        var replacedLegacy = Release(44, cargoId: 26007);
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = mission.MissionIndex,
+            Op = CrewMissionOp.AbandonSlot, BaseMissions = new[] { mission } });
+        Assert(crew.SavedMissions.Count == 0, "legacy journal actually abandoned");
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = mission.MissionIndex,
+            Op = CrewMissionOp.AcceptOrUpdateSlot, Missions = new[] { mission } });
+        cash = actor.Currencies[0];
+        before = host.Database.LastOperationId;
+        SendModWireMsg(host, active, replacedLegacy);
+        Assert(crew.SavedMissions.Single().Equals(mission) && actor.Currencies[0] == cash &&
+            host.Database.LastOperationId == before && host.Database.Items[26007].Placement != ItemPlacementKind.Tombstone,
+            "legacy journal disappearance invalidates a witness even if identical terms later reuse its slot");
     }
 }
