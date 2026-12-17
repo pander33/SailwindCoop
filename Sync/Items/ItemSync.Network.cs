@@ -560,6 +560,17 @@ namespace SailwindCoop.Sync
                 if (ItemComponents.InStove(e.Item)) return;
                 var hookEntry = HostLookup(msg.CrateId, msg.CargoIndex);
                 var hook = hookEntry != null ? hookEntry.Item as ShipItemLampHook : FindLiveItem(msg.CrateId, msg.CargoIndex) as ShipItemLampHook;
+                var verifiedPrevious = ReadVanillaLampSocketClaim(e.Item);
+                if (verifiedPrevious != null && verifiedPrevious != hook && HasVerifiedNativeLampHook(e.Item, verifiedPrevious))
+                {
+                    // A replay aimed at a different hook must not move or
+                    // detach the real occupant of its already-confirmed socket.
+                    var unchanged = BuildState(e, _net.Clock.ServerTick);
+                    unchanged.Attached = true;
+                    SessionGateway.Send(_net, unchanged, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                    Remember("reject lamp-hook #" + e.Index + " already has a different native socket, actor=" + actor);
+                    return;
+                }
                 if (hook != null && e.Item != null && e.Item.GetComponent<HangableItem>() != null)
                 {
                     e.InventorySlot = -1;
@@ -567,19 +578,26 @@ namespace SailwindCoop.Sync
                     _localHeld.Remove(e.Item);
                     e.Item.held = null;
                     RestoreHiddenVisualsOnly(e.Item);
-                    SetProxyAttached(e.Item, false);
-                    ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
-                                  FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
-                    // A repeated request finds the item already hanging; that counts as hung.
-                    var hangableItem = e.Item.GetComponent<HangableItem>();
-                    bool hung = hangableItem.IsHanging();
-                    try { if (!hung) hung = hook.OnItemClick(e.Item) && hangableItem.IsHanging(); }
-                    catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] LampHook replay: " + ex.Message); }
+                    bool vanillaSocket = IsVanillaLampSocket(hook);
+                    bool hung = vanillaSocket && HasVerifiedNativeLampHook(e.Item, hook);
                     if (!hung)
                     {
-                        // The hook is occupied here (its joint is on this machine only, so the client
-                        // could not see it). The item stays where the client released it, free; the
-                        // state tells the client it does not hang.
+                        SetProxyAttached(e.Item, false);
+                        ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                                      FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
+                        var hangableItem = e.Item.GetComponent<HangableItem>();
+                        try
+                        {
+                            hung = vanillaSocket ? TryReplayVanillaLampSocket(e.Item, hook) :
+                                (hangableItem.IsHanging() || (hook.OnItemClick(e.Item) && hangableItem.IsHanging()));
+                        }
+                        catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] LampHook replay: " + ex.Message); }
+                    }
+                    if (!hung)
+                    {
+                        // An occupied or failed socket must not unset the real
+                        // occupant's joint; only reset this item's unattached proxy.
+                        if (vanillaSocket) ClearUnbackedNativeLampClaim(e.Item);
                         ClearStaleHangFlags(e.Item);
                         EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook occupied #" + e.Index);
                         e.WasActive = false;

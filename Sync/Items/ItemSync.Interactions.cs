@@ -846,6 +846,12 @@ namespace SailwindCoop.Sync
             if (!IsClientSession) return;
             var item = heldItem as ShipItem;
             if (hook == null || item == null || item.GetComponent<HangableItem>() == null) return;
+            if (IsVanillaLampSocket(hook) && !HasVerifiedNativeLampHook(item, hook))
+            {
+                ClearUnbackedNativeLampClaim(item);
+                ClearStaleHangFlags(item);
+                return;
+            }
             RefreshItems(force: true);
             if (!_byItem.TryGetValue(item, out var e)) return;
             int hookId = InstanceIdOf(hook);
@@ -967,7 +973,7 @@ namespace SailwindCoop.Sync
             try
             {
                 var hangable = item != null ? item.GetComponent<HangableItem>() : null;
-                if (hangable != null && hangable.IsHanging())
+                if (hangable != null && hangable.IsHanging() && !ClearUnbackedNativeLampClaim(item))
                     hangable.DisconnectJoint();
                 SetProxyAttached(item, false);
                 ClearStaleHangFlags(item);

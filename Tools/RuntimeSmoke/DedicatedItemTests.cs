@@ -304,6 +304,33 @@ internal static class DedicatedItemTests
                 "actual resolved membership uses native storage; a resolved loose item restores the current role");
         });
 
+        test("Vanilla lamp hook accepts only its exact connected native body", () =>
+        {
+            string game = typeof(DedicatedItemTests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+                .Cast<System.Reflection.AssemblyMetadataAttribute>().First(x => x.Key == "GameDir").Value;
+            using var native = AssemblyDefinition.ReadAssembly(System.IO.Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll"));
+            var hanging = native.MainModule.GetType("HangableItem");
+            var ordinaryIsHanging = hanging.Methods.Single(m => m.Name == "IsHanging");
+            var ordinaryConnect = hanging.Methods.Single(m => m.Name == "ConnectJoint");
+            Check(ordinaryIsHanging.Body.Instructions.Any(i => i.Operand is FieldReference field && field.Name == "currentHook") &&
+                  !ordinaryIsHanging.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "get_connectedBody"),
+                "native IsHanging is no longer just the untrusted collider claim");
+            Check(ordinaryConnect.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == "set_connectedBody"),
+                "the verified native socket must actually connect the expected body");
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            int CallAt(string method, string target) => items.Methods.Single(m => m.Name == method).Body.Instructions.ToList()
+                .FindIndex(i => i.Operand is MethodReference call && call.Name == target);
+            Check(CallAt("HasVerifiedNativeLampHook", "ReadVanillaLampSocketClaim") >= 0 &&
+                  CallAt("HasVerifiedNativeLampHook", "get_connectedBody") >= 0 &&
+                  CallAt("HasVerifiedNativeLampHook", "GetBody") >= 0, "native verification must check exact socket and body");
+            Check(CallAt("NotifyLampHook", "HasVerifiedNativeLampHook") >= 0 &&
+                  CallAt("NotifyLampHook", "HasVerifiedNativeLampHook") < CallAt("NotifyLampHook", "SnapHangableToHook") &&
+                  CallAt("ApplyAcceptedItemRequest", "TryReplayVanillaLampSocket") >= 0 &&
+                  CallAt("TryReplayVanillaLampSocket", "HasVerifiedNativeLampHook") < CallAt("TryReplayVanillaLampSocket", "OnItemClick") &&
+                  CallAt("DisconnectHangable", "ClearUnbackedNativeLampClaim") < CallAt("DisconnectHangable", "DisconnectJoint"),
+                "native click, replay and detach must not accept a wrong socket or clear another occupant");
+        });
         test("Cold, fast and late crate projections stage at the exact current parent", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
