@@ -25,6 +25,16 @@ namespace SailwindCoop.WorldServer
         public string WorldId = "";
         public int SchemaVersion = CurrentSchemaVersion;
         public bool IsDurableCommandWorld => SchemaVersion == DurableCommandSchemaVersion;
+        public DurableWorldFeatures RequiredDurableFeatures =>
+            IsDurableCommandWorld && Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] marker)
+                ? DurableWorldLayout.Decode(marker) : DurableWorldFeatures.None;
+
+        internal void InitializeDurableCommandWorld(DurableWorldFeatures features)
+        {
+            SchemaVersion = DurableCommandSchemaVersion;
+            if (features != DurableWorldFeatures.None)
+                Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode(features);
+        }
         public ulong WorldEpoch = 1UL;
         public long ServerTick;
         public int GameDay = 1;

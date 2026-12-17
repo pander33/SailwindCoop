@@ -183,6 +183,9 @@ namespace SailwindCoop.WorldServer
                 Checkpoints = Storage.Checkpoints;
                 Receipts = Storage.Receipts;
                 Wal = Storage.Wal;
+                Wal.BindDurableCommandGate(() => Database?.IsDurableCommandWorld == true &&
+                    Checkpoints.CurrentGeneration > 0 && Checkpoints.HasDurableCommandLayout &&
+                    !_offlineMaintenanceMode && !_disposed && !IsDraining, () => Database.RequiredDurableFeatures);
 
                 Identity = new IdentityStore(Config, steamResolver);
                 Clusterer = new BubbleClusterer();
@@ -194,7 +197,10 @@ namespace SailwindCoop.WorldServer
                 bool needsCheckpointUpgrade = false;
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
-                    Checkpoints.VerifyCommandLayoutOnOpen(loadedManifest);
+                    Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
+                    if (Config.DurableRescueV1.HasValue &&
+                        Config.DurableRescueV1.Value != ((loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0))
+                        throw new InvalidDataException("DurableRescueV1 cannot be changed after world creation.");
                     if (Config.DurableCommandWorld.HasValue && Config.DurableCommandWorld.Value != loadedDb.IsDurableCommandWorld)
                         throw new InvalidDataException(loadedDb.IsDurableCommandWorld
                             ? "Durable command mode cannot be disabled on this WST8 world."
@@ -260,18 +266,19 @@ namespace SailwindCoop.WorldServer
                     }
                     else
                     {
+                        DurableWorldFeatures required = Config.DurableRescueV1 == true ? DurableWorldFeatures.RescueV1 : DurableWorldFeatures.None;
                         if (Config.DurableCommandWorld == true)
                         {
                             if (offlineMaintenanceMode)
                                 throw new InvalidDataException("Offline maintenance cannot initialize a durable command world.");
-                            Checkpoints.CreateFreshDurableCommandLayout();
+                            Checkpoints.CreateFreshDurableCommandLayout(required);
                         }
                         Checkpoints.EnsureTemplate();
                         Database = Config.UseRealStarterWorld
                             ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
                             : WorldDatabase.CreateDefault(Config.WorldId);
                         if (Config.DurableCommandWorld == true)
-                            Database.SchemaVersion = WorldDatabase.DurableCommandSchemaVersion;
+                            Database.InitializeDurableCommandWorld(required);
                         WorldBootstrapOrigin = "new-world";
                     }
                     if (Config.WorldId != Database.WorldId)

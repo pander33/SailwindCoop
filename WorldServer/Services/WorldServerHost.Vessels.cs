@@ -183,6 +183,11 @@ namespace SailwindCoop.WorldServer
             pr.SupportSceneKey = shore.SceneKey;
             pr.SupportPos = shore.RealPos;
             pr.LastVisitedPort = shore.PortIndex;
+            ApplyPlayerShoreRecovery(session, shore, logicNowMs);
+        }
+
+        private void ApplyPlayerShoreRecovery(WorldClientSession session, RecoveryShorePlacement shore, long logicNowMs)
+        {
             session.AboardBoatIndex = 0;
             session.Routing.RealPos = shore.RealPos;
             session.PendingTeleportVesselId = Guid.Empty;

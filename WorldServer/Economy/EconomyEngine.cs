@@ -152,7 +152,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Unsupported or missing required WAL facts for operation kind " + record.OpKind + ".");
                 if (kind == WalOpKind.VanillaExchange || kind == WalOpKind.EconomyOfficeWages ||
                     kind == WalOpKind.EconomyRental || kind == WalOpKind.PairedEconomyMarket ||
-                    kind == WalOpKind.ModStateTransaction)
+                    kind == WalOpKind.ModStateTransaction || kind == WalOpKind.DurableRescueV1)
                     throw new InvalidDataException("Required typed WAL replay handler is missing for " + kind + ".");
 
                 _replayingWal = true;

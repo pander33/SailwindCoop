@@ -141,7 +141,7 @@ internal static partial class Program
             CopyLayoutDirectory(child, Path.Combine(destination, Path.GetFileName(child)));
     }
 
-    private static void AssertOldServerRefuses(string oldDll, string world)
+    private static void AssertOldServerRefuses(string oldDll, string world, string expectedError = "refusing to overwrite")
     {
         string[] FileFingerprints()
         {
@@ -177,7 +177,7 @@ internal static partial class Program
             throw new TimeoutException("old server did not finish its local CLI smoke run");
         }
         string output = stdout.GetAwaiter().GetResult() + stderr.GetAwaiter().GetResult();
-        Assert(child.ExitCode != 0 && output.Contains("refusing to overwrite", StringComparison.Ordinal) &&
+        Assert(child.ExitCode != 0 && output.Contains(expectedError, StringComparison.Ordinal) &&
                before.SequenceEqual(FileFingerprints()), "old server must reject without changing data: " + output);
     }
 }

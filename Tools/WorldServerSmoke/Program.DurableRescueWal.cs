@@ -1,0 +1,139 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void TestDurableRescueWal(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "durable-rescue-ticket-crash");
+        var cfg = new ServerConfig { WorldId = "durable-rescue-ticket-crash", DurableCommandWorld = true, DurableRescueV1 = true,
+            UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSoloTeams };
+        var identity = IdentityCrypto.GenerateIdentity();
+        var other = IdentityCrypto.GenerateIdentity();
+        ulong committed, epoch;
+        Guid ticket, targetId, sourceId;
+        uint targetGeneration;
+        const uint sid = 19, strangerSid = 20;
+        long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+
+        using (var host = new WorldServerHost(world, new ModApiSmokeTransport(), cfg))
+        {
+            var wire = (ModApiSmokeTransport)host.TransportInternal;
+            AuthenticateModClient(host, wire, sid, identity, "Rescue", Array.Empty<ModRegistrationRecord>(), out bool reject);
+            Assert(!reject, "rescue actor admitted");
+            AuthenticateModClient(host, wire, strangerSid, other, "Other", Array.Empty<ModRegistrationRecord>(), out reject);
+            Assert(!reject, "other actor admitted");
+            var actor = host.Sessions.ById[sid];
+            var stranger = host.Sessions.ById[strangerSid];
+            VesselRecord target = host.Database.AddStarterVessel(101, new Vector3(10f, 0f, 10f));
+            VesselRecord source = host.Database.AddStarterVessel(102, new Vector3(20f, 0f, 20f));
+            target.OwnerCrewId = host.Database.Players[actor.PlayerId].CrewId;
+            target.WaterLevel = 0.8f;
+            targetId = target.VesselId;
+            sourceId = source.VesselId;
+            targetGeneration = target.Generation;
+            epoch = host.Database.WorldEpoch;
+            source.Moorings.Add(new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = target.BoatIndex });
+            host.WriteEmbeddedCheckpoint();
+            // The unrelated dock line was attached after the checkpoint; replay must preserve
+            // the entire resolved mooring result, not just remove links found in the checkpoint.
+            source.Moorings.Add(new MooringLinkDto { MooringIndex = 1, TargetDockId = 99, IsActive = true });
+
+            var intent = new DurableRescueIntent(RecoverVesselRequestMsg.ModePlayerAndVessel,
+                target.BoatIndex, targetId, targetGeneration, 9);
+            ulong beforeRevalidation = host.Database.LastOperationId;
+            using (host.Events.Subscribe<SailwindCoop.Server.Contracts.VesselSpawnPlanningEvent>(_ => target.Generation++))
+            {
+                Assert(host.PrepareDurableRescue(actor, epoch, Guid.NewGuid(), intent, 80, out var changedDuringHook) == RescueIntentResult.Prepared &&
+                       host.ConfirmDurableRescue(actor, epoch, changedDuringHook, 90, utc, statusOnly: false, out _) == RescueIntentResult.Refused &&
+                       host.Database.LastOperationId == beforeRevalidation && target.Generation == targetGeneration + 1,
+                    "reentrant spawn planning must not accept a replacement vessel generation");
+            }
+            target.Generation = targetGeneration; // controlled fixture; the refused command wrote no state.
+            stranger.AboardBoatIndex = target.BoatIndex;
+            var strangerProfile = host.Database.Players[stranger.PlayerId];
+            var previousSupport = strangerProfile.SupportPos;
+            Assert(host.PrepareDurableRescue(actor, epoch, Guid.NewGuid(), intent, 91, out var occupied) == RescueIntentResult.Prepared &&
+                   host.ConfirmDurableRescue(actor, epoch, occupied, 92, utc, statusOnly: false, out var shoreReceipt) == RescueIntentResult.Committed &&
+                   shoreReceipt.ResultPayload[1] == (byte)DurableRescueOutcome.ShoreOnlyOccupied &&
+                   host.Database.Players[actor.PlayerId].SupportKind == SupportAnchorKind.Shore &&
+                   strangerProfile.SupportPos == previousSupport && target.WaterLevel == 0.8f &&
+                   target.Generation == targetGeneration,
+                "occupied recovery is a successful shore-only move; do not mutate another sailor or their boat");
+            stranger.AboardBoatIndex = 0;
+            Guid nonce = Guid.NewGuid();
+            Assert(host.PrepareDurableRescue(actor, epoch, nonce, intent, 100, out ticket) == RescueIntentResult.Prepared,
+                "prepare a WST8 rescue");
+            Assert(host.PrepareDurableRescue(actor, epoch, nonce, intent, 110, out var same) == RescueIntentResult.Prepared && same == ticket,
+                "retrying the same prepare returns the same ticket");
+            var changed = new DurableRescueIntent(intent.Mode, intent.BoatIndex, intent.VesselId, intent.Generation, 15);
+            Assert(host.PrepareDurableRescue(actor, epoch, nonce, changed, 120, out _) == RescueIntentResult.Refused &&
+                   host.ConfirmDurableRescue(stranger, epoch, ticket, 120, utc, statusOnly: false, out _) == RescueIntentResult.Unknown &&
+                   host.ConfirmDurableRescue(actor, epoch + 1, ticket, 120, utc, statusOnly: false, out _) == RescueIntentResult.Refused,
+                "a ticket must not be reinterpreted, stolen or used in another epoch");
+            Assert(host.ConfirmDurableRescue(actor, epoch, ticket, 130, utc, statusOnly: true, out _) == RescueIntentResult.Unknown,
+                "status cannot consume a prepared ticket");
+
+            committed = host.Database.LastOperationId + 1;
+            host.Wal.AfterFrameFlushForTest = () => throw new IOException("injected termination after durable rescue flush");
+            ExpectWalFence(() => host.ConfirmDurableRescue(actor, epoch, ticket, 140, utc, statusOnly: false, out _));
+            Assert(host.Database.LastOperationId < committed && target.Generation == targetGeneration,
+                "failed live projection must not acknowledge or move the vessel before recovery");
+            host.SimulateCrashDispose();
+        }
+
+        string oldDll = Environment.GetEnvironmentVariable("SAILWIND_V7_BASELINE_DLL");
+        if (!string.IsNullOrWhiteSpace(oldDll)) AssertOldServerRefuses(oldDll, world);
+        string readerOnlyDll = Environment.GetEnvironmentVariable("SAILWIND_WST8_GUARD_BASELINE_DLL");
+        if (!string.IsNullOrWhiteSpace(readerOnlyDll))
+        {
+            AssertOldServerRefuses(readerOnlyDll, world, "exceeds transfer bounds");
+            Console.WriteLine("Verified reader-only e532a8e0 rejects the required rescue marker and cannot skip a durable rescue record.");
+        }
+        cfg.DurableCommandWorld = null;
+        cfg.DurableRescueV1 = null;
+        var resumedWire = new ModApiSmokeTransport();
+        using (var resumed = new WorldServerHost(world, resumedWire, cfg))
+        {
+            var vessel = resumed.Database.Vessels[targetId];
+            var source = resumed.Database.Vessels[sourceId];
+            Assert(resumed.Database.LastOperationId == committed && vessel.Generation == targetGeneration + 1 &&
+                   vessel.WaterLevel == 0f && vessel.AnchorSet &&
+                   source.Moorings.Count == 1 && source.Moorings[0].TargetDockId == 99 &&
+                   resumed.Database.Players[identity.PlayerId].LastVisitedPort == 9,
+                "replay must apply the exact accepted player, vessel generation and mooring state");
+            AuthenticateModClient(resumed, resumedWire, 55u, identity, "Rescue", Array.Empty<ModRegistrationRecord>(), out bool reject);
+            Assert(!reject, "requester reconnects under a new NetId");
+            var replacementSession = resumed.Sessions.ById[55u];
+            ulong beforeRetry = resumed.Database.LastOperationId;
+            Assert(resumed.ConfirmDurableRescue(replacementSession, epoch, ticket, 150, utc, statusOnly: false, out var reply) == RescueIntentResult.Duplicate &&
+                   reply.OperationId == committed && reply.ResultPayload.Length > 0,
+                "retry must read the persisted rescue result across restart");
+            Assert(resumed.ConfirmDurableRescue(replacementSession, epoch, ticket, 160, utc + 26L * 3600000, statusOnly: false, out _) ==
+                   RescueIntentResult.Unknown && resumed.Database.LastOperationId == beforeRetry,
+                "an expired receipt cannot authorize a second execution");
+        }
+
+        using var legacy = new WorldServerHost(Path.Combine(tempRoot, "durable-rescue-legacy-refusal"), new NullTransport(),
+            new ServerConfig { WorldId = "durable-rescue-legacy-refusal", UseRealStarterWorld = false });
+        bool blocked = false;
+        try { legacy.Wal.Append(new WalRecord { OpKind = (ushort)WalOpKind.DurableRescueV1 }); }
+        catch (InvalidOperationException) { blocked = true; }
+        Assert(blocked && legacy.Wal.LastOperationId == 0UL, "even a direct WAL append must refuse required rescue facts in WST7");
+        string readerOnlyWorld = Path.Combine(tempRoot, "durable-rescue-reader-only-refusal");
+        var readerOnlyCfg = new ServerConfig { WorldId = "durable-rescue-reader-only-refusal", DurableCommandWorld = true, UseRealStarterWorld = false };
+        using (var unmarked = new WorldServerHost(readerOnlyWorld, new NullTransport(), readerOnlyCfg))
+        {
+            blocked = false;
+            try { unmarked.Wal.Append(new WalRecord { OpKind = (ushort)WalOpKind.DurableRescueV1 }); }
+            catch (InvalidOperationException) { blocked = true; }
+            Assert(blocked && unmarked.Wal.LastOperationId == 0UL, "WST8 alone must not permit the new required operation");
+        }
+        readerOnlyCfg.DurableRescueV1 = true;
+        AssertLayoutRefused(() => { using var fail = new WorldServerHost(readerOnlyWorld, new NullTransport(), readerOnlyCfg); });
+    }
+}

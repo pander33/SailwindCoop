@@ -200,6 +200,25 @@ namespace SailwindCoop.WorldServer
         private WalRecoveryFailure _recoveryFailure;
         private ulong _failedOperationId;
         private bool _applyingOperation;
+        private Func<bool> _durableCommandsEnabled;
+        private Func<DurableWorldFeatures> _requiredDurableFeatures;
+        internal bool CanWriteDurableCommands => _durableCommandsEnabled?.Invoke() == true;
+        internal bool CanWriteDurableFeature(DurableWorldFeatures feature)
+            => CanWriteDurableCommands && ((_requiredDurableFeatures?.Invoke() ?? DurableWorldFeatures.None) & feature) == feature;
+        internal void BindDurableCommandGate(Func<bool> gate, Func<DurableWorldFeatures> features)
+        {
+            _durableCommandsEnabled = gate;
+            _requiredDurableFeatures = features;
+        }
+        internal static DurableWorldFeatures RequiredFeatureFor(WalOpKind kind)
+        {
+            switch (kind)
+            {
+                case WalOpKind.DurableRescueV1: return DurableWorldFeatures.RescueV1;
+                default: return DurableWorldFeatures.None;
+            }
+        }
+
         internal WalRecoveryFailure RecoveryFailure => _recoveryFailure;
         internal Action AfterFrameFlushForTest { get; set; }
 
@@ -220,6 +239,9 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
             ThrowIfRecoveryRequired();
+            var required = RequiredFeatureFor((WalOpKind)record.OpKind);
+            if (required != DurableWorldFeatures.None && !CanWriteDurableFeature(required))
+                throw new InvalidOperationException("The required WAL operation is not enabled by this verified WST8 layout.");
             if (_applyingOperation)
                 throw new InvalidOperationException("Cannot append another operation during a WAL apply.");
             try { return AppendCore(record); }

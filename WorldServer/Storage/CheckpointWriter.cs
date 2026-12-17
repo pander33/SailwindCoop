@@ -22,6 +22,7 @@ namespace SailwindCoop.WorldServer
         public string MarketsSha256 = "";
         public string SidecarsSha256 = "";
         public string TemplateSha256 = "";
+        public DurableWorldFeatures RequiredDurableFeatures;
 
         public string ToJson()
         {
@@ -38,6 +39,8 @@ namespace SailwindCoop.WorldServer
                 { "SidecarsSha256", SidecarsSha256 ?? "" },
                 { "TemplateSha256", TemplateSha256 ?? "" },
             };
+            if (RequiredDurableFeatures != DurableWorldFeatures.None)
+                dict["RequiredDurableFeatures"] = (int)RequiredDurableFeatures;
             return SimpleJson.SerializeObject(dict);
         }
 
@@ -47,6 +50,9 @@ namespace SailwindCoop.WorldServer
             var m = new GenerationManifest();
             m.WorldId = SimpleJson.GetString(map, "WorldId", "");
             m.SchemaVersion = SimpleJson.GetInt(map, "SchemaVersion", WorldDatabase.CurrentSchemaVersion);
+            int requiredFeatures = SimpleJson.GetInt(map, "RequiredDurableFeatures", 0);
+            if (requiredFeatures < 0 || requiredFeatures > byte.MaxValue) throw new InvalidDataException("Invalid checkpoint feature mask.");
+            m.RequiredDurableFeatures = (DurableWorldFeatures)requiredFeatures;
             m.Generation = SimpleJson.GetLong(map, "Generation", 0L);
             m.ServerTick = SimpleJson.GetLong(map, "ServerTick", 0L);
             string opStr = SimpleJson.GetString(map, "LastOperationId", "0");
@@ -93,7 +99,6 @@ namespace SailwindCoop.WorldServer
 
         internal const string PendingReplacementMarker = ".embedded-replacement.pending";
         internal const string DurableCommandArchiveMarker = "generations/requires-wst8";
-        private static readonly byte[] DurableCommandMarkerBytes = Encoding.UTF8.GetBytes("WST8\n");
         internal Action AfterDurableLayoutFenceForTest { get; set; }
         internal bool HasDurableCommandLayout => HasDurableCommandLayoutIn(_worldDir);
 
@@ -105,16 +110,12 @@ namespace SailwindCoop.WorldServer
             string path = Path.Combine(worldDir, DurableCommandArchiveMarker);
             if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
                 throw new InvalidDataException("Durable command layout marker is missing or not a regular file.");
-            byte[] marker = ReadAllBytesShared(path, DurableCommandMarkerBytes.Length);
-            if (marker.Length != DurableCommandMarkerBytes.Length)
-                throw new InvalidDataException("Invalid durable command layout marker.");
-            for (int i = 0; i < marker.Length; i++)
-                if (marker[i] != DurableCommandMarkerBytes[i])
-                    throw new InvalidDataException("Invalid durable command layout marker.");
+            byte[] marker = ReadAllBytesShared(path, DurableWorldLayout.MaxMarkerBytes);
+            DurableWorldLayout.Decode(marker);
             return marker;
         }
 
-        internal void CreateFreshDurableCommandLayout()
+        internal void CreateFreshDurableCommandLayout(DurableWorldFeatures features)
         {
             if (_lockStream == null || WorldServerHost.HasExistingCheckpointArtifacts(_worldDir) ||
                 File.Exists(Path.Combine(_worldDir, "template.save")) ||
@@ -122,20 +123,21 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Create durable command worlds in a fresh, isolated world directory.");
             // Legacy readers already refuse to initialize when generations contains any file.
             // Write the fence before the first template, journal or checkpoint pointer exists.
-            WriteFileDurable(Path.Combine(_worldDir, DurableCommandArchiveMarker), DurableCommandMarkerBytes);
+            WriteFileDurable(Path.Combine(_worldDir, DurableCommandArchiveMarker), DurableWorldLayout.Encode(features));
             AfterDurableLayoutFenceForTest?.Invoke();
         }
 
-        internal void VerifyCommandLayoutOnOpen(GenerationManifest loaded)
-            => VerifyCommandLayout(_worldDir, loaded);
+        internal void VerifyCommandLayoutOnOpen(WorldDatabase world, GenerationManifest loaded)
+            => VerifyCommandLayout(_worldDir, world, loaded);
 
-        private static void VerifyCommandLayout(string worldDir, GenerationManifest loaded)
+        private static void VerifyCommandLayout(string worldDir, WorldDatabase world, GenerationManifest loaded)
         {
             bool durable = loaded.VerifiedWorldStateVersion == WorldDatabase.DurableCommandSchemaVersion;
             if (durable != HasDurableCommandLayoutIn(worldDir))
                 throw new InvalidDataException("The selected checkpoint and durable world layout do not match.");
             if (!durable) return;
-            ReadVerifiedDurableCommandMarker(worldDir);
+            if (DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(worldDir)) != world.RequiredDurableFeatures)
+                throw new InvalidDataException("Checkpoint required features do not match the durable world marker.");
 
             foreach (string pointerName in new[]
             {
@@ -143,8 +145,9 @@ namespace SailwindCoop.WorldServer
             })
             {
                 if (!TryReadManifestFile(Path.Combine(worldDir, pointerName), out GenerationManifest alternative) || alternative.Generation <= 0) continue;
-                if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion)
-                    throw new InvalidDataException("A legacy checkpoint pointer exists in a durable command world.");
+                if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion ||
+                    alternative.RequiredDurableFeatures != loaded.RequiredDurableFeatures)
+                    throw new InvalidDataException("An incompatible checkpoint pointer exists in a durable command world.");
                 string worldStatePath = Path.Combine(worldDir, "generations",
                     alternative.Generation.ToString("D6", CultureInfo.InvariantCulture), "world-state.bin");
                 if (!File.Exists(worldStatePath)) continue;
@@ -252,7 +255,9 @@ namespace SailwindCoop.WorldServer
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
                 throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
-            if (snapshot.IsDurableCommandWorld) ReadVerifiedDurableCommandMarker(_worldDir);
+            if (snapshot.IsDurableCommandWorld &&
+                DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(_worldDir)) != snapshot.RequiredDurableFeatures)
+                throw new InvalidDataException("Cannot publish a checkpoint with different required durable world features.");
             if (string.IsNullOrEmpty(_templateSha256)) EnsureTemplate();
 
             long gen = Math.Max(1, _nextGeneration);
@@ -296,6 +301,7 @@ namespace SailwindCoop.WorldServer
                 MarketsSha256 = ComputeSha256Hex(marketsBytes),
                 SidecarsSha256 = ComputeSha256Hex(sidecarsBytes),
                 TemplateSha256 = _templateSha256,
+                RequiredDurableFeatures = snapshot.RequiredDurableFeatures,
             };
 
             string json = manifest.ToJson();
@@ -310,7 +316,7 @@ namespace SailwindCoop.WorldServer
                 verifiedWorld.WorldId != manifest.WorldId)
                 throw new IOException("Could not verify the staged checkpoint before publication.");
             ReadCheckpointTemplate(_worldDir, candidate, out string verifiedTemplateHash);
-            if (snapshot.IsDurableCommandWorld) VerifyCommandLayout(_worldDir, candidate);
+            if (snapshot.IsDurableCommandWorld) VerifyCommandLayout(_worldDir, verifiedWorld, candidate);
 
             bool primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out var oldCurrent);
             if (!primaryWasGood)
@@ -517,7 +523,7 @@ namespace SailwindCoop.WorldServer
         private static bool ValidateReadOnlyLayout(string worldDir, ref WorldDatabase db,
             ref List<OperationReceiptRecord> receipts, ref GenerationManifest manifest)
         {
-            try { VerifyCommandLayout(worldDir, manifest); return true; }
+            try { VerifyCommandLayout(worldDir, db, manifest); return true; }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
             {
                 db = null;
@@ -595,6 +601,7 @@ namespace SailwindCoop.WorldServer
                 }
                 loaded.RestoreSpawnSidecar();
                 loaded.RestoreHousesSidecar();
+                if (manifest.RequiredDurableFeatures != loaded.RequiredDurableFeatures) return false;
                 manifest.VerifiedWorldStateVersion = sourceFormatVersion;
                 db = loaded;
                 return true;
