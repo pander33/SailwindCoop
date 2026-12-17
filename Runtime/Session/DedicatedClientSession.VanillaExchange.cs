@@ -7,6 +7,7 @@ namespace SailwindCoop.Runtime
     public sealed partial class DedicatedClientSession
     {
         internal bool SupportsVanillaExchange { get; private set; }
+        internal bool SupportsExactMoneyOffers { get; private set; }
         private VanillaExchange _pendingExchange;
 
         internal bool SubmitExchange(VanillaExchange trade)

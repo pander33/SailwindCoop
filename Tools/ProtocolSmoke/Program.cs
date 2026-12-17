@@ -244,6 +244,42 @@ namespace ProtocolSmoke
                 failures.Add("World teardown retained the previous age or its generation fence.");
         }
 
+        private static void TestExactMoneyOffers(List<string> failures)
+        {
+            byte[] Payload(MoneyOfferMsg msg)
+            {
+                var writer = new NetDataWriter();
+                msg.Serialize(writer);
+                return writer.CopyData();
+            }
+            MoneyOfferMsg Read(byte[] body) => Protocol.ReadBody(MsgType.MoneyOffer, new NetDataReader(body)) as MoneyOfferMsg;
+            var id = new Guid("11223344-5566-7788-99aa-bbccddeeff00");
+            var frame = new MoneyOfferMsg { FromNetId = 7, ToNetId = 8, Kind = MoneyOfferKind.Take, Currency = 2, Amount = 75 };
+            var legacy = new byte[] { 7, 0, 0, 0, 8, 0, 0, 0, 2, 2, 75, 0, 0, 0 };
+            if (!Payload(frame).SequenceEqual(legacy) || Read(legacy)?.Generation != Guid.Empty)
+                failures.Add("Legacy money offer bytes changed");
+            frame.Kind = MoneyOfferKind.TakeExact;
+            frame.Generation = id;
+            var exact = Payload(frame);
+            legacy[8] = 5;
+            if (!exact.SequenceEqual(legacy.Concat(id.ToByteArray())) ||
+                Read(exact)?.Terms.Same(frame.Terms) != true ||
+                Read(legacy) != null || Read(exact.Take(29).ToArray()) != null ||
+                Read(legacy.Concat(new byte[16]).ToArray()) != null)
+                failures.Add("Exact offer generation was not proved by its fixed-size payload");
+            var terms = frame.Terms;
+            var next = new MoneyOfferTerms(Guid.NewGuid(), terms.Currency, terms.Amount);
+            var unbound = new MoneyOfferTerms(Guid.Empty, terms.Currency, terms.Amount);
+            if (!terms.AllowsTake(terms, id, 1f) ||
+                terms.AllowsTake(next, id, 1f) || next.AllowsTake(terms, next.Generation, 1f) ||
+                next.AllowsTake(next, id, 1f) || terms.AllowsTake(terms, id, 3.01f) ||
+                terms.AllowsTake(new MoneyOfferTerms(id, 1, 75), id, 1f) ||
+                terms.AllowsTake(new MoneyOfferTerms(id, 2, 74), id, 1f) ||
+                terms.AllowsTake(default, id, 1f) || !unbound.AllowsTake(default, Guid.Empty, 1f) ||
+                unbound.AllowsTake(new MoneyOfferTerms(Guid.Empty, 2, 74), Guid.Empty, 1f))
+                failures.Add("Changed, republished, expired or legacy takes escaped the offer terms fence");
+        }
+
         private static int Main(string[] args)
         {
             var failures = new List<string>();
@@ -252,6 +288,7 @@ namespace ProtocolSmoke
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
             TestHorizonVisualWire(failures);
+            TestExactMoneyOffers(failures);
             TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
             TestCargoAgeReplica(failures);

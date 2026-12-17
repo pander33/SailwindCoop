@@ -1,0 +1,29 @@
+using System.Linq;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+internal static partial class Program
+{
+    private static void VerifyExactMoneyOfferUi()
+    {
+        using (var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            MethodDefinition Find(string name, string method) => assembly.MainModule.Types
+                .Single(t => t.Name == name).Methods.Single(m => m.Name == method);
+            var update = Find("MoneyHandUI", "Update").Body.Instructions.ToList();
+            var draw = Find("MoneyHandUI", "Draw").Body.Instructions;
+            Assert(draw.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_renderedTerms") &&
+                draw.Any(i => i.Operand is MethodReference m && m.Name == "get_type") &&
+                update.Any(i => i.Operand is MethodReference m && m.Name == "Same") &&
+                update.Any(i => i.Operand is MethodReference m && m.Name == "TakeDisplayedOffer") &&
+                !update.Any(i => i.Operand is MethodReference m && m.Name == "Take"),
+                "the input confirms only the terms last drawn, not the current network quote");
+            var receive = Find("WalletSync", "OnMoneyOffer").Body.Instructions.ToList();
+            int check = receive.FindIndex(i => i.Operand is MethodReference m && m.Name == "AllowsTake");
+            int give = receive.FindIndex(i => i.Operand is MethodReference m && m.Name == "Give");
+            Assert(check >= 0 && check < give && receive.Skip(check).Take(give - check)
+                .Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_offerActive"),
+                "a valid take is gated and consumes the offer before the existing transfer");
+        }
+    }
+}

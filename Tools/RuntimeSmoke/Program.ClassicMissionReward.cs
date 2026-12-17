@@ -23,6 +23,11 @@ internal static partial class Program
                 m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
             var native = game.MainModule.GetType("Mission").Methods.Single(m => m.Name == "DeliverGood");
             var read = game.MainModule.GetType("Mission").Methods.Single(m => m.Name == "GetDeliveredCount");
+            var complete = game.MainModule.GetType("PlayerMissions").Methods.Single(m => m.Name == "CompleteMission");
+            var end = game.MainModule.GetType("Mission").Methods.Single(m => m.Name == "EndMission");
+            Assert(Calls(complete, "EndMission") && !complete.Body.Instructions.Concat(end.Body.Instructions).Any(i =>
+                i.OpCode.Code == Code.Stfld && i.Operand is FieldReference changed && changed.Name == "deliveredGoods"),
+                "clearing the final journal slot does not reset progress on the referenced native mission");
             Assert(native.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference field && field.Name == "deliveredGoods") &&
                 read.Body.Instructions.Any(i => i.OpCode.Code == Code.Ldfld && i.Operand is FieldReference found && found.Name == "deliveredGoods"),
                 "the supported native method advances the same field used for the zero-reward proof");

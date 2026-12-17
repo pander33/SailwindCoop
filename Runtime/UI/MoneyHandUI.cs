@@ -27,6 +27,9 @@ namespace SailwindCoop.Runtime
         private int _amount = 10;
         private string _title = "";
         private string _hint = "";
+        private uint _promptFrom, _renderedFrom;
+        private MoneyOfferTerms _promptTerms, _renderedTerms;
+        private int _renderedFrame;
 
         // The same parchment plate, ink and game font as the gesture wheel.
         private Texture2D _paper;
@@ -36,8 +39,10 @@ namespace SailwindCoop.Runtime
         public void Update(KeyCode key, bool allowed, CoopNet net, WalletSync wallet, PlayerSync players)
         {
             _title = _hint = "";
+            _promptFrom = 0;
             if (key == KeyCode.None || !allowed || !WalletSync.Ready)
             {
+                _renderedFrom = 0;
                 Stop(wallet, players);
                 _waitRelease = false;
                 return;
@@ -59,18 +64,25 @@ namespace SailwindCoop.Runtime
             {
                 uint aimed;
                 if (!players.TryAimedRemote(Reach, AimAngle, out aimed)) return;
-                int offeredCurrency, offeredAmount;
-                if (wallet.TryGetOffer(aimed, out offeredCurrency, out offeredAmount))
+                if (wallet.TryGetOffer(aimed, out MoneyOfferTerms offer))
                 {
-                    _title = net.GetPlayerName(aimed) + " holds out " + offeredAmount + " " + PlayerGold.GetCurrencyName(offeredCurrency);
-                    _hint = "Press " + keyLabel + " to take it";
+                    _promptFrom = aimed;
+                    _promptTerms = offer;
+                    _title = net.GetPlayerName(aimed) + " holds out " + offer.Amount + " " + PlayerGold.GetCurrencyName(offer.Currency);
+                    _hint = "Press " + keyLabel + " to take it" + (offer.Generation == System.Guid.Empty ? " (legacy offer)" : "");
                     if (Input.GetKeyDown(key))
                     {
-                        wallet.Take(aimed);
+                        // A packet received since the last repaint has not been
+                        // shown to the player. Never accept its replacement terms.
+                        int age = unchecked(Time.frameCount - _renderedFrame);
+                        if (_renderedFrom != aimed || age < 0 || age > 1 || !_renderedTerms.Same(offer) ||
+                            !wallet.TakeDisplayedOffer(aimed, _renderedTerms))
+                            _hint = "Release " + keyLabel + " and confirm the displayed offer.";
                         _waitRelease = true;
                     }
                     return;
                 }
+                _renderedFrom = 0;
                 if (!wallet.CanHandTransferTo(aimed) || !Input.GetKeyDown(key)) return;
                 _offering = true;
                 _to = aimed;
@@ -117,6 +129,7 @@ namespace SailwindCoop.Runtime
             Stop(wallet, players);
             _waitRelease = false;
             _title = _hint = "";
+            _promptFrom = _renderedFrom = 0;
         }
 
         private void Stop(WalletSync wallet, PlayerSync players)
@@ -172,6 +185,12 @@ namespace SailwindCoop.Runtime
             GUI.Label(rect, GUIContent.none, _plateStyle);
             GUI.Label(new Rect(rect.x + 14f, rect.y + 8f, rect.width - 28f, 30f), _title, _titleStyle);
             if (hint) GUI.Label(new Rect(rect.x + 14f, rect.y + 40f, rect.width - 28f, 22f), _hint, _hintStyle);
+            if (Event.current.type == EventType.Repaint)
+            {
+                _renderedFrom = _promptFrom;
+                _renderedTerms = _promptTerms;
+                _renderedFrame = Time.frameCount;
+            }
         }
 
         private void EnsureStyles(EmoteWheelUI fontSource)

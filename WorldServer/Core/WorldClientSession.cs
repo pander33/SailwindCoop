@@ -40,6 +40,7 @@ namespace SailwindCoop.WorldServer
         public uint CatchUpBarrierMaxSeq;
         public uint LastWalletDeltaSeq;
         internal bool SupportsVanillaExchange;
+        internal bool SupportsExactMoneyOffers;
         internal bool SupportsShelfReservations;
         internal int LastShelfRequest;
         internal ushort RequestedRosterBoat;

@@ -229,6 +229,7 @@ namespace SailwindCoop.Net
         ClassicCarrierPersonalCheckout = 1UL << 50,
         ClassicLanCarrierRecovery = 1UL << 52,
         ClassicLanCarrierCheckout = 1UL << 53,
+        ClassicExactMoneyOffers = 1UL << 54,
         ClassicNativeRental124 = 1UL << 48,
         ClassicEconomyOverhaul124 = 1UL << 33, // Classic-only ModManifest/ModSyncResult negotiation
         DedicatedFinancedCargo124 = 1UL << 34,

@@ -452,6 +452,8 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0)
+                    coreFeatures |= HelloExtClientFeatures.ExactMoneyOffers;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0 &&
                     AuthoritativeCargoTradePatches.CanUseVanillaCheckout())
                     coreFeatures |= HelloExtClientFeatures.VanillaWarehouseCheckout;
@@ -549,6 +551,7 @@ namespace SailwindCoop.Runtime
             _clock?.OnReply(_helloSendLocalTick, ack.ServerTick);
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
+            SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
             SupportsCrewPreparedMissionDelivery = (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;

@@ -1,3 +1,4 @@
+using System;
 using LiteNetLib.Utils;
 using UnityEngine;
 
@@ -386,6 +387,34 @@ namespace SailwindCoop.Net
         Offer = 0,      // the giver holds out Amount of Currency to ToNetId; repeated while it lasts
         Withdraw = 1,   // the giver lowered the hand
         Take = 2,       // ToNetId is the giver: FromNetId takes what that giver is offering
+        OfferExact = 3,
+        WithdrawExact = 4,
+        TakeExact = 5,
+    }
+
+    internal readonly struct MoneyOfferTerms
+    {
+        internal const float LifetimeSeconds = 3f;
+
+        internal readonly Guid Generation;
+        internal readonly byte Currency;
+        internal readonly int Amount;
+
+        internal MoneyOfferTerms(Guid generation, byte currency, int amount)
+        {
+            Generation = generation;
+            Currency = currency;
+            Amount = amount;
+        }
+
+        internal bool IsDisplayable => Currency < 4 && Amount > 0;
+        internal bool Same(MoneyOfferTerms other) =>
+            Generation == other.Generation && Currency == other.Currency && Amount == other.Amount;
+
+        internal bool AllowsTake(MoneyOfferTerms answer, Guid lastPublished, float age) =>
+            IsDisplayable && age >= 0f && age <= LifetimeSeconds && Generation == lastPublished &&
+            (Same(answer) || (Generation == Guid.Empty && answer.Generation == Guid.Empty &&
+                answer.Amount == 0 && answer.Currency == 0)); // peers without exact offer negotiation
     }
 
     /// <summary>
@@ -399,7 +428,11 @@ namespace SailwindCoop.Net
         public MoneyOfferKind Kind;
         public byte Currency;
         public int Amount;
+        public Guid Generation; // only the negotiated exact families append this
 
+        internal bool IsExact => Kind == MoneyOfferKind.OfferExact || Kind == MoneyOfferKind.WithdrawExact ||
+            Kind == MoneyOfferKind.TakeExact;
+        internal MoneyOfferTerms Terms => new MoneyOfferTerms(Generation, Currency, Amount);
         public MsgType Type => MsgType.MoneyOffer;
 
         public void Serialize(NetDataWriter w)
@@ -409,6 +442,11 @@ namespace SailwindCoop.Net
             w.Put((byte)Kind);
             w.Put(Currency);
             w.Put(Amount);
+            if (IsExact)
+            {
+                if (Generation == Guid.Empty) throw new FormatException("Missing exact offer generation.");
+                w.Put(Generation.ToByteArray());
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -418,6 +456,9 @@ namespace SailwindCoop.Net
             Kind = (MoneyOfferKind)r.GetByte();
             Currency = r.GetByte();
             Amount = r.GetInt();
+            Generation = IsExact ? BubbleWire.ReadGuid(r) : Guid.Empty;
+            if (Kind > MoneyOfferKind.TakeExact || (IsExact && Generation == Guid.Empty))
+                throw new FormatException("Invalid money offer.");
         }
     }
 

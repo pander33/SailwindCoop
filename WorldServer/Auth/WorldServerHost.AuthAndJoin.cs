@@ -253,7 +253,7 @@ namespace SailwindCoop.WorldServer
             if (hello.RequestedMode == 0)
             {
                 if (Config.VanillaShelfReservations) flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
-                flags |= (uint)HelloExtServerFlags.CargoStorageAge;
+                flags |= (uint)(HelloExtServerFlags.CargoStorageAge | HelloExtServerFlags.ExactMoneyOffers);
                 flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
                 flags |= (uint)HelloExtServerFlags.BubbleModProducers;
                 flags |= (uint)(HelloExtServerFlags.VanillaExchange | HelloExtServerFlags.CrewPreparedMissionDelivery |
@@ -833,6 +833,8 @@ namespace SailwindCoop.WorldServer
                 (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.SharedMarkets)) == 0 &&
                 !HasJoinedSharedMarketPeer())
                 flags |= (uint)HelloExtServerFlags.VanillaWarehouseStockFence;
+            session.SupportsExactMoneyOffers = (hello.CoreFeatures & HelloExtClientFeatures.ExactMoneyOffers) != 0;
+            if (session.SupportsExactMoneyOffers) flags |= (uint)HelloExtServerFlags.ExactMoneyOffers;
             session.SupportsVanillaExchange = (hello.CoreFeatures & HelloExtClientFeatures.VanillaExchange) != 0;
             if (session.SupportsVanillaExchange) flags |= (uint)HelloExtServerFlags.VanillaExchange;
             session.SupportsCargoStorageAge = (hello.CoreFeatures & HelloExtClientFeatures.CargoStorageAge) != 0;

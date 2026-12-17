@@ -396,6 +396,7 @@ namespace SailwindCoop.Runtime
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+            SupportsExactMoneyOffers = false;
             _pendingExchange = null;
             ResetShelfReservations();
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
@@ -696,6 +697,7 @@ namespace SailwindCoop.Runtime
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
+                SupportsExactMoneyOffers = false;
                 _pendingExchange = null;
                 ResetShelfReservations();
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;

@@ -124,6 +124,7 @@ namespace SailwindCoop.Net
         WorldContent = 1u << 7,
         CargoPriceGrid = 1u << 8,
         VerifiedCargoCondition = 1u << 9,
+        ExactMoneyOffers = 1u << 11,
         EconomyNativeQuotes124 = 1u << 12,
         AtomicCargoCredit = 1u << 14,
         StampedNpcBoats = 1u << 15,
@@ -162,6 +163,7 @@ namespace SailwindCoop.Net
         ReleasedMissionDelivery = 1u << 10,
         BoundMissionCargo = 1u << 11,
         VanillaWarehouseCheckout = 1u << 12,
+        ExactMoneyOffers = 1u << 16,
     }
 
     public sealed class HelloExtMsg : INetMessage

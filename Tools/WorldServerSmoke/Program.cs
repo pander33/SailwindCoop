@@ -84,6 +84,7 @@ internal static partial class Program
         Test("Vanilla warehouse live FX, competing last unit, stale owner, sale, and crash recovery", () => TestLiveWarehouse(tempRoot));
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
+        Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
         Test("Negotiated native shelf contention, cancellation and recovery", () => TestNativeShelfReservations(tempRoot));
         Test("Dedicated retained operation excludes retired outputs but keeps siblings", () => TestRetiredOperationProjection(tempRoot));

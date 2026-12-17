@@ -42,7 +42,12 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.MissionReward, (in PacketDispatchContext ctx) =>
                 _host.HandleMissionRewardExternal(ctx.Session, (MissionRewardMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.MoneyOffer, (in PacketDispatchContext ctx) =>
-                HandleMoneyOffer(ctx.Session, (MoneyOfferMsg)ctx.Message));
+            {
+                var offer = (MoneyOfferMsg)ctx.Message;
+                if (!offer.IsExact || (ctx.Session.SupportsExactMoneyOffers &&
+                    ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.ChannelFor(MsgType.MoneyOffer)))
+                    HandleMoneyOffer(ctx.Session, offer);
+            });
             dispatcher.RegisterDecoded(MsgType.MoneyTransfer, (in PacketDispatchContext ctx) =>
                 HandleMoneyTransfer(ctx.Session, (MoneyTransferMsg)ctx.Message, ctx.WallNowMs));
             dispatcher.RegisterDecoded(MsgType.WalletDelta, (in PacketDispatchContext ctx) =>
@@ -95,7 +100,8 @@ namespace SailwindCoop.WorldServer
             if (offer.ToNetId != 0 && offer.ToNetId != session.NetId &&
                 _host.SessionsByNetIdInternal.TryGetValue(offer.ToNetId, out WorldClientSession offerTarget) &&
                 offerTarget.Stage == PeerJoinStage.Playing &&
-                offerTarget.Routing.BubbleId == session.Routing.BubbleId)
+                offerTarget.Routing.BubbleId == session.Routing.BubbleId &&
+                offer.IsExact == (session.SupportsExactMoneyOffers && offerTarget.SupportsExactMoneyOffers))
             {
                 _host.TransportInternal.SendToPeer(offerTarget.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
             }

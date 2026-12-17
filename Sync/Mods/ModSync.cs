@@ -216,7 +216,7 @@ namespace SailwindCoop.Sync
             }
             try
             {
-                var features = LocalFeatures;
+                var features = LocalFeatures | ModFeatures.ClassicExactMoneyOffers;
                 if (session.SteamId != 0)
                 {
                     if (ItemSync.AdvertiseClassicCarrier(_net)) features |= ClassicCarrierMessage.Feature;
@@ -641,6 +641,7 @@ namespace SailwindCoop.Sync
                 var features = LocalFeatures & (_net.HostModFeatures | ~ModFeatures.PostalExpansion);
                 if (!_dedicatedClientActive)
                 {
+                    features |= _net.HostModFeatures & ModFeatures.ClassicExactMoneyOffers;
                     if (_net.OverSteam)
                     {
                         features |= _net.HostModFeatures & ClassicCarrierMessage.PersonalRecovery;
