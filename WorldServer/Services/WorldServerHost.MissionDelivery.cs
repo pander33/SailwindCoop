@@ -26,7 +26,8 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, DeliveryRoute> _deliveries = new Dictionary<uint, DeliveryRoute>();
         private uint _deliveryToken;
 
-        private void ForwardMissionDelivery(WorldClientSession source, PlayerRecord actor, ActiveBubble bubble, MissionDeliverMsg request)
+        private void ForwardMissionDelivery(WorldClientSession source, PlayerRecord actor, ActiveBubble bubble,
+            MissionDeliverMsg request, bool witnessedRelease = false)
         {
             if (!_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
                 !Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) ||
@@ -60,11 +61,19 @@ namespace SailwindCoop.WorldServer
             bool vanilla102Ports = source.SurveyedMissionScene102 && leader.SurveyedMissionScene102 &&
                 ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0;
             request.PrepareOnly = journal.HasValue && journal.Value.PostalKind == 0 &&
-                !request.StagedCargo && peersReady && request.RequestId != 0 && !HasCanonicalCargoCredit &&
+                !request.StagedCargo && peersReady && (request.RequestId != 0 || witnessedRelease) && !HasCanonicalCargoCredit &&
                 journal.Value.ModFlags == 0 && (foreignCrew || cargo.AccessMode != ItemAccessMode.Public) &&
                 ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0 &&
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.OriginPort, vanilla102Ports, out _) &&
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, vanilla102Ports, out _);
+            // A release witness already came from the physical authority. It is
+            // never a destructive legacy relay or an instruction to run vanilla.
+            if (witnessedRelease && !request.PrepareOnly) return;
+            if (!request.PrepareOnly && journal.HasValue && Economy.FreightId(crew.CrewId, journal.Value.MissionIndex) != Guid.Empty)
+            {
+                SendMissionDeliveryResult(source, request.RequestId, false, "Update the crew clients before delivering this cargo.");
+                return;
+            }
             bool self = source.SessionId == leader.SessionId;
             if (self && !request.PrepareOnly)
             {
@@ -128,6 +137,11 @@ namespace SailwindCoop.WorldServer
                     (requestPos - GoldRockHandInCenter).sqrMagnitude <= 6.5f * 6.5f,
                 ClientRequest = request.RequestId, Item = request.InstanceId, Expires = now + 30000L, BoundJournal = journal,
             };
+            if (witnessedRelease)
+            {
+                FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed: true);
+                return;
+            }
             if (self)
             {
                 // A leader observing its PortDude trigger is already the physical
@@ -310,10 +324,13 @@ namespace SailwindCoop.WorldServer
                 {
                     if (rep == 0 || !Database.Players.TryGetValue(id, out var pr))
                     {
-                        _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, legacyDestination);
+                        var own = NewState(amount, destination, rep, complete);
+                        own.FreightIds = FreightProjection(member, crew);
+                        _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, own);
                         continue;
                     }
                     var absolute = NewState(amount, destination, rep, complete);
+                    absolute.FreightIds = FreightProjection(member, crew);
                     StampPreparedReputation(member, pr, absolute, now);
                     _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, absolute);
                     continue;
@@ -339,9 +356,10 @@ namespace SailwindCoop.WorldServer
                 prior.TotalPrice < 0 || !IsFinite(prior.Distance) || prior.Distance < 0 || prior.GoodCount <= 0 ||
                 prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
 
-            if (!route.ForeignCrew && !(cargo.Placement == ItemPlacementKind.WorldShore ||
-                cargo.Placement == ItemPlacementKind.VesselDeck ||
-                cargo.Placement == ItemPlacementKind.PlayerHand && cargo.HolderPlayerId == actor.PlayerId))
+            // Crew ownership is not physical custody. While the leader replies
+            // another player may have picked up or stored the submitted crate.
+            if (!LooseMissionCargo(cargo) &&
+                !(cargo.Placement == ItemPlacementKind.PlayerHand && cargo.HolderPlayerId == actor.PlayerId))
                 return false;
 
             // Veto a definite departure after a known-near request. The 1.5m

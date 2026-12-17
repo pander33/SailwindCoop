@@ -36,7 +36,8 @@ namespace SailwindCoop.WorldServer
             if (item.MissionIndex < 0) return item.AccessMode == ItemAccessMode.Public;
             foreach (var mission in crew.SavedMissions)
                 if (mission.MissionIndex == item.MissionIndex)
-                    return mission.GoodPrefabIndex == prefab && mission.DestinationPort == port &&
+                    return EconomyEngine.MatchesFreight(db, crew.CrewId, mission, item) &&
+                           mission.GoodPrefabIndex == prefab && mission.DestinationPort == port &&
                            mission.DeliveredGoods < mission.GoodCount;
             return false;
         }

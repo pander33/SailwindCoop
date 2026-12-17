@@ -158,13 +158,13 @@ namespace SailwindCoop.WorldServer
                 _db.Contracts.Remove(id);
             }
             crew.ActiveContracts.Clear();
-            crew.SavedMissions.Clear();
             foreach (var item in _db.Items.Values)
             {
                 if (item.Placement == ItemPlacementKind.Tombstone) continue;
                 bool teamItem = item.OwnerCrewId == crew.CrewId;
                 if (cargo.Contains(item.ItemId) || (item.MissionIndex >= 0 &&
-                    (teamItem || (!crew.IsExplicitTeam && item.OwnerPlayerId == lastMember))))
+                    (teamItem || (!crew.IsExplicitTeam && item.OwnerPlayerId == lastMember)) &&
+                    (ReadFreight(_db, crew.CrewId, item.MissionIndex)?.Items.Contains(item.ItemId) ?? true)))
                 {
                     item.Placement = ItemPlacementKind.Tombstone;
                     item.TombstoneReason = "solo_mission_cancelled_on_team_join";
@@ -177,6 +177,8 @@ namespace SailwindCoop.WorldServer
                     if (!_replayingWal) ReassignedCargo.Add(item);
                 }
             }
+            foreach (var entry in crew.SavedMissions) _db.Sidecars.Remove(FreightKey(crew.CrewId, entry.MissionIndex));
+            crew.SavedMissions.Clear();
         }
     }
 }

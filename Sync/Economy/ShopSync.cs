@@ -175,6 +175,8 @@ namespace SailwindCoop.Sync
                         if (prefab == null || prefab.prefabIndex != msg.PrefabIndex) continue;
                         Vector3 place;
                         if (!ShelfPlace(item, out place)) continue;
+                        if (SessionGateway.SupportsShelfReservations && msg.PrefabIndex < 390 &&
+                            !NativeShelfGeometry.Same(place, msg.Pos)) continue;
                         float d = Vector3.Distance(place, msg.Pos);
                         if (d >= best) continue;
                         best = d;
@@ -315,12 +317,28 @@ namespace SailwindCoop.Sync
             bool sell = PatchDestroy(harmony) &&
                         TryPatch(harmony, "TryToBuyItem", nameof(PreSell), nameof(FinishSell));
             bool shelf = PatchShelfUpdate(harmony);
+            ShelfGuardReady = buy && payment && shelf && PatchShelfPanel(harmony);
             Plugin.Logger.LogInfo("[ShopPatches] Shop patches: buy=" + buy + ", payment=" + payment + ", sell=" + sell + ", shelf=" + shelf);
             SailwindCoop.Runtime.PatchHealth.Report("Shop", (buy ? 1 : 0) + (payment ? 1 : 0) + (sell ? 1 : 0) + (shelf ? 1 : 0), 4);
         }
 
         private static HarmonyMethod Hook(string name, int priority = Priority.Normal) => name == null ? null :
             new HarmonyMethod(typeof(ShopPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)) { priority = priority };
+
+        internal static bool ShelfGuardReady { get; private set; }
+
+        private static bool PatchShelfPanel(Harmony harmony)
+        {
+            try
+            {
+                harmony.Patch(AccessTools.Method(typeof(BuyItemUI), nameof(BuyItemUI.DeactivateUI), Type.EmptyTypes),
+                    prefix: Hook(nameof(CloseShelfPanel)));
+                return true;
+            }
+            catch (Exception ex) { Plugin.Logger.LogWarning("[Shop] Panel guard: " + ex.Message); return false; }
+        }
+
+        private static void CloseShelfPanel() => Runtime.CoopBehaviour.Instance?.Dedicated?.CancelShelfPanel();
 
         private static bool PatchShelfUpdate(Harmony harmony)
         {
@@ -436,34 +454,40 @@ namespace SailwindCoop.Sync
         {
             internal BuyState Previous;
             internal ShipItem Item;
-            internal bool Paid, HasPlace;
+            internal bool Paid, HasPlace, Reserved;
             internal Vector3 Place;
             internal int PrefabIndex;
         }
 
         private static BuyState _buy;
 
-        private static void PreBuy(ShipItem item, out BuyState __state)
+        private static bool PreBuy(Shopkeeper __instance, ShipItem item, out BuyState __state)
         {
             __state = null;
+            bool reserved = SessionGateway.SupportsShelfReservations;
             try
             {
-                if (item == null || item.sold) return;
-                var state = new BuyState { Previous = _buy, Item = item };
+                if (item == null || item.sold) return !reserved;
                 var prefab = item.GetComponent<SaveablePrefab>();
+                reserved = reserved && (prefab == null || prefab.prefabIndex < 390);
+                if (reserved && !Runtime.CoopBehaviour.Instance.Dedicated.BeforeShelfPurchase(__instance, item)) return false;
+                var state = new BuyState { Previous = _buy, Item = item, Reserved = reserved };
                 if (prefab != null)
                 {
                     state.PrefabIndex = prefab.prefabIndex;
                     state.HasPlace = ShopSync.ShelfPlace(item, out state.Place);
                 }
                 __state = _buy = state;
+                return true;
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] PreBuy: " + e.Message); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] PreBuy: " + e.Message); return !reserved; }
         }
 
         private static void MarkPurchasePaid(ShipItem item)
         {
-            if (_buy != null && ReferenceEquals(_buy.Item, item)) _buy.Paid = true;
+            if (_buy == null || !ReferenceEquals(_buy.Item, item)) return;
+            _buy.Paid = true;
+            if (_buy.Reserved) Runtime.CoopBehaviour.Instance?.Dedicated?.MarkShelfPaid(item);
         }
 
         private static void FinishBuy(BuyState __state, Exception __exception)
@@ -473,9 +497,9 @@ namespace SailwindCoop.Sync
             try
             {
                 var item = __state.Item;
-                if (item == null || !item.sold || (__exception != null && !__state.Paid)) return;
+                if (item == null || !item.sold || ((__state.Reserved || __exception != null) && !__state.Paid)) return;
                 ShopSync.Instance?.OnBought(item);
-                if (__state.HasPlace && (ItemSync.Instance == null || ItemSync.Instance.CanAuthorSharedPrefab(__state.PrefabIndex)))
+                if (!__state.Reserved && __state.HasPlace && (ItemSync.Instance == null || ItemSync.Instance.CanAuthorSharedPrefab(__state.PrefabIndex)))
                     ShopSync.Instance?.OnShelfBought(__state.PrefabIndex, __state.Place);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] FinishBuy: " + e.Message); }

@@ -40,6 +40,8 @@ namespace SailwindCoop.WorldServer
         public uint CatchUpBarrierMaxSeq;
         public uint LastWalletDeltaSeq;
         internal bool SupportsVanillaExchange;
+        internal bool SupportsShelfReservations;
+        internal int LastShelfRequest;
         internal ushort RequestedRosterBoat;
         internal long NextVesselRosterRequestMs;
         public uint LastOnsenRequestId;
@@ -65,6 +67,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsBubbleModProducers;
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;
+        internal bool SupportsReleasedMissionDelivery;
         internal bool SurveyedMissionScene102;
         public ushort AboardBoatIndex;
         public Vector3 PendingTeleportTargetPos;
@@ -80,6 +83,19 @@ namespace SailwindCoop.WorldServer
         public bool InitialModBaselinesSent;
         public long SkipRepOverwriteUntilWallMs;
         internal bool SupportsPreparedMissionReputationFence;
+        internal bool SupportsBoundMissionCargo;
+        internal struct FreightSpawnLease
+        {
+            internal Guid Id;
+            internal uint Subscription, Bubble, Epoch;
+            internal long WaitUntilTick;
+
+            internal bool Matches(WorldClientSession author, Guid id) =>
+                Id == id && id != Guid.Empty && Subscription == author.SubscriptionId &&
+                author.Stage == PeerJoinStage.Playing && author.Routing.IsBubbleLeader &&
+                author.Routing.BubbleId == Bubble && author.Routing.BubbleEpoch == Epoch;
+        }
+        internal readonly FreightSpawnLease[] SpawningFreight = new FreightSpawnLease[CrewMissionStateMsg.MaxMissions];
         internal ulong RequiredReputationGeneration;
         internal long NextReputationProjectionWallMs;
         public long LastCharStateLogicMs = -60000L;

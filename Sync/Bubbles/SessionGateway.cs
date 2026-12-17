@@ -259,6 +259,7 @@ namespace SailwindCoop.Sync
 
         public static bool SupportsTradeBookQuotes => CoopBehaviour.Instance?.Dedicated?.SupportsTradeBookQuotes == true;
         internal static bool SupportsVanillaWarehouseStockFence => CoopBehaviour.Instance?.Dedicated?.SupportsVanillaWarehouseStockFence == true;
+        internal static bool SupportsShelfReservations => CoopBehaviour.Instance?.Dedicated?.SupportsShelfReservations == true;
 
         public static bool HasRemoteModFeature(CoopNet net, ModFeatures feature)
         {

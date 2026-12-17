@@ -1075,6 +1075,20 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (req.FreightId != Guid.Empty)
+            {
+                HandleFreightJournal(session, actor, crew, req, merged, wallNowMs);
+                return;
+            }
+            // A legacy journal is not permission to replace, abandon or advance a
+            // generation-bound slot. Unchanged neighbors still merge normally.
+            if (crew.SavedMissions.Any(m => (!merged.Contains(m) || req.Op == CrewMissionOp.DeliverCargo && req.Slot == m.MissionIndex) &&
+                Economy.FreightId(crew.CrewId, m.MissionIndex) != Guid.Empty))
+            {
+                SendCrewMissionsToSession(session);
+                return;
+            }
+
             // Native journal changes alone cannot prove a server-authorized reward
             // and must never complete, create or advance a mission in credit mode.
             // Read/abandon remain available for earlier saved native missions.
@@ -1174,6 +1188,7 @@ namespace SailwindCoop.WorldServer
                 Revision = (uint)(Database.DomainRevision & 0xFFFFFFFFUL),
                 Missions = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>(),
             };
+            state.FreightIds = FreightProjection(session, crew);
             if (projectReputation && session.SupportsPreparedMissionReputationFence && !HasCanonicalCargoCredit)
                 StampPreparedReputation(session, pr, state, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), retryReputation);
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, state);
@@ -1226,7 +1241,12 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.TryGetValue(mSessId, out WorldClientSession mSess) &&
                     mSess.Stage == PeerJoinStage.Playing)
                 {
-                    _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                    if (mSess.SupportsBoundMissionCargo && !hasRewardNotice) SendCrewMissionsToSession(mSess);
+                    else
+                    {
+                        msg.FreightIds = FreightProjection(mSess, crew);
+                        _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
+                    }
                 }
             }
         }

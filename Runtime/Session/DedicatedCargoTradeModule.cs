@@ -28,6 +28,8 @@ namespace SailwindCoop.Runtime
         private readonly CargoMarketView _book = new CargoMarketView();
         private float _nextQuery;
         private int _selectedGood;
+        private Guid _receiptRequest;
+        private int _receiptGood, _receiptPort, _receiptCurrency;
         public override string ModuleId => "core.cargo_trade";
 
         internal DedicatedCargoTradeModule(DedicatedClientSession session) => _session = session;
@@ -55,7 +57,8 @@ namespace SailwindCoop.Runtime
             });
         }
 
-        private bool Connected => _session.SupportsAuthoritativeCargoTrade && _session.IsConnected &&
+        private bool Connected => (_session.SupportsAuthoritativeCargoTrade || _session.SupportsVanillaWarehouseCheckout) &&
+            _session.IsConnected &&
             _session.State == DedicatedClientState.Playing && GameState.playing && !GameState.currentlyLoading;
 
         private static bool CanTradeNow()
@@ -159,9 +162,10 @@ namespace SailwindCoop.Runtime
             _pledge != null && _pledge.GetComponent<SaveablePrefab>()?.instanceId == (int)_input.PayoffItemId &&
             FinancedCargoSync.Instance?.Blocks(_pledge) == true;
 
-        private static bool ReadSelection(EconomyUI ui, bool buy, bool eo, out CargoTradeQuoteRequestMsg request,
+        private bool ReadSelection(EconomyUI ui, bool buy, bool eo, out CargoTradeQuoteRequestMsg request,
             out int price, out string error) => eo ? EconomyOverhaulCompat.ReadCargoPilotSelection(ui, buy, out request, out price, out error) :
-                AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error);
+                AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error,
+                    liveWarehouse: _session.SupportsVanillaWarehouseCheckout);
 
         private static bool SameSelection(CargoTradeQuoteRequestMsg a, CargoTradeQuoteRequestMsg b) =>
             b != null && a.PortId == b.PortId && a.Currency == b.Currency && a.Borrow == b.Borrow &&
@@ -213,7 +217,8 @@ namespace SailwindCoop.Runtime
             // require explicit acknowledgement of the exact pilot server amount.
             if (!_economyOverhaul && msg.NetCost == _shownCost && msg.NetCost == price) Commit();
             else AuthoritativeCargoTradePatches.Notify(
-                (msg.NetCost >= 0 ? "Pay " : "Receive ") + Math.Abs((long)msg.NetCost) + " local coins. " +
+                (msg.NetCost >= 0 ? "Pay " : "Receive ") + Math.Abs((long)msg.NetCost) +
+                (_session.SupportsVanillaWarehouseCheckout ? " in the selected currency. " : " local coins. ") +
                 (string.IsNullOrEmpty(msg.Detail) ? "" : msg.Detail + " ") + "Press the same trade button again to confirm.");
         }
 
@@ -221,6 +226,13 @@ namespace SailwindCoop.Runtime
         {
             if (_quote == null || _input == null || _intent == null) return;
             var quote = _quote;
+            if (_session.SupportsVanillaWarehouseCheckout)
+            {
+                _receiptRequest = quote.RequestId;
+                _receiptGood = _selectedGood;
+                _receiptPort = _input.PortId;
+                _receiptCurrency = _input.Currency;
+            }
             ClearQuote();
             try
             {
@@ -270,6 +282,11 @@ namespace SailwindCoop.Runtime
                 return;
             }
             _nextQuery = 0f;
+            if (_receiptRequest == msg.RequestId && _session.SupportsVanillaWarehouseCheckout)
+            {
+                _receiptRequest = Guid.Empty;
+                if (msg.Code == CargoTxCode.Ok) ShowWarehouseReceipt(msg);
+            }
             // A receipt confirms the outcome only. Normal server wallet, market and item
             // snapshots project all state, including after reconnect. Never run the vanilla action.
             AuthoritativeCargoTradePatches.Notify(msg.Code == CargoTxCode.Ok
@@ -279,6 +296,24 @@ namespace SailwindCoop.Runtime
                 : "Trade not completed: " + msg.Detail);
             if (EconomyUI.instance != null && EconomyUI.instance.uiActive)
                 EconomyUI.instance.RefreshPage();
+        }
+
+        // Cosmetic projection only, after terminal intent resolution. Recovered
+        // intents lack a current UI selection and must not write another receipt.
+        private void ShowWarehouseReceipt(CargoTradeReceiptMsg msg)
+        {
+            try
+            {
+                var item = PrefabsDirectory.instance?.GetGood(_receiptGood);
+                if (item != null) DayLogs.instance?.dayLogs[_receiptCurrency].LogTransaction(-msg.NetCost, item);
+                var ui = EconomyUI.instance;
+                if (ui == null || !ui.uiActive ||
+                    AuthoritativeCargoTradePatches.ReadSelectedMarket(ui)?.GetPortIndex() != _receiptPort) return;
+                EconomyUIReceiptScribe.instance?.AddTransaction(_receiptGood, msg.GrantedIds.Length == 1 ? 1 : -1,
+                    Math.Abs(msg.NetCost), _receiptCurrency);
+                UISoundPlayer.instance?.PlayGoldSound();
+            }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Cargo trade] Could not display receipt: " + ex.Message); }
         }
 
         private void TickMarketBook()
@@ -382,7 +417,7 @@ namespace SailwindCoop.Runtime
             _book.Close();
             _nextQuery = 0f;
             _intent = null;
-            _intentScope = _intentPlayer = Guid.Empty;
+            _intentScope = _intentPlayer = _receiptRequest = Guid.Empty;
             _nextOpen = _nextStatus = 0f;
             _statusRequested = false;
             _notFound = 0;

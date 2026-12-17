@@ -135,6 +135,8 @@ namespace SailwindCoop.Sync
             public bool PendingDropHandover;
             public Vector3 PendingDropHandoverWorld;
             public uint Revision, LastLocalRequest, AckRequester, AckRequest;
+            public uint ReleasedCargoRevision;
+            public float ReleasedCargoUntil;
             public LocalCargoWithdrawalIntent CargoWithdrawal;
             public InstrumentRequestEpoch InstrumentEpoch;
             public uint AuthorRequester, AuthorRequestId;
@@ -318,6 +320,7 @@ namespace SailwindCoop.Sync
         {
             if (e == null) return;
             if (e.HolderNetId != holderNetId) InvalidateLooseCache();
+            if (holderNetId != 0) e.ReleasedCargoRevision = 0;
             e.AssignHolder(holderNetId);
             if (e.Item is ShipItemOar oar && (holderNetId == 0 || holderNetId == SessionGateway.LocalNetId(_net)))
                 RecordRemoteOarAmount(oar, -1f);

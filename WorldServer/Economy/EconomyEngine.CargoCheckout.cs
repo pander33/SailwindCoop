@@ -11,6 +11,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         private const byte CargoCheckoutWalTag = 16;
+        private const byte WarehouseFactsVersion = 5;
         private const byte CargoCheckoutFactsVersion = 1, PriceGridCheckoutFactsVersion = 2;
         private const string PriceGridCargoIndex = "cargo.v1.pricegrid.items";
         private const int PriceGridCargoLimit = 4096;
@@ -26,7 +27,7 @@ namespace SailwindCoop.WorldServer
             public int NewPrincipal, NewInterest, Repaid;
             public bool ChangesCredit => NewPrincipal > 0 || Repaid > 0;
             public string FinanceDetail = "";
-            public uint Revision;
+            public uint Revision, WarehouseWriter;
             public Dictionary<int, float> Stock = new Dictionary<int, float>();
             public List<CargoTradeCatalog.Good> Buys = new List<CargoTradeCatalog.Good>();
             public List<ItemRecord> Sales = new List<ItemRecord>();
@@ -54,14 +55,14 @@ namespace SailwindCoop.WorldServer
         }
 
         internal CargoTradeQuoteMsg QuoteCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
-            CargoTradeQuoteRequestMsg request, long now)
+            CargoTradeQuoteRequestMsg request, long now, ServerModCompatCoordinator markets = null)
         {
             lock (_txLock)
             {
                 if (TryReadCargoReceipt(actor, request.RequestId, out _, out _))
                     return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = CargoTxCode.Conflict,
                         Detail = "This trade already has a server receipt." };
-                if (!TryPlanCargo(catalog, actor, position, request, out var plan, out var code, out var detail))
+                if (!TryPlanCargo(catalog, actor, position, request, out var plan, out var code, out var detail, markets))
                     return new CargoTradeQuoteMsg { RequestId = request.RequestId, Code = code, Detail = detail };
                 Guid quoteId = Guid.NewGuid();
                 _cargoQuotes[actor] = new LiveCargoQuote { Plan = plan, QuoteId = quoteId,
@@ -83,7 +84,8 @@ namespace SailwindCoop.WorldServer
         }
 
         internal CargoTradeReceiptMsg CommitCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
-            CargoTradeCommitMsg commit, long now, out bool applied, out int portId, out Vector3 portPosition)
+            CargoTradeCommitMsg commit, long now, out bool applied, out int portId, out Vector3 portPosition,
+            ServerModCompatCoordinator markets = null, Action<EconomyStateMsg> publish = null)
         {
             applied = false;
             portId = -1;
@@ -108,9 +110,10 @@ namespace SailwindCoop.WorldServer
                 // Consume each quote even on an explicit denial. Retrying an expired or
                 // denied confirmation cannot invent a new checkout later.
                 _cargoQuotes.Remove(actor);
-                if (!TryPlanCargo(catalog, actor, position, quote.Plan.Request, out var plan, out var code, out var detail))
+                if (!TryPlanCargo(catalog, actor, position, quote.Plan.Request, out var plan, out var code, out var detail, markets))
                     return Fail(code, detail);
-                if (plan.Revision != quote.Plan.Revision || plan.NetCost != quote.Plan.NetCost ||
+                if (plan.Revision != quote.Plan.Revision || plan.WarehouseWriter != quote.Plan.WarehouseWriter ||
+                    plan.NetCost != quote.Plan.NetCost ||
                     plan.TreasuryId != quote.Plan.TreasuryId || plan.WalletAtQuote != quote.Plan.WalletAtQuote ||
                     plan.NewPrincipal != quote.Plan.NewPrincipal || plan.NewInterest != quote.Plan.NewInterest || plan.Repaid != quote.Plan.Repaid)
                     return Fail(CargoTxCode.StaleQuote, "The market or wallet changed; request a new quote.");
@@ -159,6 +162,21 @@ namespace SailwindCoop.WorldServer
                         return Fail(CargoTxCode.Rejected, "Cargo transaction declined by server policy.");
                 }
 
+                byte[] stock = null;
+                EconomyStateMsg projection = null;
+                if (catalog.LiveWarehouse)
+                {
+                    // A policy hook can re-enter and change the selected cargo, wallet,
+                    // market, active crew or next item ID. Recheck before writing facts.
+                    if (_receipts.TryGet(actor, commit.RequestId, now, out _) ||
+                        !TryPlanCargo(catalog, actor, position, plan.Request, out var current, out _, out _, markets) ||
+                        current.Revision != plan.Revision || current.WarehouseWriter != plan.WarehouseWriter ||
+                        current.WalletAtQuote != plan.WalletAtQuote ||
+                        current.TreasuryId != plan.TreasuryId || current.NetCost != plan.NetCost ||
+                        (granted.Count != 0 && (PeekNextItemId() != granted[0].ItemId || _db.Items.ContainsKey(granted[0].ItemId))) ||
+                        !markets.StageWarehouse(plan.Port.Id, plan.Revision, plan.Stock, granted.Count != 0, out stock, out projection))
+                        return Fail(CargoTxCode.StaleQuote, "The warehouse or wallet changed; request a new quote.");
+                }
                 var result = new CargoTradeReceiptMsg { RequestId = commit.RequestId,
                     WorldEpoch = _db.WorldEpoch, Code = CargoTxCode.Ok,
                     OperationId = Math.Max(_db.LastOperationId, _wal.LastOperationId) + 1,
@@ -170,7 +188,7 @@ namespace SailwindCoop.WorldServer
                 _db.Sidecars.TryGetValue(shard, out var old);
                 if ((old?.Length ?? 0) + receiptBody.Length + 34 > CargoReceiptShardMaxBytes)
                     return Fail(CargoTxCode.Busy, "Cargo receipt storage reached its limit. Contact the server operator.");
-                byte[] stock = payoff != 0 ? Array.Empty<byte>() : EncodeCargoStock(plan.Port.Id, result.PortRevision, plan.Stock);
+                if (!catalog.LiveWarehouse) stock = payoff != 0 ? Array.Empty<byte>() : EncodeCargoStock(plan.Port.Id, result.PortRevision, plan.Stock);
                 byte[] requestBody;
                 var writer = new NetDataWriter();
                 plan.Request.Serialize(writer);
@@ -178,7 +196,7 @@ namespace SailwindCoop.WorldServer
                 byte[] facts = EncodeFacts(w =>
                 {
                     w.Write(CargoCheckoutWalTag);
-                    w.Write(payoff != 0 ? CreditPayoffFactsVersion : plan.ChangesCredit ? CreditCheckoutFactsVersion : catalog.PriceGrid != null ? PriceGridCheckoutFactsVersion : CargoCheckoutFactsVersion);
+                    w.Write(catalog.LiveWarehouse ? WarehouseFactsVersion : payoff != 0 ? CreditPayoffFactsVersion : plan.ChangesCredit ? CreditCheckoutFactsVersion : catalog.PriceGrid != null ? PriceGridCheckoutFactsVersion : CargoCheckoutFactsVersion);
                     w.Write(commit.QuoteId.ToByteArray());
                     w.Write(plan.TreasuryId.ToByteArray());
                     w.Write(plan.WalletAfter); w.Write(plan.Port.Currency); w.Write(plan.Port.Id);
@@ -189,12 +207,17 @@ namespace SailwindCoop.WorldServer
                     if (plan.ChangesCredit) { w.Write(plan.NewPrincipal); w.Write(plan.NewInterest); }
                 });
                 var committed = CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody,
-                    op => ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
-                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
-                        plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff));
+                    op =>
+                    {
+                        ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
+                            plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
+                            plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff, catalog.LiveWarehouse);
+                        if (catalog.LiveWarehouse) markets.PublishWarehouse(projection);
+                    });
                 applied = true;
                 portId = plan.Port.Id;
                 portPosition = plan.Port.Anchor;
+                if (projection != null) publish?.Invoke(projection);
                 NotifyCommittedEconomyOp(committed, WalOpKind.CargoCheckout, actor, plan.Port.Id,
                     -(long)plan.NetCost, plan.Port.Currency, sold.Count + granted.Count, 0, now);
                 return result;
@@ -202,11 +225,15 @@ namespace SailwindCoop.WorldServer
         }
 
         private bool TryPlanCargo(CargoTradeCatalog catalog, Guid actor, Vector3 position,
-            CargoTradeQuoteRequestMsg request, out CargoPlan plan, out CargoTxCode code, out string detail)
+            CargoTradeQuoteRequestMsg request, out CargoPlan plan, out CargoTxCode code, out string detail,
+            ServerModCompatCoordinator markets = null)
         {
             plan = null; code = CargoTxCode.Rejected;
             if (catalog == null || WalTx.IsReadOnly)
             { code = CargoTxCode.Disabled; detail = "Authoritative cargo trading is unavailable."; return false; }
+            if (catalog.LiveWarehouse && (request.Borrow || request.PayoffItemId != 0 || markets == null ||
+                request.Buys.Length + request.Sales.Length != 1 || (request.Buys.Length == 1 && request.Buys[0].Quantity != 1)))
+            { detail = "Select one vanilla cargo purchase or sale."; return false; }
             if (request.PayoffItemId != 0)
                 return TryPlanPayoff(catalog, actor, position, request, out plan, out code, out detail);
             bool native = catalog.PriceGrid?.NativeQuotes == true;
@@ -215,7 +242,7 @@ namespace SailwindCoop.WorldServer
                 (request.Sales.Length == 0 && request.Buys.Length == 0) ||
                 request.Sales.Length > units || request.Buys.Length > units)
             { code = CargoTxCode.Invalid; detail = "Invalid cargo basket."; return false; }
-            if (!catalog.Ports.TryGetValue(request.PortId, out var port) || port.Currency != request.Currency)
+            if (!catalog.Ports.TryGetValue(request.PortId, out var port) || (!catalog.LiveWarehouse && port.Currency != request.Currency))
             { detail = "This port or currency is not in the server cargo catalog."; return false; }
             if (!IsFiniteVec3(position) || (position - port.Anchor).sqrMagnitude > 35f * 35f)
             { detail = "Move closer to the cargo merchant."; return false; }
@@ -224,7 +251,26 @@ namespace SailwindCoop.WorldServer
             var wallet = ResolveActiveWallet(player, out var treasury);
             if (wallet == null || port.Currency >= wallet.Length)
             { detail = "Wallet not available."; return false; }
-            var state = ReadCargoStock(port, out uint revision);
+            uint revision;
+            Dictionary<int, float> state;
+            if (catalog.LiveWarehouse)
+            {
+                if (markets.PrimaryEconomyNetId == 0)
+                { detail = "Waiting for the market authority."; return false; }
+                if (treasury != null && !treasury.MemberPlayerIds.Contains(actor))
+                { detail = "Crew changed; try again."; return false; }
+                int selection;
+                if (request.Buys.Length == 1) selection = request.Buys[0].Good;
+                else if (_db.Items.TryGetValue(request.Sales[0].ItemId, out var cargo) &&
+                    port.TryGoodForPrefab(cargo.PrefabIndex, out var offered)) selection = offered.Id;
+                else { detail = "Warehouse cargo not found."; return false; }
+                if (!markets.TryWarehouseStock(port, selection, request.Currency, out float supply, out float rate, out revision) ||
+                    request.Currency >= wallet.Length)
+                { detail = "Wait for shared stock and rates or check the selected currency."; return false; }
+                port = port.ForPayment(request.Currency, rate);
+                state = new Dictionary<int, float> { [selection] = supply };
+            }
+            else state = ReadCargoStock(port, out revision);
             if (revision == uint.MaxValue)
             { detail = "Market revision limit has been reached."; return false; }
 
@@ -243,6 +289,7 @@ namespace SailwindCoop.WorldServer
             if (grid && request.Buys.Length != 0 && paidCargo.Count + (int)request.Buys[0].Quantity > PriceGridCargoLimit)
             { detail = "The cargo pilot has reached its outstanding item limit."; return false; }
             var result = new CargoPlan { Request = request, Port = port, Revision = revision, Stock = state,
+                WarehouseWriter = catalog.LiveWarehouse ? markets.PrimaryEconomyNetId : 0,
                 TreasuryId = treasury?.CrewId ?? Guid.Empty, WalletAtQuote = wallet[port.Currency] };
             long net = 0;
             var seen = new HashSet<uint>();
@@ -411,12 +458,16 @@ namespace SailwindCoop.WorldServer
         private void ApplyCargoCheckout(Guid actor, ulong op, Guid quote, Guid treasury, byte currency, int port,
             int after, byte[] stock, List<ItemRecord> sold, List<ItemRecord> granted,
             CargoTradeReceiptMsg receipt, byte[] receiptBody, bool priceGrid,
-            int principal, int interest, bool creditFacts, uint payoff)
+            int principal, int interest, bool creditFacts, uint payoff, bool warehouse = false)
         {
             if (receipt.OperationId != op || receipt.WorldEpoch != _db.WorldEpoch)
                 throw new InvalidDataException("Cargo receipt does not match the world transaction.");
             byte[] updatedLoans = CreditAfterCheckout(actor, treasury, currency, port, sold, granted, principal, interest, creditFacts, payoff, receipt.NetCost);
             var wallet = treasury == Guid.Empty ? _db.Players[actor].Currencies : _db.Crews[treasury].Treasury;
+            if (warehouse && (after < 0 || currency >= wallet.Length ||
+                (long)wallet[currency] - receipt.NetCost != after || receipt.PortRevision < 2 ||
+                sold.Count + granted.Count != 1 || !ServerModCompatCoordinator.ValidExchangeSnapshot(stock, receipt.PortRevision)))
+                throw new InvalidDataException("Invalid vanilla checkout wallet or stock.");
             string shard = CargoShardKey(receipt.RequestId);
             _db.Sidecars.TryGetValue(shard, out var old);
             if ((old?.Length ?? 0) + receiptBody.Length + 34 > CargoReceiptShardMaxBytes)
@@ -447,7 +498,8 @@ namespace SailwindCoop.WorldServer
                 _db.Items[item.ItemId] = item;
                 if (_db.NextItemId <= item.ItemId) _db.NextItemId = item.ItemId + 1;
             }
-            if (payoff == 0) _db.Sidecars[CargoStockKey(port)] = stock;
+            if (warehouse) _db.Sidecars[ServerModCompatCoordinator.SidecarMarket] = stock;
+            else if (payoff == 0) _db.Sidecars[CargoStockKey(port)] = stock;
             _db.Sidecars[shard] = updated;
             AdvanceOp(op);
         }
@@ -474,7 +526,8 @@ namespace SailwindCoop.WorldServer
         {
             byte version = r.ReadByte();
             bool payoff = version == CreditPayoffFactsVersion;
-            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || (version != CargoCheckoutFactsVersion && version != PriceGridCheckoutFactsVersion && version != CreditCheckoutFactsVersion && !payoff))
+            bool warehouse = version == WarehouseFactsVersion;
+            if (entry.OpKind != (ushort)WalOpKind.CargoCheckout || (version != CargoCheckoutFactsVersion && version != PriceGridCheckoutFactsVersion && version != CreditCheckoutFactsVersion && !payoff && !warehouse))
                 throw new InvalidDataException("Unsupported cargo checkout WAL record.");
             Guid quote = new Guid(r.ReadBytes(16)), treasury = new Guid(r.ReadBytes(16));
             int after = r.ReadInt32(); byte currency = r.ReadByte(); int port = r.ReadInt32();
@@ -482,7 +535,7 @@ namespace SailwindCoop.WorldServer
             if (requestLen < 23 || requestLen > 256) throw new InvalidDataException("Invalid cargo checkout intent.");
             var intent = new CargoTradeQuoteRequestMsg(); intent.Deserialize(new NetDataReader(r.ReadBytes(requestLen)));
             int stockLen = r.ReadInt32();
-            if (payoff ? stockLen != 0 : stockLen < 10 || stockLen > 4096) throw new InvalidDataException("Invalid cargo stock length.");
+            if (payoff ? stockLen != 0 : stockLen < 10 || stockLen > (warehouse ? 2 * 1024 * 1024 + 84 : 4096)) throw new InvalidDataException("Invalid cargo stock length.");
             byte[] stock = r.ReadBytes(stockLen);
             List<ItemRecord> ReadItems()
             {
@@ -511,7 +564,8 @@ namespace SailwindCoop.WorldServer
                 if (granted[i].ItemId != receipt.GrantedIds[i] || granted[i].Placement != ItemPlacementKind.WorldShore)
                     throw new InvalidDataException("Invalid granted cargo record.");
             ApplyCargoCheckout(entry.PlayerId, entry.OperationId, quote, treasury, currency, port,
-                after, stock, sold, granted, receipt, entry.Receipt, version != CargoCheckoutFactsVersion, principal, interest, credit, intent.PayoffItemId);
+                after, stock, sold, granted, receipt, entry.Receipt, version != CargoCheckoutFactsVersion && !warehouse,
+                principal, interest, credit, intent.PayoffItemId, warehouse);
         }
     }
 }

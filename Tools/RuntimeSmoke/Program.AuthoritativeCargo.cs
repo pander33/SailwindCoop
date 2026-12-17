@@ -49,6 +49,16 @@ internal static partial class Program
     {
         Test("Vanilla cargo buy binds the actual installed spawn and debit IL", VerifyNativeCargoBuyIl);
         Test("Vanilla cargo buy publishes once after its native debit through the patched action", VerifyNativeCargoBuyEntry);
+        Test("Authoritative cargo: member sale uses post-haul revision without inventing state", () => WithRuntimeAssembly(plugin =>
+        {
+            var method = plugin.GetType("SailwindCoop.Sync.ItemSync", true)
+                .GetMethod("WarehouseRevision", BindingFlags.Static | BindingFlags.NonPublic);
+            uint Revision(uint authored, bool valid, uint received) =>
+                (uint)method.Invoke(null, new object[] { authored, valid, received });
+            Assert(Revision(1, true, 3) == 3 && Revision(4, true, 3) == 4 &&
+                Revision(1, false, 3) == 1 && Revision(0, false, 0) == 0,
+                "member gate, leader publication, no applied state, and unknown identity");
+        }));
         Test("Authoritative cargo: durable confirmation stays in its world, player and slot", () =>
         {
             Guid world = Guid.NewGuid(), player = Guid.NewGuid(), otherWorld = Guid.NewGuid(), otherPlayer = Guid.NewGuid();
@@ -92,6 +102,18 @@ internal static partial class Program
                     m.DeclaringType.Name == "CargoTradeStatusMsg" && m.Name == ".ctor") &&
                     !Find(module, "OnFrameTick").Body.Instructions.Any(i => i.Operand is MethodReference m &&
                     m.DeclaringType.Name == "CargoTradeCommitMsg" && m.Name == ".ctor"), "background uses status only");
+                Assert(Find(adapter, "BeforeTrade").Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                    m.Name == "get_SupportsVanillaWarehouseCheckout") &&
+                    Find(adapter, "get_RequiresAuthoritativeCargo").Body.Instructions.Any(i =>
+                        i.Operand is MethodReference m && m.Name == "get_SupportsVanillaWarehouseCheckout") &&
+                    Find(module, "ReadSelection").Body.Instructions.Any(i => i.Operand is MethodReference m &&
+                        m.Name == "get_SupportsVanillaWarehouseCheckout"),
+                    "negotiated vanilla book and auto-sale guard cannot fall through to the post-debit route");
+                string[] removal = Find("ItemSync", "OnDespawnObject").Body.Instructions
+                    .Select(i => (i.Operand as MethodReference)?.Name).Where(n => n != null).ToArray();
+                Assert(Array.IndexOf(removal, "LeaveWarehouse") >= 0 &&
+                    Array.IndexOf(removal, "LeaveWarehouse") < Array.IndexOf(removal, "DestroyClientEntry"),
+                    "server removal updates warehouse count before destroying the exact registered cargo");
                 string[] writes = { "PurchaseGood", "SellGood", "DestroyItem", "SpawnGood", "ValidateList", "UpdatePlayerGold" };
                 foreach (var method in new[] { Find(adapter, "BeforeTrade"), Find(adapter, "TryRead"), Find(module, "ReceiveReceipt") })
                     Assert(!method.Body.Instructions.Any(i => i.Operand is MethodReference m && writes.Contains(m.Name)),

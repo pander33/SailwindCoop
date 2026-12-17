@@ -123,9 +123,12 @@ namespace SailwindCoop.Runtime
         internal bool SupportsDeckHandoverFence { get; private set; }
         internal bool SupportsBubbleModProducers { get; private set; }
         internal bool SupportsCrewPreparedMissionDelivery { get; private set; }
+        internal bool SupportsReleasedMissionDelivery { get; private set; }
         internal bool SupportsPreparedMissionReputationFence { get; private set; }
+        internal bool SupportsBoundMissionCargo { get; private set; }
         private ulong _appliedMissionReputationGeneration;
         internal bool SupportsVanillaWarehouseStockFence { get; private set; }
+        internal bool SupportsVanillaWarehouseCheckout { get; private set; }
         internal bool SupportsAuthoritativeCargoTrade { get; private set; }
         internal bool SupportsCargoPriceGrid { get; private set; }
         internal bool SupportsAtomicCargoCredit { get; private set; }
@@ -355,12 +358,13 @@ namespace SailwindCoop.Runtime
             ServerTick = 0L;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
-            SupportsPreparedMissionReputationFence = false;
+            SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
             _appliedMissionReputationGeneration = 0;
-            SupportsCrewPreparedMissionDelivery = false;
-            SupportsVanillaWarehouseStockFence = false;
+            SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
+            SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
             _pendingExchange = null;
+            ResetShelfReservations();
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
             AllowSteamFriendJoin = false;
@@ -446,6 +450,7 @@ namespace SailwindCoop.Runtime
 
             if (!IsActive) return;
             TickSteamInvite();
+            if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
             if (dt > 0f)
             {
@@ -523,6 +528,10 @@ namespace SailwindCoop.Runtime
             }
             catch { return null; }
         }
+
+        internal bool CanProjectFreightPenalty => SupportsBoundMissionCargo && SupportsCrewPreparedMissionDelivery &&
+            SupportsPreparedMissionReputationFence && _appliedMissionReputationGeneration != 0 &&
+            PlayerReputation.GetSaveData()?.Length == CrewMissionStateMsg.NativeReputationRegions;
 
         internal bool ApplyPreparedMissionReputation(ulong generation, int[] regions)
         {
@@ -639,12 +648,13 @@ namespace SailwindCoop.Runtime
                 ReleaseSteamInvite();
                 SupportsTradeBookQuotes = false;
                 SupportsAuthoritativeCargoTrade = false;
-                SupportsPreparedMissionReputationFence = false;
+                SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
                 _appliedMissionReputationGeneration = 0;
-                SupportsCrewPreparedMissionDelivery = false;
-                SupportsVanillaWarehouseStockFence = false;
+                SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
+                SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
                 _pendingExchange = null;
+                ResetShelfReservations();
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
                 AllowSteamFriendJoin = false;

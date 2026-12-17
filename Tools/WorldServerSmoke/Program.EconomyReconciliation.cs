@@ -400,30 +400,38 @@ internal static partial class Program
             crew.SavedMissions.Add(step);
             var departing = host.Database.Items[379];
             var away = position + new Vector3(22f, 0f, 0f);
-            for (int held = 0; held <= 1; held++)
+            var changes = new[] { "loose moved", "holder moved", "neighbor picked up", "stored" };
+            for (int change = 0; change < changes.Length; change++)
             {
-                bool hand = held == 1;
+                bool hand = change != 0;
                 departing.Placement = hand ? ItemPlacementKind.PlayerHand : ItemPlacementKind.WorldShore;
                 departing.HolderPlayerId = hand ? actor.PlayerId : Guid.Empty;
                 departing.LocalPos = position;
                 tx.Sent.Clear();
                 SendModWireMsg(host, 91, new MissionDeliverMsg { InstanceId = 379, PrefabIndex = 55, PortIndex = 0,
-                    RequestId = (uint)(0x80000046 + held) });
+                    RequestId = (uint)(0x80000046 + change) });
                 var moveEnvelope = tx.Sent.Where(p => p.SessionId == 90).Select(p => p.Msg).OfType<RelayStampedEnvelopeMsg>()
                     .Single(e => e.InnerMsgType == MsgType.MissionDeliver);
                 request.Deserialize(new NetDataReader(moveEnvelope.InnerPayload));
-                if (hand)
+                if (change == 0) departing.LocalPos = away;
+                else if (change == 1)
                     SendModWireMsg(host, 91, new PlayerStateMsg { NetId = nets[1], Frame = CoordFrame.World,
                         Pos = away, Rot = Quaternion.identity });
-                else departing.LocalPos = away;
+                else if (change == 2) departing.HolderPlayerId = neighbor.PlayerId;
+                else
+                {
+                    departing.Placement = ItemPlacementKind.Container;
+                    departing.HolderPlayerId = Guid.Empty;
+                }
                 ulong beforeMoveReply = host.Database.LastOperationId;
                 SendModWireMsg(host, 90, new MissionDeliverResultMsg { Delivered = true,
                     Text = "SOLO_DELIVER:1:0", RequestId = request.RequestId });
                 Assert(host.Database.LastOperationId == beforeMoveReply && departing.Placement != ItemPlacementKind.Tombstone &&
                     crew.SavedMissions.Single().Equals(step) && actor.Currencies[0] == payer + 13 &&
                     tx.Sent.Any(p => p.SessionId == 91 && p.Msg is MissionDeliverResultMsg m && !m.Delivered),
-                    "a crate that leaves the surveyed hand-in during the round trip is not consumed: " +
-                    (hand ? "the live holder moved" : "the loose crate moved"));
+                    "a crate leaving the hand-in during the round trip is not consumed: " + changes[change]);
+                departing.Placement = ItemPlacementKind.PlayerHand;
+                departing.HolderPlayerId = actor.PlayerId;
                 SendModWireMsg(host, 91, new PlayerStateMsg { NetId = nets[1], Frame = CoordFrame.World,
                     Pos = position, Rot = Quaternion.identity });
             }

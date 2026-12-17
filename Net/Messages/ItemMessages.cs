@@ -307,6 +307,8 @@ namespace SailwindCoop.Net
         public long Tick;
         public bool Attached;
 
+        // Negotiated leader -> server only. Removed before relay.
+        public System.Guid FreightId;
         public MsgType Type => MsgType.SpawnObject;
 
         public void Serialize(NetDataWriter w)
@@ -345,6 +347,7 @@ namespace SailwindCoop.Net
             w.Put(MissionIndex);
             w.Put(StarterItem);
             w.Put(Purchased);
+            if (FreightId != System.Guid.Empty) BubbleWire.PutGuid(w, FreightId);
         }
 
         public void Deserialize(NetDataReader r)
@@ -385,6 +388,9 @@ namespace SailwindCoop.Net
             MissionIndex = r.GetInt();
             StarterItem = r.GetBool();
             Purchased = r.GetBool();
+            FreightId = System.Guid.Empty;
+            if (r.AvailableBytes != 0 && (r.AvailableBytes != 16 || (FreightId = BubbleWire.ReadGuid(r)) == System.Guid.Empty))
+                throw new System.IO.InvalidDataException("Invalid freight spawn.");
         }
     }
 

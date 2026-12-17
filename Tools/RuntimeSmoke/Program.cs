@@ -49,6 +49,12 @@ internal static partial class Program
                 m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
 
             var portEnter = Find("MissionPatches", "PrePortDudeTrigger");
+            var witness = Find("MissionSync", "WitnessReleasedCargo");
+            Assert(Calls(portEnter, "WitnessReleasedCargo") && Calls(witness, "get_SupportsReleasedMissionDelivery") &&
+                Calls(witness, "TryReleasedCargoWitness") && Calls(witness, "Send") &&
+                !Calls(witness, "DeliverGood") && !Calls(witness, "DestroyItem") &&
+                !Calls(witness, "TrySharedIdentity") && Calls(Find("MissionSync", "RequestDeliver"), "TryGetLocallyHeldKey"),
+                "only a negotiated leader witnesses loose freight; replica triggers retain the original local hand check");
             var leader = Find("MissionSync", "RequestLeaderDelivery");
             var result = Find("MissionSync", "OnMissionDeliverResult");
             Assert(Calls(portEnter, "RequestLeaderDelivery") && Calls(portEnter, "RequestDeliver"),
@@ -64,6 +70,33 @@ internal static partial class Program
             Assert(Calls(crewState, "ApplyPreparedMissionReputation") && Calls(crewState, "FlushCharacterState") &&
                 Calls(applyRep, "GetSaveData") && Calls(applyRep, "LoadReputation"),
                 "Playing applies the private four-region projection and then acknowledges through CharacterState");
+        }
+    }
+
+    private static void VerifyBoundFreight()
+    {
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        using (var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
+        {
+            bool Calls(MethodDefinition m, string name) =>
+                m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+            MethodDefinition Find(string type, string name) => plugin.MainModule.Types
+                .Single(t => t.Name == type).Methods.Single(m => m.Name == name);
+            var register = game.MainModule.GetType("Port").NestedTypes.Single(t => t.Name.Contains("DoSpawnGoods"))
+                .Methods.Single(m => m.Name == "MoveNext");
+            var abandon = game.MainModule.GetType("Mission").Methods.Single(m => m.Name == "AbandonMission");
+            Assert(Calls(register, "RegisterGood") && Calls(abandon, "EndMission") && Calls(abandon, "DestroyItem") &&
+                abandon.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "spawnedGoods"),
+                "native abandon uses the original coroutine's spawned goods");
+            var request = Find("MissionSync", "RequestFreightCancel");
+            Assert(Calls(Find("MissionSync", "RequestAccept"), "BeginFreight") &&
+                Calls(Find("MissionSync", "OnMissionRegisterGood"), "TrackFreight") &&
+                Calls(Find("ItemSync", "BroadcastSpawn"), "FreightFor") &&
+                Calls(Find("MissionSync", "RequestAbandon"), "RequestFreightCancel") &&
+                Calls(request, "get_CanProjectFreightPenalty") && Calls(request, "Send") &&
+                !Calls(request, "DestroyItem") && !Calls(request, "AbandonMission") &&
+                Calls(Find("MissionSync", "OnCrewMissionState"), "ApplyFreightProjection"),
+                "a synchronized abandon waits for authority instead of invoking destructive native code");
         }
     }
 
@@ -92,6 +125,7 @@ internal static partial class Program
     private static void RunDedicatedParityTests(string dir)
     {
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
+        Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         Test("Dedicated cold join reconciles only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);

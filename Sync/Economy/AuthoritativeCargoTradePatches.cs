@@ -42,8 +42,23 @@ namespace SailwindCoop.Sync
             {
                 var coop = CoopBehaviour.Instance;
                 return coop != null && coop.IsDedicatedWorldContext &&
-                    (!coop.IsDedicatedPlaying || coop.Dedicated?.SupportsAuthoritativeCargoTrade == true);
+                    (!coop.IsDedicatedPlaying || coop.Dedicated?.SupportsAuthoritativeCargoTrade == true ||
+                     coop.Dedicated?.SupportsVanillaWarehouseCheckout == true);
             }
+        }
+
+        internal static bool CanUseVanillaCheckout()
+        {
+            if (!Installed || EconomyOverhaulCompat.Present || BetterTradeBookCompat.Present ||
+                BepInEx.Bootstrap.Chainloader.PluginInfos.ContainsKey(VirtualCrewCompat.PluginGuid) ||
+                UnityEngine.Application.version != "1.0.2") return false;
+            try
+            {
+                using var input = System.IO.File.OpenRead(typeof(EconomyUI).Assembly.Location);
+                using var hash = System.Security.Cryptography.SHA256.Create();
+                return WorldServer.IdentityCrypto.ToHex(hash.ComputeHash(input)) == WorldServer.CargoPriceGridProvider.GameAssemblyDigest;
+            }
+            catch { return false; }
         }
 
         private static bool BeforeBuy(EconomyUI __instance) => BeforeTrade(__instance, true);
@@ -58,7 +73,16 @@ namespace SailwindCoop.Sync
                 Notify("Waiting for the server trading session to sync.");
                 return false;
             }
-            if (!RequiresAuthoritativeCargo) return AllowFallbackTrade(ui);
+            if (coop.Dedicated?.SupportsVanillaWarehouseCheckout == true)
+            {
+                // Never fall back to a post-debit native effect on a protected server.
+                if (!Installed || !MarketSync.UsesVanillaWarehouseStockFence)
+                {
+                    Notify("Vanilla warehouse checkout is unavailable on this client.");
+                    return false;
+                }
+            }
+            else if (!RequiresAuthoritativeCargo) return AllowFallbackTrade(ui);
             bool eo = EconomyOverhaulCompat.Present;
             if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
             {
@@ -89,7 +113,7 @@ namespace SailwindCoop.Sync
         internal static IslandMarket ReadSelectedMarket(EconomyUI ui) => ui == null ? null : _market?.GetValue(ui) as IslandMarket;
 
         internal static bool TryRead(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
-            out int displayedPrice, out string error, bool readDisplayedPrice = true, System.Func<ShipItem, bool> saleFilter = null, int quantity = 1)
+            out int displayedPrice, out string error, bool readDisplayedPrice = true, System.Func<ShipItem, bool> saleFilter = null, int quantity = 1, bool liveWarehouse = false)
         {
             request = null;
             displayedPrice = 0;
@@ -99,7 +123,8 @@ namespace SailwindCoop.Sync
             if (market == null) return false;
             int local = market.GetPortRegion();
             int currency = ReadCurrency(ui);
-            if (local < 0 || local > 2 || currency != local)
+            if (local < 0 || local > 2 || currency < 0 || currency > 3 ||
+                (currency != local && (!liveWarehouse || !market.allowCurrencyConversion)))
             {
                 error = "Select the port's local currency for server trading.";
                 return false;
@@ -111,7 +136,13 @@ namespace SailwindCoop.Sync
                 PrefabsDirectory.instance == null || PrefabsDirectory.instance.GetGood(good) == null)
                 return false;
 
-            var input = new CargoTradeQuoteRequestMsg { PortId = port, Currency = (byte)local };
+            if (liveWarehouse && (MarketSync.Instance?.HasPaintedVanillaWarehouseStock(market, good) != true ||
+                (buy && !market.HasGood(good))))
+            {
+                error = "Wait for shared stock or select available cargo.";
+                return false;
+            }
+            var input = new CargoTradeQuoteRequestMsg { PortId = port, Currency = (byte)currency };
             if (buy)
             {
                 input.Buys = new[] { new CargoBuyLine { Good = good, Quantity = (ushort)quantity } };
@@ -130,7 +161,12 @@ namespace SailwindCoop.Sync
                     var item = offered.GetComponent<ShipItem>();
                     if (item == null || !item.sold || offered.GetMissionIndex() != -1 ||
                         !ItemSync.IsLooseWarehouseCargo(item) ||
-                        (saleFilter != null && !saleFilter(item))) continue;
+                        (saleFilter != null && !saleFilter(item)))
+                    {
+                        // Never silently sell a later crate in place of the first native candidate.
+                        if (liveWarehouse) return false;
+                        continue;
+                    }
                     if (ItemSync.Instance == null || !ItemSync.Instance.TryGetAuthoritativeCargoIdentity(item, out uint id, out uint rev))
                     {
                         error = "Waiting for this cargo to sync before selling.";

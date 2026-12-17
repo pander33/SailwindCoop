@@ -493,6 +493,7 @@ namespace SailwindCoop.WorldServer
             AdminReceipt = 48,
             ClaimPendingVanillaOwnerImport = 49,
             PreparedMissionDelivery = 50,
+            BoundMissionCargo = 51,
         }
 
         private void AdvanceOp(ulong opId)

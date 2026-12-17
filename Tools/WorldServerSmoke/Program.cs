@@ -81,11 +81,16 @@ internal static partial class Program
     private static void RunDedicatedParityTests(string tempRoot)
     {
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
+        Test("Vanilla warehouse live FX, competing last unit, stale owner, sale, and crash recovery", () => TestLiveWarehouse(tempRoot));
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
+        Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
+        Test("Negotiated native shelf contention, cancellation and recovery", () => TestNativeShelfReservations(tempRoot));
         Test("Dedicated mission hand-in targets one journal and never a neighboring crew", () => TestMissionDeliveryRoute(tempRoot));
+        Test("Bound native freight: partial hand-in, cancellation, crash replay and recycled slot", () => TestBoundFreight(tempRoot));
         Test("Vanilla freight uses native Lagoon currency and reputation regions", () => TestPreparedMissionNativeRegions(tempRoot));
         Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));
+        Test("Dedicated released cargo requires a current holder drop and leader trigger", () => TestReleasedMissionDelivery(tempRoot));
         Test("Prepared mission logs only the treasury submitter and retains legitimate zero payouts", () =>
         {
             TestPreparedMissionLog(tempRoot, shared: true, zero: false);

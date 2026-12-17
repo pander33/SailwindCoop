@@ -441,6 +441,32 @@ namespace ProtocolSmoke
                 }
             }
 
+            var freightSpawn = new SpawnObjectMsg
+            {
+                Kind = (byte)NetObjKind.Item, InstanceId = 71, PrefabIndex = 12,
+                MissionIndex = 1, AuthorRequester = 12, Revision = 4,
+            };
+            var legacyFreight = Protocol.Write(freightSpawn);
+            var legacyDecoded = Protocol.ReadBody(MsgType.SpawnObject,
+                new NetDataReader(legacyFreight.Data, 1, legacyFreight.Length)) as SpawnObjectMsg;
+            if (legacyDecoded == null || legacyDecoded.FreightId != Guid.Empty)
+                failures.Add("Legacy SpawnObject corrupts the optional freight identity.");
+            freightSpawn.FreightId = new Guid("32d9d930-c996-4f8e-b47d-78839979e130");
+            var managedFreight = Protocol.Write(freightSpawn);
+            var managedDecoded = Protocol.ReadBody(MsgType.SpawnObject,
+                new NetDataReader(managedFreight.Data, 1, managedFreight.Length)) as SpawnObjectMsg;
+            if (managedDecoded == null || managedDecoded.FreightId != freightSpawn.FreightId ||
+                managedFreight.Length != legacyFreight.Length + 16 ||
+                !managedFreight.Data.Take(legacyFreight.Length).SequenceEqual(legacyFreight.Data.Take(legacyFreight.Length)))
+                failures.Add("Bound SpawnObject did not preserve its legacy prefix and freight identity.");
+            else populated++;
+            for (var n = legacyFreight.Length + 1; n < managedFreight.Length; n++)
+            {
+                if (Protocol.ReadBody(MsgType.SpawnObject, new NetDataReader(managedFreight.Data, 1, n)) != null)
+                    failures.Add("SpawnObject accepted a partial freight identity.");
+                else truncated++;
+            }
+
             foreach (INetMessage msg in new INetMessage[] {
                 new ItemOperationRequestMsg
                 {
@@ -560,6 +586,9 @@ namespace ProtocolSmoke
                 new EconomyDeltaMsg { Seq = 0x01020305, Changes = new[] { new MarketChange { Port = 3, Good = 2, Delta = -10f }, new MarketChange { Port = 3, Good = 9, Delta = 1f } },
                     Cargo = new[] { -0.0004, 0, 0, 0 }, Shops = new double[0], Rates = new[] { 0.0012, -0.003, 0, 0 } },
                 new ShopTakenMsg { PrefabIndex = 137, Pos = new UnityEngine.Vector3(218.3f, 5.7f, -356f), RemainingMs = 32123 },
+                new ShopRequestMsg { Kind = ShopKind.ReserveShelf, InstanceId = 79, KeeperIndex = 180, PrefabIndex = 119,
+                    RealPos = new UnityEngine.Vector3(28411.245f, 1.023f, -70724.297f), ShelfBubble = 12, ShelfEpoch = 3, ShelfLeader = 7 },
+                new ShopResultMsg { Kind = ShopKind.ReserveShelf, Ok = true, InstanceId = 79 },
                 new MissionRewardMsg { Region = 2, Amount = 123, LocalDelivery = true },
                 new ForageTakenMsg { Spawner = 41, Cooldown = 1834.5f },
                 new BeltStateMsg { NetId = 0x12345678, Prefabs = new[] { 110, 0, 57, 0, 233 }, Lit = 0x01 },
@@ -1177,6 +1206,7 @@ namespace ProtocolSmoke
             if (type == typeof(ushort)) return (ushort)65534;
             if (type == typeof(uint)) return 0xFEDCBA98u;
             if (type == typeof(ulong)) return 0xFEDCBA9812345678ul;
+            if (type == typeof(Guid)) return Guid.Empty; // Optional extensions get explicit fixtures below.
             if (type == typeof(long)) return 9876543210L;
             if (type == typeof(float)) return 0.375f;
             if (type == typeof(bool)) return true;

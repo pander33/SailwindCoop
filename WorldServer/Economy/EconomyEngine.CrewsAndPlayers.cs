@@ -1357,6 +1357,9 @@ namespace SailwindCoop.WorldServer
                     ApplyRestoreStoredVessel(vid, vPos, vRot, aSet, aLen, needsMoor);
                     break;
                 }
+                case CrewMutationSubOp.BoundMissionCargo:
+                    ApplyFreightChange(br);
+                    break;
                 case CrewMutationSubOp.PreparedMissionDelivery:
                 case CrewMutationSubOp.CreditMissionReward:
                 {
@@ -1901,7 +1904,7 @@ namespace SailwindCoop.WorldServer
                         }
                     }
                     if (cancel) CloseCrewAssets(oldCrew, playerId);
-                    else TransferCrewMissionsOnDisband(oldCrew, targetCrew);
+                    else TransferCrewMissionsOnDisband(oldCrew, targetCrew, playerId);
                     _db.Crews.Remove(oldCrew.CrewId);
                 }
                 else if (oldCrew.LeaderPlayerId == playerId && oldCrew.MemberPlayerIds.Count > 0)
@@ -1978,7 +1981,7 @@ namespace SailwindCoop.WorldServer
                     if (!oldCrew.IsGlobalSingleCrew)
                     {
                         if (cancel) CloseCrewAssets(oldCrew, playerId);
-                        else TransferCrewMissionsOnDisband(oldCrew, soloCrew);
+                        else TransferCrewMissionsOnDisband(oldCrew, soloCrew, playerId);
                         _db.Crews.Remove(oldCrew.CrewId);
                     }
                     else
@@ -1999,7 +2002,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void TransferCrewMissionsOnDisband(CrewRecord oldCrew, CrewRecord targetCrew)
+        private void TransferCrewMissionsOnDisband(CrewRecord oldCrew, CrewRecord targetCrew, Guid playerId)
         {
             if (oldCrew == null || targetCrew == null) return;
             if (oldCrew.SavedMissions != null && oldCrew.SavedMissions.Count > 0)
@@ -2027,8 +2030,10 @@ namespace SailwindCoop.WorldServer
                         if (freeSlot == 255) continue;
                         om.MissionIndex = freeSlot;
                     }
+                    MoveFreight(oldCrew, targetCrew, oldCrew.SavedMissions[mi], om.MissionIndex, playerId);
                     targetCrew.SavedMissions.Add(om);
                 }
+                foreach (var entry in oldCrew.SavedMissions) _db.Sidecars.Remove(FreightKey(oldCrew.CrewId, entry.MissionIndex));
                 oldCrew.SavedMissions.Clear();
             }
             if (oldCrew.ActiveContracts != null && oldCrew.ActiveContracts.Count > 0)

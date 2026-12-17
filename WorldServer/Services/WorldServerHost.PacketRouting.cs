@@ -71,7 +71,7 @@ namespace SailwindCoop.WorldServer
                 return; // Refuse before the bubble leader can spawn/consume native cargo.
             }
 
-            if (CargoTradeActive && (type == MsgType.TradePurchase || type == MsgType.TradeSale))
+            if ((CargoTradeActive || _warehouseProfile != null) && (type == MsgType.TradePurchase || type == MsgType.TradeSale))
                 return; // Old packets carry post-mutation effects, never an authoritative intent.
 
             if (type == MsgType.CrestPrewarmVisual)
@@ -177,6 +177,8 @@ namespace SailwindCoop.WorldServer
                             if (action.Action == ItemAction.Inventory && action.InventorySlot == -1 &&
                                 item.Placement == ItemPlacementKind.PlayerBelt && item.HolderPlayerId == session.PlayerId)
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
+                            if (action.Action == ItemAction.Drop && item.MissionIndex >= 0)
+                                ObserveMissionRelease(session, dualBubble, item, action);
                         }
                     }
                     if (session.Routing.IsBubbleLeader)
@@ -277,6 +279,12 @@ namespace SailwindCoop.WorldServer
                         var accessReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         var request = Protocol.ReadBody(type, accessReader);
                         if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord sender)) return;
+                        if (request is MissionDeliverMsg witness && (witness.ReleaseActor != 0 || witness.ReleaseRevision != 0))
+                        {
+                            if (method == DeliveryMethod.ReliableOrdered)
+                                OnReleasedCargoWitness(session, reqBubble, witness);
+                            return;
+                        }
                         if (request is MissionDeliverMsg delivery && !delivery.PostalDropOff && !delivery.StagedCargo)
                         {
                             if (!Database.Items.TryGetValue((uint)delivery.InstanceId, out var cargo) ||
@@ -510,6 +518,8 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(MsgType.SpawnObject, spReader) is SpawnObjectMsg spMsg) ||
                                 !HandleBubbleLeaderSpawnObject(stateBubble, session, spMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
+                            if (spMsg.FreightId != Guid.Empty)
+                                payload = new ArraySegment<byte>(payload.Array, payload.Offset, payload.Count - 16);
                         }
                         else if (type == MsgType.DespawnObject)
                         {

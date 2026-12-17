@@ -33,6 +33,8 @@ namespace SailwindCoop.Sync
             new Dictionary<IslandMarketWarehouseArea, HashSet<Collider>>();
         private static readonly MethodInfo Enter = typeof(IslandMarketWarehouseArea).GetMethod("OnTriggerEnter",
             BindingFlags.Instance | BindingFlags.NonPublic);
+        private static readonly MethodInfo Exit = typeof(IslandMarketWarehouseArea).GetMethod("OnTriggerExit",
+            BindingFlags.Instance | BindingFlags.NonPublic);
         private static bool _refreshing;
 
         internal static void Clear()
@@ -174,6 +176,32 @@ namespace SailwindCoop.Sync
             }
             if (inside) goods.Add(collider);
             else goods.Remove(collider);
+        }
+
+        // Server checkout does not execute the vanilla SellGood teardown.
+        // Destroying a collider is not guaranteed to send OnTriggerExit; the
+        // native handler checks list membership before decrementing the count.
+        internal static void LeaveWarehouse(ShipItem item)
+        {
+            if (_refreshing || item == null || Exit == null || Areas.Count == 0) return;
+            _refreshing = true;
+            try
+            {
+                var good = item.GetComponent<Good>();
+                if (good == null) return;
+                foreach (var pair in Areas)
+                {
+                    if (pair.Key == null) continue;
+                    Collider target = null;
+                    foreach (var collider in pair.Value)
+                        if (collider != null && collider.GetComponent<Good>() == good) { target = collider; break; }
+                    if (target == null) continue;
+                    pair.Value.RemoveWhere(c => c == null || c.GetComponent<Good>() == good);
+                    Exit.Invoke(pair.Key, new object[] { target });
+                }
+            }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Ownership] Warehouse departure: " + ex.Message); }
+            finally { _refreshing = false; }
         }
 
         internal static void Refresh()

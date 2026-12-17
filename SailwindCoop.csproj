@@ -73,6 +73,7 @@
     <EmbeddedResource Include="WorldServer\Data\port-berths.json" LogicalName="SailwindCoop.WorldServer.Data.port-berths.json" />
     <EmbeddedResource Include="WorldServer\Data\vessels-catalog.json" LogicalName="SailwindCoop.WorldServer.Data.vessels-catalog.json" />
     <EmbeddedResource Include="WorldServer\Data\items-catalog.json" LogicalName="SailwindCoop.WorldServer.Data.items-catalog.json" />
+    <EmbeddedResource Include="WorldServer\Data\vanilla-shelves.csv" LogicalName="SailwindCoop.WorldServer.Data.vanilla-shelves.csv" />
   </ItemGroup>
 
   <ItemGroup Condition="'$(Edition)'=='Thunderstore'">

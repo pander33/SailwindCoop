@@ -13,7 +13,7 @@ namespace SailwindCoop.Sync
     /// requests to the host, which updates the journal and splits delivery proceeds among players in the world.
     /// Mission cargo replicates through item sync.
     /// </summary>
-    public sealed class MissionSync
+    public sealed partial class MissionSync
     {
         public static MissionSync Instance { get; private set; }
 
@@ -218,6 +218,7 @@ namespace SailwindCoop.Sync
             if (appliedAbsoluteRep)
                 ded.FlushCharacterState(force: true);
 
+            ApplyFreightProjection(msg);
             ApplyJournal(msg.Missions ?? Array.Empty<MissionEntry>());
             bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul);
             ItemOwnership.RefreshMissionBindings();
@@ -298,6 +299,8 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an accept to the host instead of running it locally. Returns true if forwarded.</summary>
         public bool RequestAccept(Mission mission)
         {
+            if (mission != null && SessionGateway.IsBubbleLeader(_net) && BoundFreightAvailable)
+                BeginFreight(mission);
             if (_suppressLocalPatch || !IsConnectedClient || mission == null) return false;
             SaveMissionData d;
             try { d = mission.PrepareSaveData(); }
@@ -399,8 +402,13 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an abandon (by shared journal slot). Returns true if forwarded.</summary>
         public bool RequestAbandon(int missionIndex)
         {
-            if (_suppressLocalPatch || !IsConnectedClient) return false;
-            if (missionIndex < 0 || missionIndex >= Slots) return false;
+            if (_suppressLocalPatch || missionIndex < 0 || missionIndex >= Slots) return false;
+            if (SessionGateway.IsDedicatedPlaying && _freightIds[missionIndex] != Guid.Empty)
+            {
+                RequestFreightCancel(missionIndex);
+                return true;
+            }
+            if (!IsConnectedClient) return false;
             if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader())
             {
                 _suppressLocalPatch = true;
@@ -478,6 +486,7 @@ namespace SailwindCoop.Sync
             try
             {
                 int idx = msg.MissionIndex;
+                if (SessionGateway.IsDedicatedPlaying && idx < Slots && _freightIds[idx] != Guid.Empty) return;
                 if (PlayerMissions.missions != null && idx >= 0 && idx < PlayerMissions.missions.Length && PlayerMissions.missions[idx] != null)
                 {
                     PlayerMissions.AbandonMission(idx);
@@ -590,6 +599,26 @@ namespace SailwindCoop.Sync
             NotificationUi.instance?.ShowNotification("Cargo delivery is syncing. Move the cargo out and try again.");
         }
 
+        // Foreign cargo has no native mission on this leader. Only the actual
+        // PortDude collider callback can attest arrival; do not invoke vanilla
+        // or use another crew's slot to infer a mission here.
+        internal bool WitnessReleasedCargo(Port port, ShipItem item)
+        {
+            if (!CrewPreparedDeliveryAvailable || !SessionGateway.IsBubbleLeader(_net) ||
+                Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsReleasedMissionDelivery != true ||
+                port == null || item == null || item.GetComponent<Good>() == null ||
+                PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>()) ||
+                ItemSync.Instance == null || !ItemSync.Instance.TryReleasedCargoWitness(item, port.portIndex, out var witness))
+                return false;
+            if (ItemOwnership.TryMissionSlot(witness.InstanceId, out _, out bool local))
+            {
+                if (local) return false; // existing own-journal path, including legacy public cargo
+            }
+            else if (!_crossCrewCargo.ContainsKey(witness.InstanceId)) return false;
+            SessionGateway.Send(_net, witness, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            return true;
+        }
+
         // Called only for a native PortDude collider entry on the bubble leader.
         // Match the native destination before intercepting: it owns the other
         // notifications (e.g. wrong port), but not a negotiated hand-in payout.
@@ -607,7 +636,11 @@ namespace SailwindCoop.Sync
                 if (!remoteHolder) ShowHandInSyncHint();
                 return true;
             }
-            if (ItemOwnership.IsExplicitPublicMissionCargo(id)) return false;
+            if (ItemOwnership.IsExplicitPublicMissionCargo(id))
+            {
+                int slot = good.GetMissionIndex();
+                return slot >= 0 && slot < Slots && _freightIds[slot] != Guid.Empty;
+            }
             float now = SafeRealtimeSinceStartup();
             if (id == _lastDeliverId && now - _lastDeliverAt < 1f) return true;
             _lastDeliverId = id;
@@ -956,6 +989,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            ClearFreight();
             _journalCrew = Guid.Empty;
             _serverBase = _localBase = Array.Empty<MissionEntry>();
             _lastSig = null;
@@ -1028,7 +1062,11 @@ namespace SailwindCoop.Sync
         internal void OnMissionRegisterGood(Mission mission, GameObject goodObj)
         {
             if (mission == null || goodObj == null || !SessionGateway.IsBubbleLeader(_net)) return;
-            if (!_crossCrewMissions.TryGetValue(mission, out CrossCrewCargoEntry entry)) return;
+            if (!_crossCrewMissions.TryGetValue(mission, out CrossCrewCargoEntry entry))
+            {
+                TrackFreight(mission, goodObj);
+                return;
+            }
             SaveablePrefab sp = goodObj.GetComponent<SaveablePrefab>();
             if (sp != null && sp.instanceId > 0)
                 _crossCrewCargo[sp.instanceId] = entry;
@@ -1094,7 +1132,8 @@ namespace SailwindCoop.Sync
             byte currencyRegion = 0,
             byte repRegion = 0,
             int repAmount = 0,
-            bool completed = false)
+            bool completed = false,
+            Guid freightId = default)
         {
             var coop = Runtime.CoopBehaviour.Instance;
             var ded = coop != null ? coop.Dedicated : null;
@@ -1123,6 +1162,7 @@ namespace SailwindCoop.Sync
             ded.Send(new CrewMissionRequestMsg
             {
                 SourceCrewId = _journalCrew,
+                FreightId = freightId,
                 BaseMissions = _serverBase,
                 Op = op,
                 Missions = outgoing,
@@ -1177,6 +1217,7 @@ namespace SailwindCoop.Sync
             bool receipt = TryPatchEconomy(harmony, "PrintReceipt", nameof(PostEconomyChanged));
             bool portDude = TryPatchPortDude(harmony);
             CreditMissionFenceReady = deliver && good && accept && portDude;
+            BoundFreightReady = CreditMissionFenceReady && registerGood && abandon;
             bool journalUi = TryPatchJournalUi(harmony);
             Plugin.Logger.LogInfo("[MissionPatches] Mission patch: DeliverGood=" + deliver + ", RegisterGood=" + registerGood +
                                   ", Accept=" + accept + ", Abandon=" + abandon + ", BuyGood=" + buyGood +
@@ -1187,6 +1228,8 @@ namespace SailwindCoop.Sync
                 (buyGood ? 1 : 0) + (sellGood ? 1 : 0) + (receipt ? 1 : 0) +
                 (portDude ? 1 : 0) + (journalUi ? 1 : 0), 9);
         }
+
+        internal static bool BoundFreightReady { get; private set; }
 
         internal static bool RefuseNativeCreditMission()
         {
@@ -1244,6 +1287,20 @@ namespace SailwindCoop.Sync
             var s = MissionSync.Instance;
             if (SessionGateway.AtomicCargoCredit && other != null && other.CompareTag("Good") &&
                 other.GetComponent<Good>()?.GetAssignedMission() != null && RefuseNativeCreditMission()) return false;
+            if (s != null && SessionGateway.IsDedicatedPlaying && !s.IsConnectedClient &&
+                other != null && other.CompareTag("Good"))
+            {
+                try
+                {
+                    if (s.WitnessReleasedCargo(_fPortDudePort?.GetValue(__instance) as Port, other.GetComponent<ShipItem>()))
+                        return false;
+                }
+                catch (Exception e)
+                {
+                    Plugin.Logger.LogWarning("[MissionPatches] Released cargo: " + e.Message);
+                    return false;
+                }
+            }
             if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
             if (s == null) return true;
             if (!s.IsConnectedClient)
@@ -1364,7 +1421,7 @@ namespace SailwindCoop.Sync
         private static bool PreAbandonMission(int missionIndex)
         {
             try { var s = MissionSync.Instance; if (s != null && s.RequestAbandon(missionIndex)) return false; }
-            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PreAbandonMission: " + e.Message); }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PreAbandonMission: " + e.Message); if (SessionGateway.IsDedicatedPlaying) return false; }
             return true;
         }
 

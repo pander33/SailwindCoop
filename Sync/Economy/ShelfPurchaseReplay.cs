@@ -84,6 +84,8 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (entry.PrefabIndex != prefabIndex) continue;
+                if (SessionGateway.SupportsShelfReservations && prefabIndex < 390 &&
+                    !NativeShelfGeometry.Same(entry.Pos, pos)) continue;
                 float distance = (entry.Pos - pos).sqrMagnitude;
                 if (!(distance < bestDistance)) continue;
                 best = i;

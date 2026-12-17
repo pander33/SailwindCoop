@@ -9,6 +9,7 @@ namespace SailwindCoop.WorldServer
     public sealed partial class WorldServerHost
     {
         private CargoTradeCatalog _cargoTradeCatalog;
+        private CargoTradeCatalog _warehouseProfile;
         internal bool CargoTradeActive => _cargoTradeCatalog != null;
         internal bool HasCanonicalCargoCredit => _cargoTradeCatalog?.Credit != null;
 
@@ -67,13 +68,14 @@ namespace SailwindCoop.WorldServer
                             Code = CargoTxCode.Rejected, Detail = "Standalone repayment was not negotiated." });
                         return;
                     }
-                    SendCargoReply(sender, Economy.QuoteCargo(IsPaused ? null : _cargoTradeCatalog,
-                        sender.PlayerId, sender.Routing.RealPos, request, context.WallNowMs));
+                    SendCargoReply(sender, Economy.QuoteCargo(IsPaused ? null : (_cargoTradeCatalog ?? _warehouseProfile),
+                        sender.PlayerId, sender.Routing.RealPos, request, context.WallNowMs, ModCompat));
                     return;
                 case CargoTradeCommitMsg commit:
                 {
-                    var receipt = Economy.CommitCargo(IsPaused ? null : _cargoTradeCatalog, sender.PlayerId,
-                        sender.Routing.RealPos, commit, context.WallNowMs, out bool applied, out int portId, out var portPosition);
+                    var receipt = Economy.CommitCargo(IsPaused ? null : (_cargoTradeCatalog ?? _warehouseProfile), sender.PlayerId,
+                        sender.Routing.RealPos, commit, context.WallNowMs, out bool applied, out int portId, out var portPosition,
+                        ModCompat, BroadcastWarehouseStock);
                     if (applied)
                     {
                         BroadcastWalletStateToCrew(sender.PlayerId);
@@ -104,6 +106,13 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
             }
+        }
+
+        private void BroadcastWarehouseStock(EconomyStateMsg state)
+        {
+            foreach (var peer in _sessionsByNetId.Values)
+                if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
+                    _transport.SendToPeer(peer.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, state);
         }
 
         private void SendCargoReply(WorldClientSession session, INetMessage reply)

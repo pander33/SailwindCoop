@@ -129,6 +129,7 @@ namespace SailwindCoop.Net
         StampedNpcBoats = 1u << 15,
         CargoStorageAge = 1u << 16,
         AuthoritativeCargoCarrierFees = 1u << 17,
+        VanillaShelfReservations = 1u << 30,
         EoMarketSettings = 1u << 18,
         VanillaExchange = 1u << 21,
         DeckHandoverFence = 1u << 19,
@@ -138,6 +139,9 @@ namespace SailwindCoop.Net
         CrewPreparedMissionDelivery = 1u << 24,
         PreparedMissionReputationFence = 1u << 25,
         VanillaWarehouseStockFence = 1u << 26,
+        ReleasedMissionDelivery = 1u << 27,
+        BoundMissionCargo = 1u << 28,
+        VanillaWarehouseCheckout = 1u << 29,
     }
 
     [Flags]
@@ -146,6 +150,7 @@ namespace SailwindCoop.Net
         None = 0,
         CargoStorageAge = 1u << 0,
         AuthoritativeCargoCarrierFees = 1u << 1,
+        VanillaShelfReservations = 1u << 13,
         EoMarketSettings = 1u << 2,
         DeckHandoverFence = 1u << 3,
         VanillaExchange = 1u << 6,
@@ -154,6 +159,9 @@ namespace SailwindCoop.Net
         PreparedMissionDelivery = 1u << 7,
         CrewPreparedMissionDelivery = 1u << 8,
         PreparedMissionReputationFence = 1u << 9,
+        ReleasedMissionDelivery = 1u << 10,
+        BoundMissionCargo = 1u << 11,
+        VanillaWarehouseCheckout = 1u << 12,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -2385,6 +2393,8 @@ namespace SailwindCoop.Net
         public int RepAmount;
         public bool MissionCompleted;
 
+        public Guid FreightId;
+
         public MsgType Type => MsgType.CrewMissionRequest;
 
         public void Serialize(NetDataWriter w)
@@ -2408,6 +2418,7 @@ namespace SailwindCoop.Net
             w.Put(RepRegion);
             w.Put(RepAmount);
             w.Put(MissionCompleted);
+            if (FreightId != Guid.Empty) BubbleWire.PutGuid(w, FreightId);
         }
 
         public void Deserialize(NetDataReader r)
@@ -2432,6 +2443,9 @@ namespace SailwindCoop.Net
             RepRegion = r.GetByte();
             RepAmount = r.GetInt();
             MissionCompleted = r.GetBool();
+            FreightId = Guid.Empty;
+            if (r.AvailableBytes != 0 && (r.AvailableBytes != 16 || (FreightId = BubbleWire.ReadGuid(r)) == Guid.Empty))
+                throw new InvalidDataException("Invalid freight identity.");
         }
 
         internal static void WriteMissionEntry(NetDataWriter w, MissionEntry m)
@@ -2498,6 +2512,8 @@ namespace SailwindCoop.Net
         public ulong ReputationGeneration;
         public int[] AbsoluteReputation;
 
+        public Guid[] FreightIds;
+
         public MsgType Type => MsgType.CrewMissionState;
 
         public void Serialize(NetDataWriter w)
@@ -2516,6 +2532,11 @@ namespace SailwindCoop.Net
             w.Put(RepRegion);
             w.Put(RepAmount);
             w.Put(MissionCompleted);
+            if (FreightIds != null)
+            {
+                if (FreightIds.Length != MaxMissions) throw new InvalidDataException("Invalid freight identities.");
+                foreach (var id in FreightIds) BubbleWire.PutGuid(w, id);
+            }
             if (ReputationGeneration != 0)
             {
                 if (AbsoluteReputation == null || AbsoluteReputation.Length != NativeReputationRegions)
@@ -2543,6 +2564,12 @@ namespace SailwindCoop.Net
             MissionCompleted = r.GetBool();
             ReputationGeneration = 0;
             AbsoluteReputation = null;
+            FreightIds = null;
+            if (r.AvailableBytes >= MaxMissions * 16)
+            {
+                FreightIds = new Guid[MaxMissions];
+                for (int i = 0; i < MaxMissions; i++) FreightIds[i] = BubbleWire.ReadGuid(r);
+            }
             if (r.AvailableBytes == 0) return;
             if (r.AvailableBytes != sizeof(ulong) + NativeReputationRegions * sizeof(int))
                 throw new InvalidDataException("Invalid prepared mission reputation profile size.");

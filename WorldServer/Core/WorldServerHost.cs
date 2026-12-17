@@ -353,6 +353,12 @@ namespace SailwindCoop.WorldServer
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),
                 };
+                if (!offlineMaintenanceMode && Config.VanillaWarehouseCheckout)
+                {
+                    if (!ModCompat.SupportsVanillaWarehouseStockFence)
+                        throw new InvalidDataException("VanillaWarehouseCheckout requires a vanilla market without Economy Overhaul.");
+                    _warehouseProfile = VanillaWarehouse102.Create();
+                }
                 if (Config.OwnerBoundFinancedCargo) Economy.CollateralLocked = ModCompat.IsLoanLocked;
                 else if (_cargoTradeCatalog?.Credit != null) Economy.CollateralLocked = Economy.IsCargoCreditCollateral;
                 if (!offlineMaintenanceMode && Config.AddSignalFlaresConsumablesToWorld && ModCompat.ApplySignalFlaresConsumablesMigration())

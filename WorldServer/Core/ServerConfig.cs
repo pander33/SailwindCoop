@@ -510,7 +510,11 @@ namespace SailwindCoop.WorldServer
         /// <summary>Startup-only opt-in for adding the exact Signal Flares consumables catalog to a pinned world.</summary>
         public bool AddSignalFlaresConsumablesToWorld;
         public bool AuthoritativeCargoTrade;
+        // Opt-in checkout against the elected vanilla writer, never the static pilot ledger.
+        public bool VanillaWarehouseCheckout;
         public bool AuthoritativeCargoCarrierFees;
+        // Opt-in physical shelf contention guard, not an authoritative economic settlement.
+        public bool VanillaShelfReservations;
         public bool AllowCargoMarketReseed;
         public bool OwnerBoundFinancedCargo;
 
@@ -518,6 +522,8 @@ namespace SailwindCoop.WorldServer
 
         internal void ValidateCargoTradeModes()
         {
+            if (VanillaWarehouseCheckout && (AuthoritativeCargoTrade || OwnerBoundFinancedCargo || AuthoritativeCargoCarrierFees))
+                throw new InvalidDataException("VanillaWarehouseCheckout cannot use a second cargo provider or financing.");
             if (OwnerBoundFinancedCargo && AuthoritativeCargoTrade)
                 throw new InvalidDataException(IncompatibleCargoModes);
         }
@@ -638,8 +644,10 @@ namespace SailwindCoop.WorldServer
             if (RequiredModGuids != null && RequiredModGuids.Count > 0) dict["RequiredModGuids"] = RequiredModGuids;
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
+            if (VanillaWarehouseCheckout) dict["VanillaWarehouseCheckout"] = true;
             if (AuthoritativeCargoTrade) dict["AuthoritativeCargoTrade"] = true;
             if (AuthoritativeCargoCarrierFees) dict["AuthoritativeCargoCarrierFees"] = true;
+            if (VanillaShelfReservations) dict["VanillaShelfReservations"] = true;
             if (OwnerBoundFinancedCargo) dict["OwnerBoundFinancedCargo"] = true;
             if (AllowCargoMarketReseed) dict["AllowCargoMarketReseed"] = true;
 #if !THUNDERSTORE
@@ -756,8 +764,10 @@ namespace SailwindCoop.WorldServer
             cfg.RequiredModGuids = SimpleJson.GetStringList(map, "RequiredModGuids");
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
+            cfg.VanillaWarehouseCheckout = SimpleJson.GetBool(map, "VanillaWarehouseCheckout", false);
             cfg.AuthoritativeCargoTrade = SimpleJson.GetBool(map, "AuthoritativeCargoTrade", false);
             cfg.AuthoritativeCargoCarrierFees = SimpleJson.GetBool(map, "AuthoritativeCargoCarrierFees", false);
+            cfg.VanillaShelfReservations = SimpleJson.GetBool(map, "VanillaShelfReservations", false);
             cfg.OwnerBoundFinancedCargo = SimpleJson.GetBool(map, "OwnerBoundFinancedCargo", false);
             cfg.AllowCargoMarketReseed = SimpleJson.GetBool(map, "AllowCargoMarketReseed", false);
 #if !THUNDERSTORE

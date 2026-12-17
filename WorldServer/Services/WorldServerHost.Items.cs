@@ -402,6 +402,12 @@ namespace SailwindCoop.WorldServer
                 (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (existing?.TombstoneReason == "MissionAbandon") return false;
+            bool freight = sp.FreightId != Guid.Empty;
+            if (freight && (operatorDebugOnly || !leaderSess.SupportsBoundMissionCargo || existing != null ||
+                sp.IsSnapshot || sp.IsBaselineItem || sp.StarterItem || sp.AuthorRequester != 0 || sp.CrateId != 0 ||
+                sp.InventorySlot >= 0 || sp.CargoPort >= 0 || sp.MissionIndex < 0 || sp.MissionIndex >= 5 ||
+                IsManagedConsumablePrefab(leaderSess, sp.PrefabIndex))) return false;
             if (BlocksLegacyManagedCarrier(existing, sp.CargoPort)) return false;
             if (EoCargoCondition.Tagged(sp.Extras) && (operatorDebugOnly ||
                 !AcceptCondition(leaderSess.ModFeatures, sp.PrefabIndex, sp.Extras, existing, sp.Revision))) return false;
@@ -535,7 +541,11 @@ namespace SailwindCoop.WorldServer
                  rec.Placement == ItemPlacementKind.Container))
                 RememberWithdrawalSupport(rec, holderSess, !isNew && previousCarrier < 0);
 
-            if (isNew)
+            if (freight)
+            {
+                Economy.AssignPurchase(rec, leaderSess.PlayerId, true);
+            }
+            else if (isNew)
             {
                 Database.Items[iid] = rec;
                 if (sp.StarterItem && boundVessel != null && boundVessel.OriginalOwnerPlayerId != Guid.Empty)
@@ -608,6 +618,15 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < 5 && i < sp.Extras.Length; i++)
                     rec.ExtraValues[i] = sp.Extras[i];
             }
+            if (freight)
+            {
+                if (!Database.Players.TryGetValue(leaderSess.PlayerId, out var author) ||
+                    !leaderSess.SpawningFreight[sp.MissionIndex].Matches(leaderSess, sp.FreightId) ||
+                    !Economy.RegisterFreight(author, rec, sp.FreightId, wallNowMs, out bool complete)) return false;
+                if (complete) leaderSess.SpawningFreight[sp.MissionIndex] = default;
+                rec = Database.Items[iid];
+                PublishOwnership(rec);
+            }
             SaveItemDetails(rec, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
 
@@ -664,7 +683,8 @@ namespace SailwindCoop.WorldServer
             if (IsManagedCarrierItem(dso.InstanceId)) return false;
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
             {
-                if (!IsItemInBubbleScope(rec, stateBubble))
+                if (!IsItemInBubbleScope(rec, stateBubble) || Economy.IsBoundFreightItem(rec) ||
+                    rec.TombstoneReason == "MissionAbandon")
                     return false;
                 if (rec.Placement == ItemPlacementKind.PlayerBelt)
                     return false; // Belt identity belongs to the durable holder, not the current leader's scene.
@@ -776,6 +796,7 @@ namespace SailwindCoop.WorldServer
 
             int previousCarrier = CargoCarrierIndex(rec);
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
+            Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             if (st.InventorySlot >= 0)
             {
                 Guid beltHolderId = holderSess?.PlayerId ?? rec.HolderPlayerId;
@@ -894,6 +915,8 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedRot = st.Rot;
             }
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
+            if (rec.MissionIndex >= 0 && _missionReleases.Count != 0)
+                ConfirmMissionRelease(stateBubble, leaderSess, rec, st, previousHand);
             if (loosePose && (!sameLooseStream || sample > rec.LastLoosePose.SampleTick))
                 rec.LastLoosePose = new ItemRecord.LoosePoseClock { BubbleId = stateBubble.BubbleId,
                     Epoch = stateBubble.BubbleEpoch, Leader = leaderSess.NetId, Revision = revision, SampleTick = sample,
@@ -1071,7 +1094,8 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < _recentShopTaken.Count; i++)
             {
                 RecentShopTakenEntry existing = _recentShopTaken[i];
-                if (existing.PrefabIndex == msg.PrefabIndex && (existing.Pos - msg.Pos).sqrMagnitude < 0.01f)
+                if (existing.PrefabIndex == msg.PrefabIndex && (Config.VanillaShelfReservations
+                    ? NativeShelfGeometry.Same(existing.Pos, msg.Pos) : (existing.Pos - msg.Pos).sqrMagnitude < 0.01f))
                 {
                     if (!preserveDeadline)
                     {

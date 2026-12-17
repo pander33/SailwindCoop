@@ -1079,6 +1079,8 @@ namespace SailwindCoop.WorldServer
             var crew = _db.Crews[delivery.Crew];
             crew.SavedMissions.Clear();
             crew.SavedMissions.AddRange(delivery.Journal);
+            if (!crew.SavedMissions.Exists(x => x.MissionIndex == delivery.Before.MissionIndex))
+                _db.Sidecars.Remove(FreightKey(crew.CrewId, delivery.Before.MissionIndex));
             if (!_db.Items.TryGetValue(delivery.Item, out var item))
             {
                 item = new ItemRecord { ItemId = delivery.Item, PrefabIndex = delivery.Before.GoodPrefabIndex,
@@ -1273,7 +1275,7 @@ namespace SailwindCoop.WorldServer
                             }
                         }
                     }
-                    TransferCrewMissionsOnDisband(oldCrew, global);
+                    TransferCrewMissionsOnDisband(oldCrew, global, playerId);
                     _db.Crews.Remove(oldCrew.CrewId);
                 }
                 MigrateOwnedHousesOnMembershipChange(oldCrew.CrewId, global.CrewId, playerId, transferAllFromCrew: true, assignBuyerWhenAllTransferred: false);

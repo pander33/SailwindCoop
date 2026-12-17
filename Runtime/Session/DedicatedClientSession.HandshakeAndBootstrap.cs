@@ -428,6 +428,13 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0 &&
+                    AuthoritativeCargoTradePatches.CanUseVanillaCheckout())
+                    coreFeatures |= HelloExtClientFeatures.VanillaWarehouseCheckout;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.VanillaShelfReservations) != 0 &&
+                    Application.version == "1.0.2" && ShopPatches.ShelfGuardReady && ShelfFieldsReady &&
+                    !EconomyOverhaulCompat.Present && !BetterTradeBookCompat.Present)
+                    coreFeatures |= HelloExtClientFeatures.VanillaShelfReservations;
                 if (MarketPatches.ExchangeReady && !EconomyOverhaulCompat.Present &&
                     (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0)
                     coreFeatures |= HelloExtClientFeatures.VanillaExchange;
@@ -436,7 +443,11 @@ namespace SailwindCoop.Runtime
                     coreFeatures |= HelloExtClientFeatures.PreparedMissionDelivery;
                     if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0 &&
                         string.Equals(Application.version, "1.0.2", StringComparison.Ordinal))
+                    {
                         coreFeatures |= HelloExtClientFeatures.CrewPreparedMissionDelivery;
+                        if ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0)
+                            coreFeatures |= HelloExtClientFeatures.ReleasedMissionDelivery;
+                    }
                 }
                 if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0)
@@ -448,6 +459,10 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0 &&
                     string.Equals(Application.version, "1.0.2", StringComparison.Ordinal))
                     coreFeatures |= HelloExtClientFeatures.PreparedMissionReputationFence;
+                if (MissionPatches.BoundFreightReady && (coreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0 &&
+                    (coreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0 &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0)
+                    coreFeatures |= HelloExtClientFeatures.BoundMissionCargo;
                 string marketSettings = "";
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.EoMarketSettings) != 0 &&
                     EconomyOverhaulCompat.TryBindMarketSettings(out marketSettings))
@@ -512,9 +527,14 @@ namespace SailwindCoop.Runtime
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
             SupportsCrewPreparedMissionDelivery = (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
+            SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;
+            SupportsBoundMissionCargo = (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
             SupportsPreparedMissionReputationFence = (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
+            SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;
             SupportsVanillaWarehouseStockFence = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseStockFence) != 0;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
+            SupportsShelfReservations = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaShelfReservations) != 0;
             SupportsDeckHandoverFence = (ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0;
             _characterOnDisconnect = (ack.ServerFlags & (uint)HelloExtServerFlags.CharacterOnDisconnect) != 0;
             SupportsBubbleModProducers = (ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0;
@@ -728,6 +748,11 @@ namespace SailwindCoop.Runtime
                     Stop("catch-up-overflow", failed: true);
                     OnDisconnected?.Invoke(LastError);
                 }
+                return;
+            }
+            if (msg is ShopResultMsg result)
+            {
+                if (SupportsShelfReservations && ReferenceEquals(peer, _serverPeer)) ReceiveShelfGrant(result);
                 return;
             }
             if (_authority.HasBubbleAssignment && !IsAcceptedBubblePeerMessage(msg))

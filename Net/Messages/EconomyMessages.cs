@@ -6,6 +6,11 @@ namespace SailwindCoop.Net
     /// <summary>Which shop transaction a <see cref="ShopRequestMsg"/> asks the host to perform.</summary>
     public enum ShopKind : byte
     {
+        // Dedicated opt-in only. KeeperIndex is the surveyed slot ordinal, InstanceId the
+        // increasing per-session request number. Never a spawn, price or wallet instruction.
+        ReserveShelf = 2,
+        ReleaseShelf = 3,
+        ConfirmShelf = 4,
         Buy = 0,   // client buys an unsold shop item (host gold pays; item handed to the client)
         Sell = 1,  // client sells a held item (host gold credited; item destroyed)
     }
@@ -33,6 +38,9 @@ namespace SailwindCoop.Net
         public int PrefabIndex;    // Buy: which good to match in the keeper's stock
         public Vector3 RealPos;    // Buy: real-space position to disambiguate identical-prefab stock
 
+        public uint ShelfBubble, ShelfEpoch, ShelfLeader;
+        internal bool IsShelf => Kind == ShopKind.ReserveShelf || Kind == ShopKind.ReleaseShelf || Kind == ShopKind.ConfirmShelf;
+
         public MsgType Type => MsgType.ShopRequest;
 
         public void Serialize(NetDataWriter w)
@@ -42,6 +50,7 @@ namespace SailwindCoop.Net
             w.Put(InstanceId);
             w.Put(PrefabIndex);
             w.PutVector3(RealPos);
+            if (IsShelf) { w.Put(ShelfBubble); w.Put(ShelfEpoch); w.Put(ShelfLeader); }
         }
 
         public void Deserialize(NetDataReader r)
@@ -51,6 +60,7 @@ namespace SailwindCoop.Net
             InstanceId = r.GetInt();
             PrefabIndex = r.GetInt();
             RealPos = r.GetVector3();
+            if (IsShelf) { ShelfBubble = r.GetUInt(); ShelfEpoch = r.GetUInt(); ShelfLeader = r.GetUInt(); }
         }
     }
 
@@ -464,11 +474,25 @@ namespace SailwindCoop.Net
         public uint RequestId;
         public bool StagedCargo;
         public bool PrepareOnly;
+        // Leader-only native trigger witness. RequestId identifies the original Drop,
+        // never a hand-in token. The optional tail is negotiated on Dedicated only.
+        public uint ReleaseActor, ReleaseRevision;
 
         public MsgType Type => MsgType.MissionDeliver;
 
-        public void Serialize(NetDataWriter w) { w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); w.Put(StagedCargo); if (PrepareOnly) w.Put(true); }
-        public void Deserialize(NetDataReader r) { InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool(); RequestId = r.GetUInt(); StagedCargo = r.GetBool(); PrepareOnly = r.AvailableBytes > 0 && r.GetBool(); }
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(InstanceId); w.Put(PrefabIndex); w.Put(PortIndex); w.Put(PostalDropOff); w.Put(RequestId); w.Put(StagedCargo);
+            if (PrepareOnly || ReleaseActor != 0) w.Put(PrepareOnly);
+            if (ReleaseActor != 0) { w.Put(ReleaseActor); w.Put(ReleaseRevision); }
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            InstanceId = r.GetInt(); PrefabIndex = r.GetInt(); PortIndex = r.GetInt(); PostalDropOff = r.GetBool();
+            RequestId = r.GetUInt(); StagedCargo = r.GetBool(); PrepareOnly = r.AvailableBytes > 0 && r.GetBool();
+            ReleaseActor = ReleaseRevision = 0;
+            if (r.AvailableBytes > 0) { ReleaseActor = r.GetUInt(); ReleaseRevision = r.GetUInt(); }
+        }
     }
 
     /// <summary>Host -> client: notification text for that delivery.</summary>

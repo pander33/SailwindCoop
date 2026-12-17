@@ -147,7 +147,7 @@ namespace SailwindCoop.Sync {
  public static class SessionGateway {
   public static bool IsDedicatedActive=>IsDedicatedPlaying;
   public static bool IsGameplayConnected(CoopNet net)=>IsConnected(net)||IsDedicatedPlaying;
-  public static bool SupportsTradeBookQuotes, SupportsVanillaWarehouseStockFence, IsDedicatedPlaying, AtomicCargoCredit;
+  public static bool SupportsShelfReservations, SupportsTradeBookQuotes, SupportsVanillaWarehouseStockFence, IsDedicatedPlaying, AtomicCargoCredit;
   public static bool DedicatedEconomyAuthority;
   public static bool IsDedicatedCatchingUp => false;
   public static bool IsConnected(CoopNet net) => net != null && net.State == LinkState.Connected;
@@ -862,6 +862,14 @@ public static class CompatChecks {
  Check(shopClient.BeforeShelfUpdate(spawner),"delayed ordinary Dedicated replay never extends an active cooldown");
  shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
  Check(!shopClient.BeforeShelfUpdate(spawner),"a subsequent Dedicated sale after expiry starts a new cooldown");
+ SessionGateway.SupportsShelfReservations=true;
+ shopClient.Clear();
+ var stacked=new Vector3{x=shelfPos.x,y=shelfPos.y+0.021f,z=shelfPos.z};
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=stacked,RemainingMs=30000},null);
+ Check(shopClient.BeforeShelfUpdate(spawner),"a reserved shelf never removes the same prefab 2.1 cm below");
+ shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=3,Pos=shelfPos,RemainingMs=30000},null);
+ Check(!shopClient.BeforeShelfUpdate(spawner),"reserved shelf replay still holds the exact native spawner");
+ SessionGateway.SupportsShelfReservations=false;
  spawner.itemPrefab.Save.prefabIndex=310;
  Time.realtimeSinceStartup=200;
  shopClient.OnShopTaken(new ShopTakenMsg{PrefabIndex=310,Pos=shelfPos,RemainingMs=30000},null);
@@ -981,7 +989,7 @@ public static class CompatChecks {
  }
 }
 '@
-$sources = @('Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/ClassicEconomyReputation.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs') | ForEach-Object {
+$sources = @('Net/Messages/DedicatedFxGrant.cs', 'Net/Messages/DedicatedDemand.cs', 'Sync/Economy/MarketQuoteBuilder.cs', 'Sync/Economy/ClassicEconomyReputation.cs', 'Sync/Economy/MarketSync.cs', 'Sync/Economy/FinancedCargoSync.cs', 'Sync/Economy/OfficeStateSync.cs', 'Sync/Economy/ShelfPurchaseReplay.cs','Net/Messages/NativeShelfGeometry.cs') | ForEach-Object {
     [regex]::Replace((Get-Content (Join-Path $repo $_) -Raw), '(?m)^using [^\r\n]+;\r?\n', '')
 }
 # Execute the actual finance entry guards, without loading native Unity objects.

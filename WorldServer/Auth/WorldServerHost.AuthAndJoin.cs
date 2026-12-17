@@ -239,6 +239,7 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
             if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
+            if (_warehouseProfile != null) flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
             if (CargoCarrierFeesActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
             if (_cargoTradeCatalog?.PriceGrid != null) flags |= (uint)HelloExtServerFlags.CargoPriceGrid;
@@ -250,9 +251,12 @@ namespace SailwindCoop.WorldServer
 
             if (hello.RequestedMode == 0)
             {
+                if (Config.VanillaShelfReservations) flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
                 flags |= (uint)HelloExtServerFlags.CargoStorageAge;
+                flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
                 flags |= (uint)HelloExtServerFlags.BubbleModProducers;
                 flags |= (uint)(HelloExtServerFlags.VanillaExchange | HelloExtServerFlags.CrewPreparedMissionDelivery |
+                    HelloExtServerFlags.ReleasedMissionDelivery |
                     HelloExtServerFlags.PreparedMissionReputationFence);
                 if (!string.IsNullOrEmpty(hello.WorldId) &&
                     !string.IsNullOrEmpty(Config.WorldId) &&
@@ -615,6 +619,25 @@ namespace SailwindCoop.WorldServer
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
 
+            if (_warehouseProfile != null)
+            {
+                bool incompatible = (hello.CoreFeatures & HelloExtClientFeatures.VanillaWarehouseCheckout) == 0 ||
+                    hello.GameBuild != _warehouseProfile.GameVersion;
+                foreach (var cap in hello.Capabilities ?? Array.Empty<ModCapabilityEntry>())
+                    if (cap != null && !string.IsNullOrWhiteSpace(cap.Guid) &&
+                        (ModCapabilityMap.ClampClientFlags(cap.Guid, cap.FeatureFlags) &
+                            (ModFeatures.SharedMarkets | ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.VirtualCrewTrade)) != 0)
+                        incompatible = true;
+                if (incompatible)
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This server requires vanilla warehouse checkout. Update SailwindCoop, use Sailwind 1.0.2 and disable economy mods, trade book mods and Virtual Crew.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
+            }
+
             if (CargoTradeActive)
             {
                 if ((hello.RequestedMode & HelloExtMsg.ModeFlagCargoTrade) == 0 ||
@@ -651,6 +674,19 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 flags |= (uint)HelloExtServerFlags.WorldContent;
+            }
+
+            if (Config.VanillaShelfReservations)
+            {
+                if (!CanReserveNativeShelves(hello))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This server requires vanilla Sailwind 1.0.2 with physical shelf reservations.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                session.SupportsShelfReservations = true;
+                flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
             }
 
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(
@@ -810,9 +846,16 @@ namespace SailwindCoop.WorldServer
             session.SupportsCrewPreparedMissionDelivery = session.SupportsPreparedMissionDelivery && session.SurveyedMissionScene102 &&
                 (hello.CoreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0;
             if (session.SupportsCrewPreparedMissionDelivery) flags |= (uint)HelloExtServerFlags.CrewPreparedMissionDelivery;
+            session.SupportsReleasedMissionDelivery = session.SupportsCrewPreparedMissionDelivery &&
+                (hello.CoreFeatures & HelloExtClientFeatures.ReleasedMissionDelivery) != 0;
+            if (session.SupportsReleasedMissionDelivery) flags |= (uint)HelloExtServerFlags.ReleasedMissionDelivery;
             session.SupportsPreparedMissionReputationFence = session.SurveyedMissionScene102 &&
                 (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0;
             if (session.SupportsPreparedMissionReputationFence) flags |= (uint)HelloExtServerFlags.PreparedMissionReputationFence;
+            session.SupportsBoundMissionCargo = session.SupportsPreparedMissionReputationFence && session.SupportsCrewPreparedMissionDelivery &&
+                !HasCanonicalCargoCredit && (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework | ModFeatures.BetterPorts | ModFeatures.PostalExpansion)) == 0 &&
+                (hello.CoreFeatures & HelloExtClientFeatures.BoundMissionCargo) != 0;
+            if (session.SupportsBoundMissionCargo) flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
             session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;

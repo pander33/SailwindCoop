@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         public string Digest;
         public string GameBuild;
         public string GameVersion;
+        internal bool LiveWarehouse;
         public double[] Rates;
         internal CargoPriceGridProvider PriceGrid;
         internal CargoCreditSchedule Credit;
@@ -38,6 +39,18 @@ namespace SailwindCoop.WorldServer
             public Vector3 Anchor, Warehouse, Spawn, TriggerCenter, TriggerHalfSize;
             public Quaternion Rotation;
             public float Rate, PriceCap, Positive, Negative;
+            internal bool AllowsConversion;
+            private bool _converted;
+
+            // Never mutate the shared profile or infer a price from a client display.
+            internal Port ForPayment(byte currency, float rate)
+            {
+                var priced = (Port)MemberwiseClone();
+                priced.Currency = currency;
+                priced.Rate = rate;
+                priced._converted = Currency != currency;
+                return priced;
+            }
             public readonly Dictionary<int, Good> Goods = new Dictionary<int, Good>();
             public readonly Dictionary<int, Good> ByPrefab = new Dictionary<int, Good>();
             public bool TryGoodForPrefab(int prefab, out Good value) => ByPrefab.TryGetValue(prefab, out value);
@@ -70,7 +83,9 @@ namespace SailwindCoop.WorldServer
                 float unitPrice = (float)Math.Round(adjusted, MidpointRounding.ToEven);
                 float localized = unitPrice * Rate;
                 if (!IsFinite(localized) || localized < 0f || localized > 100_000_000f) return false;
-                price = (int)Math.Round(localized, MidpointRounding.ToEven);
+                price = !_converted ? (int)Math.Round(localized, MidpointRounding.ToEven) :
+                    buy ? (int)Math.Ceiling(localized * (1f + VanillaExchange.Fee)) :
+                    (int)Math.Floor(localized * (1f - VanillaExchange.Fee));
                 return true;
             }
         }
@@ -136,6 +151,7 @@ namespace SailwindCoop.WorldServer
                 float norm = rotation.x * rotation.x + rotation.y * rotation.y + rotation.z * rotation.z + rotation.w * rotation.w;
                 if (Math.Abs(norm - 1f) > 0.02f) throw new InvalidDataException("Invalid cargo market rotation.");
                 var port = new Port { Id = id, Currency = (byte)currency, Anchor = anchor,
+                    AllowsConversion = SimpleJson.GetBool(row, "AllowsConversion", false),
                     ReferenceReputation = SimpleJson.GetInt(row, "ReferenceReputation", -1),
                     Warehouse = warehouse, Spawn = spawn, Rotation = WorldPortCatalog.NormalizeOrIdentity(rotation),
                     TriggerCenter = trigger, TriggerHalfSize = halfSize,

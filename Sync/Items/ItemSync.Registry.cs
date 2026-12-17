@@ -67,6 +67,7 @@ namespace SailwindCoop.Sync
                 InventorySlot = state.InventorySlot,
                 IsSnapshot = snapshot,
                 MissionIndex = MissionIndexOf(e.Item),
+                FreightId = !snapshot && peer == null ? MissionSync.Instance?.FreightFor(e.Item) ?? Guid.Empty : Guid.Empty,
             };
             if (peer == null) SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             else SessionGateway.Send(_net, peer, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
@@ -376,6 +377,8 @@ namespace SailwindCoop.Sync
 
                 return;
             }
+            if (isDirectDedicatedDespawn && Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsVanillaWarehouseCheckout == true)
+                ItemOwnership.LeaveWarehouse(e.Item);
             DestroyClientEntry(e, msg.InstanceId);
         }
 
@@ -891,6 +894,7 @@ namespace SailwindCoop.Sync
                 e.PrefabIndex = prefabIndex;
                 if (e.Item != item)
                 {
+                    e.ReleasedCargoRevision = 0;
                     e.FuelResolved = false;
                     e.ComponentsResolved = false;
                     e.Saveable = null;
@@ -997,6 +1001,20 @@ namespace SailwindCoop.Sync
             if (remoteHolder) return false;
             id = entry.InstanceId;
             prefab = entry.PrefabIndex;
+            return true;
+        }
+
+        internal bool TryReleasedCargoWitness(ShipItem item, int port, out MissionDeliverMsg witness)
+        {
+            witness = null;
+            if (item == null || !SessionGateway.IsDedicatedPlaying || !SessionGateway.IsBubbleLeader(_net) ||
+                !_byItem.TryGetValue(item, out var e) || e.Item != item || e.HolderNetId != 0 ||
+                e.InventorySlot >= 0 || e.AckRequester == 0 || e.AckRequest == 0 ||
+                e.ReleasedCargoRevision == 0 || e.ReleasedCargoRevision != e.Revision ||
+                Time.realtimeSinceStartup >= e.ReleasedCargoUntil || !IsCurrentItemEntry(e) || DeckAuthorityHeld(e) ||
+                LocalHand(item) || item.nailed || IsProxyAttached(item)) return false;
+            witness = new MissionDeliverMsg { InstanceId = e.InstanceId, PrefabIndex = e.PrefabIndex, PortIndex = port,
+                ReleaseActor = e.AckRequester, RequestId = e.AckRequest, ReleaseRevision = e.Revision };
             return true;
         }
 

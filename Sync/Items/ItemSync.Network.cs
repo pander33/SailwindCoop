@@ -637,6 +637,9 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            bool memberReleased = msg.Action == ItemAction.Drop && e.HolderNetId == actor && actor != 0 &&
+                msg.RequestId != 0 && !msg.Attached && SessionGateway.IsDedicatedPlaying &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsReleasedMissionDelivery == true;
             if (msg.Action == ItemAction.Pickup)
             {
                 e.InventorySlot = -1;
@@ -740,7 +743,13 @@ namespace SailwindCoop.Sync
             bool reliableRelay = !(msg.Action == ItemAction.Pose && SessionGateway.CanSendUnreliable(_net));
             RecordHostSentPose(e, state, clearDeferredFar: reliableRelay);
             if (msg.Action == ItemAction.Drop)
+            {
                 e.WasActive = !attachedDrop && !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
+                e.ReleasedCargoRevision = memberReleased && state.HolderNetId == 0 && state.CrateId == 0 &&
+                    state.CargoPort < 0 && state.InventorySlot < 0 && !state.Attached && !state.Nailed
+                    ? state.Revision : 0;
+                e.ReleasedCargoUntil = Time.realtimeSinceStartup + 5f;
+            }
             // A holder's resting pose arrives reliably and is relayed the same way: no later packet would repair it.
             SessionGateway.Send(_net, state, reliableRelay
                 ? LiteNetLib.DeliveryMethod.ReliableOrdered : LiteNetLib.DeliveryMethod.Unreliable);
