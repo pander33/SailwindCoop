@@ -73,6 +73,22 @@ namespace SailwindCoop.Runtime
             _log = log;
         }
 
+        // A saved remote server must not disappear just because its status probe is
+        // pending or timed out. Its address remains joinable, but it is not shown as live.
+        internal static IEnumerable<SavedHostEntry> DedicatedWithoutLiveStatus(
+            SavedHostEntry[] entries, Func<SavedHostEntry, bool> alreadyListed)
+        {
+            if (entries == null) yield break;
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (SavedHostEntry entry in entries)
+            {
+                if (entry == null || !entry.IsDedicated || entry.Transport != JoinTransport.Lan ||
+                    entry.Port < 1 || entry.Port > 65535 || string.IsNullOrWhiteSpace(entry.Address)) continue;
+                string key = JoinPreferences.FormatEndpoint(entry.Address.Trim(), entry.Port);
+                if (seen.Add(key) && !alreadyListed(entry)) yield return entry;
+            }
+        }
+
         public void Load(string path)
         {
             _entries.Clear();

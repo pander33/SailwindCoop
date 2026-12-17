@@ -5,6 +5,8 @@ using System.Threading;
 using LiteNetLib;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using System.Linq;
 
 /// <summary>
 /// The search of the local network: the two datagrams, the list of games heard, and one real exchange
@@ -19,6 +21,23 @@ internal static class LanSearchTests
 
     public static void Run(Action<string, Action> test)
     {
+        test("Saved Dedicated VPS stays joinable before status and does not duplicate a live row", () =>
+        {
+            var bookmarks = new HostBookmarks();
+            bookmarks.RecordSuccess(new JoinTarget(JoinTransport.Lan, "vps.example.test", 7777, "player", "", true), "", 3);
+            bookmarks.RecordSuccess(new JoinTarget(JoinTransport.Lan, "127.0.0.1", 7777, "player", "", false), "", 2);
+            bookmarks.RecordSuccess(new JoinTarget(JoinTransport.Steam, "76561198000000000", 7777, "player", "", true), "", 1);
+            var saved = bookmarks.Snapshot();
+            var fallback = HostBookmarks.DedicatedWithoutLiveStatus(saved, _ => false).Single();
+            Check(fallback.ShortEndpoint == "vps.example.test:7777" && fallback.ToTarget("guest").IsDedicated,
+                "saved remote server was hidden or lost the explicit Dedicated transport");
+            Check(!HostBookmarks.DedicatedWithoutLiveStatus(saved, e => e.Address == "vps.example.test").Any(),
+                "live remote server duplicated by fallback");
+            Check(HostBookmarks.DedicatedWithoutLiveStatus(new[] { fallback, fallback }, _ => false).Count() == 1,
+                "duplicate bookmarks made duplicate rows");
+            Check(HostBookmarks.DedicatedWithoutLiveStatus(saved, _ => false).Count() == 1,
+                "saved row did not return after live status expired");
+        });
         test("LAN search datagrams round-trip and reject anything else", () =>
         {
             var query = new NetDataWriter(); LanBeacon.WriteQuery(query);

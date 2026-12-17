@@ -2183,7 +2183,8 @@ namespace SailwindCoop.Runtime
                 return "Standalone Multi-Ship World.\nContinue your saved world or start a fresh one.";
             }
 
-            List<Entry> available = !_typing ? CollectAvailableServers(canJoin) : null;
+            int unverifiedSavedCount = 0;
+            List<Entry> available = !_typing ? CollectAvailableServers(canJoin, out unverifiedSavedCount) : null;
 
             if (!_typing && _serversSubPageOpen)
             {
@@ -2196,7 +2197,7 @@ namespace SailwindCoop.Runtime
                 {
                     PaginateEntries(available, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); }, out int pageCount);
                     primary = new Entry("Join by address / ID", StartTypingFromServers, canJoin);
-                    return "Available servers (" + available.Count + ")" +
+                    return ServerListHeading(available.Count, unverifiedSavedCount) +
                            (pageCount > 1 ? " - page " + (_serversPageIndex + 1) + "/" + pageCount : "") + ":";
                 }
             }
@@ -2230,7 +2231,7 @@ namespace SailwindCoop.Runtime
             if (_typing)
                 body = "Type a server address (IP, domain, or IP:port) or 17-digit Steam ID, then press Enter. Leave blank for this PC.";
             else if (available != null && available.Count > 0)
-                body = "Available servers (" + available.Count + "):";
+                body = ServerListHeading(available.Count, unverifiedSavedCount) + ":";
             else
                 body = "Looking for servers and friends... Use 'Join by address / ID' to connect to a remote server.";
 
@@ -2243,9 +2244,14 @@ namespace SailwindCoop.Runtime
             return body;
         }
 
-        private List<Entry> CollectAvailableServers(bool canJoin)
+        private static string ServerListHeading(int total, int unverifiedSavedCount)
+            => (unverifiedSavedCount == 0 ? "Available servers" :
+                unverifiedSavedCount == total ? "Saved servers" : "Servers and friends") + " (" + total + ")";
+
+        private List<Entry> CollectAvailableServers(bool canJoin, out int unverifiedSavedCount)
         {
             var list = new List<Entry>();
+            unverifiedSavedCount = 0;
             LanHost[] hosts = _window.ViewLanHosts ?? Array.Empty<LanHost>();
             SteamFriendInfo[] liveFriends = _window.SteamReady ? _window.SteamFriends : null;
 
@@ -2278,6 +2284,29 @@ namespace SailwindCoop.Runtime
                     list.Add(new Entry(FormatSteamFriendRow(chosen),
                                        () => _window.JoinFriend(chosen), canJoin && CoopMenuUI.CanJoinSteamFriend(chosen)));
                 }
+            }
+
+            // 3. Keep remembered Dedicated VPS rows visible before a unicast status response.
+            // A live LAN/beacon or Steam-friend row for the same endpoint takes precedence.
+            foreach (SavedHostEntry entry in HostBookmarks.DedicatedWithoutLiveStatus(_window.ViewBookmarks, saved =>
+            {
+                if (IsEndpointLive(saved.Address, saved.Port, hosts, _coop.LanSearch)) return true;
+                if (liveFriends == null) return false;
+                foreach (SteamFriendInfo friend in liveFriends)
+                    if (friend.Hosting && friend.IsDedicated && friend.SameVersion &&
+                        friend.DedicatedPort == saved.Port &&
+                        string.Equals(friend.DedicatedHost, saved.Address, StringComparison.OrdinalIgnoreCase))
+                        return true;
+                return false;
+            }))
+            {
+                const string prefix = "[Server] ", suffix = " (saved)";
+                string name = string.IsNullOrWhiteSpace(entry.HostName) ? entry.ShortEndpoint : entry.HostName.Trim();
+                if (name.Length > RowWidth - prefix.Length - suffix.Length)
+                    name = name.Substring(0, RowWidth - prefix.Length - suffix.Length - 1) + ".";
+                SavedHostEntry selected = entry;
+                list.Add(new Entry(prefix + name + suffix, () => _window.JoinBookmark(selected), canJoin));
+                unverifiedSavedCount++;
             }
 
             return list;
