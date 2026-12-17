@@ -96,8 +96,58 @@ namespace SailwindCoop.WorldServer
         }
     }
 
+    internal enum ItemAncestorIssue { None, MissingParent, Retired, Cycle, DepthOverflow, InvalidPlacement }
+
+    internal readonly struct ItemAncestorTrace
+    {
+        internal readonly ItemRecord Root;
+        internal readonly int Depth;
+        internal readonly ItemAncestorIssue Issue;
+        internal bool Resolved => Issue == ItemAncestorIssue.None && Root != null;
+
+        internal ItemAncestorTrace(ItemRecord root, int depth, ItemAncestorIssue issue)
+        {
+            Root = root;
+            Depth = depth;
+            Issue = issue;
+        }
+    }
+
     internal static class ItemGraphAnalyzer
     {
+        // Resolve identity before looking at any pose or cached VesselId.
+        // Legacy imports can carry a descendant's old vessel/scene metadata.
+        internal static ItemAncestorTrace TraceRoot(ItemRecord item, IReadOnlyDictionary<uint, ItemRecord> items,
+            HashSet<uint> visited, List<uint> path = null, int maxDepth = 7, bool strict = true)
+        {
+            if (item == null) return new ItemAncestorTrace(null, 0, ItemAncestorIssue.MissingParent);
+            visited.Clear();
+            visited.Add(item.ItemId);
+            var current = item;
+            int depth = 0;
+            while (true)
+            {
+                if (current.Placement == ItemPlacementKind.Tombstone)
+                    return new ItemAncestorTrace(current, depth, ItemAncestorIssue.Retired);
+                uint parentId = current.ParentItemId;
+                if (parentId == 0)
+                    return new ItemAncestorTrace(current, depth,
+                        strict && current.Placement == ItemPlacementKind.Container
+                            ? ItemAncestorIssue.MissingParent : ItemAncestorIssue.None);
+                if (strict && current.Placement != ItemPlacementKind.Container && current.Placement != ItemPlacementKind.Fixture)
+                    return new ItemAncestorTrace(current, depth, ItemAncestorIssue.InvalidPlacement);
+                if (!visited.Add(parentId)) return new ItemAncestorTrace(current, depth, ItemAncestorIssue.Cycle);
+                if (depth >= maxDepth) return new ItemAncestorTrace(current, depth, ItemAncestorIssue.DepthOverflow);
+                if (!items.TryGetValue(parentId, out var parent) || parent == null || strict && parent.ItemId != parentId)
+                    return new ItemAncestorTrace(current, depth, ItemAncestorIssue.MissingParent);
+                if (path != null && path.Count < 8) path.Add(parentId);
+                if (parent.Placement == ItemPlacementKind.Tombstone)
+                    return new ItemAncestorTrace(current, depth, ItemAncestorIssue.Retired);
+                current = parent;
+                depth++;
+            }
+        }
+
         public static ItemGraphSnapshot Build(
             WorldDatabase db,
             PortCatalogService ports,
@@ -181,41 +231,14 @@ namespace SailwindCoop.WorldServer
 
                 snap.ActiveTotal++;
 
-                // Walk parent chain to root.
-                visited.Clear();
-                visited.Add(item.ItemId);
-                ItemRecord cur = item;
-                bool missingParent = false;
-                bool parentTombstoned = false;
-                bool cycle = false;
-                int depth = 0;
-
-                while (cur.ParentItemId != 0u)
-                {
-                    uint pid = cur.ParentItemId;
-                    if (!visited.Add(pid))
-                    {
-                        cycle = true;
-                        break;
-                    }
-                    if (!db.Items.TryGetValue(pid, out ItemRecord parent) || parent == null)
-                    {
-                        missingParent = true;
-                        break;
-                    }
-                    if (parent.Placement == ItemPlacementKind.Tombstone)
-                    {
-                        parentTombstoned = true;
-                        if (node.ParentChain.Count < 8) node.ParentChain.Add(pid);
-                        break;
-                    }
-                    depth++;
-                    if (node.ParentChain.Count < 8)
-                        node.ParentChain.Add(pid);
-                    cur = parent;
-                    if (depth > 32)
-                        break;
-                }
+                // The inspector keeps legacy diagnostic behavior; live
+                // projection uses the same traversal with strict edge checks.
+                var trace = TraceRoot(item, db.Items, visited, node.ParentChain, maxDepth: 33, strict: false);
+                var cur = trace.Root;
+                bool missingParent = trace.Issue == ItemAncestorIssue.MissingParent;
+                bool parentTombstoned = trace.Issue == ItemAncestorIssue.Retired;
+                bool cycle = trace.Issue == ItemAncestorIssue.Cycle;
+                int depth = trace.Depth;
 
                 node.Depth = depth;
                 node.RootItemId = cur.ItemId;
@@ -223,7 +246,7 @@ namespace SailwindCoop.WorldServer
                 if (cycle) AddAnomaly(node, "cycle");
                 if (missingParent) AddAnomaly(node, "missing_parent");
                 if (parentTombstoned) AddAnomaly(node, "parent_tombstoned");
-                if (depth > 8) AddAnomaly(node, "depth_overflow");
+                if (depth > 8 || trace.Issue == ItemAncestorIssue.DepthOverflow) AddAnomaly(node, "depth_overflow");
 
                 // Owner anomaly check.
                 if ((item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId == Guid.Empty) ||

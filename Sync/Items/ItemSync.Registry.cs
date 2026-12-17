@@ -236,7 +236,19 @@ namespace SailwindCoop.Sync
             bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);
             if (sceneWasDeferred && (msg.PrefabIndex != stored.Record.PrefabIndex ||
                 msg.Revision < stored.Record.ItemRevision)) return;
-            if (SessionGateway.IsDedicatedActive && !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId))
+            CoordFrame spawnFrame = msg.Frame;
+            ushort spawnBoat = msg.BoatIndex;
+            Vector3 spawnPos = msg.Pos;
+            Quaternion spawnRot = msg.Rot;
+            int cargoPort = msg.CargoPort;
+            if (SessionGateway.IsDedicatedActive && msg.CrateId == msg.InstanceId) return;
+            bool storedCrate = SessionGateway.IsDedicatedActive && msg.CrateId > 0;
+            if (storedCrate) cargoPort = -1;
+            var ancestryIssue = sceneWasDeferred && msg.Revision == stored.Record.ItemRevision
+                ? stored.AncestorIssue : SailwindCoop.WorldServer.ItemAncestorIssue.None;
+            if (SessionGateway.IsDedicatedActive && (!BootstrapAttachmentReady(cargoPort, msg.CrateId) ||
+                (storedCrate && !TryGetBootstrapCrateStage(msg.CrateId, ancestryIssue, out spawnFrame, out spawnBoat,
+                    out spawnPos, out spawnRot))))
             {
                 if (sceneWasDeferred && msg.Revision <= stored.Record.ItemRevision)
                     return; // the original durable record already waits for its scene
@@ -250,7 +262,7 @@ namespace SailwindCoop.Sync
             }
             using (InteractionContext.Begin(InteractionSource.Baseline))
             {
-                var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
+                var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, spawnFrame, spawnBoat, spawnPos,
                     msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: true,
                     authorRequestId: msg.AuthorRequester == myNetId ? msg.AuthorRequestId : 0,
                     baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0, projectionSpawn: msg);
@@ -264,7 +276,7 @@ namespace SailwindCoop.Sync
                 if (e == null || e.Item == null) { _pendingSpawns[msg.InstanceId] = msg; return; }
                 if (sceneWasDeferred)
                 {
-                    if (msg.CargoPort >= 0)
+                    if (cargoPort >= 0)
                     {
                         e.Item.daysInStorage = Math.Max(0, stored.Record.DaysInStorage);
                         ApplyAuthoritativeCargoAge(e.Item);
@@ -278,9 +290,9 @@ namespace SailwindCoop.Sync
                 OnItemState(new ItemStateMsg {
                     InstanceId = msg.InstanceId, PrefabIndex = msg.PrefabIndex,
                     Revision = msg.Revision, Tick = msg.Tick, Requester = msg.Requester, RequestId = msg.RequestId,
-                    Frame = msg.Frame, BoatIndex = msg.BoatIndex, Pos = msg.Pos, Rot = msg.Rot, Vel = msg.Vel,
+                    Frame = spawnFrame, BoatIndex = spawnBoat, Pos = spawnPos, Rot = spawnRot, Vel = storedCrate ? Vector3.zero : msg.Vel,
                     HolderNetId = msg.HolderNetId, Amount = msg.Amount, Health = msg.Health, Sold = msg.Sold,
-                    Nailed = msg.Nailed, CrateId = msg.CrateId, CargoPort = msg.CargoPort,
+                    Nailed = msg.Nailed, CrateId = msg.CrateId, CargoPort = cargoPort,
                     InventorySlot = msg.InventorySlot, Attached = msg.Attached, LightOn = msg.LightOn, Extras = msg.Extras, Details = msg.Details
                 }, fromPeer);
                 ItemStateMsg waiting;

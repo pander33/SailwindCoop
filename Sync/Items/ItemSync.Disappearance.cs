@@ -154,8 +154,11 @@ namespace SailwindCoop.Sync
             var camera = Camera.main;
             if (camera == null) return false;
             var viewer = camera.transform.position;
-            bool verified = spawn != null && ReferenceEquals(spawn, loss.VerifiedSpawn) &&
-                ProjectionSpawnSourceCurrent(loss) && LooseSpawnFrameAllowed(spawn);
+            bool knownSpawn = spawn != null && ReferenceEquals(spawn, loss.VerifiedSpawn);
+            // Once a queued snapshot loses its sender's lease, do not resurrect
+            // it through the old-position fallback.
+            if (knownSpawn && (!ProjectionSpawnSourceCurrent(loss) || !LooseSpawnFrameAllowed(spawn))) return false;
+            bool verified = knownSpawn;
             if (spawn != null &&
                 (!ItemDisappearancePolicy.SpawnNotOlder(spawn.Revision, spawn.Tick, loss.MinimumRevision, loss.MinimumTick) ||
                  (loss.VerifiedSpawn != null && ProjectionSpawnSourceCurrent(loss) &&

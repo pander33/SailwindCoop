@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -1110,22 +1111,25 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            var itemById = new Dictionary<uint, SailwindCoop.WorldServer.ItemRecord>();
+            var itemById = new Dictionary<uint, ItemRecord>();
+            var ancestryWalk = new HashSet<uint>();
             var sharedItems = new List<SailwindCoop.WorldServer.ItemRecord>();
             if (bootstrapItems != null)
             {
                 for (int i = 0; i < bootstrapItems.Count; i++)
                 {
                     var item = bootstrapItems[i];
-                    if (item == null || item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Tombstone ||
-                        item.ItemId == 0u || item.ItemId > int.MaxValue)
+                    if (item == null || item.ItemId == 0u || item.ItemId > int.MaxValue)
                         continue;
-                    if (item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.PlayerBelt ||
+                    // Custody/retirement rows still participate in ancestry even
+                    // though they must not be instantiated as shared loose items.
+                    itemById[item.ItemId] = item;
+                    if (item.Placement == ItemPlacementKind.Tombstone ||
+                        item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.PlayerBelt ||
                         (!retryDeferred && item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.PlayerHand &&
                          (localPlayerId == Guid.Empty || item.HolderPlayerId != localPlayerId)))
                         continue;
 
-                    itemById[item.ItemId] = item;
                     sharedItems.Add(item);
                     int id = (int)item.ItemId;
                     _hostIds.Add(id);
@@ -1156,8 +1160,11 @@ namespace SailwindCoop.Sync
                         if ((pass == 0) == isContainerPass)
                             continue;
 
-                        CoordFrame frame = CoordFrame.Boat;
+                        CoordFrame frame = restoredBoat == 0 ? CoordFrame.World : CoordFrame.Boat;
                         ushort boatIndex = restoredBoat;
+                        ItemAncestorIssue ancestryIssue = ItemAncestorIssue.None;
+                        ClientBootstrapSynthesizer.DecodeItemMetadataKey(rec.SceneKey, out int metaParentObj, out _);
+                        int spatialParentObj = metaParentObj;
                         DeferredBootstrapItem deferred = null;
                         if (retryDeferred)
                         {
@@ -1171,47 +1178,56 @@ namespace SailwindCoop.Sync
                             }
                             frame = deferred.Frame;
                             boatIndex = deferred.Boat;
+                            spatialParentObj = deferred.SpatialParent;
+                            ancestryIssue = deferred.AncestorIssue;
                         }
-                        else if (restoredBoat == 0)
-                            ResolveDedicatedBootstrapItemFrame(rec, vesselBoatById, itemById, out frame, out boatIndex);
-                        ClientBootstrapSynthesizer.DecodeItemMetadataKey(rec.SceneKey, out int metaParentObj, out int metaInvSlot);
-                        int cargoPort = metaInvSlot >= 100 ? metaInvSlot - 100 : -1;
-                        int spatialParentObj = deferred?.SpatialParent ?? metaParentObj;
+                        else if (!incremental)
+                            ResolveDedicatedBootstrapItemFrame(rec, vesselBoatById, itemById, ancestryWalk,
+                                out frame, out boatIndex, out spatialParentObj, out ancestryIssue);
+                        else if (rec.ParentItemId != 0)
+                            ancestryIssue = ItemGraphAnalyzer.TraceRoot(rec, itemById, ancestryWalk).Issue;
+
+                        int cargoPort = BootstrapCarrierId(rec);
+                        int desiredCrate = BootstrapCrateId(rec);
                         bool isDirectHouseItem = frame == CoordFrame.World &&
                             metaParentObj > 0 &&
                             SailwindCoop.WorldServer.WorldPortCatalog.IsHouseSceneIndex((ushort)metaParentObj);
-                        if (spatialParentObj <= 0 &&
-                            frame == CoordFrame.World &&
-                            rec.ParentItemId != 0u &&
-                            (rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Container ||
-                             rec.Placement == SailwindCoop.WorldServer.ItemPlacementKind.Fixture))
-                        {
-                            spatialParentObj = ResolveHouseAncestorParentObject(rec, itemById);
-                        }
-                        bool spatialReady = BootstrapSpatialReady(frame, boatIndex, spatialParentObj, out var houseSo);
-
+                        SaveableObject houseSo = null;
                         Vector3 wirePos = rec.LocalPos;
                         Quaternion wireRot = rec.LocalRot;
-                        if (frame == CoordFrame.Boat && spatialReady)
+                        bool spatialReady;
+                        if (desiredCrate > 0)
                         {
-                            Transform targetBoat = BoatLocator.FindByIndex(boatIndex);
-                            ConvertBodyLocalToHullLocal(targetBoat, boatIndex, rec.LocalPos, rec.LocalRot, out wirePos, out wireRot);
+                            // A child's cached offset can belong to a different
+                            // ship. Stage at the exact current replica of its
+                            // crate; the native container owns the final pose.
+                            spatialReady = TryGetBootstrapCrateStage(desiredCrate, ancestryIssue, out frame, out boatIndex,
+                                out wirePos, out wireRot);
                         }
-                        else if (houseSo != null && CoordSpace.Ready)
+                        else
                         {
-                            if (isDirectHouseItem)
+                            spatialReady = ancestryIssue == ItemAncestorIssue.None &&
+                                BootstrapSpatialReady(frame, boatIndex, spatialParentObj, out houseSo);
+                            if (frame == CoordFrame.Boat && spatialReady)
                             {
-                                Vector3 shiftingHousePos = houseSo.transform.TransformPoint(rec.LocalPos);
-                                wirePos = CoordSpace.LocalToReal(shiftingHousePos);
+                                Transform targetBoat = BoatLocator.FindByIndex(boatIndex);
+                                ConvertBodyLocalToHullLocal(targetBoat, boatIndex, rec.LocalPos, rec.LocalRot, out wirePos, out wireRot);
                             }
-                            else if (rec.LocalPos == Vector3.zero)
+                            else if (houseSo != null && CoordSpace.Ready)
                             {
-                                wirePos = CoordSpace.LocalToReal(houseSo.transform.position);
+                                if (isDirectHouseItem)
+                                {
+                                    Vector3 shiftingHousePos = houseSo.transform.TransformPoint(rec.LocalPos);
+                                    wirePos = CoordSpace.LocalToReal(shiftingHousePos);
+                                }
+                                else if (rec.LocalPos == Vector3.zero)
+                                {
+                                    wirePos = CoordSpace.LocalToReal(houseSo.transform.position);
+                                }
                             }
                         }
 
                         int id = (int)rec.ItemId;
-                        int desiredCrate = BootstrapCrateId(rec);
                         bool attachmentReady = BootstrapAttachmentReady(cargoPort, desiredCrate);
                         var cartAnchor = cargoPort >= 0 && frame == CoordFrame.World && spatialParentObj <= 0 ? rec : null;
                         if (_byInstanceId.TryGetValue(id, out ItemEntry live) && live != null && live.Item != null)
@@ -1241,7 +1257,7 @@ namespace SailwindCoop.Sync
                                     attachmentReady = attachmentReady && BootstrapSourceMembershipReady(live.Item, cargoPort, desiredCrate);
                                     if (!spatialReady || !attachmentReady)
                                     {
-                                        if (!retryDeferred && DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, live.Item))
+                                        if (!retryDeferred && DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue, live.Item))
                                         {
                                             _pendingBootstrapMemberships.Remove(id);
                                             FreezePendingStoredReplica(live.Item);
@@ -1282,7 +1298,7 @@ namespace SailwindCoop.Sync
                         else if (!spatialReady || !attachmentReady)
                         {
                             if (!retryDeferred && SessionGateway.IsDedicatedActive)
-                                DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj);
+                                DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue);
                         }
                         else if (CanReceiveSharedPrefab(rec.PrefabIndex))
                         {
@@ -1333,55 +1349,37 @@ namespace SailwindCoop.Sync
                                   ", updated=" + updatedCount + ", removedCached=" + removedCached + ")");
         }
 
-        private static void ResolveDedicatedBootstrapItemFrame(
-            SailwindCoop.WorldServer.ItemRecord rec,
-            Dictionary<Guid, ushort> vesselBoatById,
-            Dictionary<uint, SailwindCoop.WorldServer.ItemRecord> itemById,
-            out CoordFrame frame,
-            out ushort boatIndex)
+        private static void ResolveDedicatedBootstrapItemFrame(ItemRecord item, Dictionary<Guid, ushort> vesselBoatById,
+            Dictionary<uint, ItemRecord> itemById, HashSet<uint> visited,
+            out CoordFrame frame, out ushort boatIndex, out int spatialParent, out ItemAncestorIssue issue)
         {
             frame = CoordFrame.World;
             boatIndex = 0;
-            if (rec == null) return;
+            spatialParent = 0;
+            var trace = ItemGraphAnalyzer.TraceRoot(item, itemById, visited);
+            issue = trace.Issue;
+            if (!trace.Resolved) return;
 
-            var cur = rec;
-            for (int depth = 0; depth < 8 && cur != null; depth++)
+            var root = trace.Root;
+            if (root.Placement == ItemPlacementKind.PlayerBelt ||
+                (root.Placement == ItemPlacementKind.PlayerHand && trace.Depth != 0))
+                return; // the owned hand's existing direct restoration still uses its saved frame
+            if (root.VesselId != Guid.Empty && root.Placement != ItemPlacementKind.WorldShore)
             {
-                if (cur.VesselId != Guid.Empty &&
-                    vesselBoatById.TryGetValue(cur.VesselId, out ushort foundBoat) &&
-                    foundBoat > 0)
-                {
-                    frame = CoordFrame.Boat;
-                    boatIndex = foundBoat;
-                    return;
-                }
-                ClientBootstrapSynthesizer.DecodeItemMetadataKey(cur.SceneKey, out int parentObj, out _);
-                if (parentObj > 0 && parentObj < ushort.MaxValue && BoatLocator.FindByIndex((ushort)parentObj) != null)
-                {
-                    frame = CoordFrame.Boat;
-                    boatIndex = (ushort)parentObj;
-                    return;
-                }
-                if (cur.ParentItemId == 0u || !itemById.TryGetValue(cur.ParentItemId, out cur))
-                    break;
+                // A missing hull is not world space. Keep the requested vessel
+                // frame unresolved (boatIndex zero) rather than publish local coordinates.
+                frame = CoordFrame.Boat;
+                vesselBoatById.TryGetValue(root.VesselId, out boatIndex);
+                return;
             }
-        }
-
-        private static int ResolveHouseAncestorParentObject(
-            SailwindCoop.WorldServer.ItemRecord rec,
-            Dictionary<uint, SailwindCoop.WorldServer.ItemRecord> itemById)
-        {
-            var cur = rec;
-            for (int depth = 0; depth < 8 && cur != null && cur.ParentItemId != 0u; depth++)
+            ClientBootstrapSynthesizer.DecodeItemMetadataKey(root.SceneKey, out spatialParent, out _);
+            if (spatialParent > 0 && spatialParent < ushort.MaxValue &&
+                !WorldPortCatalog.IsHouseSceneIndex((ushort)spatialParent) &&
+                BoatLocator.FindByIndex((ushort)spatialParent) != null)
             {
-                if (!itemById.TryGetValue(cur.ParentItemId, out SailwindCoop.WorldServer.ItemRecord anc) || anc == null)
-                    break;
-                ClientBootstrapSynthesizer.DecodeItemMetadataKey(anc.SceneKey, out int ancParentObj, out _);
-                if (ancParentObj > 0 && SailwindCoop.WorldServer.WorldPortCatalog.IsHouseSceneIndex((ushort)ancParentObj))
-                    return ancParentObj;
-                cur = anc;
+                frame = CoordFrame.Boat;
+                boatIndex = (ushort)spatialParent;
             }
-            return 0;
         }
 
         private void ReconcileBootstrapMembership(ShipItem item, int id, int crate, int carrier, int age,
@@ -1391,8 +1389,14 @@ namespace SailwindCoop.Sync
             bool hasCargo = carrier >= 0 || CargoPortOf(item) >= 0;
             if (attachmentReady)
             {
-                if (hasCrate) hasCrate = TryApplyCrateMembership(item, crate) != ItemApplyStatus.Applied;
-                if (hasCargo) hasCargo = TryApplyCargoMembership(item, carrier) != ItemApplyStatus.Applied;
+                // Both native removal methods reset layer/colliders. Clear the
+                // old kind before installing the new one, as in live ItemState.
+                if (crate > 0 && hasCargo)
+                    hasCargo = TryApplyCargoMembership(item, -1) != ItemApplyStatus.Applied;
+                if (hasCrate && (crate <= 0 || !hasCargo))
+                    hasCrate = TryApplyCrateMembership(item, crate) != ItemApplyStatus.Applied;
+                if (crate <= 0 && hasCargo && !hasCrate)
+                    hasCargo = TryApplyCargoMembership(item, carrier) != ItemApplyStatus.Applied;
             }
             if (!hasCargo && carrier >= 0)
             {
@@ -1463,8 +1467,14 @@ namespace SailwindCoop.Sync
                     !BootstrapSourceMembershipReady(e.Item, pending.CargoPort, pending.CrateId)) continue;
                 const int faultLimit = DeferredBootstrapSpawns<PendingBootstrapMembership>.MaxAttempts;
                 if (pending.Faults >= faultLimit) continue;
-                var crateStatus = pending.HasCrate ? TryApplyCrateMembership(e.Item, pending.CrateId) : ItemApplyStatus.Applied;
-                var cargoStatus = pending.HasCargo ? TryApplyCargoMembership(e.Item, pending.CargoPort) : ItemApplyStatus.Applied;
+                bool cargoExitFirst = pending.CrateId > 0 && pending.HasCargo;
+                var cargoStatus = cargoExitFirst ? TryApplyCargoMembership(e.Item, -1) :
+                    (pending.HasCargo ? ItemApplyStatus.Pending : ItemApplyStatus.Applied);
+                var crateStatus = !pending.HasCrate ? ItemApplyStatus.Applied :
+                    (cargoExitFirst && cargoStatus != ItemApplyStatus.Applied
+                        ? ItemApplyStatus.Pending : TryApplyCrateMembership(e.Item, pending.CrateId));
+                if (!cargoExitFirst && pending.HasCargo && crateStatus == ItemApplyStatus.Applied)
+                    cargoStatus = TryApplyCargoMembership(e.Item, pending.CargoPort);
                 if (crateStatus == ItemApplyStatus.Applied) pending.HasCrate = false;
                 if (pending.HasCargo && cargoStatus == ItemApplyStatus.Applied)
                 {
@@ -1486,16 +1496,17 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void RequestBootstrapMembershipReconcile(int id)
+        private void RequestBootstrapMembershipReconcile(int id, string reason = "native membership faults")
         {
             _bootstrapMembershipResync.Queue();
-            Plugin.Logger.LogWarning("[ItemSync] Stored item " + id + " needs a fresh baseline after native membership faults." +
+            Plugin.Logger.LogWarning("[ItemSync] Stored item " + id + " needs a fresh baseline after " + reason + "." +
                 (SessionGateway.IsBubbleLeader(_net) ? " Authority cannot request its own manifest; requires a new baseline or role change." : ""));
         }
 
         private void FlushBootstrapMembershipReconcile()
         {
-            if (_bootstrapMembershipResync.TakeWhenReady(Time.unscaledTime, _pendingBootstrapMemberships.Count != 0,
+            if (_bootstrapMembershipResync.TakeWhenReady(Time.unscaledTime,
+                _pendingBootstrapMemberships.Count != 0 || _pendingDedicatedBootstrapSpawns.Count != 0,
                 IsClientSession && _baselineReady && GameState.playing && !GameState.currentlyLoading))
                 SendReadyPing();
         }

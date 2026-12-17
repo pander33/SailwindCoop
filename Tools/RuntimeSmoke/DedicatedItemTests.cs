@@ -304,6 +304,23 @@ internal static class DedicatedItemTests
                 "actual resolved membership uses native storage; a resolved loose item restores the current role");
         });
 
+        test("Cold, fast and late crate projections stage at the exact current parent", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            bool Calls(string method, string target) => items.Methods.Single(m => m.Name == method)
+                .Body.Instructions.Any(i => i.Operand is MethodReference called && called.Name == target);
+            Check(Calls("ResolveDedicatedBootstrapItemFrame", "TraceRoot") &&
+                  Calls("QueueColdBootstrapMemberships", "ResolveDedicatedBootstrapItemFrame") &&
+                  Calls("ReconcileDedicatedBootstrapItemsInPlace", "ResolveDedicatedBootstrapItemFrame") &&
+                  Calls("ReconcileDedicatedBootstrapItemsInPlace", "TryGetBootstrapCrateStage") &&
+                  Calls("RetryDeferredBootstrapSpawns", "TryGetBootstrapCrateStage") &&
+                  Calls("OnSpawnObject", "TryGetBootstrapCrateStage") &&
+                  Calls("TryMaterializeDeferredState", "TryGetBootstrapCrateStage") &&
+                  Calls("TryGetBootstrapCrateStage", "IsCurrentItemEntry") &&
+                  Calls("TryGetBootstrapCrateStage", "InverseTransformPoint"),
+                "staging must find the same live crate after root motion, not apply the child's old coordinates");
+        });
         test("D1 item gates are wired into the live client", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

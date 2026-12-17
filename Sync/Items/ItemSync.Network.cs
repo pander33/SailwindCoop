@@ -766,6 +766,13 @@ namespace SailwindCoop.Sync
         {
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return ItemApplyStatus.Applied;
             if (!SessionGateway.IsBubbleMember(_net) || _tombstones.Contains(msg.InstanceId)) return ItemApplyStatus.Applied;
+            // Direct crate membership wins over inherited cart metadata. The
+            // root crate may be in a cart; its children are not separate cart rows.
+            if (SessionGateway.IsDedicatedActive && msg.CrateId > 0)
+            {
+                if (msg.CrateId == msg.InstanceId) return ItemApplyStatus.Applied;
+                msg.CargoPort = -1;
+            }
             if (!_hostIds.Contains(msg.InstanceId))
                 return WaitForItemState(msg, "item identity");
             if (!_byInstanceId.TryGetValue(msg.InstanceId, out var e) || e.Item == null)
