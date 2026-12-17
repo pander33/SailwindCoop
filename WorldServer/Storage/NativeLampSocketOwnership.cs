@@ -120,6 +120,8 @@ namespace SailwindCoop.WorldServer
 
         private bool BlocksPendingNativeLampVessel(System.Guid vessel)
         {
+            foreach (var wall in _nativeWallTickets.Values)
+                if (wall.Change.Basis.Vessel == vessel) return true;
             foreach (var ticket in _nativeSocketTickets.Values)
                 if (ticket.Intent.Vessel == vessel) return true;
             return false;

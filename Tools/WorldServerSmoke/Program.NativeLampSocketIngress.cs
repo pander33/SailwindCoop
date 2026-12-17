@@ -8,17 +8,19 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestNativeLampSocketIngress(string root)
+    private static void TestNativeLampSocketIngress(string root, bool walls = false)
     {
-        const string worldId = "native-lamp-qualified-ingress";
+        string worldId = walls ? "native-walls-qualified-ingress" : "native-lamp-qualified-ingress";
+        var features = DurableWorldFeatures.NativeLampSocketsV1 |
+            (walls ? DurableWorldFeatures.NativeWallsV1 : DurableWorldFeatures.None);
         string world = Path.Combine(root, worldId);
         using (var seed = new CheckpointWriter(world))
         {
             seed.AcquireWorldLock();
-            seed.CreateFreshDurableCommandLayout(DurableWorldFeatures.NativeLampSocketsV1);
+            seed.CreateFreshDurableCommandLayout(features);
             seed.EnsureTemplate();
             var db = WorldDatabase.CreateDefault(worldId);
-            db.InitializeDurableCommandWorld(DurableWorldFeatures.NativeLampSocketsV1);
+            db.InitializeDurableCommandWorld(features);
             seed.WriteAdminBaseline(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
         }
         var config = new ServerConfig { WorldId = worldId, RequireScopedAuthorityV1 = true, DurableCommandWorld = true, Port = 0 };
@@ -31,6 +33,13 @@ internal static partial class Program
         ScopedHello(host, config, transport, 69, IdentityCrypto.GenerateIdentity(), ScopedTestFeatures, requiresScope: true);
         Assert(!host.Sessions.TryGetBySessionId(69, out _),
             "D4-scoped capability without D5 proof cannot start even a template download");
+
+        if (walls)
+        {
+            ScopedHello(host, config, transport, 68, IdentityCrypto.GenerateIdentity(),
+                ScopedTestFeatures | HelloExtClientFeatures.NativeLampSocketsV1, true);
+            Assert(!host.Sessions.TryGetBySessionId(68, out _), "lamp-only peers cannot enter a native wall world");
+        }
 
         void AckLatest(uint sid, bool exact = true)
         {
@@ -54,21 +63,28 @@ internal static partial class Program
             profile.SupportBoatIndex = vessel.BoatIndex;
             profile.SupportPos = Vector3.zero;
             profile.HasCompletedInitialSpawn = true;
-            ScopedHello(host, config, transport, sid, id, ScopedTestFeatures | HelloExtClientFeatures.NativeLampSocketsV1, true);
+            ScopedHello(host, config, transport, sid, id, ScopedTestFeatures | HelloExtClientFeatures.NativeLampSocketsV1 |
+                (walls ? HelloExtClientFeatures.NativeWallsV1 : HelloExtClientFeatures.None), true);
             ScopedSend(host, sid, new TemplateRequestMsg { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
             var begin = ScopedSent(transport, sid, ScopedAuthorityOp.JoinBegin).Single();
             Assert(ScopedAuthorityWire.TryKey(begin, out var key), "scope exists before D5 Mode");
             joined = key;
             var modeFrame = transport.Sent.Where(p => p.SessionId == sid && p.Msg is BubbleControlEnvelopeMsg e &&
-                NativeLampSocketWire.TryMode(e, true, out _)).Single();
+                NativeLampSocketWire.TryMode(e, true, out _, walls)).Single();
             Assert(modeFrame.Channel == PeerExt.BulkStateChannel &&
                    !transport.Sent.Any(p => p.SessionId == sid && p.Msg is JoinBootstrapBeginMsg),
                 "scope and typed D5 mode are not a cold-baseline acceptance until the exact peer confirms");
-            ScopedSend(host, sid, NativeLampSocketWire.Mode(key, confirmed: true), PeerExt.MarketChannel);
+            ScopedSend(host, sid, NativeLampSocketWire.Mode(key, confirmed: true, walls), PeerExt.MarketChannel);
             ScopedSceneReady(host, key);
             Assert(!transport.Sent.Any(p => p.SessionId == sid && (p.Msg is JoinBootstrapBeginMsg || p.Msg is SpawnGrantMsg)),
                 "wrong channel or premature scene-ready cannot bypass the D5 mode proof");
-            ScopedSend(host, sid, NativeLampSocketWire.Mode(key, confirmed: true), PeerExt.InteractiveChannel);
+            if (walls)
+            {
+                ScopedSend(host, sid, NativeLampSocketWire.Mode(key, confirmed: true), PeerExt.InteractiveChannel);
+                Assert(!transport.Sent.Any(p => p.SessionId == sid && p.Msg is JoinBootstrapBeginMsg),
+                    "a lamp-only acceptance cannot consume the native wall challenge");
+            }
+            ScopedSend(host, sid, NativeLampSocketWire.Mode(key, confirmed: true, walls), PeerExt.InteractiveChannel);
             Assert(transport.Sent.Any(p => p.SessionId == sid && p.Msg is JoinBootstrapBeginMsg),
                 "typed ack on the authenticated interactive lane releases the cold snapshot");
             ScopedSceneReady(host, key);
@@ -129,6 +145,78 @@ internal static partial class Program
             Assert(NativeLampSocketWire.TryProbe(probe, out var exact, out uint probeActor, out _, out var change) &&
                    exact.Equals(lease) && probeActor == actor.NetId, "the native witness route belongs to the exact current lease");
             return change;
+        }
+
+        if (walls)
+        {
+            var wall = new ItemRecord
+            {
+                ItemId = 4014, PrefabIndex = 115, Placement = ItemPlacementKind.PlayerHand, VesselId = vessel.VesselId,
+                HolderPlayerId = actor.PlayerId, OwnerPlayerId = Guid.NewGuid(), AccessMode = ItemAccessMode.Personal,
+            };
+            host.Database.Items.Remove(lamp.ItemId);
+            host.Database.Items.Add(wall.ItemId, wall);
+            var wallPose = new NativeWallHullPose(new Vector3(1, 1, 0), Quaternion.identity);
+            NativeWallChange Change(NativeWallAction action, ItemRecord row) => new NativeWallChange(action,
+                NativeWallFrame.VesselWalkColV1, new NativeWallBasis(peer, host.Database.WorldEpoch, lease.Vessel,
+                    lease.Boat, lease.Generation, lease.Bubble, lease.Epoch, (int)row.ItemId, row.PrefabIndex, row.ItemRevision,
+                    row.LifecycleRevision), wallPose);
+            void Send(BubbleControlEnvelopeMsg msg) => ScopedSend(host, peer, msg, PeerExt.InteractiveChannel);
+            Guid nonce = Guid.NewGuid();
+            var place = Change(NativeWallAction.Place, wall);
+            var first = NativeWallWire.Intent(actorKey, nonce, place);
+            ulong wallCut = host.Database.LastOperationId;
+            Pose(new Vector3(21, 0, 0));
+            Send(first);
+            Assert(!transport.Sent.Select(x => x.Msg).OfType<BubbleControlEnvelopeMsg>().Any(e =>
+                NativeWallWire.TryEvidence(e, true, out _, out _, out var req, out _) && req == nonce),
+                "distant players have no native wall probe");
+            Pose(Vector3.zero);
+            void Perform(NativeWallChange change, Guid req)
+            {
+                Send(NativeWallWire.Intent(actorKey, req, change));
+                var probe = transport.Sent.Where(x => x.SessionId == peer).Select(x => x.Msg)
+                    .OfType<BubbleControlEnvelopeMsg>().LastOrDefault(e =>
+                        NativeWallWire.TryEvidence(e, true, out _, out _, out var id, out _) && id == req);
+                Assert(probe != null && NativeWallWire.TryEvidence(probe, true, out var l, out uint net, out _, out var witness) &&
+                    l.Equals(lease) && net == actor.NetId &&
+                    NativeWallFacts.Equal(NativeWallFacts.Encode(change), NativeWallFacts.Encode(witness)),
+                    "authenticated active lease must witness the identical pose and stable endpoint");
+                var staleProof = new ScopedLease(lease.Holder, lease.Vessel, lease.Boat, lease.Generation,
+                    lease.Bubble, lease.Epoch, lease.Transfer + 1, lease.SampleTick);
+                var prior = host.Database.LastOperationId;
+                Send(NativeWallWire.Evidence(false, staleProof, actor.NetId, req, change));
+                Send(NativeWallWire.Evidence(false, lease, actor.NetId, req, new NativeWallChange(change.Action,
+                    change.Frame, change.Basis, new NativeWallHullPose(Vector3.zero, Quaternion.identity))));
+                Assert(host.Database.LastOperationId == prior, "wrong proof or stale transfer must not mutate");
+                var proof = NativeWallWire.Evidence(false, lease, actor.NetId, req, change);
+                Send(proof);
+                Send(proof);
+                Assert(host.Database.LastOperationId == prior + 1, "post-WAL wall transition applies only once");
+            }
+            Perform(place, nonce);
+            var mounted = host.Database.Items[wall.ItemId];
+            Assert(mounted.NativeWall.HasValue && mounted.OwnerPlayerId == wall.OwnerPlayerId &&
+                host.Database.IsNativeLampSocketEndpoint(wall.ItemId), "new wall seed is canonical");
+            Send(first);
+            var snapshot = transport.Sent.Where(x => x.SessionId == peer).Select(x => x.Msg)
+                .OfType<BubbleControlEnvelopeMsg>().Last(e =>
+                    NativeFixtureWire.TryRead(e, true, actorKey, lease.Bubble, lease.Epoch, out _, out _, out _, out _));
+            Assert(NativeFixtureWire.TryRead(snapshot, true, actorKey, lease.Bubble, lease.Epoch, out var cut, out _, out _,
+                out var rows) && cut == wallCut + 1 && rows.Length == 1 && rows[0].Item == wall.ItemId &&
+                rows[0].Pose.Matches(wallPose) && rows[0].Kind == NativeFittingKind.Wall &&
+                !NativeFixtureWire.TryRead(snapshot, true, actorKey, lease.Bubble, lease.Epoch + 1, out _, out _, out _, out _),
+                "duplicate returns an exact current scoped endpoint, not a second write");
+            AckLatest(peer);
+            ScopedSend(host, peer, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)wall.ItemId });
+            Assert(host.Database.Items[wall.ItemId].NativeWall.HasValue, "ID-only despawn cannot retire a typed wall");
+            Pose(Vector3.zero);
+            Perform(Change(NativeWallAction.Detach, mounted), Guid.NewGuid());
+            Assert(host.Database.Items[wall.ItemId].HolderPlayerId == actor.PlayerId &&
+                !host.Database.Items[wall.ItemId].NativeWall.HasValue, "confirmed detach returns the exact same item");
+            Pose(Vector3.zero);
+            Perform(Change(NativeWallAction.Place, host.Database.Items[wall.ItemId]), Guid.NewGuid());
+            host.Database.Items.Add(lamp.ItemId, lamp);
         }
 
         ulong before = host.Database.LastOperationId;
@@ -241,6 +329,14 @@ internal static partial class Program
             .Any(e => NativeLampSocketWire.TryDelivery(e, true, otherKey, other.Routing.BubbleId, other.Routing.BubbleEpoch,
                 out _, out _, out _, out var rows) && rows.Any(row => row.Item == lamp.ItemId && row.Hook == hook.ItemId));
         Assert(lateKnown, "late observer receives the exact stable new bond, not an old wall coordinate");
+        if (walls)
+            Assert(transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>()
+                .Any(e => NativeFixtureWire.TryRead(e, true, otherKey, other.Routing.BubbleId, other.Routing.BubbleEpoch,
+                    out _, out _, out _, out var rows) && rows.Length == 3 &&
+                    rows.Any(row => row.Item == 4014 && row.Kind == NativeFittingKind.Wall) &&
+                    rows.Any(row => row.Item == hook.ItemId && row.Kind == NativeFittingKind.DeckHook) &&
+                    rows.Any(row => row.Item == lamp.ItemId && row.Kind == NativeFittingKind.Occupant && row.Parent == hook.ItemId)),
+                "late scope seeds both ends even if neither object appeared in the initial radius");
         var laterFreeze = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg)
             .OfType<VesselHandoverFreezeMsg>().LastOrDefault(f => f.BoatIndices.Contains(vessel.BoatIndex));
         if (laterFreeze != null)

@@ -848,7 +848,7 @@ namespace SailwindCoop.Sync
                     if (dm == null || dm.ItemId == 0u || dm.ItemId > int.MaxValue) continue;
                     int id = (int)dm.ItemId;
                     uint rev = Math.Max(1u, dm.ItemRevision);
-                    if (_serverBeltIds.Contains(id) || _localClaimed.Contains(id) || _tombstones.Contains(id) ||
+                    if (BlocksNativeLampLegacyItem(id) || _serverBeltIds.Contains(id) || _localClaimed.Contains(id) || _tombstones.Contains(id) ||
                         ColdDeckProjectionSuperseded(dm, id, rev, handoverRestore)) continue;
 
                     ConvertBodyLocalToHullLocal(boat, boatIndex, dm.LocalPos, dm.LocalRot, out Vector3 hullPos, out Quaternion hullRot);

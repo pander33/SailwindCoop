@@ -94,7 +94,8 @@ namespace SailwindCoop.WorldServer
                 vessel.SimState != VesselSimState.Simulated)) ||
                 verifiedActor == Guid.Empty || !db.Players.TryGetValue(verifiedActor, out var actor) || actor == null ||
                 actor.PlayerId != verifiedActor || (!replay && (!actor.IsOnline || actor.CurrentNetId == 0 ||
-                actor.CurrentBubbleId != basis.Bubble ||
+                // Session routing (checked by the adapter) owns bubble
+                // membership. PlayerRecord.CurrentBubbleId is not maintained.
                 actor.SupportKind != SupportAnchorKind.Vessel || actor.SupportVesselId != basis.Vessel ||
                 actor.SupportBoatIndex != basis.Boat)) ||
                 !db.Items.TryGetValue((uint)basis.Item, out var item) || item == null ||

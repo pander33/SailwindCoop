@@ -311,10 +311,11 @@ namespace SailwindCoop.WorldServer
             }
 
             session.SupportsNativeLampSocket = NativeLampSocketWire.MatchesCapability(hello.CoreFeatures);
-            if (NativeLampSocketRuntime && !session.SupportsNativeLampSocket)
+            if (NativeLampSocketRuntime && (!session.SupportsNativeLampSocket ||
+                Database.RequiresNativeWalls && (hello.CoreFeatures & HelloExtClientFeatures.NativeWallsV1) == 0))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This world requires verified native lamp socket support.");
+                    "This world requires verified native fitting support.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -960,7 +961,7 @@ namespace SailwindCoop.WorldServer
                 session.NativeLampSnapshotBubble = session.NativeLampSnapshotEpoch = 0;
                 session.NativeLampSnapshotCut = 0;
                 _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered,
-                    NativeLampSocketWire.Mode(session.ScopedJoin, confirmed: false));
+                    NativeLampSocketWire.Mode(session.ScopedJoin, confirmed: false, walls: Database.RequiresNativeWalls));
                 return; // ModeAck is on the authenticated interactive lane.
             }
             SendJoinBootstrapAtCut(session, baselineTick);

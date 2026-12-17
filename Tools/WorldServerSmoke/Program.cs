@@ -135,6 +135,8 @@ internal static partial class Program
         Test("Typed native wall cut survives interrupted placement and fails closed on identity drift", () => TestNativeWallStorage(tempRoot));
         Test("Native lamp socket WAL, exact recovery, official ZIP and earlier WST8 downgrade fences", () => TestNativeLampSocketStorage(tempRoot));
         Test("Native socket packet ingress requires scope, actor reach and exact lease before commit", () => TestNativeLampSocketIngress(tempRoot));
+        Test("Native wall proof and endpoint seeds survive changed interest and hull authority", () => TestNativeLampSocketIngress(tempRoot, true));
+        Test("Native endpoint seeds stage all dependencies and only recover current identities", TestNativeFittingProjection);
         Test("Dedicated peer manifests cannot resurrect retired items; admin moves publish only after WAL", () => TestItemRetirementAndAdminMove(tempRoot));
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
@@ -239,6 +241,8 @@ internal static partial class Program
                 Test("Native wall WAL and restart", () => TestNativeWallStorage(tempRoot));
                 Test("Native lamp WAL and restart", () => TestNativeLampSocketStorage(tempRoot));
                 Test("Native fittings ingress", () => TestNativeLampSocketIngress(tempRoot));
+                Test("Native wall ingress", () => TestNativeLampSocketIngress(tempRoot, true));
+                Test("Native fitting endpoint projection", TestNativeFittingProjection);
                 Test("Durable feature combinations", TestDurableLayoutCombination);
                 return _failed == 0 ? 0 : 1;
             }

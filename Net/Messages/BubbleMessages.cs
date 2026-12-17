@@ -157,6 +157,7 @@ namespace SailwindCoop.Net
         VanillaShelfReservations = 1u << 13,
         CrestAtomicFollowerClock = 1u << 17,
         NativeLampSocketsV1 = 1u << 18,
+        NativeWallsV1 = 1u << 21,
         EoMarketSettings = 1u << 2,
         DeckHandoverFence = 1u << 3,
         VanillaExchange = 1u << 6,

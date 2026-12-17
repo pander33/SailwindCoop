@@ -41,7 +41,7 @@ namespace SailwindCoop.Runtime
                 return true;
             if (!(msg is BubbleControlEnvelopeMsg env)) return false;
             if (UsesNativeLampSockets &&
-                (State == DedicatedClientState.LoadingBootstrap && NativeLampSocketWire.TryMode(env, fromServer: false, out var mode) &&
+                (State == DedicatedClientState.LoadingBootstrap && NativeLampSocketWire.TryMode(env, fromServer: false, out var mode, walls: _nativeWallMode) &&
                     _scopedJoin.Equals(mode) ||
                  NativeLampSocketWire.TryBaselineApplied(env, _scopedJoin, out uint bubble, out uint epoch, out _) &&
                     _projectingScopedJoin && bubble == _authority.ActiveBubbleId && epoch == _authority.ActiveBubbleEpoch))
@@ -214,7 +214,7 @@ namespace SailwindCoop.Runtime
                 if (!ReplayScoped(ticket, _scopedBefore)) return;
                 if (_authority.ActiveBubbleId != fence.Bubble || _authority.ActiveBubbleEpoch != fence.Epoch ||
                     _authority.IsBubbleLeader || UsesNativeLampSockets &&
-                    (!_nativeLampProjection.IsReady || _nativeLampBubble != fence.Bubble || _nativeLampEpoch != fence.Epoch))
+                    (!_nativeLampProjection.IsReady || UsesNativeWalls && !_nativeFittings.IsReady || _nativeLampBubble != fence.Bubble || _nativeLampEpoch != fence.Epoch))
                 {
                     RequireFreshScopedBootstrap("scoped-baseline-route", "The world moved during scene load. Rejoin for a fresh snapshot.");
                     return;

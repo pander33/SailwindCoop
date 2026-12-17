@@ -26,6 +26,7 @@ namespace SailwindCoop.Sync
         private bool _ready;
         internal bool IsReady => _ready;
         internal int KnownCount => _known.Count;
+        internal IEnumerable<NativeLampSocketBinding> Bindings => _known.Values;
         internal bool TryGet(uint item, out NativeLampSocketBinding row) => _known.TryGetValue(item, out row);
         internal bool NeedsNativeBoat(ushort boat)
         {

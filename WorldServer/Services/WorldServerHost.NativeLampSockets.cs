@@ -30,6 +30,7 @@ namespace SailwindCoop.WorldServer
 
         private bool BlocksPendingNativeLampEndpoint(uint id)
         {
+            if (BlocksPendingWallItem(id)) return true;
             if (_nativeSocketTickets.Count == 0) return false;
             foreach (var t in _nativeSocketTickets.Values)
                 if (t.Intent.Item == id || t.Intent.Hook == id) return true;
@@ -77,7 +78,7 @@ namespace SailwindCoop.WorldServer
                 RejectedByDirectionGateCount++;
                 return;
             }
-            if (NativeLampSocketWire.TryMode(env, fromServer: false, out var mode))
+            if (NativeLampSocketWire.TryMode(env, fromServer: false, out var mode, walls: Database.RequiresNativeWalls))
             {
                 if (session.Stage != PeerJoinStage.LoadingBootstrap || session.NativeLampModeConfirmed ||
                     !session.ScopedJoin.Equals(mode) || session.ScopedResnapshotSent) return;
@@ -98,6 +99,7 @@ namespace SailwindCoop.WorldServer
             if (!IsLiveNativeLampPeer(session)) return;
             long nowMs = CurrentLogicMs();
             ExpireNativeLampTickets(nowMs);
+            if (Database.RequiresNativeWalls && HandleNativeWallCommand(session, env, nowMs)) return;
             if (NativeLampSocketWire.TryIntent(env, out var intent))
             {
                 if (!session.ScopedJoin.Equals(intent.Actor) || !TryPrepareLampIntent(session, intent, nowMs))
@@ -114,20 +116,32 @@ namespace SailwindCoop.WorldServer
 
         private bool TryGetLampAuthority(WorldClientSession actor, NativeLampSocketIntent intent,
             out WorldClientSession holder, out ScopedLease lease, out VesselRecord vessel)
+            => TryGetFittingAuthority(actor, intent.Actor, intent.Bubble, intent.Epoch, intent.Boat,
+                intent.Vessel, intent.Generation, out holder, out lease, out vessel);
+
+        private bool TryGetFittingAuthority(WorldClientSession actor, ScopedJoinKey key, uint bubbleId, uint epoch,
+            ushort boat, Guid vesselId, uint generation, out WorldClientSession holder, out ScopedLease lease,
+            out VesselRecord vessel)
         {
             holder = null; lease = default; vessel = null;
-            return IsLiveNativeLampPeer(actor) && actor.ScopedJoin.Equals(intent.Actor) &&
-                actor.Routing.BubbleId == intent.Bubble && actor.Routing.BubbleEpoch == intent.Epoch &&
-                Clusterer.CurrentBubbles.TryGetValue(intent.Bubble, out var bubble) && bubble.BubbleEpoch == intent.Epoch &&
-                bubble.MemberNetIds.Contains(actor.NetId) && bubble.SimulatedBoatIndices.Contains(intent.Boat) &&
-                Database.TryGetVesselByBoatIndex(intent.Boat, out vessel) && !vessel.IsStored &&
-                vessel.VesselId == intent.Vessel && vessel.Generation == intent.Generation &&
+            return !IsPaused && !_draining && IsLiveNativeLampPeer(actor) && actor.ScopedJoin.Equals(key) &&
+                Database.Players.TryGetValue(actor.PlayerId, out var profile) && profile.IsOnline && profile.CurrentNetId == actor.NetId &&
+                actor.Routing.BubbleId == bubbleId && actor.Routing.BubbleEpoch == epoch &&
+                Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) && bubble.BubbleEpoch == epoch &&
+                bubble.MemberNetIds.Contains(actor.NetId) && bubble.SimulatedBoatIndices.Contains(boat) &&
+                Database.TryGetVesselByBoatIndex(boat, out vessel) && !vessel.IsStored &&
+                vessel.VesselId == vesselId && vessel.Generation == generation &&
                 _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out holder) && IsLiveNativeLampPeer(holder) &&
-                CanPublishScopedVessel(holder, intent.Boat) && _scopedLeases.TryGetValue(intent.Boat, out lease) &&
-                lease.Holder.Equals(holder.ScopedJoin) && lease.Vessel == vessel.VesselId && lease.Generation == vessel.Generation;
+                CanPublishScopedVessel(holder, boat) && _scopedLeases.TryGetValue(boat, out lease) &&
+                lease.Holder.Equals(holder.ScopedJoin) && lease.Vessel == vessel.VesselId && lease.Generation == vessel.Generation &&
+                lease.Bubble == bubbleId && lease.Epoch == epoch;
         }
 
-        private static bool LampActorReach(WorldClientSession actor, VesselRecord vessel, ItemRecord hook, long nowMs)
+        private static bool LampActorReach(WorldClientSession actor, VesselRecord vessel, ItemRecord hook, long nowMs) =>
+            WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex, hook.LocalPos, hook.LocalRot,
+                out Vector3 hullLocal, out _) && FittingInReach(actor, vessel, hullLocal, nowMs);
+
+        private static bool FittingInReach(WorldClientSession actor, VesselRecord vessel, Vector3 hullLocal, long nowMs)
         {
             if (actor.AboardBoatIndex != vessel.BoatIndex || actor.NativeLampPoseVessel != vessel.VesselId ||
                 actor.NativeLampPoseGeneration != vessel.Generation ||
@@ -135,8 +149,7 @@ namespace SailwindCoop.WorldServer
                 actor.NativeLampPoseAt > nowMs ||
                 nowMs - actor.NativeLampPoseAt > LampReachMaxAgeMs || actor.PendingTeleportVesselId != Guid.Empty ||
                 actor.PendingTeleportGuardUntilMs > nowMs || !IsFinite(actor.NativeLampPose)) return false;
-            return WorldPortCatalog.ConvertBodyLocalToHullLocal(vessel.PrefabIndex, hook.LocalPos, hook.LocalRot,
-                out Vector3 hullLocal, out _) && IsFinite(hullLocal) && (actor.NativeLampPose - hullLocal).sqrMagnitude <= LampReachMeters * LampReachMeters;
+            return IsFinite(hullLocal) && (actor.NativeLampPose - hullLocal).sqrMagnitude <= LampReachMeters * LampReachMeters;
         }
 
         private bool TryPrepareLampIntent(WorldClientSession actor, NativeLampSocketIntent intent, long nowMs)
@@ -170,6 +183,7 @@ namespace SailwindCoop.WorldServer
                 SendLampOutcome(actor, intent.Request, true);
                 return true;
             }
+            if (HasPendingWall(actor.PlayerId, intent.Request)) return false;
             if (_nativeSocketTickets.TryGetValue(intent.Request, out var prior))
                 return prior.Player == actor.PlayerId && prior.Intent.Equals(intent) && prior.Holder.Equals(lease);
             foreach (var ticket in _nativeSocketTickets.Values)
@@ -234,14 +248,20 @@ namespace SailwindCoop.WorldServer
                     foreach (uint member in bubble.MemberNetIds)
                         if (_sessionsByNetId.TryGetValue(member, out var peer) && IsNativeLampPeerInPlay(peer) &&
                             peer.Routing.BubbleId == lease.Bubble && peer.Routing.BubbleEpoch == lease.Epoch)
-                            SendNativeLampPacket(peer, NativeLampSocketWire.Deliver(false, peer.ScopedJoin,
-                                lease.Bubble, lease.Epoch, receipt.OperationId, 0, 1, new[] { binding }));
+                        {
+                            if (Database.RequiresNativeWalls && binding.Disposition == NativeSocketDisposition.Attached)
+                                SendNativeLampBaseline(peer, lease.Bubble, lease.Epoch);
+                            else
+                                SendNativeLampPacket(peer, NativeLampSocketWire.Deliver(false, peer.ScopedJoin,
+                                    lease.Bubble, lease.Epoch, receipt.OperationId, 0, 1, new[] { binding }));
+                        }
             }
             FinishNativeLampTicket(t, applied);
         }
 
         private void ExpireNativeLampTickets(long nowMs)
         {
+            ExpireNativeWallTickets(nowMs);
             if (_nativeSocketTickets.Count == 0) return;
             var expired = new List<NativeSocketTicket>();
             foreach (var t in _nativeSocketTickets.Values)
@@ -304,9 +324,13 @@ namespace SailwindCoop.WorldServer
                     frames[i] = NativeLampSocketWire.Deliver(true, recipient.ScopedJoin, bubbleId,
                         epoch, cut, (ushort)i, (ushort)parts, batch);
                 }
+                List<BubbleControlEnvelopeMsg> seeds = null;
+                if (Database.RequiresNativeWalls &&
+                    !TryBuildFittingSeeds(recipient.ScopedJoin, bubble, bubbleId, epoch, cut, out seeds)) return false;
                 recipient.NativeLampSnapshotBubble = bubbleId;
                 recipient.NativeLampSnapshotEpoch = epoch;
                 recipient.NativeLampSnapshotCut = cut;
+                if (seeds != null) foreach (var seed in seeds) SendNativeLampPacket(recipient, seed);
                 foreach (var frame in frames) SendNativeLampPacket(recipient, frame);
             }
             catch (Exception ex) when (ex is ArgumentException || ex is System.IO.IOException || ex is InvalidOperationException)

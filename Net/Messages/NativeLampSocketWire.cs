@@ -5,7 +5,8 @@ using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Net
 {
-    internal enum NativeSocketPacketKind : byte { Mode = 1, ModeAck, Witness, Snapshot, Delta, Intent, Probe, Refused, Applied, BaselineApplied }
+    internal enum NativeSocketPacketKind : byte { Mode = 1, ModeAck, Witness, Snapshot, Delta, Intent, Probe, Refused, Applied, BaselineApplied,
+        WallMode, WallModeAck, WallIntent, WallProbe, WallWitness, FixtureSnapshot, FixtureDelta }
     internal enum NativeSocketDisposition : byte { Attached = 1, DetachedToHand }
 
     internal readonly struct NativeLampSocketBinding : IEquatable<NativeLampSocketBinding>
@@ -110,19 +111,21 @@ namespace SailwindCoop.Net
         internal static bool IsEnvelope(ArraySegment<byte> wire) => wire.Array != null && wire.Count >= sizeof(ushort) &&
             (wire.Array[wire.Offset] | wire.Array[wire.Offset + 1] << 8) == SubType;
 
-        internal static BubbleControlEnvelopeMsg Mode(ScopedJoinKey scope, bool confirmed)
+        internal static BubbleControlEnvelopeMsg Mode(ScopedJoinKey scope, bool confirmed, bool walls = false)
         {
             if (!scope.IsValid) throw new ArgumentException("Native socket mode needs its exact join scope.");
-            var writer = Start(confirmed ? NativeSocketPacketKind.ModeAck : NativeSocketPacketKind.Mode);
+            var writer = Start(walls ? (confirmed ? NativeSocketPacketKind.WallModeAck : NativeSocketPacketKind.WallMode) :
+                (confirmed ? NativeSocketPacketKind.ModeAck : NativeSocketPacketKind.Mode));
             writer.Put(NativeLampSocketCatalog.Version);
             scope.Write(writer);
             return Finish(writer);
         }
 
-        internal static bool TryMode(BubbleControlEnvelopeMsg env, bool fromServer, out ScopedJoinKey scope)
+        internal static bool TryMode(BubbleControlEnvelopeMsg env, bool fromServer, out ScopedJoinKey scope, bool walls = false)
         {
             scope = default;
-            if (!TryRead(env, fromServer ? NativeSocketPacketKind.Mode : NativeSocketPacketKind.ModeAck,
+            if (!TryRead(env, walls ? (fromServer ? NativeSocketPacketKind.WallMode : NativeSocketPacketKind.WallModeAck) :
+                (fromServer ? NativeSocketPacketKind.Mode : NativeSocketPacketKind.ModeAck),
                 ModeBytes, ModeBytes, out var r) || r.GetByte() != NativeLampSocketCatalog.Version) return false;
             scope = ScopedJoinKey.Read(r);
             return scope.IsValid && r.EndOfData;
@@ -277,7 +280,7 @@ namespace SailwindCoop.Net
             return request != Guid.Empty && r.EndOfData;
         }
 
-        private static NetDataWriter Start(NativeSocketPacketKind kind)
+        internal static NetDataWriter Start(NativeSocketPacketKind kind)
         {
             var writer = new NetDataWriter();
             writer.Put(Version);
@@ -285,10 +288,10 @@ namespace SailwindCoop.Net
             return writer;
         }
 
-        private static BubbleControlEnvelopeMsg Finish(NetDataWriter writer) =>
+        internal static BubbleControlEnvelopeMsg Finish(NetDataWriter writer) =>
             new BubbleControlEnvelopeMsg { SubType = SubType, Payload = writer.CopyData() };
 
-        private static bool TryRead(BubbleControlEnvelopeMsg env, NativeSocketPacketKind kind,
+        internal static bool TryRead(BubbleControlEnvelopeMsg env, NativeSocketPacketKind kind,
             int minLength, int maxLength, out NetDataReader reader)
         {
             reader = null;

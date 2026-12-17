@@ -106,6 +106,7 @@ namespace SailwindCoop.Sync
 
         internal NativeSocketEndpointState NativeLampChildReady(NativeLampSocketBinding row)
         {
+            if (NativeLampSession?.NeedsNativeEndpoint(row.Item) == true) return NativeSocketEndpointState.Waiting;
             var state = ResolveNativeLampItem(row.Item, row.ItemPrefab, out var child);
             return state == NativeSocketEndpointState.Current &&
                 (GetTrackedRevision((int)row.Item) > row.Revision || child.Item.GetComponent<HangableItem>() == null)
@@ -114,6 +115,7 @@ namespace SailwindCoop.Sync
 
         internal NativeSocketEndpointState NativeLampParentReady(NativeLampSocketBinding row)
         {
+            if (NativeLampSession?.NeedsNativeEndpoint(row.Hook) == true) return NativeSocketEndpointState.Waiting;
             if (BoatGenerationBook.Session.Compare(row.Boat, row.Generation) == GenerationOrder.Past)
                 return NativeSocketEndpointState.Replaced;
             if (BoatGenerationBook.Session.Get(row.Boat) != row.Generation || BoatLocator.FindByIndex(row.Boat) == null)

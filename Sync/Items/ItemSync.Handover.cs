@@ -10,7 +10,7 @@ namespace SailwindCoop.Sync
     {
         private bool IsLooseHandoverItem(ItemEntry entry, Transform boat)
         {
-            if (entry == null || entry.InstanceId <= 0 || entry.PendingDrop || entry.PendingDropHandover)
+            if (entry == null || entry.InstanceId <= 0 || BlocksNativeLampLegacyItem(entry.InstanceId) || entry.PendingDrop || entry.PendingDropHandover)
                 return false;
             ShipItem item = entry.Item;
             return item != null && item.currentActualBoat == boat && item.gameObject.activeInHierarchy &&
