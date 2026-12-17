@@ -902,11 +902,12 @@ namespace SailwindCoop.WorldServer
                 var staleIds = new List<uint>();
                 foreach (KeyValuePair<uint, BubbleWaveState> kv in _bubbleWaveStateByBubbleId)
                 {
-                    // Wind, cycle and phases belong to one producer, even
-                    // when only a WavePhases sample has arrived so far.
+                    // Legacy streams are scoped to one producer. Retain the
+                    // fresh sample across membership-only changes (including
+                    // an approaching vessel); the view is emitted for the new
+                    // epoch, while atomic Crest keeps its exact epoch fence.
                     if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble ab) ||
-                        ab == null || kv.Value == null || kv.Value.ProducerNetId != ab.LeaderNetId ||
-                        kv.Value.ProducerEpoch != ab.BubbleEpoch)
+                        ab == null || kv.Value == null || kv.Value.ProducerNetId != ab.LeaderNetId)
                     {
                         staleIds.Add(kv.Key);
                         continue;
@@ -1165,9 +1166,9 @@ namespace SailwindCoop.WorldServer
             // A new sample must never mix with fields from a previously
             // cached leader, even before the next prewarm cache sweep.
             if (!_bubbleWaveStateByBubbleId.TryGetValue(source.BubbleId, out BubbleWaveState state) ||
-                state == null || state.ProducerNetId != source.LeaderNetId || state.ProducerEpoch != source.BubbleEpoch)
+                state == null || state.ProducerNetId != source.LeaderNetId)
             {
-                state = new BubbleWaveState { ProducerNetId = source.LeaderNetId, ProducerEpoch = source.BubbleEpoch };
+                state = new BubbleWaveState { ProducerNetId = source.LeaderNetId };
                 _bubbleWaveStateByBubbleId[source.BubbleId] = state;
             }
             return state;

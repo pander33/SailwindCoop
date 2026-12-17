@@ -49,7 +49,7 @@ namespace SailwindCoop.WorldServer
             public bool HasCycle;
             public bool HasWind;
             public Vector3 LiveWind;
-            public uint ProducerNetId, ProducerEpoch;
+            public uint ProducerNetId;
             public long LastWindLogicMs, LastEnvironmentTick, LastPhasesLogicMs;
         }
 

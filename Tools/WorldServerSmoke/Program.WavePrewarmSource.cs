@@ -92,11 +92,15 @@ internal static partial class Program
             p.PhasesWindAndInertia.Length > 0 && p.IncomingVessels.Any(v => v.BoatIndex == west.BoatIndex)),
             "once the first source leaves, an already preloaded second source is selected and sent again");
 
+        tx.Sent.Clear();
         uint firstSpare = Join(83u, west, "West spare one");
         uint secondSpare = Join(84u, west, "West spare two");
         host.Tick(tick += 500L);
         uint WestLeader() => host.Clusterer.CurrentBubbles.Values.Single(b => b.SimulatedBoatIndices.Contains(west.BoatIndex)).LeaderNetId;
         Assert(WestLeader() == westNetId, "joining spare players retains the original wave producer");
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == westNetId && p.Cycle.CurrentTime == 64f &&
+            p.PhasesWindAndInertia.Length == 2),
+            "membership-only changes reissue a fresh wave view without losing the same producer's legacy sample");
 
         uint ReplaceProducer(uint sessionId)
         {
