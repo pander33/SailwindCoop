@@ -83,6 +83,12 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (session.BeltWithdrawal != null && (!session.BeltWithdrawal.IsCurrent(session, ClockMs) ||
+                type == MsgType.ItemOperationRequest || type == MsgType.CarrierCommit ||
+                type == MsgType.CargoTradeCommit || type == MsgType.TradePurchase ||
+                type == MsgType.TradeSale || type == MsgType.MissionDeliver))
+                session.BeltWithdrawal = null;
+
             if (npcProducerEnvelope || type == MsgType.NpcBoatState)
             {
                 RouteNpcBoats(session, method, type, payload, CurrentLogicMs());
@@ -182,9 +188,13 @@ namespace SailwindCoop.WorldServer
                     {
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
-                            !Database.Players.ContainsKey(session.PlayerId) ||
-                            IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
-                                (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId))) return;
+                            !Database.Players.ContainsKey(session.PlayerId)) return;
+                        bool frozen = IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
+                            (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId));
+                        if (frozen || session.BeltWithdrawal != null)
+                            ObserveFrozenBeltRequest(session, dualBubble, action, payload, channel, method,
+                                frozen && itemReader.AvailableBytes == 0);
+                        if (frozen) return;
                         if (IsLegacyNativeLampRequest(action) || IsManagedCarrierItem(action.InstanceId) ||
                             (action.Action == ItemAction.Cargo && BlocksLegacyManagedCarrier(null, action.CargoPort))) return;
                         if (action.InstanceId > 0 && Database.Items.TryGetValue((uint)action.InstanceId, out var item))
