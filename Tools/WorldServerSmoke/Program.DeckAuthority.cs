@@ -207,5 +207,69 @@ internal static partial class Program
             updated.HandoverId != verification.HandoverId &&
             !transport.Sent.Any(s => s.Msg is VesselHandoverCommitMsg),
             "stale accepted pose released the deck without a new canonical offer");
+        TestAttachedDeckFailover(host);
+    }
+
+    private static void TestAttachedDeckFailover(WorldServerHost host)
+    {
+        // Reconnect after the original leader leaves: 24 deck rows, including
+        // four mounted lamp hooks, a map and a knife. Another hook is loose.
+        var vessel = host.Database.AddStarterVessel(101, new Vector3(12, 0, 7));
+        const uint first = 8100;
+        for (uint i = 0; i < 24; ++i)
+        {
+            var row = new ItemRecord
+            {
+                ItemId = first + i, PrefabIndex = i == 4 ? 116 : i == 5 ? 370 : i < 7 ? 79 : 5,
+                Placement = ItemPlacementKind.VesselDeck, VesselId = vessel.VesselId,
+                LocalPos = new Vector3(i, 1, 0), LocalRot = Quaternion.identity, ItemRevision = 27,
+                LastLoosePose = new ItemRecord.LoosePoseClock
+                {
+                    SampleTick = 10, Revision = i == 6 ? 26u : 27u, Attached = i <= 6,
+                }
+            };
+            host.Database.Items.Add(row.ItemId, row);
+        }
+
+        var transfers = new HandoverCoordinator();
+        transfers.BeginHandover(vessel.BoatIndex, vessel.VesselId, 1, 4, 3, 2, 0);
+        var failed = transfers.HandleLeaderDisconnected(3, 10, host.Database, null).Single().Value;
+        var deck = host.BuildVesselManifestExternal(vessel).DeckItems.ToDictionary(row => row.ItemId);
+        Assert(deck.Count == 24 && failed.LiveItems.Length == 18 &&
+            failed.LiveItems.All(p => p.ItemId >= first + 6 && p.RepeatsStationaryDeckRow(deck[p.ItemId])) &&
+            failed.LiveItems.Any(p => p.ItemId == first + 6),
+            "fallback dropped a loose hook, reactivated current attachments or changed deck membership");
+
+        // A restarted server has no runtime attachment hints. Its duplicate
+        // overlays are safe only for matching, already reconciled static replicas.
+        var loaded = new WorldDatabase();
+        loaded.LoadWorldState(host.Database.SerializeWorldState());
+        var fallback = HandoverCoordinator.SynthesizeFromDatabase(new PendingHandover
+        {
+            BoatIndex = vessel.BoatIndex, HandoverId = 89, NewEpoch = 9,
+        }, loaded);
+        var wire = new LiteNetLib.Utils.NetDataReader(Protocol.Write(fallback).CopyData());
+        var replay = (VesselHandoverSnapshotMsg)Protocol.ReadBody((MsgType)wire.GetByte(), wire);
+        Assert(wire.AvailableBytes == 0 && replay.LiveItems.Length == 24 &&
+            replay.LiveItems.All(p => p.RepeatsStationaryDeckRow(deck[p.ItemId])),
+            "reloaded deck did not produce the duplicate overlays seen by a new leader");
+        var hook = replay.LiveItems.Single(p => p.ItemId == first);
+        var expected = deck[first];
+        Assert(!hook.RepeatsStationaryDeckRow(null) && !hook.RepeatsStationaryDeckRow(deck[first + 1]),
+            "missing or different item passed as a static duplicate");
+        hook.LinearVel = new Vector3(0, 0.001f, 0);
+        Assert(!hook.RepeatsStationaryDeckRow(expected), "lost incoming velocity");
+        hook.LinearVel = Vector3.zero;
+        hook.AngularVel = Vector3.one;
+        Assert(!hook.RepeatsStationaryDeckRow(expected), "lost incoming spin");
+        hook.AngularVel = Vector3.zero;
+        hook.LocalPos += Vector3.one;
+        Assert(!hook.RepeatsStationaryDeckRow(expected), "lost incoming pose");
+        hook.LocalPos = expected.LocalPos;
+        ++hook.ItemRevision;
+        Assert(!hook.RepeatsStationaryDeckRow(expected), "lost newer revision");
+        hook.ItemRevision = expected.ItemRevision;
+        ++hook.PrefabIndex;
+        Assert(!hook.RepeatsStationaryDeckRow(expected), "wrong prefab passed as a static duplicate");
     }
 }

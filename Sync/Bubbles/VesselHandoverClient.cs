@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
             public float WaitElapsed, RetryAt;
             public bool Reported, CommitSent;
             public Transform ReconciledBoat;
+            public Dictionary<uint, ItemManifestDto> ReconciledDeck;
             public Rigidbody StagedScopedBody;
             public ScopedLease? ScopedOffer;
             public bool ScopedGrant;
@@ -246,11 +247,12 @@ namespace SailwindCoop.Sync
                 (!(strict || grace) || !BoatSync.WaitingForCargo(boat));
             if (hullReady && strict && item.ReconciledBoat != boat && items != null &&
                 _bubbles != null && _bubbles.TryGetKnownVesselState(boatIndex, out VesselManifestDto manifest) &&
-                manifest.Generation == item.Generation && items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems))
+                manifest.Generation == item.Generation &&
+                items.ReconcileHandoverDeck(boatIndex, boat, manifest.DeckItems, out item.ReconciledDeck))
                 item.ReconciledBoat = boat;
             if (!hullReady || (strict && item.ReconciledBoat != boat) ||
                 (strict && item.Snapshot.LiveItems?.Length > 0 && (items == null ||
-                    !items.HandoverDeckReady(boat, item.Snapshot.LiveItems))))
+                    !items.HandoverDeckReady(boat, item.Snapshot.LiveItems, item.ReconciledDeck))))
             {
                 if (!strict && !grace)
                 {

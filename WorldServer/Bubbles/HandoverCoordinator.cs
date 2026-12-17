@@ -393,6 +393,11 @@ namespace SailwindCoop.WorldServer
                 foreach (var item in db.Items.Values)
                 {
                     if (!IsLooseDeckItem(item, vessel)) continue;
+                    // Current native attachments stay in the canonical manifest,
+                    // never in a synthesized loose physics overlay. This hint is
+                    // transient: after reload the receiver still verifies its replica.
+                    if (item.LastLoosePose.Attached && item.LastLoosePose.Revision == item.ItemRevision &&
+                        item.LastLoosePose.SampleTick > 0) continue;
                     if (ids.Count == VesselHandoverSnapshotMsg.MaxLiveItems)
                     {
                         if (item.ItemId >= ids.Max) continue;

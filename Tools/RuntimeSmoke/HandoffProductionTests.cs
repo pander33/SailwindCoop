@@ -55,6 +55,23 @@ internal static class HandoffProductionTests
                 field.Name == "PendingHandoverBoatIndices") && Calls(Find(bubbles, "Tick"), "get_SupportsDeckHandoverFence"),
                 "legacy timeout could release a negotiated pending vessel");
         });
+        test("Dedicated failover accepts verified stationary attachments without loosening physics", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
+            MethodDefinition Find(string name) => items.Methods.Single(m => m.Name == name);
+            var ready = Find("HandoverDeckReady");
+            var bound = Find("MatchesBoundDeckAttachment");
+            assert(Calls(ready, "CanApplyDeckPose") && Calls(ready, "RepeatsStationaryDeckRow") &&
+                Calls(ready, "MatchesBoundDeckAttachment") && Calls(bound, "WallProxyAligned") &&
+                Calls(bound, "GetBody") && Calls(bound, "get_parent") &&
+                bound.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "attached"),
+                "an attached native replica can deadlock handover, or an unverified one bypasses the fence");
+            assert(Calls(Find("ApplyHandoverDeckItems"), "CanApplyDeckPose") &&
+                !Calls(Find("ApplyHandoverDeckItems"), "MatchesBoundDeckAttachment") &&
+                !Calls(bound, "SetPuppet") && !Calls(bound, "SetPositionAndRotation"),
+                "stationary duplicate must never enter the moving-item overlay");
+        });
         test("Bubble producer negotiation gates live adapter suppression and guest loot", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

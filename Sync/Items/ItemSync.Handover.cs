@@ -64,13 +64,21 @@ namespace SailwindCoop.Sync
             return Math.Max(1u, confirmed);
         }
 
-        internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck)
+        internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck,
+            out Dictionary<uint, ItemManifestDto> reconciled)
         {
+            reconciled = null;
             if (deck == null || !_baselineReady || BoatSync.ResolveSaveableBody(boat) == null) return false;
+            var rows = new Dictionary<uint, ItemManifestDto>(deck.Length);
+            foreach (var row in deck)
+            {
+                if (row == null || row.ItemId == 0 || row.ItemId > int.MaxValue || rows.ContainsKey(row.ItemId))
+                    return false;
+                rows.Add(row.ItemId, row);
+            }
             ReconcileColdWakeupDeckItems(index, boat, deck, handoverRestore: true);
             foreach (var row in deck)
             {
-                if (row == null || row.ItemId == 0 || row.ItemId > int.MaxValue) return false;
                 int id = (int)row.ItemId;
                 if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > row.ItemRevision) continue;
                 if (!_byInstanceId.TryGetValue(id, out var item) || item?.Item == null ||
@@ -78,21 +86,49 @@ namespace SailwindCoop.Sync
                     item.Item.transform.parent != boat ||
                     item.Item.GetItemRigidbody()?.GetBody() == null) return false;
             }
+            reconciled = rows;
             return true;
         }
 
-        internal bool HandoverDeckReady(Transform boat, DeckItemPoseDto[] poses)
+        internal bool HandoverDeckReady(Transform boat, DeckItemPoseDto[] poses,
+            Dictionary<uint, ItemManifestDto> reconciled)
         {
-            if (BoatSync.ResolveSaveableBody(boat) == null) return false;
+            Transform body = BoatSync.ResolveSaveableBody(boat);
+            if (body == null || reconciled == null) return false;
             RefreshItems(force: true);
             foreach (var pose in poses)
             {
                 if (pose == null || pose.ItemId == 0 || pose.ItemId > int.MaxValue) continue;
                 int id = (int)pose.ItemId;
                 if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > pose.ItemRevision) continue;
-                if (!_byInstanceId.TryGetValue(id, out var entry) || !CanApplyDeckPose(entry, pose)) return false;
+                if (!_byInstanceId.TryGetValue(id, out var entry)) return false;
+                if (CanApplyDeckPose(entry, pose)) continue;
+                if (!reconciled.TryGetValue(pose.ItemId, out var row) || !pose.RepeatsStationaryDeckRow(row) ||
+                    !MatchesBoundDeckAttachment(entry, boat, body, row)) return false;
             }
             return true;
+        }
+
+        // Headless fallback does not always know the native attachment bit (notably
+        // after a reload). A matching static replica is already projected by the
+        // verified manifest; it must NOT become a loose body just to pass takeover.
+        private bool MatchesBoundDeckAttachment(ItemEntry entry, Transform boat, Transform body, ItemManifestDto row)
+        {
+            var item = entry?.Item;
+            if (item == null || entry.PrefabIndex != row.PrefabIndex || entry.Revision != row.ItemRevision ||
+                !item.gameObject.activeInHierarchy || item.currentActualBoat != boat || item.transform.parent != boat ||
+                item.nailed || item.held != null || LocalHand(item) || entry.HolderNetId != 0 || entry.InventorySlot >= 0 ||
+                entry.PendingDrop || entry.PendingDropHandover || entry.NativeContainerReplica ||
+                _localHeld.ContainsKey(item) || _hiddenVisuals.ContainsKey(item) || _destroyingItems.Contains(item) ||
+                IsOperationCreated(item) || InPersonalInventory(item) || CrateIdOf(entry) != 0 ||
+                CargoPortOf(item) >= 0 || ItemComponents.InStove(item)) return false;
+            var proxy = item.itemRigidbodyC;
+            if (proxy == null || proxy.GetBody() == null || !proxy.attached || proxy.inStove ||
+                proxy.GetCurrentInventorySlot() != null || proxy.GetCurrentBox() != null) return false;
+            return DedicatedItemPolicy.WallProxyAligned(
+                (body.InverseTransformPoint(item.transform.position) - row.LocalPos).sqrMagnitude,
+                Quaternion.Dot(Quaternion.Inverse(body.rotation) * item.transform.rotation,
+                    WorldPortCatalog.NormalizeOrIdentity(row.LocalRot)));
         }
 
         private bool CanApplyDeckPose(ItemEntry entry, DeckItemPoseDto pose) =>
@@ -157,7 +193,9 @@ namespace SailwindCoop.Sync
                 var item = entry.Item;
                 if (item == null || item.currentActualBoat != boat || LocalHand(item) || entry.HolderNetId != 0 ||
                     PreserveStoredItemOnPromotion(entry)) continue;
-                SetPuppet(entry, false);
+                // Restore native interaction only after commit. A wall-mounted
+                // proxy stays kinematic: no transient drop or loose velocity.
+                SetPuppet(item, false, preserveAttachment: true);
                 entry.HasHostSentPose = false;
             }
             ApplyHandoverDeckItems(boat, poses, restoreVelocity: true);

@@ -1316,6 +1316,16 @@ namespace SailwindCoop.Net
         public Vector3 AngularVel;
         public uint ItemRevision;
 
+        // A database fallback can repeat a deck row as a zero-velocity overlay.
+        // Only this exact duplicate has nothing new for a bound static replica.
+        // Never classify by prefab (a second hook of the same kind can be loose).
+        internal bool RepeatsStationaryDeckRow(ItemManifestDto row)
+            => row != null && !row.Nailed && ItemId != 0 && ItemId == row.ItemId &&
+               PrefabIndex > 0 && PrefabIndex == row.PrefabIndex &&
+               ItemRevision != 0 && ItemRevision == row.ItemRevision &&
+               LocalPos.Equals(row.LocalPos) && LocalRot.Equals(row.LocalRot) &&
+               LinearVel.Equals(Vector3.zero) && AngularVel.Equals(Vector3.zero);
+
         internal void Write(NetDataWriter w)
         {
             w.Put(ItemId);
