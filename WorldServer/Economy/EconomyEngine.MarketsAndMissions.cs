@@ -122,10 +122,10 @@ namespace SailwindCoop.WorldServer
                         TotalCostOrDelta = amount,
                         CurrencyIndex = currencyIndex,
                     });
+                    if (TryGetWalletTransferReceipt(fromPlayerId, requestGuid, nowUtcMs, out cached))
+                        return cached; // a reentrant caller already observed the committed operation
                     if (verdict.IsDenied)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
-                    if (TryGetWalletTransferReceipt(fromPlayerId, requestGuid, nowUtcMs, out cached))
-                        return cached;
                 }
 
                 // Policies may re-enter the economy, move a member, or disconnect a

@@ -95,5 +95,25 @@ internal static partial class Program
         Assert(recovered.Database.LastOperationId == committed &&
             recovered.Database.Players[giver.PlayerId].Currencies[0] == 25 &&
             recovered.Database.Players[taker.PlayerId].Currencies[0] == 85, "WAL replay restores the committed effect exactly once");
+
+        recovered.Database.Players[taker.PlayerId].IsOnline = true;
+        Guid request = Guid.NewGuid();
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool reentered = false;
+        OperationReceiptMsg inner = null;
+        using var listener = recovered.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+        {
+            if (ev.OpKind != (ushort)WalOpKind.WalletTransfer || reentered) return;
+            reentered = true;
+            inner = recovered.Economy.TransferWallet(giver.PlayerId, taker.PlayerId, request, 0, 5, now);
+            ev.Verdict = PluginHookVerdict.Deny("late outer veto");
+        });
+        var outer = recovered.Economy.TransferWallet(giver.PlayerId, taker.PlayerId, request, 0, 5, now);
+        Assert(inner?.Status == (byte)OperationReceiptStatus.Applied &&
+            outer.Status == (byte)OperationReceiptStatus.DuplicateCached && outer.OperationId == inner.OperationId &&
+            recovered.Database.LastOperationId == committed + 1 &&
+            recovered.Database.Players[giver.PlayerId].Currencies[0] == 20 &&
+            recovered.Database.Players[taker.PlayerId].Currencies[0] == 90,
+            "a late outer veto cannot hide an already committed receipt from the same internal request");
     }
 }
