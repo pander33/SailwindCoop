@@ -2,6 +2,7 @@ using System.Collections.Generic;
 using System.Linq;
 using Mono.Cecil;
 using SailwindCoop.Runtime;
+using SailwindCoop.Sync;
 
 internal static partial class Program
 {
@@ -11,6 +12,8 @@ internal static partial class Program
         Test("D4a scene-created disconnect before the final barrier cannot reset the retry budget", VerifyDedicatedPreBarrierDrop);
         Test("D4a attempt fencing drops stale callbacks and reports one outcome through the native and transport entry points", VerifyDedicatedAttemptFencing);
         Test("D4c scoped post-projection grant is timed, exact and the sole route to native publication", VerifyDedicatedScopedLiveGrant);
+        Test("D4c staged local hull excludes network interpolation while its lease is pending", VerifyScopedPendingPlaybackFence);
+        Test("D4c scoped freeze relinquishes horizon physics before claiming the near body", VerifyScopedFarOwnershipTransfer);
     }
 
     private static void VerifyDedicatedPreSceneTimeout()
@@ -138,6 +141,66 @@ internal static partial class Program
             Call(engage, "TryPromoteScopedHandover") < Call(engage, "RecordActivatedScopedLease"),
             "native prepared body is checked before the local authority record");
     }
+
+    private static void VerifyScopedPendingPlaybackFence()
+    {
+        const ushort boat = 42;
+        var scope = new CoopSessionContext(() => false);
+        ushort[] self = { boat }, none = System.Array.Empty<ushort>();
+        Assert(scope.ApplyBubbleAssign(1u, 10u, 2u, 2u, self, none, true), "local authority assignment applies");
+        scope.ConfigureScopedLeases(true, null);
+        Assert(scope.IsScopedLeasePending(boat) && scope.DrivesRemoteBoat(boat) && !scope.SimulatesBoat(boat),
+            "a pending local lease must keep the near body, not expose it to horizon or native simulation");
+        scope.RecordActivatedScopedLease(new LocalScopedVesselLease(System.Guid.NewGuid(), boat, 1u, 1u, 10u, 1u));
+        Assert(!scope.IsScopedLeasePending(boat) && scope.SimulatesBoat(boat) && !scope.DrivesRemoteBoat(boat),
+            "the exact active grant stops local holding without reopening follower playback");
+        Assert(scope.ApplyBubbleAssign(1u, 11u, 3u, 2u, none, self, true) &&
+            !scope.IsScopedLeasePending(boat) && scope.DrivesRemoteBoat(boat),
+            "ordinary follower playback must work after a leadership change");
+        scope.ConfigureScopedLeases(false, null);
+        Assert(scope.DrivesRemoteBoat(boat) && !scope.IsScopedLeasePending(boat),
+            "the legacy/P2P receive policy is independent of scoped staging");
+
+        using var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var boats = asm.MainModule.Types.Single(t => t.Name == "BoatSync");
+        var receive = boats.Methods.Single(m => m.Name == "OnBoatState");
+        var apply = boats.Methods.Single(m => m.Name == "ApplyRemote");
+        var gate = boats.Methods.SingleOrDefault(m => m.Name == "HoldsScopedNearBoat");
+        Assert(gate != null && IndexOfCall(gate, "IsScopedLeasePending") >= 0,
+            "the actual receive gate must be scoped to locally pending authority, not every remote hull");
+        Assert(IndexOfCall(receive, "HoldsScopedNearBoat") >= 0 &&
+            IndexOfCall(receive, "HoldsScopedNearBoat") < IndexOfCall(receive, "EnsureClientBoat") &&
+            IndexOfCall(receive, "EnsureClientBoat") < IndexOfCall(receive, "Push"),
+            "an ordinary near pose delayed by the network cannot enter the staged hull's interpolation buffer");
+        Assert(IndexOfCall(apply, "PinScopedNearBody") >= 0 &&
+            IndexOfCall(apply, "PinScopedNearBody") < IndexOfCall(apply, "AdvanceExact") &&
+            IndexOfCall(apply, "AdvanceExact") < IndexOfCall(apply, "Place"),
+            "a held hull keeps its staged transform while ordinary remote bodies still use the interpolator");
+    }
+
+    private static void VerifyScopedFarOwnershipTransfer()
+    {
+        using var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var boats = asm.MainModule.Types.Single(t => t.Name == "BoatSync");
+        var far = asm.MainModule.Types.Single(t => t.Name == "FarBoatRenderer");
+        var freeze = boats.Methods.Single(m => m.Name == "FreezeForHandover");
+        var release = far.Methods.SingleOrDefault(m => m.Name == "ReleasePhysicsForScopedNear");
+        Assert(release != null && IndexOfCall(release, "Remove") >= 0 &&
+            IndexOfCall(far.Methods.Single(m => m.Name == "Remove"), "RestorePhysics") >= 0,
+            "near handoff must remove the old physics owner and restore its settings, not just hide its renderer");
+        Assert(IndexOfCall(freeze, "get_SupportsScopedAuthorityV1") >= 0 &&
+            IndexOfCall(freeze, "get_SupportsScopedAuthorityV1") < IndexOfCall(freeze, "ReleasePhysicsForScopedNear") &&
+            IndexOfCall(freeze, "ReleasePhysicsForScopedNear") < IndexOfCall(freeze, "TryGetSimulatedBodyPose") &&
+            IndexOfCall(freeze, "TryGetSimulatedBodyPose") < IndexOfCall(freeze, "TryClaimBody"),
+            "restore Far physics before capturing or freezing the native body, only for negotiated Dedicated");
+        var pin = boats.Methods.Single(m => m.Name == "PinScopedNearBody");
+        Assert(IndexOfCall(pin, "FindBody") >= 0 && IndexOfCall(pin, "FindBody") < IndexOfCall(pin, "set_isKinematic") &&
+            IndexOfCall(pin, "SetPositionAndRotation") < 0 && IndexOfCall(pin, "Place") < 0,
+            "pending playback may reassert physics flags on the exact owned body but must not move it");
+    }
+
+    private static int IndexOfCall(MethodDefinition method, string target) =>
+        method.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference call && call.Name == target);
 
     private static void VerifyDedicatedAttemptFencing()
     {

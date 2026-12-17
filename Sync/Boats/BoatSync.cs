@@ -143,6 +143,7 @@ namespace SailwindCoop.Sync
                    (ded.Handovers != null && ded.Handovers.IsHandoverAwaitingSnapshot(boatIndex));
         }
         private bool ShouldSlaveBoat(ushort index) => Auth != null && Auth.HasBubbleAssignment ? Auth.DrivesRemoteBoat(index) : _net.Role == Role.Client;
+        private bool HoldsScopedNearBoat(ushort index) => (Auth as CoopSessionContext)?.IsScopedLeasePending(index) == true;
         private bool SessionConnected =>
             (_net != null && _net.State == LinkState.Connected) ||
             (Runtime.CoopBehaviour.Instance?.IsDedicatedPlaying == true);
@@ -317,7 +318,9 @@ namespace SailwindCoop.Sync
 
         public void OnBoatState(BoatStateMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (!ShouldSlaveBoat(msg.BoatIndex)) return;
+            // A pending local lease owns a kinematic hold, not a follower stream.
+            // A pose already relayed before reassignment can still arrive here.
+            if (HoldsScopedNearBoat(msg.BoatIndex) || !ShouldSlaveBoat(msg.BoatIndex)) return;
             // The main menu shares the world scene; don't slave boats before the host's save is loaded.
             if (!InWorld()) return;
 
@@ -376,6 +379,7 @@ namespace SailwindCoop.Sync
                 foreach (var cb in _clientBoats.Values)
                 {
                     if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || !cb.Engaged || ShipyardSync.Suspended(cb.Index)) continue;
+                    if (HoldsScopedNearBoat(cb.Index)) PinScopedNearBody(cb);
                     cb.Velocity = Vector3.zero;
                     cb.AngularVelocity = Vector3.zero;
                     SetMotion(cb);
@@ -388,7 +392,13 @@ namespace SailwindCoop.Sync
             double serverNow = localNow + _net.Clock.OffsetMs;
             foreach (var cb in _clientBoats.Values)
             {
-                if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || !cb.Net.HasData || ShipyardSync.Suspended(cb.Index)) continue;
+                if (!ShouldSlaveBoat(cb.Index) || cb.Boat == null || ShipyardSync.Suspended(cb.Index)) continue;
+                if (HoldsScopedNearBoat(cb.Index))
+                {
+                    PinScopedNearBody(cb);
+                    continue;
+                }
+                if (!cb.Net.HasData) continue;
                 cb.RenderTick = cb.Playback.AdvanceExact(serverNow, localNow, InterpDelayMs);
 
                 // Not slaved yet: keep buffering under vanilla physics until the stream is trustworthy,
@@ -402,6 +412,18 @@ namespace SailwindCoop.Sync
 
                 Place(cb);
             }
+        }
+
+        private static void PinScopedNearBody(ClientBoat cb)
+        {
+            // No transform or interpolation-buffer writes: preserve the body
+            // staged by the canonical snapshot until its exact grant arrives.
+            var body = cb.Rb;
+            if (!cb.Engaged || !cb.OwnsBody || body == null || cb.Boat == null || FindBody(cb.Boat) != body) return;
+            if (!body.isKinematic) body.isKinematic = true;
+            if (body.interpolation != RigidbodyInterpolation.None) body.interpolation = RigidbodyInterpolation.None;
+            if (cb.PhysSwitcher is Behaviour switcher && switcher != null && switcher.enabled)
+                switcher.enabled = false;
         }
 
         internal bool TryGetRenderTick(ushort boat, out double tick)
@@ -1065,6 +1087,10 @@ namespace SailwindCoop.Sync
 
         public bool FreezeForHandover(ushort boatIndex, out Vector3 realPos, out Quaternion rot, out Vector3 linVel, out Vector3 angVel)
         {
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            bool scoped = dedicated?.SupportsScopedAuthorityV1 == true;
+            if (scoped) dedicated.FarBoats.ReleasePhysicsForScopedNear(boatIndex);
+
             if (!TryGetSimulatedBodyPose(boatIndex, out realPos, out rot, out linVel, out angVel))
                 return false;
 
@@ -1105,6 +1131,7 @@ namespace SailwindCoop.Sync
             cb.AngularVelocity = angVel;
             TryClaimBody(cb);
             cb.Engaged = true;
+            if (scoped) PinScopedNearBody(cb);
 
             if (_net != null && CoordSpace.Ready)
             {

@@ -205,6 +205,15 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal void ReleasePhysicsForScopedNear(ushort boatIndex)
+        {
+            // The horizon replica restores its saved native physics flags on
+            // removal. Do it before a near owner captures those flags. The
+            // optional visual-only proxy never held physics; leave it to its
+            // existing visual handoff.
+            if (_visual == null) Remove(boatIndex);
+        }
+
         public void Remove(ushort boatIndex)
         {
             if (_visual != null) { _visual.Remove(boatIndex); return; }
