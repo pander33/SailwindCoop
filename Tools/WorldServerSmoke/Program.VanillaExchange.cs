@@ -89,6 +89,31 @@ internal static partial class Program
                     "a reentrant policy change leaves only its own debit; the exchange must stage after the hook");
             }
             host.EconomyService.AdjustWallet(trader.PlayerId, 0, 1);
+            void CheckReceiptFromHook(WalOpKind kind, bool sameTerms, ExchangeResult expectedResult)
+            {
+                var request = Order();
+                var recorded = Order();
+                recorded.Id = request.Id;
+                if (!sameTerms) recorded.Amount = 98;
+                bool inserted = false;
+                ulong op = host.Database.LastOperationId;
+                using var callback = host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+                {
+                    if (ev.OpKind != (ushort)WalOpKind.VanillaExchange || inserted) return;
+                    inserted = true;
+                    // Model a receipt that becomes visible while the policy hook
+                    // re-enters. Only the exact exchange may be acknowledged.
+                    host.Receipts.Add(new OperationReceiptRecord { PlayerId = trader.PlayerId,
+                        ClientRequestGuid = request.Id, OpKind = (ushort)kind, OperationId = op,
+                        UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ResultPayload = recorded.Encode().Payload });
+                });
+                Assert(Confirm(request) == expectedResult && inserted && host.Database.LastOperationId == op &&
+                    wallet[0] == 50 && wallet[1] == 7 && !tx.Sent.Any(p => p.Msg is EconomyStateMsg),
+                    "a receipt exposed by a hook must match both kind and exact exchange terms");
+            }
+            CheckReceiptFromHook(WalOpKind.WalletTransfer, sameTerms: true, expectedResult: ExchangeResult.Unavailable);
+            CheckReceiptFromHook(WalOpKind.VanillaExchange, sameTerms: false, expectedResult: ExchangeResult.Unavailable);
+            CheckReceiptFromHook(WalOpKind.VanillaExchange, sameTerms: true, expectedResult: ExchangeResult.Duplicate);
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
             before = host.Database.LastOperationId;
             var olderReplay = host.Database.CloneSnapshot();

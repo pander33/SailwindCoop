@@ -74,6 +74,10 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static ExchangeResult ClassifyExistingExchangeReceipt(OperationReceiptRecord receipt, byte[] intent) =>
+            receipt.OpKind == (ushort)WalOpKind.VanillaExchange && receipt.ResultPayload != null &&
+            intent.SequenceEqual(receipt.ResultPayload) ? ExchangeResult.Duplicate : ExchangeResult.Unavailable;
+
         private ExistingVanillaExchange PrepareExistingVanillaExchange(Guid id, VanillaExchange trade,
             ServerModCompatCoordinator markets, long now, out ExchangeResult rejection)
         {
@@ -82,8 +86,7 @@ namespace SailwindCoop.WorldServer
             var intent = trade.Encode().Payload;
             if (_receipts.TryGet(id, trade.Id, now, out var prior))
             {
-                if (prior.OpKind == (ushort)WalOpKind.VanillaExchange && prior.ResultPayload != null && intent.SequenceEqual(prior.ResultPayload))
-                    rejection = ExchangeResult.Duplicate;
+                rejection = ClassifyExistingExchangeReceipt(prior, intent);
                 return null;
             }
 
@@ -100,9 +103,9 @@ namespace SailwindCoop.WorldServer
                     });
                     if (verdict.IsDenied) return null;
                 }
-                if (_receipts.TryGet(id, trade.Id, now, out _))
+                if (_receipts.TryGet(id, trade.Id, now, out prior))
                 {
-                    rejection = ExchangeResult.Duplicate;
+                    rejection = ClassifyExistingExchangeReceipt(prior, intent);
                     return null;
                 }
             }
