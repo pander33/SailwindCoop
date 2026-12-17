@@ -83,7 +83,7 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
             {
-                if (TryGetCachedReceipt(fromPlayerId, requestGuid, nowUtcMs, out OperationReceiptMsg cached))
+                if (TryGetWalletTransferReceipt(fromPlayerId, requestGuid, nowUtcMs, out OperationReceiptMsg cached))
                     return cached;
 
                 if (currencyIndex < 0 || currencyIndex >= 4 || amount <= 0 || fromPlayerId == toPlayerId)
@@ -94,14 +94,23 @@ namespace SailwindCoop.WorldServer
                     !receiver.IsOnline)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Recipient unavailable.");
 
-                int[] senderWallet = ResolveActiveWallet(sender, out _);
-                int[] receiverWallet = ResolveActiveWallet(receiver, out _);
+                int[] senderWallet = ResolveActiveWallet(sender, out var senderShared);
+                int[] receiverWallet = ResolveActiveWallet(receiver, out var receiverShared);
+                if (senderWallet == null || senderWallet.Length <= currencyIndex ||
+                    receiverWallet == null || receiverWallet.Length <= currencyIndex)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "A wallet is unavailable.");
                 if (ReferenceEquals(senderWallet, receiverWallet))
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Both players share one wallet.");
-                if (senderWallet[currencyIndex] < amount)
+                int senderBefore = senderWallet[currencyIndex], receiverBefore = receiverWallet[currencyIndex];
+                if (senderBefore < amount)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
-                if ((long)receiverWallet[currencyIndex] + amount > int.MaxValue)
+                if ((long)receiverBefore + amount > int.MaxValue)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Recipient currency overflow.");
+
+                ulong worldEpoch = _db.WorldEpoch;
+                uint senderNetId = sender.CurrentNetId, receiverNetId = receiver.CurrentNetId;
+                bool senderOnline = sender.IsOnline;
+                Guid senderCrew = sender.CrewId, receiverCrew = receiver.CrewId;
 
                 if (PluginHooks != null)
                 {
@@ -109,14 +118,32 @@ namespace SailwindCoop.WorldServer
                     {
                         OpKind = WalOpKind.WalletTransfer,
                         PlayerId = fromPlayerId,
-                        ActorNetId = sender.CurrentNetId,
+                        ActorNetId = senderNetId,
                         TotalCostOrDelta = amount,
                         CurrencyIndex = currencyIndex,
                     });
                     if (verdict.IsDenied)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+                    if (TryGetWalletTransferReceipt(fromPlayerId, requestGuid, nowUtcMs, out cached))
+                        return cached;
                 }
 
+                // Policies may re-enter the economy, move a member, or disconnect a
+                // participant under this same lock. Commit only the wallet preimages
+                // they actually approved, not fresh lookups or a clamped second debit.
+                if (worldEpoch != _db.WorldEpoch ||
+                    !_db.Players.TryGetValue(fromPlayerId, out var liveSender) || !ReferenceEquals(liveSender, sender) ||
+                    !_db.Players.TryGetValue(toPlayerId, out var liveReceiver) || !ReferenceEquals(liveReceiver, receiver) ||
+                    liveSender.IsOnline != senderOnline || !liveReceiver.IsOnline ||
+                    liveSender.CurrentNetId != senderNetId || liveReceiver.CurrentNetId != receiverNetId ||
+                    liveSender.CrewId != senderCrew || liveReceiver.CrewId != receiverCrew ||
+                    !ReferenceEquals(ResolveActiveWallet(liveSender, out var liveSenderShared), senderWallet) ||
+                    !ReferenceEquals(ResolveActiveWallet(liveReceiver, out var liveReceiverShared), receiverWallet) ||
+                    !ReferenceEquals(liveSenderShared, senderShared) || !ReferenceEquals(liveReceiverShared, receiverShared) ||
+                    senderWallet[currencyIndex] != senderBefore || receiverWallet[currencyIndex] != receiverBefore)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "A wallet or participant changed before payment.");
+
+                int senderAfter = senderBefore - amount, receiverAfter = receiverBefore + amount;
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)1);
@@ -128,21 +155,41 @@ namespace SailwindCoop.WorldServer
 
                 byte[] resultPayload = EncodeFacts(bw =>
                 {
-                    bw.Write(senderWallet[currencyIndex] - amount);
-                    bw.Write(receiverWallet[currencyIndex] + amount);
+                    bw.Write(senderAfter);
+                    bw.Write(receiverAfter);
                 });
 
-                OperationReceiptMsg receipt = CommitAndReceipt(
-                    WalOpKind.WalletTransfer,
-                    fromPlayerId,
-                    requestGuid,
-                    nowUtcMs,
-                    facts,
-                    resultPayload,
-                    opId => ApplyWalletTransfer(fromPlayerId, toPlayerId, currencyIndex, amount, opId));
+                var commit = new PreparedExistingCommerce(WalOpKind.WalletTransfer, fromPlayerId, requestGuid,
+                    facts, resultPayload, opId =>
+                    {
+                        senderWallet[currencyIndex] = senderAfter;
+                        receiverWallet[currencyIndex] = receiverAfter;
+                        AdvanceOp(opId);
+                    });
+                OperationReceiptMsg receipt = CommitExistingCommerce(commit, nowUtcMs);
                 NotifyCommittedEconomyOp(receipt, WalOpKind.WalletTransfer, fromPlayerId, -1, amount, currencyIndex, 0, 0, nowUtcMs);
                 return receipt;
             }
+        }
+
+        private bool TryGetWalletTransferReceipt(Guid actor, Guid request, long now, out OperationReceiptMsg receipt)
+        {
+            receipt = null;
+            if (!_receipts.TryGet(actor, request, now, out var prior)) return false;
+            // Legacy receipts may contain only the two resulting balances (or
+            // none), not intent. Never mutate again or mislabel another operation.
+            if (prior.OpKind != (ushort)WalOpKind.WalletTransfer)
+            {
+                receipt = RejectedReceipt(request, OperationReceiptStatus.Conflict, "Request ID already in use.");
+                return true;
+            }
+            receipt = new OperationReceiptMsg
+            {
+                OperationId = prior.OperationId, ClientRequestGuid = request,
+                DomainRevision = prior.DomainRevision, Status = (byte)OperationReceiptStatus.DuplicateCached,
+                ResultPayload = prior.ResultPayload ?? Array.Empty<byte>(),
+            };
+            return true;
         }
 
         public OperationReceiptMsg BuyShopItem(
