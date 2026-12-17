@@ -133,6 +133,7 @@ internal static partial class Program
         Test("Frozen 7f4b868 checkpoint and wallet WAL", () => TestStorageGoldens(tempRoot));
         Test("Fresh durable WST8 layout is sticky and fails closed before publication", () => TestDurableWorldLayout(tempRoot));
         Test("Durable rescue tickets are bound to actor and world and replay one exact decision", () => TestDurableRescueWal(tempRoot));
+        Test("Staged native rescue applies fees, needs and shore atomically through a guarded WAL version", () => TestDurableNativeRescueEffects(tempRoot));
         Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));

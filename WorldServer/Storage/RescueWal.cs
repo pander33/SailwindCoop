@@ -25,6 +25,7 @@ namespace SailwindCoop.WorldServer
         internal ushort BoatIndex;
         internal uint PreviousGeneration;
         internal VesselSpawnPlan Placement;
+        internal NativeRescueEffects Effects;
         internal MooringState[] InboundRemaining = Array.Empty<MooringState>();
 
         internal static DurableRescueFacts Capture(WorldDatabase world, PlayerRecord actor, RecoveryShorePlacement shore,
@@ -52,12 +53,25 @@ namespace SailwindCoop.WorldServer
             facts.InboundRemaining = inbound.ToArray();
             return facts;
         }
+
+        // Staged caller contract: incident position and the native shore pose come from verified
+        // server state and the pinned RecoveryPort survey. Capture under the writer lock after hooks.
+        internal static DurableRescueFacts CaptureNative(EconomyEngine economy, WorldDatabase world, PlayerRecord actor,
+            RecoveryShorePlacement nativeShore, Quaternion nativeShoreRotation, Vector3 incidentReal, VesselRecoveryPlan vessel,
+            DurableRescueOutcome outcome)
+        {
+            var facts = Capture(world, actor, nativeShore, vessel, outcome);
+            facts.ShoreRotation = nativeShoreRotation;
+            facts.Effects = NativeRescueEffects.Capture(economy, actor, incidentReal, nativeShore.RealPos);
+            return facts;
+        }
     }
 
     /// <summary>Required WST8 operation: the same fact projector handles live commit and replay.</summary>
     internal sealed class RescueWal : IWalRecordHandler
     {
-        private const byte FactsVersion = 1;
+        internal const byte MovementFactsVersion = 1;
+        internal const byte NativeEffectsVersion = 2;
         private const int MaxSources = 4096;
         private readonly WalTransactionService _tx;
         internal RescueWal(WalTransactionService tx) => _tx = tx;
@@ -95,9 +109,13 @@ namespace SailwindCoop.WorldServer
         {
             if (!world.IsDurableCommandWorld || (world.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) == 0 ||
                 world.WorldEpoch != facts.Epoch || ticket == Guid.Empty ||
-                actor == Guid.Empty || !world.Players.ContainsKey(actor) || facts.Shore.PortIndex < 0 ||
+                actor == Guid.Empty || !world.Players.TryGetValue(actor, out var player) || facts.Shore.PortIndex < 0 ||
                 !WorldServerHost.IsFinite(facts.Shore.RealPos) || !WorldServerHost.IsFinite(facts.ShoreRotation))
                 throw new InvalidDataException("Invalid durable rescue world, requester or shore.");
+            bool requiresEffects = (world.RequiredDurableFeatures & DurableWorldFeatures.RescueNativeEffectsV1) != 0;
+            if (requiresEffects != (facts.Effects != null))
+                throw new InvalidDataException("Durable rescue facts do not match the required effects feature.");
+            facts.Effects?.ValidateAccount(player);
             if (facts.Outcome == DurableRescueOutcome.ShoreOnly || facts.Outcome == DurableRescueOutcome.ShoreOnlyOccupied)
             {
                 if (facts.VesselId != Guid.Empty || facts.InboundRemaining.Length != 0)
@@ -135,6 +153,7 @@ namespace SailwindCoop.WorldServer
             actor.SupportPos = facts.Shore.RealPos;
             actor.SupportRot = facts.ShoreRotation;
             actor.LastVisitedPort = facts.Shore.PortIndex;
+            facts.Effects?.Apply(actor);
             if (facts.Outcome != DurableRescueOutcome.VesselAndShore) return;
 
             VesselRecord target = world.Vessels[facts.VesselId];
@@ -155,13 +174,14 @@ namespace SailwindCoop.WorldServer
         {
             using var stream = new MemoryStream();
             using var writer = new BinaryWriter(stream);
-            writer.Write(FactsVersion);
+            writer.Write(facts.Effects == null ? MovementFactsVersion : NativeEffectsVersion);
             writer.Write(facts.Epoch);
             writer.Write((byte)facts.Outcome);
             writer.Write(facts.Shore.PortIndex);
             writer.Write((byte)(facts.Shore.SceneKey == "Emerald" ? 1 : facts.Shore.SceneKey == "Aestrin" ? 2 : 0));
             Put(writer, facts.Shore.RealPos);
             Put(writer, facts.ShoreRotation);
+            facts.Effects?.WriteFacts(writer);
             if (facts.Outcome == DurableRescueOutcome.VesselAndShore)
             {
                 writer.Write(facts.VesselId.ToByteArray());
@@ -197,7 +217,9 @@ namespace SailwindCoop.WorldServer
         {
             using var stream = new MemoryStream(payload, writable: false);
             using var reader = new BinaryReader(stream);
-            if (reader.ReadByte() != FactsVersion) throw new InvalidDataException("Unsupported durable rescue facts version.");
+            byte version = reader.ReadByte();
+            if (version != MovementFactsVersion && version != NativeEffectsVersion)
+                throw new InvalidDataException("Unsupported durable rescue facts version.");
             var facts = new DurableRescueFacts { Epoch = reader.ReadUInt64(), Outcome = (DurableRescueOutcome)reader.ReadByte() };
             short port = reader.ReadInt16();
             byte region = reader.ReadByte();
@@ -205,6 +227,7 @@ namespace SailwindCoop.WorldServer
             Vector3 shore = ReadVector(reader);
             facts.Shore = new RecoveryShorePlacement(new PortCatalogEntry(port, "", region, false, shore.x, shore.z), shore);
             facts.ShoreRotation = ReadRotation(reader);
+            if (version == NativeEffectsVersion) facts.Effects = NativeRescueEffects.ReadFacts(reader);
             if (facts.Outcome == DurableRescueOutcome.VesselAndShore)
             {
                 facts.VesselId = new Guid(reader.ReadBytes(16));
@@ -237,13 +260,18 @@ namespace SailwindCoop.WorldServer
         {
             using var stream = new MemoryStream(50);
             using var writer = new BinaryWriter(stream);
-            writer.Write(FactsVersion);
+            writer.Write(facts.Effects == null ? MovementFactsVersion : NativeEffectsVersion);
             writer.Write((byte)facts.Outcome);
             writer.Write(facts.Shore.PortIndex);
             Put(writer, facts.Shore.RealPos);
             writer.Write(facts.VesselId.ToByteArray());
             writer.Write(facts.BoatIndex);
             writer.Write(facts.Outcome == DurableRescueOutcome.VesselAndShore ? checked(facts.PreviousGeneration + 1u) : 0u);
+            if (facts.Effects != null)
+            {
+                Put(writer, facts.ShoreRotation);
+                facts.Effects.WriteResult(writer);
+            }
             return stream.ToArray();
         }
 

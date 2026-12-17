@@ -10,6 +10,7 @@ namespace SailwindCoop.WorldServer
         None = 0,
         RescueV1 = 1,
         NativeLampSocketsV1 = 2,
+        RescueNativeEffectsV1 = 4,
     }
 
     /// <summary>
@@ -23,14 +24,19 @@ namespace SailwindCoop.WorldServer
         private const string Baseline = "WST8\n";
         private const string Rescue = "DURABLE-RESCUE-1\n";
         private const string NativeLampSockets = "NATIVE-LAMP-SOCKETS-1\n";
-        private const DurableWorldFeatures Known = DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeLampSocketsV1;
+        private const string RescueEffects = "DURABLE-RESCUE-NATIVE-EFFECTS-1\n";
+        private const DurableWorldFeatures Known = DurableWorldFeatures.RescueV1 |
+            DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.RescueNativeEffectsV1;
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & ~Known) != 0)
-                throw new InvalidDataException("Unknown required durable world feature.");
-            return Encoding.ASCII.GetBytes(Baseline + ((features & DurableWorldFeatures.RescueV1) != 0 ? Rescue : "") +
-                ((features & DurableWorldFeatures.NativeLampSocketsV1) != 0 ? NativeLampSockets : ""));
+            if ((features & ~Known) != 0 || ((features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 &&
+                (features & DurableWorldFeatures.RescueV1) == 0))
+                throw new InvalidDataException("Unknown or incomplete required durable world feature.");
+            return Encoding.ASCII.GetBytes(Baseline +
+                ((features & DurableWorldFeatures.RescueV1) != 0 ? Rescue : "") +
+                ((features & DurableWorldFeatures.NativeLampSocketsV1) != 0 ? NativeLampSockets : "") +
+                ((features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 ? RescueEffects : ""));
         }
 
         internal static DurableWorldFeatures Decode(byte[] marker)
@@ -39,7 +45,11 @@ namespace SailwindCoop.WorldServer
             if (stamp == Baseline) return DurableWorldFeatures.None;
             if (stamp == Baseline + Rescue) return DurableWorldFeatures.RescueV1;
             if (stamp == Baseline + NativeLampSockets) return DurableWorldFeatures.NativeLampSocketsV1;
-            if (stamp == Baseline + Rescue + NativeLampSockets) return Known;
+            if (stamp == Baseline + Rescue + NativeLampSockets)
+                return DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeLampSocketsV1;
+            if (stamp == Baseline + Rescue + RescueEffects)
+                return DurableWorldFeatures.RescueV1 | DurableWorldFeatures.RescueNativeEffectsV1;
+            if (stamp == Baseline + Rescue + NativeLampSockets + RescueEffects) return Known;
             throw new InvalidDataException("Unsupported or damaged required durable world features.");
         }
     }

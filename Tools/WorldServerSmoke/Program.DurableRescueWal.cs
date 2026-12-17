@@ -123,6 +123,10 @@ internal static partial class Program
         cfg.DurableCommandWorld = null;
         cfg.DurableRescueV1 = null;
         AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
+        AssertLayoutRefused(() => SailwindCoop.Server.DedicatedServerApp.ResolveStartupConfig(
+            new SailwindCoop.Server.ServerCliOptions { WorldArg = world, BaseDir = world }, out _, out _, out _, out _));
+        Assert(!File.Exists(Path.Combine(world, "server.config.json")),
+            "standalone preflight must refuse before creating configuration or starting transport");
         Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var offline, out _, out _) &&
                offline.RequiredDurableFeatures == DurableWorldFeatures.RescueV1,
             "an existing required layout remains inspectable while live startup refuses it");

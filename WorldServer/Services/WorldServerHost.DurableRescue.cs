@@ -31,7 +31,7 @@ namespace SailwindCoop.WorldServer
         internal const string StagedRescueLayoutRefusal =
             "This world requires experimental durable recovery, which has no qualified live client adapter. Use offline inspection.";
 
-        private static void RequireUnstagedRecoveryLayout(string worldDir, ServerConfig config)
+        internal static void RequireUnstagedRecoveryLayout(string worldDir, ServerConfig config)
         {
             if (config.DurableRescueV1 == true ||
                 (CheckpointWriter.HasDurableCommandLayoutIn(worldDir) &&
@@ -52,7 +52,10 @@ namespace SailwindCoop.WorldServer
             internal PreparedRescueTerms(DurableRescueIntent intent, PortCatalogEntry port) { Intent = intent; Port = port; }
         }
 
-        internal bool DurableRescueAvailable => Wal.CanWriteDurableFeature(DurableWorldFeatures.RescueV1);
+        // The provisional movement-only coordinator must not service a native-effects world.
+        // No production endpoint negotiates or invokes the latter before native acceptance.
+        internal bool DurableRescueAvailable => Wal.CanWriteDurableFeature(DurableWorldFeatures.RescueV1) &&
+            !Wal.CanWriteDurableFeature(DurableWorldFeatures.RescueNativeEffectsV1);
 
         internal RescueIntentResult PrepareDurableRescue(WorldClientSession session, ulong worldEpoch,
             Guid nonce, DurableRescueIntent intent, long logicNowMs, out Guid ticket)

@@ -243,6 +243,13 @@ namespace SailwindCoop.WorldServer
             var required = RequiredFeatureFor((WalOpKind)record.OpKind);
             if (required != DurableWorldFeatures.None && !CanWriteDurableFeature(required))
                 throw new InvalidOperationException("The required WAL operation is not enabled by this verified WST8 layout.");
+            if (record.OpKind == (ushort)WalOpKind.DurableRescueV1)
+            {
+                byte expected = CanWriteDurableFeature(DurableWorldFeatures.RescueNativeEffectsV1)
+                    ? RescueWal.NativeEffectsVersion : RescueWal.MovementFactsVersion;
+                if (record.Facts == null || record.Facts.Length == 0 || record.Facts[0] != expected)
+                    throw new InvalidOperationException("Rescue WAL facts do not match the required effects version.");
+            }
             if (_applyingOperation)
                 throw new InvalidOperationException("Cannot append another operation during a WAL apply.");
             try { return AppendCore(record); }
