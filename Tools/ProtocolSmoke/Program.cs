@@ -303,6 +303,17 @@ namespace ProtocolSmoke
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
+            var mooringCancel = new MooringCarryCancelMsg
+            {
+                BoatIndex = 1000, LayoutHash = 0x12345678, Generation = 9, Index = 2,
+                PreviousLeader = 7, PickupRequestId = 0x01abcdef, Bubble = 21, Epoch = 16,
+            };
+            if (BitConverter.ToString(Protocol.Write(mooringCancel).CopyData()) !=
+                    "B6-E8-03-78-56-34-12-09-00-00-00-02-00-07-00-00-00-EF-CD-AB-01-15-00-00-00-10-00-00-00" ||
+                !MessageDirection.IsBubbleLeaderRequest(MsgType.MooringCarryCancel) ||
+                MessageDirection.IsBubbleBroadcastState(MsgType.MooringCarryCancel) ||
+                PeerExt.ChannelFor(MsgType.MooringCarryCancel) != PeerExt.ChannelFor(MsgType.MooringCarryRequest))
+                failures.Add("Native 1.0.3 mooring cancel bytes, direction or ordered channel drift");
             ScopedAuthorityProtocolTests.Run(failures);
             TestHorizonVisualWire(failures);
             TestExactMoneyOffers(failures);

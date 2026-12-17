@@ -44,6 +44,7 @@ namespace SailwindCoop.Net
                 case MsgType.ClotheslineRequest:
                 case MsgType.WheelLockRequest:
                 case MsgType.MooringCarryRequest:
+                case MsgType.MooringCarryCancel:
                 case MsgType.ChartRequest:
                 case MsgType.DirtRequest:
                 case MsgType.OrbRequest:
@@ -240,6 +241,7 @@ namespace SailwindCoop.Net
                 case MsgType.PushRequest:
                 case MsgType.WheelLockRequest:
                 case MsgType.MooringCarryRequest:
+                case MsgType.MooringCarryCancel:
                 case MsgType.DirtRequest:
                 case MsgType.AnchorRequest:
                 case MsgType.PumpStroke:

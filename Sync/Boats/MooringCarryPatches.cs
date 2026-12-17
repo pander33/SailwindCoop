@@ -20,6 +20,13 @@ namespace SailwindCoop.Sync
         // on OnTriggerEnter and keep their existing interaction path.
         private static readonly Guid VerifiedDirectThrowModule = new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494");
 
+        internal static bool UsesVerifiedNativeThrow { get; } =
+            typeof(PickupableBoatMooringRope).Module.ModuleVersionId == VerifiedDirectThrowModule;
+        private static bool _nativeSequenceBound;
+        internal static bool NativeMoorToBound { private get; set; }
+        private static bool NativeThrowReady => _nativeSequenceBound && NativeMoorToBound;
+        private static bool GuardNativeThrow => UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying;
+
         internal static void Apply(Harmony harmony)
         {
             var hooks = new PatchHookCatalog();
@@ -44,8 +51,8 @@ namespace SailwindCoop.Sync
                     harmony.Patch(m, prefix: Callback(nameof(PreRopeDrop)));
                 });
             }
-            if (typeof(PickupableBoatMooringRope).Module.ModuleVersionId == VerifiedDirectThrowModule)
-                hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeSequence",
+            if (UsesVerifiedNativeThrow)
+                _nativeSequenceBound = hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeSequence",
                     new[] { typeof(Vector3), typeof(GPButtonDockMooring) },
                     m => harmony.Patch(m, postfix: Callback(nameof(PostNativeThrowSequence))));
             PatchHealth.Report("Mooring carry", hooks);
@@ -64,7 +71,9 @@ namespace SailwindCoop.Sync
             => PatchGuard.Prefix(() =>
             {
                 if (!InteractionContext.Suppressed)
-                    return DedicatedBoatAccess.CanUseDockMooring(__instance, __0);
+                    return (!(GuardNativeThrow && __0 is PickupableBoatMooringRope rope) ||
+                        NativeThrowReady && DockAvailable(__instance, rope)) &&
+                        DedicatedBoatAccess.CanUseDockMooring(__instance, __0);
                 return true;
             }, Report);
         private static bool PreAdjusterAltActivate(MooringRopeLengthAdjuster __instance)
@@ -85,7 +94,9 @@ namespace SailwindCoop.Sync
         private static void PostDrop(PickupableItem __state)
             => PatchGuard.Run(() => { if (__state != null && __state.held == null) MooringSync.Instance?.NotifyCarry(__state, false); }, Report);
         private static bool PreThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring __0)
-            => PatchGuard.Prefix(() => InteractionContext.Suppressed || DedicatedBoatAccess.CanUseDockMooring(__0, __instance), Report);
+            => PatchGuard.Prefix(() => InteractionContext.Suppressed ||
+                ((!GuardNativeThrow || NativeThrowReady && DockAvailable(__0, __instance)) &&
+                    DedicatedBoatAccess.CanUseDockMooring(__0, __instance)), Report);
         private static void PostThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring mooring, bool __runOriginal)
             => PatchGuard.Run(() =>
             {
@@ -109,13 +120,48 @@ namespace SailwindCoop.Sync
                 NativeMooringThrowFence fence = null;
                 bool IsLatest() => NativeThrows.TryGetValue(__instance, out var latest) && ReferenceEquals(latest, fence);
                 fence = new NativeMooringThrowFence(__result, __instance, __1, () => IsLatest() && scope?.Invoke() == true,
-                    () => __1 != null && DedicatedBoatAccess.CanUseDockMooring(__1, __instance, notify: false),
-                    () => { if (IsLatest()) MooringPatches.ForgetPickup(__instance); }, remote);
+                    () => DockAvailable(__1, __instance) && DedicatedBoatAccess.CanUseDockMooring(__1, __instance, notify: false),
+                    () => RestoreCancelledNativeThrow(__instance, IsLatest()), remote);
                 NativeThrows.Remove(__instance);
                 NativeThrows.Add(__instance, fence);
                 __result = fence;
             }
-            catch (Exception ex) { Report(ex); }
+            catch (Exception ex)
+            {
+                Report(ex);
+                // An unresolved guard for a local Dedicated throw must not run the original coroutine.
+                __result = new NativeMooringThrowFence(__result, __instance, __1, () => false, () => false, null, false);
+            }
+        }
+
+        internal static bool DockAvailable(GPButtonDockMooring dock, PickupableBoatMooringRope rope)
+        {
+            if (dock == null || rope == null || dock.spring == null) return false;
+            var spring = dock.spring;
+            var body = spring.connectedBody;
+            return NativeMooringCarryAuthority.DockAvailable(true, body != null,
+                MooringSync.GetMooredSpring(rope) == spring, body != null && rope.GetBoatRigidbody() == body);
+        }
+
+        private static void RestoreCancelledNativeThrow(PickupableBoatMooringRope rope, bool latest)
+        {
+            if (!latest || rope == null) return;
+            MooringPatches.ForgetPickup(rope);
+            bool authoritativeHolder = MooringSync.Instance?.HasAnotherRopeHolder(rope) == true;
+            if (!NativeMooringCarryAuthority.CanRestoreVisual(latest, rope.held != null, rope.IsMoored(), authoritativeHolder))
+                return;
+            ResetUnheldNativeRopeVisual(rope);
+        }
+
+        internal static void ResetUnheldNativeRopeVisual(PickupableBoatMooringRope rope)
+        {
+            if (rope == null || rope.held != null || rope.IsMoored()) return;
+            ItemComponents.Set(rope, "throwing", false);
+            var collider = rope.GetComponent<Collider>();
+            if (collider != null) collider.enabled = true;
+            var originalParent = ItemComponents.Read<Transform>(rope, "initialParent");
+            if (originalParent != null && rope.transform.parent == originalParent)
+                rope.ResetRopePos(); // exact rope in its own native frame, no delayed return coroutine
         }
 
         private static bool BelongsToKnownVessel(PickupableBoatMooringRope rope)
@@ -130,10 +176,15 @@ namespace SailwindCoop.Sync
             return false;
         }
 
-        internal static void RetireNativeThrow(PickupableBoatMooringRope rope, NativeMooringThrowFence fence)
+        internal static void RetireNativeThrow(PickupableBoatMooringRope rope, NativeMooringThrowFence fence, bool rollback = true)
         {
             if (ReferenceEquals(rope, null) || !NativeThrows.TryGetValue(rope, out var current) ||
                 !ReferenceEquals(current, fence)) return;
+            if (rollback)
+            {
+                fence.Cancel(); // stop a suspended native iterator before it can move the endpoint
+                RestoreCancelledNativeThrow(rope, latest: true); // also if its visual reached the post before scope changed
+            }
             NativeThrows.Remove(rope);
             MooringPatches.ForgetPickup(rope);
         }
@@ -157,7 +208,7 @@ namespace SailwindCoop.Sync
                     (__instance.held == null || __instance.held.GetHeldItem() != __instance)) return true;
                 var initialPosition = ItemComponents.Read<Vector3>(__instance, "initialPos");
                 GPButtonDockMooring dock = null;
-                if (!remote) dock = FindDropBollard(__instance, initialPosition);
+                if (!remote && (!GuardNativeThrow || NativeThrowReady)) dock = FindDropBollard(__instance, initialPosition);
                 if (dock == null)
                 {
                     // A replicated drop cannot pick a bollard on the receiver. The separate
@@ -188,7 +239,8 @@ namespace SailwindCoop.Sync
             foreach (var collider in Physics.OverlapSphere(position, 10f))
             {
                 var candidate = collider.GetComponent<GPButtonDockMooring>();
-                if (candidate == null || !DedicatedBoatAccess.CanUseDockMooring(candidate, rope, notify: false)) continue;
+                if (candidate == null || (GuardNativeThrow && !DockAvailable(candidate, rope)) ||
+                    !DedicatedBoatAccess.CanUseDockMooring(candidate, rope, notify: false)) continue;
                 float distance = Vector3.Distance(position, collider.transform.position);
                 if (distance >= nearest) continue;
                 nearest = distance;
@@ -204,7 +256,8 @@ namespace SailwindCoop.Sync
                     !MooringPatches.HasDropIntent(__instance) || __0 == null || __instance.IsMoored() || __instance.held != null)
                     return true;
                 var dock = __0.GetComponent<GPButtonDockMooring>();
-                if (dock == null || DedicatedBoatAccess.CanUseDockMooring(dock, __instance, notify: false)) return true;
+                if (dock == null || ((!GuardNativeThrow || DockAvailable(dock, __instance)) &&
+                    DedicatedBoatAccess.CanUseDockMooring(dock, __instance, notify: false))) return true;
                 ReturnRope(__instance, ItemComponents.Read<Vector3>(__instance, "initialPos"));
                 return false;
             }, Report);

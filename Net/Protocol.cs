@@ -252,6 +252,7 @@ namespace SailwindCoop.Net
                 case MsgType.ItemOperationResult: return new ItemOperationResultMsg();
                 case MsgType.WheelLockRequest: return new WheelLockRequestMsg();
                 case MsgType.MooringCarryRequest: return new MooringCarryRequestMsg();
+                case MsgType.MooringCarryCancel: return new MooringCarryCancelMsg();
                 case MsgType.MooringCarryState: return new MooringCarryStateMsg();
                 case MsgType.ChartRequest: return new ChartRequestMsg();
                 case MsgType.ChartState: return new ChartStateMsg();

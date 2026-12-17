@@ -53,8 +53,70 @@ internal static partial class Program
         Drive(Scoped(remote: true));
         Assert(direct == 1 && refused == 3, "a current follower defers, rather than committing or refusing");
         Drive(Scoped());
-        Assert(direct == 2 && unrelated == 6 && NativeMooringThrowFence.AllowsMoor(rope, dock),
+        Assert(direct == 2 && unrelated == 5 && NativeMooringThrowFence.AllowsMoor(rope, dock),
             "current owner commits; other or non-callback mooring is untouched");
+    }
+
+    private static void VerifyNativeMooringRecovery()
+    {
+        const uint actor = 21, other = 22, pickup = 919, newer = 920, senderLayout = 231, distinctLocalLayout = 551;
+        var ledger = new NativeMooringCancelLedger();
+        Assert(!ledger.Record(0, 0, 0, actor, pickup, senderLayout, false) && ledger.IsRetired(actor, pickup, senderLayout),
+            "cancel-before-pickup retires exactly that earlier pickup without creating a holder");
+        Assert(!ledger.IsRetired(actor, newer, senderLayout) && !ledger.IsRetired(other, pickup, senderLayout) &&
+            !ledger.IsRetired(actor, pickup, distinctLocalLayout), "no different holder, pickup, or layout is fenced");
+        Assert(!ledger.Record(other, pickup, senderLayout, actor, pickup, senderLayout, false) &&
+            !ledger.Record(actor, newer, senderLayout, actor, pickup, senderLayout, false),
+            "same-scope stale cancel leaves another participant or the same actor's newer hold intact");
+        Assert(!ledger.Record(actor, pickup, senderLayout, actor, pickup, distinctLocalLayout, false),
+            "the comparison uses the original sender layout, not our native hierarchy names");
+        Assert(ledger.Record(actor, pickup, senderLayout, actor, pickup, senderLayout, false),
+            "an exact previous accepted hold still releases after a roster-only epoch change");
+        Assert(!ledger.Record(actor, pickup, senderLayout, actor, pickup, senderLayout, true) &&
+            !NativeMooringCarryAuthority.MatchesHold(actor, 0, actor, pickup),
+            "actual native hand, spring attachment and pose-only records are not a releasable hold");
+
+        Assert(NativeMooringCarryAuthority.DockAvailable(true, false, false, false), "a free spring allows mooring");
+        Assert(NativeMooringCarryAuthority.DockAvailable(true, true, true, true), "exact committed spring is idempotent");
+        Assert(!NativeMooringCarryAuthority.DockAvailable(true, true, false, true) &&
+            !NativeMooringCarryAuthority.DockAvailable(true, true, false, false) &&
+            !NativeMooringCarryAuthority.DockAvailable(false, false, false, false),
+            "neither a second rope from the same boat nor another boat may take an already claimed spring");
+        Assert(NativeMooringCarryAuthority.CanRestoreVisual(true, false, false, false) &&
+            !NativeMooringCarryAuthority.CanRestoreVisual(false, false, false, false) &&
+            !NativeMooringCarryAuthority.CanRestoreVisual(true, true, false, false) &&
+            !NativeMooringCarryAuthority.CanRestoreVisual(true, false, true, false) &&
+            !NativeMooringCarryAuthority.CanRestoreVisual(true, false, false, true),
+            "visual cancellation cannot reset a newer wrapper, hand, joint, or holder");
+
+        bool scope = true, dockFree = true, collider = true;
+        int position = 0, nativeTail = 0, repairs = 0;
+        IEnumerator Move()
+        {
+            position = 1; collider = false; yield return null;
+            nativeTail++; position = 2; collider = true;
+        }
+        NativeMooringThrowFence Start() => new NativeMooringThrowFence(Move(), new object(), new object(),
+            () => scope, () => dockFree, () => { repairs++; position = 0; collider = true; }, false);
+        var lost = Start();
+        Assert(lost.MoveNext() && !collider && !lost.CompletedVisual, "native visually launched");
+        scope = false;
+        Assert(!lost.MoveNext() && lost.Cancelled && collider && position == 0 && nativeTail == 0 && repairs == 1,
+            "stale scope repairs before another native position/collider write");
+        lost.Dispose();
+        Assert(repairs == 1, "late dispose does not overwrite restoration");
+        scope = true;
+        var occupied = Start();
+        Assert(occupied.MoveNext(), "two launches can see the same empty bollard initially");
+        dockFree = false;
+        Assert(!occupied.MoveNext() && occupied.Cancelled && !occupied.CompletedVisual && nativeTail == 0 && repairs == 2,
+            "the second throw stops when the first consumes its bollard");
+        dockFree = true;
+        var timedOut = Start();
+        Assert(timedOut.MoveNext(), "deadline will be reached before native animation completed");
+        timedOut.Cancel();
+        Assert(!timedOut.MoveNext() && !timedOut.CompletedVisual && repairs == 3 && collider,
+            "deadline cleanup cannot be treated as a finished throw");
     }
 
     private static void VerifyNativeMooringThrowWiring()
@@ -81,5 +143,16 @@ internal static partial class Program
             Calls(Find("MooringSync", "Clear"), "InvalidateNativeThrowScope") &&
             !Calls(Find("MooringSync", "ClearPendingThrows"), "InvalidateNativeThrowScope"),
             "the real native callback and deferred fallback both fence the captured scope");
+        Assert(Calls(Find("MooringSync", "OnCarryCancel"), "Record") &&
+            Calls(Find("MooringSync", "OnCarryCancel"), "ResetUnheldNativeRopeVisual") &&
+            !Calls(Find("MooringSync", "OnCarryCancel"), "ReturnRope") &&
+            Calls(Find("MooringSync", "OnCarryRequest"), "MatchesHold") &&
+            Calls(Find("MooringSync", "OnCarryRequest"), "IsRetired"),
+            "the real incoming paths require a matching pickup and cannot start a stale return tween");
+        Assert(Calls(Find("MooringSync", "TickPendingThrows"), "get_CompletedVisual") &&
+            Calls(Find("MooringSync", "Apply"), "DockAvailable") &&
+            Calls(Find("MooringSync", "ApplyHandoverLink"), "DockAvailable") &&
+            Calls(Find("MooringPatches", "PreMoorTo"), "DockAvailable"),
+            "the deadline cannot complete an unfinished throw, and all actual commit paths check occupancy");
     }
 }

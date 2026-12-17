@@ -92,6 +92,7 @@ internal static partial class Program
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
         Test("Negotiated native shelf contention, cancellation and recovery", () => TestNativeShelfReservations(tempRoot));
         Test("Native build identity uses exact version, assembly and independent grants", TestSailwindBuildProfiles);
+        Test("A native mooring cancel crosses a roster epoch only to the same current simulator", () => TestNativeMooringCancellationRoute(tempRoot));
         Test("Dedicated retained operation excludes retired outputs but keeps siblings", () => TestRetiredOperationProjection(tempRoot));
         Test("Dedicated mission hand-in targets one journal and never a neighboring crew", () => TestMissionDeliveryRoute(tempRoot));
         Test("Mission calendar handles empty servers, postal exclusions and checkpoint reload", () => TestMissionCalendar(tempRoot));

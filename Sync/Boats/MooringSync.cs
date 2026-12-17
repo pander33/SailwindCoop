@@ -119,6 +119,7 @@ namespace SailwindCoop.Sync
             if (SessionGateway.DrivesRemoteBoat(_net, _boatId)) AskResync();
             else _resyncAsked = false;
             TickPendingThrows();
+            TickNativeThrowCancels();
             TickCarry(dt);
             RetryDockRequests();
             RetryHandoverMoorings();
@@ -474,11 +475,20 @@ namespace SailwindCoop.Sync
                 SendMissingObject(msg, actor);
                 return;
             }
+            Func<bool> deferredScope = null;
+            if (msg.Kind == MooringKind.Moor && MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying)
+            {
+                var rope = ropes[msg.Index];
+                if (rope.held != null || !_carries.TryGetValue(msg.Index * 2, out var carry) ||
+                    carry.Holder != actor || carry.AcceptedPickup == 0 || carry.AcceptedPickupLayout != msg.LayoutHash ||
+                    (deferredScope = CaptureNativeThrowScope(rope, out _, out _)) == null)
+                { SendMissingObject(msg, actor); return; }
+            }
             _dockRequests.Remove(msg.Index);
             if (!Apply(msg.Index, msg.Kind, msg.DockReal, msg.LengthSq, "in request", applyMoorLength: false, dockId: msg.DockId))
             {
                 if (_dockRequests.Count == 0) _nextDockRetry = Time.unscaledTime + DockRetrySeconds;
-                _dockRequests[msg.Index] = new DeferredDock { Request = msg, Actor = actor };
+                _dockRequests[msg.Index] = new DeferredDock { Request = msg, Actor = actor, ScopeCurrent = deferredScope };
                 SendWaitingDock(msg, actor);
                 return;
             }
@@ -579,6 +589,15 @@ namespace SailwindCoop.Sync
                                 " rope #" + index + " dockReal=" + dockReal + ": no loaded dock within 3 m" +
                                 "; target deferred, dockId=" + dockId);
                         }
+                        return false;
+                    }
+                    if (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
+                        !MooringCarryPatches.DockAvailable(dock, rope))
+                    {
+                        // Reject a competing request, even if it is our own other rope.
+                        // A replica need not lose its existing link while waiting for the authoritative fix.
+                        if (SessionGateway.SimulatesBoat(_net, _boatId)) return true;
+                        if (_missingApplyDock.Add(index)) _nextClientDockRetry = Time.unscaledTime + DockRetrySeconds;
                         return false;
                     }
                     _missingApplyDock.Remove(index);
@@ -823,6 +842,8 @@ namespace SailwindCoop.Sync
             _lengthFlushScratch.Clear();
             _remoteTargetLengthSq.Clear();
             ClearPendingThrows();
+            _nativeThrowCancels.Clear();
+            _nativeThrowCancelDone.Clear();
             ClearCarry(); _dockRequests.Clear(); _handoverRetryScratch.Clear();
             _pendingInitialMooringDeadline = 0f;
             _nextInitialMooringRetry = 0f;
@@ -848,12 +869,13 @@ namespace SailwindCoop.Sync
             MooringCarryPatches.Apply(harmony);
             var hooks = new SailwindCoop.Runtime.PatchHookCatalog();
             Install(harmony, hooks, "Unmoor", Type.EmptyTypes, nameof(PreState), nameof(PostUnmoor));
-            Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreMoorTo), nameof(PostMoorTo));
+            MooringCarryPatches.NativeMoorToBound = Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) },
+                nameof(PreMoorTo), nameof(PostMoorTo));
             Install(harmony, hooks, "ChangeRopeLength", new[] { typeof(float) }, nameof(PreState), nameof(PostChangeLength));
             SailwindCoop.Runtime.PatchHealth.Report("Mooring", hooks);
             Plugin.Logger.LogInfo("[MooringPatches] " + hooks.Detail);
         }
-        private static void Install(Harmony harmony, SailwindCoop.Runtime.PatchHookCatalog hooks,
+        private static bool Install(Harmony harmony, SailwindCoop.Runtime.PatchHookCatalog hooks,
             string name, Type[] args, string prefix, string postfix)
             => hooks.Install(typeof(PickupableBoatMooringRope), name, args, m => harmony.Patch(m,
                 prefix: Callback(prefix), postfix: postfix == null ? null : Callback(postfix)));
@@ -875,7 +897,9 @@ namespace SailwindCoop.Sync
         private static bool PreMoorTo(PickupableBoatMooringRope __instance, GPButtonDockMooring __0, out RopeBefore __state)
         {
             __state = default;
-            if (!NativeMooringThrowFence.AllowsMoor(__instance, __0)) return false;
+            if (!NativeMooringThrowFence.AllowsMoor(__instance, __0) ||
+                (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
+                    !MooringCarryPatches.DockAvailable(__0, __instance))) return false;
             PreState(__instance, out __state);
             return true;
         }

@@ -1008,6 +1008,7 @@ internal static partial class Program
             });
             Test("native 1.0.3 mooring resumes only in current scope and preserves follower authority", VerifyNativeMooringThrowFence);
             Test("installed 1.0.3 deferred mooring is guarded at the actual native call", VerifyNativeMooringThrowWiring);
+            Test("native 1.0.3 mooring restores a canceled hold without replacing a newer holder or spring", VerifyNativeMooringRecovery);
             Test("mooring dock wait cannot acknowledge or erase latest local intent", () => {
                 var pending = new PendingMooringState<string>(); string applied = null;
                 pending.BeginRequest(7);

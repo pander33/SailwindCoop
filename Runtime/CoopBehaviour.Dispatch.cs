@@ -133,6 +133,12 @@ namespace SailwindCoop.Runtime
                 if (required != ModFeatures.None && !SessionGateway.HasPeerModFeature(Net, fromPeer, required))
                     return;
             }
+            // A cancellation is addressed to the exact live assignment; never replay it out of the refit queue.
+            if (type == MsgType.MooringCarryCancel)
+            {
+                Mooring?.OnCarryCancel((MooringCarryCancelMsg)msg, fromPeer);
+                return;
+            }
             Items.BeforeReceive(type, msg);
             if (Shipyard.Defer(type, msg, fromPeer)) return;
             switch (type)

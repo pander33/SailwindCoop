@@ -477,6 +477,27 @@ namespace SailwindCoop.Net
         }
     }
 
+    // No holder ID, pose, dock or current owner change supplied by the actor.
+    // The stamped sender and the simulator's accepted Pickup identify the claim to release.
+    public sealed class MooringCarryCancelMsg : INetMessage, IBoatLayoutMessage
+    {
+        public ushort BoatIndex, Index;
+        public uint LayoutHash, Generation, PreviousLeader, PickupRequestId, Bubble, Epoch;
+        ushort IBoatLayoutMessage.LayoutBoat => BoatIndex;
+        uint IBoatLayoutMessage.LayoutGeneration { get => Generation; set => Generation = value; }
+        public MsgType Type => MsgType.MooringCarryCancel;
+        public void Serialize(NetDataWriter w)
+        {
+            w.Put(BoatIndex); w.Put(LayoutHash); w.Put(Generation); w.Put(Index); w.Put(PreviousLeader); w.Put(PickupRequestId);
+            w.Put(Bubble); w.Put(Epoch);
+        }
+        public void Deserialize(NetDataReader r)
+        {
+            BoatIndex = r.GetUShort(); LayoutHash = r.GetUInt(); Generation = r.GetUInt(); Index = r.GetUShort();
+            PreviousLeader = r.GetUInt(); PickupRequestId = r.GetUInt(); Bubble = r.GetUInt(); Epoch = r.GetUInt();
+        }
+    }
+
     public sealed class MooringCarryRequestMsg : MooringCarryBody { public override MsgType Type => MsgType.MooringCarryRequest; }
 
     public sealed class MooringCarryStateMsg : MooringCarryBody { public override MsgType Type => MsgType.MooringCarryState; }

@@ -210,6 +210,23 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble reqBubble))
                 {
+                    if (type == MsgType.MooringCarryCancel)
+                    {
+                        var cancelReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (method != DeliveryMethod.ReliableOrdered || channel != PeerExt.InteractiveChannel ||
+                            !(Protocol.ReadBody(type, cancelReader) is MooringCarryCancelMsg cancel) ||
+                            cancelReader.AvailableBytes != 0 || cancel.PickupRequestId == 0 || cancel.LayoutHash == 0 ||
+                            cancel.Generation == 0 || cancel.PreviousLeader != reqBubble.LeaderNetId ||
+                            cancel.Bubble != reqBubble.BubbleId || cancel.Epoch != reqBubble.BubbleEpoch ||
+                            cancel.PreviousLeader == session.NetId || !reqBubble.MemberNetIds.Contains(session.NetId) ||
+                            !reqBubble.SimulatedBoatIndices.Contains(cancel.BoatIndex) ||
+                            !Database.TryGetVesselByBoatIndex(cancel.BoatIndex, out var vessel) ||
+                            vessel.IsStored || vessel.Generation != cancel.Generation ||
+                            !_sessionsByNetId.TryGetValue(reqBubble.LeaderNetId, out var controller) ||
+                            !CanPublishScopedVessel(controller, cancel.BoatIndex)) return;
+                        Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
+                        return;
+                    }
                     if (type == MsgType.ResyncRequest && (session.ModFeatures & ModFeatures.EconomicEvents) != 0)
                     {
                         var resyncReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
