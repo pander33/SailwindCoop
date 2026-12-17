@@ -282,7 +282,14 @@ def export(data, audit_build=None):
     production = one("f", tracker, 40)
     cap = one("f", tracker, 52)
     negative, positive = unpack("ff", tracker, 72)
-    fx = unpack("4f", scene["CurrencyMarket"][0][1], 36)
+    currency_market = scene["CurrencyMarket"][0][1]
+    fx = unpack("4f", currency_market, 36)
+    if audit_build:
+        # Exact 27456040 layout: MonoBehaviour header, four prices, two
+        # tuning floats, native exchangeFee at byte 60. Do not infer this
+        # fee from the starting rates; VanillaExchange uses its own 0.01f.
+        require(len(currency_market) == 64 and one("i", currency_market, 32) == 4 and
+                currency_market[60:64] == struct.pack("<f", .01), "vanilla exchange fee changed")
     require(cap > 0 and production > 0 and positive > 0 and negative > 0 and
             all(r > 0 for r in fx), "invalid global tuning")
     goods = a.decode_goods(scene["PrefabsDirectory"][0])

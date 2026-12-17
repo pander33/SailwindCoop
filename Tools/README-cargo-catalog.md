@@ -27,8 +27,9 @@ The exact Steam build **27456040** can be inspected with the same extractor. It 
 15 input hashes and writes a non-deployable audit document. Do not copy this output to a world.
 The optional comparison checks the warehouse constants already shipped for 1.0.2: port and good
 IDs, prefab indexes, currencies, static pricing and limits, and warehouse/trigger positions and
-dimensions at game float precision. It does not certify live supply or FX, the shelf or mission
-scenes, Economy Overhaul, or a saved world's configured catalog.
+dimensions at game float precision. The audit also checks the serialized 1% exchange fee.
+It does not certify live supply or FX rates, the shelf or mission scenes, Economy Overhaul,
+or a saved world's configured catalog.
 
 ```powershell
 py .\Tools\export-vanilla-cargo-catalog.py --game-dir "D:\SteamLibrary\steamapps\common\Sailwind" --audit-build 27456040 --compare-warehouse .\WorldServer\Economy\VanillaWarehouse102.cs --output "$env:TEMP\sailwind-1.0.3-market-audit.json"
