@@ -333,8 +333,13 @@ namespace SailwindCoop.Runtime
 
         public void FlushNetworkAndWriteCheckpoint(DedicatedClientSession localClient = null)
         {
-            if (!IsRunning || _host == null)
-                return;
+            if (!IsRunning || _host == null) return;
+            FlushNetworkForCheckpoint(localClient);
+            _host.WriteEmbeddedCheckpoint();
+        }
+
+        private void FlushNetworkForCheckpoint(DedicatedClientSession localClient)
+        {
 
             _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpBefore, out long csBefore);
             BubbleCheckpointMsg cp = null;
@@ -368,7 +373,6 @@ namespace SailwindCoop.Runtime
             }
 
             Tick(_host.ClockMs);
-            _host.WriteEmbeddedCheckpoint();
         }
 
         public string SyncWorldToSave(string targetSavePath = null, DedicatedClientSession localClient = null)
@@ -379,7 +383,8 @@ namespace SailwindCoop.Runtime
             if (!IsRunning || _host?.Database == null)
                 throw new InvalidOperationException("Embedded host is not running.");
 
-            FlushNetworkAndWriteCheckpoint(localClient);
+            if (shuttingDown) FlushNetworkForCheckpoint(localClient);
+            else FlushNetworkAndWriteCheckpoint(localClient);
 
             string resolvedTarget = !string.IsNullOrWhiteSpace(targetSavePath)
                 ? targetSavePath
@@ -443,8 +448,7 @@ namespace SailwindCoop.Runtime
             catch (Exception e)
             {
                 error = e.Message;
-                Plugin.Logger?.LogWarning("[EmbeddedHost] Auto-sync on shutdown failed (vanilla save preserved; checkpoint kept in " +
-                    WorldDirectory + "): " + e.Message);
+                Plugin.Logger?.LogWarning("[EmbeddedHost] Auto-sync to the vanilla save failed: " + e.Message);
                 return false;
             }
         }
@@ -479,10 +483,15 @@ namespace SailwindCoop.Runtime
             _running = false;
             _realtimeCadence = default;
 
+            bool saved = true;
             if (_host != null)
             {
-                try { _host.DrainAndSave(); }
-                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] DrainAndSave error during stop: " + e.Message); }
+                saved = _host.TryFinalizeShutdown(out string saveError);
+                if (!saved)
+                {
+                    Plugin.Logger?.LogError("[EmbeddedHost] Stopped without confirming a final checkpoint: " + saveError);
+                    CoopBehaviour.Notice("Hosted server stopped without saving the final checkpoint. Check the game log.");
+                }
 
                 try { _host.Dispose(); }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] Host dispose error during stop: " + e.Message); }
@@ -500,7 +509,7 @@ namespace SailwindCoop.Runtime
 
             CleanupSteamRelay();
 
-            if (wasActive)
+            if (wasActive && saved)
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Stopped.");
         }
 

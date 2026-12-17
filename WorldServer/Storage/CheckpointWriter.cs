@@ -177,6 +177,15 @@ namespace SailwindCoop.WorldServer
         }
 
         public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
+            => WriteCheckpointCore(snapshot, receipts, verifyBeforePublication: false);
+
+        internal GenerationManifest WriteVerifiedCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
+            => WriteCheckpointCore(snapshot, receipts, verifyBeforePublication: true);
+
+        internal Action BeforeCurrentManifestPublishForTest { get; set; }
+
+        private GenerationManifest WriteCheckpointCore(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
+            bool verifyBeforePublication)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
@@ -227,10 +236,17 @@ namespace SailwindCoop.WorldServer
 
             string json = manifest.ToJson();
             byte[] jsonBytes = Encoding.UTF8.GetBytes(json);
-            WriteFileDurable(Path.Combine(genDir, "manifest.json"), jsonBytes);
+            string candidatePath = Path.Combine(genDir, "manifest.json");
+            WriteFileDurable(candidatePath, jsonBytes);
+
+            long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            if (verifyBeforePublication &&
+                (!TryLoadFromManifestPointerCore(_worldDir, candidatePath, out var verifiedWorld, out _, out var candidate) ||
+                 candidate.Generation != gen ||
+                 verifiedWorld.LastOperationId != manifest.LastOperationId))
+                throw new IOException("Could not verify the final checkpoint before publication.");
 
             // Preserve the last validated pointer before switching current.manifest.
-            long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
             GenerationManifest prevManifest = null;
             bool verified = File.Exists(_currentManifestPath) &&
                 TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out prevManifest) &&
@@ -249,6 +265,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            BeforeCurrentManifestPublishForTest?.Invoke();
             AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length), preserveBackup: false);
             _nextGeneration = gen + 1;
             return manifest;

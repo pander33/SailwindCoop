@@ -57,6 +57,14 @@ namespace SailwindCoop.WorldServer
             ModStateStore modApi,
             Action beforeWriteCallback = null,
             bool adminBaseline = false)
+            => WriteAndPruneCheckpoint(config, modApi, beforeWriteCallback, adminBaseline, verifyBeforePublication: false);
+
+        internal GenerationManifest WriteAndPruneCheckpoint(
+            ServerConfig config,
+            ModStateStore modApi,
+            Action beforeWriteCallback,
+            bool adminBaseline,
+            bool verifyBeforePublication)
         {
             if (Database == null || Checkpoints == null || _disposed) return null;
             long start = Stopwatch.GetTimestamp();
@@ -69,13 +77,23 @@ namespace SailwindCoop.WorldServer
             long previousVerifyTicks = Checkpoints.VerificationTicks;
             GenerationManifest manifest = adminBaseline
                 ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
-                : Checkpoints.WriteCheckpoint(snapshot, receipts);
+                : verifyBeforePublication
+                    ? Checkpoints.WriteVerifiedCheckpoint(snapshot, receipts)
+                    : Checkpoints.WriteCheckpoint(snapshot, receipts);
             long written = Stopwatch.GetTimestamp();
             if (config.CheckpointKeepGenerations > 0)
             {
-                Checkpoints.PruneOldGenerations(config.CheckpointKeepGenerations, out ulong minRetainedOpId);
-                if (minRetainedOpId > 0UL)
-                    Wal?.PruneCoveredSegments(minRetainedOpId);
+                try
+                {
+                    Checkpoints.PruneOldGenerations(config.CheckpointKeepGenerations, out ulong minRetainedOpId);
+                    if (minRetainedOpId > 0UL)
+                        Wal?.PruneCoveredSegments(minRetainedOpId);
+                }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+                {
+                    // Retention is housekeeping, not the durability of an already published checkpoint.
+                    try { _log?.Invoke("[Save] Checkpoint published; retention cleanup failed: " + e.Message); } catch { }
+                }
             }
             Performance.RecordCheckpoint(start, snapshotDone, written, Stopwatch.GetTimestamp(),
                 Checkpoints.VerificationTicks - previousVerifyTicks, adminBaseline);

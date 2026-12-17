@@ -220,19 +220,13 @@ namespace SailwindCoop.Server
                                         host.Tick(baseMs + t * 50L);
                                     logger.Info("Smoke status: " + host.ExecuteAdminCommand("status"));
                                     StatusSnapshotWriter.WriteSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
-                                    host.DrainAndSave();
-                                    StatusSnapshotWriter.WriteSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
-                                    logger.Info("Smoke boot cleanly saved and exited.");
-                                    return 0;
+                                    return FinishShutdown(host, opt, logger, statusFilePath, actualPort, serverUptime, serverModVersion);
                                 }
 
                                 using var backups = new WorldBackupService(host, logger.Info, logger.Error);
                                 RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
                                     StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
-                                host.DrainAndSave();
-                                StatusSnapshotWriter.WriteSafe(statusFilePath, host, "stopped", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
-                                logger.Info("Shutdown complete.");
-                                return 0;
+                                return FinishShutdown(host, opt, logger, statusFilePath, actualPort, serverUptime, serverModVersion);
                             }
                             finally
                             {
@@ -248,6 +242,22 @@ namespace SailwindCoop.Server
                     }
                 }
             }
+        }
+
+        private static int FinishShutdown(WorldServerHost host, ServerCliOptions opt, ServerLogger logger,
+            string statusFilePath, int port, Stopwatch uptime, string modVersion)
+        {
+            bool saved = host.TryFinalizeShutdown(out string error);
+            StatusSnapshotWriter.WriteSafe(statusFilePath, host, saved ? "stopped" : "save_failed",
+                port, uptime.ElapsedMilliseconds / 1000L, modVersion);
+            if (!saved)
+            {
+                logger.Error("Shutdown did not confirm a final checkpoint: " + error);
+                return ServerCliOptions.ReturnError(4, opt.SmokeBoot, opt.NoPause);
+            }
+
+            logger.Info(opt.SmokeBoot ? "Smoke boot cleanly saved and exited." : "Shutdown complete.");
+            return 0;
         }
 
         private static void RunInteractiveLoop(WorldServerHost host, int ticksPerSecond, ServerLogger logger, WorldBackupService backups, Action onStatusTick)

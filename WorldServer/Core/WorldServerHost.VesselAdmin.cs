@@ -86,7 +86,7 @@ namespace SailwindCoop.WorldServer
                 if (!read.ContainsKey("ready")) return read;
                 using (var host = new WorldServerHost(world, new OfflineNoOpTransport(), cfg, writer, offlineMaintenanceMode: true))
                 {
-                    host._shutdownSaved = true;
+                    host._skipShutdownCheckpoint = true;
                     var result = DispatchBuiltInAdminRpc(host.Database, host, host.Config, request);
                     if (result.ContainsKey("applied")) host.WriteAndPruneCheckpoint();
                     return result;

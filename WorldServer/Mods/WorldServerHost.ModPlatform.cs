@@ -689,7 +689,7 @@ namespace SailwindCoop.WorldServer
 
             public IReadOnlyList<BubbleWorldSnapshot> GetActiveBubbles()
             {
-                if (_host._shutdownSaved || _host._sessionsById.Count == 0)
+                if (_host._finalDrainPhase != FinalDrainPhase.NotStarted || _host._sessionsById.Count == 0)
                     return Array.Empty<BubbleWorldSnapshot>();
                 long nowLogicMs = _host.CurrentLogicMs();
                 var list = new List<BubbleWorldSnapshot>(_host.Clusterer.CurrentBubbles.Count);

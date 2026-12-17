@@ -852,6 +852,8 @@ namespace SailwindCoop.WorldServer
                 }
 
                 case "drain":
+                    if (_finalDrainPhase != FinalDrainPhase.NotStarted)
+                        return "Final shutdown is already in progress.";
                     if (string.IsNullOrEmpty(arg) ||
                         string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
@@ -893,7 +895,7 @@ namespace SailwindCoop.WorldServer
 
         public void PollNetwork()
         {
-            if (_disposed) return;
+            if (_disposed || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
             if (_transport is LiteNetLibWorldTransport liteNet)
                 liteNet.PollEvents();
         }
@@ -1333,7 +1335,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 GenerationManifest manifest = host.WriteAndPruneCheckpoint();
-                host._shutdownSaved = true;
+                host._skipShutdownCheckpoint = true;
                 host.Dispose();
                 host = null;
 

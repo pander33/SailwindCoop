@@ -127,6 +127,8 @@ internal static partial class Program
         Test("Vanilla import fresh private wallet and fail-closed raw boot", () => TestPrivateVanillaImportTransfer(tempRoot));
         Test("Interrupted Embedded replacement blocks Dedicated configuration writes", () => TestDedicatedStartupReplacementGuard(tempRoot));
         Test("Embedded manual checkpoint preserves sidecar state", () => TestEmbeddedManualCheckpointSidecar(tempRoot));
+        Test("Final drain retries the checkpoint only and verifies persisted state", () => TestFinalDrainCheckpointRetry(tempRoot));
+        Test("Persistent final checkpoint failure retains the previous recovery point", () => TestFinalDrainCheckpointFailure(tempRoot));
         Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));
         Test("Dice wallet destinations and safe Embedded export", () => TestDiceWalletDestinationsAndVanillaExport(tempRoot));
         Test("Dedicated trade routing checks world epoch", () => TestDedicatedTradeEpochRouting(tempRoot));

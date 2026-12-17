@@ -71,7 +71,13 @@ namespace SailwindCoop.WorldServer
         private byte _clockEligibleCount;
         private byte _clockAfkCount;
         private bool _draining;
-        private bool _shutdownSaved;
+        private enum FinalDrainPhase { NotStarted, Cleaning, CleanupFailed, NeedsCheckpoint, Writing, Saved }
+        private FinalDrainPhase _finalDrainPhase;
+        private Exception _finalDrainCleanupError;
+        private bool _shutdownResultHandled;
+        private bool _skipShutdownCheckpoint;
+        private bool _pluginsStopped;
+        private bool _modSharingStopped;
         private bool _paused;
         private uint _pauseRevision;
         private bool _disposed;
@@ -403,7 +409,7 @@ namespace SailwindCoop.WorldServer
 
         public void Tick(long nowMs)
         {
-            if (_disposed) return;
+            if (_disposed || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
             long clockNow = ClockMs;
             if (nowMs > clockNow + _logicOffsetMs)
                 _logicOffsetMs = nowMs - clockNow;
@@ -518,12 +524,81 @@ namespace SailwindCoop.WorldServer
 
         public void DrainAndSave()
         {
-            if (_shutdownSaved) return;
-            _shutdownSaved = true;
-            _draining = true;
-#if !THUNDERSTORE
-            try { ModSharing?.Dispose(); } catch { }
-#endif
+            if (_finalDrainPhase == FinalDrainPhase.Saved) return;
+            if (_finalDrainPhase == FinalDrainPhase.CleanupFailed)
+                throw new InvalidOperationException("Final drain cleanup failed; restart from the checkpoint and journal.", _finalDrainCleanupError);
+            if (_finalDrainPhase == FinalDrainPhase.Cleaning || _finalDrainPhase == FinalDrainPhase.Writing)
+                throw new InvalidOperationException("Final drain is already in progress.");
+
+            if (_finalDrainPhase == FinalDrainPhase.NotStarted)
+            {
+                _draining = true;
+                _finalDrainPhase = FinalDrainPhase.Cleaning;
+                try
+                {
+                    CompleteFinalDrainCleanup();
+                    _finalDrainPhase = FinalDrainPhase.NeedsCheckpoint;
+                }
+                catch (Exception e)
+                {
+                    // Cleanup can include durable refunds; never replay a partly completed cleanup in-place.
+                    _finalDrainCleanupError = e;
+                    _finalDrainPhase = FinalDrainPhase.CleanupFailed;
+                    throw;
+                }
+            }
+
+            _finalDrainPhase = FinalDrainPhase.Writing;
+            try
+            {
+                if (WriteAndPruneCheckpoint(verifyBeforePublication: true) == null)
+                    throw new IOException("Final checkpoint was not written.");
+                _finalDrainPhase = FinalDrainPhase.Saved;
+            }
+            catch
+            {
+                _finalDrainPhase = FinalDrainPhase.NeedsCheckpoint;
+                throw;
+            }
+        }
+
+        internal bool TryFinalizeShutdown(out string error)
+        {
+            // Hosted and standalone callers report the outcome before disposing. Do not retry
+            // silently during Dispose after either caller has reported a terminal result.
+            _shutdownResultHandled = true;
+            try
+            {
+                DrainAndSave();
+                error = "";
+                return true;
+            }
+            catch (Exception e) when (_finalDrainPhase == FinalDrainPhase.NeedsCheckpoint &&
+                (e is IOException || e is UnauthorizedAccessException))
+            {
+                EmitLog("[Save] Final checkpoint write failed; retrying the checkpoint only: " + e.Message);
+                try
+                {
+                    DrainAndSave();
+                    error = "";
+                    return true;
+                }
+                catch (Exception retryError)
+                {
+                    error = retryError.Message;
+                    return false;
+                }
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                return false;
+            }
+        }
+
+        private void CompleteFinalDrainCleanup()
+        {
+            StopModSharingOnce();
             long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
@@ -576,9 +651,24 @@ namespace SailwindCoop.WorldServer
             // were already disconnected. Held stakes without capacity remain pending in WAL.
             if (!_offlineMaintenanceMode)
                 Economy.RecoverDiceEscrows(refundOpen: true, nowUtcMs);
+            StopPluginsOnce();
+        }
+
+        private void StopPluginsOnce()
+        {
+            if (_pluginsStopped) return;
+            _pluginsStopped = true;
             try { ShutdownAllV4Plugins(); } catch { }
             try { PluginHost?.ShutdownAll(); } catch { }
-            WriteAndPruneCheckpoint();
+        }
+
+        private void StopModSharingOnce()
+        {
+            if (_modSharingStopped) return;
+            _modSharingStopped = true;
+#if !THUNDERSTORE
+            try { ModSharing?.Dispose(); } catch { }
+#endif
         }
 
         internal WorldDatabase CaptureVanillaExportSnapshot(bool shuttingDown)
@@ -600,9 +690,10 @@ namespace SailwindCoop.WorldServer
         internal GenerationManifest WriteEmbeddedCheckpoint()
             => WriteAndPruneCheckpoint();
 
-        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false)
+        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false, bool verifyBeforePublication = false)
         {
-            GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar, adminBaseline: adminBaseline);
+            GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar,
+                adminBaseline: adminBaseline, verifyBeforePublication: verifyBeforePublication);
             if (manifest != null && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>())
             {
                 Events.Publish(new SailwindCoop.Server.Contracts.CheckpointWrittenEvent
@@ -620,7 +711,6 @@ namespace SailwindCoop.WorldServer
             if (_disposed) return;
             _disposed = true;
             _draining = true;
-            _shutdownSaved = true;
             DetachTransportEvents();
 #if !THUNDERSTORE
             try { ModSharing?.Dispose(); } catch { }
@@ -633,15 +723,11 @@ namespace SailwindCoop.WorldServer
         {
             if (_disposed) return;
             _disposed = true;
-            if (!_shutdownSaved)
-            {
-                try { DrainAndSave(); } catch { }
-            }
-            try { ShutdownAllV4Plugins(); } catch { }
-            try { PluginHost?.ShutdownAll(); } catch { }
-#if !THUNDERSTORE
-            try { ModSharing?.Dispose(); } catch { }
-#endif
+            if (!_skipShutdownCheckpoint && !_shutdownResultHandled && _finalDrainPhase != FinalDrainPhase.Saved &&
+                !TryFinalizeShutdown(out string saveError))
+                EmitLog("[Save] Host closed without confirming a final checkpoint: " + saveError);
+            StopPluginsOnce();
+            StopModSharingOnce();
             if (ModApi != null)
                 ModApi.ServerPluginDeltaEmitted -= BroadcastServerPluginDelta;
             DetachTransportEvents();
