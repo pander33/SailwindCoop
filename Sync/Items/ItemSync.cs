@@ -503,7 +503,8 @@ namespace SailwindCoop.Sync
         private readonly List<ItemRequestMsg> _deferredDedicatedBeltConsumes = new List<ItemRequestMsg>();
         private readonly DeferredBootstrapSpawns<PendingBootstrapMembership> _pendingBootstrapMemberships =
             new DeferredBootstrapSpawns<PendingBootstrapMembership>();
-        private float _nextBootstrapMembershipRetry, _nextBootstrapMembershipResync;
+        private float _nextBootstrapMembershipRetry;
+        private ItemMembershipReconcileRequest _bootstrapMembershipResync;
 
         private sealed class PendingBootstrapMembership
         {
@@ -977,7 +978,8 @@ namespace SailwindCoop.Sync
             _droppedBeforeBind.Clear();
             _deferredDedicatedBeltConsumes.Clear();
             _pendingBootstrapMemberships.Clear();
-            _nextBootstrapMembershipRetry = _nextBootstrapMembershipResync = 0f;
+            _nextBootstrapMembershipRetry = 0f;
+            _bootstrapMembershipResync = default;
             ClearPendingCrateRequests();
             _baselineItems.Clear();
             _pendingHeldItem = null;
@@ -1486,11 +1488,16 @@ namespace SailwindCoop.Sync
 
         private void RequestBootstrapMembershipReconcile(int id)
         {
-            Plugin.Logger.LogWarning("[ItemSync] Stored item " + id + " needs a fresh baseline after native membership faults.");
-            if (!SessionGateway.IsBubbleMember(_net) || !_baselineReady || Time.unscaledTime < _nextBootstrapMembershipResync)
-                return;
-            _nextBootstrapMembershipResync = Time.unscaledTime + 5f;
-            SendReadyPing();
+            _bootstrapMembershipResync.Queue();
+            Plugin.Logger.LogWarning("[ItemSync] Stored item " + id + " needs a fresh baseline after native membership faults." +
+                (SessionGateway.IsBubbleLeader(_net) ? " Authority cannot request its own manifest; requires a new baseline or role change." : ""));
+        }
+
+        private void FlushBootstrapMembershipReconcile()
+        {
+            if (_bootstrapMembershipResync.TakeWhenReady(Time.unscaledTime, _pendingBootstrapMemberships.Count != 0,
+                IsClientSession && _baselineReady && GameState.playing && !GameState.currentlyLoading))
+                SendReadyPing();
         }
 
         internal void FlushDeferredDedicatedBeltConsumes()
@@ -1691,6 +1698,7 @@ namespace SailwindCoop.Sync
             }
             if (isMember) RetryPendingItemStates();
             if ((isMember || isLeader) && _pendingBootstrapMemberships.Count != 0) RetryPendingBootstrapMemberships();
+            FlushBootstrapMembershipReconcile();
             if (isMember && _cargoAfterAuthor.Count != 0) SendCargoAfterAuthor();
             if (isMember && _pendingMissionGoods.Count != 0) RetryMissionGoods();
             TickUnsealedCrate();
@@ -2987,7 +2995,8 @@ namespace SailwindCoop.Sync
             _serverBeltIds.Clear();
             _pendingBeltProjections.Clear();
             _pendingBootstrapMemberships.Clear();
-            _nextBootstrapMembershipRetry = _nextBootstrapMembershipResync = 0f;
+            _nextBootstrapMembershipRetry = 0f;
+            _bootstrapMembershipResync = default;
             _pendingClientItems.Clear();
             _hostPrefabCatalog = null;
             _verifiedPrefabs.Clear();

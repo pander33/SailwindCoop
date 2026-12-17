@@ -58,6 +58,20 @@ internal static class DedicatedItemTests
                 "explicit retirement/Classic belt was lost or leaked through a guest");
             VerifyNativeRangeEvictionWiring();
         });
+        test("Faulted stored replica baseline requests coalesce and survive cooldown or loading", () =>
+        {
+            var request = new ItemMembershipReconcileRequest();
+            request.Queue();
+            Check(!request.TakeWhenReady(2, true, false), "loading or host cannot send its own baseline request");
+            request.Queue();
+            Check(request.TakeWhenReady(3, true, true) && !request.TakeWhenReady(3, true, true), "coalesced request missed or sent twice");
+            request.Queue();
+            Check(!request.TakeWhenReady(4, true, true) && !request.TakeWhenReady(9, true, false) &&
+                  request.TakeWhenReady(10, true, true), "cooldown or changed authority lost the pending request");
+            request.Queue();
+            Check(!request.TakeWhenReady(11, false, false) && !request.TakeWhenReady(16, true, true),
+                "already restored items request a second baseline after becoming ready");
+        });
         test("Dedicated crate retry rejects expiry, replaced custody, and inactive authority before native mutation", () =>
         {
             Check(CrateRetryFence.Decide(true, true, true, 1, 2) == CrateRetryDecision.Apply, "current crate command blocked");

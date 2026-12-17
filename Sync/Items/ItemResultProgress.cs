@@ -18,6 +18,22 @@ namespace SailwindCoop.Sync
             => leader && (cause == ItemDisappearance.NativeDestruction || cause == ItemDisappearance.ClassicPrivateBelt);
     }
 
+    internal struct ItemMembershipReconcileRequest
+    {
+        private bool _queued;
+        private float _nextAt;
+        internal void Queue() => _queued = true;
+
+        internal bool TakeWhenReady(float now, bool hasPending, bool canRequest)
+        {
+            if (!hasPending) _queued = false;
+            if (!_queued || !canRequest || now < _nextAt) return false;
+            _queued = false;
+            _nextAt = now + 5f;
+            return true;
+        }
+    }
+
     internal enum CrateRetryDecision { Discard, Reject, Apply }
 
     internal static class CrateRetryFence
