@@ -141,6 +141,7 @@ internal static partial class Program
         Test("New wall hook retains exact lamp ownership across handover and detach", () => TestNativeLampSocketIngress(tempRoot, true, true));
         Test("Native endpoint seeds stage all dependencies and only recover current identities", TestNativeFittingProjection);
         Test("Dedicated peer manifests cannot resurrect retired items; admin moves publish only after WAL", () => TestItemRetirementAndAdminMove(tempRoot));
+        Test("Dedicated deck manifest relays retain hull pose without masquerading as server body restores", () => TestDedicatedDeckManifestRelay(tempRoot));
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
         Test("Ephemeral shops, forage and doors survive a checkpoint restart", () => TestEphemeralWorldCheckpoint(tempRoot));
@@ -289,6 +290,7 @@ internal static partial class Program
             if (args.Contains("--deck-handover-only"))
             {
                 Test("Dedicated pending takeover fences deck routing until commit", () => TestPendingDeckAuthority(tempRoot));
+                Test("Dedicated deck manifest relay and direct restore bases", () => TestDedicatedDeckManifestRelay(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--modapi-lease-only"))

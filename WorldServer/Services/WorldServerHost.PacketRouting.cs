@@ -602,7 +602,19 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(MsgType.SpawnObject, spReader) is SpawnObjectMsg spMsg) ||
                                 !HandleBubbleLeaderSpawnObject(stateBubble, session, spMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
-                            if (spMsg.FreightId != Guid.Empty)
+                            if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
+                                spMsg.IsSnapshot && spMsg.IsBaselineItem)
+                            {
+                                // Raw relays and direct restores arrive from the same server peer.
+                                // Reserve the flag pair on egress for direct, body-local restores;
+                                // keep the baseline identity and hull-local pose of this peer manifest.
+                                spMsg.IsSnapshot = false;
+                                spMsg.FreightId = Guid.Empty;
+                                var relayWriter = new NetDataWriter();
+                                spMsg.Serialize(relayWriter);
+                                payload = new ArraySegment<byte>(relayWriter.Data, 0, relayWriter.Length);
+                            }
+                            else if (spMsg.FreightId != Guid.Empty)
                                 payload = new ArraySegment<byte>(payload.Array, payload.Offset, payload.Count - 16);
                         }
                         else if (type == MsgType.DespawnObject)
