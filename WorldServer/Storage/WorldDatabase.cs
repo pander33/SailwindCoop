@@ -29,6 +29,8 @@ namespace SailwindCoop.WorldServer
             IsDurableCommandWorld && Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] marker)
                 ? DurableWorldLayout.Decode(marker) : DurableWorldFeatures.None;
 
+        internal bool RequiresNativeLampSockets => (RequiredDurableFeatures & DurableWorldFeatures.NativeLampSocketsV1) != 0;
+
         internal void InitializeDurableCommandWorld(DurableWorldFeatures features)
         {
             SchemaVersion = DurableCommandSchemaVersion;
@@ -965,6 +967,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vessel.LastManualRestoreUtcMs);
                 }
                 bw.Write(WorldEpoch);
+                if (RequiresNativeLampSockets) NativeLampSocketSnapshot.Write(bw, this);
                 return ms.ToArray();
             }
         }
@@ -1047,6 +1050,7 @@ namespace SailwindCoop.WorldServer
                 }
                 WorldEpoch = formatVersion >= 7 ? br.ReadUInt64() : 1UL;
                 if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
+                if (RequiresNativeLampSockets) NativeLampSocketSnapshot.Read(br, this);
                 if (formatVersion >= 6 && ms.Position != ms.Length)
                     throw new InvalidDataException("Unexpected trailing bytes after the world-state trailer.");
                 RestoreSpawnSidecar();

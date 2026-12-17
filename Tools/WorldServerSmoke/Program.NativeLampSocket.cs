@@ -6,6 +6,135 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void TestNativeLampSocketStorage(string tempRoot)
+    {
+        const DurableWorldFeatures feature = DurableWorldFeatures.NativeLampSocketsV1;
+        string world = Path.Combine(tempRoot, "d5-native-lamp-layout");
+        string ordinary = Path.Combine(tempRoot, "d5-durable-ordinary");
+        var db = WorldDatabase.CreateDefault("d5-native-lamp-layout");
+        db.InitializeDurableCommandWorld(feature);
+        Guid actor = Guid.NewGuid(), request = Guid.NewGuid();
+        long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        db.GetOrCreatePlayer(actor, "Sailor", "");
+        var vessel = db.AddStarterVessel(101, new Vector3(1, 0, 3));
+        var hook = new ItemRecord
+        {
+            ItemId = 3036, PrefabIndex = 202, Placement = ItemPlacementKind.VesselDeck, Nailed = true,
+            VesselId = vessel.VesselId, LocalPos = new Vector3(1, 2, 1),
+        };
+        var lamp = new ItemRecord
+        {
+            ItemId = 3037, PrefabIndex = 203, Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = actor,
+            VesselId = vessel.VesselId,
+        };
+        db.Items.Add(hook.ItemId, hook);
+        db.Items.Add(lamp.ItemId, lamp);
+        var attach = new NativeLampSocketChange(NativeLampSocketAction.AttachFromHand, vessel.VesselId, vessel.Generation,
+            lamp.ItemId, lamp.PrefabIndex, lamp.ItemRevision, lamp.LifecycleRevision,
+            hook.ItemId, hook.PrefabIndex, hook.ItemRevision, hook.LifecycleRevision);
+        ulong operation;
+        using (var checkpoints = new CheckpointWriter(world))
+        {
+            checkpoints.AcquireWorldLock();
+            checkpoints.CreateFreshDurableCommandLayout(feature);
+            checkpoints.EnsureTemplate();
+            using var log = new WalJournal(world);
+            log.OpenAndScan(db.LastOperationId, out _);
+            log.BindDurableCommandGate(() => checkpoints.HasDurableCommandLayout && checkpoints.CurrentGeneration > 0,
+                () => db.RequiredDurableFeatures);
+            var tx = WalTransactionService.CreateStandardReplayRouter(db, log, new ReceiptCache(), null, null);
+            var sockets = new NativeLampSocketWal(tx);
+            Assert(!sockets.TryCommit(actor, request, db.WorldEpoch, utc, attach, () => throw new Exception("unsafe callback"), out _),
+                "no durable socket commands can follow a marker without an independently verified generation");
+            checkpoints.WriteAdminBaseline(db.CloneSnapshot(), tx.Receipts.Snapshot());
+            Assert(!sockets.TryCommit(actor, request, db.WorldEpoch + 1, utc, attach, () => true, out _) &&
+                   !sockets.TryCommit(actor, request, db.WorldEpoch, utc, attach, () => false, out _) &&
+                   log.LastOperationId == db.LastOperationId, "wrong world or failed predecessor seal must not append");
+            operation = log.LastOperationId + 1;
+            log.AfterFrameFlushForTest = () => throw new IOException("injected termination after durable lamp bond flush");
+            ExpectWalFence(() => sockets.TryCommit(actor, request, db.WorldEpoch, utc, attach, () => {
+                checkpoints.WriteAdminBaseline(db.CloneSnapshot(), tx.Receipts.Snapshot());
+                return true;
+            }, out _));
+            Assert(db.LastOperationId < operation && lamp.Placement == ItemPlacementKind.PlayerHand &&
+                   lamp.NativeSocket == NativeSocketKind.None, "do not mutate before durable append/apply or report success");
+        }
+
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var recovered, out var receipts, out var manifest) &&
+               recovered.RequiresNativeLampSockets && recovered.Items[lamp.ItemId].NativeSocket == NativeSocketKind.None,
+            "typed world marker and empty socket section must agree before the first committed replay");
+        var remembered = new ReceiptCache();
+        foreach (var receipt in receipts) remembered.Add(receipt);
+        using (var checkpoints = new CheckpointWriter(world))
+        {
+            checkpoints.AcquireWorldLock();
+            Assert(checkpoints.TryLoadLatestValid(out _, out _, out _), "recover pointer for the next checkpoint");
+            checkpoints.VerifyCommandLayoutOnOpen(recovered, manifest);
+            checkpoints.LoadCheckpointTemplate(manifest);
+            using var log = new WalJournal(world);
+            log.OpenAndScan(recovered.LastOperationId, out var pending);
+            log.BindDurableCommandGate(() => checkpoints.HasDurableCommandLayout && checkpoints.CurrentGeneration > 0,
+                () => recovered.RequiredDurableFeatures);
+            var tx = WalTransactionService.CreateStandardReplayRouter(recovered, log, remembered, null, null);
+            Assert(tx.ReplayAll(pending) == 1 && tx.ReplayAll(pending) == 0 &&
+                   recovered.LastOperationId == operation && recovered.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp &&
+                   recovered.Items[lamp.ItemId].ParentItemId == hook.ItemId &&
+                   recovered.Items[lamp.ItemId].ItemRevision == lamp.ItemRevision + 1,
+                "same typed projector keeps exact item across crash replay, once");
+            var sockets = new NativeLampSocketWal(tx);
+            Assert(sockets.TryCommit(actor, request, recovered.WorldEpoch, utc, attach, () => throw new Exception("duplicate writes"), out var duplicate) &&
+                   duplicate.Status == (byte)SailwindCoop.Net.OperationReceiptStatus.DuplicateCached &&
+                   duplicate.OperationId == operation &&
+                   !sockets.TryCommit(actor, Guid.NewGuid(), recovered.WorldEpoch, utc, attach, () => true, out _) &&
+                   log.LastOperationId == operation, "same request resolves the stored receipt, stale new commands do not");
+            checkpoints.WriteAdminBaseline(recovered.CloneSnapshot(), tx.Receipts.Snapshot());
+        }
+
+        AssertLayoutRefused(() => { using var host = new WorldServerHost(world, new NullTransport(), new ServerConfig { WorldId = db.WorldId }); });
+        string officialArchive = Path.Combine(tempRoot, "d5-native-lamp-archive");
+        using (var offline = new WorldServerHost(world, new NullTransport(),
+            new ServerConfig { WorldId = db.WorldId }, prelockedCheckpoints: null, offlineMaintenanceMode: true))
+        {
+            string backupError = null;
+            using (var backups = new SailwindCoop.Server.WorldBackupService(offline, _ => { }, err => backupError = err))
+                backups.Request();
+            Assert(backupError == null, "native socket archive refused: " + backupError);
+            System.IO.Compression.ZipFile.ExtractToDirectory(Directory.GetFiles(Path.Combine(world, "backups"), "*.zip").Single(), officialArchive);
+        }
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(officialArchive, out var archived, out _, out _) &&
+               archived.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp,
+            "official archive preserves the typed socket snapshot and sticky feature marker");
+        using (var host = new WorldServerHost(ordinary, new NullTransport(),
+            new ServerConfig { WorldId = "d5-durable-ordinary", DurableCommandWorld = true, UseRealStarterWorld = false }))
+            host.WriteEmbeddedCheckpoint();
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(ordinary, out var plain, out _, out _) &&
+               plain.IsDurableCommandWorld && !plain.RequiresNativeLampSockets &&
+               DurableWorldLayout.Decode(DurableWorldLayout.Encode(feature | DurableWorldFeatures.RescueV1)) ==
+                   (feature | DurableWorldFeatures.RescueV1),
+            "plain WST8 stays readable without sockets, combined marker is explicit and deterministic");
+
+        string earlier = Environment.GetEnvironmentVariable("SAILWIND_D5_PRE_SOCKET_WST8_DLL");
+        if (!string.IsNullOrWhiteSpace(earlier))
+        {
+            AssertOldServerRefuses(earlier, officialArchive);
+            foreach (string pointer in new[] { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak" })
+            {
+                string typedCopy = Path.Combine(tempRoot, "d5-native-lamp-only-" + pointer);
+                CopyDurableFixture(world, typedCopy, pointer);
+                Assert(CheckpointWriter.TryLoadLatestValidReadOnly(typedCopy, out var verified, out _, out _) &&
+                       verified.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp, "new reader must retain actual fallback: " + pointer);
+                AssertOldServerRefuses(earlier, typedCopy);
+                string otherwiseReadable = Path.Combine(tempRoot, "d5-native-lamp-marker-only-" + pointer);
+                CopyDurableFixture(ordinary, otherwiseReadable, pointer);
+                File.Copy(Path.Combine(world, CheckpointWriter.DurableCommandArchiveMarker),
+                    Path.Combine(otherwiseReadable, CheckpointWriter.DurableCommandArchiveMarker), overwrite: true);
+                AssertOldServerRefuses(earlier, otherwiseReadable, "exceeds transfer bounds");
+                Assert(!CheckpointWriter.TryLoadLatestValidReadOnly(otherwiseReadable, out _, out _, out _),
+                    "new reader must also reject the contradictory rollback pointer");
+            }
+        }
+    }
+
     private static void TestNativeLampSocketPlans()
     {
         var world = new WorldDatabase { SchemaVersion = WorldDatabase.DurableCommandSchemaVersion };

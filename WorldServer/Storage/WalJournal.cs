@@ -215,6 +215,7 @@ namespace SailwindCoop.WorldServer
             switch (kind)
             {
                 case WalOpKind.DurableRescueV1: return DurableWorldFeatures.RescueV1;
+                case WalOpKind.NativeLampSocketV1: return DurableWorldFeatures.NativeLampSocketsV1;
                 default: return DurableWorldFeatures.None;
             }
         }

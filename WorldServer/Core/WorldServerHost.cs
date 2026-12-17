@@ -198,6 +198,8 @@ namespace SailwindCoop.WorldServer
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
                     Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
+                    if (loadedDb.RequiresNativeLampSockets && !offlineMaintenanceMode)
+                        throw new InvalidDataException("This server can inspect native lamp socket worlds, but cannot host them yet.");
                     if (Config.DurableRescueV1.HasValue &&
                         Config.DurableRescueV1.Value != ((loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0))
                         throw new InvalidDataException("DurableRescueV1 cannot be changed after world creation.");

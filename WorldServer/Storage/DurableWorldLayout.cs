@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
     {
         None = 0,
         RescueV1 = 1,
-        // Bit 2 is reserved for the native fixture writer and its independent reader.
+        NativeLampSocketsV1 = 2,
     }
 
     /// <summary>
@@ -22,12 +22,15 @@ namespace SailwindCoop.WorldServer
         internal const int MaxMarkerBytes = 256;
         private const string Baseline = "WST8\n";
         private const string Rescue = "DURABLE-RESCUE-1\n";
+        private const string NativeLampSockets = "NATIVE-LAMP-SOCKETS-1\n";
+        private const DurableWorldFeatures Known = DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeLampSocketsV1;
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & ~DurableWorldFeatures.RescueV1) != 0)
+            if ((features & ~Known) != 0)
                 throw new InvalidDataException("Unknown required durable world feature.");
-            return Encoding.ASCII.GetBytes(Baseline + ((features & DurableWorldFeatures.RescueV1) != 0 ? Rescue : ""));
+            return Encoding.ASCII.GetBytes(Baseline + ((features & DurableWorldFeatures.RescueV1) != 0 ? Rescue : "") +
+                ((features & DurableWorldFeatures.NativeLampSocketsV1) != 0 ? NativeLampSockets : ""));
         }
 
         internal static DurableWorldFeatures Decode(byte[] marker)
@@ -35,6 +38,8 @@ namespace SailwindCoop.WorldServer
             string stamp = Encoding.ASCII.GetString(marker ?? Array.Empty<byte>());
             if (stamp == Baseline) return DurableWorldFeatures.None;
             if (stamp == Baseline + Rescue) return DurableWorldFeatures.RescueV1;
+            if (stamp == Baseline + NativeLampSockets) return DurableWorldFeatures.NativeLampSocketsV1;
+            if (stamp == Baseline + Rescue + NativeLampSockets) return Known;
             throw new InvalidDataException("Unsupported or damaged required durable world features.");
         }
     }

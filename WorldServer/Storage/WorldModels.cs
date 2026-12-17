@@ -62,6 +62,7 @@ namespace SailwindCoop.WorldServer
         PairedEconomyMarket = 28,
         VanillaExchange = 29,
         DurableRescueV1 = 30,
+        NativeLampSocketV1 = 31,
     }
 
     public sealed class VesselRecord
