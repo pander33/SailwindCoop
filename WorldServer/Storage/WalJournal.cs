@@ -55,6 +55,10 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        internal bool HasReceiptAtLeast(Guid actor, Guid request, ulong operationId)
+            => request != Guid.Empty && _map.TryGetValue(new Key { PlayerId = actor, RequestGuid = request }, out var existing) &&
+                existing.OperationId >= operationId;
+
         public void Add(OperationReceiptRecord receipt)
         {
             if (receipt == null || receipt.ClientRequestGuid == Guid.Empty) return;

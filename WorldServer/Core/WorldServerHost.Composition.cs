@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer
             VesselCatalog = new VesselCatalogService(_worldDir, EmitLog);
             ItemCatalog = new ItemCatalogService(_worldDir, EmitLog);
             WalTx = WalTransactionService.CreateStandardReplayRouter(Database, Wal, Receipts, Economy, ModApi, readOnlyMode: false);
+            Storage.BindTransactionService(WalTx);
             Economy.Ports = Ports;
             Economy.VesselCatalog = VesselCatalog;
             Replication = new ScopedReplicationService(Sessions, Clusterer, Database, _transport);

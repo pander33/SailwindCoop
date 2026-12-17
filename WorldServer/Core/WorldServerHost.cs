@@ -293,21 +293,8 @@ namespace SailwindCoop.WorldServer
 
                 List<WalRecord> replayRecords;
                 List<WalRecord> allValid = Wal.OpenAndScan(checkpointOpId, out replayRecords);
-                for (int i = 0; i < allValid.Count; i++)
-                {
-                    WalRecord rec = allValid[i];
-                    Receipts.Add(new OperationReceiptRecord
-                    {
-                        OperationId = rec.OperationId,
-                        PlayerId = rec.PlayerId,
-                        ClientRequestGuid = rec.ClientRequestGuid,
-                        OpKind = rec.OpKind,
-                        Status = (byte)OperationReceiptStatus.Applied,
-                        DomainRevision = Database.DomainRevision,
-                        UtcMs = rec.UtcMs,
-                        ResultPayload = rec.Receipt,
-                    });
-                }
+                if (Receipts.Count == 0)
+                    WalTx.RestoreCoveredLegacyReceipts(allValid, checkpointOpId);
                 ReplayedWalRecords = WalTx.ReplayAll(replayRecords);
                 if (ReplayedWalRecords != replayRecords.Count || Database.LastOperationId != Wal.LastOperationId)
                     throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
@@ -554,7 +541,7 @@ namespace SailwindCoop.WorldServer
             _finalDrainPhase = FinalDrainPhase.Writing;
             try
             {
-                if (WriteAndPruneCheckpoint(verifyBeforePublication: true) == null)
+                if (WriteAndPruneCheckpoint() == null)
                     throw new IOException("Final checkpoint was not written.");
                 _finalDrainPhase = FinalDrainPhase.Saved;
             }
@@ -694,10 +681,10 @@ namespace SailwindCoop.WorldServer
         internal GenerationManifest WriteEmbeddedCheckpoint()
             => WriteAndPruneCheckpoint();
 
-        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false, bool verifyBeforePublication = false)
+        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false)
         {
             GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar,
-                adminBaseline: adminBaseline, verifyBeforePublication: verifyBeforePublication);
+                adminBaseline: adminBaseline);
             if (manifest != null && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>())
             {
                 Events.Publish(new SailwindCoop.Server.Contracts.CheckpointWrittenEvent

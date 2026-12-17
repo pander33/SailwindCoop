@@ -16,6 +16,7 @@ namespace SailwindCoop.WorldServer
         private readonly string _worldDir;
         private readonly Action<string> _log;
         private bool _disposed;
+        private object _snapshotSync = new object();
 
         public string WorldDirectory => _worldDir;
         public WorldDatabase Database { get; private set; }
@@ -52,19 +53,27 @@ namespace SailwindCoop.WorldServer
             ReplayedWalRecords = replayedWalRecords;
         }
 
+        internal void BindTransactionService(WalTransactionService transactions)
+        {
+            if (transactions.Database != Database || transactions.Wal != Wal || transactions.Receipts != Receipts)
+                throw new InvalidOperationException("Checkpoint storage must share the world writer's state.");
+            _snapshotSync = transactions.SyncRoot;
+        }
+
         public GenerationManifest WriteAndPruneCheckpoint(
             ServerConfig config,
             ModStateStore modApi,
             Action beforeWriteCallback = null,
             bool adminBaseline = false)
-            => WriteAndPruneCheckpoint(config, modApi, beforeWriteCallback, adminBaseline, verifyBeforePublication: false);
+        {
+            // Snapshot, receipt cut, publication and WAL retention must observe one writer order.
+            // Avoid a second lock around publish: some validated callers already hold the writer lock.
+            lock (_snapshotSync)
+                return CaptureAndPublish(config, modApi, beforeWriteCallback, adminBaseline);
+        }
 
-        internal GenerationManifest WriteAndPruneCheckpoint(
-            ServerConfig config,
-            ModStateStore modApi,
-            Action beforeWriteCallback,
-            bool adminBaseline,
-            bool verifyBeforePublication)
+        private GenerationManifest CaptureAndPublish(
+            ServerConfig config, ModStateStore modApi, Action beforeWriteCallback, bool adminBaseline)
         {
             if (Database == null || Checkpoints == null || _disposed) return null;
             Wal?.EnsureCheckpointable();
@@ -81,9 +90,7 @@ namespace SailwindCoop.WorldServer
             long previousVerifyTicks = Checkpoints.VerificationTicks;
             GenerationManifest manifest = adminBaseline
                 ? Checkpoints.WriteAdminBaseline(snapshot, receipts)
-                : verifyBeforePublication
-                    ? Checkpoints.WriteVerifiedCheckpoint(snapshot, receipts)
-                    : Checkpoints.WriteCheckpoint(snapshot, receipts);
+                : Checkpoints.WriteCheckpoint(snapshot, receipts);
             long written = Stopwatch.GetTimestamp();
             if (config.CheckpointKeepGenerations > 0)
             {

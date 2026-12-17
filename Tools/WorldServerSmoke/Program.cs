@@ -133,6 +133,8 @@ internal static partial class Program
         Test("Embedded manual checkpoint preserves sidecar state", () => TestEmbeddedManualCheckpointSidecar(tempRoot));
         Test("Final drain retries the checkpoint only and verifies persisted state", () => TestFinalDrainCheckpointRetry(tempRoot));
         Test("Persistent final checkpoint failure retains the previous recovery point", () => TestFinalDrainCheckpointFailure(tempRoot));
+        Test("Ordinary checkpoints reject an invalid staged generation before publication", () => TestInvalidStagedCheckpoint(tempRoot));
+        Test("Covered and replayed operation receipts keep their exact result and revision", () => TestExactCheckpointReceipts(tempRoot));
         Test("Ambiguous WAL append and failed apply fence later writes and replay one effect", () => TestWalWriteFaultFence(tempRoot));
         Test("Live replay rejects unknown required WAL facts without publishing a checkpoint", () => TestRequiredWalFacts(tempRoot));
         Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));

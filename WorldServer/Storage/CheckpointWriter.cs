@@ -176,16 +176,10 @@ namespace SailwindCoop.WorldServer
             return current;
         }
 
-        public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
-            => WriteCheckpointCore(snapshot, receipts, verifyBeforePublication: false);
-
-        internal GenerationManifest WriteVerifiedCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
-            => WriteCheckpointCore(snapshot, receipts, verifyBeforePublication: true);
-
         internal Action BeforeCurrentManifestPublishForTest { get; set; }
+        internal Action<string> BeforeStagedVerificationForTest { get; set; }
 
-        private GenerationManifest WriteCheckpointCore(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts,
-            bool verifyBeforePublication)
+        public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
@@ -239,12 +233,13 @@ namespace SailwindCoop.WorldServer
             string candidatePath = Path.Combine(genDir, "manifest.json");
             WriteFileDurable(candidatePath, jsonBytes);
 
+            BeforeStagedVerificationForTest?.Invoke(genDir);
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
-            if (verifyBeforePublication &&
-                (!TryLoadFromManifestPointerCore(_worldDir, candidatePath, out var verifiedWorld, out _, out var candidate) ||
-                 candidate.Generation != gen ||
-                 verifiedWorld.LastOperationId != manifest.LastOperationId))
-                throw new IOException("Could not verify the final checkpoint before publication.");
+            if (!TryLoadFromManifestPointerCore(_worldDir, candidatePath, out var verifiedWorld, out _, out var candidate) ||
+                candidate.Generation != gen || verifiedWorld.LastOperationId != manifest.LastOperationId ||
+                verifiedWorld.WorldId != manifest.WorldId)
+                throw new IOException("Could not verify the staged checkpoint before publication.");
+            ReadCheckpointTemplate(_worldDir, candidate, out _);
 
             // Preserve the last validated pointer before switching current.manifest.
             GenerationManifest prevManifest = null;
@@ -334,21 +329,25 @@ namespace SailwindCoop.WorldServer
             if (retained.Count == 0)
                 return deleted;
 
-            ulong minOp = ulong.MaxValue;
-            for (int i = 0; i < retained.Count; i++)
+            long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
+            try
             {
-                string manPath = Path.Combine(retained[i].DirectoryPath, "manifest.json");
-                if (!TryReadManifestFile(manPath, out GenerationManifest gm))
+                ulong minOp = ulong.MaxValue;
+                for (int i = 0; i < retained.Count; i++)
                 {
-                    minRetainedLastOpId = 0UL;
-                    return deleted;
+                    string manPath = Path.Combine(retained[i].DirectoryPath, "manifest.json");
+                    if (!TryLoadFromManifestPointerCore(_worldDir, manPath, out var candidate, out _, out var gm) ||
+                        gm.Generation != retained[i].Generation || gm.LastOperationId != candidate.LastOperationId)
+                        return deleted; // No compaction when a retained cut cannot be proved.
+                    if (gm.LastOperationId < minOp) minOp = gm.LastOperationId;
                 }
-                if (gm.LastOperationId < minOp)
-                    minOp = gm.LastOperationId;
+                minRetainedLastOpId = minOp == ulong.MaxValue ? 0UL : minOp;
+                return deleted;
             }
-
-            minRetainedLastOpId = minOp == ulong.MaxValue ? 0UL : minOp;
-            return deleted;
+            finally
+            {
+                VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
+            }
         }
 
         private static void TryProtectManifestPointer(string pointerPath, HashSet<long> protectedGens)

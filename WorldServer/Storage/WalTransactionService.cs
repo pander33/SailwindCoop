@@ -159,35 +159,55 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (rec.OperationId <= _db.LastOperationId) return false;
-            }
-            if (_replayHandlers.TryGetValue(rec.OpKind, out IWalRecordHandler handler))
-            {
-                handler.ApplyReplay(rec);
-                lock (_txLock)
+                bool applied = true;
+                if (_replayHandlers.TryGetValue(rec.OpKind, out IWalRecordHandler handler))
+                    handler.ApplyReplay(rec);
+                else if (!StrictTransferReplay && !Enum.IsDefined(typeof(WalOpKind), (WalOpKind)rec.OpKind))
                 {
-                    if (rec.OperationId > _db.LastOperationId)
-                        AdvanceOpLocked(rec.OperationId);
+                    // Older plugin extensions were optional at host startup and had no required
+                    // marker in the frame. Do not invent a successful receipt for an unknown effect.
+                    applied = false;
                 }
+                else if (_fallbackReplayHandler != null)
+                    _fallbackReplayHandler(rec);
+                else
+                    throw new InvalidDataException("No WAL replay handler for operation kind " + rec.OpKind + ".");
+                if (rec.OperationId > _db.LastOperationId)
+                    AdvanceOpLocked(rec.OperationId);
+                if (rec.OperationId != _db.LastOperationId)
+                    throw new InvalidDataException("WAL replay advanced beyond its operation id.");
+                InvokePostReplayHooks(rec);
+                if (applied) RestoreReceiptIfMissing(rec, _db.DomainRevision);
+                return true;
             }
-            else if (!StrictTransferReplay && !Enum.IsDefined(typeof(WalOpKind), (WalOpKind)rec.OpKind))
-            {
-                // Older plugin extensions were optional at host startup and had no required
-                // marker in the frame. Preserve that legacy policy until a versioned opt-in.
-                lock (_txLock) AdvanceOpLocked(rec.OperationId);
-            }
-            else if (_fallbackReplayHandler != null)
-            {
-                _fallbackReplayHandler(rec);
-                lock (_txLock)
+        }
+
+        internal void RestoreCoveredLegacyReceipts(IReadOnlyList<WalRecord> validFrames, ulong coveredThrough)
+        {
+            lock (_txLock)
+                foreach (var frame in validFrames)
                 {
-                    if (rec.OperationId > _db.LastOperationId)
-                        AdvanceOpLocked(rec.OperationId);
+                    if (frame.OperationId > coveredThrough) break;
+                    if (Enum.IsDefined(typeof(WalOpKind), (WalOpKind)frame.OpKind))
+                        RestoreReceiptIfMissing(frame, 0); // Some legacy snapshots omit receipts; their exact revision is unknown.
                 }
-            }
-            else
-                throw new InvalidDataException("No WAL replay handler for operation kind " + rec.OpKind + ".");
-            InvokePostReplayHooks(rec);
-            return true;
+        }
+
+        private void RestoreReceiptIfMissing(WalRecord rec, uint domainRevision)
+        {
+            if (rec.ClientRequestGuid == Guid.Empty ||
+                _receipts.HasReceiptAtLeast(rec.PlayerId, rec.ClientRequestGuid, rec.OperationId)) return;
+            _receipts.Add(new OperationReceiptRecord
+            {
+                OperationId = rec.OperationId,
+                PlayerId = rec.PlayerId,
+                ClientRequestGuid = rec.ClientRequestGuid,
+                OpKind = rec.OpKind,
+                Status = (byte)OperationReceiptStatus.Applied,
+                DomainRevision = domainRevision,
+                UtcMs = rec.UtcMs,
+                ResultPayload = rec.Receipt,
+            });
         }
 
         public T RunRead<T>(Func<WorldDatabase, T> reader)
