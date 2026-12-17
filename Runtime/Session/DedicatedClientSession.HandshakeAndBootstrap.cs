@@ -483,7 +483,7 @@ namespace SailwindCoop.Runtime
                     coreFeatures |= HelloExtClientFeatures.MissionPortPolicy;
                 bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
                 string nativeRescueGame = "", nativeRescueScene = "";
-                bool serverNeedsNativeRescue = (ack.ServerFlags & (uint)HelloExtServerFlags.NativeRescueV2) != 0;
+                bool serverNeedsNativeRescue = ack.NativeRescueV2;
                 _offeredNativeRescue = serverNeedsNativeRescue && TryGetNativeRescueGameIdentity(out nativeRescueGame, out nativeRescueScene);
                 if (serverNeedsNativeRescue && !_offeredNativeRescue)
                 {
@@ -613,7 +613,7 @@ namespace SailwindCoop.Runtime
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
             SupportsShelfReservations = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaShelfReservations) != 0;
             SupportsDeckHandoverFence = (ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0;
-            SupportsNativeRescueV2 = (ack.ServerFlags & (uint)HelloExtServerFlags.NativeRescueV2) != 0;
+            SupportsNativeRescueV2 = ack.NativeRescueV2;
             if (SupportsNativeRescueV2 != _offeredNativeRescue)
             {
                 EndLink("native-rescue-negotiation-changed", "Recovery capability changed during join.");

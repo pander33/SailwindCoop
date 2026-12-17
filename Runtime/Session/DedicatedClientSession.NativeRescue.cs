@@ -89,7 +89,8 @@ namespace SailwindCoop.Runtime
             TryQueryPreviousNativeRescue();
             if (_nativeRescue != null || _rescueJournalBlocked) return;
             if (_needsExplicitRescueRetry && reason != RecoveryReason.requested) return;
-            if (!RecoveryPatches.CanApplyNativeRescue)
+            if (!RecoveryPatches.CanApplyNativeRescue || WalletSync.Instance == null || !WalletSync.Ready ||
+                PlayerGold.currency.Length != 4)
             {
                 CoopBehaviour.Instance?.ShowToast("Recovery is not ready in this scene.", 5f);
                 return;
@@ -272,7 +273,8 @@ namespace SailwindCoop.Runtime
             if (_nativeRecoveryHeld)
             {
                 _nativeRecoveryHeld = false;
-                RecoveryPatches.ReleaseNativeRescueControls();
+                try { RecoveryPatches.ReleaseNativeRescueControls(); }
+                catch (Exception ex) { Plugin.Logger?.LogWarning("[Native rescue] Cleanup: " + ex.Message); }
             }
         }
 

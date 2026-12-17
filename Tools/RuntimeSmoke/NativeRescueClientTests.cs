@@ -59,16 +59,22 @@ internal static partial class Program
         Assert(Calls(entry, "DoRecoverPlayer") && Calls(entry, "StartCoroutine"),
             "the surveyed native entry starts the normal recovery coroutine");
         var prefix = Find(plugin, "RecoveryPatches", "PreRecover");
+        var prefixInstructions = prefix.Body.Instructions.ToList();
+        int begin = prefixInstructions.FindIndex(i => i.Operand is MethodReference call && call.Name == "BeginNativeRescue");
+        int stop = begin < 0 ? -1 : prefixInstructions.FindIndex(begin + 1, i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ret);
         Assert(prefix.ReturnType.MetadataType == MetadataType.Boolean && Calls(prefix, "get_NativeRecoverySession") &&
-            Calls(prefix, "BeginNativeRescue") && Calls(prefix, "ReleaseNativeRescueControls") == false &&
-            !Calls(prefix, "TryProjectNativeRescue"), "negotiated prefix returns before native effects, with separate terminal cleanup");
+            begin >= 0 && stop > begin && prefixInstructions[stop - 1].OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0 &&
+            Calls(prefix, "ReleaseNativeRescueControls") && !Calls(prefix, "TryProjectNativeRescue"),
+            "negotiated prefix returns false before native effects and clears its unowned Recover flag");
         var receipt = Find(plugin, "DedicatedClientSession", "HandleNativeRescuePacket");
         var rejoin = Find(plugin, "DedicatedClientSession", "RequireNativeRescueRejoin");
         var native = Find(plugin, "RecoveryPatches", "TryProjectNativeRescue");
         var wallet = Find(plugin, "WalletSync", "ApplyNativeRescueWallet");
         Assert(Calls(receipt, "IsServerPeer") && Calls(receipt, "CanProject") &&
             Calls(receipt, "TryProjectNativeRescue") && Calls(receipt, "ApplyNativeRescueWallet") &&
-            Calls(rejoin, "InvalidateLoadedHostWorld") && Calls(native, "ProjectNativeRescueShore") &&
+            Calls(rejoin, "InvalidateLoadedHostWorld") &&
+            Calls(Find(plugin, "DedicatedClientSession", "StopCore"), "InvalidateLoadedHostWorld") &&
+            Calls(native, "ProjectNativeRescueShore") && Calls(native, "ReleaseControls") &&
             Calls(native, "LogRecovery") && !Calls(native, "RecoverPlayer") &&
             !Calls(native, "DoRecoverPlayer") && !Calls(wallet, "FlushDedicatedDelta"),
             "current server receipt projects once without starting the native fee coroutine or echoing the balance");

@@ -11,6 +11,28 @@ internal static partial class Program
 {
     private static void TestNativeRescueIngress(string tempRoot)
     {
+        const uint noMissionDeadlineBit = 1u << 10; // develop 6361d3e9
+        foreach (byte mode in new byte[] { 0, 1 })
+        {
+            foreach (bool rescue in new[] { false, true })
+            {
+                var ack = new HelloExtAckMsg { Mode = mode, WorldEpoch = 314u, ServerFlags = noMissionDeadlineBit, NativeRescueV2 = rescue };
+                var w = new NetDataWriter();
+                ack.Serialize(w);
+                byte[] bytes = w.CopyData();
+                var parsed = (HelloExtAckMsg)Protocol.ReadBody(MsgType.HelloExtAck, new NetDataReader(bytes));
+                Assert(parsed.ServerFlags == noMissionDeadlineBit && parsed.NativeRescueV2 == rescue &&
+                    parsed.WorldEpoch == (mode == 0 ? 0u : 314u),
+                    "rescue capability is independent from untimed missions and authenticated world epoch");
+                if (rescue)
+                {
+                    var legacyReader = new NetDataReader(bytes.Take(bytes.Length - 8).ToArray());
+                    var oldShape = (HelloExtAckMsg)Protocol.ReadBody(MsgType.HelloExtAck, legacyReader);
+                    Assert(oldShape.ServerFlags == noMissionDeadlineBit && !oldShape.NativeRescueV2,
+                        "the pre-extension reader sees the same legacy server flags without the new mode");
+                }
+            }
+        }
         const string worldId = "rescue-adapter";
         string world = Path.Combine(tempRoot, worldId);
         var cfg = new ServerConfig { WorldId = worldId, UseRealStarterWorld = false };
@@ -36,13 +58,16 @@ internal static partial class Program
         ulong epoch = db.WorldEpoch, flushedOperation;
         Guid crashTicket;
         const uint actorSid = 10u, witnessSid = 11u;
-        uint Connect(WorldServerHost host, ModApiSmokeTransport wire, uint peer, ClientIdentity identity, string hash = NativeRecoveryCatalog.GameAssemblyDigest)
+        uint Connect(WorldServerHost host, ModApiSmokeTransport wire, uint peer, ClientIdentity identity, string hash = NativeRecoveryCatalog.GameAssemblyDigest, string version = NativeRecoveryCatalog.CompatibleGameVersion,
+            string scene = NativeRecoveryCatalog.GameSceneDigest, bool expectedReject = false)
         {
             uint netId = AuthenticateModClient(host, wire, peer, identity, "Native Sailor", Array.Empty<ModRegistrationRecord>(),
-                out bool reject, gameVersion: NativeRecoveryCatalog.CompatibleGameVersion,
-                coreFeatures: HelloExtClientFeatures.NativeRescueV2, nativeRescueGame: hash,
-                nativeRescueScene: NativeRecoveryCatalog.GameSceneDigest);
-            Assert(reject == (hash != NativeRecoveryCatalog.GameAssemblyDigest), "exact native client qualification");
+                out bool reject, gameVersion: version,
+                coreFeatures: HelloExtClientFeatures.NativeRescueV2, nativeRescueGame: hash, nativeRescueScene: scene);
+            Assert(reject == expectedReject && wire.Sent.Any(p => p.SessionId == peer && p.Msg is HelloExtAckMsg a &&
+                a.Mode == 0 && a.NativeRescueV2) &&
+                (expectedReject || wire.Sent.Any(p => p.SessionId == peer && p.Msg is HelloExtAckMsg a && a.Mode == 1 && a.NativeRescueV2)),
+                "both challenges advertise the dedicated capability and only exact native build combinations join");
             return netId;
         }
         static void Send(WorldServerHost host, uint peer, INetMessage msg, byte channel, DeliveryMethod method)
@@ -79,8 +104,12 @@ internal static partial class Program
         var transport = new ModApiSmokeTransport();
         using (var host = new WorldServerHost(world, transport, cfg, prelockedCheckpoints: null, qualifyStagedRescueLayoutForTests: true))
         {
-            Assert(Connect(host, transport, 7u, id, new string('0', 64)) == 0u, "old / mismatched clients cannot join required layout");
-            Assert(Connect(host, transport, actorSid, id) > 0u && Connect(host, transport, witnessSid, witness) > 0u,
+            Assert(Connect(host, transport, 7u, id, new string('0', 64), expectedReject: true) == 0u &&
+                   Connect(host, transport, 8u, id, scene: NativeRecoveryCatalog.HotScene, expectedReject: true) == 0u,
+                "old or mixed build combinations cannot join required layout");
+            Assert(Connect(host, transport, actorSid, id) > 0u &&
+                   Connect(host, transport, witnessSid, witness, NativeRecoveryCatalog.HotAssembly,
+                       NativeRecoveryCatalog.HotGameVersion, NativeRecoveryCatalog.HotScene) > 0u,
                 "test lane is available only through admitted, ready sessions");
             var player = host.Database.Players[id.PlayerId];
             var session = host.Sessions.ById[actorSid];

@@ -34,16 +34,18 @@ namespace SailwindCoop.WorldServer
             internal readonly ushort Boat;
             internal readonly uint Generation, Bubble, BubbleEpoch;
             internal readonly ScopedLease? Lease;
+            internal readonly long ExpiresAtMs;
             internal readonly NativeRecoveryCatalog.Site Site;
             internal readonly Vector3 Incident;
             internal readonly bool CanMoveVessel;
 
             internal NativeRecoveryTerms(WorldClientSession session, PlayerRecord actor, NativeRescueWire.RequestBody request,
-                NativeRecoveryCatalog.Site site, Vector3 incident, uint bubble, uint bubbleEpoch, ScopedLease? lease, bool canMoveVessel)
+                NativeRecoveryCatalog.Site site, Vector3 incident, uint bubble, uint bubbleEpoch, ScopedLease? lease, bool canMoveVessel,
+                long expiresAtMs)
             {
                 Session = session.SessionId; Crew = actor.CrewId; Vessel = request.Vessel; Boat = request.Boat;
                 Generation = request.Generation; Site = site; Incident = incident; Bubble = bubble; BubbleEpoch = bubbleEpoch;
-                Lease = lease; CanMoveVessel = canMoveVessel;
+                Lease = lease; CanMoveVessel = canMoveVessel; ExpiresAtMs = expiresAtMs;
             }
         }
 
@@ -191,7 +193,8 @@ namespace SailwindCoop.WorldServer
                 !TryDescribeRescueVessel(s, actor, request.Vessel, request.Boat, request.Generation,
                     state.IncidentReal, out _, out uint bubble, out uint bubbleEpoch, out ScopedLease? lease, out bool canMove))
                 return false;
-            terms = new NativeRecoveryTerms(s, actor, request, site, state.IncidentReal, bubble, bubbleEpoch, lease, canMove);
+            terms = new NativeRecoveryTerms(s, actor, request, site, state.IncidentReal, bubble, bubbleEpoch, lease, canMove,
+                checked(logic + 15000L));
             return true;
         }
 
@@ -207,6 +210,9 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             bubbleId = vessel.AssignedBubbleId;
+            // Do not relocate hulls in typed fixture worlds until a native rebind is qualified.
+            // Recheck this condition after every policy callback, not just at admission.
+            if (Database.RequiresNativeLampSockets) return true;
             if (bubbleId == 0)
             {
                 // A genuinely parked boat has no separate simulator sending old layout poses.
@@ -229,7 +235,8 @@ namespace SailwindCoop.WorldServer
             out PlayerRecord actor, out VesselRecord vessel)
         {
             vessel = null;
-            if (!TryGetNativeRescueActor(s, epoch, out actor) || s.SessionId != terms.Session || actor.CrewId != terms.Crew ||
+            logic = Math.Max(logic, CurrentLogicMs());
+            if (!TryGetNativeRescueActor(s, epoch, out actor) || logic >= terms.ExpiresAtMs || s.SessionId != terms.Session || actor.CrewId != terms.Crew ||
                 !s.NativeRescue.HasPose || s.NativeRescue.WaitingForShore ||
                 logic < s.NativeRescue.PoseAtMs || logic - s.NativeRescue.PoseAtMs > NativePoseFreshnessMs ||
                 (s.NativeRescue.IncidentReal - terms.Incident).sqrMagnitude > ArrivalMeters * ArrivalMeters ||
@@ -300,16 +307,23 @@ namespace SailwindCoop.WorldServer
                 {
                     InvalidateRecoveredVesselRuntime(vessel, logic);
                     ForgetScopedLease(vessel.BoatIndex);
-                    PublishDurableVesselRecovery(vessel);
                 }
-                StepClustering(logic, forceRun: true);
-                BroadcastCrewRosterToAllPlaying();
             }
             catch (Exception ex) { EmitLog("[Rescue] Committed operation " + receipt.OperationId + " needs projection recovery: " + ex.Message); }
             var rebase = TryGetNativeRescueActor(s, req.Epoch, out var currentActor) &&
                 NativeRescueWire.TryResult(receipt.ResultPayload, out var result) ? BuildNativeRescueWallet(s, currentActor, result) : null;
             SendNativeRescueReply(s, req, NativeRescueResult.Committed, operation: receipt.OperationId,
                 result: receipt.ResultPayload, wallet: rebase);
+            try
+            {
+                // Let the recovering client detach and apply the personal receipt first.
+                // Its hull notification is queued on the same ordered lane; observers see
+                // the ordinary hull projection without receiving anyone's private receipt.
+                if (movement != null) PublishDurableVesselRecovery(vessel, actorOnMarket: s.SessionId);
+                StepClustering(logic, forceRun: true);
+                BroadcastCrewRosterToAllPlaying();
+            }
+            catch (Exception ex) { EmitLog("[Rescue] Committed operation " + receipt.OperationId + " needs replica recovery: " + ex.Message); }
         }
 
         private bool TryObserveNativeRescuePose(WorldClientSession s, PlayerStateMsg state, Vector3 acceptedReal, long logic)

@@ -701,6 +701,13 @@ namespace SailwindCoop.Runtime
         private void StopCore(string reason, bool failed, bool preserveHouseScene)
         {
             if (_stopping) return;
+            // A raw transport drop may bypass the rescue timeout/rejoin branch.
+            // Never reuse an avatar that could still stand on the pre-commit support.
+            if (_nativeRecoveryHeld && _nativeRescue != null && _nativeRescue.Ticket != Guid.Empty)
+            {
+                CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+                preserveHouseScene = false;
+            }
             _stopping = true;
             EnteredAdminToken = "";
             LastAdminCommandResult = "";

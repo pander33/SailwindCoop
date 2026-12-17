@@ -241,7 +241,6 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
             if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 
-            if (NativeRescueAdapterActive) flags |= (uint)HelloExtServerFlags.NativeRescueV2;
             if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             if (_warehouseProfile != null) flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
@@ -279,6 +278,7 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
                 {
                     Mode = 0,
+                    NativeRescueV2 = NativeRescueAdapterActive,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -645,7 +645,6 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 session.NativeRescue = new NativeRescuePeer();
-                flags |= (uint)HelloExtServerFlags.NativeRescueV2;
             }
 
             if (_warehouseProfile != null)
@@ -930,6 +929,7 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {
                 Mode = 1,
+                NativeRescueV2 = session.NativeRescue != null,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

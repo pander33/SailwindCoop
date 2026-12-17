@@ -79,7 +79,8 @@ namespace SailwindCoop.Sync
             CleanupAbortedRecoveryState(restoreWorldState: true);
             var coop = CoopBehaviour.Instance;
             if (GameState.playing && !GameState.currentlyLoading && GameState.inBed == null &&
-                (coop == null || !coop.CoopMenuOpen && (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen)) &&
+                (coop == null || !coop.WorldGameplayPaused && !coop.CoopMenuOpen &&
+                    (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen)) &&
                 !GameState.inCursorMenu)
                 Refs.SetPlayerControl(true);
         }
@@ -103,6 +104,12 @@ namespace SailwindCoop.Sync
                 Quaternion.Angle(match.transform.rotation, surveyed.Rotation) > 1f)
                 return false;
 
+            Transform priorHull = LocalEmbark.Hull();
+            if (priorHull != null)
+            {
+                ushort priorBoat = BoatLocator.IndexOf(priorHull);
+                if (priorBoat != 0 && priorBoat != BoatLocator.NoBoat) ShipyardSync.ReleaseControls(priorBoat);
+            }
             DynamicBoatCloneManager.ProjectNativeRescueShore(CoordSpace.RealToLocal(result.Pos), result.Rot);
             if ((CoordSpace.LocalToReal(Refs.ovrController.transform.position) - result.Pos).sqrMagnitude > 1f)
                 return false;
@@ -233,8 +240,12 @@ namespace SailwindCoop.Sync
                 _incidentVessel = Guid.Empty;
                 PatchGuard.Run(CaptureIncidentVessel, Report);
                 ushort boat = ResolveCandidateRecoveryBoatIndex(native);
-                native.BeginNativeRescue(__0, boat == 0 ? Guid.Empty : _incidentVessel, boat,
-                    boat == 0 ? 0u : BoatGenerationBook.Session.Get(boat));
+                try
+                {
+                    native.BeginNativeRescue(__0, boat == 0 ? Guid.Empty : _incidentVessel, boat,
+                        boat == 0 ? 0u : BoatGenerationBook.Session.Get(boat));
+                }
+                catch (Exception ex) { Report(ex); }
                 // The native menu sets recovering before calling us. A refused start /
                 // status-only rejoin must not strand that flag or its input capture.
                 if (!native.HoldsNativeRescueWallet && GameState.recovering)

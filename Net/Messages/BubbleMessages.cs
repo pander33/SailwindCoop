@@ -126,7 +126,6 @@ namespace SailwindCoop.Net
         CargoPriceGrid = 1u << 8,
         VerifiedCargoCondition = 1u << 9,
         NoMissionDeadline = 1u << 10,
-        NativeRescueV2 = 1u << 10,
         ExactMoneyOffers = 1u << 11,
         EconomyNativeQuotes124 = 1u << 12,
         AtomicCargoCredit = 1u << 14,
@@ -372,6 +371,13 @@ namespace SailwindCoop.Net
         public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
         internal ulong? PreparedMissionPortMask;
 
+        // ServerFlags is saturated. Optional, sorted capability IDs extend this
+        // acknowledgement without consuming or reinterpreting a legacy flag.
+        private const uint ServerCapabilitiesTag = 0x31504143u; // CAP1
+        private const ushort MaxServerCapabilities = 16;
+        private const ushort NativeRescueCapability = 1;
+        internal bool NativeRescueV2;
+
         public MsgType Type => MsgType.HelloExtAck;
 
         public void Serialize(NetDataWriter w)
@@ -403,6 +409,12 @@ namespace SailwindCoop.Net
                     w.Put(PreparedMissionPortMask.Value);
                 }
             }
+            if (NativeRescueV2)
+            {
+                w.Put(ServerCapabilitiesTag);
+                w.Put((ushort)1);
+                w.Put(NativeRescueCapability);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -432,6 +444,24 @@ namespace SailwindCoop.Net
                 r.GetUInt();
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
+            }
+            NativeRescueV2 = false;
+            if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
+            {
+                r.GetUInt();
+                if (Mode > 1 || r.AvailableBytes < sizeof(ushort))
+                    throw new InvalidDataException("Invalid server capability trailer.");
+                ushort count = r.GetUShort();
+                if (count == 0 || count > MaxServerCapabilities || r.AvailableBytes != count * sizeof(ushort))
+                    throw new InvalidDataException("Invalid server capability count.");
+                ushort prior = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    ushort id = r.GetUShort();
+                    if (id <= prior) throw new InvalidDataException("Server capabilities must be unique and ordered.");
+                    prior = id;
+                    if (id == NativeRescueCapability) NativeRescueV2 = true;
+                }
             }
         }
     }
