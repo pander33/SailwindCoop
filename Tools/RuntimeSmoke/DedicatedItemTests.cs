@@ -6,8 +6,58 @@ using SailwindCoop.Sync;
 
 internal static class DedicatedItemTests
 {
+    private static void VerifyNativeRangeEvictionWiring()
+    {
+        string game = typeof(DedicatedItemTests).Assembly.GetCustomAttributes(typeof(System.Reflection.AssemblyMetadataAttribute), false)
+            .Cast<System.Reflection.AssemblyMetadataAttribute>().First(x => x.Key == "GameDir").Value;
+        using var vanilla = AssemblyDefinition.ReadAssembly(System.IO.Path.Combine(game, "Sailwind_Data", "Managed", "Assembly-CSharp.dll"));
+        var fixedUpdate = vanilla.MainModule.GetType("ItemRigidbody").Methods.Single(m => m.Name == "FixedUpdate");
+        var instr = fixedUpdate.Body.Instructions.ToList();
+        int marker = instr.FindIndex(i => Equals(i.Operand, " is out of range and not on boat, destroying!"));
+        var destroySites = Enumerable.Range(0, instr.Count).Where(i =>
+            instr[i].Operand is MethodReference call && call.DeclaringType.Name == "ShipItem" && call.Name == "DestroyItem").ToArray();
+        Check(marker >= 4 && destroySites.Length == 1 && destroySites[0] == marker + 5 &&
+              instr[marker - 4].OpCode == Mono.Cecil.Cil.OpCodes.Ldarg_0 &&
+              instr[marker - 3].OpCode == Mono.Cecil.Cil.OpCodes.Ldfld &&
+              instr[marker + 2].Operand is MethodReference debug && debug.Name == "Log",
+            "installed native distance eviction no longer matches the guarded call");
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var patches = plugin.MainModule.GetType("SailwindCoop.Sync.ItemPatches");
+        var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+        MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(m => m.Name == name);
+        int Call(MethodDefinition m, string name) => m.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference c && c.Name == name);
+        Check(Method(patches, "Apply").Body.Instructions.Any(i => Equals(i.Operand, "BindNativeItemRangeEviction")) &&
+              Call(Method(patches, "NativeItemRangeEviction"), "RetainAuthoritativeProjection") >= 0 &&
+              Call(Method(patches, "NativeItemRangeEviction"), "RetainAuthoritativeProjection") <
+                  Call(Method(patches, "NativeItemRangeEviction"), "DestroyItem") &&
+              Call(Method(patches, "PostWarehouseDestroy"), "ObserveCompletedItemDestruction") >= 0,
+            "game hook must record only actual eviction/destruction and preserve the authority copy");
+        var depart = Method(items, "ObserveItemLeavingRegistry");
+        Check(Call(depart, "RetiresSharedIdentity") >= 0 && Call(depart, "RetiresSharedIdentity") < Call(depart, "BroadcastDespawn") &&
+              Call(Method(items, "RetryItemProjectionLosses"), "SendReadyPing") >= 0 &&
+              Call(Method(items, "ResolveClient"), "MayRecreateLostProjection") >= 0,
+            "scene disappearance bypassed the retire fence or lost bounded same-ID manifest recovery");
+    }
+
     internal static void Run(Action<string, Action> test)
     {
+        test("Native replica eviction is never retirement; confirmed gameplay and Classic belt stay authorized", () =>
+        {
+            Check(ItemDisappearancePolicy.FromNativeDestroy(true, true, true) == ItemDisappearance.RangeEviction,
+                "range cause was overwritten by a generic native call");
+            Check(!ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.RangeEviction) &&
+                  !ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.Unknown),
+                "authority retired a mere scene disappearance");
+            Check(ItemDisappearancePolicy.FromNativeDestroy(false, false, false) == ItemDisappearance.Unknown &&
+                  ItemDisappearancePolicy.FromNativeDestroy(false, false, true) == ItemDisappearance.NativeDestruction &&
+                  ItemDisappearancePolicy.FromNativeDestroy(false, true, false) == ItemDisappearance.NativeDestruction,
+                "unrecognized game build must fail closed without blocking an explicit game action");
+            Check(ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.NativeDestruction) &&
+                  ItemDisappearancePolicy.RetiresSharedIdentity(true, ItemDisappearance.ClassicPrivateBelt) &&
+                  !ItemDisappearancePolicy.RetiresSharedIdentity(false, ItemDisappearance.NativeDestruction),
+                "explicit retirement/Classic belt was lost or leaked through a guest");
+            VerifyNativeRangeEvictionWiring();
+        });
         test("Dedicated crate retry rejects expiry, replaced custody, and inactive authority before native mutation", () =>
         {
             Check(CrateRetryFence.Decide(true, true, true, 1, 2) == CrateRetryDecision.Apply, "current crate command blocked");

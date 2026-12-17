@@ -88,6 +88,9 @@ namespace SailwindCoop.Sync
             public int PrefabIndex;
             public uint NetId;
             public ShipItem Item;
+            public ItemDisappearance Disappearance;
+            public bool HasEvictionPosition;
+            public Vector3 EvictionRealPos;
             public NetTransform Net = new NetTransform { SmoothUnderruns = true };
             private SupportPoseBuffer _heldPose;
             public SupportPoseBuffer HeldPose => _heldPose ?? (_heldPose = new SupportPoseBuffer());
@@ -952,6 +955,7 @@ namespace SailwindCoop.Sync
             ReleaseClientHandsAndControlsForRejoin();
 
             PreserveHostIdsForOfflineRejoin();
+            ClearItemProjectionLosses();
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
@@ -1662,6 +1666,7 @@ namespace SailwindCoop.Sync
             bool isMember = SessionGateway.IsBubbleMember(_net);
             bool isLeader = SessionGateway.IsBubbleLeader(_net);
             RefreshItems(dt);
+            RetryItemProjectionLosses();
             FlushRestoredItems();
             if (isMember || isLeader) RetryDeferredBootstrapSpawns();
             if (isMember && _baselineReady && _pendingSpawns.Count != 0)
@@ -2928,6 +2933,7 @@ namespace SailwindCoop.Sync
             _suppressNextDrop.Clear();
             ClearOperations();
             PreserveHostIdsForOfflineRejoin();
+            ClearItemProjectionLosses();
             _hostIds.Clear();
             _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;

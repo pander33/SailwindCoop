@@ -14,6 +14,9 @@ namespace SailwindCoop.Sync
         internal static bool CargoAgeDayPatchInstalled { get; private set; }
         private static bool _authoritativeCarrierBaseReady;
         private static bool _warehouseDestroyObserverReady, _nativeWarehouseSaleBound;
+        private static bool _nativeItemRangeEvictionBound;
+        [ThreadStatic] private static ShipItem _nativeRangeEvictionItem;
+        private const string NativeRangeEvictionMessage = " is out of range and not on boat, destroying!";
         internal static bool AuthoritativeCargoCarrierReady => _authoritativeCarrierBaseReady &&
             (!EconomyOverhaulCompat.Present || EconomyOverhaulCompat.ManagedCarrierTradeGuardReady);
         private static FieldInfo _fHeldItem;
@@ -29,7 +32,8 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(GoPointer), "DropItem", Type.EmptyTypes, prefixName: nameof(PreDrop), postfixName: nameof(PostDrop));
             TryPatch(harmony, hooks, typeof(ItemRigidbody), "Start", Type.EmptyTypes, postfixName: nameof(PostItemRigidbodyStart));
             TryPatch(harmony, hooks, typeof(ItemRigidbody), "FixedUpdate", Type.EmptyTypes,
-                prefixName: nameof(PreItemRigidbodyFixedUpdate), postfixName: nameof(PostItemRigidbodyFixedUpdate));
+                prefixName: nameof(PreItemRigidbodyFixedUpdate), postfixName: nameof(PostItemRigidbodyFixedUpdate),
+                transpilerName: nameof(BindNativeItemRangeEviction));
             TryPatch(harmony, hooks, typeof(ShipItemBottle), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreBottleItemClick), postfixName: nameof(PostBottleItemClick));
             TryPatch(harmony, hooks, typeof(ShipItemOar), "OnAltHeld", Type.EmptyTypes, postfixName: nameof(PostOarAltHeld));
@@ -621,10 +625,76 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static IEnumerable<CodeInstruction> BindNativeItemRangeEviction(IEnumerable<CodeInstruction> instructions)
+        {
+            _nativeItemRangeEvictionBound = false;
+            var code = new List<CodeInstruction>(instructions);
+            var destroy = AccessTools.DeclaredMethod(typeof(ShipItem), "DestroyItem", Type.EmptyTypes);
+            var wrapper = AccessTools.DeclaredMethod(typeof(ItemPatches), nameof(NativeItemRangeEviction));
+            var log = AccessTools.Method(typeof(Debug), nameof(Debug.Log), new[] { typeof(object) });
+            var concat = AccessTools.Method(typeof(string), nameof(string.Concat), new[] { typeof(string), typeof(string) });
+            var name = AccessTools.PropertyGetter(typeof(UnityEngine.Object), nameof(UnityEngine.Object.name));
+            var obj = AccessTools.PropertyGetter(typeof(Component), nameof(Component.gameObject));
+            int marker = code.FindIndex(i => Equals(i.operand, NativeRangeEvictionMessage));
+            int call = destroy == null ? -1 : code.FindIndex(i => i.Calls(destroy));
+            if (wrapper == null || marker < 4 || call != marker + 5 || log == null || concat == null || name == null || obj == null ||
+                !code[marker + 2].Calls(log) || !code[marker + 1].Calls(concat) || !code[marker - 1].Calls(name) ||
+                !code[marker - 2].Calls(obj) || code[marker - 3].opcode != OpCodes.Ldfld ||
+                code[marker - 4].opcode != OpCodes.Ldarg_0 || code.FindIndex(call + 1, i => i.Calls(destroy)) >= 0)
+            {
+                WarnPatch("[ItemPatches] Native range eviction call not recognized; unattributed item loss stays local.");
+                return code;
+            }
+            for (int i = marker - 4; i <= marker + 2; i++)
+            {
+                if (code[i].blocks.Count != 0 || (i != marker - 4 && code[i].labels.Count != 0))
+                {
+                    WarnPatch("[ItemPatches] Native range diagnostic has unexpected control flow; unattributed item loss stays local.");
+                    return code;
+                }
+            }
+            // Suppress the native "destroying" diagnostic on each physics tick if
+            // we retain the replica. The wrapper logs only actual evictions.
+            for (int i = marker - 4; i <= marker + 2; i++)
+            {
+                code[i].opcode = OpCodes.Nop;
+                code[i].operand = null;
+            }
+            code[call].opcode = OpCodes.Call;
+            code[call].operand = wrapper;
+            _nativeItemRangeEvictionBound = true;
+            return code;
+        }
+
+        private static void NativeItemRangeEviction(ShipItem item)
+        {
+            var sync = ItemSync.Instance;
+            // Keep the live simulation copy in an online host/leader. Until interest
+            // streaming can restore the same ID on demand, a nearby guest must be
+            // able to interact even when the leader's own camera is out of range.
+            if (sync != null && sync.RetainAuthoritativeProjection(item)) return;
+            var previous = _nativeRangeEvictionItem;
+            _nativeRangeEvictionItem = item;
+            try
+            {
+                Debug.Log(item.gameObject.name + NativeRangeEvictionMessage);
+                item.DestroyItem();
+            }
+            finally { _nativeRangeEvictionItem = previous; }
+        }
+
         private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal)
         {
-            if (__runOriginal && _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item))
-                _warehouseSale.Destroyed = true;
+            if (!__runOriginal) return;
+            bool warehouseSale = _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item);
+            if (warehouseSale) _warehouseSale.Destroyed = true;
+            try
+            {
+                ItemSync.Instance?.ObserveCompletedItemDestruction(__instance,
+                    ReferenceEquals(__instance, _nativeRangeEvictionItem), _nativeItemRangeEvictionBound,
+                    warehouseSale || InteractionContext.HasInput);
+            }
+            catch (Exception ex) { WarnPatch("[ItemPatches] Record native item destruction: " + ex.Message); }
         }
 
         private sealed class MarketSpawnState

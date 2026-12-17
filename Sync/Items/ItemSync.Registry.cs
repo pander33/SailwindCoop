@@ -317,6 +317,7 @@ namespace SailwindCoop.Sync
             if (msg.InstanceId > 0)
             {
                 _restoringItems.Remove(msg.InstanceId);
+                _projectionLosses.Remove(msg.InstanceId);
                 _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
                 ItemOwnership.Forget((uint)msg.InstanceId);
                 MissionSync.Instance?.ForgetCrossCrewCargo(msg.InstanceId);
@@ -847,12 +848,11 @@ namespace SailwindCoop.Sync
                 if (isMember) SendReadyPing();
             }
 
-            // Host: an item that was known but is no longer alive was destroyed/consumed -> despawn.
-            if (isLeader && _baselineReady)
-            {
+            // A scene diff is evidence about the local replica, not the world's
+            // lifecycle. Only an observed native/Classic game action retires an ID.
+            if (_baselineReady && (isLeader || isMember))
                 foreach (var kv in prev)
-                    if (!alive.ContainsKey(kv.Key)) BroadcastDespawn(kv.Value);
-            }
+                    if (!alive.ContainsKey(kv.Key)) ObserveItemLeavingRegistry(kv.Value, isLeader);
 
             // Ordered by instance id: the index is the item's address in messages. The ids are read
             // once per item here, not on every comparison.
@@ -918,7 +918,13 @@ namespace SailwindCoop.Sync
                     ResetItemPose(e);
                 }
                 if (isNew || e.Item != item) e.IsInstrument = HasInstrument(item);
+                if (!ReferenceEquals(e.Item, item))
+                {
+                    e.Disappearance = ItemDisappearance.Unknown;
+                    e.HasEvictionPosition = false;
+                }
                 e.Item = item;
+                if (_projectionLosses.Count != 0) _projectionLosses.Remove(instanceId);
                 if (e.HolderNetId != 0 && !e.InHeldEntries) { e.InHeldEntries = true; _heldEntries.Add(e); }
                 if (e.IsInstrument && !e.InInstrumentEntries) { e.InInstrumentEntries = true; _instrumentEntries.Add(e); }
                 if (isLeader && _authoredIdentity.TryGetValue(item, out var author))
@@ -1095,8 +1101,10 @@ namespace SailwindCoop.Sync
 
             if (!_baselineReady) return null;   // wait until our own save items are loaded
 
+            bool lostProjection = _projectionLosses.TryGet(instanceId, out var loss);
+            if (allowSpawn && lostProjection && !MayRecreateLostProjection(instanceId, prefabIndex, loss)) return null;
             if (_saveIdentity.Contains(instanceId, prefabIndex) &&
-                !_pendingDedicatedBootstrapSpawns.TryGet(instanceId, out _))
+                !_pendingDedicatedBootstrapSpawns.TryGet(instanceId, out _) && !lostProjection)
             {
                 if (!_byInstanceId.TryGetValue(instanceId, out var saved) || saved.PrefabIndex != prefabIndex ||
                     saved.Item == null || _pendingClientItems.Contains(saved.Item) || IsOperationCreated(saved.Item)) return null;
