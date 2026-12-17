@@ -72,6 +72,7 @@ function Invoke-Step {
 $revision = ''
 $sourceModified = $null
 $sha256 = [ordered]@{}
+$standalone = [System.Collections.Generic.List[object]]::new()
 $completed = $false
 Push-Location -LiteralPath $repo
 try {
@@ -123,6 +124,7 @@ try {
     New-Item -ItemType Directory -Path $boot | Out-Null
     $world = Join-Path $boot 'world'
     $config = Join-Path $boot 'server.config.json'
+    $statusPath = Join-Path $boot 'status.json'
     [ordered]@{
         WorldId = 'headless-acceptance'
         WorldName = 'Isolated Headless Acceptance'
@@ -130,14 +132,36 @@ try {
         BindAddress = '127.0.0.1'
         MaxClients = 2
         UseRealStarterWorld = $false
+        EnableServerPlugins = $false
         AllowSteamFriendJoin = $false
     } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
-    $bootArgs = @($serverDll, '--config', $config, '--world', $world, '--bind', '127.0.0.1', '--smoke-boot', '--no-pause')
+    $bootArgs = @($serverDll, '--config', $config, '--world', $world,
+        '--bind', '127.0.0.1', '--port', '0', '--status-file', $statusPath, '--smoke-boot', '--no-pause')
+    function Assert-IsolatedBoot {
+        param([string]$Name, $Manifest)
+        $status = Get-Content -LiteralPath $statusPath -Raw | ConvertFrom-Json
+        if ($status.state -ne 'stopped' -or $status.bindAddress -ne '127.0.0.1' -or
+            $status.boundPort -le 0 -or $status.boundPort -gt 65535 -or $status.boundPort -eq 7777 -or
+            $status.protocolVersion -ne 143 -or $status.worldId -ne $Manifest.WorldId -or
+            [ulong]$status.lastOperationId -ne [ulong]$Manifest.LastOperationId) {
+            throw "$Name did not report an isolated loopback bind and intact final checkpoint."
+        }
+        $standalone.Add([ordered]@{
+            step = $Name
+            protocol = $status.protocolVersion
+            bind = $status.bindAddress
+            port = $status.boundPort
+            generation = $Manifest.Generation
+            lastOperationId = $Manifest.LastOperationId
+        })
+    }
     Invoke-Step -Name 'standalone-boot' -Program 'dotnet' -Arguments $bootArgs
     $manifestPath = Join-Path $world 'current.manifest'
     $first = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    Assert-IsolatedBoot -Name 'standalone-boot' -Manifest $first
     Invoke-Step -Name 'standalone-restart' -Program 'dotnet' -Arguments $bootArgs
     $second = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+    Assert-IsolatedBoot -Name 'standalone-restart' -Manifest $second
     if ($first.WorldId -ne 'headless-acceptance' -or $second.WorldId -ne $first.WorldId -or
         $second.Generation -le $first.Generation -or [ulong]$second.LastOperationId -lt [ulong]$first.LastOperationId) {
         throw 'Loopback restart did not advance an intact checkpoint.'
@@ -160,6 +184,7 @@ finally {
         completed = $completed
         trackedSourceModified = $sourceModified
         artifactSha256 = $sha256
+        standalone = @($standalone.ToArray())
         liveUnity = 'not-run'
         linuxStandalone = 'not-run-by-this-windows-runner'
         steps = @($steps.ToArray())
