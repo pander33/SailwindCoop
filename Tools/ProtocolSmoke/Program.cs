@@ -150,6 +150,36 @@ namespace ProtocolSmoke
                 failures.Add("FX refresh must keep unchanged currency quotes");
         }
 
+        private static void TestMissionPortPolicyAcknowledgement(List<string> failures)
+        {
+            var ack = new HelloExtAckMsg { Mode = 0, WorldId = "policy-fixture", WorldEpoch = 5, AssignedNetId = 7 };
+            var challenge = Protocol.Write(ack).CopyData();
+            ack.PreparedMissionPortMask = 0UL;
+            if (!Protocol.Write(ack).CopyData().SequenceEqual(challenge))
+                failures.Add("Mission port policy must not change the mode-zero challenge.");
+
+            ack.Mode = 1;
+            ack.PreparedMissionPortMask = null;
+            var baseline = Protocol.Write(ack).CopyData();
+            HelloExtAckMsg Decode(byte[] frame) =>
+                Protocol.ReadBody(MsgType.HelloExtAck, new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
+            var emptyBaseline = Decode(baseline);
+            if (emptyBaseline == null || emptyBaseline.PreparedMissionPortMask.HasValue || emptyBaseline.WorldEpoch != 5)
+                failures.Add("The legacy mode-one acknowledgement must keep its epoch and unknown policy.");
+
+            foreach (ulong mask in new[] { 0UL, (1UL << 0) | (1UL << 22) | (1UL << 33) })
+            {
+                ack.PreparedMissionPortMask = mask;
+                byte[] frame = Protocol.Write(ack).CopyData();
+                if (frame.Length != baseline.Length + sizeof(uint) + sizeof(ulong) ||
+                    !frame.Take(baseline.Length).SequenceEqual(baseline) || Decode(frame)?.PreparedMissionPortMask != mask)
+                    failures.Add("The explicit mission mask must round-trip without changing the existing acknowledgement prefix.");
+                for (int length = baseline.Length + 1; length < frame.Length; length++)
+                    if (Decode(frame.Take(length).ToArray()) != null)
+                        failures.Add("An incomplete mission mask was accepted at packet length " + length + ".");
+            }
+        }
+
         private static void TestCargoAgeNegotiationWire(List<string> failures)
         {
             var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, RequestedMode = 1 };
@@ -319,6 +349,7 @@ namespace ProtocolSmoke
             TestExactMoneyOffers(failures);
             TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
+            TestMissionPortPolicyAcknowledgement(failures);
             TestCargoAgeReplica(failures);
             TestCargoAgeRetirement(failures);
             if (args.Contains("--dedicated-parity-only"))
