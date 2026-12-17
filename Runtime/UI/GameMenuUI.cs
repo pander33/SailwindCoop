@@ -71,6 +71,8 @@ namespace SailwindCoop.Runtime
 
         private static readonly FieldInfo AnimsPlaying = AccessTools.Field(typeof(StartMenu), "animsPlaying");
         private static readonly MethodInfo MoveToPlayer = AccessTools.Method(typeof(StartMenu), "MoveMenuToPlayer");
+        private static readonly MethodInfo ShowNativeSettings = NativeSettingsPageToggle.Resolve(typeof(StartMenu), visible: true);
+        private static readonly MethodInfo HideNativeSettings = NativeSettingsPageToggle.Resolve(typeof(StartMenu), visible: false);
 
         private readonly CoopBehaviour _coop;
         private readonly CoopMenuUI _window;
@@ -363,14 +365,14 @@ namespace SailwindCoop.Runtime
                 {
                     PlayUiSound(UISounds.buttonBack);
                     Invoke("DisableRecoveryMenu");
-                    Invoke("EnableSettingsMenu");
+                    SetNativeSettingsPage(visible: true);
                     if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
                     return false;
                 }
                 if (_settingsUI != null && _settingsUI.activeInHierarchy)
                 {
                     PlayUiSound(UISounds.buttonBack);
-                    Invoke("DisableSettingsMenu");
+                    SetNativeSettingsPage(visible: false);
                     OpenPausePage();
                     return false;
                 }
@@ -629,7 +631,7 @@ namespace SailwindCoop.Runtime
                 if (_menu != null && was == Place.Title) Invoke("EnableStartMenu");
                 if (_menu != null && wasInWorldMenu && _settingsUI != null)
                 {
-                    try { Invoke("EnableSettingsMenu"); }
+                    try { SetNativeSettingsPage(visible: true); }
                     catch { _settingsUI.SetActive(true); }
                 }
             }
@@ -1028,7 +1030,7 @@ namespace SailwindCoop.Runtime
             PlayUiSound(UISounds.buttonClick);
             ClosePausePage();
             _quitOpenedFromPause = false;
-            Invoke("EnableSettingsMenu");
+            SetNativeSettingsPage(visible: true);
             if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
         }
 
@@ -1141,6 +1143,9 @@ namespace SailwindCoop.Runtime
             if (GameState.playing) Invoke("SettingsToGame");
             _coop.Teleport.Request();
         }
+
+        private void SetNativeSettingsPage(bool visible) =>
+            NativeSettingsPageToggle.InvokeInstant(_menu, visible ? ShowNativeSettings : HideNativeSettings, visible);
 
         private void Invoke(string method)
         {

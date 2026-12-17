@@ -109,6 +109,7 @@
     <Compile Include="..\..\Runtime\Session\UpdateVersionCheck.cs" Link="UpdateVersionCheck.cs" />
     <Compile Include="..\..\Runtime\Session\LocalInstanceSlot.cs" Link="LocalInstanceSlot.cs" />
     <Compile Include="..\..\Runtime\UI\CoopKeybindLogic.cs" Link="CoopKeybindLogic.cs" />
+    <Compile Include="..\..\Runtime\UI\NativeSettingsPageToggle.cs" Link="NativeSettingsPageToggle.cs" />
     <Compile Include="..\..\Avatar\NpcAppearance.cs" Link="Avatar\NpcAppearance.cs" />
     <Compile Include="..\..\Avatar\AvatarOutfitStore.cs" Link="Avatar\AvatarOutfitStore.cs" />
     <Compile Include="..\..\ModApi\InboundDataCallbackBudget.cs" Link="ModApi\InboundDataCallbackBudget.cs" />

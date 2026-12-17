@@ -1737,6 +1737,7 @@ internal static partial class Program
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
+            Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails
                 {
@@ -3374,11 +3375,12 @@ internal static partial class Program
             { "Recovery", new[] { "RecoverPlayer(RecoveryReason)", "DoRecoverPlayer(RecoveryReason)", "RecoverBoat(RecoveryPort)" } },
             { "DayLog", new[] { "LogRecovery(Int32)" } },
             { "PurchasableBoat", new[] { "PurchaseBoat()" } },
-            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "EnableSettingsMenu()", "DisableSettingsMenu()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LoadGame(Int32)", "LateUpdate()" } },
+            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LoadGame(Int32)", "LateUpdate()" } },
             { "IslandMarket", new[] { "PurchaseGood(Int32)", "SellGood(Int32)" } },
             { "PortDude", new[] { "OnTriggerEnter(Collider)" } },
         };
         VerifyAssemblyMembers(gamePath, "Assembly-CSharp", gameFields, gameMethods);
+        VerifyNativeSettingsMenuMetadata(gamePath);
 
         var crestFields = new Dictionary<string, string[]>
         {
