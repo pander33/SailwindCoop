@@ -157,12 +157,12 @@ namespace SailwindCoop.Runtime
             if (_nativeLampBubble != _authority.ActiveBubbleId || _nativeLampEpoch != _authority.ActiveBubbleEpoch ||
                 ItemSync.Instance == null) return;
             var items = ItemSync.Instance;
-            if (UsesNativeWalls && !_nativeFittings.Pump(items.ProjectNativeFitting))
+            if (UsesNativeWalls && !_nativeFittings.Pump(items.ProjectNativeFitting, Time.unscaledTime))
             {
-                EndLink("native-fitting-replaced", "Native fitting identity changed. Rejoin for a fresh view.");
+                EndLink("native-fitting-replaced", "Native fitting identity changed or a pending release timed out. Rejoin for a fresh view.");
                 return;
             }
-            if (_nativeLampProjection.Tick(items.NativeLampChildReady, items.NativeLampParentReady, items.ProjectNativeLampSocket))
+            if (_nativeLampProjection.Tick(items.NativeLampChildReady, items.NativeLampParentReady, items.ProjectNativeLampSocket, Time.unscaledTime))
                 EndLink("native-lamp-endpoint-lost", "A native fitting could not be restored. Rejoin for a fresh view.");
         }
 

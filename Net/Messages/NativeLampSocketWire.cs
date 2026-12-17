@@ -9,6 +9,25 @@ namespace SailwindCoop.Net
         WallMode, WallModeAck, WallIntent, WallProbe, WallWitness, FixtureSnapshot, FixtureDelta, WallHandQuery, WallHandIdentity }
     internal enum NativeSocketDisposition : byte { Attached = 1, DetachedToHand }
 
+    // A cold mount can legitimately wait while out of range. A detach,
+    // however, retires the mount's spawn source and has to leave the fitting
+    // path. Never keep a writer fenced forever behind a missing endpoint.
+    internal sealed class NativeHandProjectionDeadline
+    {
+        private readonly Dictionary<uint, float> _expires = new Dictionary<uint, float>();
+        internal const float Seconds = 8f;
+
+        internal bool Expired(uint item, float now)
+        {
+            if (_expires.TryGetValue(item, out var end)) return now >= end;
+            _expires.Add(item, now + Seconds);
+            return false;
+        }
+
+        internal void Forget(uint item) => _expires.Remove(item);
+        internal void Reset() => _expires.Clear();
+    }
+
     internal readonly struct NativeLampSocketBinding : IEquatable<NativeLampSocketBinding>
     {
         internal readonly NativeSocketDisposition Disposition;

@@ -81,6 +81,19 @@ internal static class NativeLampSocketProjectionTests
         view.Reset(key, 1, 3);
         Check(!view.GuardsLegacyPlacement(b.Item), "new scope evicts local projection without retiring the stable ID");
 
+        view.Reset(key, 1, 2);
+        bool Missing(float now) => view.Tick(_ => NativeSocketEndpointState.Waiting,
+            _ => NativeSocketEndpointState.Waiting, _ => throw new Exception("unresolved hand cannot apply"), now);
+        Check(Receive(true, 10, 0, 1, a) == NativeSocketStageResult.Staged && !Missing(1) && !Missing(1000),
+            "D5 a cold attach may wait for distant interest without a hand timeout");
+        Check(Receive(false, 11, 0, 1, detach) == NativeSocketStageResult.Staged && !Missing(1000) && !Missing(1007) &&
+            Receive(true, 11, 0, 1) == NativeSocketStageResult.Staged &&
+            Receive(false, 11, 0, 1, detach) == NativeSocketStageResult.Duplicate &&
+            Missing(1008) && view.GuardsLegacyPlacement(a.Item) && view.NeedsNativeBoat(a.Boat),
+            "D5 absent lamp or holder after a detach requests a new scope even across duplicate cuts");
+        view.Reset(key, 1, 3);
+        Check(!view.GuardsLegacyPlacement(a.Item), "a new confirmed scope drops the old hand deadline");
+
         var local = new NativeLampLocalRequest();
         var action = NativeLampSocketAction.DetachToHand;
         var firstRequest = new NativeLampSocketIntent(key, Guid.NewGuid(), vessel, action, b.Boat, b.Generation, 1, 2, b.Item, b.Hook);

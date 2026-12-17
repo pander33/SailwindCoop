@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
         private readonly DeferredBootstrapSpawns<NativeLampSocketBinding> _pending =
             new DeferredBootstrapSpawns<NativeLampSocketBinding>();
         private readonly HashSet<uint> _unresolved = new HashSet<uint>();
+        private readonly NativeHandProjectionDeadline _handWait = new NativeHandProjectionDeadline();
         private ScopedJoinKey _recipient;
         private uint _bubble, _epoch;
         private ulong _cut, _candidateCut;
@@ -43,6 +44,7 @@ namespace SailwindCoop.Sync
             _epoch = epoch;
             _cut = 0;
             _ready = false;
+            _handWait.Reset();
             _known.Clear();
             _occupancy.Clear();
             _pending.Clear();
@@ -95,6 +97,7 @@ namespace SailwindCoop.Sync
                     return NativeSocketStageResult.NeedSnapshot;
                 if (prior.Disposition == NativeSocketDisposition.Attached) _occupancy.Remove(prior.Hook);
                 if (row.Disposition == NativeSocketDisposition.Attached) _occupancy[row.Hook] = row.Item;
+                _handWait.Forget(row.Item);
                 _known[row.Item] = row;
                 _unresolved.Add(row.Item);
                 _cut = cut;
@@ -150,6 +153,7 @@ namespace SailwindCoop.Sync
             _unresolved.Clear();
             foreach (var row in _candidate.Values)
             {
+                if (row.Disposition != NativeSocketDisposition.DetachedToHand) _handWait.Forget(row.Item);
                 _pending.Enqueue((int)row.Item, row);
                 _unresolved.Add(row.Item);
             }
@@ -175,7 +179,7 @@ namespace SailwindCoop.Sync
 
         internal bool Tick(Func<NativeLampSocketBinding, NativeSocketEndpointState> child,
             Func<NativeLampSocketBinding, NativeSocketEndpointState> hook,
-            Func<NativeLampSocketBinding, ItemApplyStatus> project)
+            Func<NativeLampSocketBinding, ItemApplyStatus> project, float now = 0f)
         {
             bool needNewScope = false;
             int attempts = Math.Min(DeferredBootstrapSpawns<NativeLampSocketBinding>.ScanBudget, _pending.Count);
@@ -183,6 +187,8 @@ namespace SailwindCoop.Sync
             while (attempts-- > 0 && writes < DeferredBootstrapSpawns<NativeLampSocketBinding>.SpawnBudget)
             {
                 int id = _pending.Rotate(out var row);
+                if (row.Disposition == NativeSocketDisposition.DetachedToHand && _handWait.Expired(row.Item, now))
+                    return true; // Scope resnapshot, not a local pickup or a release of the ID fence.
                 var a = child(row);
                 var b = hook(row);
                 if (a == NativeSocketEndpointState.Replaced || b == NativeSocketEndpointState.Replaced)
@@ -199,6 +205,7 @@ namespace SailwindCoop.Sync
                 if (status == ItemApplyStatus.Applied)
                 {
                     _pending.Remove(id);
+                    _handWait.Forget(row.Item);
                     _unresolved.Remove(row.Item);
                 }
                 else if (status == ItemApplyStatus.Fault && !_pending.BeginAttempt(id)) needNewScope = true;

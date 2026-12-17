@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
         private Dictionary<uint, NativeFittingSeed> _candidate;
         private readonly Queue<uint> _pending = new Queue<uint>();
         private readonly HashSet<uint> _unresolved = new HashSet<uint>();
+        private readonly NativeHandProjectionDeadline _handWait = new NativeHandProjectionDeadline();
         private ScopedJoinKey _key;
         private uint _bubble, _epoch;
         private ushort _next, _parts;
@@ -24,7 +25,7 @@ namespace SailwindCoop.WorldServer
         internal void Reset(ScopedJoinKey key, uint bubble, uint epoch)
         {
             _key = key; _bubble = bubble; _epoch = epoch;
-            _live.Clear(); _pending.Clear(); _unresolved.Clear();
+            _live.Clear(); _pending.Clear(); _unresolved.Clear(); _handWait.Reset();
             _candidate = null; _cut = 0; IsReady = false;
         }
 
@@ -62,6 +63,7 @@ namespace SailwindCoop.WorldServer
                     row.Life <= prior.Life || row.Kind == prior.Kind) ||
                     (!known && (row.Kind == NativeFittingKind.Hand || _live.Count >= NativeFixtureWire.MaxRows * NativeFixtureWire.MaxParts)))
                     return false;
+                _handWait.Forget(row.Item);
                 _live[row.Item] = row;
                 _cut = cut;
                 return Restage(row.Item);
@@ -111,7 +113,11 @@ namespace SailwindCoop.WorldServer
             _live = _candidate;
             _candidate = null;
             _cut = cut;
-            foreach (uint item in _live.Keys) Restage(item);
+            foreach (var row in _live.Values)
+            {
+                if (row.Kind != NativeFittingKind.Hand) _handWait.Forget(row.Item);
+                Restage(row.Item);
+            }
             IsReady = true;
             return true;
         }
@@ -133,7 +139,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal bool Pump(Func<NativeFittingSeed, NativeFittingResult> project)
+        internal bool Pump(Func<NativeFittingSeed, NativeFittingResult> project, float now = 0f)
         {
             if (!IsReady || _candidate != null) return true;
             int attempts = Math.Min(16, _pending.Count), writes = 0;
@@ -141,12 +147,17 @@ namespace SailwindCoop.WorldServer
             {
                 uint id = _pending.Dequeue();
                 if (!_live.TryGetValue(id, out var seed) || !_unresolved.Contains(id)) continue;
+                if (seed.Kind == NativeFittingKind.Hand && _handWait.Expired(id, now)) return false;
                 var result = project(seed);
                 if (result == NativeFittingResult.Conflict) return false;
                 if (result == NativeFittingResult.Waiting) { _pending.Enqueue(id); continue; }
                 ++writes;
                 _unresolved.Remove(id);
-                if (seed.Kind == NativeFittingKind.Hand) _live.Remove(id);
+                if (seed.Kind == NativeFittingKind.Hand)
+                {
+                    _handWait.Forget(id);
+                    _live.Remove(id);
+                }
             }
             return true;
         }
