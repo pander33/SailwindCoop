@@ -37,6 +37,24 @@ internal static partial class Program
         try { CargoTradeCatalog.Read(conflicting); }
         catch (InvalidDataException ex) { creditRejected = ex.Message.Contains("Format 2"); }
         Assert(creditRejected, "native quote catalog cannot enable atomic credit with an unproved or legacy profile");
+        foreach (string candidate in new[] {
+            json.Replace("27229928", "27456040"), json.Replace("1.0.2", "1.0.3"),
+            json.Replace(SailwindBuildProfile.Assembly102, SailwindBuildProfile.Assembly103),
+            json.Replace("27229928", "27456040").Replace("1.0.2", "1.0.3")
+                .Replace(SailwindBuildProfile.Assembly102, SailwindBuildProfile.Assembly103),
+            json.Replace(@"""Format"":1", @"""Format"":""SailwindCargoAssetAuditV1""")
+        })
+        {
+            File.WriteAllText(conflicting, candidate);
+            bool excluded = false;
+            try { CargoTradeCatalog.Read(conflicting); }
+            catch (InvalidDataException ex)
+            {
+                excluded = ex.Message.Contains("Unsupported cargo catalog format") ||
+                    ex.Message.Contains("Native quotes require Sailwind 1.0.2");
+            }
+            Assert(excluded, "mixed native source or static audit cannot replace an EO quote catalog");
+        }
         var catalog = CargoTradeCatalog.Read(file);
         var port = catalog.Ports[0];
         var settingsConfig = new ServerConfig { WorldId = "eo-native-quote", Port = 0, ShareMods = false,

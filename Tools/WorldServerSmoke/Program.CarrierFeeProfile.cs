@@ -43,6 +43,11 @@ internal static partial class Program
             Assert(refused, "invalid carrier profile must fail closed");
         }
         RejectProfile(json.Replace("27229928", "old"));
+        RejectProfile(json.Replace("27229928", "27456040"));
+        RejectProfile(json.Replace("1.0.2", "1.0.3"));
+        RejectProfile(json.Replace(game, SailwindBuildProfile.Assembly103));
+        RejectProfile(json.Replace("27229928", "27456040").Replace("1.0.2", "1.0.3")
+            .Replace(game, SailwindBuildProfile.Assembly103));
         RejectProfile(json.Replace(@"""ExactNativeCrate"":false,", ""));
         var exactEmpty = Parse(json.Replace(@"""ExactNativeCrate"":false", @"""ExactNativeCrate"":true")
             .Replace(@"""Amount"":1", @"""Amount"":0"));
@@ -80,6 +85,14 @@ internal static partial class Program
         hello.Capabilities = new[] { new ModCapabilityEntry { Guid = CargoPriceGridProvider.EconomyOverhaulGuid,
             Version = CargoPriceGridProvider.EconomyOverhaulVersion } };
         Assert(eoCatalog.MatchesClient(hello) && !catalog.MatchesClient(hello), "EO proof is isolated from vanilla identity");
+        foreach (var build in new[] { "1.0.2", "1.0.3" })
+        foreach (var digest in new[] { game, SailwindBuildProfile.Assembly103, "" })
+        {
+            hello.GameBuild = build;
+            hello.CarrierGameAssembly = digest;
+            Assert(eoCatalog.MatchesClient(hello) == (build == "1.0.2" && digest == game),
+                "matching EO settings cannot substitute a wrong or unqualified native tariff build");
+        }
         RejectProfile(eo.Replace(@"""SmoothFx"":[1.25", @"""SmoothFx"":[1.26"));
 
         File.WriteAllText(file, json);

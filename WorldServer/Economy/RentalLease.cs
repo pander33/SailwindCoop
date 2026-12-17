@@ -93,7 +93,9 @@ namespace SailwindCoop.WorldServer
                         GoldRate = r.ReadDouble(), HomeRate = r.ReadDouble(),
                         Deposit = r.ReadInt32(), Daily = r.ReadInt32(),
                         SettingsDigest = System.Text.Encoding.ASCII.GetString(r.ReadBytes(64)),
-                        GameDigest = CargoPriceGridProvider.GameAssemblyDigest,
+                        // V1 has no game field: replay under its original surveyed
+                        // rules even when a newer native build is known to the mod.
+                        GameDigest = SailwindBuildProfile.Assembly102,
                         EconomyDigest = CargoPriceGridProvider.ReleasedEoDigest,
                     }
                 };

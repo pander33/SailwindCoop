@@ -107,8 +107,8 @@ namespace SailwindCoop.WorldServer
             var result = new CargoTradeCatalog { GameBuild = build, GameVersion = gameVersion };
             if (root.TryGetValue("Provider", out var descriptor)) result.PriceGrid = CargoPriceGridProvider.Read(descriptor);
             if (result.PriceGrid?.NativeQuotes == true &&
-                (!string.Equals(assemblyHash, CargoPriceGridProvider.GameAssemblyDigest, StringComparison.OrdinalIgnoreCase) ||
-                 build != "27229928" || gameVersion != "1.0.2"))
+                SailwindBuildProfile.FindCatalog(gameVersion, build, assemblyHash)
+                    ?.Supports(SailwindBuildCapability.EconomyNativeQuotes) != true)
                 throw new InvalidDataException("Native quotes require Sailwind 1.0.2 (build 27229928).");
             using (var sha = SHA256.Create()) result.Digest = IdentityCrypto.ToHex(sha.ComputeHash(raw));
             float cap = RequiredNumber(root, "PriceCap", 0.001f, 100000f);

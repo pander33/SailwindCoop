@@ -37,10 +37,13 @@ namespace SailwindCoop.WorldServer
         }
 
         private readonly Dictionary<int, Carrier> _carriers = new Dictionary<int, Carrier>();
+        private readonly SailwindBuildProfile _buildProfile;
         private float[] _rates;
         private int _maximumDays;
         private string _eoAssembly = "", _eoSettings = "";
         internal string Digest { get; private set; }
+
+        private CargoCarrierFeeCatalog(SailwindBuildProfile buildProfile) => _buildProfile = buildProfile;
 
         internal bool TryCarrier(int id, out Carrier carrier) => _carriers.TryGetValue(id, out carrier);
 
@@ -131,8 +134,7 @@ namespace SailwindCoop.WorldServer
             if (hello == null || (hello.CoreFeatures & (HelloExtClientFeatures.AuthoritativeCargoCarrierFees |
                     HelloExtClientFeatures.CargoStorageAge)) !=
                 (HelloExtClientFeatures.AuthoritativeCargoCarrierFees | HelloExtClientFeatures.CargoStorageAge) ||
-                hello.GameBuild != GameVersion ||
-                !string.Equals(hello.CarrierGameAssembly, CargoPriceGridProvider.GameAssemblyDigest, StringComparison.OrdinalIgnoreCase) ||
+                !ReferenceEquals(SailwindBuildProfile.FindClient(hello.GameBuild, hello.CarrierGameAssembly), _buildProfile) ||
                 !string.Equals(hello.CarrierEoAssembly, _eoAssembly, StringComparison.OrdinalIgnoreCase) ||
                 !string.Equals(hello.CarrierEoSettings, _eoSettings, StringComparison.OrdinalIgnoreCase)) return false;
             bool declaredEo = false;
@@ -159,11 +161,16 @@ namespace SailwindCoop.WorldServer
             if (raw == null || raw.Length == 0 || raw.Length > 2 * 1024 * 1024)
                 throw new InvalidDataException("Carrier fee profile size is invalid.");
             var root = SimpleJson.ParseObject(new UTF8Encoding(false, true).GetString(raw));
-            if (SimpleJson.GetInt(root, "Format", -1) != 1 ||
-                SimpleJson.GetString(root, "GameVersion", "") != GameVersion || SimpleJson.GetString(root, "GameBuild", "") != GameBuild ||
-                !string.Equals(ReadHash(root, "GameAssemblySha256"), CargoPriceGridProvider.GameAssemblyDigest, StringComparison.Ordinal))
+            // Format 1 remains pinned to the historical tariff inputs. A known
+            // build or the vanilla cart capability alone does not certify tariffs.
+            if (SimpleJson.GetInt(root, "Format", -1) != 1)
+                throw new InvalidDataException("Carrier profile format is not supported.");
+            var profile = SailwindBuildProfile.FindCatalog(SimpleJson.GetString(root, "GameVersion", ""),
+                SimpleJson.GetString(root, "GameBuild", ""), ReadHash(root, "GameAssemblySha256"));
+            if (profile?.Supports(SailwindBuildCapability.CarrierFees) != true ||
+                profile.GameVersion != GameVersion || profile.SteamBuild != GameBuild)
                 throw new InvalidDataException("Carrier profile must match the verified Sailwind 1.0.2 native assembly.");
-            var result = new CargoCarrierFeeCatalog();
+            var result = new CargoCarrierFeeCatalog(profile);
             result._maximumDays = Integer(root, "MaximumDays", 2, 3660);
             _ = Integer(root, "FxDay", 1, 1000000);
             result._rates = ReadRates(root, "Rates").ConvertAll(v => (float)v).ToArray();
