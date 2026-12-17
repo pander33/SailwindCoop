@@ -51,7 +51,48 @@ namespace SailwindCoop.Runtime
         private uint _subscriptionId;
         private uint _maxBarrierSeq;
         private readonly HashSet<uint> _receivedBarrierSeqs = new HashSet<uint>();
-        private bool _worldSceneLoaded;
+        private readonly DedicatedJoinAttempt _joinAttempt = new DedicatedJoinAttempt(() => Time.realtimeSinceStartup);
+        private bool _joinCommitted;
+        internal long JoinTicket => _joinAttempt.Ticket;
+        internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
+        internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
+        internal Action<DedicatedJoinResult> OnJoinFinished;
+
+        private void ReportJoinResult(DedicatedJoinResult? result)
+        {
+            if (!result.HasValue) return;
+            var ended = result.Value;
+            if (OnJoinFinished != null)
+                OnJoinFinished(ended);
+            else if (ended.Outcome == DedicatedJoinOutcome.ReloadRequired)
+                OnFastReconnectFallbackRequired?.Invoke(ended.Detail);
+            else if (ended.Outcome == DedicatedJoinOutcome.Failed || ended.Outcome == DedicatedJoinOutcome.TimedOut)
+                OnDisconnected?.Invoke(ended.Detail);
+        }
+
+        // All pre-ready terminal signals go through the same gate, including
+        // engine timeouts when the link is still alive. A failure after a
+        // completed join is a distinct, established-session disconnect.
+        private void EndLink(string stopReason, string detail, DedicatedJoinOutcome outcome = DedicatedJoinOutcome.Failed,
+            bool preserveHouseScene = false)
+        {
+            if (_stopping || _disposed || (!_joinAttempt.Pending && !IsActive)) return;
+            bool failed = outcome != DedicatedJoinOutcome.ReloadRequired;
+            if (failed) LastError = detail;
+            var join = _joinAttempt.End(JoinTicket, outcome, detail);
+            try { StopCore(stopReason, failed, preserveHouseScene); }
+            finally
+            {
+                if (join.HasValue) ReportJoinResult(join);
+                else OnDisconnected?.Invoke(detail);
+            }
+        }
+
+        private bool ConnectFailed(string stopReason, string detail)
+        {
+            EndLink(stopReason, detail);
+            return false;
+        }
         private long _helloSendLocalTick;
         private float _timeSyncTimer;
         private float _characterSyncTimer;
@@ -227,15 +268,12 @@ namespace SailwindCoop.Runtime
         public bool Connect(string host, int port, string playerName, string avatar, int coopSlot, string passcode = "")
         {
             Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
+            _joinAttempt.Begin();
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
 
             if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535)
-            {
-                LastError = "Enter a valid host address and port (1..65535).";
-                State = DedicatedClientState.Failed;
-                return false;
-            }
+                return ConnectFailed("invalid-address", "Enter a valid host address and port (1..65535).");
 
             return ConnectCore(
                 host.Trim(),
@@ -254,21 +292,18 @@ namespace SailwindCoop.Runtime
             Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
+            _joinAttempt.Begin();
 
             if (hostSteamId == 0UL)
-            {
-                LastError = "Enter a valid host Steam ID.";
-                State = DedicatedClientState.Failed;
-                return false;
-            }
+                return ConnectFailed("invalid-steam-id", "Enter a valid host Steam ID.");
 
-            IDatagramRelay relay = SteamLink.OpenClient(hostSteamId);
+            IDatagramRelay relay;
+            try { relay = SteamLink.OpenClient(hostSteamId); }
+            catch (Exception e) { return ConnectFailed("steam-relay-error", "Could not open Steam relay: " + e.Message); }
             if (relay == null)
             {
                 string err = SteamLink.Error;
-                LastError = string.IsNullOrEmpty(err) ? "Steam could not open a connection to the host." : err;
-                State = DedicatedClientState.Failed;
-                return false;
+                return ConnectFailed("steam-no-relay", string.IsNullOrEmpty(err) ? "Steam could not open a connection to the host." : err);
             }
 
             DatagramTunnel tunnel = null;
@@ -287,9 +322,7 @@ namespace SailwindCoop.Runtime
                     try { tunnel.Stop(); } catch { }
                 }
                 try { SteamLink.CloseRelay(); } catch { }
-                LastError = "Could not open Steam tunnel: " + e.Message;
-                State = DedicatedClientState.Failed;
-                return false;
+                return ConnectFailed("steam-tunnel-error", "Could not open Steam tunnel: " + e.Message);
             }
 
             return ConnectCore(
@@ -329,9 +362,7 @@ namespace SailwindCoop.Runtime
                 {
                     try { SteamLink.CloseRelay(); } catch { }
                 }
-                LastError = "Could not load client identity: " + e.Message;
-                State = DedicatedClientState.Failed;
-                return false;
+                return ConnectFailed("client-identity-error", "Could not load client identity: " + e.Message);
             }
 
             Host = host;
@@ -403,24 +434,21 @@ namespace SailwindCoop.Runtime
                 _net.MaxConnectAttempts = 60;
             }
 
-            if (!_net.Start())
+            try
             {
-                Stop("socket-start-failed", failed: true);
-                LastError = "Could not start UDP client socket.";
-                return false;
+                if (!_net.Start())
+                    return ConnectFailed("socket-start-failed", "Could not start UDP client socket.");
+                State = DedicatedClientState.Connecting;
+                _serverPeer = _net.Connect(Host, Port, LiteNetLibWorldTransport.ConnectionKey);
             }
-
-            _stopping = false;
-            State = DedicatedClientState.Connecting;
-            _serverPeer = _net.Connect(Host, Port, LiteNetLibWorldTransport.ConnectionKey);
+            catch (Exception e)
+            {
+                return ConnectFailed("socket-connect-failed", "Could not initiate connection: " + e.Message);
+            }
             if (_serverPeer == null)
-            {
-                Stop("connect returned null", failed: true);
-                LastError = overSteam
+                return ConnectFailed("connect-returned-null", overSteam
                     ? "Could not initiate Steam tunnel connection to " + steamHostId + "."
-                    : "Could not initiate connection to " + Host + ":" + Port + ".";
-                return false;
-            }
+                    : "Could not initiate connection to " + Host + ":" + Port + ".");
 
             Plugin.Logger?.LogInfo(overSteam
                 ? "[Dedicated] Connecting over Steam to " + steamHostId + " via 127.0.0.1:" + Port + " as " + _playerName
@@ -439,8 +467,7 @@ namespace SailwindCoop.Runtime
                 {
                     string failure = SteamLink.TakeFailure();
                     LastError = string.IsNullOrEmpty(failure) ? "Steam could not reach the dedicated host." : failure;
-                    Stop("steam-unreachable", failed: true);
-                    OnDisconnected?.Invoke(LastError);
+                    EndLink("steam-unreachable", LastError);
                     return;
                 }
             }
@@ -449,6 +476,12 @@ namespace SailwindCoop.Runtime
                 _net.PollEvents();
 
             if (!IsActive) return;
+            string expired = _joinAttempt.DeadlineFailure();
+            if (expired != null)
+            {
+                EndLink("join-timeout", expired, DedicatedJoinOutcome.TimedOut, preserveHouseScene: InPlaceReconnectMode);
+                return;
+            }
             TickSteamInvite();
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
@@ -562,7 +595,7 @@ namespace SailwindCoop.Runtime
 
         private PlayerCharacterStateMsg CaptureCharacterState(bool force)
         {
-            if (!IsConnected || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
+            if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
                 return null;
             if (!force && GameState.recovering)
                 return null;
@@ -638,6 +671,14 @@ namespace SailwindCoop.Runtime
         public void Stop(string reason, bool failed = false, bool preserveHouseScene = false)
         {
             if (_stopping) return;
+            var join = _joinAttempt.End(JoinTicket, DedicatedJoinOutcome.Cancelled, reason);
+            try { StopCore(reason, failed, preserveHouseScene); }
+            finally { ReportJoinResult(join); }
+        }
+
+        private void StopCore(string reason, bool failed, bool preserveHouseScene)
+        {
+            if (_stopping) return;
             _stopping = true;
             EnteredAdminToken = "";
             LastAdminCommandResult = "";
@@ -693,6 +734,7 @@ namespace SailwindCoop.Runtime
                     _net = null;
                 }
                 _characterOnDisconnect = false;
+                _joinCommitted = false;
                 _serverPeer = null;
                 _passcode = "";
 
@@ -744,7 +786,6 @@ namespace SailwindCoop.Runtime
                 _maxBarrierSeq = 0u;
                 _receivedBarrierSeqs.Clear();
                 _pendingModBaselines.Clear();
-                _worldSceneLoaded = false;
                 EffectiveModFeatures = ModFeatures.None;
                 ServerPublicEndpoint = "";
                 LatencyMs = 0;
@@ -752,10 +793,12 @@ namespace SailwindCoop.Runtime
                 _socketFailures = default;
                 ReceivingUnreliable = false;
 
-                State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
             }
             finally
             {
+                // Invalidate the sender even if a cleanup hook throws. Its
+                // transport callbacks must not report a second terminal event.
+                State = failed ? DedicatedClientState.Failed : DedicatedClientState.Idle;
                 _stopping = false;
             }
         }
@@ -805,7 +848,7 @@ namespace SailwindCoop.Runtime
 
         void INetEventListener.OnPeerConnected(NetPeer peer)
         {
-            _serverPeer = peer;
+            if (_stopping || State != DedicatedClientState.Connecting || !IsServerPeer(peer)) return;
             State = DedicatedClientState.Handshaking;
             _helloSendLocalTick = _clock != null ? _clock.LocalTick : 0L;
             Modules.NotifyConnected();
@@ -826,15 +869,14 @@ namespace SailwindCoop.Runtime
 
         void INetEventListener.OnPeerDisconnected(NetPeer peer, DisconnectInfo disconnectInfo)
         {
-            if (_stopping || !IsActive) return;
+            if (_stopping || !IsActive || !IsServerPeer(peer)) return;
             TryReadDisconnectPayload(disconnectInfo);
             if (string.IsNullOrEmpty(LastError))
                 LastError = "Disconnected from dedicated server (" + disconnectInfo.Reason + ").";
-            string msg = LastError;
-            bool preserveHouseScene = _worldSceneLoaded && LastRejectReason == RejectReason.None &&
-                string.IsNullOrEmpty(LastDisconnectReason) && disconnectInfo.Reason != DisconnectReason.RemoteConnectionClose;
-            Stop("peer-disconnected:" + disconnectInfo.Reason, failed: true, preserveHouseScene: preserveHouseScene);
-            OnDisconnected?.Invoke(msg);
+            bool preserveHouseScene = (_joinCommitted || InPlaceReconnectMode) &&
+                LastRejectReason == RejectReason.None && string.IsNullOrEmpty(LastDisconnectReason) &&
+                disconnectInfo.Reason != DisconnectReason.RemoteConnectionClose;
+            EndLink("peer-disconnected:" + disconnectInfo.Reason, LastError, preserveHouseScene: preserveHouseScene);
         }
 
         private void TryReadDisconnectPayload(DisconnectInfo info)
@@ -864,7 +906,7 @@ namespace SailwindCoop.Runtime
             ReceivingUnreliable = deliveryMethod == DeliveryMethod.Unreliable;
             try
             {
-                if (reader.AvailableBytes < 1) return;
+                if (_stopping || !IsActive || !IsServerPeer(peer) || reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
                 NetTrafficStats.RecordRecv(type, reader.AvailableBytes + 1);
                 INetMessage msg = Protocol.ReadBody(type, reader);

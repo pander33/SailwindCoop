@@ -173,8 +173,9 @@ namespace SailwindCoop.Runtime
         /// answer. The menu shows it with Retry / Back until one of them is pressed.</summary>
         public string JoinFailure { get; private set; } = "";
         /// <summary>The world a pending join leaves is a host's copy: nothing of it is saved.</summary>
-        public bool PendingJoinLeavesHostCopy => _inHostWorldCopy;
-        internal bool IsDedicatedWorldContext => IsDedicatedActive || !string.IsNullOrEmpty(_loadedDedicatedWorldId);
+        public bool PendingJoinLeavesHostCopy => _inHostWorldCopy || (_discardDedicatedWorldOnLoadEnd && GameState.playing);
+        internal bool IsDedicatedWorldContext => IsDedicatedActive || !string.IsNullOrEmpty(_loadedDedicatedWorldId) ||
+            (_discardDedicatedWorldOnLoadEnd && GameState.playing);
 
         /// <summary>True while saving the currently active local client character profile belongs to the loaded world.</summary>
         internal bool CanSaveActiveClientProfile
@@ -493,12 +494,8 @@ namespace SailwindCoop.Runtime
                 OnGameMessage = DispatchDedicatedMessage,
                 OnWorldLoadRequested = StartDedicatedWorldLoad,
                 OnInPlaceReconnectCompleted = HandleDedicatedInPlaceReconnectCompleted,
-                OnFastReconnectFallbackRequired = reason =>
-                {
-                    Notice(reason);
-                    HandleFastReconnectFallbackRequired();
-                },
                 OnDisconnected = HandleDedicatedDisconnected,
+                OnJoinFinished = HandleDedicatedJoinFinished,
                 OnModManifestReceived = manifest =>
                 {
                     string hostLabel = !string.IsNullOrWhiteSpace(JoinDestination)

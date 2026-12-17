@@ -13,6 +13,8 @@ namespace SailwindCoop.Runtime
         public int Attempt { get; private set; }
         public int MaxAttempts { get; private set; }
         public bool WaitingForResult { get; private set; }
+        public long AttemptTicket { get; private set; }
+        public bool IsCurrentAttempt(long ticket) => Active && WaitingForResult && AttemptTicket == ticket;
 
         public static bool ShouldAutoReconnect(
             bool enabled,
@@ -39,7 +41,7 @@ namespace SailwindCoop.Runtime
 
         public void Arm(JoinTarget target, int maxAttempts, float delaySec, double nowSec)
         {
-            if (target == null) return;
+            if (target == null || Active) return;
 
             Target = target;
             MaxAttempts = Math.Max(1, Math.Min(10, maxAttempts));
@@ -59,6 +61,7 @@ namespace SailwindCoop.Runtime
             }
 
             Attempt++;
+            AttemptTicket++;
             WaitingForResult = true;
             target = Target;
             return true;
@@ -66,7 +69,7 @@ namespace SailwindCoop.Runtime
 
         public bool OnAttemptFailed(double nowSec)
         {
-            if (!Active) return false;
+            if (!Active || !WaitingForResult) return false;
 
             WaitingForResult = false;
             if (Attempt >= MaxAttempts)

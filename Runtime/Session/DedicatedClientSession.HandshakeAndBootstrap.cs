@@ -11,32 +11,56 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class DedicatedClientSession
     {
-        public void NotifyWorldSceneLoaded()
+        public void NotifyWorldSceneLoaded() => NotifyWorldSceneLoaded(JoinTicket);
+
+        internal void NotifyWorldSceneLoaded(long ticket)
         {
             if (State != DedicatedClientState.WaitingCatchUp && State != DedicatedClientState.LoadingBootstrap)
                 return;
-
-            _worldSceneLoaded = true;
-            TryCompleteCatchUp();
+            if (_joinAttempt.SceneLoaded(ticket))
+                TryCompleteCatchUp();
         }
 
         private void TryCompleteCatchUp()
         {
-            if (State != DedicatedClientState.WaitingCatchUp)
-                return;
-            if (!_worldSceneLoaded || PendingSpawnGrant == null)
+            long ticket = JoinTicket;
+            if (State != DedicatedClientState.WaitingCatchUp || !IsConnected || PendingSpawnGrant == null ||
+                !_joinAttempt.TryApplyCatchUp(ticket, PendingSpawnGrant.CatchUpBarrierSeq, _receivedBarrierSeqs))
                 return;
 
-            uint[] requiredBarriers = PendingSpawnGrant.CatchUpBarrierSeq;
-            if (requiredBarriers != null)
+            bool wasInPlace = InPlaceReconnectMode;
+            try
             {
-                for (int i = 0; i < requiredBarriers.Length; i++)
+                ApplyCatchUpProjection(ticket, wasInPlace);
+                if (!IsCurrentJoin(ticket)) return;
+                // In-place rejoins also need native Start/OnLoad before belt insertion.
+                CoopBehaviour.Instance?.Items?.QueueColdBootstrapBeltRepair(this);
+            }
+            catch (Exception e)
+            {
+                if (IsCurrentJoin(ticket))
                 {
-                    if (!_receivedBarrierSeqs.Contains(requiredBarriers[i]))
-                        return;
+                    Plugin.Logger?.LogWarning("[Dedicated] Catch-up projection failed: " + e);
+                    EndLink("catch-up-projection-failed", "Could not apply dedicated world synchronization.",
+                        preserveHouseScene: wasInPlace);
                 }
+                return;
             }
 
+            var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
+            if (!ready.HasValue) return;
+            _joinCommitted = true;
+            ReportJoinResult(ready);
+            if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;
+            if (wasInPlace)
+                OnInPlaceReconnectCompleted?.Invoke(this);
+            Plugin.Logger?.LogInfo("[Dedicated] Scene and catch-up applied; CatchUpAck sent (NetId=" + AssignedNetId + ")");
+            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
+            Modules.NotifyWorldLoaded();
+        }
+
+        private void ApplyCatchUpProjection(long ticket, bool wasInPlace)
+        {
             uint subId = _subscriptionId != 0u ? _subscriptionId : 1u;
             Send(new CatchUpAckMsg
             {
@@ -44,7 +68,6 @@ namespace SailwindCoop.Runtime
                 LastSeq = _maxBarrierSeq,
             }, DeliveryMethod.ReliableOrdered);
 
-            bool wasInPlace = InPlaceReconnectMode;
             InPlaceReconnectMode = false;
             InPlaceExpectedWorldId = "";
             InPlaceExpectedPlayerId = Guid.Empty;
@@ -68,9 +91,6 @@ namespace SailwindCoop.Runtime
             HouseOwnershipSync.ApplyFromBootstrap(Bootstrap.LastBootstrap, bootstrapCrewId);
             Bubbles.ApplyBootstrapSailState();
             Bubbles.ProcessPendingColdWakeups();
-            if (wasInPlace)
-                OnInPlaceReconnectCompleted?.Invoke(this);
-
             SailwindCoop.ModApi.ModApiRuntime.SeedDedicatedBootstrapVessels(Bootstrap.LastBootstrap);
             PendingModBaseline[] pendingAfter = null;
             if (_pendingModBaselines.Count > 0)
@@ -79,6 +99,7 @@ namespace SailwindCoop.Runtime
                 _pendingModBaselines.Clear();
                 for (int i = 0; i < pendingAfter.Length; i++)
                 {
+                    if (!IsCurrentJoin(ticket)) return;
                     PendingModBaseline b = pendingAfter[i];
                     if (b.Type == MsgType.ModStateBaseline &&
                         b.Message is ModStateBaselineMsg bMsg &&
@@ -89,6 +110,7 @@ namespace SailwindCoop.Runtime
                 }
                 for (int i = 0; i < pendingAfter.Length; i++)
                 {
+                    if (!IsCurrentJoin(ticket)) return;
                     PendingModBaseline b = pendingAfter[i];
                     if ((b.Type == MsgType.ModStateBaseline &&
                          !(b.Message is ModStateBaselineMsg bMsg && bMsg.Reason == ModBaselineReason.WorldJoin)) ||
@@ -99,14 +121,11 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            Plugin.Logger?.LogInfo("[Dedicated] Scene ready; CatchUpAck sent (Sub=" + subId + ", NetId=" + AssignedNetId + ")");
-            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
-            Modules.NotifyWorldLoaded();
-
             if (pendingAfter != null)
             {
                 for (int i = 0; i < pendingAfter.Length; i++)
                 {
+                    if (!IsCurrentJoin(ticket)) return;
                     PendingModBaseline b = pendingAfter[i];
                     if (b.Message is ItemOwnershipMsg ownership)
                     {
@@ -124,8 +143,6 @@ namespace SailwindCoop.Runtime
                     }
                 }
             }
-            // In-place rejoins also need native Start/OnLoad before belt insertion.
-            coop?.Items?.QueueColdBootstrapBeltRepair(this);
         }
 
         private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)
@@ -240,8 +257,7 @@ namespace SailwindCoop.Runtime
                     if (!string.IsNullOrEmpty(Bootstrap.LastError) || !Bootstrap.TemplateReady)
                     {
                         LastError = string.IsNullOrEmpty(Bootstrap.LastError) ? "Failed to verify world template." : Bootstrap.LastError;
-                        Stop("template-failed", failed: true);
-                        OnDisconnected?.Invoke(LastError);
+                        EndLink("template-failed", LastError);
                     }
                     else
                     {
@@ -255,10 +271,11 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case SpawnOptionsMsg spawnOpts:
+                    if (!_joinAttempt.Pending) break;
                     if (InPlaceReconnectMode)
                     {
-                        Stop("fast-reconnect-spawn-choice", failed: false);
-                        OnFastReconnectFallbackRequired?.Invoke("Character requires spawn selection; reloading to rejoin.");
+                        EndLink("fast-reconnect-spawn-choice", "Character requires spawn selection; reloading to rejoin.",
+                            DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                         break;
                     }
                     PendingSpawnOptions = spawnOpts;
@@ -299,6 +316,7 @@ namespace SailwindCoop.Runtime
                     break;
 
                 case CatchUpBarrierMsg barrier:
+                    if (!_joinAttempt.Pending) break;
                     _subscriptionId = barrier.SubscriptionId;
                     _receivedBarrierSeqs.Add(barrier.Seq);
                     if (barrier.Seq > _maxBarrierSeq) _maxBarrierSeq = barrier.Seq;
@@ -318,9 +336,18 @@ namespace SailwindCoop.Runtime
                         }
                         break;
                     }
+                    if ((State != DedicatedClientState.LoadingBootstrap && State != DedicatedClientState.WaitingCatchUp) ||
+                        !_joinAttempt.TryRequestScene())
+                        break;
                     PendingSpawnGrant = spawnGrant;
-                    if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading)
-                        NotifyWorldSceneLoaded();
+                    if (InPlaceReconnectMode)
+                    {
+                        if (GameState.playing && !GameState.currentlyLoading)
+                            NotifyWorldSceneLoaded();
+                        else
+                            EndLink("fast-reconnect-scene-lost", "The loaded scene changed during reconnect. Reloading the world.",
+                                DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
+                    }
                     else
                         OnWorldLoadRequested?.Invoke(_coopSlot, spawnGrant);
                     break;
@@ -339,15 +366,13 @@ namespace SailwindCoop.Runtime
                     LastDisconnectReason = string.IsNullOrWhiteSpace(disconnect.Reason)
                         ? "Dedicated server closed the session." : disconnect.Reason;
                     LastError = LastDisconnectReason;
-                    Stop("server-disconnected", failed: true);
-                    OnDisconnected?.Invoke(LastError);
+                    EndLink("server-disconnected", LastError);
                     break;
 
                 case RejectMsg reject:
                     LastRejectReason = reject.Reason;
                     LastError = string.IsNullOrEmpty(reject.Detail) ? "Rejected by dedicated server (" + reject.Reason + ")." : reject.Detail;
-                    Stop("rejected:" + reject.Reason, failed: true);
-                    OnDisconnected?.Invoke(LastError);
+                    EndLink("rejected:" + reject.Reason, LastError);
                     break;
 
                 default:
@@ -360,8 +385,7 @@ namespace SailwindCoop.Runtime
         {
             if (string.IsNullOrEmpty(Bootstrap.LastError)) return false;
             LastError = Bootstrap.LastError;
-            Stop("invalid-world-transfer", failed: true);
-            OnDisconnected?.Invoke(LastError);
+            EndLink("invalid-world-transfer", LastError);
             return true;
         }
 
@@ -372,15 +396,14 @@ namespace SailwindCoop.Runtime
                 if (string.IsNullOrEmpty(ack.WorldId) || ack.ChallengeOrAck == null || ack.ChallengeOrAck.Length != 32)
                 {
                     LastError = "Dedicated server returned an invalid handshake challenge.";
-                    Stop("invalid-challenge", failed: true);
-                    OnDisconnected?.Invoke(LastError);
+                    EndLink("invalid-challenge", LastError);
                     return;
                 }
                 if (InPlaceReconnectMode &&
                     !string.Equals(ack.WorldId ?? "", InPlaceExpectedWorldId, StringComparison.Ordinal))
                 {
-                    Stop("fast-reconnect-world-mismatch", failed: false);
-                    OnFastReconnectFallbackRequired?.Invoke("Dedicated server world changed; reloading to rejoin.");
+                    EndLink("fast-reconnect-world-mismatch", "Dedicated server world changed; reloading to rejoin.",
+                        DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                     return;
                 }
 
@@ -388,8 +411,7 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.WorldContent) == 0)
                 {
                     LastError = "This server has no world content catalog. Disable the content mod or join a compatible world.";
-                    Stop("world-content-unsupported", failed: true);
-                    OnDisconnected?.Invoke(LastError);
+                    EndLink("world-content-unsupported", LastError);
                     return;
                 }
                 WorldId = ack.WorldId;
@@ -497,8 +519,7 @@ namespace SailwindCoop.Runtime
             if (ack.Mode != 1 || ack.WorldEpoch == 0UL)
             {
                 LastError = "Dedicated server returned an invalid world epoch.";
-                Stop("invalid-world-epoch", failed: true);
-                OnDisconnected?.Invoke(LastError);
+                EndLink("invalid-world-epoch", LastError);
                 return;
             }
             WorldId = ack.WorldId ?? "";
@@ -510,16 +531,16 @@ namespace SailwindCoop.Runtime
             {
                 if (!FastReconnectPolicy.DedicatedEpochMatches(_inPlaceExpectedWorldEpoch, WorldEpoch))
                 {
-                    Stop("fast-reconnect-world-reset", failed: false);
-                    OnFastReconnectFallbackRequired?.Invoke("The server world was reset. Reloading to rejoin.");
+                    EndLink("fast-reconnect-world-reset", "The server world was reset. Reloading to rejoin.",
+                        DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                     return;
                 }
                 if (!string.Equals(WorldId, InPlaceExpectedWorldId, StringComparison.Ordinal) ||
                     PlayerId != InPlaceExpectedPlayerId ||
                     !FastReconnectPolicy.DedicatedTemplateMatches(_inPlaceExpectedTemplateSha, ack.TemplateSha256))
                 {
-                    Stop("fast-reconnect-baseline-mismatch", failed: false);
-                    OnFastReconnectFallbackRequired?.Invoke("Dedicated server world, template, or identity changed. Reloading to rejoin.");
+                    EndLink("fast-reconnect-baseline-mismatch", "Dedicated server world, template, or identity changed. Reloading to rejoin.",
+                        DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                     return;
                 }
             }
@@ -593,48 +614,57 @@ namespace SailwindCoop.Runtime
             if (!Bootstrap.TemplateReady)
             {
                 LastError = "Dedicated server finished world bootstrap before template was ready.";
-                Stop("bootstrap-without-template", failed: true);
-                OnDisconnected?.Invoke(LastError);
+                EndLink("bootstrap-without-template", LastError);
                 return;
             }
             if (InPlaceReconnectMode && (!GameState.playing || GameState.currentlyLoading ||
                 GameState.currentShipyard != null || GameState.recovering ||
                 !FastReconnectPolicy.IsOfflineWindowOpen(Time.realtimeSinceStartup - _inPlaceDisconnectedAt)))
             {
-                Stop("fast-reconnect-unsafe-state", failed: false);
-                OnFastReconnectFallbackRequired?.Invoke("The loaded scene is no longer eligible for fast reconnect. Reloading the world.");
+                EndLink("fast-reconnect-unsafe-state", "The loaded scene is no longer eligible for fast reconnect. Reloading the world.",
+                    DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
                 return;
             }
             if (!Bootstrap.OnJoinBootstrapEnd(jbEnd, _coopSlot, Send, SkipDiskStageForLocalHost || InPlaceReconnectMode))
             {
                 LastError = string.IsNullOrEmpty(Bootstrap.LastError) ? "Failed to initialize dedicated world bootstrap." : Bootstrap.LastError;
-                Stop("bootstrap-failed", failed: true);
-                OnDisconnected?.Invoke(LastError);
+                EndLink("bootstrap-failed", LastError);
                 return;
             }
 
-            // Install once before catch-up, including embedded hosts that skip disk staging.
-            if (Bootstrap.LastBootstrap != null)
+            try
             {
-                ItemDedicatedBridge.SeedFromBootstrap(ItemLedger, Bootstrap.LastBootstrap);
-                CoopBehaviour.Instance?.Items?.SeedServerBeltIds(Bootstrap.LastBootstrap.Items, PlayerId);
-            }
-            if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
-            {
-                DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
-                DynamicBoatCloneManager.ReconcileVanillaVesselsInPlace(Bootstrap.LastBootstrap.Vessels);
-                ApplyBootstrapPlayerInPlace(Bootstrap.LastBootstrap.Player);
-                Runtime.CoopBehaviour coopInst = Runtime.CoopBehaviour.Instance;
-                if (coopInst != null && coopInst.Items != null)
+                // Install once before catch-up, including embedded hosts that skip disk staging.
+                if (Bootstrap.LastBootstrap != null)
                 {
-                    coopInst.Items.ReconcileDedicatedBootstrapItemsInPlace(
-                        Bootstrap.LastBootstrap.Items,
-                        Bootstrap.LastBootstrap.Vessels,
-                        PlayerId);
+                    ItemDedicatedBridge.SeedFromBootstrap(ItemLedger, Bootstrap.LastBootstrap);
+                    CoopBehaviour.Instance?.Items?.SeedServerBeltIds(Bootstrap.LastBootstrap.Items, PlayerId);
                 }
+                if (InPlaceReconnectMode && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
+                {
+                    DynamicBoatCloneManager.ReconcileClonesInPlace(Bootstrap.LastBootstrap.Vessels);
+                    DynamicBoatCloneManager.ReconcileVanillaVesselsInPlace(Bootstrap.LastBootstrap.Vessels);
+                    ApplyBootstrapPlayerInPlace(Bootstrap.LastBootstrap.Player);
+                    Runtime.CoopBehaviour coopInst = Runtime.CoopBehaviour.Instance;
+                    if (coopInst != null && coopInst.Items != null)
+                    {
+                        coopInst.Items.ReconcileDedicatedBootstrapItemsInPlace(
+                            Bootstrap.LastBootstrap.Items,
+                            Bootstrap.LastBootstrap.Vessels,
+                            PlayerId);
+                    }
+                }
+                Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
             }
-            Bubbles.RegisterBootstrapVessels(Bootstrap.LastBootstrap);
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Dedicated] Initial world projection failed: " + e);
+                EndLink("bootstrap-projection-failed", "Could not apply the dedicated world bootstrap.",
+                    preserveHouseScene: InPlaceReconnectMode);
+                return;
+            }
             State = DedicatedClientState.WaitingCatchUp;
+            _joinAttempt.AwaitSpawnGrant();
             TryCompleteCatchUp();
         }
 
@@ -745,8 +775,7 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     LastError = "Too many world updates during loading. Reconnect for a fresh snapshot.";
-                    Stop("catch-up-overflow", failed: true);
-                    OnDisconnected?.Invoke(LastError);
+                    EndLink("catch-up-overflow", LastError);
                 }
                 return;
             }

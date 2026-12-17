@@ -97,7 +97,9 @@ internal static partial class Program
 
                 Assert(Calls(Find("DedicatedClientSession", "HandleHelloExtAck"), "DedicatedClientSession", "ArmSteamInvite") &&
                        Calls(Find("DedicatedClientSession", "PollAndTick"), "DedicatedClientSession", "TickSteamInvite") &&
-                       Calls(Find("DedicatedClientSession", "Stop"), "DedicatedClientSession", "ReleaseSteamInvite"),
+                       Calls(Find("DedicatedClientSession", "Stop"), "DedicatedClientSession", "StopCore") &&
+                       Calls(Find("DedicatedClientSession", "EndLink"), "DedicatedClientSession", "StopCore") &&
+                       Calls(Find("DedicatedClientSession", "StopCore"), "DedicatedClientSession", "ReleaseSteamInvite"),
                     "authentication must arm, active runtime must retry, disconnect must release the current invite");
                 Assert(Calls(Find("DedicatedClientSession", "TrySendSteamInvite"), "DedicatedClientSession", "ValidateSteamInvite") &&
                        Calls(Find("SteamNative", "SendDedicatedInvite"), "Friend", "get_IsFriend") &&

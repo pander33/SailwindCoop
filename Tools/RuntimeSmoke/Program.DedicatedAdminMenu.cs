@@ -34,7 +34,9 @@ internal static partial class Program
                 Calls(Find("CoopBehaviour", "TrySendDedicatedAdminCommand"), "DedicatedClientSession", "SendAdminCommand"),
                 "F8 commands must use the existing server-verified route");
             Assert(Calls(Find("DedicatedClientSession", "HandleWorldAdminReply"), "DedicatedAdminReplyHistory", "Record") &&
-                Calls(Find("DedicatedClientSession", "Stop"), "DedicatedAdminReplyHistory", "Clear"),
+                Calls(Find("DedicatedClientSession", "Stop"), "DedicatedClientSession", "StopCore") &&
+                Calls(Find("DedicatedClientSession", "EndLink"), "DedicatedClientSession", "StopCore") &&
+                Calls(Find("DedicatedClientSession", "StopCore"), "DedicatedAdminReplyHistory", "Clear"),
                 "reply history must follow the actual receive path and session lifecycle");
 
             var spawn = Find("GameMenuUI", "BuildSpawnSelection");

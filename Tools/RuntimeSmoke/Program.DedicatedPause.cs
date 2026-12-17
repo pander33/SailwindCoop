@@ -65,7 +65,9 @@ internal static partial class Program
             Assert(Calls(Find("Runtime.CoopMenuUI", "DrawDedicatedAdminSection"), "DedicatedClientSession", "set_EnteredAdminToken") &&
                 Calls(Find("Runtime.CoopBehaviour", "get_CanUseWorldPause"), "DedicatedClientSession", "get_EnteredAdminToken") &&
                 Calls(Find("Runtime.CoopBehaviour", "ToggleWorldPause"), "DedicatedClientSession", "get_EnteredAdminToken") &&
-                Calls(Find("Runtime.DedicatedClientSession", "Stop"), "DedicatedClientSession", "set_EnteredAdminToken"),
+                Calls(Find("Runtime.DedicatedClientSession", "Stop"), "DedicatedClientSession", "StopCore") &&
+                Calls(Find("Runtime.DedicatedClientSession", "EndLink"), "DedicatedClientSession", "StopCore") &&
+                Calls(Find("Runtime.DedicatedClientSession", "StopCore"), "DedicatedClientSession", "set_EnteredAdminToken"),
                 "F8 and Escape must share the session token and clear it on disconnect");
         }
     }
