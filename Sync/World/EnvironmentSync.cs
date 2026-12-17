@@ -42,6 +42,7 @@ namespace SailwindCoop.Sync
         public byte DedicatedEligibleCount { get; private set; }
         public byte DedicatedAfkCount { get; private set; }
         private bool _hasDedicatedWorldClock;
+        private ClassicCalendarPolicy _classicCalendar;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
         // The slowest supported snapshot interval is two seconds. Allow one missed sample.
         internal bool HasRecentHostState => SecondsSinceHostState < 5f;
@@ -258,10 +259,14 @@ namespace SailwindCoop.Sync
             if (snap) SmoothWind(0f);
 
             // Time / sun: re-anchor; on Dedicated the global server WorldClockState owns sun time and day.
-            if (!(SessionGateway.IsDedicatedActive && _hasDedicatedWorldClock))
+            bool dedicated = SessionGateway.IsDedicatedActive;
+            if (!(dedicated && _hasDedicatedWorldClock))
             {
                 var sun = Sun.sun;
-                if (msg.HasSun && sun != null)
+                bool hasSun = msg.HasSun && sun != null;
+                bool newClassicDay = false;
+                bool applyCalendar = dedicated || _classicCalendar.TryApply(GameState.day, msg.Day, hasSun, out newClassicDay);
+                if (hasSun)
                 {
                     if (_drivenSun != sun)
                     {
@@ -277,15 +282,23 @@ namespace SailwindCoop.Sync
                     // Sun.Update derives timescale from initialTimescale on every frame, including sleep.
                     if (!float.IsNaN(msg.InitialTimescale) && !float.IsInfinity(msg.InitialTimescale) && msg.InitialTimescale >= 0f)
                         _appliedInitialTimescale = sun.initialTimescale = msg.InitialTimescale;
-                    if (!FreeCamCompat.IsPhotoModeOpen)
+                    if (applyCalendar && !FreeCamCompat.IsPhotoModeOpen)
                     {
                         sun.globalTime = msg.GlobalTime;
                         sun.localTime = msg.LocalTime;
                     }
                     sun.timescale = msg.Timescale;
                 }
-                GameState.day = msg.Day;
-                VirtualCrewCompat.ObserveHostDay(msg.Day);
+                if (applyCalendar)
+                {
+                    GameState.day = msg.Day;
+                    if (newClassicDay)
+                    {
+                        try { if (DayLogs.instance != null) DayLogs.instance.NewDaySheets(); } catch { }
+                        InvokeSunNewDayHandlers();
+                    }
+                }
+                VirtualCrewCompat.ObserveHostDay(GameState.day);
             }
 
             // Moon phase (harmless even if Moon.Update recomputes it from the synced time).
@@ -472,6 +485,7 @@ namespace SailwindCoop.Sync
             HasHostState = false;
             HostTimeScale = 1f;
             _hasDedicatedWorldClock = false;
+            _classicCalendar.Clear();
             _lastWorldClockLogicMs = -1L;
             _appliedInitialTimescale = 0f;
             DedicatedWarpActive = false;

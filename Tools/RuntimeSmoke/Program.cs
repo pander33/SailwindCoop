@@ -229,6 +229,12 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             Test("Save slots rotate only a plausible previous save and retain the last backup", () => VerifySlotAudit(dir));
+            Test("Classic calendar reconciles both midnight arrival orders", TestClassicCalendarReconcile);
+            if (args.Contains("--classic-calendar-only"))
+            {
+                Console.WriteLine("Runtime Classic calendar: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
             Test("Refit adoption commits only after native installation", AuditRefitAdoption);
             RunPendingModTransactionAuditTests();
