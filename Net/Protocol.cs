@@ -552,6 +552,18 @@ namespace SailwindCoop.Net
                 ReportOversized(msg.Type, len);
         }
 
+        // Dedicated transfer follows previously queued wallet deltas on the same
+        // reliable stream. The ordinary Classic/legacy Send still uses Interactive.
+        internal static bool SendDedicatedWalletTransfer(this NetPeer peer, MoneyTransferMsg msg)
+        {
+            if (msg == null || peer?.ConnectionState != ConnectionState.Connected) return false;
+            var writer = Protocol.WriteShared(msg);
+            peer.Send(writer, MarketChannel, DeliveryMethod.ReliableOrdered);
+            NetTrafficStats.RecordSend(msg.Type, writer.Length);
+            try { ReliablePacketSent?.Invoke(peer, 1); } catch { }
+            return true;
+        }
+
         /// <summary>Sends an already written message (see <see cref="Protocol.Write"/>); one writer can go
         /// to several peers, LiteNetLib copies its bytes. True when it went reliably for being too large;
         /// the caller reports that once (<see cref="ReportOversized"/>).</summary>

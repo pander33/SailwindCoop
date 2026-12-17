@@ -64,22 +64,31 @@ namespace SailwindCoop.Sync
                 {
                     FromNetId = myNetId, ToNetId = toNetId, Currency = (byte)currency, Amount = amount,
                 };
-                // Only Classic transfers mutate local money. Dedicated settles both
-                // sides via wallet snapshots, including a rejected shared-wallet offer.
-                if (SessionGateway.IsDedicatedPlaying) FlushDedicatedDelta();
-                else PlayerGold.currency[currency] -= amount;
-                if (SessionGateway.IsP2PHost(_net))
+                if (SessionGateway.IsDedicatedPlaying)
                 {
-                    if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
-                    {
-                        PlayerGold.currency[currency] += amount;
-                        return SessionGateway.GetPlayerName(_net, toNetId) + " is not in the world yet";
-                    }
+                    // Same reliable channel as earlier wallet changes. A delayed
+                    // native expense cannot be overtaken by this transfer.
+                    FlushDedicatedDelta();
+                    if (Runtime.CoopBehaviour.Instance?.Dedicated?.SendWalletTransfer(msg) != true)
+                        return "The connection closed before the transfer was sent.";
                 }
                 else
                 {
-                    SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
-                    if (!SessionGateway.IsDedicatedPlaying) MissionSync.Instance?.SaveGuestProfileNow("money given");
+                    // Only Classic transfers mutate a local wallet before routing.
+                    PlayerGold.currency[currency] -= amount;
+                    if (SessionGateway.IsP2PHost(_net))
+                    {
+                        if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered))
+                        {
+                            PlayerGold.currency[currency] += amount;
+                            return SessionGateway.GetPlayerName(_net, toNetId) + " is not in the world yet";
+                        }
+                    }
+                    else
+                    {
+                        SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
+                        MissionSync.Instance?.SaveGuestProfileNow("money given");
+                    }
                 }
                 Remember("transfer requested: " + amount + " " + unit + " to " + SessionGateway.GetPlayerName(_net, toNetId) + " (" + toNetId + ")");
                 return null;

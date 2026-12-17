@@ -34,6 +34,13 @@ internal static partial class Program
                 receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("Check with the recipient before retrying.")) &&
                 !receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("You gave ")),
                 "Classic distinguishes a routed request from a confirmed credit and warns against retrying blindly");
+            var giveBody = Find("WalletSync", "Give").Body.Instructions.ToList();
+            int flush = giveBody.FindIndex(i => i.Operand is MethodReference m && m.Name == "FlushDedicatedDelta");
+            int send = giveBody.FindIndex(i => i.Operand is MethodReference m && m.Name == "SendWalletTransfer");
+            Assert(flush >= 0 && send > flush &&
+                Find("DedicatedClientSession", "SendWalletTransfer").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference m && m.Name == "SendDedicatedWalletTransfer"),
+                "the player path flushes native changes before enqueuing the dedicated transfer");
         }
     }
 }

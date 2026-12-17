@@ -87,6 +87,7 @@ internal static partial class Program
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));
         Test("Dedicated wallet transfer revalidates balances and accounts after plugin policy", () => TestWalletTransferAfterPolicy(tempRoot));
+        Test("Dedicated native wallet changes and transfers share one reliable UDP stream", () => TestDedicatedWalletTransferOrder(tempRoot));
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
         Test("Negotiated native shelf contention, cancellation and recovery", () => TestNativeShelfReservations(tempRoot));
         Test("Dedicated retained operation excludes retired outputs but keeps siblings", () => TestRetiredOperationProjection(tempRoot));

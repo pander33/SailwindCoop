@@ -646,6 +646,8 @@ namespace SailwindCoop.Runtime
             PeerExt.Send(_serverPeer, msg, method);
         }
 
+        internal bool SendWalletTransfer(MoneyTransferMsg msg) => _serverPeer.SendDedicatedWalletTransfer(msg);
+
         internal bool SendOfficeWages(WorldAdminEnvelopeMsg msg) => SendMarketEnvelope(msg);
 
         internal bool SendMarketEnvelope(WorldAdminEnvelopeMsg msg)
