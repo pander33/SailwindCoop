@@ -30,6 +30,10 @@ internal static partial class Program
                 update.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "No reply to the offer") &&
                 update.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("No money sent.")),
                 "Classic and dedicated giver see why the amount was never transferred");
+            Assert(receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("Transfer requested:")) &&
+                receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("Check with the recipient before retrying.")) &&
+                !receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("You gave ")),
+                "Classic distinguishes a routed request from a confirmed credit and warns against retrying blindly");
         }
     }
 }

@@ -10,7 +10,8 @@ namespace SailwindCoop.Sync
     /// Money between players. Wallets stay personal (<c>PlayerGold.currency</c> on each machine); a
     /// player can give part of theirs to another player. The giver takes the amount out of its own
     /// wallet and sends <see cref="MoneyTransferMsg"/>; the host credits itself or passes the message
-    /// on; the receiver adds the amount. Money that finds no receiver goes back to the giver.
+    /// on; the receiver adds the amount. The Classic host returns a transfer it cannot route,
+    /// but a disconnect after routing has no cross-profile settlement receipt.
     ///
     /// Handing money over in person adds <see cref="MoneyOfferMsg"/> in front of that: the giver
     /// announces what it holds out, the other player takes it, and only then the giver sends the
@@ -40,7 +41,7 @@ namespace SailwindCoop.Sync
             return currency >= 0 && currency < CurrencyCount ? PlayerGold.currency[currency] : 0;
         }
 
-        /// <summary>The local player gives money to another player. Null on success, otherwise the reason.</summary>
+        /// <summary>Requests a transfer. Null means no local error, not confirmed receipt.</summary>
         public string Give(uint toNetId, int currency, int amount)
         {
             try
@@ -80,7 +81,7 @@ namespace SailwindCoop.Sync
                     SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
                     if (!SessionGateway.IsDedicatedPlaying) MissionSync.Instance?.SaveGuestProfileNow("money given");
                 }
-                Remember("gave " + amount + " " + unit + " to " + SessionGateway.GetPlayerName(_net, toNetId) + " (" + toNetId + ")");
+                Remember("transfer requested: " + amount + " " + unit + " to " + SessionGateway.GetPlayerName(_net, toNetId) + " (" + toNetId + ")");
                 return null;
             }
             catch (Exception e)
@@ -149,7 +150,9 @@ namespace SailwindCoop.Sync
             if (!SessionGateway.IsDedicatedPlaying) PlayerGold.currency[currency] += msg.Amount;
             string unit = PlayerGold.GetCurrencyName(currency);
             string text = returned
-                ? SessionGateway.GetPlayerName(_net, msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."
+                ? SessionGateway.IsDedicatedPlaying
+                    ? "The server did not complete that transfer. No money was taken for it."
+                    : SessionGateway.GetPlayerName(_net, msg.ToNetId) + " could not take your " + msg.Amount + " " + unit + ". The money is back in your wallet."
                 : SessionGateway.GetPlayerName(_net, msg.FromNetId) + " gave you " + msg.Amount + " " + unit + ".";
             if (NotificationUi.instance != null) { try { NotificationUi.instance.ShowNotification(text); } catch { } }
             if (MoneyNotification.instance != null) { try { MoneyNotification.instance.PlayNotif(msg.Amount, currency); } catch { } }
@@ -373,8 +376,9 @@ namespace SailwindCoop.Sync
                         _offerActive = false;
                         _offerTaken = true;
                         string refused = Give(msg.FromNetId, _offerTerms.Currency, _offerTerms.Amount);
-                        string text = refused ?? "You gave " + _offerTerms.Amount + " " + PlayerGold.GetCurrencyName(_offerTerms.Currency) +
-                                                 " to " + SessionGateway.GetPlayerName(_net, msg.FromNetId) + ".";
+                        string text = refused ?? "Transfer requested: " + _offerTerms.Amount + " " + PlayerGold.GetCurrencyName(_offerTerms.Currency) +
+                                                 " to " + SessionGateway.GetPlayerName(_net, msg.FromNetId) + "." +
+                                                 (SessionGateway.IsDedicatedPlaying ? "" : " Check with the recipient before retrying.");
                         try
                         {
                             NotificationUi nui = NotificationUi.instance;
