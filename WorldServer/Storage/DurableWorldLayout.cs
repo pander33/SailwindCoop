@@ -29,11 +29,20 @@ namespace SailwindCoop.WorldServer
         private const string RescueEffects = "DURABLE-RESCUE-NATIVE-EFFECTS-1\n";
         private const string NativeWalls = "NATIVE-WALLS-1\n";
         private const string HandTransfers = "HAND-TRANSFERS-1\n";
-        private static readonly (DurableWorldFeatures Feature, string Marker)[] Markers =
+        private readonly struct FeatureStamp
         {
-            (DurableWorldFeatures.RescueV1, Rescue), (DurableWorldFeatures.NativeLampSocketsV1, NativeLampSockets),
-            (DurableWorldFeatures.RescueNativeEffectsV1, RescueEffects), (DurableWorldFeatures.NativeWallsV1, NativeWalls),
-            (DurableWorldFeatures.HandTransfersV1, HandTransfers),
+            internal readonly DurableWorldFeatures Feature;
+            internal readonly string Marker;
+            internal FeatureStamp(DurableWorldFeatures feature, string marker) { Feature = feature; Marker = marker; }
+        }
+
+        private static readonly FeatureStamp[] Markers =
+        {
+            new FeatureStamp(DurableWorldFeatures.RescueV1, Rescue),
+            new FeatureStamp(DurableWorldFeatures.NativeLampSocketsV1, NativeLampSockets),
+            new FeatureStamp(DurableWorldFeatures.RescueNativeEffectsV1, RescueEffects),
+            new FeatureStamp(DurableWorldFeatures.NativeWallsV1, NativeWalls),
+            new FeatureStamp(DurableWorldFeatures.HandTransfersV1, HandTransfers),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)
