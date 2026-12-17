@@ -2715,7 +2715,7 @@ internal static partial class Program
             // Send EnvStateMsg + WavePhasesMsg as bubble leader 20u (distinct values), then move uncrewed approachVessel into Prewarm ring (1600m away)
             SendMsg(20u, new EnvStateMsg
             {
-                Tick = 42L,
+                Tick = host.CurrentLogicMsExternal(),
                 Wind = new Vector3(1f, 0f, 2f),
                 WindRot = Quaternion.identity,
                 WavesRot = Quaternion.identity,
@@ -2790,7 +2790,7 @@ internal static partial class Program
 
             SendMsg(21u, new EnvStateMsg
             {
-                Tick = 84L,
+                Tick = host.CurrentLogicMsExternal(),
                 Wind = new Vector3(1f, 0f, 2f),
                 WindRot = Quaternion.identity,
                 WavesRot = Quaternion.identity,
@@ -5951,7 +5951,7 @@ internal static partial class Program
 
             SendPw(72u, new EnvStateMsg
             {
-                Tick = 100L,
+                Tick = pwHost.CurrentLogicMsExternal(),
                 Wind = new Vector3(1f, 0f, 0f),
                 WindRot = Quaternion.identity,
                 WavesRot = Quaternion.identity,

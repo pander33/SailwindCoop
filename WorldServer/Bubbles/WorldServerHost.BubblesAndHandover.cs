@@ -890,8 +890,13 @@ namespace SailwindCoop.WorldServer
             return step;
         }
 
+        // Match EnvironmentSync's slowest interval and Crest's five-second
+        // phase refresh, allowing one missed update on each independent lane.
+        private const long WaveCycleMaxAgeMs = 5000, WavePhasesMaxAgeMs = 11000;
+
         private void EmitPrewarmNotifications(ClusterStepResult step)
         {
+            long logicNowMs = CurrentLogicMs();
             if (_bubbleWaveStateByBubbleId.Count > 0)
             {
                 var staleIds = new List<uint>();
@@ -900,8 +905,20 @@ namespace SailwindCoop.WorldServer
                     // Wind, cycle and phases belong to one producer, even
                     // when only a WavePhases sample has arrived so far.
                     if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble ab) ||
-                        ab == null || kv.Value == null || kv.Value.ProducerNetId != ab.LeaderNetId)
+                        ab == null || kv.Value == null || kv.Value.ProducerNetId != ab.LeaderNetId ||
+                        kv.Value.ProducerEpoch != ab.BubbleEpoch)
+                    {
                         staleIds.Add(kv.Key);
+                        continue;
+                    }
+                    var wave = kv.Value;
+                    if (wave.HasCycle && !NpcBoatRouting.IsRecentCaptureTick(wave.Cycle.ServerTick,
+                        logicNowMs, WaveCycleMaxAgeMs, CrestCaptureMaxLeadMs))
+                        wave.HasCycle = false;
+                    // Legacy WavePhases has no clock on the wire. Bound its age
+                    // by receipt; new EnvState packets cannot keep phases alive.
+                    if (wave.Phases.Length > 0 && logicNowMs - wave.LastPhasesLogicMs > WavePhasesMaxAgeMs)
+                        wave.Phases = Array.Empty<float>();
                 }
                 for (int i = 0; i < staleIds.Count; i++)
                     _bubbleWaveStateByBubbleId.Remove(staleIds[i]);
@@ -926,7 +943,6 @@ namespace SailwindCoop.WorldServer
             for (int t = 0; t < step.Transitions.Count; t++)
                 transitionedBubbles.Add(step.Transitions[t].BubbleId);
 
-            long logicNowMs = CurrentLogicMs();
             PruneCrestVisual(logicNowMs);
             for (int b = 0; b < step.Bubbles.Count; b++)
             {
@@ -979,7 +995,7 @@ namespace SailwindCoop.WorldServer
                     bool becameLeader = isLeader && !state.WasLeader;
 
                     uint currentWaveSrcBubbleId = 0u;
-                    uint currentWaveLeaderNetId = 0u;
+                    uint currentWaveLeaderNetId = 0u, currentWaveEpoch = 0u;
                     if (activeWaveSourceOrder.Count > 0)
                     {
                         currentWaveSrcBubbleId = (state.WaveSourceBubbleId != 0u &&
@@ -987,7 +1003,10 @@ namespace SailwindCoop.WorldServer
                             ? state.WaveSourceBubbleId
                             : activeWaveSourceOrder[0];
                         if (Clusterer.CurrentBubbles.TryGetValue(currentWaveSrcBubbleId, out ActiveBubble waveSrcBubble))
+                        {
                             currentWaveLeaderNetId = waveSrcBubble.LeaderNetId;
+                            currentWaveEpoch = waveSrcBubble.BubbleEpoch;
+                        }
                     }
 
                     bool hadActiveWave = state.WaveTargetLeaderNetId != 0u;
@@ -1002,7 +1021,7 @@ namespace SailwindCoop.WorldServer
                             Cycle = new WaveCycleDto { ServerTick = logicNowMs, CurrentTime = -1f },
                             PhasesWindAndInertia = Array.Empty<float>(),
                         });
-                        state.WaveSourceBubbleId = 0u;
+                        state.WaveSourceBubbleId = state.WaveSourceEpoch = 0u;
                         state.WaveTargetLeaderNetId = 0u;
                         state.WaveHasCycle = false;
                         state.WavePhaseCount = 0;
@@ -1023,8 +1042,9 @@ namespace SailwindCoop.WorldServer
                         currentWaveLeaderNetId != 0u &&
                         (currentWaveLeaderNetId != state.WaveTargetLeaderNetId ||
                          currentWaveSrcBubbleId != state.WaveSourceBubbleId ||
-                         (currentWaveHasCycle && !state.WaveHasCycle) ||
-                         (currentWavePhaseCount > 0 && state.WavePhaseCount == 0) ||
+                         currentWaveEpoch != state.WaveSourceEpoch ||
+                         currentWaveHasCycle != state.WaveHasCycle ||
+                         currentWavePhaseCount != state.WavePhaseCount ||
                          (isLeader && (becameLeader || bubbleHadTransition)));
 
                     for (int g = 0; g < groupOrder.Count; g++)
@@ -1090,7 +1110,7 @@ namespace SailwindCoop.WorldServer
                         WaveCycleDto cycleDto = hasValidWaveCycle
                             ? new WaveCycleDto
                             {
-                                ServerTick = srcWaveState.Cycle.ServerTick > 0L ? srcWaveState.Cycle.ServerTick : logicNowMs,
+                                ServerTick = srcWaveState.Cycle.ServerTick,
                                 CurrentTime = srcWaveState.Cycle.CurrentTime,
                                 DistanceToLand = srcWaveState.Cycle.DistanceToLand,
                                 WindWeight = srcWaveState.Cycle.WindWeight,
@@ -1119,6 +1139,7 @@ namespace SailwindCoop.WorldServer
                         if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId && targetLeaderNetId != 0u)
                         {
                             state.WaveSourceBubbleId = srcBubbleId;
+                            state.WaveSourceEpoch = currentWaveEpoch;
                             state.WaveTargetLeaderNetId = targetLeaderNetId;
                             state.WaveHasCycle = hasValidWaveCycle;
                             state.WavePhaseCount = srcWaveState != null ? srcWaveState.Phases.Length : 0;
@@ -1139,86 +1160,90 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private BubbleWaveState GetOrCreateLeaderWaveState(uint bubbleId, uint producerNetId)
+        private BubbleWaveState GetOrCreateLeaderWaveState(ActiveBubble source)
         {
             // A new sample must never mix with fields from a previously
             // cached leader, even before the next prewarm cache sweep.
-            if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state) ||
-                state == null || state.ProducerNetId != producerNetId)
+            if (!_bubbleWaveStateByBubbleId.TryGetValue(source.BubbleId, out BubbleWaveState state) ||
+                state == null || state.ProducerNetId != source.LeaderNetId || state.ProducerEpoch != source.BubbleEpoch)
             {
-                state = new BubbleWaveState { ProducerNetId = producerNetId };
-                _bubbleWaveStateByBubbleId[bubbleId] = state;
+                state = new BubbleWaveState { ProducerNetId = source.LeaderNetId, ProducerEpoch = source.BubbleEpoch };
+                _bubbleWaveStateByBubbleId[source.BubbleId] = state;
             }
             return state;
         }
 
-        private void CacheLeaderWaveState(uint bubbleId, uint senderNetId, MsgType type, ArraySegment<byte> payload)
+        // Environment snapshots can arrive out of order. Make admission the same
+        // decision for the live relay, wind telemetry and a future prewarm view.
+        private bool TryCacheLeaderWaveState(ActiveBubble bubble, MsgType type, ArraySegment<byte> payload)
         {
-            if (payload.Array == null || payload.Count <= 0)
-                return;
-            try
+            if (payload.Array == null || payload.Count <= 0) return false;
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            INetMessage decoded = Protocol.ReadBody(type, reader);
+            long now = CurrentLogicMs();
+            if (decoded is EnvStateMsg env)
             {
-                var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                INetMessage decoded = Protocol.ReadBody(type, reader);
-                if (decoded is EnvStateMsg env)
+                if (!NpcBoatRouting.IsRecentCaptureTick(env.Tick, now, WaveCycleMaxAgeMs, CrestCaptureMaxLeadMs) ||
+                    !ValidWind(env.Wind) || !ValidWind(env.BaseWind) || !IsFinite(env.WindRot) ||
+                    !IsFinite(env.MoonPhase) || (env.HasWaves &&
+                        (!IsFinite(env.WavesRot) || !IsFinite(env.WavesInertia) || !IsFinite(env.WavesMagnitude))))
+                    return false;
+
+                BubbleWaveState state = GetOrCreateLeaderWaveState(bubble);
+                if (state.HasWind && env.Tick <= state.LastEnvironmentTick) return false;
+                state.HasWind = true;
+                state.LiveWind = env.Wind;
+                state.LastEnvironmentTick = env.Tick;
+                state.LastWindLogicMs = Math.Min(now, env.Tick);
+
+                // HasCrest=false is a current report that the renderer is absent;
+                // never combine the previous cycle with a newly captured wind.
+                state.HasCycle = env.HasCrest && env.CrestOceanTime > 0f;
+                if (state.HasCycle)
                 {
-                    if (!IsFinite(env.Wind) ||
-                        Math.Abs(env.Wind.x) > MaxTelemetryWindMps ||
-                        Math.Abs(env.Wind.y) > MaxTelemetryWindMps ||
-                        Math.Abs(env.Wind.z) > MaxTelemetryWindMps)
-                    {
-                        return;
-                    }
-
-                    BubbleWaveState state = GetOrCreateLeaderWaveState(bubbleId, senderNetId);
-                    state.HasWind = true;
-                    state.LiveWind = env.Wind;
-                    state.LastWindLogicMs = CurrentLogicMs();
-
-                    if (env.HasCrest &&
-                        IsFinite(env.CrestOceanTime) &&
-                        IsFinite(env.CrestDistanceToLand) &&
-                        IsFinite(env.CrestWindWavesWeight))
-                    {
-                        bool validTime = env.CrestOceanTime > 0f;
-                        state.HasCycle = validTime;
-                        state.Cycle = new WaveCycleDto
-                        {
-                            ServerTick = env.Tick > 0L ? env.Tick : CurrentLogicMs(),
-                            CurrentTime = validTime ? env.CrestOceanTime : -1f,
-                            DistanceToLand = env.CrestDistanceToLand,
-                            WindWeight = env.CrestWindWavesWeight,
-                            WindDir = env.Wind,
-                        };
-                    }
+                    state.Cycle.ServerTick = env.Tick;
+                    state.Cycle.CurrentTime = env.CrestOceanTime;
+                    state.Cycle.DistanceToLand = env.CrestDistanceToLand;
+                    state.Cycle.WindWeight = env.CrestWindWavesWeight;
+                    state.Cycle.WindDir = env.Wind;
                 }
-                else if (decoded is WavePhasesMsg wp && wp.Sets != null && wp.Sets.Length > 0)
-                {
-                    var flat = new List<float>();
-                    for (int s = 0; s < wp.Sets.Length && flat.Count < BubblePrewarmMsg.MaxPhases; s++)
-                    {
-                        float[] set = wp.Sets[s];
-                        if (set == null) continue;
-                        for (int k = 0; k < set.Length && flat.Count < BubblePrewarmMsg.MaxPhases; k++)
-                        {
-                            float v = set[k];
-                            if (!IsFinite(v))
-                                return;
-                            flat.Add(v);
-                        }
-                    }
-                    if (flat.Count == 0)
-                        return;
-
-                    BubbleWaveState state = GetOrCreateLeaderWaveState(bubbleId, senderNetId);
-                    state.Phases = flat.ToArray();
-                }
+                return true;
             }
-            catch
+
+            if (!(decoded is WavePhasesMsg wp) || wp.Sets == null) return false;
+            int total = 0;
+            bool complete = true;
+            foreach (var set in wp.Sets)
             {
-                // Ignore malformed optional wave prewarm frames so relay keeps flowing.
+                if (set == null || set.Length == 0) { complete = false; continue; }
+                foreach (float phase in set)
+                    if (!IsFinite(phase)) return false;
+                total += set.Length;
             }
+            // The legacy prewarm format loses set boundaries. A prefix of a
+            // larger or incomplete layout could match a different local layout.
+            // Keep the original, unflattened live stream available to followers.
+            BubbleWaveState phases = GetOrCreateLeaderWaveState(bubble);
+            if (!complete || total == 0 || total > BubblePrewarmMsg.MaxPhases)
+            {
+                phases.Phases = Array.Empty<float>();
+                return true;
+            }
+            float[] flat = new float[total];
+            int offset = 0;
+            foreach (var set in wp.Sets)
+            {
+                Array.Copy(set, 0, flat, offset, set.Length);
+                offset += set.Length;
+            }
+            phases.Phases = flat;
+            phases.LastPhasesLogicMs = now;
+            return true;
         }
+
+        private static bool ValidWind(Vector3 wind) => IsFinite(wind) &&
+            Math.Abs(wind.x) <= MaxTelemetryWindMps && Math.Abs(wind.y) <= MaxTelemetryWindMps &&
+            Math.Abs(wind.z) <= MaxTelemetryWindMps;
 
         private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
         {

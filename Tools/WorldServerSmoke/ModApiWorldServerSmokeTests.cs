@@ -1470,7 +1470,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             host.Tick(tMs);
             SendModWireMsg(host, 91u, new EnvStateMsg
             {
-                Tick = host.Database.ServerTick,
+                Tick = host.CurrentLogicMsExternal(),
                 Wind = new Vector3(7.5f, 0f, -4.25f),
                 BaseWind = new Vector3(7.5f, 0f, -4.25f),
                 WindRot = Quaternion.identity,
@@ -1534,7 +1534,7 @@ public sealed class SmokeServerPlugin : ISailwindServerPlugin, IServerModEndpoin
             // Spoofed/corrupt wind (> 250 m/s) must be rejected without overwriting valid bubble wind
             SendModWireMsg(host, 91u, new EnvStateMsg
             {
-                Tick = host.Database.ServerTick,
+                Tick = host.CurrentLogicMsExternal(),
                 Wind = new Vector3(1e9f, 0f, 1e9f),
                 BaseWind = new Vector3(1e9f, 0f, 1e9f),
                 WindRot = Quaternion.identity,

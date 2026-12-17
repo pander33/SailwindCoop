@@ -43,8 +43,8 @@ internal static partial class Program
             host.Clusterer.CurrentBubbles.Values.Any(b => b.LeaderNetId == eastNetId) &&
             host.Clusterer.CurrentBubbles.Values.Any(b => b.LeaderNetId == westNetId), "three separate active bubbles");
 
-        void Cycle(uint sid, float time) =>
-            SendModWireMsg(host, sid, new EnvStateMsg { Tick = 100, HasCrest = true, CrestOceanTime = time,
+        void Cycle(uint sid, float time, long? captured = null) =>
+            SendModWireMsg(host, sid, new EnvStateMsg { Tick = captured ?? host.CurrentLogicMsExternal(), HasCrest = true, CrestOceanTime = time,
                 HostTimeScale = 1f, CrestWindWavesWeight = 0.6f, WindRot = Quaternion.identity, WavesRot = Quaternion.identity });
 
         void Phases(uint sid, float value) =>
@@ -70,7 +70,9 @@ internal static partial class Program
         }
 
         BubblePrewarmMsg[] ToHome() => tx.Sent.Where(p => p.SessionId == 80u).Select(p => p.Msg).OfType<BubblePrewarmMsg>().ToArray();
+        long firstTick = host.CurrentLogicMsExternal();
         Waves(81u, 32f);
+        Cycle(81u, 20f, firstTick - 1L); // reordered behind the current frame
         Waves(82u, 64f);
 
         tx.Sent.Clear();
@@ -130,5 +132,35 @@ internal static partial class Program
         Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 96f &&
             p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f })),
             "prewarm resumes with both samples from the same current leader");
+
+        // No membership change: expiry must be advertised once, and a fresh sample
+        // must relight this existing receiver without waiting for another join.
+        tx.Sent.Clear();
+        host.Tick(tick += 7500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime < 0f &&
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f })),
+            "the legacy cycle expires independently of the slower phase stream");
+        tx.Sent.Clear();
+        host.Tick(tick += 500L);
+        Assert(ToHome().Length == 0, "expired samples do not re-send vessel manifests on every sweep");
+        tx.Sent.Clear();
+        Cycle(latest, 112f);
+        host.Tick(tick += 500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 112f &&
+            p.PhasesWindAndInertia.Length == 2), "fresh cycle reapplies to an existing prewarm view");
+        tx.Sent.Clear();
+        host.Tick(tick += 3100L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 112f &&
+            p.PhasesWindAndInertia.Length == 0), "phase lifetime cannot be extended by a newer ocean time");
+        tx.Sent.Clear();
+        Phases(latest, 0.71f);
+        host.Tick(tick += 500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() &&
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.71f, 0.8f })), "phase stream also recovers");
+        tx.Sent.Clear();
+        SendModWireMsg(host, latest, new WavePhasesMsg { Sets = new[] { new float[BubblePrewarmMsg.MaxPhases + 1] } });
+        host.Tick(tick += 500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.PhasesWindAndInertia.Length == 0),
+            "an oversized legacy phase layout cannot masquerade as an exact truncated match");
     }
 }

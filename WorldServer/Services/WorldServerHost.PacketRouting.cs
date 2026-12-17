@@ -488,7 +488,8 @@ namespace SailwindCoop.WorldServer
                             return;
                         if (type == MsgType.EnvState || type == MsgType.WavePhases)
                         {
-                            CacheLeaderWaveState(session.Routing.BubbleId, session.NetId, type, payload);
+                            if (session.Routing.BubbleEpoch != stateBubble.BubbleEpoch ||
+                                !TryCacheLeaderWaveState(stateBubble, type, payload)) return;
                         }
                         else if (type == MsgType.RefitState)
                         {
