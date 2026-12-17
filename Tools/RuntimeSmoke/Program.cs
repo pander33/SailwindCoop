@@ -1409,6 +1409,7 @@ internal static partial class Program
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("Sailwind 1.0.3 native settings swap keeps accessible pause controls on failure", VerifyNativeSettingsPageToggle);
+            Test("Sailwind 1.0.3 title Co-op builds from the Settings panel's native quit template", VerifyStableTitleMenuLayout);
             Test("Sailwind 1.0.3 shipyard reset is limited to the edited host anchor", VerifyStableAnchorShipyard);
             Test("Sailwind 1.0.3 unrelated anchors skip the stock shipyard log and keep physics", VerifyAnchorShipyardBranch);
             Test("Sailwind 1.0.3 Classic guest visual throw does not claim the host's mooring", VerifyStableGuestMooring);

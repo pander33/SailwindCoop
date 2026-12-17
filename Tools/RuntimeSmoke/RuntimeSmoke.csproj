@@ -65,6 +65,7 @@
     <Compile Include="..\..\Runtime\CoopLog.cs" Link="CoopLog.cs" />
     <Compile Include="..\..\Runtime\StartupText.cs" Link="StartupText.cs" />
     <Compile Include="..\..\Runtime\NativeSettingsPageToggle.cs" Link="NativeSettingsPageToggle.cs" />
+    <Compile Include="..\..\Runtime\NativeGameMenuLayout.cs" Link="NativeGameMenuLayout.cs" />
     <Compile Include="..\..\Sync\AnchorShipyardPolicy.cs" Link="AnchorShipyardPolicy.cs" />
     <Compile Include="..\..\Sync\AnchorShipyardBranch.cs" Link="AnchorShipyardBranch.cs" />
     <Compile Include="..\..\Sync\NativeGuestMooringThrow.cs" Link="NativeGuestMooringThrow.cs" />

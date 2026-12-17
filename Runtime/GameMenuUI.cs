@@ -616,12 +616,20 @@ namespace SailwindCoop.Runtime
             _confirmQuitUI = Field(menu, "confirmQuitUI");
             GameObject recovery = _recoveryUI;
             Transform settingsButton = Child(_startUI, "button settings");
-            Transform quitButton = Child(_settingsUI, "button quit");
-            if (settingsButton == null || quitButton == null || recovery == null ||
+            GameObject nativeQuit = Field(menu, "quitButtonInSettings");
+            Transform quitButton = NativeGameMenuLayout.FindSettingsQuitButton(
+                nativeQuit != null ? nativeQuit.transform : null,
+                path => Child(_settingsUI, path), row => IsNativeButtonTemplate(row, _settingsUI));
+            bool titleButtonValid = IsNativeButtonTemplate(settingsButton, _startUI);
+            if (!titleButtonValid || quitButton == null || recovery == null ||
                 Child(recovery, "button recover") == null || Child(recovery, "button back") == null ||
                 Child(recovery, "text") == null || Child(recovery, "bg (1)") == null)
             {
-                if (!_layoutWarned) Plugin.Logger.LogWarning("[GameMenu] The game's menu is not built as expected; host and join from the co-op window (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
+                string missing = !titleButtonValid ? "title Settings button" :
+                    quitButton == null ? "Settings Quit Game template" : "Recovery page template";
+                if (!_layoutWarned)
+                    Plugin.Logger.LogWarning("[GameMenu] The game's menu is not built as expected (" + missing +
+                        "); host and join from the co-op window (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
                 _layoutWarned = true;
                 return false;
             }
@@ -731,6 +739,10 @@ namespace SailwindCoop.Runtime
             => AccessTools.Field(typeof(StartMenu), name)?.GetValue(menu) as GameObject;
 
         private static Transform Child(GameObject parent, string name) => parent != null ? parent.transform.Find(name) : null;
+
+        private static bool IsNativeButtonTemplate(Transform row, GameObject panel)
+            => row != null && panel != null && row != panel.transform && row.IsChildOf(panel.transform) &&
+                row.GetComponentInChildren<StartMenuButton>(true) != null && row.GetComponentInChildren<TextMesh>(true) != null;
 
         private Row Copy(GameObject source, Transform parent, Action pressed)
         {

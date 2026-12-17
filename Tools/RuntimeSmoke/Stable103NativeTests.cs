@@ -7,6 +7,7 @@ using C = HarmonyLib.CodeInstruction;
 using R = System.Reflection.Emit;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
+using SailwindCoop.Runtime;
 using SailwindCoop.Sync;
 
 internal static partial class Program
@@ -24,6 +25,63 @@ internal static partial class Program
             foreach (var nested in Stable103Types(type.NestedTypes))
                 yield return nested;
         }
+    }
+
+    private static void VerifyStableTitleMenuLayout()
+    {
+        var native = new object();
+        var legacy = new object();
+        var nested = new object();
+        var fromWrongPanel = new object();
+        var paths = new Dictionary<string, object>
+        {
+            ["_panel mid/button quit"] = nested,
+            ["_panel right/button quit"] = fromWrongPanel
+        };
+        var inspected = new List<string>();
+        object Select(object field)
+            => NativeGameMenuLayout.FindSettingsQuitButton(field, path =>
+            {
+                inspected.Add(path);
+                return paths.TryGetValue(path, out var button) ? button : null;
+            }, button => button != null && !ReferenceEquals(button, fromWrongPanel));
+
+        Assert(ReferenceEquals(Select(native), native) && inspected.Count == 0,
+            "a valid serialized native row wins without guessing scene hierarchy");
+        Assert(ReferenceEquals(Select(fromWrongPanel), nested) &&
+            inspected.SequenceEqual(new[] { "button quit", "_panel mid/button quit" }),
+            "missing or foreign native fields fall back to the exact 1.0.3 middle panel");
+        paths["button quit"] = legacy;
+        inspected.Clear();
+        Assert(ReferenceEquals(Select(null), legacy) && inspected.SequenceEqual(new[] { "button quit" }),
+            "legacy direct rows still bind without selecting the newer panel");
+        paths.Remove("button quit");
+        paths.Remove("_panel mid/button quit");
+        inspected.Clear();
+        Assert(Select(null) == null && !inspected.Contains("_panel right/button quit"),
+            "unknown menu trees keep the F8 fallback rather than borrowing a different control");
+
+        using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
+        var nativeShow = game.MainModule.GetType("StartMenu").Methods.Single(m =>
+            m.Name == "EnableSettingsMenu" && m.Parameters.Count == 1);
+        Assert(nativeShow.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldfld && i.Operand is FieldReference field &&
+            field.Name == "quitButtonInSettings" && field.FieldType.FullName == "UnityEngine.GameObject"),
+            "the installed StartMenu drives the exact serialized native quit row");
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var menu = plugin.MainModule.Types.Single(t => t.Name == "GameMenuUI");
+        MethodDefinition Find(string name) => menu.Methods.Single(m => m.Name == name);
+        var build = Find("Build");
+        Assert(build.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && Equals(i.Operand, "quitButtonInSettings")) &&
+            CallsStable103(build, "FindSettingsQuitButton") && CallsStable103(build, "PlaceTitleEntry") &&
+            CallsStable103(build, "BuildPausePage") && CallsStable103(build, "BuildPage") &&
+            build.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldftn && i.Operand is MethodReference c && c.Name == "OpenTitle"),
+            "entry binding uses the verified row and attaches the actual title button to OpenTitle");
+        var copy = Find("Copy").Body.Instructions.ToList();
+        int swap = copy.FindIndex(i => i.Operand is MethodReference c && c.Name == "Swap");
+        int parent = copy.FindIndex(i => i.Operand is MethodReference c && c.Name == "SetParent");
+        Assert(swap >= 0 && swap < parent && CallsStable103(Find("Swap"), "DestroyImmediate") &&
+            CallsStable103(Find("Swap"), "AddComponent") && CallsStable103(Find("OpenTitle"), "ShowPage"),
+            "the stock button script is replaced before the safe native title control becomes active");
     }
 
     private static void VerifyStableAnchorShipyard()
