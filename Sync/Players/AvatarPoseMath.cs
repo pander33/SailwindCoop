@@ -44,6 +44,13 @@ namespace SailwindCoop.Sync
                 => new BoneEuler(a.Pitch * s, a.Yaw * s, a.Roll * s);
         }
 
+        // Finite blend-out even when the ordinary hand target cannot be reached.
+        public static float HeldOverlayReturnWeight(float elapsed)
+        {
+            float t = Clamp01(elapsed / 0.18f);
+            return 1f - t * t * (3f - 2f * t);
+        }
+
         public struct Vec3
         {
             public float X, Y, Z;

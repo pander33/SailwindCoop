@@ -558,6 +558,12 @@ namespace SailwindCoop.Sync
             return a.Playback.TryPeekTick(_net.Clock.LocalTimeMs, out renderTick);
         }
 
+        private static void ObserveRemoteHeldProp(RemoteAvatar avatar, ShipItem held)
+        {
+            if (avatar.ActionOverlays.ObserveHeldItem(held != null ? held.GetInstanceID() : 0))
+                avatar.Rig?.CancelHeldItemShift();
+        }
+
         public void PlayRemoteActionSound(PlayerSoundMsg msg)
         {
             if (msg == null || !_remotes.TryGetValue(msg.ActorNetId, out var a) || a.Go == null) return;
@@ -568,6 +574,7 @@ namespace SailwindCoop.Sync
                 : 0f;
             a.ActionAudio.SetOcclusion(occ);
             a.ActionAudio.Play(headOrRoot, msg.Kind, msg.Flags, msg.Param, msg.ActorNetId);
+            ObserveRemoteHeldProp(a, ItemSync.Instance?.HeldItemOf(a.NetId));
             a.ActionOverlays.Notify((byte)msg.Kind, msg.Flags, msg.Param, Time.unscaledTime);
             if (msg.Kind == PlayerSoundKind.PipeInhale)
                 a.BodyEffects.SetPipeInhale((msg.Flags & 1) != 0);
@@ -1072,6 +1079,7 @@ namespace SailwindCoop.Sync
                 CoopSettingsLogic.ClampVoiceWavesMode(Plugin.Cfg.VoiceVisualMode.Value));
 
             ShipItem heldRemote = ItemSync.Instance?.HeldItemOf(a.NetId);
+            ObserveRemoteHeldProp(a, heldRemote);
             if (a.NpcLoco != null)
             {
                 bool pureSitNpc = !lying && a.Sitting && a.LeanMode == SitGeometry.LeanMode.None;

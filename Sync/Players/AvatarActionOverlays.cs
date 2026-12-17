@@ -66,6 +66,27 @@ namespace SailwindCoop.Sync
         private int _climbStepParity;
         private int _sweepParity;
 
+        private int _heldItemId;
+        // Actions are delivered on a separate stream from held-item state. Once a known
+        // prop leaves the hand, its timed action must not animate its replacement.
+        public bool ObserveHeldItem(int itemId)
+        {
+            if (_heldItemId == itemId) return false;
+            bool lostKnownProp = _heldItemId != 0;
+            _heldItemId = itemId;
+            if (!lostKnownProp) return false;
+            _eating = _pipeInhaling = _rodReeling = _playingInstrument = false;
+            switch (_oneShotKind)
+            {
+                case KindDrink: case KindPour: case KindPipeExhale: case KindLightSpark:
+                case KindAxeSwing: case KindHammerTap: case KindKnifeCut: case KindBroomSweep:
+                case KindOakumCaulk: case KindOarRow: case KindRodCast: case KindPlayInstrument:
+                    _oneShotKind = KindNone;
+                    break;
+            }
+            return true;
+        }
+
         private bool _eating;
         private float _eatUntil;
         private float _eatPhaseOffset;
@@ -116,6 +137,7 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            _heldItemId = 0;
             _oneShotKind = KindNone;
             _oneShotStart = -999f;
             _oneShotDuration = 0f;

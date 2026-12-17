@@ -857,6 +857,7 @@ namespace SailwindCoop.Sync
             public AvatarPoseMath.BoneEuler EffectiveWrist;
             public bool AppliedOverlayOverride;
             public bool ReturningFromOverlayOverride;
+            public float OverlayReturnSeconds;
             public Vector3 LastSolvedTargetWorld;
 
             public Vector3 Smoothed;
@@ -929,12 +930,23 @@ namespace SailwindCoop.Sync
                 return false;
             Vector3 baseWorld = _root.TransformPoint(_right.Target);
             worldShift = (_right.LastSolvedTargetWorld - baseWorld) * Mathf.SmoothStep(0f, 1f, _right.Weight);
+            // The analytic wrist is clamped to arm reach but a native carry target can
+            // lie beyond it. Their distance is not a valid end condition by itself.
+            if (_right.ReturningFromOverlayOverride)
+                worldShift *= AvatarPoseMath.HeldOverlayReturnWeight(_right.OverlayReturnSeconds);
             if (worldShift.sqrMagnitude <= 1e-6f)
             {
                 _right.ReturningFromOverlayOverride = false;
                 return false;
             }
             return true;
+        }
+
+        public void CancelHeldItemShift()
+        {
+            _right.AppliedOverlayOverride = false;
+            _right.ReturningFromOverlayOverride = false;
+            _right.OverlayOverridesActive = false;
         }
 
         private AvatarArmIk(Transform root, Transform model)
@@ -1237,11 +1249,14 @@ namespace SailwindCoop.Sync
             else if (wasOverlayOverride && arm.Active && !arm.TargetRelative)
             {
                 arm.ReturningFromOverlayOverride = true;
+                arm.OverlayReturnSeconds = 0f;
             }
             else if (!arm.Active || arm.TargetRelative)
             {
                 arm.ReturningFromOverlayOverride = false;
             }
+
+            if (arm.ReturningFromOverlayOverride && advanceFilter) arm.OverlayReturnSeconds += dt;
 
             float goalWeight = arm.HasOverlay ? 1f : (wantActive ? arm.TargetWeight : 0f);
             if (advanceFilter)

@@ -1,4 +1,6 @@
 using System;
+using System.Linq;
+using Mono.Cecil;
 using SailwindCoop.Sync;
 
 namespace SailwindCoop.RuntimeSmoke
@@ -283,6 +285,49 @@ namespace SailwindCoop.RuntimeSmoke
                 var highPole = AvatarPoseMath.ComputeAdaptiveArmPole(1f, 0.1f, 0.9f, 0.2f);
                 assert(highPole.Z > lowPole.Z + 0.4f && highPole.Y > lowPole.Y + 0.4f,
                     "adaptive arm pole did not shift forward/upward for overhead target");
+            });
+
+            test("Local and remote quadrants solve two hands against the item without moving its root", () =>
+            {
+                using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+                {
+                    var effects = plugin.MainModule.GetType("SailwindCoop.Sync.AvatarBodyEffects");
+                    var late = effects.Methods.Single(m => m.Name == "LateTickHeldItems");
+                    var grips = effects.Methods.Single(m => m.Name == "ApplyQuadrantGrips");
+                    var calls = grips.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+                    assert(late.Body.Instructions.Count(i => i.Operand is MethodReference m && m.Name == grips.Name) == 2,
+                        "the local and remote quadrant paths must share the same held-root grip solver");
+                    assert(calls.Count(m => m.Name == "SetTarget") == 2 &&
+                           calls.Any(m => m.Name == "get_position") && calls.Any(m => m.Name == "get_rotation") &&
+                           !calls.Any(m => m.Name.StartsWith("set_") || m.Name == "SaveEyePose"),
+                        "the quadrant grip solver must read the prop and write only the two IK targets");
+                    assert(late.Body.Instructions.Count(i => i.Operand is MethodReference m && m.Name == "SaveEyePose") == 1,
+                        "only the raised spyglass should install an eye-level prop override");
+                }
+            });
+
+            test("Held prop action ends on drop or replacement, not on ordinary avatar gestures", () =>
+            {
+                var ov = new AvatarActionOverlays();
+                ov.ObserveHeldItem(71);
+                ov.Notify(AvatarActionOverlays.KindEatLoop, 1, 0, 0f);
+                assert(!ov.ObserveHeldItem(71) && ov.Evaluate(.2f, 0f, 0f, false, false, out var eat)
+                    && eat.Kind == AvatarActionOverlays.KindEatLoop, "same prop lost its action");
+                assert(ov.ObserveHeldItem(72) && !ov.Evaluate(.21f, 0f, 0f, false, false, out _),
+                    "old food action moved the replacement prop");
+                ov.Notify(AvatarActionOverlays.KindDrink, 0, 0, 1f);
+                assert(ov.ObserveHeldItem(0) && !ov.Evaluate(1.1f, 0f, 0f, false, false, out _),
+                    "dropped prop kept its drink pose");
+                ov.Notify(AvatarActionOverlays.KindRiggingClimb, 0, 0, 2f);
+                ov.ObserveHeldItem(73);
+                ov.ObserveHeldItem(0);
+                assert(ov.Evaluate(2.3f, 0f, 0f, false, false, out var climb) && climb.HasClimbLegs,
+                    "changing prop cancelled an independent climbing gesture");
+                assert(AvatarPoseMath.HeldOverlayReturnWeight(0f) == 1f &&
+                       Math.Abs(AvatarPoseMath.HeldOverlayReturnWeight(.09f) - .5f) < .001f &&
+                       AvatarPoseMath.HeldOverlayReturnWeight(.18f) == 0f &&
+                       AvatarPoseMath.HeldOverlayReturnWeight(10f) == 0f,
+                    "an unreachable base grip retained a displacement after the return window");
             });
 
             test("AvatarActionOverlays drives one-shots, sustained eating/pipe/reel loops, and alternating rigging climb steps", () =>

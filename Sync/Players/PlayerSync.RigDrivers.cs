@@ -400,6 +400,12 @@ namespace SailwindCoop.Sync
             public bool ShowOfferCoin;
             public RemoteRotaryAnchor RotaryAnchor;
             internal RemoteAvatar OwnerAvatar;
+            public void CancelHeldItemShift()
+            {
+                _lastOverrideOverlayKind = 0;
+                Ik?.CancelHeldItemShift();
+            }
+
             private byte _lastOverrideOverlayKind;
             private uint _lastCrewStrikeSeq;
             private float _lastBroomSweepStart = -999f;
@@ -472,13 +478,11 @@ namespace SailwindCoop.Sync
                 if (BodyEffects != null)
                     eyeOverride = BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, inLiePose, EmoteActive);
 
-                byte overlayKind = 0;
                 if (Ik != null && Loco != null && !inLiePose && !EmoteActive && !eyeOverride)
                 {
                     AvatarActionOverlays.OverlayPose ov = Loco.ActiveOverlay;
                     if (ov.Active)
                     {
-                        overlayKind = ov.Kind;
                         bool bothHandsBusy = Ik.RightActive && Ik.LeftActive;
                         bool allowHeldMove = ov.OverridesHeldItem && !Ik.LeftActive &&
                                              AvatarBodyEffects.CanShiftRemoteHeldItem(NetId, ov.Kind);
@@ -501,10 +505,9 @@ namespace SailwindCoop.Sync
                         if (RotaryAnchor.AnchorLeft) Ik.UpdateLockstepTarget(false, rotLeftLocal);
                     }
                     Ik.Solve();
-                    if (BodyEffects != null && !eyeOverride && Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift))
+                    if (BodyEffects != null && !eyeOverride && _lastOverrideOverlayKind != 0 && Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift))
                     {
-                        byte shiftKind = overlayKind != 0 ? overlayKind : _lastOverrideOverlayKind;
-                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, shiftKind);
+                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, _lastOverrideOverlayKind);
                     }
                     else
                     {

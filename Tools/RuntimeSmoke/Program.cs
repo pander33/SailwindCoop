@@ -194,6 +194,12 @@ internal static partial class Program
             Console.WriteLine("Runtime native settings: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--avatar-animation-only"))
+        {
+            SailwindCoop.RuntimeSmoke.AvatarAnimationTests.Run(Test, Assert);
+            Console.WriteLine("Avatar animations: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--native-title-menu-only"))
         {
             RunNativeTitleMenuTests();

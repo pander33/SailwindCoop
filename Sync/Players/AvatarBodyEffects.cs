@@ -11,14 +11,12 @@ namespace SailwindCoop.Sync
     /// <summary>
     /// Visual 3D body effects on a remote player avatar: pipe exhale smoke, pipe bowl ember glow
     /// while inhaling, water exit drips for a few seconds after leaving water, cold breath vapor,
-    /// remote oar splash wakes, and eye-level spyglass/quadrant positioning.
+    /// remote oar splash wakes, eye-level spyglass positioning and quadrant grips.
     /// </summary>
     internal sealed class AvatarBodyEffects
     {
         private static readonly FieldInfo PipeSmokeField = AccessTools.Field(typeof(ShipItemPipe), "smokeParticles");
-        private static readonly FieldInfo QuadInspectField = AccessTools.Field(typeof(ShipItemQuadrant), "inspecting");
         private static readonly FieldInfo SpyZoomField = AccessTools.Field(typeof(ShipItemSpyglass), "currentZoom");
-        private static readonly AccessTools.FieldRef<ShipItemQuadrant, bool> QuadInspectRef = InitFieldRef<ShipItemQuadrant, bool>("inspecting");
         private static readonly AccessTools.FieldRef<ShipItemSpyglass, float> SpyZoomRef = InitFieldRef<ShipItemSpyglass, float>("currentZoom");
 
         private static AccessTools.FieldRef<T, TField> InitFieldRef<T, TField>(string name)
@@ -244,12 +242,7 @@ namespace SailwindCoop.Sync
                 }
                 if (localHeld is ShipItemQuadrant localQuad)
                 {
-                    Quaternion qRot = localQuad.transform.rotation;
-                    Vector3 qPos = localQuad.transform.position;
-                    Vector3 rightWorld = qPos + qRot * new Vector3(0.04f, -0.03f, -0.02f);
-                    Vector3 leftWorld = qPos + qRot * new Vector3(-0.05f, -0.02f, 0.02f);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+                    ApplyQuadrantGrips(localQuad, avatarRoot, ik);
                     return true;
                 }
                 return false;
@@ -311,26 +304,10 @@ namespace SailwindCoop.Sync
             }
             else if (held is ShipItemQuadrant quad)
             {
-                bool inspecting = false;
-                try
-                {
-                    if (QuadInspectRef != null) inspecting = QuadInspectRef(quad);
-                    else if (QuadInspectField != null) inspecting = (bool)QuadInspectField.GetValue(quad);
-                }
-                catch { }
-                SaveEyePose(quad, netId);
-                Vector3 quadOffset = inspecting ? new Vector3(0.015f, -0.11f, 0.28f) : new Vector3(0.042f, -0.032f, 0.22f);
-                Vector3 quadPos = eyePos + faceRot * quadOffset;
-                quad.transform.position = quadPos;
-                quad.transform.rotation = faceRot;
+                // In vanilla, inspection turns the moving assembly, not the held root.
+                // Keep the replicated root pose and solve both hands against the prop.
                 try { quad.ExtraLateUpdate(); } catch { }
-                if (ik != null)
-                {
-                    Vector3 rightWorld = quadPos + faceRot * new Vector3(0.04f, -0.03f, -0.02f);
-                    Vector3 leftWorld = quadPos + faceRot * new Vector3(-0.05f, -0.02f, 0.02f);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
-                }
+                if (ik != null) ApplyQuadrantGrips(quad, avatarRoot, ik);
                 return true;
             }
 
@@ -349,6 +326,16 @@ namespace SailwindCoop.Sync
             if (held == null) return;
             SaveEyePose(held, netId);
             held.transform.position += worldShift;
+        }
+
+        private static void ApplyQuadrantGrips(ShipItemQuadrant quad, Transform avatarRoot, AvatarArmIk ik)
+        {
+            Vector3 p = quad.transform.position;
+            Quaternion r = quad.transform.rotation;
+            Vector3 right = p + r * new Vector3(0.04f, -0.03f, -0.02f);
+            Vector3 left = p + r * new Vector3(-0.05f, -0.02f, 0.02f);
+            ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(right), relative: false, smooth: false);
+            ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(left), relative: false, smooth: false);
         }
 
         private void SaveEyePose(ShipItem item, uint netId)
