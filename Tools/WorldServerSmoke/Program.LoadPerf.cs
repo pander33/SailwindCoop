@@ -322,7 +322,7 @@ internal static partial class Program
         return total;
     }
 
-    private static int RunLoadPerf(bool vpsProfile = false)
+    private static int RunLoadPerf(bool vpsProfile = false, bool acceptanceProfile = false)
     {
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
         string affinityNote = "default";
@@ -347,13 +347,23 @@ internal static partial class Program
         GCMemoryInfo gcInfo = GC.GetGCMemoryInfo();
         double availMiB = gcInfo.TotalAvailableMemoryBytes / 1048576.0;
         Console.WriteLine("Synthetic load benchmark (no Unity, no game, no sockets): .NET " + Environment.Version
-            + ", profile=" + (vpsProfile ? "vps(2vCPU/1152MiB/200Mbps)" : "default")
+            + ", profile=" + (vpsProfile ? "vps(2vCPU/1152MiB/200Mbps)" : acceptanceProfile ? "acceptance-v1" : "default")
             + ", logical processors=" + Environment.ProcessorCount
             + ", affinity=" + affinityNote
             + ", gcAvail=" + availMiB.ToString("F0", CultureInfo.InvariantCulture) + "MiB"
             + ", server GC=" + (System.Runtime.GCSettings.IsServerGC ? "on" : "off")
             + ", every scenario uses a real WorldServerHost + synthetic WorldDatabase");
-        var scenarios = vpsProfile
+        // Fixed world/item topology for attributable fanout comparisons. Do not
+        // change acceptance-v1; benchmark any new profile under another name.
+        var scenarios = acceptanceProfile
+            ? new[]
+            {
+                (Players: 2, Items: 1500, Bubbles: 1),
+                (Players: 8, Items: 1500, Bubbles: 1),
+                (Players: 16, Items: 1500, Bubbles: 1),
+                (Players: 32, Items: 1500, Bubbles: 1),
+            }
+            : vpsProfile
             ? new[]
             {
                 (Players: 8, Items: 1500, Bubbles: 1),
@@ -380,6 +390,8 @@ internal static partial class Program
                 // Warm up JIT/tiered compilation before scenario 1 so small scenarios are not skewed.
                 RunLoadPerfScenario(tempRoot.FullName, 8, 500, 1, vpsProfile: true, quiet: true);
             }
+            if (acceptanceProfile)
+                RunLoadPerfScenario(tempRoot.FullName, 2, 500, 1, quiet: true);
             foreach (var scenario in scenarios)
             {
                 RunLoadPerfScenario(tempRoot.FullName, scenario.Players, scenario.Items, scenario.Bubbles, vpsProfile, quiet: false);
@@ -435,12 +447,16 @@ internal static partial class Program
 
         var sids = new uint[players];
         var netIds = new uint[players];
+        var headlessJoinMs = new double[players];
         for (int i = 0; i < players; i++)
         {
             uint sid = 100u + (uint)i;
             sids[i] = sid;
+            long joined = Stopwatch.GetTimestamp();
             netIds[i] = AuthenticateLoadClient(host, transport, sid, ids[i], "player-" + i);
+            headlessJoinMs[i] = Stopwatch.GetElapsedTime(joined).TotalMilliseconds;
         }
+        Array.Sort(headlessJoinMs);
 
         byte[][] playerPayloads = new byte[players][];
         for (int i = 0; i < players; i++)
@@ -661,6 +677,7 @@ internal static partial class Program
         Array.Sort(combinedSorted);
         double combinedP50 = combinedSorted[(tickSamples - 1) / 2];
         double combinedP95 = LoadPerfPercentile(combinedSorted, .95);
+        double combinedP99 = LoadPerfPercentile(combinedSorted, .99);
         double combinedMax = combinedSorted[tickSamples - 1];
         double combinedBytesPerTick = transport.Bytes / (double)tickSamples;
         double combinedSendsPerTick = transport.Sends / (double)tickSamples;
@@ -743,10 +760,14 @@ internal static partial class Program
             + " speakers=" + speakerIndices.Count
             + " p50=" + combinedP50.ToString("F3", CultureInfo.InvariantCulture)
             + "ms p95=" + combinedP95.ToString("F3", CultureInfo.InvariantCulture)
+            + "ms p99=" + combinedP99.ToString("F3", CultureInfo.InvariantCulture)
             + "ms max=" + combinedMax.ToString("F3", CultureInfo.InvariantCulture)
             + "ms cpu1Core=" + combinedCpuPct1Core.ToString("F1", CultureInfo.InvariantCulture)
             + "% payload=" + combinedEgressMbps.ToString("F2", CultureInfo.InvariantCulture)
             + "Mbps wire=" + combinedWireMbps.ToString("F2", CultureInfo.InvariantCulture) + "Mbps");
+        Console.WriteLine("  join synthetic=" + players + " p50=" + LoadPerfPercentile(headlessJoinMs, .50).ToString("F3", CultureInfo.InvariantCulture)
+            + "ms p95=" + LoadPerfPercentile(headlessJoinMs, .95).ToString("F3", CultureInfo.InvariantCulture)
+            + "ms (auth, baseline and legacy ack; no Unity or network transport)");
         Console.WriteLine("  playerState ops=" + (playerSamples * playerOps) + " p50=" + psP50us.ToString("F2", CultureInfo.InvariantCulture)
             + "us p95=" + psP95us.ToString("F2", CultureInfo.InvariantCulture)
             + "us B/msg=" + psAlloc.ToString("F0", CultureInfo.InvariantCulture)

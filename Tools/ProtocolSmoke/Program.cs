@@ -250,6 +250,7 @@ namespace ProtocolSmoke
             if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
+            BaselineWireGoldens.Run(failures);
             TestHorizonVisualWire(failures);
             TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
