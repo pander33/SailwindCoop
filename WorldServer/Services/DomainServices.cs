@@ -79,6 +79,12 @@ namespace SailwindCoop.WorldServer
                 if (!_host.Handovers.TryGetActive(hSnap.BoatIndex, out var pending)) return;
                 if (!_host.ApplyHandoverSnapshotToDbExternal(hSnap, session.NetId, commit: false))
                 {
+                    if (pending.ScopedContinuingSource.HasValue)
+                    {
+                        pending.Stage = HandoverStage.FreezeSent;
+                        pending.OfferedSnapshot = null;
+                        return;
+                    }
                     pending.Stage = HandoverStage.FailedOver;
                     fwd = pending.OfferedSnapshot = HandoverCoordinator.SynthesizeFromDatabase(pending, _host.Database);
                 }

@@ -106,6 +106,24 @@ namespace SailwindCoop.WorldServer
 
         private void ForgetScopedLease(ushort boat) => _scopedLeases.Remove(boat);
 
+        private bool TryGetScopedFinalSource(ScopedLease witness, VesselRecord vessel, out WorldClientSession holder)
+        {
+            holder = null;
+            return vessel != null && !vessel.IsStored && vessel.VesselId == witness.Vessel &&
+                vessel.BoatIndex == witness.Boat && vessel.Generation == witness.Generation &&
+                _sessionsById.TryGetValue(witness.Holder.Session, out holder) &&
+                holder.Stage == PeerJoinStage.Playing && holder.ScopedGrantSent && holder.ScopedJoin.Equals(witness.Holder);
+        }
+
+        private void BeginScopedVesselHandover(VesselRecord vessel, ActiveBubble bubble, long nowMs, uint oldLeader,
+            ScopedLease? continuingSource)
+        {
+            var freeze = Handovers.BeginScopedHandover(vessel.BoatIndex, vessel.VesselId, bubble.BubbleId,
+                bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource);
+            if (oldLeader != 0u && _sessionsByNetId.TryGetValue(oldLeader, out var previousHolder))
+                _transport.SendToPeer(previousHolder.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, freeze);
+        }
+
         private void AddScopedPendingTransition(ClusterStepResult step, ActiveBubble bubble)
         {
             if (step.Transitions.Exists(t => t.BubbleId == bubble.BubbleId)) return;
@@ -197,9 +215,13 @@ namespace SailwindCoop.WorldServer
                 (pending.Stage == HandoverStage.SnapshotForwarded &&
                  !ApplyHandoverSnapshotToDb(pending.OfferedSnapshot, pending.OldLeaderNetId, commit: true)))
             {
-                // Fence this confirm; prepare a new canonical lease generation.
-                Handovers.BeginHandover(vessel.BoatIndex, vessel.VesselId, ready.Bubble, ready.Epoch,
-                    0u, s.NetId, CurrentLogicMs());
+                // Fence this confirm; a still-live exact source must supply a
+                // new Final, not be snapped back to the last durable pose.
+                ScopedLease? source = pending.ScopedContinuingSource;
+                if (source.HasValue && TryGetScopedFinalSource(source.Value, vessel, out var holder))
+                    BeginScopedVesselHandover(vessel, bubble, CurrentLogicMs(), holder.NetId, source);
+                else
+                    BeginScopedVesselHandover(vessel, bubble, CurrentLogicMs(), 0u, null);
                 return;
             }
 
@@ -216,6 +238,14 @@ namespace SailwindCoop.WorldServer
         private void PollScopedHandovers(long nowMs)
         {
             var next = Handovers.PollScopedTimeouts(nowMs, Config.HandoverTimeoutMs, Database, out var expired);
+            foreach (var held in Handovers.TakeScopedFreshFinalRetries(nowMs, Config.HandoverTimeoutMs))
+                if (_sessionsByNetId.TryGetValue(held.OldLeaderNetId, out var holder))
+                {
+                    _transport.SendToPeer(holder.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                        HandoverCoordinator.FreezeMessage(held));
+                    EmitLog("Awaiting the continuing simulator's final sample for boat #" + held.BoatIndex +
+                        "; keeping the hull fenced rather than using its old saved pose.");
+                }
             foreach (var old in expired)
                 if (_sessionsByNetId.TryGetValue(old.NewLeaderNetId, out var candidate))
                 {

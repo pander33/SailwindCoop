@@ -436,11 +436,19 @@ namespace SailwindCoop.WorldServer
         public ClusterStepResult StepClustering(long nowMs, bool forceRun = false)
         {
             var prevLeaders = new Dictionary<ushort, uint>();
+            var prevScoped = RequiresScopedAuthorityV1 ? new Dictionary<ushort, ScopedLease>() : null;
             var prevBubblesByNetId = new Dictionary<uint, uint>(_sessionsByNetId.Count);
             foreach (var bubble in Clusterer.CurrentBubbles.Values)
             {
                 for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
-                    prevLeaders[bubble.SimulatedBoatIndices[i]] = bubble.LeaderNetId;
+                {
+                    ushort boat = bubble.SimulatedBoatIndices[i];
+                    prevLeaders[boat] = bubble.LeaderNetId;
+                    if (prevScoped != null && _scopedLeases.TryGetValue(boat, out var lease) &&
+                        Database.TryGetVesselByBoatIndex(boat, out var priorVessel) &&
+                        ScopedLeaseStillOwns(priorVessel, bubble))
+                        prevScoped[boat] = lease;
+                }
             }
             foreach (var kv in _sessionsByNetId)
                 prevBubblesByNetId[kv.Key] = kv.Value.Routing.BubbleId;
@@ -583,9 +591,13 @@ namespace SailwindCoop.WorldServer
                     }
 
                     prevLeaders.TryGetValue(boatIdx, out uint oldLeader);
-                    bool replacingHandover = Handovers.TryGetActive(boatIdx, out var ongoing) &&
+                    Handovers.TryGetActive(boatIdx, out var ongoing);
+                    ScopedLease? retained = ongoing?.ScopedContinuingSource;
+                    WorldClientSession retainedHolder = null;
+                    bool stillRetained = retained.HasValue && TryGetScopedFinalSource(retained.Value, vr, out retainedHolder);
+                    bool replacingHandover = ongoing != null &&
                         (ongoing.NewLeaderNetId != bubble.LeaderNetId || ongoing.NewBubbleId != bubble.BubbleId ||
-                         ongoing.NewEpoch != bubble.BubbleEpoch);
+                         ongoing.NewEpoch != bubble.BubbleEpoch || retained.HasValue && !stillRetained);
                     bool missingScopedLease = RequiresScopedAuthorityV1 && ongoing == null &&
                         vr != null && !ScopedLeaseStillOwns(vr, bubble);
                     if (RequiresScopedAuthorityV1 && bubble.LeaderNetId == 0u)
@@ -599,12 +611,22 @@ namespace SailwindCoop.WorldServer
                     {
                         if (RequiresScopedAuthorityV1)
                         {
-                            if (!_scopedLeases.ContainsKey(boatIdx) || oldLeader == bubble.LeaderNetId)
-                                oldLeader = 0u;
+                            if (vr == null) continue;
+                            ScopedLease? continuingSource = stillRetained ? retained : null;
+                            uint sourceNetId = stillRetained ? retainedHolder.NetId : 0u;
+                            if (!stillRetained && prevScoped.TryGetValue(boatIdx, out var previous) &&
+                                TryGetScopedFinalSource(previous, vr, out var previousHolder))
+                            {
+                                sourceNetId = previousHolder.NetId;
+                                if (sourceNetId == bubble.LeaderNetId) continuingSource = previous;
+                            }
+
                             ForgetScopedLease(boatIdx);
                             // A refit can change generation without changing
                             // topology. Still publish the pending fence first.
                             AddScopedPendingTransition(step, bubble);
+                            BeginScopedVesselHandover(vr, bubble, nowMs, sourceNetId, continuingSource);
+                            continue;
                         }
                         VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
                             boatIdx,

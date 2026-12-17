@@ -228,7 +228,7 @@ internal static partial class Program
 
         BubbleCheckpointMsg Sample(ScopedLease scope, int x) => new BubbleCheckpointMsg
         {
-            BubbleId = scope.Bubble, BubbleEpoch = scope.Epoch, Tick = 10000 + x,
+            BubbleId = scope.Bubble, BubbleEpoch = scope.Epoch, Tick = Math.Max(10000L, scope.SampleTick) + x,
             Vessels = new[] { new VesselCheckpointDto
             {
                 VesselId = ship.VesselId, BoatIndex = ship.BoatIndex, Generation = ship.Generation,
@@ -248,15 +248,51 @@ internal static partial class Program
         Assert(ship.RealPos.x == 22, "delayed pose cannot write while the vessel is preparing");
 
         host.OnPeerDisconnected(51, "follower cancelled");
-        host.Tick(150);
-        var reoffer = ScopedSent(wire, 50, ScopedAuthorityOp.LeasePrepare).Last();
+        var selfFreeze = wire.Sent.Where(p => p.SessionId == 50).Select(p => p.Msg)
+            .OfType<VesselHandoverFreezeMsg>().Last();
+        Assert(selfFreeze.NewLeaderNetId == s.NetId && selfFreeze.NewEpoch != lease.Epoch &&
+            selfFreeze.BoatIndices.Contains(ship.BoatIndex), "same holder must Final its running vessel on roster turnover");
+        int freezeIndex = wire.Sent.FindIndex(p => p.SessionId == 50 && ReferenceEquals(p.Msg, selfFreeze));
+        int assignmentIndex = wire.Sent.FindIndex(p => p.SessionId == 50 && p.Msg is BubbleAssignMsg a && a.BubbleEpoch == selfFreeze.NewEpoch);
+        Assert(freezeIndex >= 0 && freezeIndex < assignmentIndex,
+            "freeze precedes the replacement assignment on the same interactive lane");
+        Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var beforeFinal) &&
+            beforeFinal.HandoverId == selfFreeze.HandoverId && beforeFinal.ScopedContinuingSource.HasValue,
+            "a live-body source stays exact across join and leave before Final");
+        BubbleControlEnvelopeMsg[] CurrentPrepares() => ScopedSent(wire, 50, ScopedAuthorityOp.LeasePrepare)
+            .Where(e => ScopedAuthorityWire.TryLease(e, out var l) &&
+                l.Boat == lease.Boat && l.Transfer == selfFreeze.HandoverId).ToArray();
+        int prepareCount = CurrentPrepares().Length;
+        VesselHandoverSnapshotMsg Final(long tick, int x) => new VesselHandoverSnapshotMsg
+        {
+            HandoverId = selfFreeze.HandoverId, NewEpoch = selfFreeze.NewEpoch,
+            BoatIndex = lease.Boat, Generation = lease.Generation, Tick = tick,
+            RealPos = new Vector3(x, 0, 10), Rot = Quaternion.identity,
+        };
+        ScopedSend(host, 50, Final(10, 20)); // Validly routed but behind the accepted pose clock.
+        host.Tick(host.ClockMs + 3600);
+        host.Tick(host.ClockMs + 5500);
+        int freezeCount = wire.Sent.Where(p => p.SessionId == 50).Select(p => p.Msg)
+            .OfType<VesselHandoverFreezeMsg>().Count(f => f.HandoverId == selfFreeze.HandoverId);
+        int afterTimeout = CurrentPrepares().Length;
+        Assert(afterTimeout == prepareCount && ship.RealPos.x == 22 &&
+            !host.CanPublishScopedVessel(s, ship.BoatIndex) && freezeCount == 2,
+            "missing fresh Final retries only once and never stages an old pose: " +
+            "Freeze=" + freezeCount + " Prepare=" + prepareCount + "->" + afterTimeout + " X=" + ship.RealPos.x);
+        ScopedSend(host, 50, Final(20000, 37));
+        Assert(CurrentPrepares().Length == prepareCount + 1 &&
+            wire.Sent.Where(p => p.SessionId == 50).Select(p => p.Msg).OfType<VesselHandoverSnapshotMsg>()
+                .Single(x => x.HandoverId == selfFreeze.HandoverId).RealPos.x == 37 &&
+            ship.RealPos.x == 22, "the newer Final is staged without early canonical mutation");
+        var reoffer = CurrentPrepares().Last();
         Assert(ScopedAuthorityWire.TryLease(reoffer, out var fresh) && fresh.Holder.Equals(lease.Holder) &&
             fresh.Vessel == lease.Vessel && fresh.Generation == lease.Generation && fresh.Epoch != lease.Epoch &&
             fresh.Transfer != lease.Transfer, "same holder and vessel can only reopen with a different lease");
         ScopedSend(host, 50, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, fresh));
-        Assert(host.CanPublishScopedVessel(s, ship.BoatIndex), "fresh exact transfer grants after the roster cycles");
+        Assert(host.CanPublishScopedVessel(s, ship.BoatIndex) && ship.RealPos.x == 37,
+            "same holder resumes at its confirmed Final and never at the older persisted pose");
         ScopedSend(host, 50, Sample(fresh, 24), stamps: current);
-        Assert(ship.RealPos.x == 22, "stale transfer stays invalid even with current body epoch and larger tick");
+        Assert(ship.RealPos.x == 37, "stale transfer stays invalid even with current body epoch and larger tick");
         ScopedSend(host, 50, Sample(fresh, 25), stamps: new[] { new ScopedPoseStamp(fresh) });
         Assert(ship.RealPos.x == 25, "only new transfer owns the same vessel");
     }

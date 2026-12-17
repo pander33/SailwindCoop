@@ -30,6 +30,9 @@ namespace SailwindCoop.WorldServer
         internal ScopedLease? ScopedOffer;
         internal byte[] ScopedVesselBasis;
         internal VesselManifestDto ScopedManifest;
+        // A continuing, exact source cannot be replaced with a persisted pose.
+        internal ScopedLease? ScopedContinuingSource;
+        internal bool ScopedFreshFinalRetried;
     }
 
     /// <summary>
@@ -66,6 +69,8 @@ namespace SailwindCoop.WorldServer
             var sends = new List<KeyValuePair<uint, VesselHandoverSnapshotMsg>>();
             foreach (var h in _activeById.Values)
             {
+                if (h.Stage == HandoverStage.FreezeSent && h.ScopedContinuingSource.HasValue)
+                    continue; // Must obtain Final from this continuing live body.
                 if (h.Stage == HandoverStage.FreezeSent &&
                     (h.OldLeaderNetId == 0u || nowMs - h.StartedAtMs >= freezeTimeoutMs))
                 {
@@ -78,7 +83,11 @@ namespace SailwindCoop.WorldServer
                 if (h.Stage != HandoverStage.SnapshotForwarded && h.Stage != HandoverStage.FailedOver) continue;
                 long age = nowMs - h.SnapshotAtMs;
                 if (age >= ScopedPrepareTimeoutMs)
-                    expired.Add(h);
+                {
+                    if (!h.ScopedContinuingSource.HasValue) expired.Add(h);
+                    // An expired fresh offer stays fenced; no implicit cold
+                    // promotion on the same live body after a preparation timeout.
+                }
                 else if (age >= ScopedPrepareTimeoutMs / 2 && h.SnapshotRetries == 0)
                 {
                     h.SnapshotRetries++;
@@ -88,6 +97,23 @@ namespace SailwindCoop.WorldServer
             foreach (var h in expired) CancelBoat(h.BoatIndex);
             return sends;
         }
+
+        internal IEnumerable<PendingHandover> TakeScopedFreshFinalRetries(long nowMs, int freezeTimeoutMs)
+        {
+            foreach (PendingHandover h in _activeById.Values)
+                if (h.ScopedContinuingSource.HasValue && h.Stage == HandoverStage.FreezeSent &&
+                    !h.ScopedFreshFinalRetried && nowMs - h.StartedAtMs >= freezeTimeoutMs)
+                {
+                    h.ScopedFreshFinalRetried = true;
+                    yield return h;
+                }
+        }
+
+        internal static VesselHandoverFreezeMsg FreezeMessage(PendingHandover h) => new VesselHandoverFreezeMsg
+        {
+            HandoverId = h.HandoverId, NewBubbleId = h.NewBubbleId, NewEpoch = h.NewEpoch,
+            NewLeaderNetId = h.NewLeaderNetId, BoatIndices = new[] { h.BoatIndex }
+        };
 
         public bool HasActiveHandover(ushort boatIndex) => _activeByBoat.ContainsKey(boatIndex);
 
@@ -146,11 +172,21 @@ namespace SailwindCoop.WorldServer
             uint newEpoch,
             uint oldLeaderNetId,
             uint newLeaderNetId,
-            long nowMs)
+            long nowMs) => BeginHandoverCore(boatIndex, vesselId, newBubbleId, newEpoch, oldLeaderNetId,
+                newLeaderNetId, nowMs, inheritLegacySource: true, continuingSource: null);
+
+        internal VesselHandoverFreezeMsg BeginScopedHandover(ushort boatIndex, Guid vesselId, uint newBubbleId,
+            uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs, ScopedLease? continuingSource)
+            => BeginHandoverCore(boatIndex, vesselId, newBubbleId, newEpoch, oldLeaderNetId, newLeaderNetId,
+                nowMs, inheritLegacySource: false, continuingSource: continuingSource);
+
+        private VesselHandoverFreezeMsg BeginHandoverCore(ushort boatIndex, Guid vesselId, uint newBubbleId,
+            uint newEpoch, uint oldLeaderNetId, uint newLeaderNetId, long nowMs,
+            bool inheritLegacySource, ScopedLease? continuingSource)
         {
             if (_activeByBoat.TryGetValue(boatIndex, out PendingHandover prev))
             {
-                if (prev.OldLeaderNetId != 0u && prev.OldLeaderNetId != newLeaderNetId)
+                if (inheritLegacySource && prev.OldLeaderNetId != 0u && prev.OldLeaderNetId != newLeaderNetId)
                 {
                     if (prev.OldLeaderNetId != oldLeaderNetId && prev.Stage == HandoverStage.FreezeSent)
                         oldLeaderNetId = prev.OldLeaderNetId;
@@ -172,6 +208,7 @@ namespace SailwindCoop.WorldServer
                 NewLeaderNetId = newLeaderNetId,
                 Stage = HandoverStage.FreezeSent,
                 StartedAtMs = nowMs,
+                ScopedContinuingSource = continuingSource,
             };
 
             _activeByBoat[boatIndex] = entry;
