@@ -213,7 +213,8 @@ namespace SailwindCoop.Server
             for (int depth = 0; depth < 16; depth++)
             {
                 if (current == null || IsPinned(current, db) || current.HolderPlayerId != Guid.Empty ||
-                    !ItemCatalogService.Default.TryGetItem(current.PrefabIndex, out _) ||
+                    PortableItemCatalog103.ItemType(current.PrefabIndex) == null ||
+                    (owner == null && !PortableItemCatalog103.IsMissionGood(current.PrefabIndex)) ||
                     !string.IsNullOrEmpty(current.SceneKey) ||
                     (current.VesselId != Guid.Empty && !ships.Contains(current.VesselId))) return false;
                 bool own = owner != null && owner.IsOurs(current);
@@ -228,7 +229,7 @@ namespace SailwindCoop.Server
                         return current.ParentItemId == 0 && ships.Contains(current.VesselId);
                     case ItemPlacementKind.Container:
                         if (current.ParentItemId == 0 || !db.Items.TryGetValue(current.ParentItemId, out current) ||
-                            current == null || !ItemCatalogService.Default.IsContainerPrefab(current.PrefabIndex)) return false;
+                            current == null || !PortableItemCatalog103.IsCrate(current.PrefabIndex)) return false;
                         break;
                     default: return false;
                 }

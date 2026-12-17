@@ -169,9 +169,14 @@ namespace SailwindCoop.Sync
 
             foreach (var item in world.Items)
             {
-                Require(item.PrefabIndex < prefabs.directory.Length && prefabs.directory[item.PrefabIndex] != null &&
-                    prefabs.directory[item.PrefabIndex].GetComponent<SaveablePrefab>() != null,
-                    "Missing native item #" + item.PrefabIndex);
+                var prefab = item.PrefabIndex < prefabs.directory.Length ? prefabs.directory[item.PrefabIndex] : null;
+                var native = prefab != null ? prefab.GetComponent<SaveablePrefab>() : null;
+                var physical = prefab != null ? prefab.GetComponents<ShipItem>() : null;
+                Require(native != null && native.prefabIndex == item.PrefabIndex &&
+                    physical != null && physical.Length == 1 && physical[0] != null &&
+                    physical[0].GetType().Assembly == typeof(ShipItem).Assembly &&
+                    physical[0].GetType().Name == PortableItemCatalog103.ItemType(item.PrefabIndex),
+                    "Missing or incompatible native item #" + item.PrefabIndex);
                 var ship = transfer.VesselFor(item);
                 Require(ship == null || registry[ship.PrefabIndex].localItems != null, "Missing vessel item cache.");
                 save.savedPrefabs.Add(ProjectItem(item, ship, dock));

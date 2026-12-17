@@ -64,7 +64,7 @@ namespace SailwindCoop.Server
                     if (!own && !neutral && !held) continue;
                     if (item.Placement == ItemPlacementKind.PlayerBelt && held)
                     {
-                        if ((!own && !neutral) || item.SlotKey >= 5 ||
+                        if ((!own && !neutral) || item.SlotKey >= 5 || PortableItemCatalog103.ItemType(item.PrefabIndex) == null ||
                             _owner.BeltItemIds[item.SlotKey] != item.ItemId || IsPinned(item, _db) ||
                             item.ParentItemId != 0 || item.Nailed || !item.IsSold || item.MissionIndex >= 0)
                             throw new InvalidDataException("An owner belt slot is borrowed, unsupported or inconsistent.");

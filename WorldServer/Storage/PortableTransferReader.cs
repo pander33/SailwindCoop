@@ -186,7 +186,9 @@ namespace SailwindCoop.WorldServer
             var item = new ItemRecord();
             First("ItemId"); item.ItemId = (uint)Unsigned(int.MaxValue);
             Next("PrefabIndex"); item.PrefabIndex = Int(0, 65535);
-            Require(ItemCatalogService.Default.TryGetItem(item.PrefabIndex, out _), "Unknown item prefab.");
+            // Public handoffs omit personal item extras and keep their original cargo-only scope.
+            Require(PortableItemCatalog103.ItemType(item.PrefabIndex) != null &&
+                (HasOwner || PortableItemCatalog103.IsMissionGood(item.PrefabIndex)), "Unknown item prefab.");
             Next("Placement"); item.Placement = (ItemPlacementKind)Int(0, HasOwner ? 4 : 2);
             Require(item.Placement != ItemPlacementKind.Fixture, "Native fixture data is not portable.");
             Next("VesselId"); item.VesselId = Id();
@@ -210,7 +212,7 @@ namespace SailwindCoop.WorldServer
                 if (current.Placement == ItemPlacementKind.Container)
                 {
                     Require(_items.TryGetValue(current.ParentItemId, out current) &&
-                        ItemCatalogService.Default.TryGetItem(current.PrefabIndex, out var parent) && parent.IsContainer,
+                        PortableItemCatalog103.IsCrate(current.PrefabIndex),
                         "Missing or invalid container.");
                     continue;
                 }
