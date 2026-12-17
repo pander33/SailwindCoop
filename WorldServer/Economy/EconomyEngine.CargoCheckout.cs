@@ -206,14 +206,20 @@ namespace SailwindCoop.WorldServer
                     w.Write((byte)granted.Count); foreach (var item in granted) WorldDatabase.WriteItem(w, item, 7);
                     if (plan.ChangesCredit) { w.Write(plan.NewPrincipal); w.Write(plan.NewInterest); }
                 });
-                var committed = CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody,
-                    op =>
-                    {
-                        ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
-                            plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
-                            plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff, catalog.LiveWarehouse);
-                        if (catalog.LiveWarehouse) markets.PublishWarehouse(projection);
-                    });
+                void ApplyCommitted(ulong op)
+                {
+                    ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
+                        plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
+                        plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff, catalog.LiveWarehouse);
+                    if (catalog.LiveWarehouse) markets.PublishWarehouse(projection);
+                }
+
+                // LiveWarehouse has already staged its authoritative stock and
+                // exact V5 bytes. Leave pilot and finance routes on their prior path.
+                var committed = catalog.LiveWarehouse
+                    ? CommitExistingCommerce(new PreparedExistingCommerce(WalOpKind.CargoCheckout, actor,
+                        commit.RequestId, facts, receiptBody, ApplyCommitted), now)
+                    : CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody, ApplyCommitted);
                 applied = true;
                 portId = plan.Port.Id;
                 portPosition = plan.Port.Anchor;

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using LiteNetLib.Utils;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 using UnityEngine;
@@ -74,6 +75,39 @@ internal static partial class Program
                 QuoteId = quote.QuoteId, WorldEpoch = host.Database.WorldEpoch });
             return tx.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
         }
+        void CheckWarehouseV5(ulong before, CargoTradeQuoteMsg quote, CargoTradeReceiptMsg receipt,
+            int balance, ItemRecord item, bool sale, uint saleInputRevision = 0)
+        {
+            WalJournal.ScanReadOnly(dir, before, out var frames);
+            var frame = frames.Single();
+            var intent = new CargoTradeQuoteRequestMsg { RequestId = quote.RequestId, PortId = 0, Currency = 1 };
+            if (sale) intent.Sales = new[] { new CargoSellLine { ItemId = item.ItemId, Revision = saleInputRevision } };
+            else intent.Buys = new[] { new CargoBuyLine { Good = 1, Quantity = 1 } };
+            var wire = new NetDataWriter();
+            intent.Serialize(wire);
+            byte[] request = wire.CopyData();
+            var stock = host.Database.Sidecars[ServerModCompatCoordinator.SidecarMarket];
+            var expected = WalFactsCodec.EncodeFacts(w =>
+            {
+                w.Write((byte)16); w.Write((byte)5);
+                w.Write(quote.QuoteId.ToByteArray()); w.Write(Guid.Empty.ToByteArray());
+                w.Write(balance); w.Write((byte)1); w.Write(0);
+                w.Write((ushort)request.Length); w.Write(request);
+                w.Write(stock.Length); w.Write(stock);
+                w.Write((byte)(sale ? 1 : 0));
+                if (sale) WorldDatabase.WriteItem(w, item, 7);
+                w.Write((byte)(sale ? 0 : 1));
+                if (!sale) WorldDatabase.WriteItem(w, item, 7);
+            });
+            var projection = new NetDataWriter();
+            receipt.Serialize(projection);
+            Assert(frame.OpKind == (ushort)WalOpKind.CargoCheckout && frame.PlayerId == trader.PlayerId &&
+                frame.ClientRequestGuid == quote.RequestId && frame.OperationId == receipt.OperationId &&
+                frame.Facts.SequenceEqual(expected) && frame.Receipt.SequenceEqual(projection.CopyData()),
+                "existing V5 warehouse facts and receipt bytes are unchanged");
+            Assert(tx.Sent.First().Msg is EconomyStateMsg &&
+                tx.Sent.Last().Msg is CargoTradeReceiptMsg, "stock fanout precedes the submitter receipt");
+        }
         CargoTradeQuoteMsg winner;
         uint id;
         int balance;
@@ -129,6 +163,7 @@ internal static partial class Program
             Assert(wallet[1] == balance && host.Database.Items[id].PrefabIndex == 1 &&
                 tx.Sent.Count(p => p.Msg is EconomyStateMsg view && view.MarketRevision == 2 &&
                     view.Ports.Single().Supply[1] == -16f) == 2, "one debit, one crate and both players receive the stock");
+            CheckWarehouseV5(before, winner, receipt, balance, host.Database.Items[id], sale: false);
             Assert(Commit(62, second).Code != CargoTxCode.Ok && other[0] == 10000 &&
                 host.Database.LastOperationId == before + 1, "another buyer cannot spend the same unit");
             Assert(Commit(61, winner).GrantedIds.Single() == id && wallet[1] == balance &&
@@ -157,7 +192,10 @@ internal static partial class Program
             var price = Quote(61, 1, cargo);
             Assert(price.Code == CargoTxCode.Ok && price.NetCost < 0, "paid cargo is sellable: " + price.Detail);
             final = balance - price.NetCost;
+            ulong before = host.Database.LastOperationId;
+            uint saleInputRevision = cargo.ItemRevision;
             var receipt = Commit(61, price);
+            CheckWarehouseV5(before, price, receipt, final, host.Database.Items[id], sale: true, saleInputRevision: saleInputRevision);
             Assert(receipt.SoldIds.Single() == id && wallet[1] == final &&
                 host.Database.Items[id].Placement == ItemPlacementKind.Tombstone &&
                 Quote(61, 1, cargo).Code != CargoTxCode.Ok &&
