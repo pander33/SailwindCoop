@@ -176,27 +176,45 @@ namespace SailwindCoop.Sync
         private bool _offerDirty;
         private bool _offerTaken;
         private uint _offerTo;
-        private float _offerSentAt;
+        private float _offerSentAt, _offerStartedAt, _offerStatusAt;
         private MoneyOfferTerms _offerTerms, _publishedOffer;
+        private MoneyOfferKind? _offerStatus;
 
-        private bool UsesExactOffer(uint toNetId) =>
+        private bool UsesExactOffer() =>
             SessionGateway.IsDedicatedPlaying
                 ? Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsExactMoneyOffers == true
-                : SessionGateway.IsP2PHost(_net)
-                    ? _net.ReadyPlayerSupports(toNetId, ModFeatures.ClassicExactMoneyOffers)
-                    : (_net.HostModFeatures & ModFeatures.ClassicExactMoneyOffers) != 0;
+                : SessionGateway.IsP2PHost(_net) || (_net.HostModFeatures & ModFeatures.ClassicExactMoneyOffers) != 0;
+
+        internal MoneyOfferDeliveryState GetOfferDeliveryState(uint target)
+        {
+            if (!_offerActive || target != _offerTo) return MoneyOfferDeliveryState.Unavailable;
+            float now = Time.unscaledTime;
+            return _offerTerms.DeliveryState(now - _offerStartedAt, _offerStatus, now - _offerStatusAt);
+        }
+
+        private void ObserveOfferStatus(MoneyOfferMsg reply)
+        {
+            float now = Time.unscaledTime;
+            if (!_offerActive || !_offerTerms.MatchesStatus(reply, _offerTo, _publishedOffer.Generation, now - _offerSentAt))
+                return;
+            _offerStatus = reply.Kind;
+            _offerStatusAt = now;
+        }
 
         /// <summary>The local player holds out money. Call every frame while the hand is out.</summary>
         public void HoldOffer(uint toNetId, int currency, int amount)
         {
-            if (currency < 0 || currency >= 4 || amount <= 0) { DropOffer(); return; }
+            bool exact = UsesExactOffer();
+            if (amount <= 0 || currency < 0 || currency >= CurrencyCount ||
+                currency > byte.MaxValue || (exact && currency >= 4)) { DropOffer(); return; }
             float now = Time.unscaledTime;
-            bool exact = UsesExactOffer(toNetId);
             if (_offerActive && (_offerTo != toNetId || exact != (_offerTerms.Generation != Guid.Empty))) DropOffer();
             bool first = !_offerActive;
             if (first || _offerTerms.Currency != currency || _offerTerms.Amount != amount)
             {
                 _offerTerms = new MoneyOfferTerms(exact ? Guid.NewGuid() : Guid.Empty, (byte)currency, amount);
+                _offerStartedAt = now;
+                _offerStatus = null;
                 _offerDirty = true;
             }
             _offerActive = true;
@@ -247,7 +265,7 @@ namespace SailwindCoop.Sync
                 return false;
             }
             terms = offer.Terms;
-            return true;
+            return terms.Currency < CurrencyCount;
         }
 
         /// <summary>The local player takes what that player holds out.</summary>
@@ -275,11 +293,20 @@ namespace SailwindCoop.Sync
             };
             if (SessionGateway.IsP2PHost(_net))
             {
-                if (!msg.IsExact || _net.ReadyPlayerSupports(toNetId, ModFeatures.ClassicExactMoneyOffers))
-                    _net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered);
+                if (msg.IsExact && !_net.ReadyPlayerSupports(toNetId, ModFeatures.ClassicExactMoneyOffers))
+                {
+                    if (msg.Kind == MoneyOfferKind.OfferExact)
+                        ObserveOfferStatus(msg.Refusal(ClassicOfferRefusal(toNetId)));
+                }
+                else if (!_net.SendToPlayer(toNetId, msg, DeliveryMethod.ReliableOrdered) &&
+                    msg.Kind == MoneyOfferKind.OfferExact)
+                    ObserveOfferStatus(msg.Refusal(MoneyOfferKind.UnavailableExact));
             }
             else SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
         }
+
+        private MoneyOfferKind ClassicOfferRefusal(uint target) => _net.ReadyPlayerSupports(target, ModFeatures.None)
+            ? MoneyOfferKind.UpgradeRequiredExact : MoneyOfferKind.UnavailableExact;
 
         public void OnMoneyOffer(MoneyOfferMsg msg, NetPeer fromPeer)
         {
@@ -288,13 +315,22 @@ namespace SailwindCoop.Sync
                 if (SessionGateway.IsP2PHost(_net))
                 {
                     uint from = _net.PlayerNetIdForPeer(fromPeer);
-                    if (from == 0) return;
+                    if (from == 0 || msg.IsRelayRefusal || msg.ToNetId == 0 || msg.ToNetId == from) return;
                     bool senderExact = (_net.FeaturesOf(fromPeer) & ModFeatures.ClassicExactMoneyOffers) != 0;
+                    if (msg.IsExact && !senderExact) return;
                     msg.FromNetId = from;   // the sender is whoever sent it
                     if (msg.ToNetId != _net.MyNetId)
                     {
-                        if (msg.IsExact == (senderExact && _net.ReadyPlayerSupports(msg.ToNetId, ModFeatures.ClassicExactMoneyOffers)))
-                            _net.SendToPlayer(msg.ToNetId, msg, DeliveryMethod.ReliableOrdered);
+                        bool bothExact = senderExact && _net.ReadyPlayerSupports(msg.ToNetId, ModFeatures.ClassicExactMoneyOffers);
+                        if (msg.IsExact == bothExact)
+                        {
+                            if (!_net.SendToPlayer(msg.ToNetId, msg, DeliveryMethod.ReliableOrdered) && msg.Kind == MoneyOfferKind.OfferExact)
+                                fromPeer.Send(msg.Refusal(MoneyOfferKind.UnavailableExact), DeliveryMethod.ReliableOrdered);
+                        }
+                        else if (msg.Kind == MoneyOfferKind.OfferExact && msg.Terms.IsDisplayable)
+                        {
+                            fromPeer.Send(msg.Refusal(ClassicOfferRefusal(msg.ToNetId)), DeliveryMethod.ReliableOrdered);
+                        }
                         return;
                     }
                     if (msg.IsExact != senderExact) return;
@@ -312,10 +348,16 @@ namespace SailwindCoop.Sync
                 {
                     case MoneyOfferKind.Offer:
                     case MoneyOfferKind.OfferExact:
-                        if (!msg.Terms.IsDisplayable) break;
+                        if (!Ready || !msg.Terms.IsDisplayable || msg.Currency >= CurrencyCount) break;
                         if (!msg.IsExact && TryGetOffer(msg.FromNetId, out MoneyOfferTerms existing) &&
                             existing.Generation != Guid.Empty) break; // an exact offer cannot silently downgrade
                         _incoming[msg.FromNetId] = new Incoming { Terms = msg.Terms, At = Time.unscaledTime };
+                        if (msg.IsExact) SendOffer(MoneyOfferKind.ReceivedExact, msg.FromNetId, msg.Terms);
+                        break;
+                    case MoneyOfferKind.ReceivedExact:
+                    case MoneyOfferKind.UnavailableExact:
+                    case MoneyOfferKind.UpgradeRequiredExact:
+                        ObserveOfferStatus(msg);
                         break;
                     case MoneyOfferKind.Withdraw:
                     case MoneyOfferKind.WithdrawExact:
@@ -326,7 +368,8 @@ namespace SailwindCoop.Sync
                     case MoneyOfferKind.Take:
                     case MoneyOfferKind.TakeExact:
                         if (!_offerActive || _offerTo != msg.FromNetId ||
-                            !_offerTerms.AllowsTake(msg.Terms, _publishedOffer.Generation, Time.unscaledTime - _offerSentAt)) break;
+                            !_offerTerms.AllowsTake(msg.Terms, _publishedOffer.Generation, Time.unscaledTime - _offerSentAt) ||
+                            (msg.IsExact && GetOfferDeliveryState(msg.FromNetId) != MoneyOfferDeliveryState.Received)) break;
                         _offerActive = false;
                         _offerTaken = true;
                         string refused = Give(msg.FromNetId, _offerTerms.Currency, _offerTerms.Amount);

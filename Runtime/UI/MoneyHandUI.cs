@@ -118,9 +118,28 @@ namespace SailwindCoop.Runtime
             _amount = Mathf.Clamp(_amount, 1, balance);
 
             wallet.HoldOffer(_to, _currency, _amount);
+            var delivery = wallet.GetOfferDeliveryState(_to);
+            string release = "Release " + keyLabel + ": cancel";
+            switch (delivery)
+            {
+                case MoneyOfferDeliveryState.Unavailable:
+                case MoneyOfferDeliveryState.UpgradeRequired:
+                case MoneyOfferDeliveryState.TimedOut:
+                    players.StopEmote(EmoteId.Offer);
+                    _title = delivery == MoneyOfferDeliveryState.UpgradeRequired ? "Recipient needs a SailwindCoop update" :
+                        delivery == MoneyOfferDeliveryState.Unavailable ? "Cannot reach the recipient" : "No reply to the offer";
+                    _hint = "No money sent.    " + release;
+                    return;
+                case MoneyOfferDeliveryState.Waiting:
+                    _title = "Waiting for " + net.GetPlayerName(_to) + " to receive the offer";
+                    _hint = "No money sent yet.    " + release;
+                    return;
+            }
+
             players.SustainEmote(EmoteId.Offer);
             _title = "Holding out " + _amount + " " + PlayerGold.GetCurrencyName(_currency) + " to " + net.GetPlayerName(_to);
-            _hint = "Wheel: amount    Middle button: currency    Release " + keyLabel + ": cancel";
+            _hint = (delivery == MoneyOfferDeliveryState.Legacy ? "Legacy offer    " : "") +
+                "Wheel: amount    Middle button: currency    " + release;
         }
 
         /// <summary>Lower the hand (session ended, world unloading).</summary>

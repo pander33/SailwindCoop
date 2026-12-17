@@ -95,16 +95,31 @@ namespace SailwindCoop.WorldServer
 
         private void HandleMoneyOffer(WorldClientSession session, MoneyOfferMsg offer)
         {
-            if (session.Stage != PeerJoinStage.Playing) return;
+            if (session.Stage != PeerJoinStage.Playing || offer.IsRelayRefusal ||
+                offer.ToNetId == 0 || offer.ToNetId == session.NetId) return;
+            bool beginsExact = offer.Kind == MoneyOfferKind.OfferExact;
+            if ((beginsExact || offer.IsStatus) && !offer.Terms.IsDisplayable) return;
             offer.FromNetId = session.NetId;
-            if (offer.ToNetId != 0 && offer.ToNetId != session.NetId &&
-                _host.SessionsByNetIdInternal.TryGetValue(offer.ToNetId, out WorldClientSession offerTarget) &&
-                offerTarget.Stage == PeerJoinStage.Playing &&
-                offerTarget.Routing.BubbleId == session.Routing.BubbleId &&
-                offer.IsExact == (session.SupportsExactMoneyOffers && offerTarget.SupportsExactMoneyOffers))
+            if (!_host.SessionsByNetIdInternal.TryGetValue(offer.ToNetId, out WorldClientSession target) ||
+                target.Stage != PeerJoinStage.Playing || target.Routing.BubbleId != session.Routing.BubbleId)
             {
-                _host.TransportInternal.SendToPeer(offerTarget.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
+                if (beginsExact) ReplyToOffer(session, offer, MoneyOfferKind.UnavailableExact);
+                return;
             }
+            bool bothExact = session.SupportsExactMoneyOffers && target.SupportsExactMoneyOffers;
+            if (offer.IsExact != bothExact)
+            {
+                if (beginsExact) ReplyToOffer(session, offer, MoneyOfferKind.UpgradeRequiredExact);
+                return;
+            }
+            // Ingress uses the ordinary interactive MoneyOffer channel. Replies
+            // and relays use one ordered market stream to each recipient.
+            _host.TransportInternal.SendToPeer(target.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer);
+        }
+
+        private void ReplyToOffer(WorldClientSession session, MoneyOfferMsg offer, MoneyOfferKind reason)
+        {
+            _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, offer.Refusal(reason));
         }
 
         private void HandleMoneyTransfer(WorldClientSession session, MoneyTransferMsg xfer, long wallNowMs)

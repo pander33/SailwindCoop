@@ -38,7 +38,7 @@ internal static partial class Program
         MoneyOfferMsg Create(uint to, MoneyOfferKind kind) => new MoneyOfferMsg
         {
             ToNetId = to, Kind = kind, Currency = 2, Amount = 75,
-            Generation = kind == MoneyOfferKind.OfferExact || kind == MoneyOfferKind.TakeExact ? generation : Guid.Empty,
+            Generation = kind >= MoneyOfferKind.OfferExact ? generation : Guid.Empty,
         };
         bool Relays(uint sid, uint targetSid, uint actor, MoneyOfferMsg offer)
         {
@@ -47,17 +47,36 @@ internal static partial class Program
             var sent = tx.Sent.Where(s => s.Msg is MoneyOfferMsg).ToArray();
             if (sent.Length == 0) return false;
             var relayed = (MoneyOfferMsg)sent.Single().Msg;
-            Assert(sent[0].SessionId == targetSid && sent[0].Method == DeliveryMethod.ReliableOrdered &&
+            Assert(sent[0].SessionId == targetSid && sent[0].Channel == PeerExt.MarketChannel &&
+                sent[0].Method == DeliveryMethod.ReliableOrdered && relayed.Kind == offer.Kind &&
                 relayed.FromNetId == actor && relayed.Terms.Same(offer.Terms), "recipient sees the exact authenticated terms");
             return true;
         }
         Assert(Relays(61, 62, giver, Create(taker, MoneyOfferKind.OfferExact)) &&
+            Relays(62, 61, taker, Create(giver, MoneyOfferKind.ReceivedExact)) &&
             Relays(62, 61, taker, Create(giver, MoneyOfferKind.TakeExact)), "two capable endpoints agree on the exact offer");
-        Assert(!Relays(61, 63, giver, Create(old, MoneyOfferKind.OfferExact)) &&
+        bool RefusedOnlyToGiver(uint target, MoneyOfferKind reason)
+        {
+            tx.Sent.Clear();
+            var sentOffer = Create(target, MoneyOfferKind.OfferExact);
+            sentOffer.FromNetId = taker; // the relay overwrites the wire actor
+            SendModWireMsg(host, 61, sentOffer);
+            var packet = tx.Sent.Single(s => s.Msg is MoneyOfferMsg);
+            var refusal = (MoneyOfferMsg)packet.Msg;
+            return packet.SessionId == 61 && packet.Channel == PeerExt.MarketChannel &&
+                packet.Method == DeliveryMethod.ReliableOrdered && refusal.Kind == reason &&
+                refusal.ToNetId == giver && refusal.FromNetId == target && refusal.Terms.Same(sentOffer.Terms) &&
+                !tx.Sent.Any(s => s.Msg is MoneyTransferMsg);
+        }
+        Assert(RefusedOnlyToGiver(old, MoneyOfferKind.UpgradeRequiredExact) &&
+            RefusedOnlyToGiver(0xFFFFu, MoneyOfferKind.UnavailableExact),
+            "unsupported or absent recipients receive no offer; the giver is told why and no money moves");
+        Assert(!Relays(62, 61, taker, Create(giver, MoneyOfferKind.UpgradeRequiredExact)) &&
             !Relays(63, 61, old, Create(giver, MoneyOfferKind.OfferExact)) &&
             !Relays(61, 62, giver, Create(taker, MoneyOfferKind.Offer)) &&
-            Relays(63, 61, old, Create(giver, MoneyOfferKind.Offer)),
-            "legacy-only pairs preserve their old behavior but cannot impersonate or downgrade the exact lane");
+            Relays(63, 61, old, Create(giver, MoneyOfferKind.Offer)) &&
+            Relays(61, 63, giver, Create(old, MoneyOfferKind.Take)),
+            "older initiators can be accepted by new receivers but not impersonate a relay or downgrade a capable pair");
         tx.Sent.Clear();
         var request = Create(taker, MoneyOfferKind.OfferExact);
         var wire = new NetDataWriter();

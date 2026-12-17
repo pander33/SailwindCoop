@@ -265,6 +265,7 @@ namespace ProtocolSmoke
             if (!exact.SequenceEqual(legacy.Concat(id.ToByteArray())) ||
                 Read(exact)?.Terms.Same(frame.Terms) != true ||
                 Read(legacy) != null || Read(exact.Take(29).ToArray()) != null ||
+                Read(exact.Concat(new byte[] { 1 }).ToArray()) != null ||
                 Read(legacy.Concat(new byte[16]).ToArray()) != null)
                 failures.Add("Exact offer generation was not proved by its fixed-size payload");
             var terms = frame.Terms;
@@ -278,6 +279,21 @@ namespace ProtocolSmoke
                 terms.AllowsTake(default, id, 1f) || !unbound.AllowsTake(default, Guid.Empty, 1f) ||
                 unbound.AllowsTake(new MoneyOfferTerms(Guid.Empty, 2, 74), Guid.Empty, 1f))
                 failures.Add("Changed, republished, expired or legacy takes escaped the offer terms fence");
+
+            var refused = frame.Refusal(MoneyOfferKind.UpgradeRequiredExact);
+            var expected = (byte[])exact.Clone();
+            expected[0] = 8; expected[4] = 7; expected[8] = 8;
+            if (!Payload(refused).SequenceEqual(expected) ||
+                Read(expected)?.IsRelayRefusal != true || !terms.MatchesStatus(refused, 8, id, 1f) ||
+                terms.MatchesStatus(refused, 9, id, 1f) || next.MatchesStatus(refused, 8, next.Generation, 1f) ||
+                terms.MatchesStatus(refused, 8, id, 3.01f) ||
+                terms.DeliveryState(0.1f, null, 0) != MoneyOfferDeliveryState.Waiting ||
+                terms.DeliveryState(3.01f, null, 0) != MoneyOfferDeliveryState.TimedOut ||
+                terms.DeliveryState(7f, MoneyOfferKind.UpgradeRequiredExact, .1f) != MoneyOfferDeliveryState.UpgradeRequired ||
+                terms.DeliveryState(7f, MoneyOfferKind.ReceivedExact, .1f) != MoneyOfferDeliveryState.Received ||
+                terms.DeliveryState(7f, MoneyOfferKind.ReceivedExact, 3.01f) != MoneyOfferDeliveryState.TimedOut ||
+                unbound.DeliveryState(90f, null, 0) != MoneyOfferDeliveryState.Legacy)
+                failures.Add("Exact offer status must bind the active generation, recipient and timeout");
         }
 
         private static int Main(string[] args)

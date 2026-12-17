@@ -390,6 +390,14 @@ namespace SailwindCoop.Net
         OfferExact = 3,
         WithdrawExact = 4,
         TakeExact = 5,
+        ReceivedExact = 6,     // the target's wallet loaded and cached these exact terms
+        UnavailableExact = 7,  // authoritative relay only: recipient is not ready/in range
+        UpgradeRequiredExact = 8, // authoritative relay only: recipient cannot display exact terms
+    }
+
+    internal enum MoneyOfferDeliveryState : byte
+    {
+        Legacy, Waiting, Received, Unavailable, UpgradeRequired, TimedOut,
     }
 
     internal readonly struct MoneyOfferTerms
@@ -407,7 +415,7 @@ namespace SailwindCoop.Net
             Amount = amount;
         }
 
-        internal bool IsDisplayable => Currency < 4 && Amount > 0;
+        internal bool IsDisplayable => Amount > 0 && (Generation == Guid.Empty || Currency < 4);
         internal bool Same(MoneyOfferTerms other) =>
             Generation == other.Generation && Currency == other.Currency && Amount == other.Amount;
 
@@ -415,6 +423,22 @@ namespace SailwindCoop.Net
             IsDisplayable && age >= 0f && age <= LifetimeSeconds && Generation == lastPublished &&
             (Same(answer) || (Generation == Guid.Empty && answer.Generation == Guid.Empty &&
                 answer.Amount == 0 && answer.Currency == 0)); // peers without exact offer negotiation
+
+        internal bool MatchesStatus(MoneyOfferMsg reply, uint target, Guid lastPublished, float age) =>
+            Generation != Guid.Empty && reply.IsStatus && reply.FromNetId == target &&
+            AllowsTake(reply.Terms, lastPublished, age);
+
+        internal MoneyOfferDeliveryState DeliveryState(float timeSinceStart, MoneyOfferKind? status, float statusAge)
+        {
+            if (Generation == Guid.Empty) return MoneyOfferDeliveryState.Legacy;
+            if (statusAge >= 0f && statusAge <= LifetimeSeconds)
+            {
+                if (status == MoneyOfferKind.ReceivedExact) return MoneyOfferDeliveryState.Received;
+                if (status == MoneyOfferKind.UpgradeRequiredExact) return MoneyOfferDeliveryState.UpgradeRequired;
+                if (status == MoneyOfferKind.UnavailableExact) return MoneyOfferDeliveryState.Unavailable;
+            }
+            return timeSinceStart <= LifetimeSeconds ? MoneyOfferDeliveryState.Waiting : MoneyOfferDeliveryState.TimedOut;
+        }
     }
 
     /// <summary>
@@ -430,10 +454,17 @@ namespace SailwindCoop.Net
         public int Amount;
         public Guid Generation; // only the negotiated exact families append this
 
-        internal bool IsExact => Kind == MoneyOfferKind.OfferExact || Kind == MoneyOfferKind.WithdrawExact ||
-            Kind == MoneyOfferKind.TakeExact;
+        internal bool IsExact => Kind >= MoneyOfferKind.OfferExact && Kind <= MoneyOfferKind.UpgradeRequiredExact;
+        internal bool IsStatus => Kind == MoneyOfferKind.ReceivedExact || IsRelayRefusal;
+        internal bool IsRelayRefusal => Kind == MoneyOfferKind.UnavailableExact || Kind == MoneyOfferKind.UpgradeRequiredExact;
         internal MoneyOfferTerms Terms => new MoneyOfferTerms(Generation, Currency, Amount);
         public MsgType Type => MsgType.MoneyOffer;
+
+        internal MoneyOfferMsg Refusal(MoneyOfferKind kind) => new MoneyOfferMsg
+        {
+            FromNetId = ToNetId, ToNetId = FromNetId, Kind = kind,
+            Currency = Currency, Amount = Amount, Generation = Generation,
+        };
 
         public void Serialize(NetDataWriter w)
         {
@@ -457,7 +488,7 @@ namespace SailwindCoop.Net
             Currency = r.GetByte();
             Amount = r.GetInt();
             Generation = IsExact ? BubbleWire.ReadGuid(r) : Guid.Empty;
-            if (Kind > MoneyOfferKind.TakeExact || (IsExact && Generation == Guid.Empty))
+            if (Kind > MoneyOfferKind.UpgradeRequiredExact || (IsExact && (Generation == Guid.Empty || r.AvailableBytes != 0)))
                 throw new FormatException("Invalid money offer.");
         }
     }

@@ -22,8 +22,14 @@ internal static partial class Program
             int check = receive.FindIndex(i => i.Operand is MethodReference m && m.Name == "AllowsTake");
             int give = receive.FindIndex(i => i.Operand is MethodReference m && m.Name == "Give");
             Assert(check >= 0 && check < give && receive.Skip(check).Take(give - check)
-                .Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_offerActive"),
-                "a valid take is gated and consumes the offer before the existing transfer");
+                .Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_offerActive") &&
+                receive.Skip(check).Take(give - check).Any(i => i.Operand is MethodReference m && m.Name == "GetOfferDeliveryState"),
+                "a valid take requires a matching recipient reply and consumes the offer before the existing transfer");
+            Assert(update.Any(i => i.Operand is MethodReference m && m.Name == "GetOfferDeliveryState") &&
+                update.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "Recipient needs a SailwindCoop update") &&
+                update.Any(i => i.OpCode.Code == Code.Ldstr && (string)i.Operand == "No reply to the offer") &&
+                update.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("No money sent.")),
+                "Classic and dedicated giver see why the amount was never transferred");
         }
     }
 }
