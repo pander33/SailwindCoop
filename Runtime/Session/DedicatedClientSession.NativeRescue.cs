@@ -37,17 +37,19 @@ namespace SailwindCoop.Runtime
                 reply.Kind == NativeRescueRequest.Status);
         }
 
-        internal bool CanProject(NativeRescueWire.ReplyBody reply, ulong session, Guid player)
+        internal bool CanProject(NativeRescueWire.ReplyBody reply, ulong session, Guid player) =>
+            Phase != NativeRescueClientPhase.Historical && Phase != NativeRescueClientPhase.Preparing &&
+            CanUse(reply, session, player) && reply.Status == NativeRescueResult.Committed && reply.CanProject;
+
+        internal bool MatchesResult(NativeRescueOutcome outcome, Guid vessel, ushort boat, uint generation)
         {
-            if (Phase == NativeRescueClientPhase.Historical || Phase == NativeRescueClientPhase.Preparing ||
-                !CanUse(reply, session, player) || reply.Status != NativeRescueResult.Committed ||
-                !reply.CanProject || reply.Result == null) return false;
-            var result = reply.Result;
-            if (result.Outcome == NativeRescueOutcome.ShoreOnly) return true;
+            if (outcome != NativeRescueOutcome.VesselAndShore &&
+                (vessel != Guid.Empty || boat != 0 || generation != 0)) return false;
+            if (outcome == NativeRescueOutcome.ShoreOnly) return true;
             if (Vessel == Guid.Empty || Boat == 0 || Generation == 0) return false;
-            if (result.Outcome == NativeRescueOutcome.ShoreOnlyOccupied) return true;
-            return result.Outcome == NativeRescueOutcome.VesselAndShore && result.Vessel == Vessel &&
-                result.Boat == Boat && Generation != uint.MaxValue && result.Generation == Generation + 1u;
+            if (outcome == NativeRescueOutcome.ShoreOnlyOccupied) return true;
+            return outcome == NativeRescueOutcome.VesselAndShore && vessel == Vessel &&
+                boat == Boat && Generation != uint.MaxValue && generation == Generation + 1u;
         }
 
         internal bool RequireExplicitRetryAfter(bool projected, bool wasRequired, bool receiptFound) =>
@@ -163,7 +165,8 @@ namespace SailwindCoop.Runtime
             }
             else if (reply.Status == NativeRescueResult.Committed)
             {
-                if (attempt.CanProject(reply, SessionId, PlayerId))
+                if (attempt.CanProject(reply, SessionId, PlayerId) && reply.Result != null &&
+                    attempt.MatchesResult(reply.Result.Outcome, reply.Result.Vessel, reply.Result.Boat, reply.Result.Generation))
                 {
                     try
                     {
