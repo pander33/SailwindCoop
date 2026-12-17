@@ -72,6 +72,8 @@ namespace SailwindCoop.Sync
         private Vector3 _eyeLocalPos;
         private Quaternion _eyeLocalRot;
         private bool _inEyeOverrides;
+        private Vector3 _presentedLocalPos;
+        private Quaternion _presentedLocalRot;
 
         public static void RestoreAllEyePoses()
         {
@@ -291,6 +293,7 @@ namespace SailwindCoop.Sync
                 Vector3 eyeTargetPos = eyePos + faceRot * new Vector3(0.048f, -0.025f, 0.16f + 0.05f * zoom);
                 spy.transform.position = Vector3.Lerp(handPos, eyeTargetPos, eyeBlend);
                 spy.transform.rotation = Quaternion.Slerp(handRot, faceRot, eyeBlend);
+                RememberPresentedPose(spy.transform);
                 if (ik != null)
                 {
                     Vector3 sPos = spy.transform.position;
@@ -326,6 +329,7 @@ namespace SailwindCoop.Sync
             if (held == null) return;
             SaveEyePose(held, netId);
             held.transform.position += worldShift;
+            RememberPresentedPose(held.transform);
         }
 
         private static void ApplyQuadrantGrips(ShipItemQuadrant quad, Transform avatarRoot, AvatarArmIk ik)
@@ -353,6 +357,12 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private void RememberPresentedPose(Transform t)
+        {
+            _presentedLocalPos = t.localPosition;
+            _presentedLocalRot = t.localRotation;
+        }
+
         private void RestoreEyePoseInternal(bool removeFromList)
         {
             ShipItem item = _eyeItem;
@@ -364,7 +374,12 @@ namespace SailwindCoop.Sync
             if (removeFromList && _inEyeOverrides)
                 ActiveEyeOverrides.Remove(this);
             _inEyeOverrides = false;
-            if (item != null && item.transform.parent == parent && (eyeNetId == 0u ? item.held != null : item.held == null))
+            // Remote replicas normally have a null native pointer both in hand and on deck.
+            // Never undo a release, transfer, belt move or newer authoritative pose.
+            if (item != null && item.transform.parent == parent &&
+                item.transform.localPosition == _presentedLocalPos && item.transform.localRotation == _presentedLocalRot &&
+                (eyeNetId == 0u ? item.held != null && item.held.GetHeldItem() == item
+                                : item.held == null && ItemSync.Instance?.HeldItemOf(eyeNetId) == item))
             {
                 item.transform.localPosition = _eyeLocalPos;
                 item.transform.localRotation = _eyeLocalRot;

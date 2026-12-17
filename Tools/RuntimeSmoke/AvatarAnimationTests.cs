@@ -292,6 +292,13 @@ namespace SailwindCoop.RuntimeSmoke
                 using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
                 {
                     var effects = plugin.MainModule.GetType("SailwindCoop.Sync.AvatarBodyEffects");
+                    var restore = effects.Methods.Single(m => m.Name == "RestoreEyePoseInternal");
+                    var restoreOps = restore.Body.Instructions.Select(i => i.Operand).ToArray();
+                    assert(restoreOps.OfType<MethodReference>().Any(m => m.Name == "HeldItemOf") &&
+                           restoreOps.OfType<MethodReference>().Any(m => m.Name == "GetHeldItem") &&
+                           restoreOps.OfType<FieldReference>().Any(v => v.Name == "_presentedLocalPos") &&
+                           restoreOps.OfType<FieldReference>().Any(v => v.Name == "_presentedLocalRot"),
+                        "presentation cleanup must check holder identity and the pose it wrote before restoring");
                     var late = effects.Methods.Single(m => m.Name == "LateTickHeldItems");
                     var grips = effects.Methods.Single(m => m.Name == "ApplyQuadrantGrips");
                     var calls = grips.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
