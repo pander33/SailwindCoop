@@ -143,6 +143,7 @@ namespace SailwindCoop.Net
         ReleasedMissionDelivery = 1u << 27,
         BoundMissionCargo = 1u << 28,
         VanillaWarehouseCheckout = 1u << 29,
+        ScopedAuthorityV1 = 1u << 31,
     }
 
     [Flags]
@@ -164,6 +165,7 @@ namespace SailwindCoop.Net
         BoundMissionCargo = 1u << 11,
         VanillaWarehouseCheckout = 1u << 12,
         ExactMoneyOffers = 1u << 16,
+        ScopedAuthorityV1 = 1u << 14,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -1491,6 +1493,9 @@ namespace SailwindCoop.Net
         public long Tick;
         public VesselCheckpointDto[] Vessels = Array.Empty<VesselCheckpointDto>();
         public SettledItemPoseDto[] SettledItems = Array.Empty<SettledItemPoseDto>();
+        // Populated only by a negotiated sender for the trusted Embedded direct fallback.
+        // Legacy Serialize/Deserialize deliberately do not touch this transient field.
+        internal ScopedPoseStamp[] ScopedStamps;
 
         public MsgType Type => MsgType.BubbleCheckpoint;
 

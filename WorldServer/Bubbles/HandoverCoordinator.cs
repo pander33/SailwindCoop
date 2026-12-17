@@ -27,6 +27,9 @@ namespace SailwindCoop.WorldServer
         internal VesselHandoverSnapshotMsg OfferedSnapshot;
         internal long CheckpointTickAtOffer;
         internal int SnapshotRetries;
+        internal ScopedLease? ScopedOffer;
+        internal byte[] ScopedVesselBasis;
+        internal VesselManifestDto ScopedManifest;
     }
 
     /// <summary>
@@ -40,6 +43,51 @@ namespace SailwindCoop.WorldServer
         private uint _nextHandoverId = 1;
 
         public int ActiveCount => _activeById.Count;
+        // Experimental opt-in preparation budget; separate from Final/Freeze.
+        internal const long ScopedPrepareTimeoutMs = 15_000;
+
+        internal bool CommitScoped(uint sender, ScopedLease ready)
+        {
+            if (!_activeById.TryGetValue(ready.Transfer, out var pending) ||
+                !pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready))
+                return false;
+            return OnCommitReceived(sender, new VesselHandoverCommitMsg
+            {
+                HandoverId = ready.Transfer,
+                BoatIndex = ready.Boat,
+                NewEpoch = ready.Epoch,
+            }, out _);
+        }
+
+        internal List<KeyValuePair<uint, VesselHandoverSnapshotMsg>> PollScopedTimeouts(long nowMs, int freezeTimeoutMs,
+            WorldDatabase db, out List<PendingHandover> expired)
+        {
+            expired = new List<PendingHandover>();
+            var sends = new List<KeyValuePair<uint, VesselHandoverSnapshotMsg>>();
+            foreach (var h in _activeById.Values)
+            {
+                if (h.Stage == HandoverStage.FreezeSent &&
+                    (h.OldLeaderNetId == 0u || nowMs - h.StartedAtMs >= freezeTimeoutMs))
+                {
+                    h.Stage = HandoverStage.FailedOver;
+                    h.SnapshotAtMs = nowMs;
+                    h.OfferedSnapshot = SynthesizeFromDatabase(h, db);
+                    sends.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, h.OfferedSnapshot));
+                    continue;
+                }
+                if (h.Stage != HandoverStage.SnapshotForwarded && h.Stage != HandoverStage.FailedOver) continue;
+                long age = nowMs - h.SnapshotAtMs;
+                if (age >= ScopedPrepareTimeoutMs)
+                    expired.Add(h);
+                else if (age >= ScopedPrepareTimeoutMs / 2 && h.SnapshotRetries == 0)
+                {
+                    h.SnapshotRetries++;
+                    sends.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, h.OfferedSnapshot));
+                }
+            }
+            foreach (var h in expired) CancelBoat(h.BoatIndex);
+            return sends;
+        }
 
         public bool HasActiveHandover(ushort boatIndex) => _activeByBoat.ContainsKey(boatIndex);
 

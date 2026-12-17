@@ -1,0 +1,151 @@
+using System;
+using LiteNetLib;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private readonly Guid _scopedRunId = Guid.NewGuid();
+        private readonly bool _requireScopedAuthorityV1;
+
+        internal bool RequiresScopedAuthorityV1 => _requireScopedAuthorityV1;
+
+        private void BeginScopedJoin(WorldClientSession s, long baselineTick)
+        {
+            s.ScopedJoin = new ScopedJoinKey(_scopedRunId, s.SessionId, s.SubscriptionId,
+                Database.WorldEpoch, baselineTick, Database.LastOperationId, Database.DomainRevision);
+            s.ScopedFence = null;
+            s.ScopedGrantSent = false;
+            s.ScopedResnapshotSent = false;
+            s.ScopedQueueBytes = 0;
+            _transport.SendToPeer(s.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered,
+                ScopedAuthorityWire.Key(ScopedAuthorityOp.JoinBegin, s.ScopedJoin));
+        }
+
+        private bool ScopedJoinCutUnchanged(WorldClientSession s) =>
+            s.ScopedJoin.IsValid && s.ScopedJoin.WorldEpoch == Database.WorldEpoch &&
+            s.ScopedJoin.OpId == Database.LastOperationId && s.ScopedJoin.DomainRevision == Database.DomainRevision;
+
+        private bool VerifyScopedBootstrapReady(WorldClientSession s, ClientBootstrapReadyMsg ready)
+        {
+            if (!RequiresScopedAuthorityV1) return true;
+            if (s.ScopedResnapshotSent || ready.SessionId != s.ScopedJoin.Session ||
+                ready.AppliedBaselineTick != s.ScopedJoin.Tick) return false;
+            if (ScopedJoinCutUnchanged(s)) return true;
+            RequestScopedResnapshot(s);
+            return false;
+        }
+
+        private bool PublishScopedJoinFence(WorldClientSession s, uint interactive, uint market, uint bulk)
+        {
+            if (!RequiresScopedAuthorityV1) return true;
+            if (s.ScopedResnapshotSent || !ScopedJoinCutUnchanged(s))
+            {
+                RequestScopedResnapshot(s);
+                return false;
+            }
+            var fence = new ScopedJoinFence(s.ScopedJoin, s.Routing.BubbleId, s.Routing.BubbleEpoch, interactive, market, bulk);
+            if (!fence.IsValid)
+            {
+                RequestScopedResnapshot(s);
+                return false;
+            }
+            s.ScopedFence = fence;
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinFence, fence));
+            return true;
+        }
+
+        private void RequestScopedResnapshot(WorldClientSession s)
+        {
+            if (s.ScopedResnapshotSent || s.ScopedGrantSent || !s.ScopedJoin.IsValid) return;
+            s.ScopedResnapshotSent = true;
+            s.CatchUpQueue.Clear();
+            s.ScopedQueueBytes = 0;
+            // Do not open a second bootstrap over Unity's in-progress scene load:
+            // a new cold attempt obtains a fresh subscription and full baseline.
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                ScopedAuthorityWire.Key(ScopedAuthorityOp.Resnapshot, s.ScopedJoin));
+        }
+
+        internal void CompleteJoinAdmission(WorldClientSession session, long logicNowMs)
+        {
+            session.Stage = PeerJoinStage.Playing;
+            session.Routing.IsPlaying = true;
+            session.JoinedPlayingAtMs = logicNowMs;
+            // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
+            foreach (var stored in Database.Vessels.Values)
+                if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                        new VesselLifecycleStateMsg
+                        {
+                            Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
+                            BoatIndex = stored.BoatIndex,
+                            VesselId = stored.VesselId,
+                            OwnerCrewId = stored.OwnerCrewId,
+                            ErrorReason = "stored",
+                            Succeeded = true
+                        });
+            StepClustering(logicNowMs, forceRun: true);
+            CompleteCatchUpPlayingJoinExternal(session, logicNowMs);
+        }
+
+        private bool TryHandleScopedAuthorityPacket(WorldClientSession s, byte channel, DeliveryMethod method,
+            ArraySegment<byte> payload)
+        {
+            if (payload.Array == null || payload.Count < 2) return false;
+            // Peek the subtype before the generic BubbleControlEnvelope decoder;
+            // unrecognized core envelopes may never fall through to mod relay.
+            int offset = payload.Offset;
+            ushort op = (ushort)(payload.Array[offset] | (payload.Array[offset + 1] << 8));
+            if (!ScopedAuthorityWire.IsScoped(op)) return false;
+            if (!RequiresScopedAuthorityV1 || !ScopedAuthorityWire.FromClient(op) ||
+                channel != PeerExt.InteractiveChannel || method != DeliveryMethod.ReliableOrdered ||
+                s.Stage == PeerJoinStage.Connected || !s.ScopedJoin.IsValid ||
+                payload.Count > ScopedAuthorityWire.LeaseBytes + 6)
+            {
+                RejectedByDirectionGateCount++;
+                return true;
+            }
+            var reader = new LiteNetLib.Utils.NetDataReader(payload.Array, offset, offset + payload.Count);
+            if (!(Protocol.ReadBody(MsgType.BubbleControlEnvelope, reader) is BubbleControlEnvelopeMsg env) ||
+                !reader.EndOfData)
+            {
+                RejectedByDirectionGateCount++;
+                return true;
+            }
+            if ((ScopedAuthorityOp)op == ScopedAuthorityOp.JoinApplied)
+                HandleScopedJoinApplied(s, env);
+            else
+                HandleScopedLeaseReady(s, env);
+            return true;
+        }
+
+        private void HandleScopedJoinApplied(WorldClientSession s, BubbleControlEnvelopeMsg env)
+        {
+            if (s.ScopedResnapshotSent || !s.ScopedFence.HasValue ||
+                !ScopedAuthorityWire.TryFence(env, out var applied) || !s.ScopedFence.Value.Equals(applied))
+                return;
+            if (s.ScopedGrantSent)
+            {
+                // Receipt retry cannot re-run admission or unlock a new lease.
+                SendScopedLiveGrant(s, applied);
+                return;
+            }
+            if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
+            if (!ScopedJoinCutUnchanged(s) || s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
+            {
+                RequestScopedResnapshot(s);
+                return;
+            }
+            s.ScopedGrantSent = true;
+            SendScopedLiveGrant(s, applied);
+            CompleteJoinAdmission(s, CurrentLogicMs());
+        }
+
+        private void SendScopedLiveGrant(WorldClientSession s, ScopedJoinFence fence) =>
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                ScopedAuthorityWire.Fence(ScopedAuthorityOp.LiveGranted, fence));
+    }
+}

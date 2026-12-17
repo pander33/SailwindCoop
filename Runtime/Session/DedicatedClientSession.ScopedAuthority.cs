@@ -1,0 +1,329 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.Sync;
+using UnityEngine;
+
+namespace SailwindCoop.Runtime
+{
+    public sealed partial class DedicatedClientSession
+    {
+        internal bool SupportsScopedAuthorityV1 { get; private set; }
+        private ScopedJoinKey _scopedJoin;
+        private ScopedJoinFence? _scopedFence;
+        private readonly ScopedJoinBarrierLatch _scopedBarriers = new ScopedJoinBarrierLatch();
+        private readonly List<PendingModBaseline> _scopedBefore = new List<PendingModBaseline>();
+        private readonly List<PendingModBaseline> _scopedAfter = new List<PendingModBaseline>();
+        private int _scopedBufferedBytes;
+        private bool _projectingScopedJoin, _scopedLiveReceived;
+        // Kept across Stop, only overwritten by a completed join.
+        private Guid _lastScopedRun;
+
+        private void ResetScopedJoin()
+        {
+            SupportsScopedAuthorityV1 = false;
+            _scopedJoin = default;
+            _scopedFence = null;
+            _scopedBarriers.Clear();
+            _scopedBefore.Clear();
+            _scopedAfter.Clear();
+            _scopedBufferedBytes = 0;
+            _projectingScopedJoin = _scopedLiveReceived = false;
+            _scopedOffers.Clear();
+        }
+
+        private bool CanSendScopedMessage(INetMessage msg)
+        {
+            if (!SupportsScopedAuthorityV1 || (_joinCommitted && _scopedLiveReceived) ||
+                ScopedAuthorityWire.AllowedBeforeLive(msg.Type))
+                return true;
+            return msg is BubbleControlEnvelopeMsg env && env.SubType == (ushort)ScopedAuthorityOp.JoinApplied &&
+                State == DedicatedClientState.WaitingLiveGrant;
+        }
+
+        private bool TrySendScopedPose(INetMessage msg, DeliveryMethod method)
+        {
+            if (!SupportsScopedAuthorityV1 || !ScopedPoseStamp.IsPose(msg.Type)) return false;
+            ScopedPoseStamp[] stamps;
+            if (msg is BubbleCheckpointMsg checkpoint)
+            {
+                checkpoint.ScopedStamps = null;
+                if (checkpoint.Vessels.Length == 0 || checkpoint.Vessels.Length > BubbleCheckpointMsg.MaxVessels)
+                    return true;
+                stamps = new ScopedPoseStamp[checkpoint.Vessels.Length];
+                for (int i = 0; i < stamps.Length; i++)
+                {
+                    var v = checkpoint.Vessels[i];
+                    if (!_authority.TryGetActiveScopedLease(v.BoatIndex, out var lease) ||
+                        v.VesselId != lease.Vessel || v.Generation != lease.Generation) return true;
+                    stamps[i] = new ScopedPoseStamp(lease);
+                }
+                checkpoint.ScopedStamps = stamps;
+            }
+            else
+            {
+                ushort boat = msg is BoatStateMsg p ? p.BoatIndex : ((FarBoatStateMsg)msg).BoatIndex;
+                if (!_authority.TryGetActiveScopedLease(boat, out var lease) ||
+                    BoatGenerationBook.Session.Get(boat) != lease.Generation) return true;
+                stamps = new[] { new ScopedPoseStamp(lease) };
+            }
+
+            var writer = Protocol.WriteShared(msg);
+            ScopedPoseStamp.Append(writer, stamps);
+            if (_serverPeer.SendWritten(writer, method)) PeerExt.ReportOversized(msg.Type, writer.Length);
+            return true;
+        }
+
+        private bool HandleScopedPacket(MsgType type, INetMessage msg, NetPeer peer, byte channel,
+            DeliveryMethod method, int packetBytes)
+        {
+            if (msg is BubbleControlEnvelopeMsg env && ScopedAuthorityWire.IsScoped(env.SubType))
+            {
+                if (SupportsScopedAuthorityV1 && IsServerPeer(peer) && method == DeliveryMethod.ReliableOrdered)
+                    HandleScopedControl(env, channel);
+                return true; // Core subtypes cannot fall through to gameplay or mods.
+            }
+
+            if (!SupportsScopedAuthorityV1 || _joinCommitted || !_joinAttempt.Pending)
+                return false;
+            if (msg is CatchUpBarrierMsg marker)
+            {
+                if (method == DeliveryMethod.ReliableOrdered &&
+                    (!_scopedJoin.IsValid || marker.SubscriptionId == _scopedJoin.Subscription) &&
+                    _scopedBarriers.Record(channel, marker.SubscriptionId, marker.ChannelIndex, marker.Seq))
+                    TryCompleteCatchUp();
+                return true;
+            }
+
+            switch (type)
+            {
+                case MsgType.HelloExtAck:
+                case MsgType.ModManifest:
+#if !THUNDERSTORE
+                case MsgType.ModFileChunk:
+                case MsgType.ModFileEnd:
+#endif
+                case MsgType.TemplateChunk:
+                case MsgType.TemplateEnd:
+                case MsgType.SpawnOptions:
+                case MsgType.SpawnGrant:
+                case MsgType.JoinBootstrapBegin:
+                case MsgType.JoinBootstrapChunk:
+                case MsgType.JoinBootstrapEnd:
+                case MsgType.Disconnect:
+                case MsgType.Reject:
+                case MsgType.TimeSync:
+                    return false;
+            }
+
+            // Optional realtime frames are not part of this reliable cut.
+            if (method != DeliveryMethod.ReliableOrdered || channel >= PeerExt.FileTransferChannel) return true;
+            if (!ScopedAuthorityWire.WithinMailbox(_scopedBefore.Count + _scopedAfter.Count,
+                _scopedBufferedBytes, packetBytes, ScopedAuthorityWire.MaxQueuedMessages))
+            {
+                RequireFreshScopedBootstrap("scoped-join-overflow", "The world changed too much during load. Rejoin for a fresh snapshot.");
+                return true;
+            }
+            _scopedBufferedBytes += packetBytes;
+            var queue = _scopedBarriers.AfterMarker(channel) ? _scopedAfter : _scopedBefore;
+            queue.Add(new PendingModBaseline { Type = type, Message = msg, Peer = peer });
+            return true;
+        }
+
+        private bool MatchesScopedSession(ScopedJoinKey key) => key.IsValid && key.Session == SessionId &&
+            key.WorldEpoch == WorldEpoch;
+
+        private void HandleScopedControl(BubbleControlEnvelopeMsg env, byte channel)
+        {
+            var op = (ScopedAuthorityOp)env.SubType;
+            if (op == ScopedAuthorityOp.JoinBegin)
+            {
+                if (channel != PeerExt.BulkStateChannel || State != DedicatedClientState.LoadingBootstrap ||
+                    !ScopedAuthorityWire.TryKey(env, out var key) || !MatchesScopedSession(key) ||
+                    (_scopedJoin.IsValid && !_scopedJoin.Equals(key)))
+                    return;
+                _scopedJoin = key;
+                if (InPlaceReconnectMode && _lastScopedRun != key.Run)
+                    EndLink("scoped-run-changed", "The server restarted or changed authority mode. Reloading to rejoin.",
+                        DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
+                return;
+            }
+            if (channel != PeerExt.InteractiveChannel) return;
+            if (op == ScopedAuthorityOp.Resnapshot)
+            {
+                if (_joinAttempt.Pending && ScopedAuthorityWire.TryKey(env, out var key) && MatchesScopedSession(key) &&
+                    (!_scopedJoin.IsValid || _scopedJoin.Equals(key)))
+                    RequireFreshScopedBootstrap("scoped-resnapshot-required", "The world changed during load. Rejoin for a fresh snapshot.");
+                return;
+            }
+            if (op == ScopedAuthorityOp.JoinFence)
+            {
+                if (State != DedicatedClientState.WaitingCatchUp ||
+                    !ScopedAuthorityWire.TryFence(env, out var fence) || !_scopedJoin.Equals(fence.Key) ||
+                    (_scopedFence.HasValue && !_scopedFence.Value.Equals(fence))) return;
+                _scopedFence = fence;
+                TryCompleteCatchUp();
+                return;
+            }
+            if (op == ScopedAuthorityOp.LiveGranted)
+            {
+                if (State == DedicatedClientState.WaitingLiveGrant && _scopedFence.HasValue &&
+                    ScopedAuthorityWire.TryFence(env, out var fence) && _scopedFence.Value.Equals(fence))
+                    FinishScopedGrant();
+                return;
+            }
+            if (_joinCommitted && ScopedAuthorityWire.TryLease(env, out var lease) && lease.Holder.Equals(_scopedJoin))
+                HandleScopedLease(op, lease);
+        }
+
+        private void TryApplyScopedJoin()
+        {
+            long ticket = JoinTicket;
+            if (State != DedicatedClientState.WaitingCatchUp || !IsConnected || PendingSpawnGrant == null ||
+                !_scopedFence.HasValue) return;
+            var fence = _scopedFence.Value;
+            if (!_scopedBarriers.IsComplete(fence) ||
+                !fence.MatchesSpawn(PendingSpawnGrant.BubbleId, PendingSpawnGrant.BubbleEpoch, PendingSpawnGrant.CatchUpBarrierSeq) ||
+                !_joinAttempt.TryApplyCatchUp(ticket, null, null)) return;
+
+            try
+            {
+                _projectingScopedJoin = true;
+                // Compatibility handlers use Playing while replaying. This is
+                // synchronous; no role grant, native publication or UI success
+                // is allowed from this temporary projection context.
+                State = DedicatedClientState.Playing;
+                PrimeScopedProjection();
+                if (!ReplayScoped(ticket, _scopedBefore)) return;
+                if (_authority.ActiveBubbleId != fence.Bubble || _authority.ActiveBubbleEpoch != fence.Epoch ||
+                    _authority.IsBubbleLeader)
+                {
+                    RequireFreshScopedBootstrap("scoped-baseline-route", "The world moved during scene load. Rejoin for a fresh snapshot.");
+                    return;
+                }
+                Bubbles.ApplyBootstrapSailState();
+                if (!_joinAttempt.RequestLiveGrant(ticket)) return;
+                State = DedicatedClientState.WaitingLiveGrant;
+                Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence), DeliveryMethod.ReliableOrdered);
+            }
+            catch (Exception ex) { FailScopedProjection(ticket, ex); }
+            finally { _projectingScopedJoin = false; }
+        }
+
+        private void PrimeScopedProjection()
+        {
+            if (GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
+            {
+                if (InPlaceReconnectMode)
+                    DynamicBoatCloneManager.ReconcileAllMooringsAndAnchorsInPlace(Bootstrap.LastBootstrap.Vessels);
+                else
+                    DynamicBoatCloneManager.HideConflictingUnownedStarterVanillaVessels(Bootstrap.LastBootstrap.Vessels);
+            }
+            CoopBehaviour.Instance?.Items?.QueueColdBootstrapMemberships(Bootstrap.LastBootstrap, Bootstrap.TakeDeferredSceneItems());
+            Guid crew = LatestCrewRoster?.CrewId ?? Bootstrap.LastBootstrap?.Player?.CrewId ?? Guid.Empty;
+            HouseOwnershipSync.ApplyFromBootstrap(Bootstrap.LastBootstrap, crew);
+            SailwindCoop.ModApi.ModApiRuntime.SeedDedicatedBootstrapVessels(Bootstrap.LastBootstrap);
+        }
+
+        private bool ReplayScoped(long ticket, List<PendingModBaseline> queue)
+        {
+            for (int i = 0; i < queue.Count; i++)
+            {
+                if (!IsCurrentJoin(ticket)) return false;
+                var entry = queue[i];
+                HandleMessage(entry.Type, entry.Message, entry.Peer);
+            }
+            queue.Clear();
+            return IsCurrentJoin(ticket);
+        }
+
+        private void FinishScopedGrant()
+        {
+            long ticket = JoinTicket;
+            if (!_joinAttempt.AcceptLiveGrant(ticket) || !_scopedFence.HasValue) return;
+            _scopedLiveReceived = true;
+            bool wasInPlace = InPlaceReconnectMode;
+            try
+            {
+                _projectingScopedJoin = true;
+                State = DedicatedClientState.Playing;
+                if (!ReplayScoped(ticket, _scopedAfter)) return;
+                _scopedBufferedBytes = 0;
+                _joinCommitted = true; // The server grant is now matched and replay is complete.
+                var items = CoopBehaviour.Instance?.Items;
+                items?.FlushDeferredDedicatedBeltConsumes();
+                items?.QueueColdBootstrapBeltRepair(this);
+            }
+            catch (Exception ex) { FailScopedProjection(ticket, ex); return; }
+            finally { _projectingScopedJoin = false; }
+
+            var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
+            if (!ready.HasValue) return;
+            _lastScopedRun = _scopedJoin.Run;
+            ClearInPlaceJoin();
+            ReportJoinResult(ready);
+            if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;
+            if (wasInPlace) OnInPlaceReconnectCompleted?.Invoke(this);
+            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, bootstrap: null);
+            Modules.NotifyWorldLoaded();
+            Plugin.Logger?.LogInfo("[Dedicated] Scoped join granted and applied (NetId=" + AssignedNetId + ")");
+        }
+
+        private readonly Dictionary<ushort, ScopedLease> _scopedOffers = new Dictionary<ushort, ScopedLease>();
+
+        private void HandleScopedLease(ScopedAuthorityOp op, ScopedLease lease)
+        {
+            if (op == ScopedAuthorityOp.LeasePrepare)
+            {
+                if (_authority.ActiveBubbleId != lease.Bubble || _authority.ActiveBubbleEpoch != lease.Epoch ||
+                    !_authority.IsScopedLeasePending(lease.Boat) ||
+                    !_authority.CanApplyVesselHandover(lease.Boat, lease.Epoch)) return;
+                if (_scopedOffers.Count >= BubbleAssignMsg.MaxBoats && !_scopedOffers.ContainsKey(lease.Boat))
+                {
+                    EndLink("scoped-lease-mailbox-overflow", "Too many pending vessel authority offers. Rejoin to recover.");
+                    return;
+                }
+                _scopedOffers[lease.Boat] = lease;
+            }
+            else if (op == ScopedAuthorityOp.LeaseGranted)
+            {
+                if (_scopedOffers.TryGetValue(lease.Boat, out var expected) && expected.Equals(lease) &&
+                    Handovers.NoteScopedGrant(lease))
+                    _scopedOffers.Remove(lease.Boat);
+            }
+        }
+
+        internal void ReceiveScopedHandoverSnapshot(VesselHandoverSnapshotMsg snapshot)
+        {
+            if (!_joinCommitted || snapshot == null || !_scopedOffers.TryGetValue(snapshot.BoatIndex, out var lease) ||
+                !lease.MatchesSnapshot(snapshot)) return;
+            Handovers.OnScopedSnapshot(snapshot, lease, Send, () =>
+                EndLink("scoped-lease-projection-lost", "The granted vessel changed during preparation. Rejoin for a fresh snapshot."));
+        }
+
+        internal void PruneScopedOffers()
+        {
+            if (!SupportsScopedAuthorityV1 || _scopedOffers.Count == 0) return;
+            var expired = new List<ushort>();
+            foreach (var kv in _scopedOffers)
+                if (kv.Value.Bubble != _authority.ActiveBubbleId || kv.Value.Epoch != _authority.ActiveBubbleEpoch ||
+                    !_authority.IsScopedLeasePending(kv.Key)) expired.Add(kv.Key);
+            foreach (ushort boat in expired) _scopedOffers.Remove(boat);
+        }
+
+        private void RequireFreshScopedBootstrap(string reason, string userMessage)
+        {
+            if (InPlaceReconnectMode) CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+            EndLink(reason, userMessage);
+        }
+
+        private void FailScopedProjection(long ticket, Exception ex)
+        {
+            if (!IsCurrentJoin(ticket)) return;
+            Plugin.Logger?.LogWarning("[Dedicated] Scoped join projection failed: " + ex);
+            EndLink("scoped-projection-failed", "Could not apply the dedicated world snapshot.",
+                preserveHouseScene: InPlaceReconnectMode);
+        }
+    }
+}

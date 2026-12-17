@@ -26,6 +26,7 @@ namespace SailwindCoop.WorldServer
         public float JitterMs;
         public float LossRate;
         public bool IsLoadingOrTeleporting;
+        public bool CannotLead;
         public bool DegradedHost;
         public bool SettlingAfterJoin;
     }
@@ -536,6 +537,7 @@ namespace SailwindCoop.WorldServer
                         OwnedVesselsInBubble = ownedCount,
                         IsCurrentLeader = prevLeader == p.NetId && !forceFailoverTick,
                         IsLoadingOrTeleporting = p.IsLoadingOrTeleporting,
+                        CannotLead = p.CannotLead,
                         DegradedHost = p.DegradedHost,
                         SettlingAfterJoin = p.SettlingAfterJoin,
                     });

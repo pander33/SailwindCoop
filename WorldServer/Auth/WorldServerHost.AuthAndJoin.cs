@@ -180,7 +180,7 @@ namespace SailwindCoop.WorldServer
 
             if (hadMembership && !_draining)
                 StepClustering(logicNowMs, forceRun: true);
-            if (oldNetId != 0u)
+            if (oldNetId != 0u && !RequiresScopedAuthorityV1)
             {
                 var failovers = Handovers.HandleLeaderDisconnected(
                     oldNetId, logicNowMs, Database, boatIdx => FindReplacementBubble(boatIdx, oldNetId));
@@ -238,6 +238,7 @@ namespace SailwindCoop.WorldServer
 
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
+            if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 
             if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             if (_warehouseProfile != null) flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
@@ -297,6 +298,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             session.ChallengeIssued = false;
+
+            const HelloExtClientFeatures scoped = HelloExtClientFeatures.ScopedAuthorityV1 | HelloExtClientFeatures.DeckHandoverFence;
+            if (RequiresScopedAuthorityV1 && (hello.CoreFeatures & scoped) != scoped)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This world requires a client with scoped join and simulation grants.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
 
             bool authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge,
                 out Guid playerId, out RejectReason rejectReason, out string authDetail);
@@ -619,6 +629,7 @@ namespace SailwindCoop.WorldServer
 
             uint flags = Config.AllowSteamFriendJoin ? (uint)HelloExtServerFlags.AllowSteamFriendJoin : 0u;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
+            if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 
             if (_warehouseProfile != null)
             {
@@ -914,6 +925,7 @@ namespace SailwindCoop.WorldServer
             session.CatchUpQueue.Clear();
 
             long baselineTick = Database.ServerTick;
+            if (RequiresScopedAuthorityV1) BeginScopedJoin(session, baselineTick);
             byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
                 includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0);
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
@@ -1444,6 +1456,8 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (!VerifyScopedBootstrapReady(session, ready)) return;
+
             // Assign bubble before emitting SpawnGrant so client knows authoritative leader/bubble
             session.LoadingStartedMs = nowMs;
             session.Stage = PeerJoinStage.WaitingCatchUpAck;
@@ -1481,6 +1495,7 @@ namespace SailwindCoop.WorldServer
             uint seq1 = session.NextBarrierSeq++;
             uint seq2 = session.NextBarrierSeq++;
             session.CatchUpBarrierMaxSeq = seq2;
+            if (!PublishScopedJoinFence(session, seq0, seq1, seq2)) return;
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new CatchUpBarrierMsg { SubscriptionId = session.SubscriptionId, ChannelIndex = PeerExt.InteractiveChannel, Seq = seq0 });
             _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, new CatchUpBarrierMsg { SubscriptionId = session.SubscriptionId, ChannelIndex = PeerExt.MarketChannel, Seq = seq1 });
             _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered, new CatchUpBarrierMsg { SubscriptionId = session.SubscriptionId, ChannelIndex = PeerExt.BulkStateChannel, Seq = seq2 });

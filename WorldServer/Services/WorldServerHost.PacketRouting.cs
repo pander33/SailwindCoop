@@ -43,6 +43,18 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
+            if (type == MsgType.BubbleControlEnvelope &&
+                TryHandleScopedAuthorityPacket(session, channel, method, payload))
+                return;
+
+            if (RequiresScopedAuthorityV1 && !session.ScopedGrantSent &&
+                !ScopedAuthorityWire.AllowedBeforeLive(type))
+                return;
+
+            if (RequiresScopedAuthorityV1 && ScopedPoseStamp.IsPose(type) &&
+                !TryVerifyScopedPose(session, type, ref payload))
+                return;
+
             bool handshaked = session.Stage != PeerJoinStage.Connected;
             bool operatorDebugSpawn = handshaked && type == MsgType.SpawnObject &&
                 session.Stage == PeerJoinStage.Playing && !session.Routing.IsBubbleLeader &&
@@ -146,13 +158,15 @@ namespace SailwindCoop.WorldServer
             // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
             if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke || type == MsgType.ItemRequest))
             {
+                if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
+                    return;
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
                 {
                     // Ownership applies to market/contract settlement below, not physical use.
                     // Keep scope and live custody checks separate from the item's economic owner.
                     if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader ||
-                        _cargoTradeCatalog?.Credit != null || Handovers.ActiveCount != 0))
+                        _cargoTradeCatalog?.Credit != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1))
                     {
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
@@ -258,7 +272,8 @@ namespace SailwindCoop.WorldServer
                             ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
                         }
                     }
-                    if (type == MsgType.ItemOperationRequest && (_carrierFeeCatalog != null || Handovers.ActiveCount != 0))
+                    if (type == MsgType.ItemOperationRequest &&
+                        (_carrierFeeCatalog != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1))
                     {
                         var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op) || BlocksLegacyManagedOperation(op)) return;
@@ -409,7 +424,9 @@ namespace SailwindCoop.WorldServer
                                 RejectedByDirectionGateCount++;
                                 return;
                             }
-                            if (Protocol.ReadBody(innerType, innerReader) == null)
+                            var innerMessage = Protocol.ReadBody(innerType, innerReader);
+                            if (innerMessage == null ||
+                                (RequiresScopedAuthorityV1 && !ScopedMayRouteBoatMessage(session, innerType, innerMessage)))
                             {
                                 RejectedByDirectionGateCount++;
                                 return;
@@ -447,6 +464,8 @@ namespace SailwindCoop.WorldServer
                         stateBubble != null &&
                         stateBubble.LeaderNetId == session.NetId)
                     {
+                        if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
+                            return;
                         if (type == MsgType.EnvState || type == MsgType.WavePhases)
                         {
                             CacheLeaderWaveState(session.Routing.BubbleId, session.NetId, type, payload);
@@ -459,6 +478,7 @@ namespace SailwindCoop.WorldServer
                                 refitMsg.Outcome == RefitOutcome.Applied)
                             {
                                 if (!stateBubble.SimulatedBoatIndices.Contains(refitMsg.BoatIndex) ||
+                                    !CanPublishScopedVessel(session, refitMsg.BoatIndex) ||
                                     !Database.TryGetVesselByBoatIndex(refitMsg.BoatIndex, out VesselRecord rsVr))
                                     return;
                                 if (!Config.IsSingleCrewMode && rsVr.OwnerCrewId != Guid.Empty)
@@ -563,7 +583,8 @@ namespace SailwindCoop.WorldServer
                     fbBubble.LeaderNetId == session.NetId &&
                     fbBubble.BubbleEpoch == session.Routing.BubbleEpoch &&
                     fbBubble.SimulatedBoatIndices.Contains(fb.BoatIndex) &&
-                    !Handovers.HasActiveHandover(fb.BoatIndex))
+                    !Handovers.HasActiveHandover(fb.BoatIndex) &&
+                    CanPublishScopedVessel(session, fb.BoatIndex))
                 {
                     if (Database.TryGetVesselByBoatIndex(fb.BoatIndex, out VesselRecord vr))
                     {
@@ -920,9 +941,48 @@ namespace SailwindCoop.WorldServer
             return list;
         }
 
+        private bool ScopedMayRouteDecodedBoatMessage(WorldClientSession s, MsgType type, ArraySegment<byte> payload)
+        {
+            switch (type)
+            {
+                case MsgType.BoatState:
+                case MsgType.ControlState:
+                case MsgType.ControlRequest:
+                case MsgType.AnchorRequest:
+                case MsgType.SteerRequest:
+                case MsgType.DamageRequest:
+                case MsgType.WheelLockRequest:
+                case MsgType.MooringRequest:
+                case MsgType.AnchorState:
+                case MsgType.MooringState:
+                case MsgType.BoatDamageState:
+                case MsgType.HatchSnapshot:
+                case MsgType.ControlEvent:
+                case MsgType.PumpStroke:
+                case MsgType.ItemRequest:
+                    var r = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                    var msg = Protocol.ReadBody(type, r);
+                    return msg != null && ScopedMayRouteBoatMessage(s, type, msg);
+                default:
+                    return true;
+            }
+        }
+
         private void EnqueueCatchUp(WorldClientSession session, byte channel, INetMessage msg)
         {
-            if (session.CatchUpQueue.Count >= Math.Max(64, Config.CatchUpMaxPendingDeltas))
+            if (RequiresScopedAuthorityV1)
+            {
+                if (session.ScopedResnapshotSent) return;
+                int bytes = Protocol.WriteShared(msg).Length;
+                if (!ScopedAuthorityWire.WithinMailbox(session.CatchUpQueue.Count,
+                    session.ScopedQueueBytes, bytes, Config.CatchUpMaxPendingDeltas))
+                {
+                    RequestScopedResnapshot(session);
+                    return;
+                }
+                session.ScopedQueueBytes += bytes;
+            }
+            else if (session.CatchUpQueue.Count >= Math.Max(64, Config.CatchUpMaxPendingDeltas))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.SessionLocked, "Catch-up queue overflow.");
                 OnPeerDisconnected(session.SessionId, "catchup-overflow");

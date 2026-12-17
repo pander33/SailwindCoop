@@ -213,6 +213,7 @@ namespace SailwindCoop.Runtime
                         case DedicatedClientState.WaitingSpawnSelection: return "Choose starting location";
                         case DedicatedClientState.LoadingBootstrap: return "Synthesizing dedicated world";
                         case DedicatedClientState.WaitingCatchUp: return "Synchronizing bubble catch-up";
+                        case DedicatedClientState.WaitingLiveGrant: return "Waiting for the server to activate this world";
                         case DedicatedClientState.Playing: return "Joined dedicated server";
                     }
                 }

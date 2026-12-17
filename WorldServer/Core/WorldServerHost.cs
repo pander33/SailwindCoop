@@ -167,6 +167,7 @@ namespace SailwindCoop.WorldServer
                 // Reject conflicting ownership modes before opening storage or
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
+                _requireScopedAuthorityV1 = Config.RequireScopedAuthorityV1;
                 string accessPath = Config.ResolveSavePath(_worldDir);
                 _hasAccessConfig = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
                     || File.Exists(accessPath) || File.Exists(accessPath + ".bak");
@@ -505,8 +506,13 @@ namespace SailwindCoop.WorldServer
                 SweepIdleStarterBoats(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), logicNowMs);
             }
 
-            var timeouts = Handovers.PollTimeouts(logicNowMs, Config.HandoverTimeoutMs, Database);
-            DispatchHandoverSnapshots(timeouts);
+            if (RequiresScopedAuthorityV1)
+                PollScopedHandovers(logicNowMs);
+            else
+            {
+                var timeouts = Handovers.PollTimeouts(logicNowMs, Config.HandoverTimeoutMs, Database);
+                DispatchHandoverSnapshots(timeouts);
+            }
 
             long cpIntervalMs = Math.Max(5, Config.CheckpointIntervalSeconds) * 1000L;
             if (_lastCheckpointMs == 0) _lastCheckpointMs = logicNowMs;

@@ -11,6 +11,7 @@ namespace SailwindCoop.Runtime
         LoadingScene,
         CatchingUp,
         ApplyingCatchUp,
+        AwaitingLiveGrant,
     }
 
     internal enum DedicatedJoinOutcome : byte
@@ -104,6 +105,20 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        internal bool RequestLiveGrant(long ticket)
+        {
+            if (!IsCurrent(ticket) || Phase != DedicatedJoinPhase.ApplyingCatchUp) return false;
+            Enter(DedicatedJoinPhase.AwaitingLiveGrant, 30);
+            return true;
+        }
+
+        internal bool AcceptLiveGrant(long ticket)
+        {
+            if (!IsCurrent(ticket) || Phase != DedicatedJoinPhase.AwaitingLiveGrant) return false;
+            Phase = DedicatedJoinPhase.ApplyingCatchUp;
+            return true;
+        }
+
         internal string DeadlineFailure()
         {
             if (!Pending || _now() < _deadline) return null;
@@ -113,6 +128,7 @@ namespace SailwindCoop.Runtime
                 case DedicatedJoinPhase.AwaitingSceneStart: return "Dedicated world did not start loading in time.";
                 case DedicatedJoinPhase.LoadingScene: return "Dedicated world load timed out.";
                 case DedicatedJoinPhase.CatchingUp: return "Dedicated world synchronization timed out after loading.";
+                case DedicatedJoinPhase.AwaitingLiveGrant: return "Dedicated server did not grant the applied world in time.";
                 default: return null;
             }
         }

@@ -480,6 +480,8 @@ namespace SailwindCoop.WorldServer
         public int HandoverTimeoutMs = 1500;
         public int CatchUpMaxPendingDeltas = 2048;
         public int CatchUpMaxLoadSeconds = 30;
+        // Opt in before startup; all clients on this world must negotiate it.
+        public bool RequireScopedAuthorityV1;
         public bool AllowSteamFriendJoin = true;
         public bool AllowAllOnlineSleepFastForward = true;
         public string CrewMode = CrewModeSoloTeams;
@@ -672,6 +674,7 @@ namespace SailwindCoop.WorldServer
             if (HandoverTimeoutMs != defaults.HandoverTimeoutMs) dict["HandoverTimeoutMs"] = HandoverTimeoutMs;
             if (CatchUpMaxPendingDeltas != defaults.CatchUpMaxPendingDeltas) dict["CatchUpMaxPendingDeltas"] = CatchUpMaxPendingDeltas;
             if (CatchUpMaxLoadSeconds != defaults.CatchUpMaxLoadSeconds) dict["CatchUpMaxLoadSeconds"] = CatchUpMaxLoadSeconds;
+            if (RequireScopedAuthorityV1) dict["RequireScopedAuthorityV1"] = true;
             if (TicksPerSecond != defaults.TicksPerSecond) dict["TicksPerSecond"] = TicksPerSecond;
             if (TemplateChunkBytes != defaults.TemplateChunkBytes) dict["TemplateChunkBytes"] = TemplateChunkBytes;
             if (TemplateChunksPerTickPerClient != defaults.TemplateChunksPerTickPerClient) dict["TemplateChunksPerTickPerClient"] = TemplateChunksPerTickPerClient;
@@ -735,6 +738,7 @@ namespace SailwindCoop.WorldServer
             cfg.HandoverTimeoutMs = Math.Max(100, SimpleJson.GetInt(map, "HandoverTimeoutMs", cfg.HandoverTimeoutMs));
             cfg.CatchUpMaxPendingDeltas = Math.Max(64, SimpleJson.GetInt(map, "CatchUpMaxPendingDeltas", cfg.CatchUpMaxPendingDeltas));
             cfg.CatchUpMaxLoadSeconds = Math.Max(5, SimpleJson.GetInt(map, "CatchUpMaxLoadSeconds", cfg.CatchUpMaxLoadSeconds));
+            cfg.RequireScopedAuthorityV1 = SimpleJson.GetBool(map, "RequireScopedAuthorityV1", false);
             cfg.AllowSteamFriendJoin = SimpleJson.GetBool(map, "AllowSteamFriendJoin", cfg.AllowSteamFriendJoin);
             cfg.AllowAllOnlineSleepFastForward = SimpleJson.GetBool(map, "AllowAllOnlineSleepFastForward", cfg.AllowAllOnlineSleepFastForward);
             bool legacyShared = SimpleJson.GetBool(map, "SharedCrewWalletDefault", false);

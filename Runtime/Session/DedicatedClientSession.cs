@@ -26,6 +26,7 @@ namespace SailwindCoop.Runtime
         Failed = 7,
         WaitingSpawnSelection = 8,
         CheckingMods = 9,
+        WaitingLiveGrant = 10,
     }
 
     /// <summary>
@@ -57,7 +58,8 @@ namespace SailwindCoop.Runtime
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
         internal bool IsApplyingJoinCatchUp(NetPeer peer) =>
-            _joinAttempt.IsApplyingCatchUp && State == DedicatedClientState.Playing && IsServerPeer(peer);
+            _joinAttempt.IsApplyingCatchUp && (!SupportsScopedAuthorityV1 || _projectingScopedJoin) &&
+            State == DedicatedClientState.Playing && IsServerPeer(peer);
         internal Action<DedicatedJoinResult> OnJoinFinished;
 
         private void ReportJoinResult(DedicatedJoinResult? result)
@@ -637,7 +639,8 @@ namespace SailwindCoop.Runtime
         public void Send(INetMessage msg, DeliveryMethod method = DeliveryMethod.ReliableOrdered)
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
-                ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
+                !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
+            if (TrySendScopedPose(msg, method)) return;
             PeerExt.Send(_serverPeer, msg, method);
         }
 
@@ -645,7 +648,8 @@ namespace SailwindCoop.Runtime
 
         internal bool SendMarketEnvelope(WorldAdminEnvelopeMsg msg)
         {
-            if (msg == null || _serverPeer?.ConnectionState != ConnectionState.Connected) return false;
+            if (msg == null || _serverPeer?.ConnectionState != ConnectionState.Connected ||
+                !CanSendScopedMessage(msg)) return false;
             // Market observations, wallet deltas and their requests use one reliable ordered lane.
             _serverPeer.Send(Protocol.WriteShared(msg), PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered);
             NetTrafficStats.RecordSend(msg.Type, msg.Payload.Length + 7);
@@ -690,6 +694,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 ReleaseSteamInvite();
+                ResetScopedJoin();
                 SupportsTradeBookQuotes = false;
                 SupportsAuthoritativeCargoTrade = false;
                 SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
@@ -912,10 +917,12 @@ namespace SailwindCoop.Runtime
             {
                 if (_stopping || !IsActive || !IsServerPeer(peer) || reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
-                NetTrafficStats.RecordRecv(type, reader.AvailableBytes + 1);
+                int packetBytes = reader.AvailableBytes + 1;
+                NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
-                HandleMessage(type, msg, peer);
+                if (!HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
+                    HandleMessage(type, msg, peer);
             }
             catch (Exception e)
             {

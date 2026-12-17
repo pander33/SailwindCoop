@@ -82,9 +82,17 @@ namespace SailwindCoop.Runtime
                 _session.Handovers.OnFreeze(freeze, _session.CurrentStreamTick, _session.Send);
             });
             router.Register(MsgType.VesselHandoverSnapshot, (msg, _) =>
-                _session.Handovers.OnSnapshot((VesselHandoverSnapshotMsg)msg, _session.Send));
+            {
+                if (_session.SupportsScopedAuthorityV1)
+                    _session.ReceiveScopedHandoverSnapshot((VesselHandoverSnapshotMsg)msg);
+                else
+                    _session.Handovers.OnSnapshot((VesselHandoverSnapshotMsg)msg, _session.Send);
+            });
             router.Register(MsgType.VesselHandoverCommit, (msg, _) =>
-                _session.Handovers.OnCommit((VesselHandoverCommitMsg)msg));
+            {
+                if (!_session.SupportsScopedAuthorityV1)
+                    _session.Handovers.OnCommit((VesselHandoverCommitMsg)msg);
+            });
         }
 
         public override void OnFrameTick(float dt)
@@ -111,8 +119,10 @@ namespace SailwindCoop.Runtime
                 var authority = _session.AuthorityInternal;
                 uint oldBubble = authority.ActiveBubbleId, oldEpoch = authority.ActiveBubbleEpoch, oldLeader = authority.LeaderNetId;
                 bool promoted = assign.LeaderNetId != 0u && assign.LeaderNetId == _session.AssignedNetId;
+                _session.Bubbles.ScopedAuthorityEnabled = _session.SupportsScopedAuthorityV1;
                 if (_session.Bubbles.OnBubbleAssign(assign, _session.AssignedNetId, isDedicatedClient: true) || promoted)
                     _session.WaveSlewer.Clear();
+                _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
                 if (NpcBoatRouting.ProducerChanged(oldBubble, oldLeader, authority.ActiveBubbleId, authority.LeaderNetId))
                     CoopBehaviour.Instance?.NpcBoats?.OnDedicatedProducerChanged();

@@ -1,0 +1,231 @@
+using System;
+using System.Collections.Generic;
+using LiteNetLib.Utils;
+using LiteNetLib;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private readonly Dictionary<ushort, ScopedLease> _scopedLeases = new Dictionary<ushort, ScopedLease>();
+        private const long ScopedLeaseBackoffMs = 30_000;
+
+        private bool ScopedLeaseStillOwns(VesselRecord vessel, ActiveBubble bubble)
+        {
+            if (vessel == null || !_scopedLeases.TryGetValue(vessel.BoatIndex, out var lease) ||
+                lease.Vessel != vessel.VesselId || lease.Generation != vessel.Generation ||
+                lease.Bubble != bubble.BubbleId || lease.Epoch != bubble.BubbleEpoch ||
+                vessel.AssignedBubbleId != bubble.BubbleId || bubble.LeaderNetId == 0u ||
+                !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var holder))
+                return false;
+            return holder.Stage == PeerJoinStage.Playing && holder.ScopedGrantSent &&
+                holder.Routing.IsBubbleLeader && holder.Routing.BubbleId == lease.Bubble &&
+                holder.Routing.BubbleEpoch == lease.Epoch && holder.ScopedJoin.Equals(lease.Holder);
+        }
+
+        internal bool CanPublishScopedVessel(WorldClientSession s, ushort boat)
+        {
+            if (!RequiresScopedAuthorityV1) return true;
+            return s.ScopedGrantSent && !Handovers.HasActiveHandover(boat) &&
+                Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out var bubble) &&
+                bubble.LeaderNetId == s.NetId && bubble.SimulatedBoatIndices.Contains(boat) &&
+                Database.TryGetVesselByBoatIndex(boat, out var v) && !v.IsStored && ScopedLeaseStillOwns(v, bubble);
+        }
+
+        private bool ScopedDeckAssignmentPending(ushort boat)
+        {
+            if (Handovers.HasActiveHandover(boat)) return true;
+            return RequiresScopedAuthorityV1 && boat != 0 && boat != ushort.MaxValue &&
+                Database.TryGetVesselByBoatIndex(boat, out var v) && v.AssignedBubbleId != 0u &&
+                Clusterer.CurrentBubbles.TryGetValue(v.AssignedBubbleId, out var bubble) &&
+                !ScopedLeaseStillOwns(v, bubble);
+        }
+
+        private bool ScopedMayRouteBoatMessage(WorldClientSession s, MsgType type, INetMessage msg)
+        {
+            if (msg is BoatStateMsg pose)
+                return CanPublishScopedVessel(s, pose.BoatIndex);
+            if (msg is IBoatLayoutMessage layout)
+            {
+                if (layout.LayoutBoat == 0 || layout.LayoutBoat == ushort.MaxValue) return true;
+                if (!Database.TryGetVesselByBoatIndex(layout.LayoutBoat, out var vessel) ||
+                    vessel.Generation != layout.LayoutGeneration) return false;
+                bool dualRequest = type == MsgType.ControlEvent || type == MsgType.PumpStroke;
+                return s.Routing.IsBubbleLeader ||
+                    (MessageDirection.IsBubbleBroadcastState(type) && !dualRequest && !MessageDirection.IsBubbleLeaderRequest(type))
+                    ? CanPublishScopedVessel(s, layout.LayoutBoat)
+                    : !ScopedDeckAssignmentPending(layout.LayoutBoat);
+            }
+            if (msg is ItemRequestMsg item)
+                return !IsDeckAuthorityPending(item.Frame == CoordFrame.Boat ? item.BoatIndex : (ushort)0,
+                    (uint)System.Math.Max(0, item.InstanceId), (uint)System.Math.Max(0, item.CrateId));
+            return true;
+        }
+
+        private bool MatchesScopedPoseOrigin(WorldClientSession s, ushort boat, ScopedPoseStamp stamp) =>
+            _scopedLeases.TryGetValue(boat, out var lease) && stamp.Matches(lease) &&
+            CanPublishScopedVessel(s, boat);
+
+        private bool TryVerifyScopedPose(WorldClientSession s, MsgType type, ref ArraySegment<byte> payload)
+        {
+            if (!ScopedPoseStamp.TrySplit(payload, out var body, out var stamps)) return false;
+            var reader = new NetDataReader(body.Array, body.Offset, body.Offset + body.Count);
+            var decoded = Protocol.ReadBody(type, reader);
+            if (!reader.EndOfData) return false;
+            bool valid = decoded is BoatStateMsg near
+                ? stamps.Length == 1 && MatchesScopedPoseOrigin(s, near.BoatIndex, stamps[0])
+                : decoded is FarBoatStateMsg far
+                    ? stamps.Length == 1 && far.Generation == stamps[0].Generation &&
+                        MatchesScopedPoseOrigin(s, far.BoatIndex, stamps[0])
+                    : decoded is BubbleCheckpointMsg cp && VerifyScopedCheckpoint(s, cp, stamps);
+            if (!valid) return false;
+            payload = body; // Server relays and old decoders only see the canonical body.
+            return true;
+        }
+
+        private bool VerifyScopedCheckpoint(WorldClientSession s, BubbleCheckpointMsg cp, ScopedPoseStamp[] stamps)
+        {
+            if (!RequiresScopedAuthorityV1) return true;
+            if (stamps == null || stamps.Length == 0 || cp.Vessels.Length != stamps.Length ||
+                cp.BubbleId != s.Routing.BubbleId || cp.BubbleEpoch != s.Routing.BubbleEpoch) return false;
+            var vessels = new HashSet<Guid>();
+            for (int i = 0; i < stamps.Length; i++)
+            {
+                var v = cp.Vessels[i];
+                if (v == null || v.Generation != stamps[i].Generation ||
+                    !MatchesScopedPoseOrigin(s, v.BoatIndex, stamps[i]) ||
+                    _scopedLeases[v.BoatIndex].Vessel != v.VesselId || !vessels.Add(v.VesselId))
+                    return false;
+            }
+
+            foreach (var item in cp.SettledItems)
+                if (item == null || !vessels.Contains(item.VesselId)) return false;
+            return true;
+        }
+
+        private void ForgetScopedLease(ushort boat) => _scopedLeases.Remove(boat);
+
+        private void AddScopedPendingTransition(ClusterStepResult step, ActiveBubble bubble)
+        {
+            if (step.Transitions.Exists(t => t.BubbleId == bubble.BubbleId)) return;
+            step.Transitions.Add(new BubbleTransition
+            {
+                BubbleId = bubble.BubbleId,
+                BubbleEpoch = bubble.BubbleEpoch,
+                LeaderNetId = bubble.LeaderNetId,
+                Reason = BubbleAssignReason.MemberChange,
+                MemberNetIds = bubble.MemberNetIds.ToArray(),
+                SimulatedBoatIndices = bubble.SimulatedBoatIndices.ToArray(),
+            });
+        }
+
+        private bool SendScopedLeasePrepare(WorldClientSession s, VesselHandoverSnapshotMsg snapshot, long nowMs)
+        {
+            if (!s.ScopedGrantSent || s.Stage != PeerJoinStage.Playing ||
+                !Handovers.TryGetActive(snapshot.BoatIndex, out var pending) ||
+                pending.NewLeaderNetId != s.NetId || !ReferenceEquals(snapshot, pending.OfferedSnapshot) ||
+                pending.NewEpoch != s.Routing.BubbleEpoch || pending.NewBubbleId != s.Routing.BubbleId ||
+                !Database.TryGetVesselByBoatIndex(snapshot.BoatIndex, out VesselRecord vessel) ||
+                vessel.IsStored || vessel.VesselId != pending.VesselId || vessel.Generation != snapshot.Generation)
+                return false;
+
+            var lease = new ScopedLease(s.ScopedJoin, vessel.VesselId, vessel.BoatIndex, vessel.Generation,
+                pending.NewBubbleId, pending.NewEpoch, pending.HandoverId, snapshot.Tick);
+            if (!lease.IsValid) return false;
+            if (pending.ScopedOffer.HasValue)
+            {
+                if (!pending.ScopedOffer.Value.Equals(lease) || !ScopedVesselBasisUnchanged(pending, vessel))
+                    return false;
+            }
+            else
+            {
+                pending.ScopedManifest = BuildVesselManifest(vessel);
+                if (pending.ScopedManifest.DeckItems.Length >= VesselManifestDto.MaxItems) return false;
+                pending.ScopedOffer = lease;
+                pending.CheckpointTickAtOffer = vessel.LastCheckpointTick;
+                pending.ScopedVesselBasis = DigestScopedVesselBasis(vessel, pending.ScopedManifest);
+            }
+
+            SendPrewarmManifestChunks(s, enqueueIfLoading: false, 0u, 0, 0,
+                new List<VesselManifestDto> { pending.ScopedManifest }, null, null, nowMs);
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeasePrepare, lease));
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, snapshot);
+            return true;
+        }
+
+        private static byte[] DigestScopedVesselBasis(VesselRecord vessel, VesselManifestDto manifest)
+        {
+            var writer = new NetDataWriter();
+            manifest.Write(writer);
+            writer.PutVector3(vessel.LinearVel);
+            writer.PutVector3(vessel.AngularVel);
+            using (var sha = System.Security.Cryptography.SHA256.Create())
+                return sha.ComputeHash(writer.Data, 0, writer.Length);
+        }
+
+        private bool ScopedVesselBasisUnchanged(PendingHandover pending, VesselRecord vessel) =>
+            pending.ScopedVesselBasis != null && pending.CheckpointTickAtOffer == vessel.LastCheckpointTick &&
+            System.Linq.Enumerable.SequenceEqual(pending.ScopedVesselBasis, DigestScopedVesselBasis(vessel, BuildVesselManifest(vessel)));
+
+        private void HandleScopedLeaseReady(WorldClientSession s, BubbleControlEnvelopeMsg env)
+        {
+            if (!s.ScopedGrantSent || s.Stage != PeerJoinStage.Playing ||
+                !ScopedAuthorityWire.TryLease(env, out var ready) || !s.ScopedJoin.Equals(ready.Holder))
+                return;
+
+            if (_scopedLeases.TryGetValue(ready.Boat, out var current) && current.Equals(ready) &&
+                CanPublishScopedVessel(s, ready.Boat))
+            {
+                SendScopedLeaseGrant(s, current);
+                return;
+            }
+
+            if (!Handovers.TryGetActive(ready.Boat, out var pending) ||
+                !pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready) ||
+                CurrentLogicMs() - pending.SnapshotAtMs >= HandoverCoordinator.ScopedPrepareTimeoutMs ||
+                !Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) || vessel.IsStored ||
+                vessel.VesselId != ready.Vessel || vessel.Generation != ready.Generation ||
+                vessel.AssignedBubbleId != ready.Bubble ||
+                s.Routing.BubbleId != ready.Bubble || s.Routing.BubbleEpoch != ready.Epoch ||
+                !Clusterer.CurrentBubbles.TryGetValue(ready.Bubble, out var bubble) ||
+                bubble.BubbleEpoch != ready.Epoch || bubble.LeaderNetId != s.NetId ||
+                !bubble.SimulatedBoatIndices.Contains(ready.Boat)) return;
+
+            if (!ready.MatchesSnapshot(pending.OfferedSnapshot) || !ScopedVesselBasisUnchanged(pending, vessel) ||
+                (pending.Stage == HandoverStage.SnapshotForwarded &&
+                 !ApplyHandoverSnapshotToDb(pending.OfferedSnapshot, pending.OldLeaderNetId, commit: true)))
+            {
+                // Fence this confirm; prepare a new canonical lease generation.
+                Handovers.BeginHandover(vessel.BoatIndex, vessel.VesselId, ready.Bubble, ready.Epoch,
+                    0u, s.NetId, CurrentLogicMs());
+                return;
+            }
+
+            if (!Handovers.CommitScoped(s.NetId, ready)) return;
+            _scopedLeases[ready.Boat] = ready;
+            ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.
+            SendScopedLeaseGrant(s, ready);
+        }
+
+        private void SendScopedLeaseGrant(WorldClientSession s, ScopedLease grant) =>
+            _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseGranted, grant));
+
+        private void PollScopedHandovers(long nowMs)
+        {
+            var next = Handovers.PollScopedTimeouts(nowMs, Config.HandoverTimeoutMs, Database, out var expired);
+            foreach (var old in expired)
+                if (_sessionsByNetId.TryGetValue(old.NewLeaderNetId, out var candidate))
+                {
+                    candidate.ScopedLeaseBackoffUntilMs = nowMs + ScopedLeaseBackoffMs;
+                    EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
+                        "; closing that authority offer and choosing a ready leader.");
+                }
+            if (expired.Count != 0)
+                StepClustering(nowMs, forceRun: true);
+            DispatchHandoverSnapshots(next);
+        }
+    }
+}

@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
@@ -8,6 +9,8 @@ namespace SailwindCoop.Sync
         private readonly Func<bool> _legacyIsHost;
         private readonly HashSet<ushort> _simulatedBoats = new HashSet<ushort>();
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
+        private readonly Dictionary<ushort, ScopedLease> _activeScopedLeases = new Dictionary<ushort, ScopedLease>();
+        private bool _requiresScopedLeases;
         private readonly Dictionary<ushort, uint> _simulatedSinceEpoch = new Dictionary<ushort, uint>();
 
         private bool _hasBubbleAssignment;
@@ -46,20 +49,43 @@ namespace SailwindCoop.Sync
         public bool SimulatesBoat(ushort boatIndex)
         {
             if (!_hasBubbleAssignment) return _legacyIsHost();
-            return _simulatedBoats.Contains(boatIndex);
+            return _simulatedBoats.Contains(boatIndex) && !IsScopedLeasePending(boatIndex);
         }
 
         public bool DrivesRemoteBoat(ushort boatIndex)
         {
             if (!_hasBubbleAssignment) return !_legacyIsHost();
-            return _slavedBoats.Contains(boatIndex);
+            return _slavedBoats.Contains(boatIndex) || IsScopedLeasePending(boatIndex);
         }
 
         public bool SimulatesItem(uint itemId, ushort supportBoatIndex)
         {
             if (!_hasBubbleAssignment) return _legacyIsHost();
-            if (supportBoatIndex != ushort.MaxValue) return _simulatedBoats.Contains(supportBoatIndex);
+            if (supportBoatIndex != ushort.MaxValue) return SimulatesBoat(supportBoatIndex);
             return IsBubbleLeader;
+        }
+
+        internal void ConfigureScopedLeases(bool required, ushort[] revoked)
+        {
+            _requiresScopedLeases = required;
+            if (!required) _activeScopedLeases.Clear();
+            if (revoked != null)
+                foreach (ushort boat in revoked) _activeScopedLeases.Remove(boat);
+        }
+
+        internal bool TryGetActiveScopedLease(ushort boat, out ScopedLease lease) =>
+            _activeScopedLeases.TryGetValue(boat, out lease) &&
+            IsBubbleLeader && _simulatedBoats.Contains(boat) &&
+            lease.Bubble == _activeBubbleId && lease.Epoch == _activeBubbleEpoch;
+
+        internal bool IsScopedLeasePending(ushort boat) => _requiresScopedLeases &&
+            _simulatedBoats.Contains(boat) && !TryGetActiveScopedLease(boat, out _);
+
+        internal void RecordActivatedScopedLease(ScopedLease lease)
+        {
+            if (_requiresScopedLeases && IsBubbleLeader && _simulatedBoats.Contains(lease.Boat) &&
+                lease.Bubble == _activeBubbleId && lease.Epoch == _activeBubbleEpoch)
+                _activeScopedLeases[lease.Boat] = lease;
         }
 
         internal bool CanApplyVesselHandover(ushort boatIndex, uint snapshotEpoch)
@@ -88,6 +114,15 @@ namespace SailwindCoop.Sync
                 foreach (ushort boat in _simulatedBoats)
                     if (Array.IndexOf(simulatedBoats, boat) < 0)
                         _simulatedSinceEpoch.Remove(boat);
+
+            // A roster update is not a local grant. On any route/holder change
+            // discard grants; on an unchanged route forget removed vessels.
+            if (bubbleId != _activeBubbleId || bubbleEpoch != _activeBubbleEpoch ||
+                leaderNetId != _leaderNetId || localNetId != _localNetId || simulatedBoats == null)
+                _activeScopedLeases.Clear();
+            else
+                foreach (ushort boat in _simulatedBoats)
+                    if (Array.IndexOf(simulatedBoats, boat) < 0) _activeScopedLeases.Remove(boat);
 
             _hasBubbleAssignment = true;
             _isDedicatedClient = isDedicatedClient;
@@ -128,6 +163,8 @@ namespace SailwindCoop.Sync
             _simulatedBoats.Clear();
             _simulatedSinceEpoch.Clear();
             _slavedBoats.Clear();
+            _activeScopedLeases.Clear();
+            _requiresScopedLeases = false;
         }
     }
 }

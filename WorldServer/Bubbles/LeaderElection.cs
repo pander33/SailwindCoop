@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
         public int OwnedVesselsInBubble;
         public bool IsCurrentLeader;
         public bool IsLoadingOrTeleporting;
+        public bool CannotLead;
         public bool DegradedHost;
         public bool SettlingAfterJoin;
     }
@@ -64,7 +65,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < candidates.Count; i++)
             {
                 LeaderCandidate c = candidates[i];
-                if (c.NetId == 0u) continue;
+                if (c.NetId == 0u || c.CannotLead) continue;
                 // Pick an available simulator before comparing quality. If all are degraded or
                 // still loading, keep the same sticky/score/NetId fallback within that tier.
                 int availability = c.IsLoadingOrTeleporting ? 0 : (c.DegradedHost ? 1 : 2);

@@ -1140,6 +1140,42 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal bool StageScopedHandoverPose(ushort boatIndex, VesselHandoverSnapshotMsg snap)
+        {
+            if (snap == null || !FreezeForHandover(boatIndex, out _, out _, out _, out _) ||
+                !_clientBoats.TryGetValue(boatIndex, out var cb) || !cb.OwnsBody || cb.Rb == null ||
+                !cb.Rb.isKinematic)
+                return false;
+
+            var hull = cb.Boat;
+            var player = LocalPlayerProvider?.Invoke();
+            var aboard = ResolveLocalBoatProvider != null ? ResolveLocalBoatProvider() : LocalBoatProvider?.Invoke();
+            bool carry = player != null && hull != null && aboard == hull;
+            Vector3 localPlayer = carry ? hull.InverseTransformPoint(player.position) : Vector3.zero;
+            Quaternion relative = carry ? Quaternion.Inverse(hull.rotation) * player.rotation : Quaternion.identity;
+            cb.Rb.transform.SetPositionAndRotation(CoordSpace.RealToLocal(snap.RealPos), snap.Rot);
+
+            // FreezeForHandover seeded the buffer with the old pose. Pin the
+            // kinematic representation to the staged baseline until Grant.
+            cb.Net.Clear();
+            cb.Playback.Reset();
+            cb.Velocity = Vector3.zero;
+            cb.AngularVelocity = Vector3.zero;
+            cb.LastRecvPos = CoordSpace.LocalToReal(hull.position);
+            cb.LastRecvRot = hull.rotation;
+            cb.LastRecvTick = snap.Tick;
+            cb.Net.Push(snap.Tick, cb.LastRecvPos, cb.LastRecvRot, Vector3.zero);
+            cb.RenderTick = snap.Tick;
+            cb.HaveRecvPose = true;
+            if (carry)
+            {
+                player.position = hull.TransformPoint(localPlayer);
+                player.rotation = hull.rotation * relative;
+            }
+            Physics.SyncTransforms();
+            return cb.Rb.isKinematic;
+        }
+
         internal static bool NeedsCargoHold(bool cached, bool settled, bool kinematic)
             => cached || (kinematic && !settled);
 

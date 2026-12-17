@@ -24,6 +24,10 @@ namespace SailwindCoop.Sync
             public float WaitElapsed, RetryAt;
             public bool Reported, CommitSent;
             public Transform ReconciledBoat;
+            public ScopedLease? ScopedOffer;
+            public bool ScopedGrant;
+            public float ScopedGrantedAt;
+            public Action LostScopedProjection;
         }
 
         private readonly CoopSessionContext _authority;
@@ -116,6 +120,23 @@ namespace SailwindCoop.Sync
 
         public void OnSnapshot(VesselHandoverSnapshotMsg snapshot, Action<INetMessage, DeliveryMethod> sendReliable)
         {
+            QueueSnapshot(snapshot, sendReliable, null, null);
+        }
+
+        internal void OnScopedSnapshot(VesselHandoverSnapshotMsg snapshot, ScopedLease offer,
+            Action<INetMessage, DeliveryMethod> sendReliable, Action lostProjection)
+        {
+            if (!offer.MatchesSnapshot(snapshot) || !MatchesScopedRoute(offer)) return;
+            QueueSnapshot(snapshot, sendReliable, offer, lostProjection);
+        }
+
+        private bool MatchesScopedRoute(ScopedLease offer) => _authority.ActiveBubbleId == offer.Bubble &&
+            _authority.ActiveBubbleEpoch == offer.Epoch && _authority.IsScopedLeasePending(offer.Boat) &&
+            _authority.CanApplyVesselHandover(offer.Boat, offer.Epoch);
+
+        private void QueueSnapshot(VesselHandoverSnapshotMsg snapshot, Action<INetMessage, DeliveryMethod> sendReliable,
+            ScopedLease? offer, Action lostProjection)
+        {
             if (snapshot == null || sendReliable == null) return;
             if (!_authority.CanApplyVesselHandover(snapshot.BoatIndex, snapshot.NewEpoch) ||
                 (UsesDeckFence && _bubbles?.IsHandoverAwaitingSnapshot(snapshot.BoatIndex) != true))
@@ -137,7 +158,12 @@ namespace SailwindCoop.Sync
                     (old.Snapshot.NewEpoch > snapshot.NewEpoch ||
                      (old.Snapshot.NewEpoch == snapshot.NewEpoch && old.Snapshot.HandoverId == snapshot.HandoverId &&
                       old.Generation == generation)))
+                {
+                    if (offer.HasValue && old.ScopedOffer.HasValue && old.ScopedOffer.Value.Equals(offer.Value) &&
+                        old.CommitSent && !old.ScopedGrant)
+                        sendReliable(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer.Value), DeliveryMethod.ReliableOrdered);
                     return;
+                }
                 _pendingTakeovers.RemoveAt(i);
                 break;
             }
@@ -149,6 +175,8 @@ namespace SailwindCoop.Sync
                 BubbleId = _authority.ActiveBubbleId,
                 Generation = generation,
                 WaitElapsed = 0f,
+                ScopedOffer = offer,
+                LostScopedProjection = lostProjection,
             });
         }
 
@@ -163,6 +191,7 @@ namespace SailwindCoop.Sync
                 if (item.BubbleId != _authority.ActiveBubbleId ||
                     (UsesDeckFence && _bubbles?.IsHandoverAwaitingSnapshot(boatIndex) != true) ||
                     !_authority.CanApplyVesselHandover(boatIndex, item.Snapshot.NewEpoch) ||
+                    (item.ScopedOffer.HasValue && !MatchesScopedRoute(item.ScopedOffer.Value)) ||
                     BoatGenerationBook.Session.Compare(boatIndex, item.Generation) == GenerationOrder.Past)
                 {
                     _pendingTakeovers.RemoveAt(i);
@@ -179,6 +208,11 @@ namespace SailwindCoop.Sync
             if (!GameState.playing || GameState.currentlyLoading || !CoordSpace.Ready)
                 return;
             item.WaitElapsed += dt;
+            if (item.ScopedGrant)
+            {
+                TryActivateScopedLease(i, item);
+                return;
+            }
             if (item.CommitSent) return;
             if (Time.unscaledTime < item.RetryAt) return;
             item.RetryAt = Time.unscaledTime + (item.Reported ? 1f : 0.25f);
@@ -217,6 +251,18 @@ namespace SailwindCoop.Sync
                     Plugin.Logger?.LogWarning("[Handover] Still waiting for authoritative hull and deck of boat #" +
                         boatIndex + "; item simulation remains frozen.");
                 }
+                return;
+            }
+
+            if (item.ScopedOffer.HasValue)
+            {
+                var offer = item.ScopedOffer.Value;
+                if (_bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var current) ||
+                    current.VesselId != offer.Vessel || current.Generation != offer.Generation ||
+                    !ApplyTakeover(item.Snapshot, boat, staged: true))
+                    return;
+                item.CommitSent = true;
+                item.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer), DeliveryMethod.ReliableOrdered);
                 return;
             }
 
@@ -263,9 +309,56 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.ReleaseHandoverDeckItems(boat, snapshot.LiveItems);
         }
 
-        private bool ApplyTakeover(VesselHandoverSnapshotMsg snap, Transform boat)
+        internal bool NoteScopedGrant(ScopedLease grant)
         {
-            if (_boats != null && !_boats.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel)) return false;
+            if (!MatchesScopedRoute(grant)) return false;
+            foreach (var item in _pendingTakeovers)
+            {
+                if (!item.CommitSent || !item.ScopedOffer.HasValue || !item.ScopedOffer.Value.Equals(grant)) continue;
+                if (!item.ScopedGrant) item.ScopedGrantedAt = Time.unscaledTime;
+                item.ScopedGrant = true;
+                return true;
+            }
+            return false;
+        }
+
+        private void TryActivateScopedLease(int pendingIndex, PendingTakeover item)
+        {
+            var offer = item.ScopedOffer.Value;
+            var boat = _boats?.GetBoatByIndex(offer.Boat);
+            if (MatchesScopedRoute(offer) && boat != null && boat == item.ReconciledBoat &&
+                BoatGenerationBook.Session.Compare(offer.Boat, offer.Generation) == GenerationOrder.Current &&
+                _bubbles != null && _bubbles.TryGetKnownVesselState(offer.Boat, out var manifest) &&
+                manifest.VesselId == offer.Vessel && manifest.Generation == offer.Generation &&
+                BoatSync.FindBody(boat) is Rigidbody body && body.isKinematic &&
+                !ShipyardSync.Suspended(offer.Boat) && !BoatSync.WaitingForCargo(boat))
+            {
+                var snap = item.Snapshot;
+                if (_boats.PromoteToDynamicLeader(offer.Boat, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
+                {
+                    _authority.RecordActivatedScopedLease(offer);
+                    FinishDeckTakeover(pendingIndex, snap);
+                    return;
+                }
+            }
+
+            // Never enable a replacement Unity object from an already-issued
+            // grant. Failure leaves this lease frozen and backs out of the session.
+            if (Time.unscaledTime - item.ScopedGrantedAt >= MaxItemsWaitSec)
+            {
+                _pendingTakeovers.RemoveAt(pendingIndex);
+                item.LostScopedProjection?.Invoke();
+            }
+        }
+
+        private bool ApplyTakeover(VesselHandoverSnapshotMsg snap, Transform boat, bool staged = false)
+        {
+            if (staged)
+            {
+                if (_boats == null || !_boats.StageScopedHandoverPose(snap.BoatIndex, snap)) return false;
+            }
+            else if (_boats != null && !_boats.PromoteToDynamicLeader(snap.BoatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
+                return false;
             BubbleClientController.ApplyBoatSubsystems(boat, snap.RopeLengths, snap.RudderInput, snap.WheelLocked, snap.Anchor, snap.Damage);
             try
             {

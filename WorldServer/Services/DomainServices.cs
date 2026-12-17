@@ -70,7 +70,8 @@ namespace SailwindCoop.WorldServer
         {
             if (session.Stage != PeerJoinStage.Playing ||
                 !_host.Database.TryGetVesselByBoatIndex(hSnap.BoatIndex, out var sourceVessel) || sourceVessel.IsStored ||
-                (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation))
+                (hSnap.Generation != 0 && sourceVessel.Generation != 0 && hSnap.Generation != sourceVessel.Generation) ||
+                (_host.RequiresScopedAuthorityV1 && (!session.ScopedGrantSent || hSnap.Generation != sourceVessel.Generation)))
                 return;
             if (_host.Handovers.OnSnapshotReceived(session.NetId, hSnap, logicNowMs, out uint nextLeaderNetId, out VesselHandoverSnapshotMsg fwd))
             {
@@ -105,7 +106,7 @@ namespace SailwindCoop.WorldServer
 
         private void HandleVesselHandoverCommit(WorldClientSession session, VesselHandoverCommitMsg hCommit)
         {
-            if (session.Stage != PeerJoinStage.Playing ||
+            if (_host.RequiresScopedAuthorityV1 || session.Stage != PeerJoinStage.Playing ||
                 !_host.Handovers.TryGetActive(hCommit.BoatIndex, out var pending) ||
                 pending.OfferedSnapshot == null || pending.HandoverId != hCommit.HandoverId ||
                 pending.NewLeaderNetId != session.NetId || pending.NewEpoch != hCommit.NewEpoch ||
@@ -278,29 +279,12 @@ namespace SailwindCoop.WorldServer
 
         private void HandleCatchUpAck(WorldClientSession session, CatchUpAckMsg ack, long logicNowMs)
         {
-            if (session.Stage != PeerJoinStage.WaitingCatchUpAck ||
+            if (_host.RequiresScopedAuthorityV1 || session.Stage != PeerJoinStage.WaitingCatchUpAck ||
                 ack.SubscriptionId != session.SubscriptionId ||
                 ack.LastSeq < session.CatchUpBarrierMaxSeq)
                 return;
 
-            session.Stage = PeerJoinStage.Playing;
-            session.Routing.IsPlaying = true;
-            session.JoinedPlayingAtMs = logicNowMs;
-            // Stored scene hulls are absent from the bootstrap but present in the Unity scene.
-            foreach (var stored in _host.Database.Vessels.Values)
-                if (stored.IsStored && stored.BoatIndex < WorldDatabase.FirstClonedBoatIndex)
-                    _host.TransportInternal.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
-                        new VesselLifecycleStateMsg
-                        {
-                            Kind = VesselLifecycleStateMsg.KindRemovedSoldVessel,
-                            BoatIndex = stored.BoatIndex,
-                            VesselId = stored.VesselId,
-                            OwnerCrewId = stored.OwnerCrewId,
-                            ErrorReason = "stored",
-                            Succeeded = true
-                        });
-            _host.StepClustering(logicNowMs, forceRun: true);
-            _host.CompleteCatchUpPlayingJoinExternal(session, logicNowMs);
+            _host.CompleteJoinAdmission(session, logicNowMs);
         }
 
         private void HandleTimeSync(WorldClientSession session, TimeSyncMsg tSync, long logicNowMs)

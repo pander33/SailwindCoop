@@ -95,7 +95,7 @@ namespace SailwindCoop.WorldServer
             if (target == null) return false;
 
             bool anyApplied = false;
-            if (checkpoint != null)
+            if (checkpoint != null && VerifyScopedCheckpoint(target, checkpoint, checkpoint.ScopedStamps))
             {
                 HandleBubbleCheckpoint(target, checkpoint);
                 anyApplied = true;
@@ -135,7 +135,8 @@ namespace SailwindCoop.WorldServer
                 if (!Database.TryGetVesselByBoatIndex(dto.BoatIndex, out VesselRecord vr) ||
                     (dto.VesselId != Guid.Empty && dto.VesselId != vr.VesselId))
                     continue;
-                if (vr.IsStored || Handovers.HasActiveHandover(vr.BoatIndex))
+                if (vr.IsStored || Handovers.HasActiveHandover(vr.BoatIndex) ||
+                    !CanPublishScopedVessel(session, vr.BoatIndex))
                     continue;
                 if (vr.AssignedBubbleId != cp.BubbleId || !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
                     continue;
@@ -465,6 +466,8 @@ namespace SailwindCoop.WorldServer
                     JitterMs = s.JitterMs,
                     LossRate = s.LossRate,
                     IsLoadingOrTeleporting = s.Stage != PeerJoinStage.Playing || s.PendingTeleportVesselId != Guid.Empty,
+                    CannotLead = RequiresScopedAuthorityV1 && (!s.ScopedGrantSent ||
+                        s.Stage != PeerJoinStage.Playing || nowMs < s.ScopedLeaseBackoffUntilMs),
                     DegradedHost = s.DegradedHost,
                     SettlingAfterJoin = s.Stage == PeerJoinStage.Playing && s.JoinedPlayingAtMs != 0 && (nowMs - s.JoinedPlayingAtMs) < 5000L,
                 });
@@ -515,6 +518,11 @@ namespace SailwindCoop.WorldServer
             // Apply updated Parked vs Prewarming vs Simulated vessel states
             for (int i = 0; i < step.ParkedBoatIndices.Count; i++)
             {
+                if (RequiresScopedAuthorityV1)
+                {
+                    ForgetScopedLease(step.ParkedBoatIndices[i]);
+                    Handovers.CancelBoat(step.ParkedBoatIndices[i]);
+                }
                 if (Database.TryGetVesselByBoatIndex(step.ParkedBoatIndices[i], out VesselRecord vr))
                 {
                     vr.AssignedBubbleId = 0;
@@ -574,9 +582,26 @@ namespace SailwindCoop.WorldServer
                     bool replacingHandover = Handovers.TryGetActive(boatIdx, out var ongoing) &&
                         (ongoing.NewLeaderNetId != bubble.LeaderNetId || ongoing.NewBubbleId != bubble.BubbleId ||
                          ongoing.NewEpoch != bubble.BubbleEpoch);
-                    if (bubble.LeaderNetId != 0u &&
-                        (replacingHandover || oldLeader != 0u && oldLeader != bubble.LeaderNetId))
+                    bool missingScopedLease = RequiresScopedAuthorityV1 && ongoing == null &&
+                        vr != null && !ScopedLeaseStillOwns(vr, bubble);
+                    if (RequiresScopedAuthorityV1 && bubble.LeaderNetId == 0u)
                     {
+                        ForgetScopedLease(boatIdx);
+                        Handovers.CancelBoat(boatIdx);
+                        continue;
+                    }
+                    if (bubble.LeaderNetId != 0u &&
+                        (missingScopedLease || replacingHandover || oldLeader != 0u && oldLeader != bubble.LeaderNetId))
+                    {
+                        if (RequiresScopedAuthorityV1)
+                        {
+                            if (!_scopedLeases.ContainsKey(boatIdx) || oldLeader == bubble.LeaderNetId)
+                                oldLeader = 0u;
+                            ForgetScopedLease(boatIdx);
+                            // A refit can change generation without changing
+                            // topology. Still publish the pending fence first.
+                            AddScopedPendingTransition(step, bubble);
+                        }
                         VesselHandoverFreezeMsg freeze = Handovers.BeginHandover(
                             boatIdx,
                             vr != null ? vr.VesselId : Guid.Empty,
@@ -1172,6 +1197,11 @@ namespace SailwindCoop.WorldServer
         private void SendHandoverSnapshot(WorldClientSession session, VesselHandoverSnapshotMsg snapshot, long nowMs)
         {
             if (snapshot == null) return;
+            if (RequiresScopedAuthorityV1)
+            {
+                SendScopedLeasePrepare(session, snapshot, nowMs);
+                return;
+            }
             // Prewarm canonical membership before pose overlays, including
             // retries to leaders that missed a previous replica baseline. The
             // prewarm is not a grant and still reads the pinned canonical DB.

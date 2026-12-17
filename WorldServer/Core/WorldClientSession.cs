@@ -38,6 +38,11 @@ namespace SailwindCoop.WorldServer
         public long LoadingStartedMs;
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
+        internal ScopedJoinKey ScopedJoin;
+        internal ScopedJoinFence? ScopedFence;
+        internal bool ScopedGrantSent, ScopedResnapshotSent;
+        internal int ScopedQueueBytes;
+        internal long ScopedLeaseBackoffUntilMs;
         public uint LastWalletDeltaSeq;
         internal bool SupportsVanillaExchange;
         internal bool SupportsExactMoneyOffers;

@@ -23,6 +23,11 @@ namespace SailwindCoop.Runtime
 
         private void TryCompleteCatchUp()
         {
+            if (SupportsScopedAuthorityV1)
+            {
+                TryApplyScopedJoin();
+                return;
+            }
             long ticket = JoinTicket;
             if (State != DedicatedClientState.WaitingCatchUp || !IsConnected || PendingSpawnGrant == null ||
                 !_joinAttempt.TryApplyCatchUp(ticket, PendingSpawnGrant.CatchUpBarrierSeq, _receivedBarrierSeqs))
@@ -50,6 +55,7 @@ namespace SailwindCoop.Runtime
             var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
             if (!ready.HasValue) return;
             _joinCommitted = true;
+            _lastScopedRun = Guid.Empty;
             ReportJoinResult(ready);
             if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;
             if (wasInPlace)
@@ -70,12 +76,7 @@ namespace SailwindCoop.Runtime
                 LastSeq = _maxBarrierSeq,
             }, DeliveryMethod.ReliableOrdered);
 
-            InPlaceReconnectMode = false;
-            InPlaceExpectedWorldId = "";
-            InPlaceExpectedPlayerId = Guid.Empty;
-            _inPlaceExpectedWorldEpoch = 0UL;
-            _inPlaceExpectedTemplateSha = "";
-            _inPlaceDisconnectedAt = 0.0;
+            ClearInPlaceJoin();
             State = DedicatedClientState.Playing;
             if (wasInPlace && GameState.playing && !GameState.currentlyLoading && Bootstrap.LastBootstrap != null)
                 DynamicBoatCloneManager.ReconcileAllMooringsAndAnchorsInPlace(Bootstrap.LastBootstrap.Vessels);
@@ -145,6 +146,16 @@ namespace SailwindCoop.Runtime
                     }
                 }
             }
+        }
+
+        private void ClearInPlaceJoin()
+        {
+            InPlaceReconnectMode = false;
+            InPlaceExpectedWorldId = "";
+            InPlaceExpectedPlayerId = Guid.Empty;
+            _inPlaceExpectedWorldEpoch = 0UL;
+            _inPlaceExpectedTemplateSha = "";
+            _inPlaceDisconnectedAt = 0.0;
         }
 
         private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)
@@ -478,6 +489,8 @@ namespace SailwindCoop.Runtime
                 if (fees) coreFeatures |= HelloExtClientFeatures.AuthoritativeCargoCarrierFees;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0)
                     coreFeatures |= HelloExtClientFeatures.DeckHandoverFence;
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) != 0)
+                    coreFeatures |= HelloExtClientFeatures.ScopedAuthorityV1;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0)
                     coreFeatures |= HelloExtClientFeatures.BubbleModProducers;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0 && MissionPatches.CreditMissionFenceReady)
@@ -562,6 +575,18 @@ namespace SailwindCoop.Runtime
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
             SupportsShelfReservations = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaShelfReservations) != 0;
             SupportsDeckHandoverFence = (ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0;
+            SupportsScopedAuthorityV1 = (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) != 0;
+            if (SupportsScopedAuthorityV1 && !SupportsDeckHandoverFence)
+            {
+                EndLink("invalid-scoped-capabilities", "The server did not negotiate the required simulation fence.");
+                return;
+            }
+            if (InPlaceReconnectMode && !SupportsScopedAuthorityV1 && _lastScopedRun != Guid.Empty)
+            {
+                EndLink("scoped-mode-changed", "The server authority mode changed. Reloading to rejoin.",
+                    DedicatedJoinOutcome.ReloadRequired, preserveHouseScene: true);
+                return;
+            }
             _characterOnDisconnect = (ack.ServerFlags & (uint)HelloExtServerFlags.CharacterOnDisconnect) != 0;
             SupportsBubbleModProducers = (ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0;
             SupportsStampedNpcBoats = (ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0;
@@ -616,6 +641,12 @@ namespace SailwindCoop.Runtime
 
         private void HandleJoinBootstrapEnd(JoinBootstrapEndMsg jbEnd)
         {
+            if (SupportsScopedAuthorityV1 &&
+                (!_scopedJoin.IsValid || jbEnd.SessionId != _scopedJoin.Session || jbEnd.BaselineTick != _scopedJoin.Tick))
+            {
+                EndLink("scoped-bootstrap-mismatch", "The server bootstrap did not match its advertised scope.");
+                return;
+            }
             if (!Bootstrap.TemplateReady)
             {
                 LastError = "Dedicated server finished world bootstrap before template was ready.";

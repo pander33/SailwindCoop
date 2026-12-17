@@ -235,6 +235,8 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal bool ScopedAuthorityEnabled { get; set; }
+
         public bool OnBubbleAssign(BubbleAssignMsg msg, uint localNetId, bool isDedicatedClient)
         {
             if (msg == null) return false;
@@ -252,6 +254,8 @@ namespace SailwindCoop.Sync
                 return false;
             }
 
+            _authority.ConfigureScopedLeases(ScopedAuthorityEnabled, msg.PendingHandoverBoatIndices);
+
             ModFeatures lostProducers = ProducerFeatures.GetValueOrDefault() & ~msg.ProducerFeatures.GetValueOrDefault();
             ProducerFeatures = msg.ProducerFeatures;
             var prevSimulated = _simulatedBoats.Count > 0 ? new List<ushort>(_simulatedBoats) : null;
@@ -265,14 +269,17 @@ namespace SailwindCoop.Sync
                     _simulatedBoats.Add(boatIdx);
                     nextSimulated.Add(boatIdx);
                     bool wasPreviouslySimulated = prevSimulated != null && prevSimulated.Contains(boatIdx);
-                    if (msg.PendingHandoverBoatIndices != null
-                        ? Array.IndexOf(msg.PendingHandoverBoatIndices, boatIdx) >= 0
-                        : msg.Reason != BubbleAssignReason.Spawn &&
-                          (_slavedBoats.Contains(boatIdx) || _pendingHandoverReleaseAt.ContainsKey(boatIdx)))
+                    if (ScopedAuthorityEnabled ? _authority.IsScopedLeasePending(boatIdx) :
+                        (msg.PendingHandoverBoatIndices != null
+                            ? Array.IndexOf(msg.PendingHandoverBoatIndices, boatIdx) >= 0
+                            : msg.Reason != BubbleAssignReason.Spawn &&
+                              (_slavedBoats.Contains(boatIdx) || _pendingHandoverReleaseAt.ContainsKey(boatIdx))))
                     {
                         // Wait for VesselHandoverSnapshot + BoatLocalItems unpack before dropping slave hold.
                         if (!_pendingHandoverReleaseAt.ContainsKey(boatIdx))
                             _pendingHandoverReleaseAt[boatIdx] = SafeUnscaledTime();
+                        if (_authority.IsScopedLeasePending(boatIdx))
+                            _boats?.FreezeForHandover(boatIdx, out _, out _, out _, out _);
                     }
                     else
                     {
@@ -524,7 +531,7 @@ namespace SailwindCoop.Sync
             foreach (var kv in _pendingColdWakeupDeadlines)
             {
                 ushort boatIdx = kv.Key;
-                if (ShipyardSync.Suspended(boatIdx))
+                if (ShipyardSync.Suspended(boatIdx) || _authority.IsScopedLeasePending(boatIdx))
                 {
                     (deferred ?? (deferred = new List<ushort>())).Add(boatIdx);
                     continue;
@@ -613,7 +620,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort boatIdx = _simulatedBoats[i];
-                if (_starterClaimRequested.Contains(boatIdx) || _pendingColdWakeupDeadlines.ContainsKey(boatIdx))
+                if (_starterClaimRequested.Contains(boatIdx) || _pendingColdWakeupDeadlines.ContainsKey(boatIdx) ||
+                    _authority.IsScopedLeasePending(boatIdx))
                     continue;
                 if (_starterClaimCooldownUntil.TryGetValue(boatIdx, out float retryAt) && now < retryAt)
                     continue;
@@ -668,7 +676,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort idx = _simulatedBoats[i];
-                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx)) continue;
+                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
+                    _authority.IsScopedLeasePending(idx)) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 
@@ -740,7 +749,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort idx = _simulatedBoats[i];
-                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx)) continue;
+                if (_pendingColdWakeupDeadlines.ContainsKey(idx) || ShipyardSync.Suspended(idx) ||
+                    _authority.IsScopedLeasePending(idx)) continue;
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(idx) : BoatLocator.FindByIndex(idx);
                 if (boat == null) continue;
 

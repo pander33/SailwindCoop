@@ -80,6 +80,7 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        RunScopedAuthorityTests(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
         Test("Vanilla warehouse live FX, competing last unit, stale owner, sale, and crash recovery", () => TestLiveWarehouse(tempRoot));
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
@@ -210,6 +211,11 @@ internal static partial class Program
             if (args.Contains("--vessel-clock-only"))
             {
                 TestVesselClockRegressions(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--scoped-authority-only"))
+            {
+                RunScopedAuthorityTests(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--session-join-only"))

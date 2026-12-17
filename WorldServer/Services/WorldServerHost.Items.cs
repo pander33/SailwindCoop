@@ -20,8 +20,8 @@ namespace SailwindCoop.WorldServer
         // crates. A hand/belt row is player custody, not deck membership.
         private bool IsDeckAuthorityPending(ushort boatIndex = 0, uint itemId = 0, uint parentId = 0)
         {
-            if (Handovers.ActiveCount == 0) return false;
-            if (Handovers.HasActiveHandover(boatIndex)) return true;
+            if (Handovers.ActiveCount == 0 && !RequiresScopedAuthorityV1) return false;
+            if (ScopedDeckAssignmentPending(boatIndex)) return true;
             return HasPendingDeckAnchor(itemId) || HasPendingDeckAnchor(parentId);
         }
 
@@ -40,7 +40,7 @@ namespace SailwindCoop.WorldServer
                 return (item.Placement == ItemPlacementKind.VesselDeck || item.Placement == ItemPlacementKind.Container ||
                         item.Placement == ItemPlacementKind.Fixture) &&
                     Database.Vessels.TryGetValue(item.VesselId, out var vessel) &&
-                    Handovers.HasActiveHandover(vessel.BoatIndex);
+                    ScopedDeckAssignmentPending(vessel.BoatIndex);
             }
             return false;
         }
