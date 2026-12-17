@@ -234,11 +234,15 @@ namespace SailwindCoop.Sync
             _offerActive = true;
             _offerTo = toNetId;
             float since = now - _offerSentAt;
-            if (!first && since < OfferRepeatSecs && !(_offerDirty && since >= OfferChangeSecs)) return;
-            _offerSentAt = now;
-            _offerDirty = false;
-            _publishedOffer = _offerTerms;
-            SendOffer(exact ? MoneyOfferKind.OfferExact : MoneyOfferKind.Offer, toNetId, _publishedOffer);
+            if (first || since >= OfferRepeatSecs || _offerDirty && since >= OfferChangeSecs)
+            {
+                _offerSentAt = now;
+                _offerDirty = false;
+                _publishedOffer = _offerTerms;
+                SendOffer(exact ? MoneyOfferKind.OfferExact : MoneyOfferKind.Offer, toNetId, _publishedOffer);
+            }
+            if (SessionGateway.IsDedicatedPlaying)
+                Runtime.CoopBehaviour.Instance?.Dedicated?.ConfirmCurrentHandOffer(this);
         }
 
         /// <summary>The local player lowered the hand.</summary>

@@ -16,6 +16,7 @@ namespace SailwindCoop.Runtime
         private bool _offeredHandTransfers, _handJournalRead, _handJournalBlocked;
         private string _handJournalPath;
         private Guid _pendingHandTicket;
+        private HandTransferWire.Control? _acceptedHandTerms;
         private int _handStatusChecks;
         private float _nextHandStatus;
         private bool HandTransferLive => SupportsHandTransfers && IsConnected && _joinCommitted &&
@@ -50,35 +51,10 @@ namespace SailwindCoop.Runtime
             ReadHandJournal();
             if (control.Action == HandTransferWire.Kind.Authorize)
             {
-                if (_handJournalBlocked || _pendingHandTicket != Guid.Empty || HoldsNativeRescueWallet ||
-                    WalletSync.Instance?.CanConfirmHandTransfer(control) != true) return true;
-                var wallet = WalletSync.Instance;
-                // The offered terms and local confirmation are still current.
-                // Send prior native expenses first, on the same ordered channel.
-                wallet.FlushDedicatedDelta();
-                try
-                {
-                    if (File.Exists(_handJournalPath)) throw new InvalidDataException("A previous transfer is still pending.");
-                    AtomicSaveFile.Write(_handJournalPath, f =>
-                    {
-                        f.WriteByte(HandTransferWire.Version);
-                        byte[] bytes = control.Ticket.ToByteArray();
-                        f.Write(bytes, 0, bytes.Length);
-                    }, preserveBackup: false);
-                }
-                catch (Exception ex)
-                {
-                    _handJournalBlocked = true;
-                    Plugin.Logger?.LogWarning("[Hand transfer] Couldn't save status ticket: " + ex.Message);
-                    CoopBehaviour.Instance?.ShowToast("Money was not sent: transfer status could not be saved.", 5f);
-                    return true;
-                }
-
-                _pendingHandTicket = control.Ticket;
-                _nextHandStatus = Time.realtimeSinceStartup + HandStatusDelay;
-                _handStatusChecks = 0;
-                wallet.RetireConfirmedHandOffer();
-                SendHandMessage(control.Confirm().Encode()); // never automatically repeat a payment
+                // Packet callbacks run before the input update. Let HoldOffer check
+                // the key, range, wheel and visible terms in that update before confirming.
+                if (!_handJournalBlocked && _pendingHandTicket == Guid.Empty)
+                    _acceptedHandTerms = control;
                 return true;
             }
 
@@ -100,6 +76,42 @@ namespace SailwindCoop.Runtime
                     break; // Resume read-only status polling, never submit a new payment.
             }
             return true;
+        }
+
+        internal void ConfirmCurrentHandOffer(WalletSync wallet)
+        {
+            if (!_acceptedHandTerms.HasValue) return;
+            var control = _acceptedHandTerms.Value;
+            _acceptedHandTerms = null;
+            if (!HandTransferLive || HoldsNativeRescueWallet || _handJournalBlocked || _pendingHandTicket != Guid.Empty ||
+                control.Epoch != WorldEpoch || wallet?.CanConfirmHandTransfer(control) != true) return;
+
+            // Ordered after prior native expenses and before any release/withdrawal
+            // from a later input frame. Save the ticket before sending the only payment.
+            wallet.FlushDedicatedDelta();
+            try
+            {
+                if (File.Exists(_handJournalPath)) throw new InvalidDataException("A previous transfer is still pending.");
+                AtomicSaveFile.Write(_handJournalPath, f =>
+                {
+                    f.WriteByte(HandTransferWire.Version);
+                    byte[] bytes = control.Ticket.ToByteArray();
+                    f.Write(bytes, 0, bytes.Length);
+                }, preserveBackup: false);
+            }
+            catch (Exception ex)
+            {
+                _handJournalBlocked = true;
+                Plugin.Logger?.LogWarning("[Hand transfer] Couldn't save status ticket: " + ex.Message);
+                CoopBehaviour.Instance?.ShowToast("Money was not sent: transfer status could not be saved.", 5f);
+                return;
+            }
+
+            _pendingHandTicket = control.Ticket;
+            _nextHandStatus = Time.realtimeSinceStartup + HandStatusDelay;
+            _handStatusChecks = 0;
+            wallet.RetireConfirmedHandOffer();
+            SendHandMessage(control.Confirm().Encode()); // never automatically repeat a payment
         }
 
         private void CompleteHandStatus(string notice)
@@ -164,6 +176,7 @@ namespace SailwindCoop.Runtime
         {
             SupportsHandTransfers = _offeredHandTransfers = _handJournalRead = _handJournalBlocked = false;
             _pendingHandTicket = Guid.Empty;
+            _acceptedHandTerms = null;
             _handJournalPath = null;
             _handStatusChecks = 0;
             _nextHandStatus = 0f;
