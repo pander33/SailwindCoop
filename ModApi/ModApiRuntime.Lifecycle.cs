@@ -49,7 +49,7 @@ namespace SailwindCoop.ModApi
             internal LocalScopedVesselLease Lease;
 
             internal bool IsCurrent() => Authority.TryGetActiveScopedLease(Lease.Boat, out var current) &&
-                Lease.EqualsLease(current);
+                Lease.EqualsLease(current) && BoatGenerationBook.Session.Get(Lease.Boat) == Lease.Generation;
         }
 
         private static readonly Dictionary<ushort, ScopedVesselEventWitness> ScopedVesselEvents =
@@ -74,7 +74,7 @@ namespace SailwindCoop.ModApi
             lock (Sync)
             {
                 if (!_sessionStartedEmitted || !authority.TryGetActiveScopedLease(lease.Boat, out var current) ||
-                    !lease.EqualsLease(current)) return;
+                    !lease.EqualsLease(current) || BoatGenerationBook.Session.Get(lease.Boat) != lease.Generation) return;
                 if (ScopedVesselEvents.TryGetValue(lease.Boat, out var existing) && existing.IsCurrent()) return;
                 ScopedVesselEvents[lease.Boat] = new ScopedVesselEventWitness { Authority = authority, Lease = lease };
                 ApplyDedicatedSimulationRosterLocked(new HashSet<ushort>(ScopedVesselEvents.Keys), "ScopedGrant");
@@ -578,7 +578,11 @@ namespace SailwindCoop.ModApi
                     if (PendingHandoverDeadline.TryGetValue(kv.Key, out float deadline) && nowRt < deadline)
                         continue;
                     ScopedVesselEvents.TryGetValue(kv.Key, out var witness);
-                    ready.Add(new PendingVesselDispatch { Context = kv.Value, Scoped = witness });
+                    var context = kv.Value;
+                    if (witness != null)
+                        context = new VesselSimAcquiredContext(context.BoatIndex, witness.Lease.Vessel,
+                            context.Reason, context.ElapsedGameHours, context.ElapsedRealSeconds);
+                    ready.Add(new PendingVesselDispatch { Context = context, Scoped = witness });
                     removeKeys.Add(kv.Key);
                 }
                 for (int i = 0; i < removeKeys.Count; i++)

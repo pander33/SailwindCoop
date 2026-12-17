@@ -965,8 +965,15 @@ public static class BridgeSmokeProgram
         setRoute.Invoke(scopedAuthority, new object[] { 70u, 3u, 5u, 5u, new ushort[] { 13 }, new ushort[0], true });
         configure.Invoke(scopedAuthority, new object[] { true, new ushort[] { 13 } });
         refresh.Invoke(null, new object[] { assignReason });
+        Guid scopedVesselId = Guid.NewGuid(), publishedVesselId = Guid.Empty;
+        lcBridge.VesselSimulationAcquired += delegate(ushort idx, Guid id, byte reason, double hours, double seconds)
+        {
+            if (idx == 13) publishedVesselId = id;
+        };
+        rtType.GetMethod(""OnDedicatedVesselRegistered"", BindingFlags.NonPublic | BindingFlags.Static)
+            .Invoke(null, new object[] { (ushort)13, Guid.NewGuid() });
         object scopedLease = Activator.CreateInstance(leaseType, BindingFlags.NonPublic | BindingFlags.Instance,
-            null, new object[] { Guid.NewGuid(), (ushort)13, 1u, 70u, 3u, 6u }, CultureInfo.InvariantCulture);
+            null, new object[] { scopedVesselId, (ushort)13, 1u, 70u, 3u, 6u }, CultureInfo.InvariantCulture);
         announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
         catchUpMi.Invoke(null, new object[] { ""w1"", 5u, smokePid, null });
         announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
@@ -985,7 +992,7 @@ public static class BridgeSmokeProgram
         baseType.GetField(""Entries"").SetValue(scopedBaseline, Array.CreateInstance(entryType, 0));
         baseMi.Invoke(null, new object[] { scopedBaseline });
         tickMi.Invoke(null, new object[] { 0.016f });
-        if (evLog.Count != 2 || !evLog[1].StartsWith(""Acq:13:""))
+        if (evLog.Count != 2 || !evLog[1].StartsWith(""Acq:13:"") || publishedVesselId != scopedVesselId)
             throw new Exception(""Current locally activated scoped grant must publish acquisition once: "" + string.Join("","", evLog.ToArray()));
 
         setRoute.Invoke(scopedAuthority, new object[] { 70u, 4u, 5u, 5u, new ushort[] { 13 }, new ushort[0], true });
@@ -996,6 +1003,21 @@ public static class BridgeSmokeProgram
         tickMi.Invoke(null, new object[] { 0.016f });
         if (evLog.Count != 2)
             throw new Exception(""Earlier scoped grant published after a new epoch: "" + string.Join("","", evLog.ToArray()));
+        // A refit may change layout before the next BubbleAssign.
+        Type bookType = pluginAsm.GetType(""SailwindCoop.Net.BoatGenerationBook"");
+        object generationBook = bookType.GetField(""Session"").GetValue(null);
+        MethodInfo setGeneration = bookType.GetMethod(""Set"");
+        object nextLease = Activator.CreateInstance(leaseType, BindingFlags.NonPublic | BindingFlags.Instance,
+            null, new object[] { scopedVesselId, (ushort)13, 1u, 70u, 4u, 7u }, CultureInfo.InvariantCulture);
+        activate.Invoke(scopedAuthority, new object[] { nextLease });
+        announce.Invoke(null, new object[] { scopedAuthority, nextLease });
+        baseType.GetField(""BaselineId"").SetValue(scopedBaseline, 6u);
+        baseMi.Invoke(null, new object[] { scopedBaseline });
+        setGeneration.Invoke(generationBook, new object[] { (ushort)13, 2u });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 2)
+            throw new Exception(""Refit generation must invalidate an old queued simulation event"");
+        setGeneration.Invoke(generationBook, new object[] { (ushort)13, 1u });
         teardownMi.Invoke(null, new object[] { ""smoke-scoped"" });
 
         // Verify OnDedicatedCatchUpComplete merges WorldJoin elapsed time with VesselHandover override in WaitingCatchUp (Iteration 3)
