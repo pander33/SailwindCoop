@@ -79,6 +79,36 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static bool IsFreshNpcPose(NpcSample sample, long now) =>
+            now >= sample.ArrivedAt && now - sample.ArrivedAt <= NpcBaselineMaxAgeMs &&
+            NpcBoatRouting.IsRecentCaptureTick(sample.Tick, now, NpcBaselineMaxAgeMs, NpcCaptureMaxLeadMs);
+
+#if HEADLESS_SERVER
+        // Cold path: summarize the existing bounded caches only at status time.
+        // Old slots may have left native interest; this is not a fleet census.
+        private void AppendNpcCacheStatus(Dictionary<string, object> status, long now)
+        {
+            int slots = 0, fresh = 0;
+            long oldestArrival = 0L, oldestCapture = 0L;
+            foreach (var pair in _npcPoseCaches)
+            {
+                if (!Clusterer.CurrentBubbles.TryGetValue(pair.Key, out var current) ||
+                    current.LeaderNetId != pair.Value.Leader) continue;
+                foreach (var sample in pair.Value.Poses.Values)
+                {
+                    slots++;
+                    if (IsFreshNpcPose(sample, now)) fresh++;
+                    oldestArrival = Math.Max(oldestArrival, now - sample.ArrivedAt);
+                    oldestCapture = Math.Max(oldestCapture, now - sample.Tick);
+                }
+            }
+            status["npcCachedSlots"] = slots;
+            status["npcFreshSlots"] = fresh;
+            status["npcOldestReceiveAgeMs"] = oldestArrival;
+            status["npcOldestCaptureAgeMs"] = oldestCapture;
+        }
+#endif
+
         private void SendNpcReadyBaseline(WorldClientSession target, long now)
         {
             if (target.Stage != PeerJoinStage.Playing || target.Routing.IsBubbleLeader ||
@@ -93,9 +123,7 @@ namespace SailwindCoop.WorldServer
             // current leader's still-live cache, never a departed leader's.
             var entries = new List<NpcSample>(cache.Poses.Count);
             foreach (var sample in cache.Poses.Values)
-                if (now >= sample.ArrivedAt && now - sample.ArrivedAt <= NpcBaselineMaxAgeMs &&
-                    NpcBoatRouting.IsRecentCaptureTick(sample.Tick, now, NpcBaselineMaxAgeMs, NpcCaptureMaxLeadMs))
-                    entries.Add(sample);
+                if (IsFreshNpcPose(sample, now)) entries.Add(sample);
             if (entries.Count > NpcReplayLimit)
             {
                 Vector3 center = target.Routing.RealPos;

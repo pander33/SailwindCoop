@@ -162,6 +162,13 @@ internal static partial class Program
         Assert(replayed.SequenceEqual(new ushort[] { 145 }),
             "replay only fresh captures, rather than a slot whose receive time remains within the retention window");
 
+        Dictionary<string, object> Metrics() =>
+            (Dictionary<string, object>)host.BuildPanelStatusObject("running", 0, 0L, "fixture")["serverPerformance"];
+        var beforeSwap = Metrics();
+        Assert((int)beforeSwap["npcCachedSlots"] == 3 && (int)beforeSwap["npcFreshSlots"] == 1 &&
+            (long)beforeSwap["npcOldestReceiveAgeMs"] >= 7000L && (long)beforeSwap["npcOldestCaptureAgeMs"] >= 7000L,
+            "telemetry must distinguish stalled NPC slots from eligible baseline captures");
+
         host.OnPeerDisconnected(sessions[leader], "npc-test-replacement");
         var replacement = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(watcher));
         Assert(replacement.LeaderNetId != leader, "authority changed");
@@ -172,6 +179,7 @@ internal static partial class Program
         uint newcomer = Join(75, true);
         Assert(!transport.Sent.Any(p => p.SessionId == sessions[newcomer] && IsNpc(p.Msg)),
             "new follower does not replay the departed leader's NPCs");
+        Assert((int)Metrics()["npcCachedSlots"] == 0, "NPC age telemetry must retire with the old producer");
         var active = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(newcomer));
         Assert(host.Sessions.ByNetId[active.LeaderNetId].SupportsStampedNpcBoats, "replacement is a stamped producer");
         packet.BubbleId = active.BubbleId;

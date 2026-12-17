@@ -126,6 +126,7 @@ internal static partial class Program
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
         Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));
+        Test("Dedicated telemetry retains a bounded tick window independent of lifetime peaks", TestTickWindowTelemetry);
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
@@ -2374,6 +2375,15 @@ internal static partial class Program
                 Assert(srvSess != 0u, "server oversized unreliable probe sent");
                 PumpUntil(() => c1.ReceivedTypes.Contains(MsgType.BubbleControlEnvelope) || member.ReceivedTypes.Contains(MsgType.BubbleControlEnvelope),
                           5000, host, c1, c2, c2);
+                using var observed = JsonDocument.Parse(host.ExecuteAdminCommand("status --json"));
+                var stats = observed.RootElement.GetProperty("serverPerformance");
+                var counters = Enumerable.Range(0, 256).Select(i => transport.GetTraffic((MsgType)i)).ToArray();
+                Assert(counters.Sum(t => t.SentBytes) > 0 && counters.Sum(t => t.ReceivedBytes) > 0 &&
+                    stats.GetProperty("appSentBytes").GetInt64() == counters.Sum(t => t.SentBytes) &&
+                    stats.GetProperty("appReceivedBytes").GetInt64() == counters.Sum(t => t.ReceivedBytes) &&
+                    stats.GetProperty("appSentPackets").GetInt64() == counters.Sum(t => t.SentPackets) &&
+                    stats.GetProperty("appReceivedPackets").GetInt64() == counters.Sum(t => t.ReceivedPackets),
+                    "loopback telemetry must account for each application frame exactly once");
             }
         }
 
@@ -5340,6 +5350,34 @@ internal static partial class Program
         Assert(exportedHeld != null && exportedHeld.Placement == ItemPlacementKind.WorldShore &&
                exportedHeld.HolderPlayerId == Guid.Empty && Math.Abs(exportedHeld.LocalPos.x - 42991f) < 0.01f,
             "Expected fullWorldExport to restore other player's held item using LastConfirmedPos");
+    }
+
+    private static void TestTickWindowTelemetry()
+    {
+        var meter = new ServerPerformance();
+        var empty = meter.ToStatus();
+        Assert((int)empty["tickWindowCount"] == 0 && (double)empty["tickP99Ms"] == 0, "empty window is explicit");
+        int capacity = (int)empty["tickWindowCapacity"];
+        Assert(capacity == 1024, "unexpected tick retention budget");
+        meter.RecordTick(Stopwatch.Frequency * 2L, 50, 0, false);
+        var first = meter.ToStatus();
+        Assert(Math.Abs((double)first["tickP50Ms"] - 2000d) < .001 && (int)first["tickWindowCount"] == 1,
+            "single tick must not average in empty slots");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = capacity; i > 0; i--)
+            meter.RecordTick(i * Stopwatch.Frequency / 1000L, 50, 0, false);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Assert(allocated == 0, "sampling the tick window must not allocate on the simulation thread");
+        var rolled = meter.ToStatus();
+        Assert((int)rolled["tickWindowCount"] == capacity && (long)rolled["tickCount"] == capacity + 1 &&
+            Math.Abs((double)rolled["maxTickMs"] - 2000d) < .001 &&
+            Math.Abs((double)rolled["tickP50Ms"] - 512d) < .001 &&
+            Math.Abs((double)rolled["tickP95Ms"] - 973d) < .001 &&
+            Math.Abs((double)rolled["tickP99Ms"] - 1014d) < .001,
+            "bounded nearest-rank percentiles must not retain old spikes or reset lifetime counters");
+        meter.RecordTick(0L, 50, 0, false);
+        Assert(Math.Abs((double)meter.ToStatus()["tickP50Ms"] - 511d) < .001,
+            "status sorting must not reorder the live ring");
     }
 
     private static void TestPanelTelemetryAndPruning(string tempRoot)
