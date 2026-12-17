@@ -15,6 +15,7 @@ namespace SailwindCoop.Sync
     {
         public string Text;
         public string ScrollText;
+        public bool HasDedicatedLocalMods;
         /// <summary>The join is waiting for the player's answer: show the decision buttons.</summary>
         public bool Deciding;
         public bool CanJoinAnyway;
@@ -93,6 +94,10 @@ namespace SailwindCoop.Sync
         private List<ModDiff> _diffs = new List<ModDiff>();
         private List<ModSettingDiff> _settingDiffs = new List<ModSettingDiff>();
         private List<string> _localOnly = new List<string>();
+        private readonly DedicatedLocalModNotice _dedicatedLocalMods = new DedicatedLocalModNotice();
+
+        internal bool HasDedicatedLocalModToast => _dedicatedLocalMods.HasPendingToast;
+        internal string TakeDedicatedLocalModToast(bool ready, string menu) => _dedicatedLocalMods.TakeToast(ready, menu);
         private string _message = "";
         private string _clientSimulationProblem;
         private bool _simulationChecked;
@@ -175,6 +180,7 @@ namespace SailwindCoop.Sync
             InvalidateDownloadPlanCache();
 #endif
             ClearDedicatedContext();
+            _dedicatedLocalMods.Clear();
             _awaiting.Clear();
             _hostMods = new ModEntry[0];
             _hostSettings = new ModSetting[0];
@@ -459,6 +465,7 @@ namespace SailwindCoop.Sync
         )
         {
             if (msg == null) return;
+            _dedicatedLocalMods.Clear();
             _dedicatedClientActive = true;
             _dedicatedIsConnected = isConnected;
             _dedicatedSendResult = sendResult;
@@ -540,11 +547,10 @@ namespace SailwindCoop.Sync
                 {
                     _phase = Phase.Idle;
                     var text = new StringBuilder();
-                    if (_localOnly.Count > 0)
-                        text.Append("You have mods the server does not list: ").Append(string.Join(", ", _localOnly.ToArray())).Append('.');
                     AppendSettings(text);
                     _message = text.ToString();
                     SendResult(ModSyncDecision.Proceed);
+                    _dedicatedLocalMods.Record(_localOnly);
                     ClearDedicatedContext();
                     return;
                 }
@@ -607,7 +613,9 @@ namespace SailwindCoop.Sync
                                          " different). Some things may not match the host.");
             AppendSettings(text);
             _message = text.ToString();
+            bool dedicated = _dedicatedClientActive;
             SendResult(ModSyncDecision.Proceed);
+            if (dedicated) _dedicatedLocalMods.Record(_localOnly);
             ClearDedicatedContext();
         }
 
@@ -726,7 +734,16 @@ namespace SailwindCoop.Sync
                 return view;
             }
 #endif
-            if (!CanAnswer) return view;
+            if (!CanAnswer)
+            {
+                string details = _dedicatedLocalMods.Details;
+                if (details.Length > 0)
+                {
+                    view.HasDedicatedLocalMods = true;
+                    view.Text = string.IsNullOrWhiteSpace(view.Text) ? details : details + "\n\n" + view.Text.Trim();
+                }
+                return view;
+            }
 
             var text = new StringBuilder();
 #if !THUNDERSTORE
@@ -867,7 +884,9 @@ namespace SailwindCoop.Sync
             }
             else
             {
-                lines.Add(ClipScrollLine("Optional on " + ActiveHostLabel + " (F8: list)", maxWidth));
+                lines.Add(ClipScrollLine(_dedicatedClientActive && _localOnly.Count > 0
+                    ? "Only on your client: " + _localOnly.Count + " (F8: list)"
+                    : "Optional on " + ActiveHostLabel + " (F8: list)", maxWidth));
             }
 
             bool twoFooterLines = lines.Count <= 2;

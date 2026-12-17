@@ -678,7 +678,8 @@ namespace SailwindCoop.Runtime
             // the mod section belongs to the join, not to the settings.
             _viewModsPrompt = _net.Role != Role.Host && !bubbleHosting &&
                 ((!dedicatedActive && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))) ||
-                 (dedicatedCheckingMods && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))));
+                 (dedicatedCheckingMods && (_modView.Deciding || !string.IsNullOrEmpty(_modView.Text))) ||
+                 (dedicatedPlaying && _modView.HasDedicatedLocalMods));
             _viewError = !string.IsNullOrEmpty(_net.LastError)
                 ? _net.LastError
                 : (_viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : "");

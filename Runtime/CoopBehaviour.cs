@@ -1011,7 +1011,17 @@ namespace SailwindCoop.Runtime
 
             EconomyOverhaulCompat.TickTraderFleet(Net);
 
-            try { TickJoinFlow(); }
+            try
+            {
+                TickJoinFlow();
+                if (Mods?.HasDedicatedLocalModToast == true && IsDedicatedPlaying && Dedicated.IsConnected && PlayingCoop && _notifications != null)
+                {
+                    var key = Plugin.Cfg.MenuKey.Value;
+                    string menu = key == KeyCode.None ? "Open Co-op" : "Press " + CoopKeybinds.FormatKey(key);
+                    string toast = Mods?.TakeDedicatedLocalModToast(true, menu);
+                    if (!string.IsNullOrEmpty(toast)) ShowToast(toast, 8f);
+                }
+            }
             catch (System.Exception e)
             {
                 Plugin.Logger.ReportError("[Coop] Join flow failed", e, ref _joinFlowFailures);

@@ -9,6 +9,20 @@ internal static class ModSharingTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("Dedicated extra mods notify once after join and stay listed until reset", () => {
+            var notice = new DedicatedLocalModNotice();
+            notice.Record(new[] { "Inventory UI", "Extra\n<b>Log</b>", "" });
+            Assert(notice.TakeToast(false, "Press F8") == "", "do not show during loading");
+            Assert(notice.TakeToast(true, "Press F9") == "2 mods are only on your client. Press F9 for the list.", "one prompt with current binding");
+            Assert(notice.TakeToast(true, "Press F9") == "", "do not repeat each frame");
+            Assert(notice.Details.Contains("- Inventory UI") && notice.Details.Contains("- Extra [b]Log[/b]"), "stable safe full list");
+            notice.Clear();
+            Assert(notice.Details == "" && notice.TakeToast(true, "Press F8") == "", "no stale details after leaving");
+            notice.Record(new[] { "Just One" });
+            Assert(notice.TakeToast(true, "Open Co-op").StartsWith("1 mod is "), "singular and new join");
+            notice.Record(Array.Empty<string>());
+            Assert(notice.Details == "", "matching manifests produce no notice");
+        });
         test("mod file names cannot leave their folder", () => {
             foreach (string bad in new[] { "", "..", "../x.dll", "a/../../x.dll", "/x.dll", "C:/x.dll", "a\\b.dll", "a//b.dll",
                                            "x.dll.", "x.dll ", " x.dll", "CON", "nul.dll", "com1.txt", "a/LPT9", "a:b", "a\0b", "a|b" })
