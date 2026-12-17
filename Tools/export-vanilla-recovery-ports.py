@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify numeric RecoveryPort positions from a pinned, locally installed Sailwind 1.0.2.
+"""Verify numeric RecoveryPort positions from a pinned, locally installed Sailwind (including Steam build 27456040).
 
 This does not start the game or copy Unity assets; output is numeric scene facts only.
 It surveys enabled static objects, not runtime registration, ship berth obstruction or mod policy.

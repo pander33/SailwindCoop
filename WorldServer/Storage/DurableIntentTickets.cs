@@ -30,6 +30,19 @@ namespace SailwindCoop.WorldServer
             _ttlMs = Math.Max(1, ttlMs);
         }
 
+        // A retry reads the immutable terms and original deadline, never a new
+        // server observation or a fresh TTL. The caller must compare request identity.
+        internal bool TryReadPending(Guid actor, ulong epoch, Guid nonce, long nowMs, out Guid id, out T terms)
+        {
+            id = Guid.Empty;
+            terms = default;
+            if (!_byActor.TryGetValue(actor, out Ticket old) || old.Epoch != epoch || old.Nonce != nonce ||
+                old.Used || nowMs >= old.ExpiresAtMs) return false;
+            id = old.Id;
+            terms = old.Terms;
+            return true;
+        }
+
         internal bool TryIssue(Guid actor, ulong epoch, Guid nonce, T terms, long nowMs, out Guid id)
         {
             id = Guid.Empty;

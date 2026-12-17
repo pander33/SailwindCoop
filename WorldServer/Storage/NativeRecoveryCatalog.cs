@@ -11,37 +11,17 @@ namespace SailwindCoop.WorldServer
 {
     internal static class NativeRecoveryCatalog
     {
-        internal const string GameAssemblyDigest = "218c096056c1838ac54bd9fa1a059b8bdd83549fa5ed3d5060739bcb134c6ec4";
-        internal const string GameSceneDigest = "d99ee3a127a404d7e455806a1ebdbac9806ea47af3f497fff3e8c30185094508";
-        internal const string SurveySha256 = "4a03a378ad51e8a58f72c3f2fcd0646bd2958ecc55b7ec2ea1ea07bdc0803c69";
-        internal const string CompatibleGameVersion = "1.0.2";
-        internal const string HotGameVersion = "1.0.3";
-        internal const string HotAssembly = "812a5ce320d8acec4e000467c263b8cc1c72d66895dd82a4180290ec8ba1883d";
-        internal const string HotScene = "14b86e89a53e431dba255e63be6a9650f9f32f70e788678fd9f74cbfee39d0ad";
-        private const string HotSurvey = "123eab6f0370cc2b6c31475998177d93a6f8ed571bfcae610dc536f46027fd65";
+        // A server-side declaration of the exact 1.0.3 survey, not a live-play qualification.
+        internal const string CompatibleGameVersion = "1.0.3";
+        internal const string GameAssemblyDigest = SailwindBuildProfile.Assembly103;
+        internal const string GameSceneDigest = "14b86e89a53e431dba255e63be6a9650f9f32f70e788678fd9f74cbfee39d0ad";
+        internal const string ManagersDigest = "ff186a01c3778da98ca4d714d2d9a121791aa596b2952521e019849629530717";
+        private const string SurveySha256 = "123eab6f0370cc2b6c31475998177d93a6f8ed571bfcae610dc536f46027fd65";
 
         internal static bool MatchesGame(string version, string assembly, string scene) =>
-            version == CompatibleGameVersion && MatchesDigest(assembly, GameAssemblyDigest) && MatchesDigest(scene, GameSceneDigest) ||
-            version == HotGameVersion && MatchesDigest(assembly, HotAssembly) && MatchesDigest(scene, HotScene);
+            version == CompatibleGameVersion && SailwindBuildProfile.FindCatalog(version, "27456040", assembly) != null &&
+            string.Equals(scene, GameSceneDigest, StringComparison.OrdinalIgnoreCase);
 
-        internal static bool TryGetMetadataDigests(string version, out string managers, out string assets)
-        {
-            managers = assets = "";
-            if (version == CompatibleGameVersion)
-            {
-                managers = "e67fc2a7a768873202bf4a3a91e1125db17a614477080a2e058b51ee99763090";
-                assets = "b47b489be66e056e1e9ac2f53cebd46cf5f6bc247b8119c83c89c80266652bb4";
-            }
-            else if (version == HotGameVersion)
-            {
-                managers = "ff186a01c3778da98ca4d714d2d9a121791aa596b2952521e019849629530717";
-                assets = "6e3db89d5266eee7ee6808ad2a9995df5706abfd762cb1294cfdabff85e4e6df";
-            }
-            return managers.Length != 0;
-        }
-
-        internal static bool MatchesDigest(string value, string expected) =>
-            string.Equals(value, expected, StringComparison.OrdinalIgnoreCase);
         internal const float VisitRadiusMeters = 1000f;
         private const float AmbiguousDistanceMeters = 0.125f;
         private static readonly Lazy<Site[]> Sites = new Lazy<Site[]>(Load);
@@ -93,27 +73,14 @@ namespace SailwindCoop.WorldServer
 
         private static Site[] Load()
         {
-            const string stock = "SailwindCoop.WorldServer.Data.vanilla-recovery-ports";
-            Site[] baseline = ReadSurvey(stock + ".csv", SurveySha256);
-            Site[] hot = ReadSurvey(stock + "-27456040.csv", HotSurvey);
-            // Steam 27456040 has different Unity object IDs but identical numeric
-            // parent-port/transform facts. Prove geometry parity rather than reusing its IDs.
-            for (int i = 0; i < baseline.Length; i++)
-                if (baseline[i].Port.PortIndex != hot[i].Port.PortIndex ||
-                    !baseline[i].RealPos.Equals(hot[i].RealPos) || !baseline[i].Rotation.Equals(hot[i].Rotation))
-                    throw new InvalidDataException("Qualified recovery scene builds disagree on the canonical pose.");
-            return baseline;
-        }
-
-        private static Site[] ReadSurvey(string asset, string expectedDigest)
-        {
+            const string asset = "SailwindCoop.WorldServer.Data.vanilla-recovery-ports-27456040.csv";
             using var stream = typeof(NativeRecoveryCatalog).Assembly.GetManifestResourceStream(asset);
             if (stream == null) throw new InvalidDataException("Missing pinned native recovery catalog.");
             using var reader = new StreamReader(stream, Encoding.ASCII);
             string csv = reader.ReadToEnd().Replace("\r\n", "\n");
             using var sha = SHA256.Create();
             if (!string.Equals(IdentityCrypto.ToHex(sha.ComputeHash(Encoding.ASCII.GetBytes(csv))),
-                expectedDigest, StringComparison.OrdinalIgnoreCase))
+                SurveySha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("The native recovery survey fingerprint does not match.");
             var rows = new List<Site>();
             var ids = new HashSet<int>();

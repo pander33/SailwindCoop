@@ -230,6 +230,14 @@ internal static partial class Program
                 TestVesselClockRegressions(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--native-rescue-only"))
+            {
+                Test("Recovery ticket and rollback", () => TestDurableRescueWal(tempRoot));
+                Test("Native effects replay", () => TestDurableNativeRescueEffects(tempRoot));
+                Test("Native rescue ingress", () => TestNativeRescueIngress(tempRoot));
+                Test("Character departure", () => TestCharacterDepartureSnapshot(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--scoped-authority-only"))
             {
                 RunScopedAuthorityTests(tempRoot);

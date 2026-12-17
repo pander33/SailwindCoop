@@ -16,7 +16,9 @@ namespace SailwindCoop.Runtime
     {
         internal readonly ulong Epoch, Session;
         internal readonly Guid Player, Nonce;
-        internal Guid Ticket;
+        internal Guid Ticket, Vessel;
+        internal ushort Boat;
+        internal uint Generation;
         internal NativeRescueClientPhase Phase;
         internal float Deadline;
         internal WalletStateMsg Wallet;
@@ -35,12 +37,21 @@ namespace SailwindCoop.Runtime
                 reply.Kind == NativeRescueRequest.Status);
         }
 
-        internal bool CanProject(NativeRescueWire.ReplyBody reply, ulong session, Guid player) =>
-            Phase != NativeRescueClientPhase.Historical && Phase != NativeRescueClientPhase.Preparing &&
-            CanUse(reply, session, player) && reply.Status == NativeRescueResult.Committed && reply.CanProject;
+        internal bool CanProject(NativeRescueWire.ReplyBody reply, ulong session, Guid player)
+        {
+            if (Phase == NativeRescueClientPhase.Historical || Phase == NativeRescueClientPhase.Preparing ||
+                !CanUse(reply, session, player) || reply.Status != NativeRescueResult.Committed ||
+                !reply.CanProject || reply.Result == null) return false;
+            var result = reply.Result;
+            if (result.Outcome == NativeRescueOutcome.ShoreOnly) return true;
+            if (Vessel == Guid.Empty || Boat == 0 || Generation == 0) return false;
+            if (result.Outcome == NativeRescueOutcome.ShoreOnlyOccupied) return true;
+            return result.Outcome == NativeRescueOutcome.VesselAndShore && result.Vessel == Vessel &&
+                result.Boat == Boat && Generation != uint.MaxValue && result.Generation == Generation + 1u;
+        }
 
-        internal bool RequireExplicitRetryAfter(bool projected, bool wasRequired) =>
-            Phase == NativeRescueClientPhase.Historical ? wasRequired : !projected;
+        internal bool RequireExplicitRetryAfter(bool projected, bool wasRequired, bool receiptFound) =>
+            Phase == NativeRescueClientPhase.Historical ? wasRequired || !receiptFound : !projected;
     }
 
     public sealed partial class DedicatedClientSession
@@ -62,25 +73,8 @@ namespace SailwindCoop.Runtime
         private static bool TryGetNativeRescueGameIdentity(out string digest, out string sceneDigest)
         {
             digest = sceneDigest = "";
-            string version = Application.version;
-            if (!RecoveryPatches.NativeRescuePrefixReady || EconomyOverhaulCompat.Present ||
-                !NativeRecoveryCatalog.TryGetMetadataDigests(version, out string managers, out string assets))
-                return false;
-            try
-            {
-                using var sha = SHA256.Create();
-                string HashFile(string path)
-                {
-                    using var file = File.OpenRead(path);
-                    return IdentityCrypto.ToHex(sha.ComputeHash(file));
-                }
-                digest = HashFile(typeof(Recovery).Assembly.Location);
-                sceneDigest = HashFile(Path.Combine(Application.dataPath, "level24"));
-                return NativeRecoveryCatalog.MatchesGame(version, digest, sceneDigest) &&
-                    NativeRecoveryCatalog.MatchesDigest(HashFile(Path.Combine(Application.dataPath, "globalgamemanagers")), managers) &&
-                    NativeRecoveryCatalog.MatchesDigest(HashFile(Path.Combine(Application.dataPath, "globalgamemanagers.assets")), assets);
-            }
-            catch (Exception ex) { Plugin.Logger?.LogWarning("[Native rescue] Can't qualify game assets: " + ex.Message); return false; }
+            return RecoveryPatches.NativeRescuePrefixReady && !EconomyOverhaulCompat.Present &&
+                NativeSailwindBuild.TryRecoveryIdentity(out digest, out sceneDigest);
         }
 
         internal void BeginNativeRescue(RecoveryReason reason, Guid vessel, ushort boat, uint generation)
@@ -99,7 +93,8 @@ namespace SailwindCoop.Runtime
             // Submit existing real purchases/expenses before the Confirm market barrier.
             WalletSync.Instance?.FlushDedicatedDelta();
             _nativeRescue = new NativeRescueClientAttempt(WorldEpoch, SessionId, PlayerId, Guid.NewGuid())
-            { Phase = NativeRescueClientPhase.Preparing, Deadline = Time.realtimeSinceStartup + 6f };
+            { Phase = NativeRescueClientPhase.Preparing, Deadline = Time.realtimeSinceStartup + 6f,
+              Vessel = vessel, Boat = boat, Generation = generation };
             _nativeRecoveryHeld = true;
             try
             {
@@ -127,10 +122,19 @@ namespace SailwindCoop.Runtime
             if (!NativeRescueCanProject || _nativeRecoveryHeld) return true;
             bool pose = msg is PlayerStateMsg;
             uint sequence = pose ? NextNativeRescueSequence(ref _nativePoseSequence) :
-                NextNativeRescueSequence(ref _nativeCharacterSequence);
+                StampNativeRescueCharacter((PlayerCharacterStateMsg)msg);
             var wire = NativeRescueWire.Sample(WorldEpoch, _appliedNativeRescueOperation, sequence, msg);
             PeerExt.Send(_serverPeer, wire, pose ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
             return true;
+        }
+
+        private uint StampNativeRescueCharacter(PlayerCharacterStateMsg state)
+        {
+            state.RecoveryEpoch = WorldEpoch;
+            state.RecoverySession = SessionId;
+            state.RecoveryOperation = _appliedNativeRescueOperation;
+            state.RecoverySequence = NextNativeRescueSequence(ref _nativeCharacterSequence);
+            return state.RecoverySequence;
         }
 
         private static uint NextNativeRescueSequence(ref uint counter) { if (++counter == 0) ++counter; return counter; }
@@ -183,7 +187,8 @@ namespace SailwindCoop.Runtime
                     }
                 }
                 else if (attempt.Phase == NativeRescueClientPhase.Historical)
-                    FinishNativeRescueClient(clearJournal: true, "Previous recovery was saved. Current position was not changed.");
+                    FinishNativeRescueClient(clearJournal: true, "Previous recovery was saved. Current position was not changed.",
+                        historicalReceiptFound: true);
                 else RequireNativeRescueRejoin("Recovery was saved. Rejoin to load the current world.");
             }
             else if (reply.Status == NativeRescueResult.Uncertain)
@@ -192,7 +197,7 @@ namespace SailwindCoop.Runtime
                 RequireNativeRescueRejoin("No recovery result was confirmed. Rejoin before trying again.");
             else
                 FinishNativeRescueClient(clearJournal: attempt.Ticket != Guid.Empty,
-                    attempt.Phase == NativeRescueClientPhase.Historical ? "No previous recovery receipt was found." :
+                    attempt.Phase == NativeRescueClientPhase.Historical ? "No previous recovery receipt was found. Use Recover to try again." :
                     "Recovery refused. No recovery charge was applied.");
             return true;
         }
@@ -234,11 +239,12 @@ namespace SailwindCoop.Runtime
             RequireNativeRescueRejoin("Recovery confirmation is unknown. Rejoin to check.");
         }
 
-        private void FinishNativeRescueClient(bool clearJournal, string notice, bool projected = false)
+        private void FinishNativeRescueClient(bool clearJournal, string notice, bool projected = false,
+            bool historicalReceiptFound = false)
         {
             var wallet = _nativeRescue?.Wallet;
             if (_nativeRescue != null)
-                _needsExplicitRescueRetry = _nativeRescue.RequireExplicitRetryAfter(projected, _needsExplicitRescueRetry);
+                _needsExplicitRescueRetry = _nativeRescue.RequireExplicitRetryAfter(projected, _needsExplicitRescueRetry, historicalReceiptFound);
             _nativeRescue = null; // Automatic native prompts never resend a declined/unknown action.
             if (_nativeRecoveryHeld)
             {

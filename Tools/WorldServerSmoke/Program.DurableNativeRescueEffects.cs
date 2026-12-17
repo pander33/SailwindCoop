@@ -69,7 +69,7 @@ internal static partial class Program
             float Part(int i) => float.Parse(goldRock[i], CultureInfo.InvariantCulture);
             surveyedShore = new Vector3(Part(2), Part(3), Part(4));
             surveyedRotation = new Quaternion(Part(5), Part(6), Part(7), Part(8));
-            Assert(goldRock[1] == "177677" && surveyedShore.y == 2.145f &&
+            Assert(goldRock[1] == "177713" && surveyedShore.y == 2.145f &&
                    NativeRescueEffects.PercentageFor(new Vector3(port.X + 4950f, surveyedShore.y, port.Z), surveyedShore) == 10,
                 "a native recovery point differs enough from the market center to change the fee tier");
         }

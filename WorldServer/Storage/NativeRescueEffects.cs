@@ -7,8 +7,8 @@ namespace SailwindCoop.WorldServer
     internal enum RescueWalletAccount : byte { Personal = 1, PersonalReserve = 2 }
 
     /// <summary>
-    /// Surveyed Sailwind 1.0.2 recovery consequences. This is a staged WAL-only policy;
-    /// no network message can call it. Resolve incident and destination server-side before capture.
+    /// Surveyed Sailwind 1.0.3 recovery consequences. The staged command resolves
+    /// the incident and destination server-side before capture. No client-supplied fee.
     /// </summary>
     internal sealed class NativeRescueEffects
     {
@@ -29,7 +29,7 @@ namespace SailwindCoop.WorldServer
 
         internal static byte PercentageFor(Vector3 incidentReal, Vector3 nativeRecoveryPortReal)
         {
-            // Assembly-CSharp 218c0960: Recovery.GetRecoveryPercentageCost compares a
+            // Assembly-CSharp 812a5ce3: Recovery.GetRecoveryPercentageCost compares a
             // single-precision 3D Vector3.Distance (observer, RecoveryPort) strictly below each bound.
             if (!WorldServerHost.IsFinite(incidentReal) || !WorldServerHost.IsFinite(nativeRecoveryPortReal))
                 throw new InvalidDataException("A recovery distance needs two finite positions.");

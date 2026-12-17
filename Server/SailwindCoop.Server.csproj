@@ -51,7 +51,6 @@
     <EmbeddedResource Include="..\WorldServer\Data\vessels-catalog.json" LogicalName="SailwindCoop.WorldServer.Data.vessels-catalog.json" />
     <EmbeddedResource Include="..\WorldServer\Data\items-catalog.json" LogicalName="SailwindCoop.WorldServer.Data.items-catalog.json" />
     <EmbeddedResource Include="..\WorldServer\Data\vanilla-shelves.csv" LogicalName="SailwindCoop.WorldServer.Data.vanilla-shelves.csv" />
-    <EmbeddedResource Include="..\Tools\Fixtures\vanilla-recovery-ports.csv" LogicalName="SailwindCoop.WorldServer.Data.vanilla-recovery-ports.csv" />
     <EmbeddedResource Include="..\Tools\Fixtures\vanilla-recovery-ports-27456040.csv" LogicalName="SailwindCoop.WorldServer.Data.vanilla-recovery-ports-27456040.csv" />
   </ItemGroup>
   <ItemGroup>

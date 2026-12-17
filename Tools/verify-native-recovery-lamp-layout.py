@@ -91,19 +91,13 @@ def lamp_rows(data, assets):
     require({r["slot"] for r in rows} == ROLE_IDS, "native lamp roles incomplete")
     return rows
 
-def compare_ports(data, build, pins):
-    # Reuse the checked RecoveryPort extractor with process-local input hashes.
-    # This never changes the legacy exporter or a runtime catalog.
-    extract = PORTS["extract"]
-    inputs = extract.__globals__["shared"]["FILES"]
-    old_inputs = inputs.copy()
-    for name in ("Managed/Assembly-CSharp.dll", "globalgamemanagers.assets", "level24"):
-        inputs[name] = pins[name]
-    try:
-        actual = extract(data)
-    finally:
-        inputs.clear()
-        inputs.update(old_inputs)
+def compare_ports(data, build):
+    # Select the complete, exact profile (including globalgamemanagers).
+    # Never mutate the shared exporter pins or mix builds in the extractor.
+    actual = PORTS["extract"](data, build)
+    current = (HERE / "Fixtures" / ("vanilla-recovery-ports-27456040.csv" if build == "27456040"
+                                 else "vanilla-recovery-ports.csv")).read_bytes().replace(b"\r\n", b"\n")
+    require(actual == current, "packaged RecoveryPort fixture differs from scene")
     previous = (HERE / "Fixtures" / "vanilla-recovery-ports.csv").read_bytes().replace(b"\r\n", b"\n")
     require(sha(previous) == PORT_SHA["27229928"], "old recovery fixture has changed")
     result = sha(actual)
@@ -135,7 +129,7 @@ def main():
         layout = sha(compact(rows))
         if build == "27456040":
             require(role == NEW_LAMP_ROLES and layout == NEW_LAMP_LAYOUT, "unexpected pinned native lamp asset fingerprint")
-        ports, changed = compare_ports(data, build, pins)
+        ports, changed = compare_ports(data, build)
         print(f"Native {settings['bundleVersion']} / Steam {build}: 1 lamp socket + 9 occupants; lamp roles {role}")
         print(f"Lamp layout {layout}")
         print(f"RecoveryPort: 30 identical positions and rotations to 1.0.2; {changed} serialized IDs changed; CSV {ports}")

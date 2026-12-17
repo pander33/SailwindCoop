@@ -129,17 +129,31 @@ namespace SailwindCoop.WorldServer
                 }
                 if (request.Kind == NativeRescueRequest.Prepare)
                 {
-                    Guid ticket = Guid.Empty;
-                    bool allowed = logic >= state.NextPrepareMs && !state.WaitingForShore &&
-                        TryCaptureRescueTerms(s, actor, request, logic, out var terms) &&
-                        _nativeRescueIntents.TryIssue(actor.PlayerId, request.Epoch, request.Id, terms, logic, out ticket);
-                    state.NextPrepareMs = logic + 500;
-                    SendNativeRescueReply(s, request, allowed ? NativeRescueResult.Prepared : NativeRescueResult.Refused, ticket);
+                    bool allowed = !state.WaitingForShore && !state.HoldingWallet;
+                    if (_nativeRescueIntents.TryReadPending(actor.PlayerId, request.Epoch, request.Id, logic,
+                        out Guid ticket, out var frozen))
+                    {
+                        // Reliable retries have the same client terms. The server snapshot,
+                        // including the deadline, must not be recaptured or extended.
+                        allowed &= frozen.Session == s.SessionId && frozen.Crew == actor.CrewId &&
+                            frozen.Vessel == request.Vessel && frozen.Boat == request.Boat &&
+                            frozen.Generation == request.Generation;
+                    }
+                    else
+                    {
+                        allowed = allowed && logic >= state.NextPrepareMs &&
+                            TryCaptureRescueTerms(s, actor, request, logic, out var terms) &&
+                            _nativeRescueIntents.TryIssue(actor.PlayerId, request.Epoch, request.Id, terms, logic, out ticket);
+                        if (logic >= state.NextPrepareMs) state.NextPrepareMs = logic + 500;
+                    }
+                    SendNativeRescueReply(s, request, allowed ? NativeRescueResult.Prepared : NativeRescueResult.Refused,
+                        allowed ? ticket : Guid.Empty);
                     return true;
                 }
                 if (Receipts.TryGet(actor.PlayerId, request.Id, utc, out var saved))
                 {
-                    if (saved.OpKind == (ushort)WalOpKind.DurableRescueV1 &&
+                    if (saved.Status == (byte)OperationReceiptStatus.Applied && saved.OperationId != 0 &&
+                        saved.OpKind == (ushort)WalOpKind.DurableRescueV1 &&
                         NativeRescueWire.TryResult(saved.ResultPayload, out var currentResult))
                     {
                         bool apply = state.WaitingForShore && state.AppliedOperation == saved.OperationId &&
@@ -150,7 +164,7 @@ namespace SailwindCoop.WorldServer
                     else SendNativeRescueReply(s, request, NativeRescueResult.Refused);
                     return true;
                 }
-                if (request.Kind == NativeRescueRequest.Status || state.WaitingForShore ||
+                if (request.Kind == NativeRescueRequest.Status || state.WaitingForShore || state.HoldingWallet ||
                     !_nativeRescueIntents.TryConsume(actor.PlayerId, request.Epoch, request.Id, logic, out var accepted))
                 {
                     SendNativeRescueReply(s, request, NativeRescueResult.Unknown);
@@ -159,6 +173,28 @@ namespace SailwindCoop.WorldServer
                 FinishNativeRescue(s, request, accepted, logic, utc);
             }
             return true;
+        }
+
+        private bool ApplyFinalCharacterState(WorldClientSession session, PlayerCharacterStateMsg snapshot, bool departing)
+        {
+            if (snapshot == null) return false;
+            lock (WalTx.SyncRoot)
+            {
+                var cursor = session.NativeRescue;
+                if (cursor != null)
+                {
+                    if (!TryGetNativeRescueActor(session, snapshot.RecoveryEpoch, out _) ||
+                        snapshot.RecoverySession != session.SessionId || snapshot.RecoveryOperation != cursor.AppliedOperation ||
+                        cursor.WaitingForShore || cursor.HoldingWallet ||
+                        !IsNewRescueSample(snapshot.RecoverySequence, cursor.CharacterSequence)) return false;
+                }
+                else if (snapshot.RecoveryEpoch != 0) return false;
+                if (!ApplyPlayerCharacterState(session, snapshot, CurrentLogicMs(),
+                    DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ignoreThrottle: true,
+                    skipReputation: departing, stampedNativeRescue: cursor != null)) return false;
+                if (cursor != null) cursor.CharacterSequence = snapshot.RecoverySequence;
+                return true;
+            }
         }
 
         private static bool IsNewRescueSample(uint candidate, uint current) =>
@@ -237,7 +273,7 @@ namespace SailwindCoop.WorldServer
             vessel = null;
             logic = Math.Max(logic, CurrentLogicMs());
             if (!TryGetNativeRescueActor(s, epoch, out actor) || logic >= terms.ExpiresAtMs || s.SessionId != terms.Session || actor.CrewId != terms.Crew ||
-                !s.NativeRescue.HasPose || s.NativeRescue.WaitingForShore ||
+                !s.NativeRescue.HasPose || s.NativeRescue.WaitingForShore || s.NativeRescue.HoldingWallet ||
                 logic < s.NativeRescue.PoseAtMs || logic - s.NativeRescue.PoseAtMs > NativePoseFreshnessMs ||
                 (s.NativeRescue.IncidentReal - terms.Incident).sqrMagnitude > ArrivalMeters * ArrivalMeters ||
                 s.PendingTeleportVesselId != Guid.Empty || s.PendingTeleportGuardUntilMs > logic ||

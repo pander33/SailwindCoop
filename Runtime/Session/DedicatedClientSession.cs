@@ -716,7 +716,8 @@ namespace SailwindCoop.Runtime
             try
             {
                 ReleaseSteamInvite();
-                ResetNativeRescueClient();
+                // Keep the recovery fence until the terminal packet is captured. Resetting
+                // now would send a pre-commit avatar without a stamp on raw transport loss.
                 ResetScopedJoin();
                 SupportsTradeBookQuotes = false;
                 SupportsCrestAtomicFollowerClock = false;
@@ -746,6 +747,7 @@ namespace SailwindCoop.Runtime
                             {
                                 // LiteNetLib sends its disconnect packet immediately. A
                                 // queued application message can vanish when Stop closes.
+                                if (SupportsNativeRescueV2) StampNativeRescueCharacter(terminal);
                                 _serverPeer.Disconnect(CharacterDepartureWire.Write(terminal));
                                 terminalSent = true;
                             }
@@ -767,6 +769,7 @@ namespace SailwindCoop.Runtime
                     if (_net.IsRunning) _net.Stop(sendDisconnectMessages: !terminalSent);
                     _net = null;
                 }
+                ResetNativeRescueClient();
                 _characterOnDisconnect = false;
                 _joinCommitted = false;
                 _serverPeer = null;

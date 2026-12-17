@@ -8,12 +8,24 @@ namespace SailwindCoop.Net
     internal static class CharacterDepartureWire
     {
         private const uint MagicV1 = 0x31524453;
+        private const uint MagicV2 = 0x32524453; // SDR2: only after native recovery negotiation.
         private const int Bytes = sizeof(uint) + PlayerCharacterStateMsg.WireBytes;
+        private const int StampedBytes = Bytes + 3 * sizeof(ulong) + sizeof(uint);
 
         internal static byte[] Write(PlayerCharacterStateMsg state)
         {
             var writer = new NetDataWriter();
-            writer.Put(MagicV1);
+            if (state.RecoveryEpoch != 0)
+            {
+                if (state.RecoverySession == 0 || state.RecoverySequence == 0)
+                    throw new InvalidDataException("Missing terminal recovery stamp.");
+                writer.Put(MagicV2);
+                writer.Put(state.RecoveryEpoch);
+                writer.Put(state.RecoverySession);
+                writer.Put(state.RecoveryOperation);
+                writer.Put(state.RecoverySequence);
+            }
+            else writer.Put(MagicV1);
             state.SerializeCore(writer); // The fixed terminal profile never reports reputation acknowledgements.
             return writer.CopyData();
         }
@@ -21,12 +33,28 @@ namespace SailwindCoop.Net
         internal static bool TryRead(NetDataReader reader, out PlayerCharacterStateMsg state)
         {
             state = null;
-            if (reader == null || reader.AvailableBytes != Bytes || reader.GetUInt() != MagicV1)
+            if (reader == null) return false;
+            bool stamped = reader.AvailableBytes == StampedBytes;
+            if (!stamped && reader.AvailableBytes != Bytes || reader.GetUInt() != (stamped ? MagicV2 : MagicV1))
                 return false;
             try
             {
+                ulong epoch = 0, session = 0, operation = 0;
+                uint sequence = 0;
+                if (stamped)
+                {
+                    epoch = reader.GetULong();
+                    session = reader.GetULong();
+                    operation = reader.GetULong();
+                    sequence = reader.GetUInt();
+                    if (epoch == 0 || session == 0 || sequence == 0) return false;
+                }
                 var parsed = new PlayerCharacterStateMsg();
                 parsed.Deserialize(reader);
+                parsed.RecoveryEpoch = epoch;
+                parsed.RecoverySession = session;
+                parsed.RecoveryOperation = operation;
+                parsed.RecoverySequence = sequence;
                 state = parsed;
                 return true;
             }

@@ -82,8 +82,7 @@ namespace SailwindCoop.WorldServer
                 return;
             // A terminal health/needs snapshot can bypass the periodic rate limit
             // once, but must not bypass normal reputation reconciliation.
-            ApplyPlayerCharacterState(session, snapshot, CurrentLogicMs(),
-                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ignoreThrottle: true, skipReputation: true);
+            ApplyFinalCharacterState(session, snapshot, departing: true);
         }
 
         internal bool ApplyDirectEmbeddedClientFlush(Guid playerId, BubbleCheckpointMsg checkpoint, PlayerCharacterStateMsg charState)
@@ -106,13 +105,8 @@ namespace SailwindCoop.WorldServer
                 HandleBubbleCheckpoint(target, checkpoint);
                 anyApplied = true;
             }
-            if (charState != null)
-            {
-                long logicNowMs = CurrentLogicMs();
-                long wallNowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (ApplyPlayerCharacterState(target, charState, logicNowMs, wallNowMs, ignoreThrottle: true))
-                    anyApplied = true;
-            }
+            if (charState != null && ApplyFinalCharacterState(target, charState, departing: false))
+                anyApplied = true;
             return anyApplied;
         }
 
