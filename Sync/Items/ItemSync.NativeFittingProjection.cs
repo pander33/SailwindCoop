@@ -89,6 +89,16 @@ namespace SailwindCoop.Sync
                     }
                     else if (item.GetComponent<HangableItem>() == null) return NativeFittingResult.Conflict;
 
+                    // An old interpolated pose must not overwrite this cut next frame.
+                    CancelPendingDynamic(item);
+                    ResetItemPose(entry);
+                    if (seed.Kind == NativeFittingKind.Occupant || seed.Kind == NativeFittingKind.DeckHook)
+                        ApplyScalarState(item, seed.Amount, seed.Health, true, seed.Nailed);
+                    ItemComponents.RestoreSavedValues(item, new ItemRecord
+                    {
+                        ItemId = seed.Item, PrefabIndex = seed.Prefab, Amount = seed.Amount,
+                        Health = seed.Health, ExtraValues = seed.Extras,
+                    });
                     if (!s.ItemLedger.TryAcceptSnapshot(seed.Item, seed.Revision, seed.Boat, seed.Parent, true))
                         return NativeFittingResult.Conflict;
                     _pendingDedicatedBootstrapSpawns.Remove(id);
@@ -121,6 +131,11 @@ namespace SailwindCoop.Sync
                         NativeLampClientQualification.PickUpItem == null) return false;
                     NativeLampClientQualification.PickUpItem.Invoke(_gp, new object[] { item });
                     if (_gp.GetHeldItem() != item || item.held != _gp) return false;
+                    if (SessionGateway.IsBubbleMember(_net))
+                    {
+                        _localHeld[item] = seed.Holder;
+                        SetPuppet(item, true);
+                    }
                 }
                 else if (local || item.held != null) return false;
                 SetProxyAttached(item, false);
@@ -135,8 +150,9 @@ namespace SailwindCoop.Sync
                 {
                     if (!session.HasWallAction(seed) || item.held == null || item.held.GetHeldItem() != item) return false;
                     var hand = item.held;
-                    item.OnDrop();
-                    if (hand.GetHeldItem() == item) hand.DropItem();
+                    // OnDrop would read the current cursor's unrelated preview.
+                    // Clear only the exact hand; the grant supplies the pose.
+                    hand.DropItem();
                     if (hand.GetHeldItem() == item || item.held != null) return false;
                     _localHeld.Remove(item);
                 }

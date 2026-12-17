@@ -525,7 +525,7 @@ namespace SailwindCoop.Runtime
                     coreFeatures |= HelloExtClientFeatures.ScopedAuthorityV1;
                     _nativeLampAdvertised = NativeLampClientQualification.CanAdvertise;
                     if (_nativeLampAdvertised) coreFeatures |= HelloExtClientFeatures.NativeLampSocketsV1;
-                    if (_nativeLampAdvertised && NativeWallUnityQualified) coreFeatures |= HelloExtClientFeatures.NativeWallsV1;
+                    if (_nativeLampAdvertised && NativeWallAdapterReady) coreFeatures |= HelloExtClientFeatures.NativeWallsV1;
                 }
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0)
                     coreFeatures |= HelloExtClientFeatures.BubbleModProducers;

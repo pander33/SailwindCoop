@@ -2,6 +2,7 @@ using System;
 using System.Reflection;
 using SailwindCoop.Net;
 using UnityEngine;
+using SailwindCoop.WorldServer;
 
 namespace SailwindCoop.Sync
 {
@@ -21,7 +22,7 @@ namespace SailwindCoop.Sync
             internal static readonly FieldInfo EmbarkCollider = typeof(ShipItem).GetField("currentBoatCollider", Fields);
         }
 
-        // Only a future committed, typed wall record can supply this to
+        // Only a committed, typed wall record can supply this to
         // pickup. Do not construct it from saved poses or Attached alone.
         internal readonly struct ConfirmedNativeWall
         {
@@ -49,6 +50,63 @@ namespace SailwindCoop.Sync
                 Gate = gate; Item = item; Actor = actor; Hull = hull; Walk = walk; Proxy = proxy;
                 Contact = contact; LocalPosition = localPosition; LocalRotation = localRotation;
             }
+        }
+
+        private NativeWallObservation _wallPreview;
+
+        private bool TryGetHeldWallBasis(ShipItem item, out NativeWallBasis basis)
+        {
+            basis = default;
+            return item != null && item.currentActualBoat != null &&
+                TrySharedIdentity(item, out int id, out int prefab) && NativeWallPrefabs.Supports(prefab) &&
+                NativeLampSession.TryWallHand(BoatLocator.IndexOf(item.currentActualBoat), id, prefab,
+                    GetTrackedRevision(id), out basis);
+        }
+
+        internal void CaptureNativeWallPreview(ShipItem item, RaycastHit actualHit)
+        {
+            _wallPreview = null;
+            if (NativeLampSession?.UsesNativeWalls != true || InteractionContext.Suppressed ||
+                item == null || item.held == null || !item.sold || item.nailed || item.forceDisableRedOutline ||
+                !WallSupportsContact(item.currentWalkCol, actualHit.collider) || !TryGetHeldWallBasis(item, out var basis))
+                return;
+            _wallPreview = ObserveNativeWallPreview(item, item.held, basis, actualHit);
+        }
+
+        internal bool TakeNativeWallRelease(GoPointer pointer)
+        {
+            var observed = _wallPreview;
+            _wallPreview = null;
+            var session = NativeLampSession;
+            if (session?.UsesNativeWalls != true || InteractionContext.Suppressed || pointer == null ||
+                !(pointer.GetHeldItem() is ShipItem item) || !item.wallAttachment || !item.sold ||
+                !NativeWallPrefabs.Supports(PrefabIndexOf(item))) return false;
+            if (session.WallActionPending) return true;
+            if (item.currentActualBoat == null || item.forceDisableRedOutline ||
+                NativeWallAbi.InRange?.GetValue(item) is not bool hasPreview || !hasPreview) return false;
+            // Do not fall back to the generic Attached bit on a stale hand,
+            // wrong collider, missing proof, or a rejected/unanswered intent.
+            if (observed != null && observed.Actor == pointer && observed.Item == item &&
+                TryGetHeldWallBasis(item, out var basis) && ArmNativeWallRelease(observed, basis, true))
+                session.RequestNativeWall(new NativeWallChange(NativeWallAction.Place, NativeWallFrame.VesselWalkColV1,
+                    basis, new NativeWallHullPose(observed.LocalPosition, observed.LocalRotation)));
+            return true;
+        }
+
+        private void RequestWallPickup(ShipItem item, NativeFittingSeed seed)
+        {
+            var session = NativeLampSession;
+            var authority = Runtime.CoopBehaviour.Instance?.Authority;
+            if (session?.UsesNativeWalls != true || authority == null || _gp == null || seed.Nailed ||
+                session.NeedsNativeEndpoint(seed.Item) || session.WallActionPending ||
+                seed.Kind != NativeFittingKind.Wall) return;
+            var basis = new NativeWallBasis(session.SessionId, session.WorldEpoch, seed.Vessel, seed.Boat,
+                seed.Generation, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, (int)seed.Item, seed.Prefab,
+                seed.Revision, seed.Life);
+            var confirmed = new ConfirmedNativeWall(basis, seed.Pose.Position, seed.Pose.Rotation);
+            if (ArmNativeWallPickup(item, _gp, basis, confirmed) != null)
+                session.RequestNativeWall(new NativeWallChange(NativeWallAction.Detach, NativeWallFrame.VesselWalkColV1,
+                    basis, seed.Pose));
         }
 
         // Must receive the original RaycastHit from the successful
@@ -160,7 +218,7 @@ namespace SailwindCoop.Sync
         }
 
         private static bool WallSupportsContact(Transform walk, Collider contact) =>
-            contact != null && contact.enabled && !contact.isTrigger &&
+            walk != null && contact != null && contact.enabled && !contact.isTrigger &&
             (contact.transform == walk || contact.transform.IsChildOf(walk)) &&
             contact.GetComponentInParent<ItemRigidbody>() == null && contact.GetComponentInParent<ShipItem>() == null &&
             contact.GetComponentInParent<CharacterController>() == null;

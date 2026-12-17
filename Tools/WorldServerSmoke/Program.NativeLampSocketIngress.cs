@@ -164,6 +164,21 @@ internal static partial class Program
             void Send(BubbleControlEnvelopeMsg msg) => ScopedSend(host, peer, msg, PeerExt.InteractiveChannel);
             Guid nonce = Guid.NewGuid();
             var place = Change(NativeWallAction.Place, wall);
+            var query = place.Basis.WithLifecycle(0);
+            int HandMessages() => transport.Sent.Where(x => x.SessionId == peer).Select(x => x.Msg)
+                .OfType<BubbleControlEnvelopeMsg>().Count(e => NativeWallWire.TryHand(e, true, out var key, out var row) &&
+                    key.Equals(actorKey) && row.Matches(place.Basis));
+            var requestHand = NativeWallWire.Hand(false, actorKey, query);
+            wall.HolderPlayerId = Guid.NewGuid();
+            Send(requestHand);
+            wall.HolderPlayerId = actor.PlayerId;
+            wall.ItemRevision++;
+            Send(requestHand);
+            wall.ItemRevision--;
+            Assert(HandMessages() == 0, "another hand or changed revision cannot resolve lifecycle");
+            Send(requestHand);
+            Assert(HandMessages() == 1 && !NativeWallWire.TryHand(requestHand, true, out _, out _),
+                "server resolves exact purchased-item lifecycle without an item placement");
             var first = NativeWallWire.Intent(actorKey, nonce, place);
             ulong wallCut = host.Database.LastOperationId;
             Pose(new Vector3(21, 0, 0));

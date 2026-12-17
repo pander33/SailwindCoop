@@ -48,7 +48,9 @@ internal static partial class Program
         var initial = Basis(hand);
 
         Assert(!Plan(actorId, initial, Place(initial)), "generic WST7 storage is never a placement-plan source");
-        db.InitializeDurableCommandWorld(DurableWorldFeatures.None);
+        db.InitializeDurableCommandWorld((DurableWorldFeatures)7);
+        Assert(!Plan(actorId, initial, Place(initial)), "existing WST8 marker 7 does not opt into native walls");
+        db.InitializeDurableCommandWorld(DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1);
         Assert(!Plan(ownerId, initial, Place(initial)) &&
             !Plan(actorId, Basis(hand, session: 62UL), Place(initial)) &&
             !Plan(actorId, Basis(hand, routeEpoch: epoch + 1), Place(initial)) &&
@@ -81,8 +83,7 @@ internal static partial class Program
             !ReferenceEquals(planned.Next.ExtraValues, hand.ExtraValues),
             "planning leaves the actual item, save and operation counters untouched");
 
-        // Explicit fixture-only emulation of a future commit. No production
-        // path asserts a checkpoint or mutates a world based on this plan.
+        // Emulate the resulting row without invoking the WAL in this pure plan test.
         var mounted = planned.Next;
         var mark = planned.NextMark;
         db.Items[itemId] = mounted;

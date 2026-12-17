@@ -10,7 +10,7 @@ internal static partial class Program
     private static void RunNativeWallWitnessTests(string gameDirectory)
     {
         Test("Wall witness requires the exact native same-frame write and hand release", TestNativeWallWitness);
-        Test("Wall witness is dormant and separated from legacy pose and native saves", () => TestNativeWallWitnessAbi(gameDirectory));
+        Test("Wall inputs stay gated, pinned and separated from legacy pose and native saves", () => TestNativeWallWitnessAbi(gameDirectory));
     }
 
     private static void TestNativeWallWitness()
@@ -64,7 +64,7 @@ internal static partial class Program
     {
         using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var itemSync = plugin.MainModule.Types.Single(t => t.Name == "ItemSync");
-        string[] dormant =
+        string[] observers =
         {
             "ObserveNativeWallPreview", "ArmNativeWallRelease", "ObserveNativeWallDropWrite",
             "CompleteNativeWallDrop", "ArmNativeWallPickup", "CompleteNativeWallPickup",
@@ -76,14 +76,36 @@ internal static partial class Program
             yield return root;
             foreach (var type in root.NestedTypes.SelectMany(AllTypes)) yield return type;
         }
-        foreach (var name in dormant)
+        var patches = plugin.MainModule.Types.Single(t => t.Name == "ItemPatches");
+        var session = plugin.MainModule.Types.Single(t => t.Name == "DedicatedClientSession");
+        var install = patches.Methods.Single(m => m.Name == "InstallNativeWallInputs");
+        bool GateRead(MethodDefinition method) => method.Body.Instructions.Any(i => i.Operand is FieldReference field &&
+            field.Name == "NativeWallUnityQualified" && i.OpCode.Code == Mono.Cecil.Cil.Code.Ldsfld);
+        Assert(GateRead(install) && Calls(install, "MatchesPinnedAssembly") &&
+            Calls(install, "TryPatch") && GateRead(session.Methods.Single(m => m.Name == "get_NativeWallAdapterReady")) &&
+            Calls(session.Methods.Single(m => m.Name == "get_NativeWallAdapterReady"), "get_NativeWallHooksInstalled"),
+            "both exact hooks and a separate native qualification are required before advertising wall inputs");
+        var all = plugin.MainModule.Types.SelectMany(AllTypes).SelectMany(t => t.Methods).ToArray();
+        foreach (var name in observers)
         {
             var method = itemSync.Methods.Single(m => m.Name == name);
-            Assert(!method.IsPublic && !plugin.MainModule.Types.SelectMany(AllTypes).SelectMany(t => t.Methods)
-                .Any(m => Calls(m, name)), name + " is not called by a runtime hook, packet or legacy pose");
+            var callers = all.Where(m => Calls(m, name)).ToArray();
+            string expected = name == "ObserveNativeWallPreview" ? "CaptureNativeWallPreview" :
+                name == "ArmNativeWallRelease" ? "TakeNativeWallRelease" :
+                name == "ArmNativeWallPickup" ? "RequestWallPickup" : null;
+            Assert(!method.IsPublic && (expected == null ? callers.Length == 0 :
+                callers.Length == 1 && callers[0].DeclaringType == itemSync && callers[0].Name == expected),
+                name + " cannot be authored by a packet, save, legacy pose or an unrelated actor");
             Assert(!Calls(method, "Send") && !Calls(method, "Raycast") && !Calls(method, "set_position") &&
                 !Calls(method, "SetParent"), name + " observes only and cannot invent a new native hit");
         }
+
+        var writers = all.Where(m => Calls(m, "RequestNativeWall")).ToArray();
+        Assert(writers.Length == 2 && writers.All(m => m.DeclaringType == itemSync &&
+            (m.Name == "TakeNativeWallRelease" || m.Name == "RequestWallPickup") &&
+            !Calls(m, "OnDrop") && !Calls(m, "DropItem") && !Calls(m, "PickUpItem") &&
+            !Calls(m, "ApplyWirePose") && !Calls(m, "SetProxyAttached")),
+            "local clicks may only request, never pre-apply, a native placement or detach");
 
         string path = new[]
         {
@@ -111,6 +133,18 @@ internal static partial class Program
             i.Operand is MethodReference call && call.Name == "OnDrop") == 3 &&
             !Calls(pointer.Methods.Single(m => m.Name == "DropItem"), "OnDrop"),
             "only the known native release branch is eligible, not a generic drop or lamp click");
+        var a = preview.Body.Instructions;
+        int target = a.IndexOf(a.Single(i => i.Operand is MethodReference call && call.Name == "SetUpTargeter"));
+        var releases = pointer.Methods.Single(m => m.Name == "LateUpdate").Body.Instructions;
+        int first = releases.IndexOf(releases.First(i => i.Operand is MethodReference m && m.Name == "OnDrop"));
+        bool Field(Mono.Cecil.Cil.Instruction i, string name) => i.Operand is FieldReference f && f.Name == name;
+        Assert(preview.Body.Variables[1].VariableType.Name == "RaycastHit" &&
+            a[target - 10].OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_1 && Field(a[target - 9], "inRangeOfWall") &&
+            Field(releases[first - 1], "heldItem") &&
+            releases[first + 2].Operand is MethodReference clear && clear.Name == "DropItem" &&
+            Field(releases[first + 4], "currentThrowPower") && Field(releases[first + 6], "throwDelay") &&
+            releases[first + 7].Operand is Mono.Cecil.Cil.Instruction reset && Field(reset.Next.Next, "currentThrowPower"),
+            "exact preview hit local and release/skip-throw target must match 1.0.3 input adapter");
         Console.WriteLine("INFO native wall preview and release ABI verified against Steam 27456040");
     }
 }

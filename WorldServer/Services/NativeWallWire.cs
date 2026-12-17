@@ -10,6 +10,35 @@ namespace SailwindCoop.WorldServer
     internal static class NativeWallWire
     {
         private const int IntentLength = 2 + ScopedAuthorityWire.KeyBytes + 16 + NativeWallFacts.Length;
+        // A newly bought item need not have existed at join. Its lifecycle
+        // must come from the current authoritative hand, never from a default
+        // value or a match by local prefab. Queries carry no pose or write.
+        private const int HandLength = 2 + ScopedAuthorityWire.KeyBytes + 16 + 2 + 7 * 4;
+
+        internal static BubbleControlEnvelopeMsg Hand(bool reply, ScopedJoinKey actor, NativeWallBasis b)
+        {
+            if (!ValidHand(reply, actor, b)) throw new ArgumentException("Invalid wall hand identity.");
+            var w = NativeLampSocketWire.Start(reply ? NativeSocketPacketKind.WallHandIdentity : NativeSocketPacketKind.WallHandQuery);
+            actor.Write(w); BubbleWire.PutGuid(w, b.Vessel); w.Put(b.Boat); w.Put(b.Generation);
+            w.Put(b.Bubble); w.Put(b.Epoch); w.Put(b.Item); w.Put(b.Prefab); w.Put(b.Revision); w.Put(b.Lifecycle);
+            return NativeLampSocketWire.Finish(w);
+        }
+
+        internal static bool TryHand(BubbleControlEnvelopeMsg env, bool reply, out ScopedJoinKey actor, out NativeWallBasis b)
+        {
+            actor = default; b = default;
+            if (!NativeLampSocketWire.TryRead(env, reply ? NativeSocketPacketKind.WallHandIdentity :
+                NativeSocketPacketKind.WallHandQuery, HandLength, HandLength, out var r)) return false;
+            actor = ScopedJoinKey.Read(r);
+            b = new NativeWallBasis(actor.Session, actor.WorldEpoch, BubbleWire.ReadGuid(r), r.GetUShort(),
+                r.GetUInt(), r.GetUInt(), r.GetUInt(), r.GetInt(), r.GetInt(), r.GetUInt(), r.GetUInt());
+            return r.EndOfData && ValidHand(reply, actor, b);
+        }
+
+        private static bool ValidHand(bool reply, ScopedJoinKey actor, NativeWallBasis b) =>
+            actor.IsValid && b.Session == actor.Session && b.World == actor.WorldEpoch &&
+            (reply ? b.IsValid : b.Lifecycle == 0 && b.HasIdentity);
+
         private const int ProbeLength = 2 + ScopedAuthorityWire.LeaseBytes + 4 + 16 + NativeWallFacts.Length;
 
         internal static BubbleControlEnvelopeMsg Intent(ScopedJoinKey actor, Guid request, NativeWallChange change)

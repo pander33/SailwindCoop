@@ -6,7 +6,7 @@ using SailwindCoop.WorldServer;
 namespace SailwindCoop.Net
 {
     internal enum NativeSocketPacketKind : byte { Mode = 1, ModeAck, Witness, Snapshot, Delta, Intent, Probe, Refused, Applied, BaselineApplied,
-        WallMode, WallModeAck, WallIntent, WallProbe, WallWitness, FixtureSnapshot, FixtureDelta }
+        WallMode, WallModeAck, WallIntent, WallProbe, WallWitness, FixtureSnapshot, FixtureDelta, WallHandQuery, WallHandIdentity }
     internal enum NativeSocketDisposition : byte { Attached = 1, DetachedToHand }
 
     internal readonly struct NativeLampSocketBinding : IEquatable<NativeLampSocketBinding>

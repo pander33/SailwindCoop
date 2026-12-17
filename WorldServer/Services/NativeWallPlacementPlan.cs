@@ -85,7 +85,7 @@ namespace SailwindCoop.WorldServer
         {
             plan = default;
             var basis = change.Basis;
-            if (db == null || !db.IsDurableCommandWorld || db.Items.Count > MaxPlanningItems ||
+            if (db == null || !db.RequiresNativeWalls || db.Items.Count > MaxPlanningItems ||
                 !basis.IsValid || !basis.Matches(verifiedBasis) || basis.World != db.WorldEpoch ||
                 change.Frame != NativeWallFrame.VesselWalkColV1 || !change.Pose.IsValid ||
                 (change.Action != NativeWallAction.Place && change.Action != NativeWallAction.Detach) ||
@@ -158,14 +158,14 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        // Cold/warm projection can read an exact future mark even while its
+        // Cold/warm projection can read an exact typed mark even while its
         // vessel is parked, but must wait for compatible native geometry to
         // realize it. A generic deck or fixture row can never acquire a mark here.
         internal static bool TryResolveMount(WorldDatabase db, uint itemId, NativeWallMountMark? mark,
             out NativeWallHullPose pose)
         {
             pose = default;
-            if (db == null || !db.IsDurableCommandWorld || itemId == 0 || !mark.HasValue) return false;
+            if (db == null || !db.RequiresNativeWalls || itemId == 0 || !mark.HasValue) return false;
             var anchor = mark.Value;
             if (anchor.Frame != NativeWallFrame.VesselWalkColV1 || anchor.Item != itemId || anchor.MountedLifecycle == 0 ||
                 !TryCurrentVessel(db, anchor.Vessel, anchor.Generation, out var vessel) ||

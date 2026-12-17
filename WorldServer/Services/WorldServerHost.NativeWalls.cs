@@ -35,6 +35,18 @@ namespace SailwindCoop.WorldServer
 
         private bool HandleNativeWallCommand(WorldClientSession sender, BubbleControlEnvelopeMsg env, long nowMs)
         {
+            if (NativeWallWire.TryHand(env, false, out var join, out var query))
+            {
+                if (TryGetFittingAuthority(sender, join, query.Bubble, query.Epoch, query.Boat, query.Vessel,
+                    query.Generation, out _, out _, out _) &&
+                    Database.Items.TryGetValue((uint)query.Item, out var held) && held != null &&
+                    held.ItemId == (uint)query.Item && held.PrefabIndex == query.Prefab &&
+                    held.ItemRevision == query.Revision && held.LifecycleRevision > 0 && held.VesselId == query.Vessel &&
+                    held.Placement == ItemPlacementKind.PlayerHand && held.HolderPlayerId == sender.PlayerId &&
+                    !held.NativeWall.HasValue && !held.Nailed && held.ParentItemId == 0)
+                    SendNativeLampPacket(sender, NativeWallWire.Hand(true, join, query.WithLifecycle(held.LifecycleRevision)));
+                return true;
+            }
             if (NativeWallWire.TryIntent(env, out var actor, out var request, out var change))
             {
                 if (!TryPrepareWall(sender, actor, request, change, nowMs))

@@ -1040,6 +1040,7 @@ namespace SailwindCoop.Sync
             var ready = new Dictionary<ushort, List<SailwindCoop.WorldServer.ItemRecord>>();
             foreach (var msg in _restoringItems.Values)
             {
+                if (BlocksNativeLampLegacyItem(msg.InstanceId) || BlocksNativeLampLegacyItem(msg.CrateId)) continue;
                 if (!ready.TryGetValue(msg.BoatIndex, out var batch))
                 {
                     bool available = msg.Frame == CoordFrame.World ? CoordSpace.Ready : BoatLocator.FindByIndex(msg.BoatIndex) != null;
@@ -2921,6 +2922,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             EconomyOverhaulCompat.ClearConditions();
+            _wallPreview = null;
             HeldProbe.Reset();
             _solidCargo.Clear();
             _activeBoatHulls.Clear();

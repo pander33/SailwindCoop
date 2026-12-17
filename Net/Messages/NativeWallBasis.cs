@@ -15,7 +15,7 @@ namespace SailwindCoop.Net
             (prefab >= 240 && prefab <= 263 && prefab != 260) || prefab == 381;
     }
 
-    // The parent WalkCol is local-only. Network code will eventually use this
+    // The parent WalkCol is local-only. Network code uses this
     // canonical version key and the observed hull-local pose, never a collider ID.
     internal readonly struct NativeWallBasis
     {
@@ -32,9 +32,13 @@ namespace SailwindCoop.Net
             Bubble = bubble; Epoch = epoch; Item = item; Prefab = prefab; Revision = revision; Lifecycle = lifecycle;
         }
 
-        internal bool IsValid => Session != 0 && World != 0 && Vessel != Guid.Empty && Boat > 0 &&
+        internal bool HasIdentity => Session != 0 && World != 0 && Vessel != Guid.Empty && Boat > 0 &&
             Boat != ushort.MaxValue && Generation != 0 && Bubble != 0 && Epoch != 0 &&
-            Item > 0 && NativeWallPrefabs.Supports(Prefab) && Revision > 0 && Lifecycle > 0;
+            Item > 0 && NativeWallPrefabs.Supports(Prefab) && Revision > 0;
+        internal bool IsValid => HasIdentity && Lifecycle > 0;
+
+        internal NativeWallBasis WithLifecycle(uint life) => new NativeWallBasis(Session, World, Vessel, Boat,
+            Generation, Bubble, Epoch, Item, Prefab, Revision, life);
 
         internal bool Matches(NativeWallBasis current) =>
             Session == current.Session && World == current.World && Vessel == current.Vessel &&
