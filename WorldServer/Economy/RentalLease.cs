@@ -16,6 +16,24 @@ namespace SailwindCoop.WorldServer
 
         internal RentalTariff124 Copy() => (RentalTariff124)MemberwiseClone();
 
+        // Rental V1 receipts were written under these historical reference values and
+        // a pinned 1.0.2 game assembly. Do not validate durable terms against the mutable
+        // current sale catalogue: future vanilla price changes must not invalidate replay.
+        private static int Version1ReferencePrice(int scene)
+        {
+            switch (scene)
+            {
+                case 10: case 40: case 90: return 2500;
+                case 20: return 16000;
+                case 30: return 42000;
+                case 50: return 18000;
+                case 70: return 45000;
+                case 80: return 15000;
+                case 252: return 5000;
+                default: return 0;
+            }
+        }
+
         internal bool Verified(out WorldDatabase.StarterPierBerth home)
         {
             home = default;
@@ -27,7 +45,7 @@ namespace SailwindCoop.WorldServer
                 !WorldPortCatalog.TryGetPort(Port, out var port) || port.Region != Currency ||
                 !VesselCatalogService.Default.TryGetVessel(Scene, out var hull) ||
                 hull.IsHouse || !hull.IsPurchasable || hull.Region != Currency ||
-                Price <= 0 || Price != hull.PriceGold) return false;
+                Price <= 0 || Price != Version1ReferencePrice(Scene)) return false;
             var berths = VesselSpawnService.GetPortPierBerths(Port);
             if (Berth < 0 || Berth >= berths.Length) return false;
             home = berths[Berth];

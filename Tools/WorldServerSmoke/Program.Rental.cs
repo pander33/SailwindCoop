@@ -103,6 +103,13 @@ internal static partial class Program
             GameDigest = CargoPriceGridProvider.GameAssemblyDigest, SettingsDigest = new string('a', 64)
         };
         Assert(t.Verified(out var home), "canonical berth");
+        Assert(VesselCatalogService.Default.GetShipGoldPrice(20) == 75 &&
+               t.Price == 16000 && t.Verified(out _), "changing native sale prices must not invalidate v1 leases");
+        var repriced = t.Copy();
+        repriced.Price = 75;
+        repriced.Deposit = 15;
+        repriced.Daily = 4;
+        Assert(!repriced.Verified(out _), "rental v1 replay accepted the new native sale price");
         t.HomeRate = double.NaN;
         Assert(!t.Verified(out _), "reject NaN FX");
         t.HomeRate = 1; t.Port = 9;
