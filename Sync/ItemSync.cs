@@ -5389,7 +5389,8 @@ namespace SailwindCoop.Sync
             _hostPrefabCatalog = manifest;
             _verifiedPrefabs.Clear();
             foreach (int index in manifest.Prefabs.Keys)
-                if (index < entries.Length && entries[index] != null) _verifiedPrefabs.Add(index, entries[index]);
+                if (!BetterFishingPrefabAliases.IsCandidateSlot(index) && index < entries.Length && entries[index] != null)
+                    _verifiedPrefabs.Add(index, entries[index]);
         }
 
         private bool IsGuestOnlyPrefab(int index) => _hostPrefabCatalog != null && !_hostPrefabCatalog.Prefabs.ContainsKey(index);
@@ -5401,11 +5402,15 @@ namespace SailwindCoop.Sync
             if (_hostPrefabCatalog == null) return true;
             var entries = PrefabsDirectory.instance?.directory;
             var local = entries != null && index >= 0 && index < entries.Length ? entries[index] : null;
-            if (local != null && _verifiedPrefabs.TryGetValue(index, out var verified) && verified == local) return true;
+            // The same mesh reference can change its name in place. Recheck these few
+            // tool slots when an item is introduced, even if the prefab object did not change.
+            bool cacheable = !BetterFishingPrefabAliases.IsCandidateSlot(index);
+            if (cacheable && local != null && _verifiedPrefabs.TryGetValue(index, out var verified) && verified == local)
+                return true;
             string problem = SharedPrefabRegistry.LiveItemProblem(_hostPrefabCatalog, index, local);
             if (problem == null)
             {
-                _verifiedPrefabs[index] = local;
+                if (cacheable) _verifiedPrefabs[index] = local;
                 return true;
             }
             SharedPrefabSessionProblem ??= "A new shared item could not be loaded: " + problem + ".";

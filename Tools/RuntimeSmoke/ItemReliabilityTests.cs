@@ -412,6 +412,28 @@ internal static class ItemReliabilityTests
             var registry = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.SharedPrefabRegistry");
             Assert(CalledBefore(Method(registry, "WorldItemProblem"), "IsPersonalBelt", "ContainsKey"),
                 "prefab requirements are checked before excluding the host belt");
+
+            var receiver = Method(registry, "ItemProblem");
+            foreach (string name in new[] { "WorldItemProblem", "LiveItemProblem" })
+                Assert(Method(registry, name).Body.Instructions.Any(instruction => instruction.Operand is MethodReference called &&
+                    called.DeclaringType.FullName == registry.FullName && called.Name == receiver.Name),
+                    name + " does not use the same Classic item comparison");
+            Assert(CalledBefore(receiver, "Identify", "MatchesOtherMeshNames") &&
+                CalledBefore(receiver, "MatchesOtherMeshNames", "Owns172ToolsPrefab") &&
+                Calls(Method(registry, "Capture"), "Identify") && !Calls(Method(registry, "Capture"), receiver.Name),
+                "the alias changes host wire capture or skips verified local registration");
+            Assert(CalledBefore(Method(items, "CanReceiveSharedPrefab"), "IsCandidateSlot", "TryGetValue") &&
+                CalledBefore(Method(items, "CanReceiveSharedPrefab"), "TryGetValue", "LiveItemProblem") &&
+                CalledBefore(Method(items, "SetHostPrefabCatalog"), "IsCandidateSlot", "Add"),
+                "live item introductions can bypass the exact alias recheck by prefab reference");
+
+            var fishing = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.BetterFishingCompat");
+            var ownership = Method(fishing, "Owns172ToolsPrefab");
+            Assert(CalledBefore(ownership, "get_ModuleVersionId", "GetProperty") &&
+                CalledBefore(ownership, "GetValue", "HasStockToolsShape") &&
+                CalledBefore(ownership, "HasStockToolsShape", "HasStockToolsPackage") &&
+                Calls(Method(fishing, "HasStockToolsPackage"), "MatchesStockFile"),
+                "the alias is not bounded by the pinned plugin, live registered prefab, and stock tools package");
         }
     }
 

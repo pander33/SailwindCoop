@@ -17,6 +17,7 @@ internal static class ModCompatTests
 
     internal static void Run(Action<string, Action> test, Action<bool, string> assert)
     {
+        BetterFishingAliasTests.Run(test, assert);
         test("Climate join requires every shared setting to match", () =>
         {
             var host = new List<ModSetting>();

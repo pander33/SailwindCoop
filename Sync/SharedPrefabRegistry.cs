@@ -53,7 +53,7 @@ namespace SailwindCoop.Sync
                 foreach (var prefab in host.Prefabs)
                 {
                     if (prefab.Key >= local.Length || local[prefab.Key] == null) continue;
-                    string problem = host.ItemProblem(prefab.Key, Identify(local[prefab.Key], hash));
+                    string problem = ItemProblem(host, prefab.Key, local[prefab.Key], hash);
                     if (problem != null) return problem;
                 }
             }
@@ -63,7 +63,7 @@ namespace SailwindCoop.Sync
         internal static string LiveItemProblem(JoinWorldManifest host, int index, GameObject local)
         {
             if (local == null || !host.Prefabs.ContainsKey(index)) return host.ItemProblem(index, null);
-            using (var hash = SHA256.Create()) return host.ItemProblem(index, Identify(local, hash));
+            using (var hash = SHA256.Create()) return ItemProblem(host, index, local, hash);
         }
 
         internal static string PersonalItemProblem(GameObject[] local, SaveContainer world)
@@ -77,6 +77,17 @@ namespace SailwindCoop.Sync
                         (prefab?.prefabIndex.ToString() ?? "unknown") + "). Install its package and restart";
             }
             return null;
+        }
+
+        private static string ItemProblem(JoinWorldManifest host, int index, GameObject prefab, HashAlgorithm hash)
+        {
+            var local = Identify(prefab, hash);
+            string problem = host.ItemProblem(index, local);
+            if (problem != null && host.Prefabs.TryGetValue(index, out var remote) &&
+                BetterFishingPrefabAliases.MatchesOtherMeshNames(index, local, remote, out var registration) &&
+                BetterFishingCompat.Owns172ToolsPrefab(prefab, index, registration))
+                return null;
+            return problem;
         }
 
         private static JoinWorldManifest.PrefabIdentity Identify(GameObject prefab, HashAlgorithm hash)

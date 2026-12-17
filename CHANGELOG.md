@@ -8,6 +8,7 @@ Sailwind 1.0.3 compatibility patch for the stable LAN/Steam edition. Wire protoc
 
 - The title menu restores its Co-op button with the new Settings layout. The pause menu opens native Settings and Recovery with the new signatures and restores the pause controls if a settings page fails.
 - A multiplayer shipyard only resets the anchor of the edited boat on the host. A guest throw shows the rope animation without reapplying the host's mooring.
+- Fixed a false join rejection when stock Better Fishing 1.7.2 uses a different name for the same tool mesh. The player joining the world needs the fix; real item conflicts still block the join.
 
 ## [0.13.0] - 2026-12-06
 

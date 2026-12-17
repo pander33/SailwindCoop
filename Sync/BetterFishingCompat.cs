@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Reflection;
+using System.Security.Cryptography;
 using BepInEx.Bootstrap;
 using HarmonyLib;
 using SailwindCoop.Net;
@@ -19,6 +21,85 @@ namespace SailwindCoop.Sync
         private static MethodInfo _findFish;
         private static PropertyInfo _fishCrateIndex;
         private static PropertyInfo _movementFish;
+        private static Assembly _checkedToolsAssembly;
+        private static string _checkedToolsLocation;
+        private static bool _stockToolsPackage;
+
+        internal static bool Owns172ToolsPrefab(GameObject prefab, int slot, string registration)
+        {
+            if (!Ready || prefab == null || !Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) ||
+                plugin?.Instance == null || !plugin.Instance.enabled ||
+                plugin.Metadata?.Version != BetterFishingPrefabAliases.Version172)
+                return false;
+            try
+            {
+                var assembly = plugin.Instance.GetType().Assembly;
+                if (assembly.ManifestModule.ModuleVersionId != BetterFishingPrefabAliases.Module172) return false;
+
+                var items = assembly.GetType("BetterFishing.Items");
+                var property = items?.GetProperty(registration,
+                    BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.Public);
+                if (property?.PropertyType != typeof(GameObject) || property.GetIndexParameters().Length != 0)
+                    return false;
+
+                var original = (GameObject)property.GetValue(null, null);
+                return original != null && original == prefab && HasStockToolsShape(prefab, slot) &&
+                    HasStockToolsPackage(assembly, plugin.Location);
+            }
+            catch (Exception error) { PatchGuard.Fail(Report, error); return false; }
+        }
+
+        private static bool HasStockToolsShape(GameObject prefab, int slot)
+        {
+            var filter = prefab.GetComponent<MeshFilter>();
+            var mesh = filter != null ? filter.sharedMesh : null;
+            if (mesh == null || !BetterFishingPrefabAliases.MatchesRootMeshShape(slot, mesh.vertexCount, mesh.subMeshCount))
+                return false;
+            if (!BetterFishingPrefabAliases.HasLabel(slot)) return true;
+
+            var label = prefab.transform.Find("label");
+            var labelFilter = label != null ? label.GetComponent<MeshFilter>() : null;
+            var labelMesh = labelFilter != null ? labelFilter.sharedMesh : null;
+            return labelMesh != null && string.Equals(labelMesh.name, "Quad", StringComparison.Ordinal) &&
+                !string.Equals(mesh.name, "Quad", StringComparison.Ordinal);
+        }
+
+        private static bool HasStockToolsPackage(Assembly assembly, string pluginLocation)
+        {
+            // Only consulted after a full alternate hash and the live prefab reference match.
+            // Avoid reading these files on startup, for normal matches, or again for each slot.
+            if (ReferenceEquals(_checkedToolsAssembly, assembly) && _checkedToolsLocation == pluginLocation)
+                return _stockToolsPackage;
+            _checkedToolsAssembly = assembly;
+            _checkedToolsLocation = pluginLocation;
+            _stockToolsPackage = false;
+
+            var directory = Path.GetDirectoryName(pluginLocation);
+            if (string.IsNullOrEmpty(directory) ||
+                !MatchesStockFile(pluginLocation, BetterFishingPrefabAliases.AssemblyLength172,
+                    BetterFishingPrefabAliases.AssemblySha256172))
+                return false;
+
+            // Keep BetterFishing.AssetLoader's lookup order, including installed legacy layouts.
+            var bundle = Path.Combine(directory, "Assets", "tools_bundle");
+            if (!File.Exists(bundle)) bundle = Path.Combine(directory, "tools_bundle");
+            return _stockToolsPackage = MatchesStockFile(bundle, BetterFishingPrefabAliases.ToolsBundleLength172,
+                BetterFishingPrefabAliases.ToolsBundleSha256172);
+        }
+
+        private static bool MatchesStockFile(string path, int length, string expectedDigest)
+        {
+            if (!File.Exists(path)) return false;
+            using (var stream = File.OpenRead(path))
+            {
+                if (stream.Length != length) return false;
+                using (var hash = SHA256.Create())
+                {
+                    string digest = BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+                    return string.Equals(digest, expectedDigest, StringComparison.Ordinal);
+                }
+            }
+        }
 
         internal static void Init(Harmony harmony)
         {
