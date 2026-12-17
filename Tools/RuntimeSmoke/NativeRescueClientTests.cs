@@ -30,22 +30,20 @@ internal static partial class Program
         Assert(Call("CanUse", reply, session, player) && !Call("CanProject", reply, session, player),
             "prepare never authorizes native mutation");
         Field(attempt, "Phase", "Confirming"); Field(attempt, "Ticket", ticket);
-        object result = Activator.CreateInstance(plugin.GetType("SailwindCoop.Net.NativeRescueWire+ResultBody", true), nonPublic: true);
-        Field(result, "Outcome", "ShoreOnly");
-        Field(reply, "Result", result);
+        object Outcome(string name) => Enum.Parse(plugin.GetType("SailwindCoop.Net.NativeRescueOutcome", true), name);
+        Assert(Call("MatchesResult", Outcome("ShoreOnly"), Guid.Empty, (ushort)0, 0u),
+            "player-only recovery may place the sailor ashore");
         Field(reply, "Kind", "Confirm"); Field(reply, "Status", "Committed"); Field(reply, "Id", ticket);
         Assert(Call("CanProject", reply, session, player) &&
             !Call("CanProject", reply, session + 1, player) && !Call("CanProject", reply, session, Guid.NewGuid()),
             "only the exact active authenticated attempt projects");
         var vessel = Guid.NewGuid();
-        Field(result, "Outcome", "VesselAndShore"); Field(result, "Vessel", vessel);
-        Field(result, "Boat", (ushort)11); Field(result, "Generation", 6u);
-        Assert(!Call("CanProject", reply, session, player), "player-only recovery rejects an unexpected hull move");
+        bool Move(uint generation) => Call("MatchesResult", Outcome("VesselAndShore"), vessel, (ushort)11, generation);
+        Assert(!Move(6u), "player-only recovery rejects an unexpected hull move");
         Field(attempt, "Vessel", vessel); Field(attempt, "Boat", (ushort)11); Field(attempt, "Generation", 5u);
-        Assert(Call("CanProject", reply, session, player), "the exact recovered hull advances once");
-        Field(result, "Generation", 7u);
-        Assert(!Call("CanProject", reply, session, player), "a different generation cannot project");
-        Field(result, "Generation", 6u);
+        Assert(Move(6u) && Call("MatchesResult", Outcome("ShoreOnlyOccupied"), Guid.Empty, (ushort)0, 0u),
+            "the exact recovered hull advances once or it remains with its crew");
+        Assert(!Move(7u), "a different generation cannot project");
         Field(reply, "Epoch", epoch + 1);
         Assert(!Call("CanProject", reply, session, player), "a different world incarnation is not a match");
         Field(reply, "Epoch", epoch); Field(reply, "CanProject", false);
@@ -87,7 +85,7 @@ internal static partial class Program
         var rejoin = Find(plugin, "DedicatedClientSession", "RequireNativeRescueRejoin");
         var native = Find(plugin, "RecoveryPatches", "TryProjectNativeRescue");
         var wallet = Find(plugin, "WalletSync", "ApplyNativeRescueWallet");
-        Assert(Calls(receipt, "IsServerPeer") && Calls(receipt, "CanProject") &&
+        Assert(Calls(receipt, "IsServerPeer") && Calls(receipt, "CanProject") && Calls(receipt, "MatchesResult") &&
             Calls(receipt, "TryProjectNativeRescue") && Calls(receipt, "ApplyNativeRescueWallet") &&
             Calls(rejoin, "InvalidateLoadedHostWorld") &&
             Calls(Find(plugin, "DedicatedClientSession", "StopCore"), "InvalidateLoadedHostWorld") &&

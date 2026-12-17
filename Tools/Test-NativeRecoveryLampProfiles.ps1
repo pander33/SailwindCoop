@@ -118,6 +118,9 @@ try {
                                      'DayLog::LogRecovery(System.Int32)', 'Sleep::WakeUp()', 'Refs::SetPlayerControl(')) -and
           (ContainsAll (MethodBy 'RecoveryPort::Start').Body @('Refs::shiftingWorld', 'Recovery::RegisterPort('))) 'Native recovery fee, reset or port registration changed'
 
+    Need (ContainsAll (MethodBy 'RecoveryPort::Update').Body @('Refs::observerMirror', 'Vector3::Distance(',
+        'ldc.r4 1000', 'ldc.r4 30', 'GameState::lastVisitedPort', 'RecoveryPort::parentPort')) 'Native last-port witness changed'
+
     $hook = FieldBy 'HangableItem' 'currentHook'
     Need ($hook.IsPrivate -and $hook.FieldType.FullName -ceq 'UnityEngine.Collider' -and
           (MethodBy 'ShipItemLampHook::OnItemClick').FullName -ceq 'System.Boolean ShipItemLampHook::OnItemClick(PickupableItem)' -and
