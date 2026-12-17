@@ -825,9 +825,13 @@ namespace SailwindCoop.Sync
         /// between the players who are in the world: every guest's part leaves the host's wallet and
         /// goes to that guest's own. Reputation is not divided.
         /// </summary>
-        public void ForwardReward(MissionRewardMsg reward)
+        public void ForwardReward(MissionRewardMsg reward) => ForwardReward(reward, false);
+
+        internal void ForwardReward(MissionRewardMsg reward, bool confirmedClassicZero)
         {
-            if (reward == null || (reward.Amount <= 0 && !reward.PostalLetter) || reward.Region < 0) return;
+            if (reward == null || reward.Region < 0 ||
+                (reward.Amount <= 0 && !reward.PostalLetter &&
+                 (!confirmedClassicZero || !SessionGateway.IsP2PHost(_net) || !reward.IsClassicZeroDelivery))) return;
             if (SessionGateway.IsDedicatedPlaying)
             {
                 if (!SessionGateway.IsBubbleLeader(_net) && _forwardedSlot < 0) return;
@@ -902,7 +906,7 @@ namespace SailwindCoop.Sync
                     return;
                 }
                 if (PlayerGold.currency != null && msg.Region >= 0 && msg.Region < PlayerGold.currency.Length &&
-                    (msg.Amount > 0 || msg.PostalLetter))
+                    (msg.Amount > 0 || msg.PostalLetter || (!dedicated && msg.IsClassicZeroDelivery)))
                 {
                     if (dedicated && msg.LocalDelivery)
                     {
@@ -911,7 +915,7 @@ namespace SailwindCoop.Sync
                     }
                     // The dedicated server commits rewards before sending the wallet snapshot.
                     bool shared = WalletSync.Instance != null && WalletSync.Instance.Shared;
-                    if (!dedicated && !shared)
+                    if (!dedicated && !shared && msg.Amount != 0)
                         PlayerGold.currency[msg.Region] += msg.Amount;
                     if (!dedicated && msg.PostalLetter)
                     {
@@ -1198,6 +1202,7 @@ namespace SailwindCoop.Sync
             public int GoodPrefabIndex;
             public string DestinationName;
             public int ExpectedReward;
+            public int DeliveredBefore, GoodCount;
             public bool PostalLetter;
         }
 
@@ -1450,6 +1455,7 @@ namespace SailwindCoop.Sync
                     GoodPrefabIndex = data.goodPrefabIndex,
                     DestinationName = __instance.destinationPort.GetPortName(),
                     ExpectedReward = data.goodCount > 0 ? data.totalPrice / data.goodCount : 0,
+                    DeliveredBefore = __instance.GetDeliveredCount(), GoodCount = data.goodCount,
                     PostalLetter = letter,
                 };
             }
@@ -1457,13 +1463,16 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static void PostDeliver(DeliveryState __state)
+        private static void PostDeliver(Mission __instance, DeliveryState __state)
         {
             try
             {
                 if (__state == null) return;
                 int delta = PlayerGold.currency[__state.Region] - __state.CurrencyBefore;
-                if (delta <= 0 && !__state.PostalLetter) return;
+                bool confirmedClassicZero = delta == 0 && !__state.PostalLetter && __instance != null &&
+                    SessionGateway.IsP2PHost(Runtime.CoopBehaviour.Instance?.Net) &&
+                    WalletShare.CompletedNativeDelivery(__state.DeliveredBefore, __instance.GetDeliveredCount(), __state.GoodCount);
+                if (delta <= 0 && !__state.PostalLetter && !confirmedClassicZero) return;
                 int origin = __state.OriginRegion >= 0 ? PlayerReputation.GetRep(__state.OriginRegion) - __state.OriginRepBefore : 0;
                 int destination = __state.DestinationRegion >= 0 ? PlayerReputation.GetRep(__state.DestinationRegion) - __state.DestinationRepBefore : 0;
                 MissionSync.Instance?.ForwardReward(new MissionRewardMsg
@@ -1481,7 +1490,7 @@ namespace SailwindCoop.Sync
                     PostalLetter = __state.PostalLetter,
                     PostalOriginRep = __state.PostalLetter ? origin : 0,
                     PostalDestinationRep = __state.PostalLetter && __state.OriginRegion != __state.DestinationRegion ? destination : 0,
-                });
+                }, confirmedClassicZero);
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PostDeliver: " + e.Message); }
         }

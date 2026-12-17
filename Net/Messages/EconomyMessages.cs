@@ -205,6 +205,13 @@ namespace SailwindCoop.Net
             GoodPrefabIndex > 0 && ExpectedReward >= Amount && !LocalDelivery && !PostalLetter &&
             OriginRegion == -1 && DestinationRegion == -1;
 
+        // Classic already sends a host-confirmed zero share when a tiny reward
+        // does not divide among all players. Require the existing ordinary freight
+        // metadata, rather than treating an empty notice as a completed delivery.
+        internal bool IsClassicZeroDelivery => Amount == 0 && !LocalDelivery && !PostalLetter &&
+            Region >= 0 && Region < 4 && DestinationRegion == Region && OriginRegion >= -1 && OriginRegion < 4 &&
+            GoodPrefabIndex > 0 && ExpectedReward >= 0 && !string.IsNullOrEmpty(DestinationName);
+
         public MsgType Type => MsgType.MissionReward;
 
         public void Serialize(NetDataWriter w)

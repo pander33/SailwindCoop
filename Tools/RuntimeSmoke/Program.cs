@@ -175,6 +175,12 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--classic-mission-reward-only"))
+        {
+            Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
+            Console.WriteLine("Runtime Classic mission rewards: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--classic-rental-only"))
         {
             Test("Classic rental lease, projection and recovery guards", VerifyClassicRentalProjectionGuards);
@@ -235,6 +241,7 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             RunDedicatedParityTests(dir);
+            Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
             Test("world pause keeps the clock held until the last reason clears", () => {
                 var clock = new WorldPauseClock();
                 float scale = 4f;
