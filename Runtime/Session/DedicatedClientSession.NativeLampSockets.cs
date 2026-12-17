@@ -82,18 +82,25 @@ namespace SailwindCoop.Runtime
                 out var wallActor, out var wallRequest, out var wallChange))
             {
                 if (_joinCommitted && _authority.TryGetActiveScopedLease(wallLease.Boat, out var active) &&
-                    active.Equals(wallLease) && wallLease.Holder.Equals(_scopedJoin) &&
+                    NativeFittingProjection.MatchesLease(active, wallLease, _scopedJoin) &&
                     wallLease.Bubble == bubble && wallLease.Epoch == epoch &&
                     ItemSync.Instance?.WitnessNativeWall(wallChange, wallActor, wallRequest) == true)
+                {
+                    _nativeLampProjection.NoteWitness(wallLease.Boat, Time.unscaledTime);
                     Send(NativeWallWire.Evidence(false, wallLease, wallActor, wallRequest, wallChange), DeliveryMethod.ReliableOrdered);
+                }
                 return true;
             }
             if (NativeLampSocketWire.TryProbe(env, out var lease, out uint actor, out Guid request, out var change))
             {
-                if (_joinCommitted && _authority.TryGetActiveScopedLease(lease.Boat, out var active) && active.Equals(lease) &&
-                    _scopedJoin.Equals(lease.Holder) && lease.Bubble == bubble && lease.Epoch == epoch &&
+                if (_joinCommitted && _authority.TryGetActiveScopedLease(lease.Boat, out var active) &&
+                    NativeFittingProjection.MatchesLease(active, lease, _scopedJoin) &&
+                    lease.Bubble == bubble && lease.Epoch == epoch &&
                     ItemSync.Instance?.WitnessNativeLampSocket(lease, actor, change) == true)
+                {
+                    _nativeLampProjection.NoteWitness(lease.Boat, Time.unscaledTime);
                     Send(NativeLampSocketWire.Witness(lease, actor, request, change), DeliveryMethod.ReliableOrdered);
+                }
                 return true;
             }
             if (NativeLampSocketWire.TryOutcome(env, _scopedJoin, applied: false, out var refused))
@@ -164,6 +171,23 @@ namespace SailwindCoop.Runtime
             }
             if (_nativeLampProjection.Tick(items.NativeLampChildReady, items.NativeLampParentReady, items.ProjectNativeLampSocket, Time.unscaledTime))
                 EndLink("native-lamp-endpoint-lost", "A native fitting could not be restored. Rejoin for a fresh view.");
+        }
+
+        internal bool BlocksNativeFittingRefit(ushort boat, uint generation, bool localPayment)
+        {
+            if (!UsesNativeLampSockets) return false;
+            if (!_joinCommitted || State != DedicatedClientState.Playing || boat == 0 || boat == BoatLocator.NoBoat ||
+                generation == 0 || BoatGenerationBook.Session.Get(boat) != generation ||
+                _nativeLampBubble != _authority.ActiveBubbleId || _nativeLampEpoch != _authority.ActiveBubbleEpoch ||
+                _nativeLampProjection.BlocksRefit(boat) || UsesNativeWalls && _nativeFittings.BlocksRefit(boat))
+                return true;
+            if (_authority.IsBubbleLeader && (!_authority.TryGetActiveScopedLease(boat, out var lease) ||
+                lease.Generation != generation)) return true;
+            // A relayed order already has the server's mutually exclusive
+            // reservation. Only a new local payment needs the in-flight fence.
+            return localPayment && (_nativeLampLocalRequest.BlocksRefit(boat) ||
+                WallActionPending && _wallIntent.Basis.Boat == boat ||
+                _nativeLampProjection.WitnessPending(boat, Time.unscaledTime));
         }
 
         internal bool NativeLampBoatReadyForGrant(ushort boat)

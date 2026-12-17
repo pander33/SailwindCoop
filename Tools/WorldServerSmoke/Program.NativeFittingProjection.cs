@@ -58,6 +58,9 @@ internal static partial class Program
         p.RetireLamp(new NativeLampSocketBinding(NativeSocketDisposition.DetachedToHand, vessel, 1020, 3,
             5, 110, 4, 79, 3, 3, 7));
         Assert(!p.Guards(4) && !p.Guards(5) && p.Guards(6), "unrelated typed wall survives lamp release");
+        Assert(!p.Requires(1020) && p.BlocksRefit(1020) && !p.BlocksRefit(1010) &&
+            p.Stage(Delta(15, Wall(true, 5)), false) && p.BlocksRefit(1020) && p.Pump(Apply) && !p.BlocksRefit(1020),
+            "simulation readiness is not permission to refit a mounted wall; wait through the hand transition");
         p.Reset(key, 44, 10);
         Assert(!p.IsReady && !p.Guards(6) && !p.Stage(start, true), "handover cannot realize an old endpoint");
         p.Reset(key, 44, 9);

@@ -357,6 +357,12 @@ internal static class DedicatedItemTests
             int CallAt(TypeDefinition t, string method, string target) =>
                 t.Methods.Single(m => m.Name == method).Body.Instructions.ToList()
                     .FindIndex(i => i.Operand is MethodReference call && call.Name == target);
+            var yard = plugin.MainModule.GetType("SailwindCoop.Sync.ShipyardSync");
+            Check(session.Methods.Single(m => m.Name == "HandleNativeLampDelivery").Body.Instructions.Count(i =>
+                    i.Operand is MethodReference call && call.Name == "MatchesLease") == 2 &&
+                  CallAt(yard, "OnRefitRequest", "BlocksNativeFittingRefit") >= 0 &&
+                  CallAt(yard, "OnRefitRequest", "BlocksNativeFittingRefit") < CallAt(yard, "OnRefitRequest", "ReplaceConfiguration"),
+                "both fitting probes use the activated lease and queued refits recheck before applying");
             Check(CallAt(items, "WitnessNativeLampSocket", "HasVerifiedNativeLampHook") >= 0 &&
                   CallAt(items, "WitnessNativeLampSocket", "TryReplayVanillaLampSocket") < 0 &&
                   CallAt(items, "WitnessNativeLampSocket", "DropItem") < 0 &&

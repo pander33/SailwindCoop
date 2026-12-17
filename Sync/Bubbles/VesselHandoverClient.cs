@@ -355,7 +355,7 @@ namespace SailwindCoop.Sync
                 if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap))
                 {
                     var activated = new LocalScopedVesselLease(offer.Vessel, offer.Boat,
-                        offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer);
+                        offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer, offer.SampleTick);
                     _authority.RecordActivatedScopedLease(activated);
                     FinishDeckTakeover(pendingIndex, snap);
                     Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +

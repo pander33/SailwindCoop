@@ -58,7 +58,17 @@ internal static partial class Program
             ctx.ApplyBubbleAssign(1, epoch, 7, 7, new ushort[] { 19 }, Array.Empty<ushort>(), true);
             ctx.ConfigureScopedLeases(true, pending);
         }
-        var local = new LocalScopedVesselLease(lease.Vessel, lease.Boat, lease.Generation, lease.Bubble, lease.Epoch, lease.Transfer);
+        var local = new LocalScopedVesselLease(lease.Vessel, lease.Boat, lease.Generation, lease.Bubble, lease.Epoch,
+            lease.Transfer, lease.SampleTick);
+        var wrongTransfer = new ScopedLease(key, lease.Vessel, lease.Boat, lease.Generation, lease.Bubble, lease.Epoch,
+            lease.Transfer + 1, lease.SampleTick);
+        var wrongCut = new ScopedLease(key, lease.Vessel, lease.Boat, lease.Generation, lease.Bubble, lease.Epoch,
+            lease.Transfer, lease.SampleTick + 1);
+        Assert(NativeFittingProjection.MatchesLease(local, lease, key) &&
+            !NativeFittingProjection.MatchesLease(local, lease, default) &&
+            !NativeFittingProjection.MatchesLease(local, wrongTransfer, key) &&
+            !NativeFittingProjection.MatchesLease(local, wrongCut, key),
+            "lamp and wall probes match the activated local grant, not a boxed wire type or a different cut");
         Assign(3, new ushort[] { 19 });
         Assign(3, Array.Empty<ushort>()); // Grant arrived but Unity has not consumed it yet.
         Assert(!ctx.SimulatesBoat(19) && ctx.DrivesRemoteBoat(19), "empty roster can't release staged hull");

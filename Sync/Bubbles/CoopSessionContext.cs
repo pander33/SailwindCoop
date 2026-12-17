@@ -8,14 +8,21 @@ namespace SailwindCoop.Sync
         internal readonly Guid Vessel;
         internal readonly ushort Boat;
         internal readonly uint Generation, Bubble, Epoch, Transfer;
+        internal readonly long SampleTick;
 
         internal LocalScopedVesselLease(Guid vessel, ushort boat, uint generation, uint bubble, uint epoch, uint transfer)
+            : this(vessel, boat, generation, bubble, epoch, transfer, -1) { }
+
+        internal LocalScopedVesselLease(Guid vessel, ushort boat, uint generation, uint bubble, uint epoch, uint transfer,
+            long sampleTick)
         {
             Vessel = vessel; Boat = boat; Generation = generation; Bubble = bubble; Epoch = epoch; Transfer = transfer;
+            SampleTick = sampleTick;
         }
 
         internal bool EqualsLease(LocalScopedVesselLease other) => Vessel == other.Vessel && Boat == other.Boat &&
-            Generation == other.Generation && Bubble == other.Bubble && Epoch == other.Epoch && Transfer == other.Transfer;
+            Generation == other.Generation && Bubble == other.Bubble && Epoch == other.Epoch &&
+            Transfer == other.Transfer && SampleTick == other.SampleTick;
     }
 
     public sealed class CoopSessionContext : IAuthorityContext

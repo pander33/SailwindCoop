@@ -40,6 +40,23 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
+        // Compare like-for-like: ValueType.Equals on the wire and the local
+        // lease structs always returns false, even for the same grant.
+        internal static bool MatchesLease(Sync.LocalScopedVesselLease active, ScopedLease probe, ScopedJoinKey local) =>
+            probe.IsValid && probe.Holder.Equals(local) &&
+            active.EqualsLease(new Sync.LocalScopedVesselLease(probe.Vessel, probe.Boat, probe.Generation,
+                probe.Bubble, probe.Epoch, probe.Transfer, probe.SampleTick));
+
+        // A realized mount no longer blocks simulation, but changing its hull
+        // generation would still invalidate the durable attachment.
+        internal bool BlocksRefit(ushort boat)
+        {
+            if (!IsReady || _candidate != null) return true;
+            foreach (var seed in _live.Values)
+                if (seed.Boat == boat) return true;
+            return false;
+        }
+
         internal bool Restage(uint id)
         {
             if (!_live.ContainsKey(id)) return false;
