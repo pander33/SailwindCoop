@@ -138,6 +138,7 @@ internal static partial class Program
         Test("Dice wallet destinations and safe Embedded export", () => TestDiceWalletDestinationsAndVanillaExport(tempRoot));
         Test("Dedicated trade routing checks world epoch", () => TestDedicatedTradeEpochRouting(tempRoot));
         Test("D5 canonical port survey matches all 32 catalog ports", TestDedicatedCanonicalPortSurvey);
+        Test("Dedicated rescue planning is pure and keeps legacy shore/boat reply semantics", () => TestVesselRecoveryPlanParity(tempRoot));
         Test("Dedicated SignalFlares opt-in world migration", () => TestSignalFlareWorldMigration(tempRoot));
         Test("Dedicated consumable box transactions, replay and restock", () => TestModConsumableTransactions(tempRoot));
         Test("Dedicated consumable two-client packet flow", () => TestModConsumableRoute(tempRoot));

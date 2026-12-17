@@ -172,19 +172,22 @@ namespace SailwindCoop.WorldServer
                 vesselCatalog.DescribeHull(spawnedVr.PrefabIndex) + " clone #" + spawnedVr.BoatIndex + " for " + shipPrice + " Gold.");
         }
 
-        private void ApplyPlayerShoreRecovery(PlayerRecord pr, WorldClientSession session, PortCatalogEntry port, Vector3 portShorePos, long logicNowMs)
+        private void ApplyPlayerShoreRecovery(PlayerRecord pr, WorldClientSession session, PortCatalogEntry port, Vector3 shorePos, long logicNowMs)
+            => ApplyPlayerShoreRecovery(pr, session, new RecoveryShorePlacement(port, shorePos), logicNowMs);
+
+        private void ApplyPlayerShoreRecovery(PlayerRecord pr, WorldClientSession session, RecoveryShorePlacement shore, long logicNowMs)
         {
             pr.SupportKind = SupportAnchorKind.Shore;
             pr.SupportVesselId = Guid.Empty;
             pr.SupportBoatIndex = 0;
-            pr.SupportSceneKey = port.Region == 1 ? "Emerald" : port.Region == 2 ? "Aestrin" : "AlAnkh";
-            pr.SupportPos = portShorePos;
-            pr.LastVisitedPort = (short)port.PortIndex;
+            pr.SupportSceneKey = shore.SceneKey;
+            pr.SupportPos = shore.RealPos;
+            pr.LastVisitedPort = shore.PortIndex;
             session.AboardBoatIndex = 0;
-            session.Routing.RealPos = portShorePos;
+            session.Routing.RealPos = shore.RealPos;
             session.PendingTeleportVesselId = Guid.Empty;
             session.PendingTeleportGuardUntilMs = logicNowMs + 2500L;
-            session.PendingTeleportTargetPos = portShorePos;
+            session.PendingTeleportTargetPos = shore.RealPos;
             session.PendingTeleportTargetBoatIndex = 0;
             if (session.NetId != 0u)
                 Clusterer.ResetPlayerBubbleAffinity(session.NetId);
@@ -206,10 +209,10 @@ namespace SailwindCoop.WorldServer
                 port = WorldPortCatalog.Ports[0];
             }
 
-            Vector3 portShorePos = new Vector3(port.X, 1.5f, port.Z);
+            var shore = new RecoveryShorePlacement(port);
             if (req.Mode != RecoverVesselRequestMsg.ModePlayerAndVessel || req.BoatIndex == 0)
             {
-                ApplyPlayerShoreRecovery(pr, session, port, portShorePos, logicNowMs);
+                ApplyPlayerShoreRecovery(pr, session, shore, logicNowMs);
                 StepClustering(logicNowMs, forceRun: true);
                 BroadcastCrewRosterToAllPlaying();
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
@@ -218,7 +221,7 @@ namespace SailwindCoop.WorldServer
                     RequestId = req.ClientRequestId,
                     Succeeded = true,
                     BoatIndex = 0,
-                    RealPos = portShorePos,
+                    RealPos = shore.RealPos,
                 });
                 return;
             }
@@ -284,7 +287,7 @@ namespace SailwindCoop.WorldServer
                 : FindSessionAboardBoat(vr.BoatIndex, vr.VesselId, session.SessionId);
             if (blockingOther != null)
             {
-                ApplyPlayerShoreRecovery(pr, session, port, portShorePos, logicNowMs);
+                ApplyPlayerShoreRecovery(pr, session, shore, logicNowMs);
                 StepClustering(logicNowMs, forceRun: true);
                 BroadcastCrewRosterToAllPlaying();
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
@@ -298,27 +301,8 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            float safeY = IsFinite(vr.RealPos.y)
-                ? Math.Max(-1f, Math.Min(2f, vr.RealPos.y))
-                : 0f;
-            Quaternion levelRot = Quaternion.identity;
-            Vector3 fwd = vr.Rot * new Vector3(0f, 0f, 1f);
-            fwd.y = 0f;
-            if (fwd.sqrMagnitude > 1e-4f)
-            {
-                float halfYaw = (float)Math.Atan2(fwd.x, fwd.z) * 0.5f;
-                levelRot = new Quaternion(0f, (float)Math.Sin(halfYaw), 0f, (float)Math.Cos(halfYaw));
-            }
-            VesselSpawnPlan recoveryPlan = VesselSpawnService.PlanRecoveryAnchorage(
-                Database,
-                port,
-                vr.PrefabIndex,
-                safeY,
-                levelRot,
-                excludeVesselId: vr.VesselId,
-                portCatalog: Ports,
-                vesselCatalog: VesselCatalog);
-            if (!Economy.TryRunVesselSpawnPlanningHook(ref recoveryPlan, vr.PrefabIndex, isStarterSpawn: false, out string recoveryError))
+            VesselSpawnPlan placement = VesselRecoveryPlanner.PlanAnchorage(Database, port, vr, Ports, VesselCatalog);
+            if (!Economy.TryRunVesselSpawnPlanningHook(ref placement, vr.PrefabIndex, isStarterSpawn: false, out string recoveryError))
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
@@ -331,20 +315,20 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            ApplyPlayerShoreRecovery(pr, session, port, portShorePos, logicNowMs);
-            InvalidateRefitLeasesForBoat(vr.BoatIndex);
-            ResetVesselPoseHead(vr.BoatIndex);
+            VesselRecoveryPlan plan = VesselRecoveryPlanner.PlanMovement(Database, shore, vr, placement);
+            // Protocol 143's ClientRequestId only correlates the current UI request. It is not
+            // a durable operation key. Do not write a new required WAL format on this legacy path.
+            ApplyPlayerShoreRecovery(pr, session, plan.Shore, logicNowMs);
+            InvalidateRefitLeasesForBoat(plan.BoatIndex);
+            ResetVesselPoseHead(plan.BoatIndex);
 
             vr.Moorings.Clear();
-            foreach (VesselRecord otherV in Database.Vessels.Values)
+            foreach (Guid sourceId in plan.IncomingMooringVessels)
             {
-                if (otherV?.Moorings == null || otherV.Moorings.Count == 0) continue;
-                for (int m = otherV.Moorings.Count - 1; m >= 0; m--)
-                {
-                    MooringLinkDto link = otherV.Moorings[m];
-                    if (link != null && link.IsVesselTarget && link.TargetBoatIndex == vr.BoatIndex)
-                        otherV.Moorings.RemoveAt(m);
-                }
+                if (!Database.Vessels.TryGetValue(sourceId, out VesselRecord source) || source?.Moorings == null) continue;
+                for (int m = source.Moorings.Count - 1; m >= 0; m--)
+                    if (VesselRecoveryPlanner.IsIncomingMooring(source.Moorings[m], plan.BoatIndex))
+                        source.Moorings.RemoveAt(m);
             }
             Handovers.CancelBoat(vr.BoatIndex);
             Clusterer.ResetVesselBubbleAffinity(vr.BoatIndex);
@@ -352,10 +336,10 @@ namespace SailwindCoop.WorldServer
                 bubble?.SimulatedBoatIndices.Remove(vr.BoatIndex);
 
             vr.WaterLevel = 0f;
-            vr.Generation++;
+            vr.Generation = plan.NextGeneration;
             vr.SuppressPoseUpdatesUntilLogicMs = logicNowMs + 3000L;
 
-            VesselSpawnService.ApplySpawnPlacement(vr, recoveryPlan);
+            VesselSpawnService.ApplySpawnPlacement(vr, plan.Placement);
 
             VesselManifestDto manifest = BuildVesselManifest(vr);
             foreach (var s in _sessionsById.Values)
