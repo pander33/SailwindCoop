@@ -9,17 +9,38 @@ using SailwindCoop.Sync;
 internal static partial class Program
 {
     private const string GameType = "Assembly-CSharp:";
-    private static readonly (int Slot, string Name, string Property, string Item, int Wood, string Raw, string Renamed,
-        int Vertices, int SubMeshes, bool Quad)[] FishingAliasFixtures =
+    private sealed class FishingAliasFixture
     {
-        (800, "empty crate", "EmptyCrate", GameType + "ShipItemCrate", 6, "big_crate", "empty crate", 1096, 2, false),
-        (802, "sealing nails", "SealingNails", "BetterFishing:BetterFishing.ShipItemSealingNails", 2, "crate_tobacco", "sealing nails", 816, 1, true),
-        (803, "spoon lure", "SpoonLure", GameType + "ShipItemFishingHook", 0, "flashy_spoon", "spoon lure", 10892, 1, false),
-        (804, "swimbait lure", "SwimbaitLure", GameType + "ShipItemFishingHook", 0, "input", "swimbait lure", 89257, 1, false),
-        (805, "topwater lure", "TopwaterLure", GameType + "ShipItemFishingHook", 0, "lure2", "topwater lure", 75650, 1, false),
-        (806, "crate of spoon lures", "CrateSpoonLures", GameType + "ShipItemCrate", 2, "crate_tobacco", "sealing nails", 816, 1, true),
-        (807, "crate of swimbait lures", "CrateSwimbaitLures", GameType + "ShipItemCrate", 2, "crate_tobacco", "sealing nails", 816, 1, true),
-        (808, "crate of topwater lures", "CrateTopwaterLures", GameType + "ShipItemCrate", 2, "crate_tobacco", "sealing nails", 816, 1, true),
+        internal readonly int Slot, Wood, Vertices, SubMeshes;
+        internal readonly string Name, Property, Item, Raw, Renamed;
+        internal readonly bool Quad;
+
+        internal FishingAliasFixture(int slot, string name, string property, string item, int wood, string raw,
+            string renamed, int vertices, int subMeshes, bool quad)
+        {
+            Slot = slot;
+            Name = name;
+            Property = property;
+            Item = item;
+            Wood = wood;
+            Raw = raw;
+            Renamed = renamed;
+            Vertices = vertices;
+            SubMeshes = subMeshes;
+            Quad = quad;
+        }
+    }
+
+    private static readonly FishingAliasFixture[] FishingAliasFixtures =
+    {
+        new FishingAliasFixture(800, "empty crate", "EmptyCrate", GameType + "ShipItemCrate", 6, "big_crate", "empty crate", 1096, 2, false),
+        new FishingAliasFixture(802, "sealing nails", "SealingNails", "BetterFishing:BetterFishing.ShipItemSealingNails", 2, "crate_tobacco", "sealing nails", 816, 1, true),
+        new FishingAliasFixture(803, "spoon lure", "SpoonLure", GameType + "ShipItemFishingHook", 0, "flashy_spoon", "spoon lure", 10892, 1, false),
+        new FishingAliasFixture(804, "swimbait lure", "SwimbaitLure", GameType + "ShipItemFishingHook", 0, "input", "swimbait lure", 89257, 1, false),
+        new FishingAliasFixture(805, "topwater lure", "TopwaterLure", GameType + "ShipItemFishingHook", 0, "lure2", "topwater lure", 75650, 1, false),
+        new FishingAliasFixture(806, "crate of spoon lures", "CrateSpoonLures", GameType + "ShipItemCrate", 2, "crate_tobacco", "sealing nails", 816, 1, true),
+        new FishingAliasFixture(807, "crate of swimbait lures", "CrateSwimbaitLures", GameType + "ShipItemCrate", 2, "crate_tobacco", "sealing nails", 816, 1, true),
+        new FishingAliasFixture(808, "crate of topwater lures", "CrateTopwaterLures", GameType + "ShipItemCrate", 2, "crate_tobacco", "sealing nails", 816, 1, true),
     };
 
     private static void RunBetterFishingPrefabAliasTests()
