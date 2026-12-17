@@ -38,64 +38,108 @@ namespace SailwindCoop.ModApi
         internal static void OnDedicatedBubbleAssign(BubbleAssignMsg assign, uint localNetId)
         {
             if (assign == null) return;
-            ModHandle[] snapshot;
+            var active = assign.LeaderNetId == localNetId && assign.SimulatedBoatIndices != null
+                ? new HashSet<ushort>(assign.SimulatedBoatIndices) : new HashSet<ushort>();
+            lock (Sync) ApplyDedicatedSimulationRosterLocked(active, assign.Reason.ToString());
+        }
+
+        private sealed class ScopedVesselEventWitness
+        {
+            internal CoopSessionContext Authority;
+            internal LocalScopedVesselLease Lease;
+
+            internal bool IsCurrent() => Authority.TryGetActiveScopedLease(Lease.Boat, out var current) &&
+                Lease.EqualsLease(current);
+        }
+
+        private static readonly Dictionary<ushort, ScopedVesselEventWitness> ScopedVesselEvents =
+            new Dictionary<ushort, ScopedVesselEventWitness>();
+
+        // A server roster is only a revocation/fencing hint on this lane.
+        // The exact local native promotion is the only source of acquisitions.
+        internal static void PruneDedicatedScopedVesselEvents(BubbleAssignReason reason)
+        {
+            lock (Sync)
+            {
+                var removed = new List<ushort>();
+                foreach (var pair in ScopedVesselEvents)
+                    if (!pair.Value.IsCurrent()) removed.Add(pair.Key);
+                foreach (ushort boat in removed) ScopedVesselEvents.Remove(boat);
+                ApplyDedicatedSimulationRosterLocked(new HashSet<ushort>(ScopedVesselEvents.Keys), reason.ToString());
+            }
+        }
+
+        internal static void OnDedicatedScopedVesselActivated(CoopSessionContext authority, LocalScopedVesselLease lease)
+        {
+            lock (Sync)
+            {
+                if (!_sessionStartedEmitted || !authority.TryGetActiveScopedLease(lease.Boat, out var current) ||
+                    !lease.EqualsLease(current)) return;
+                if (ScopedVesselEvents.TryGetValue(lease.Boat, out var existing) && existing.IsCurrent()) return;
+                ScopedVesselEvents[lease.Boat] = new ScopedVesselEventWitness { Authority = authority, Lease = lease };
+                ApplyDedicatedSimulationRosterLocked(new HashSet<ushort>(ScopedVesselEvents.Keys), "ScopedGrant");
+            }
+        }
+
+        internal static void OnDedicatedScopedVesselFreeze(ushort[] boats)
+        {
+            if (boats == null || boats.Length == 0) return;
+            lock (Sync)
+            {
+                foreach (ushort boat in boats) ScopedVesselEvents.Remove(boat);
+                ApplyDedicatedSimulationRosterLocked(new HashSet<ushort>(ScopedVesselEvents.Keys), "ScopedFreeze");
+            }
+        }
+
+        private static void ApplyDedicatedSimulationRosterLocked(HashSet<ushort> nextSim, string releaseReason)
+        {
+            ModHandle[] snapshot = OrderedHandles.ToArray();
             var released = new List<ushort>();
             var acquired = new List<ushort>();
 
-            lock (Sync)
+            foreach (ushort prev in ActiveSimulatedBoats)
             {
-                snapshot = OrderedHandles.ToArray();
-                var nextSim = new HashSet<ushort>();
-                if (assign.LeaderNetId == localNetId && assign.SimulatedBoatIndices != null)
-                {
-                    for (int i = 0; i < assign.SimulatedBoatIndices.Length; i++)
-                        nextSim.Add(assign.SimulatedBoatIndices[i]);
-                }
+                if (!nextSim.Contains(prev))
+                    released.Add(prev);
+            }
+            foreach (ushort next in nextSim)
+            {
+                if (!ActiveSimulatedBoats.Contains(next))
+                    acquired.Add(next);
+            }
 
-                foreach (ushort prev in ActiveSimulatedBoats)
-                {
-                    if (!nextSim.Contains(prev))
-                        released.Add(prev);
-                }
-                foreach (ushort next in nextSim)
-                {
-                    if (!ActiveSimulatedBoats.Contains(next))
-                        acquired.Add(next);
-                }
+            ActiveSimulatedBoats.Clear();
+            foreach (ushort s in nextSim) ActiveSimulatedBoats.Add(s);
 
-                ActiveSimulatedBoats.Clear();
-                foreach (ushort s in nextSim) ActiveSimulatedBoats.Add(s);
-
-                if (_sessionStartedEmitted)
+            if (_sessionStartedEmitted)
+            {
+                float nowRt = SafeRealtime();
+                for (int i = 0; i < released.Count; i++)
                 {
-                    float nowRt = SafeRealtime();
-                    for (int i = 0; i < released.Count; i++)
+                    ushort b = released[i];
+                    AcquiredNotifiedBoats.Remove(b);
+                    PendingVesselAcquired.Remove(b);
+                    PendingHandoverDeadline.Remove(b);
+                    BufferedHandoverElapsed.Remove(b);
+                    TryResolveVesselId(b, out Guid vid);
+                    var relCtx = new VesselSimReleasedContext(b, vid, releaseReason);
+                    EnqueueCallbackForAll(snapshot, "VesselSimulationReleased", h => h.EmitVesselReleased(relCtx));
+                }
+                for (int i = 0; i < acquired.Count; i++)
+                {
+                    ushort b = acquired[i];
+                    if (BufferedHandoverElapsed.TryGetValue(b, out VesselSimAcquiredContext buffered))
                     {
-                        ushort b = released[i];
-                        AcquiredNotifiedBoats.Remove(b);
-                        PendingVesselAcquired.Remove(b);
-                        PendingHandoverDeadline.Remove(b);
                         BufferedHandoverElapsed.Remove(b);
-                        TryResolveVesselId(b, out Guid vid);
-                        var relCtx = new VesselSimReleasedContext(b, vid, assign.Reason.ToString());
-                        EnqueueCallbackForAll(snapshot, "VesselSimulationReleased", h => h.EmitVesselReleased(relCtx));
+                        PendingVesselAcquired[b] = buffered;
+                        PendingHandoverDeadline.Remove(b);
                     }
-                    for (int i = 0; i < acquired.Count; i++)
+                    else if (!AcquiredNotifiedBoats.Contains(b))
                     {
-                        ushort b = acquired[i];
-                        if (BufferedHandoverElapsed.TryGetValue(b, out VesselSimAcquiredContext buffered))
-                        {
-                            BufferedHandoverElapsed.Remove(b);
-                            PendingVesselAcquired[b] = buffered;
-                            PendingHandoverDeadline.Remove(b);
-                        }
-                        else if (!AcquiredNotifiedBoats.Contains(b))
-                        {
-                            TryResolveVesselId(b, out Guid vid);
-                            PendingVesselAcquired[b] = new VesselSimAcquiredContext(
-                                b, vid, ModBaselineReason.VesselHandover, 0.0, 0.0);
-                            PendingHandoverDeadline[b] = nowRt + 1.8f;
-                        }
+                        TryResolveVesselId(b, out Guid vid);
+                        PendingVesselAcquired[b] = new VesselSimAcquiredContext(
+                            b, vid, ModBaselineReason.VesselHandover, 0.0, 0.0);
+                        PendingHandoverDeadline[b] = nowRt + 1.8f;
                     }
                 }
             }
@@ -377,6 +421,7 @@ namespace SailwindCoop.ModApi
                     transactionCompletions.Add(MakeMissingReceiptCompletion(tx, "Session closed without a transaction receipt; outcome unknown."));
                 PendingBaselines.Clear();
                 ActiveSimulatedBoats.Clear();
+                ScopedVesselEvents.Clear();
                 PendingVesselAcquired.Clear();
                 PendingHandoverDeadline.Clear();
                 BufferedHandoverElapsed.Clear();
@@ -434,7 +479,7 @@ namespace SailwindCoop.ModApi
             TickConsumables();
             ModHandle[] snapshot;
             QueuedCallback[] callbacks;
-            PendingVesselAcquiredSnapshot(out VesselSimAcquiredContext[] flushAcquired);
+            PendingVesselAcquiredSnapshot(out PendingVesselDispatch[] flushAcquired);
             float nowRt = SafeRealtime();
 
             CoopBehaviour coop = CoopBehaviour.Instance;
@@ -476,9 +521,12 @@ namespace SailwindCoop.ModApi
 
             for (int i = 0; i < flushAcquired.Length; i++)
             {
-                VesselSimAcquiredContext ctx = flushAcquired[i];
+                var pending = flushAcquired[i];
                 for (int m = 0; m < snapshot.Length; m++)
-                    snapshot[m].EmitVesselAcquired(ctx);
+                {
+                    if (pending.Scoped != null && !IsCurrentScopedVesselEvent(pending.Scoped)) break;
+                    snapshot[m].EmitVesselAcquired(pending.Context);
+                }
             }
 
             for (int i = 0; i < snapshot.Length; i++)
@@ -497,7 +545,20 @@ namespace SailwindCoop.ModApi
                 snapshot[i].EmitNetworkLateTick(dt);
         }
 
-        private static void PendingVesselAcquiredSnapshot(out VesselSimAcquiredContext[] result)
+        private static bool IsCurrentScopedVesselEvent(ScopedVesselEventWitness witness)
+        {
+            lock (Sync)
+                return ScopedVesselEvents.TryGetValue(witness.Lease.Boat, out var current) &&
+                    ReferenceEquals(witness, current) && witness.IsCurrent();
+        }
+
+        private struct PendingVesselDispatch
+        {
+            internal VesselSimAcquiredContext Context;
+            internal ScopedVesselEventWitness Scoped;
+        }
+
+        private static void PendingVesselAcquiredSnapshot(out PendingVesselDispatch[] result)
         {
             float nowRt = SafeRealtime();
             lock (Sync)
@@ -507,16 +568,17 @@ namespace SailwindCoop.ModApi
                     : (_sessionActiveFlag && _sessionStartedEmitted);
                 if (PendingVesselAcquired.Count == 0 || !sessionReadyForFlush)
                 {
-                    result = Array.Empty<VesselSimAcquiredContext>();
+                    result = Array.Empty<PendingVesselDispatch>();
                     return;
                 }
-                var ready = new List<VesselSimAcquiredContext>(PendingVesselAcquired.Count);
+                var ready = new List<PendingVesselDispatch>(PendingVesselAcquired.Count);
                 var removeKeys = new List<ushort>(PendingVesselAcquired.Count);
                 foreach (KeyValuePair<ushort, VesselSimAcquiredContext> kv in PendingVesselAcquired)
                 {
                     if (PendingHandoverDeadline.TryGetValue(kv.Key, out float deadline) && nowRt < deadline)
                         continue;
-                    ready.Add(kv.Value);
+                    ScopedVesselEvents.TryGetValue(kv.Key, out var witness);
+                    ready.Add(new PendingVesselDispatch { Context = kv.Value, Scoped = witness });
                     removeKeys.Add(kv.Key);
                 }
                 for (int i = 0; i < removeKeys.Count; i++)
@@ -526,7 +588,7 @@ namespace SailwindCoop.ModApi
                     PendingHandoverDeadline.Remove(b);
                     AcquiredNotifiedBoats.Add(b);
                 }
-                result = ready.Count > 0 ? ready.ToArray() : Array.Empty<VesselSimAcquiredContext>();
+                result = ready.Count > 0 ? ready.ToArray() : Array.Empty<PendingVesselDispatch>();
             }
         }
 

@@ -95,7 +95,10 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.VesselHandoverFreeze, (msg, _) =>
             {
                 var freeze = (VesselHandoverFreezeMsg)msg;
-                SailwindCoop.ModApi.ModApiRuntime.OnBeforeHandoverFreeze(freeze.BoatIndices);
+                if (_session.SupportsScopedAuthorityV1)
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedScopedVesselFreeze(freeze.BoatIndices);
+                else
+                    SailwindCoop.ModApi.ModApiRuntime.OnBeforeHandoverFreeze(freeze.BoatIndices);
                 _session.Handovers.OnFreeze(freeze, _session.CurrentStreamTick, _session.Send);
             });
             router.Register(MsgType.VesselHandoverSnapshot, (msg, _) =>
@@ -146,7 +149,10 @@ namespace SailwindCoop.Runtime
                 if (authority.IsBubbleLeader && authority.HasBubbleAssignment &&
                     (authority.ActiveBubbleId != oldBubble || authority.ActiveBubbleEpoch != oldEpoch || authority.LeaderNetId != oldLeader))
                     CoopBehaviour.Instance?.NpcBoats?.QueueDedicatedBaseline();
-                SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, _session.AssignedNetId);
+                if (_session.SupportsScopedAuthorityV1)
+                    SailwindCoop.ModApi.ModApiRuntime.PruneDedicatedScopedVesselEvents(assign.Reason);
+                else
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedBubbleAssign(assign, _session.AssignedNetId);
                 _session.Modules.NotifyBubbleRoleChanged(assign.BubbleId, promoted);
             });
             router.Register(MsgType.BubblePrewarm, (msg, _) =>

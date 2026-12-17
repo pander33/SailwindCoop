@@ -13,6 +13,9 @@ namespace SailwindCoop.Sync
         {
             Vessel = vessel; Boat = boat; Generation = generation; Bubble = bubble; Epoch = epoch; Transfer = transfer;
         }
+
+        internal bool EqualsLease(LocalScopedVesselLease other) => Vessel == other.Vessel && Boat == other.Boat &&
+            Generation == other.Generation && Bubble == other.Bubble && Epoch == other.Epoch && Transfer == other.Transfer;
     }
 
     public sealed class CoopSessionContext : IAuthorityContext

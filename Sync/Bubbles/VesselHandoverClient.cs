@@ -340,9 +340,11 @@ namespace SailwindCoop.Sync
                 var snap = item.Snapshot;
                 if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap))
                 {
-                    _authority.RecordActivatedScopedLease(new LocalScopedVesselLease(offer.Vessel, offer.Boat,
-                        offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer));
+                    var activated = new LocalScopedVesselLease(offer.Vessel, offer.Boat,
+                        offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer);
+                    _authority.RecordActivatedScopedLease(activated);
                     FinishDeckTakeover(pendingIndex, snap);
+                    SailwindCoop.ModApi.ModApiRuntime.OnDedicatedScopedVesselActivated(_authority, activated);
                     return;
                 }
             }

@@ -950,6 +950,54 @@ public static class BridgeSmokeProgram
         if (evLog.Count != 5 || evLog[4] != ""SessionEnded"")
             throw new Exception(""OnSessionTeardown did not emit SessionEnded"");
 
+        // Scoped authority: a provisional local leader/roster must never publish a vessel acquisition.
+        evLog.Clear();
+        ackMi.Invoke(null, new object[] { null, 5u, smokePid });
+        Type authorityType = pluginAsm.GetType(""SailwindCoop.Sync.CoopSessionContext"");
+        Type leaseType = pluginAsm.GetType(""SailwindCoop.Sync.LocalScopedVesselLease"");
+        object scopedAuthority = Activator.CreateInstance(authorityType);
+        MethodInfo setRoute = authorityType.GetMethod(""ApplyBubbleAssign"");
+        MethodInfo configure = authorityType.GetMethod(""ConfigureScopedLeases"", BindingFlags.NonPublic | BindingFlags.Instance);
+        MethodInfo activate = authorityType.GetMethod(""RecordActivatedScopedLease"", BindingFlags.NonPublic | BindingFlags.Instance);
+        MethodInfo announce = rtType.GetMethod(""OnDedicatedScopedVesselActivated"", BindingFlags.NonPublic | BindingFlags.Static);
+        MethodInfo refresh = rtType.GetMethod(""PruneDedicatedScopedVesselEvents"", BindingFlags.NonPublic | BindingFlags.Static);
+        object assignReason = Enum.ToObject(pluginAsm.GetType(""SailwindCoop.Net.BubbleAssignReason""), (byte)5);
+        setRoute.Invoke(scopedAuthority, new object[] { 70u, 3u, 5u, 5u, new ushort[] { 13 }, new ushort[0], true });
+        configure.Invoke(scopedAuthority, new object[] { true, new ushort[] { 13 } });
+        refresh.Invoke(null, new object[] { assignReason });
+        object scopedLease = Activator.CreateInstance(leaseType, BindingFlags.NonPublic | BindingFlags.Instance,
+            null, new object[] { Guid.NewGuid(), (ushort)13, 1u, 70u, 3u, 6u }, CultureInfo.InvariantCulture);
+        announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
+        catchUpMi.Invoke(null, new object[] { ""w1"", 5u, smokePid, null });
+        announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 1 || evLog[0] != ""SessionStarted"")
+            throw new Exception(""Pending scoped hull announced public simulation authority: "" + string.Join("","", evLog.ToArray()));
+
+        activate.Invoke(scopedAuthority, new object[] { scopedLease });
+        announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
+        announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
+        object scopedBaseline = Activator.CreateInstance(baseType);
+        baseType.GetField(""BaselineId"").SetValue(scopedBaseline, 5u);
+        baseType.GetField(""BatchIndex"").SetValue(scopedBaseline, 0u);
+        baseType.GetField(""BatchCount"").SetValue(scopedBaseline, 1u);
+        baseType.GetField(""Reason"").SetValue(scopedBaseline, Enum.ToObject(reasonEnum, (byte)2));
+        baseType.GetField(""Entries"").SetValue(scopedBaseline, Array.CreateInstance(entryType, 0));
+        baseMi.Invoke(null, new object[] { scopedBaseline });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 2 || !evLog[1].StartsWith(""Acq:13:""))
+            throw new Exception(""Current locally activated scoped grant must publish acquisition once: "" + string.Join("","", evLog.ToArray()));
+
+        setRoute.Invoke(scopedAuthority, new object[] { 70u, 4u, 5u, 5u, new ushort[] { 13 }, new ushort[0], true });
+        configure.Invoke(scopedAuthority, new object[] { true, new ushort[0] });
+        refresh.Invoke(null, new object[] { assignReason });
+        activate.Invoke(scopedAuthority, new object[] { scopedLease });
+        announce.Invoke(null, new object[] { scopedAuthority, scopedLease });
+        tickMi.Invoke(null, new object[] { 0.016f });
+        if (evLog.Count != 2)
+            throw new Exception(""Earlier scoped grant published after a new epoch: "" + string.Join("","", evLog.ToArray()));
+        teardownMi.Invoke(null, new object[] { ""smoke-scoped"" });
+
         // Verify OnDedicatedCatchUpComplete merges WorldJoin elapsed time with VesselHandover override in WaitingCatchUp (Iteration 3)
         evLog.Clear();
         ackMi.Invoke(null, new object[] { null, 5u, smokePid });
