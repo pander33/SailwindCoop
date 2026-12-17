@@ -303,6 +303,7 @@ namespace ProtocolSmoke
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
             BaselineWireGoldens.Run(failures);
+            ScopedAuthorityProtocolTests.Run(failures);
             TestHorizonVisualWire(failures);
             TestExactMoneyOffers(failures);
             TestPayoffWire(failures);

@@ -30,6 +30,8 @@
     <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />
     <Compile Include="..\..\Net\Messages\BubbleMessages.cs" Link="Net\Messages\BubbleMessages.cs" />
+    <Compile Include="..\..\Net\Messages\ScopedAuthorityWire.cs" Link="Net\Messages\ScopedAuthorityWire.cs" />
+    <Compile Include="..\..\Net\Messages\ScopedPoseStamp.cs" Link="Net\Messages\ScopedPoseStamp.cs" />
     <Compile Include="..\..\Net\Messages\PlayerMessages.cs" Link="Net\Messages\PlayerMessages.cs" />
     <Compile Include="..\..\Net\Messages\BoatMessages.cs" Link="Net\Messages\BoatMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemMessages.cs" Link="Net\Messages\ItemMessages.cs" />
