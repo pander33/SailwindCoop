@@ -673,10 +673,12 @@ internal static class FastReconnectTests
 
             // Post-merge review hardening invariants.
             var moneyHandUi = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.MoneyHandUI");
-            var stopMethod = Method(dedicated, "Stop");
-            Assert(stopMethod.Body.Instructions.Any(i =>
+            var stopCore = Method(dedicated, "StopCore");
+            Assert(Calls(Method(dedicated, "Stop"), "StopCore") &&
+                Calls(Method(dedicated, "EndLink"), "StopCore") &&
+                stopCore.Body.Instructions.Any(i =>
                     i.Operand is MethodReference mr && mr.DeclaringType.Name == "HouseOwnershipSync" && mr.Name == "Clear"),
-                "DedicatedClientSession.Stop must call HouseOwnershipSync.Clear(resetScene)");
+                "Both cancellation and connection failure must reach HouseOwnershipSync.Clear(resetScene)");
             var teardownMethod = Method(coop, "TeardownSession");
             Assert(teardownMethod.Body.Instructions.Any(i =>
                     i.Operand is MethodReference mr && mr.DeclaringType.Name == "RecoveryPatches" && mr.Name == "Cancel"),
