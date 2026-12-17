@@ -4,6 +4,8 @@ namespace SailwindCoop.Runtime
 {
     internal static class NativeGameMenuLayout
     {
+        internal static bool IsSingleButtonTemplate(int nativeButtons, bool hasLabel) => nativeButtons == 1 && hasLabel;
+
         internal static T FindSettingsQuitButton<T>(T nativeButton, Func<string, T> find, Func<T, bool> isValid)
             where T : class
         {

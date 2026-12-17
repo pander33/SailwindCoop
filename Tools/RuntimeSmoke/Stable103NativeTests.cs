@@ -29,6 +29,11 @@ internal static partial class Program
 
     private static void VerifyStableTitleMenuLayout()
     {
+        Assert(NativeGameMenuLayout.IsSingleButtonTemplate(1, true) &&
+            !NativeGameMenuLayout.IsSingleButtonTemplate(0, true) &&
+            !NativeGameMenuLayout.IsSingleButtonTemplate(2, true) &&
+            !NativeGameMenuLayout.IsSingleButtonTemplate(1, false),
+            "copy exactly one native button with a label, never an entire panel");
         var native = new object();
         var legacy = new object();
         var nested = new object();
@@ -73,6 +78,7 @@ internal static partial class Program
         var build = Find("Build");
         Assert(build.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldstr && Equals(i.Operand, "quitButtonInSettings")) &&
             CallsStable103(build, "FindSettingsQuitButton") && CallsStable103(build, "PlaceTitleEntry") &&
+            CallsStable103(Find("IsNativeButtonTemplate"), "IsSingleButtonTemplate") &&
             CallsStable103(build, "BuildPausePage") && CallsStable103(build, "BuildPage") &&
             build.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldftn && i.Operand is MethodReference c && c.Name == "OpenTitle"),
             "entry binding uses the verified row and attaches the actual title button to OpenTitle");

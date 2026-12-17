@@ -742,7 +742,8 @@ namespace SailwindCoop.Runtime
 
         private static bool IsNativeButtonTemplate(Transform row, GameObject panel)
             => row != null && panel != null && row != panel.transform && row.IsChildOf(panel.transform) &&
-                row.GetComponentInChildren<StartMenuButton>(true) != null && row.GetComponentInChildren<TextMesh>(true) != null;
+                NativeGameMenuLayout.IsSingleButtonTemplate(row.GetComponentsInChildren<StartMenuButton>(true).Length,
+                    row.GetComponentInChildren<TextMesh>(true) != null);
 
         private Row Copy(GameObject source, Transform parent, Action pressed)
         {
