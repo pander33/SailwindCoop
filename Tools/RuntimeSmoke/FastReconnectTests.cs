@@ -716,8 +716,10 @@ internal static class FastReconnectTests
             Assert(Calls(Method(savePatches, "WriteWorld"), "StripDynamicClonesFromSaveContainer") &&
                 Calls(Method(savePatches, "WriteWorld"), "CollectRemotePersonalSaveExclusionIds") &&
                 Calls(Method(savePatches, "PreSaveGame"), "PrepareEmbeddedBubbleWorldForVanillaSave") &&
-                Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
-                Calls(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "GetEmbeddedClientFlushCounters") &&
+                CalledBefore(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "FlushNetworkForCheckpoint", "WriteEmbeddedCheckpoint") &&
+                Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
+                Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "GetEmbeddedClientFlushCounters") &&
+                CalledBefore(Method(embeddedHost, "SyncWorldToSaveCore"), "FlushNetworkForCheckpoint", "CaptureVanillaExportSnapshot") &&
                 Calls(Method(boatContexts, "Refresh"), "get_SetEpoch") &&
                 Calls(Method(cloneMgr, "ReconcileAllMooringsAndAnchorsInPlace"), "ReconcileAllInPlace") &&
                 Calls(Method(mooringBinder, "ReconcileVesselInPlace"), "ApplyAuthoritativeAnchorState") &&
