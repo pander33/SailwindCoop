@@ -308,8 +308,60 @@ namespace SailwindCoop.RuntimeSmoke
                            calls.Any(m => m.Name == "get_position") && calls.Any(m => m.Name == "get_rotation") &&
                            !calls.Any(m => m.Name.StartsWith("set_") || m.Name == "SaveEyePose"),
                         "the quadrant grip solver must read the prop and write only the two IK targets");
-                    assert(late.Body.Instructions.Count(i => i.Operand is MethodReference m && m.Name == "SaveEyePose") == 1,
-                        "only the raised spyglass should install an eye-level prop override");
+                    assert(!late.Body.Instructions.Any(i => i.Operand is MethodReference m && m.Name == "SaveEyePose"),
+                        "neither quadrant nor raised spyglass should override the world item's root pose");
+                }
+            });
+
+            test("Spyglass visual pose uses its eye end, clears the head throughout raise, and leaves the item root alone", () =>
+            {
+                const float clearance = 0.15f;
+                // Extents measured from PrefabsDirectory 160/161/162 and the active barrel
+                // meshes; native zoom shifts the configured moving parts by -partsMovement..0.
+                var stock = new[]
+                {
+                    new { rear = -.853901f, frontAtMin = .002866f, frontAtMax = .802866f, radius = .160414f },
+                    new { rear = -.483901f, frontAtMin = .101372f, frontAtMax = .501372f, radius = .112977f },
+                    new { rear = -.363901f, frontAtMin = .109295f, frontAtMax = .409295f, radius = .081826f }
+                };
+                foreach (var mesh in stock)
+                {
+                    float oldNear = .21f + mesh.rear; // previous code positioned the root at most .21m ahead
+                    assert(oldNear < 0f, "the regression geometry must cross the head plane in the old pose");
+                    foreach (float front in new[] { mesh.frontAtMin, mesh.frontAtMax })
+                    {
+                        float halfLength = (front - mesh.rear) * .5f;
+                        var centerFromRear = new AvatarPoseMath.Vec3(0f, 0f, halfLength);
+                        var extent = new AvatarPoseMath.Vec3(mesh.radius, mesh.radius, halfLength);
+                        float nearAligned = clearance + AvatarPoseMath.SpyglassNearestProjection(
+                            centerFromRear, extent, new AvatarPoseMath.Vec3(0f, 0f, 1f));
+                        assert(Math.Abs(nearAligned - clearance) < .0001f, "eyepiece moved when zoom changed");
+                        const float sin45 = .70710678f;
+                        float nearAngled = .14f + AvatarPoseMath.SpyglassNearestProjection(
+                            centerFromRear, extent, new AvatarPoseMath.Vec3(sin45, 0f, sin45));
+                        assert(Math.Abs(nearAngled - (.14f - sin45 * mesh.radius)) < .0001f,
+                            "turning a barrel did not account for its radial silhouette");
+                        float midTarget = clearance; // start already clears the established near plane
+                        float correction = AvatarPoseMath.SpyglassClearanceCorrection(.35f, nearAngled, clearance, .5f);
+                        assert(Math.Abs(nearAngled + correction - midTarget) < .0001f,
+                            "barrel clipped through the clearance plane during raise");
+                    }
+                }
+                assert(AvatarPoseMath.SpyglassClearanceCorrection(.03f, .03f, clearance, 0f) == 0f,
+                    "lowered pose snapped away from its baseline");
+                float mid = AvatarPoseMath.SpyglassClearanceCorrection(.35f, -.12f, clearance, .5f);
+                assert(Math.Abs(mid - .27f) < .0001f, "rear sweep clipped through the head mid-transition");
+                assert(AvatarPoseMath.SpyglassClearanceCorrection(.35f, .22f, clearance, 1f) == 0f,
+                    "a valid pose was unnecessarily moved");
+                using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+                {
+                    var effects = plugin.MainModule.GetType("SailwindCoop.Sync.AvatarBodyEffects");
+                    var method = effects.Methods.Single(m => m.Name == "ApplyRemoteSpyglass");
+                    var calls = method.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+                    assert(calls.Any(m => m.Name == "TryGetGeometry") && calls.Any(m => m.Name == "SetPositionAndRotation") &&
+                           calls.Any(m => m.Name == "SpyglassClearanceCorrection") && calls.Count(m => m.Name == "SetTarget") == 2 &&
+                           !calls.Any(m => m.Name == "SaveEyePose" || m.Name == "get_transform"),
+                        "remote presentation must use the mesh geometry and write only the model and its two hand grips");
                 }
             });
 

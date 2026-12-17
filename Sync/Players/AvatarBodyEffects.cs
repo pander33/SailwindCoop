@@ -72,6 +72,12 @@ namespace SailwindCoop.Sync
         private Vector3 _eyeLocalPos;
         private Quaternion _eyeLocalRot;
         private bool _inEyeOverrides;
+        private ShipItemSpyglass _spyglass;
+        private SpyglassVisual _spyglassVisual;
+        private Transform _presentedSpyglassModel;
+        private Transform _spyglassParent;
+        private Vector3 _baseSpyglassPos, _shownSpyglassPos;
+        private Quaternion _baseSpyglassRot, _shownSpyglassRot;
         private Vector3 _presentedLocalPos;
         private Quaternion _presentedLocalRot;
 
@@ -280,30 +286,7 @@ namespace SailwindCoop.Sync
                 ItemComponents.TickRemoteSpyglassSlew(spy, Time.deltaTime);
                 float eyeBlend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-22f, 0f, spy.heldRotationOffset));
                 if (eyeBlend <= 0.001f) return false;
-                float zoom = 0f;
-                try
-                {
-                    if (SpyZoomRef != null) zoom = Mathf.Clamp01(SpyZoomRef(spy));
-                    else if (SpyZoomField != null) zoom = Mathf.Clamp01((float)SpyZoomField.GetValue(spy));
-                }
-                catch { }
-                SaveEyePose(spy, netId);
-                Vector3 handPos = spy.transform.position;
-                Quaternion handRot = spy.transform.rotation;
-                Vector3 eyeTargetPos = eyePos + faceRot * new Vector3(0.048f, -0.025f, 0.16f + 0.05f * zoom);
-                spy.transform.position = Vector3.Lerp(handPos, eyeTargetPos, eyeBlend);
-                spy.transform.rotation = Quaternion.Slerp(handRot, faceRot, eyeBlend);
-                RememberPresentedPose(spy.transform);
-                if (ik != null)
-                {
-                    Vector3 sPos = spy.transform.position;
-                    Quaternion sRot = spy.transform.rotation;
-                    Vector3 rightWorld = sPos - sRot * new Vector3(0f, 0.015f, 0.04f);
-                    Vector3 leftWorld = sPos + sRot * new Vector3(-0.02f, -0.02f, 0.14f + 0.06f * zoom);
-                    ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false, targetWeight: 1f);
-                    ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false, targetWeight: eyeBlend);
-                }
-                return true;
+                return ApplyRemoteSpyglass(spy, avatarRoot, eyePos, faceRot, eyeBlend, ik);
             }
             else if (held is ShipItemQuadrant quad)
             {
@@ -332,6 +315,130 @@ namespace SailwindCoop.Sync
             RememberPresentedPose(held.transform);
         }
 
+        private bool ApplyRemoteSpyglass(ShipItemSpyglass spy, Transform avatarRoot, Vector3 eyePos,
+            Quaternion faceRot, float blend, AvatarArmIk ik)
+        {
+            if (_spyglass != spy)
+            {
+                _spyglass = spy;
+                _spyglassVisual = SpyglassVisual.Find(spy);
+            }
+            if (_spyglassVisual == null || !_spyglassVisual.TryGetGeometry(out Bounds envelope, out Vector3 rear))
+                return false; // Unknown/mutated models use the normal replicated carry pose.
+
+            Transform model = _spyglassVisual.Model;
+            Vector3 scale = model.lossyScale;
+            Vector3 forward = faceRot * Vector3.forward;
+            Vector3 eyeTarget = eyePos + faceRot * new Vector3(0.055f, -0.025f, 0.15f);
+            Vector3 baseRear = model.TransformPoint(rear);
+            Quaternion displayRot = Quaternion.Slerp(model.rotation, faceRot, blend);
+            Vector3 shownRear = Vector3.Lerp(baseRear, eyeTarget, blend);
+            Vector3 centerFromRear = Vector3.Scale(envelope.center - rear, scale);
+            Vector3 extent = Vector3.Scale(envelope.extents, scale);
+            float baseMin = Vector3.Dot(baseRear - eyePos, forward) +
+                            ProjectBoundsNear(centerFromRear, extent, model.rotation, forward);
+            float shownMin = Vector3.Dot(shownRear - eyePos, forward) +
+                             ProjectBoundsNear(centerFromRear, extent, displayRot, forward);
+            shownRear += forward * AvatarPoseMath.SpyglassClearanceCorrection(baseMin, shownMin, 0.15f, blend);
+
+            // The visual model contains the barrel and eyepiece only. The physics/network root
+            // and the sibling native camera keep their replicated/vanilla transforms.
+            _presentedSpyglassModel = model;
+            _spyglassParent = model.parent;
+            _baseSpyglassPos = model.localPosition;
+            _baseSpyglassRot = model.localRotation;
+            model.SetPositionAndRotation(shownRear - displayRot * Vector3.Scale(rear, scale), displayRot);
+            _shownSpyglassPos = model.localPosition;
+            _shownSpyglassRot = model.localRotation;
+            RegisterPresentationOverride();
+
+            if (ik != null)
+            {
+                float length = envelope.max.z - rear.z;
+                float side = Mathf.Clamp(_spyglassVisual.RearRadius * 0.85f, 0.04f, 0.09f);
+                Vector3 right = model.TransformPoint(rear + new Vector3(side, -0.032f, Mathf.Min(0.15f, length * 0.22f)));
+                Vector3 left = model.TransformPoint(rear + new Vector3(-side, -0.045f, Mathf.Min(0.38f, length * 0.56f)));
+                ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(right), relative: false, smooth: false);
+                ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(left), relative: false, smooth: false, targetWeight: blend);
+            }
+            return true;
+        }
+
+        private static float ProjectBoundsNear(Vector3 center, Vector3 extent, Quaternion rot, Vector3 planeNormal)
+        {
+            Vector3 axis = Quaternion.Inverse(rot) * planeNormal;
+            return AvatarPoseMath.SpyglassNearestProjection(
+                new AvatarPoseMath.Vec3(center.x, center.y, center.z),
+                new AvatarPoseMath.Vec3(extent.x, extent.y, extent.z),
+                new AvatarPoseMath.Vec3(axis.x, axis.y, axis.z));
+        }
+
+        // All three stock 1.0.3 prefabs have one active telescope model. The root
+        // has an outline mesh, and the optics camera is a sibling, not a model child.
+        private sealed class SpyglassVisual
+        {
+            private readonly MeshFilter[] _meshes;
+            private readonly MeshFilter _eyepiece;
+            public readonly Transform Model;
+            public float RearRadius { get; private set; }
+
+            private SpyglassVisual(Transform model, MeshFilter[] meshes, MeshFilter eyepiece)
+            {
+                Model = model;
+                _meshes = meshes;
+                _eyepiece = eyepiece;
+            }
+
+            public static SpyglassVisual Find(ShipItemSpyglass item)
+            {
+                Transform holder = item.transform.Find("telescope");
+                if (holder == null) return null;
+                for (int i = 0; i < holder.childCount; i++)
+                {
+                    Transform model = holder.GetChild(i);
+                    if (!model.gameObject.activeSelf || model.GetComponent<MeshFilter>() == null) continue;
+                    MeshFilter[] meshes = model.GetComponentsInChildren<MeshFilter>(false);
+                    foreach (MeshFilter mesh in meshes)
+                    {
+                        if (mesh != null && mesh.name.StartsWith("telescope_render_tex_", System.StringComparison.Ordinal))
+                            return new SpyglassVisual(model, meshes, mesh);
+                    }
+                }
+                return null;
+            }
+
+            public bool TryGetGeometry(out Bounds bounds, out Vector3 rear)
+            {
+                bounds = default;
+                rear = default;
+                if (Model == null || !Model.gameObject.activeInHierarchy ||
+                    _eyepiece == null || _eyepiece.sharedMesh == null) return false;
+                Matrix4x4 toModel = Model.worldToLocalMatrix;
+                rear = (toModel * _eyepiece.transform.localToWorldMatrix).MultiplyPoint3x4(_eyepiece.sharedMesh.bounds.center);
+                RearRadius = _eyepiece.sharedMesh.bounds.extents.x;
+                bool first = true;
+                foreach (MeshFilter part in _meshes)
+                {
+                    if (part == null || !part.gameObject.activeInHierarchy || part.sharedMesh == null) continue;
+                    var m = toModel * part.transform.localToWorldMatrix;
+                    Bounds b = part.sharedMesh.bounds;
+                    for (int i = 0; i < 8; i++)
+                    {
+                        Vector3 point = m.MultiplyPoint3x4(b.center + new Vector3(
+                            (i & 1) != 0 ? b.extents.x : -b.extents.x,
+                            (i & 2) != 0 ? b.extents.y : -b.extents.y,
+                            (i & 4) != 0 ? b.extents.z : -b.extents.z));
+                        if (first) { bounds = new Bounds(point, Vector3.zero); first = false; }
+                        else bounds.Encapsulate(point);
+                    }
+                }
+                if (first || rear.z > bounds.center.z || bounds.size.z < 0.01f) return false;
+                // The visible rim can sit behind the eyepiece screen (0.03m on the large tube).
+                rear.z = bounds.min.z;
+                return true;
+            }
+        }
+
         private static void ApplyQuadrantGrips(ShipItemQuadrant quad, Transform avatarRoot, AvatarArmIk ik)
         {
             Vector3 p = quad.transform.position;
@@ -350,11 +457,14 @@ namespace SailwindCoop.Sync
             _eyeNetId = netId;
             _eyeLocalPos = item.transform.localPosition;
             _eyeLocalRot = item.transform.localRotation;
-            if (!_inEyeOverrides)
-            {
-                _inEyeOverrides = true;
-                ActiveEyeOverrides.Add(this);
-            }
+            RegisterPresentationOverride();
+        }
+
+        private void RegisterPresentationOverride()
+        {
+            if (_inEyeOverrides) return;
+            _inEyeOverrides = true;
+            ActiveEyeOverrides.Add(this);
         }
 
         private void RememberPresentedPose(Transform t)
@@ -365,6 +475,16 @@ namespace SailwindCoop.Sync
 
         private void RestoreEyePoseInternal(bool removeFromList)
         {
+            Transform spyglassModel = _presentedSpyglassModel;
+            _presentedSpyglassModel = null;
+            if (spyglassModel != null && spyglassModel.parent == _spyglassParent &&
+                spyglassModel.localPosition == _shownSpyglassPos && spyglassModel.localRotation == _shownSpyglassRot)
+            {
+                // Undo only the child visual offset, even if the owner's root has been dropped.
+                spyglassModel.localPosition = _baseSpyglassPos;
+                spyglassModel.localRotation = _baseSpyglassRot;
+            }
+            _spyglassParent = null;
             ShipItem item = _eyeItem;
             Transform parent = _eyeParent;
             uint eyeNetId = _eyeNetId;
@@ -389,6 +509,8 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             RestoreEyePoseInternal(removeFromList: true);
+            _spyglass = null;
+            _spyglassVisual = null;
             _inhaling = false;
             _inhaleUntil = 0f;
             _exhaleUntil = 0f;

@@ -51,6 +51,19 @@ namespace SailwindCoop.Sync
             return 1f - t * t * (3f - 2f * t);
         }
 
+        public static float SpyglassNearestProjection(in Vec3 center, in Vec3 extent, in Vec3 axis)
+            => center.X * axis.X + center.Y * axis.Y + center.Z * axis.Z -
+               Math.Abs(axis.X * extent.X) - Math.Abs(axis.Y * extent.Y) - Math.Abs(axis.Z * extent.Z);
+
+        // Presenting a long barrel by its pivot lets the rear sweep through the head.
+        // Keep its nearest projected bound outside the interpolated clearance plane.
+        public static float SpyglassClearanceCorrection(float startNear, float candidateNear, float clearance, float blend)
+        {
+            float start = Math.Min(startNear, clearance);
+            float limit = start + (clearance - start) * Clamp01(blend);
+            return Math.Max(0f, limit - candidateNear);
+        }
+
         public struct Vec3
         {
             public float X, Y, Z;
