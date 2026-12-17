@@ -48,6 +48,54 @@ internal static partial class Program
         Assert(minRetained == 0UL, "retention must not compact WAL past an unverifiable retained cut");
     }
 
+    private static void TestManifestSwitchFaults(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "independent-manifest-fallback");
+        var cfg = new ServerConfig { WorldId = "independent-manifest-fallback", UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSoloTeams };
+        using var host = new WorldServerHost(world, new NullTransport(), cfg);
+        var payer = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Payer", "");
+        var recipient = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Recipient", "");
+        payer.Currencies[0] = 100;
+        recipient.IsOnline = true;
+        host.Economy.TransferWallet(payer.PlayerId, recipient.PlayerId, Guid.NewGuid(), 0, 1, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+        host.WriteEmbeddedCheckpoint();
+        host.WriteEmbeddedCheckpoint();
+        var primary = host.WriteEmbeddedCheckpoint();
+        string current = Path.Combine(world, "current.manifest");
+        string previous = Path.Combine(world, "previous.manifest");
+        byte[] currentBefore = File.ReadAllBytes(current);
+        byte[] previousBefore = File.ReadAllBytes(previous);
+        Assert(!currentBefore.SequenceEqual(previousBefore), "fixture must have independent generations");
+
+        host.Checkpoints.BeforeCurrentManifestPublishForTest = () => throw new IOException("injected primary publication failure");
+        bool primaryFailed = false;
+        try { host.WriteEmbeddedCheckpoint(); }
+        catch (IOException) { primaryFailed = true; }
+        Assert(primaryFailed && currentBefore.SequenceEqual(File.ReadAllBytes(current)) &&
+               previousBefore.SequenceEqual(File.ReadAllBytes(previous)),
+            "failure at the primary switch must leave both independent recovery pointers untouched");
+
+        host.Checkpoints.BeforeCurrentManifestPublishForTest = null;
+        host.Checkpoints.BeforePreviousManifestPublishForTest = () => throw new IOException("injected previous publication failure");
+        var installed = host.WriteEmbeddedCheckpoint();
+        Assert(installed.Generation > primary.Generation &&
+               previousBefore.SequenceEqual(File.ReadAllBytes(previous)) &&
+               currentBefore.SequenceEqual(File.ReadAllBytes(current + ".bak")),
+            "a failed fallback rotation must preserve the older pointer and the former primary above it");
+
+        byte[] template = File.ReadAllBytes(Path.Combine(world, "template.save"));
+        File.WriteAllBytes(Path.Combine(world, "template.save"), new byte[] { 0 });
+        try
+        {
+            host.Checkpoints.PruneOldGenerations(3, out ulong minRetained);
+            Assert(minRetained == 0UL, "template pin mismatch must block WAL compaction");
+        }
+        finally
+        {
+            File.WriteAllBytes(Path.Combine(world, "template.save"), template);
+        }
+    }
+
     private static void TestExactCheckpointReceipts(string tempRoot)
     {
         string world = Path.Combine(tempRoot, "exact-checkpoint-receipts");

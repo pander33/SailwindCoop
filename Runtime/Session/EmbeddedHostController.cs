@@ -166,12 +166,18 @@ namespace SailwindCoop.Runtime
                 string configPath = Path.Combine(targetWorldDir, "server.config.json");
                 ServerConfig.PreflightSave(configPath);
                 bool hasCheckpoint = !resetExistingWorld && WorldServerHost.HasExistingCheckpointArtifacts(targetWorldDir);
+                bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
+                if ((resetExistingWorld || shouldReexport) && CheckpointWriter.HasDurableCommandLayoutIn(targetWorldDir))
+                    throw new InvalidDataException("An existing durable command world cannot be reset or replaced in place.");
                 // Recheck under world.lock. Neither a newly appeared checkpoint nor a
                 // disappeared resume target is permission to start a different world.
                 if (forceExportFromSave || expectedCheckpoint != null)
                     VerifySlotChoice(targetWorldDir, expectedCheckpoint);
                 bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
                 ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
+                cfg.ValidateDurableCommandSource(targetWorldDir);
+                if ((resetExistingWorld || shouldReexport) && cfg.DurableCommandWorld == true)
+                    throw new InvalidDataException("Create durable command worlds as fresh worlds, not by replacing a save.");
                 AdminToken = cfg.AdminToken ?? "";
 
                 _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: enableSteam ? 1150 : 0)
@@ -187,7 +193,6 @@ namespace SailwindCoop.Runtime
 
                 cfg.Port = BoundPort > 0 ? BoundPort : port;
 
-                bool shouldReexport = hasSave && (!hasCheckpoint || forceExportFromSave);
                 if (resetExistingWorld || shouldReexport)
                 {
                     // Read the previous epoch while holding the live lock. Prepare the

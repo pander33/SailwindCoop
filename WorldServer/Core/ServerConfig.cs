@@ -464,6 +464,15 @@ namespace SailwindCoop.WorldServer
         public int CheckpointIntervalSeconds = 60;
         /// <summary>Maximum checkpoint generations retained during automatic pruning (0 = keep all; positive values clamped to >= 3).</summary>
         public int CheckpointKeepGenerations = 10;
+        // null: create a legacy world by default, or keep the persisted mode of an existing world.
+        public bool? DurableCommandWorld;
+
+        internal void ValidateDurableCommandSource(string worldDirectory, bool importOnCommandLine = false)
+        {
+            if ((DurableCommandWorld == true || CheckpointWriter.HasDurableCommandLayoutIn(worldDirectory)) &&
+                (importOnCommandLine || !string.IsNullOrWhiteSpace(ImportSave) || !string.IsNullOrWhiteSpace(ImportSavePath)))
+                throw new InvalidDataException("Durable command worlds cannot be created or opened with a vanilla import. Remove ImportSave/ImportSavePath or --import-save, or choose another world.");
+        }
         // Older configs remain opt-in. The standalone first-launch path enables backups.
         public int BackupIntervalMinutes;
         public int BackupKeepCount = 24;
@@ -658,6 +667,7 @@ namespace SailwindCoop.WorldServer
             if (StoreIdleStarterBoatAfterDays != defaults.StoreIdleStarterBoatAfterDays) dict["StoreIdleStarterBoatAfterDays"] = StoreIdleStarterBoatAfterDays;
             if (CheckpointIntervalSeconds != defaults.CheckpointIntervalSeconds) dict["CheckpointIntervalSeconds"] = CheckpointIntervalSeconds;
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
+            if (DurableCommandWorld.HasValue) dict["DurableCommandWorld"] = DurableCommandWorld.Value;
             if (BubbleCheckpointIntervalMs != defaults.BubbleCheckpointIntervalMs) dict["BubbleCheckpointIntervalMs"] = BubbleCheckpointIntervalMs;
             if (HandoverTimeoutMs != defaults.HandoverTimeoutMs) dict["HandoverTimeoutMs"] = HandoverTimeoutMs;
             if (CatchUpMaxPendingDeltas != defaults.CatchUpMaxPendingDeltas) dict["CatchUpMaxPendingDeltas"] = CatchUpMaxPendingDeltas;
@@ -715,6 +725,12 @@ namespace SailwindCoop.WorldServer
             cfg.CheckpointIntervalSeconds = Math.Max(5, SimpleJson.GetInt(map, "CheckpointIntervalSeconds", cfg.CheckpointIntervalSeconds));
             int keepGens = SimpleJson.GetInt(map, "CheckpointKeepGenerations", cfg.CheckpointKeepGenerations);
             cfg.CheckpointKeepGenerations = keepGens <= 0 ? 0 : Math.Max(3, keepGens);
+            if (map.TryGetValue("DurableCommandWorld", out object durableMode))
+            {
+                if (!(durableMode is bool enabled))
+                    throw new InvalidDataException("DurableCommandWorld must be true or false when specified.");
+                cfg.DurableCommandWorld = enabled;
+            }
             cfg.BubbleCheckpointIntervalMs = Math.Max(100, SimpleJson.GetInt(map, "BubbleCheckpointIntervalMs", cfg.BubbleCheckpointIntervalMs));
             cfg.HandoverTimeoutMs = Math.Max(100, SimpleJson.GetInt(map, "HandoverTimeoutMs", cfg.HandoverTimeoutMs));
             cfg.CatchUpMaxPendingDeltas = Math.Max(64, SimpleJson.GetInt(map, "CatchUpMaxPendingDeltas", cfg.CatchUpMaxPendingDeltas));

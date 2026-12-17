@@ -14,13 +14,17 @@ namespace SailwindCoop.WorldServer
     /// </summary>
     public sealed class WorldDatabase
     {
+        // Legacy remains the default. WST8 is restricted to freshly created durable command worlds.
         public const int CurrentSchemaVersion = 7;
+        public const int DurableCommandSchemaVersion = 8;
+        internal const uint DurableCommandWorldMagic = 0x57535438u;
         public const ushort FirstClonedBoatIndex = 1000;
         public const ushort ClonedBoatIndexStride = 10;
         private const string HousesSidecarKey = "world_houses";
 
         public string WorldId = "";
         public int SchemaVersion = CurrentSchemaVersion;
+        public bool IsDurableCommandWorld => SchemaVersion == DurableCommandSchemaVersion;
         public ulong WorldEpoch = 1UL;
         public long ServerTick;
         public int GameDay = 1;
@@ -894,8 +898,8 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x57535437u); // "WST7"
-                bw.Write(CurrentSchemaVersion);
+                bw.Write(IsDurableCommandWorld ? DurableCommandWorldMagic : 0x57535437u);
+                bw.Write(IsDurableCommandWorld ? DurableCommandSchemaVersion : CurrentSchemaVersion);
                 bw.Write(WorldId ?? "");
                 bw.Write(ServerTick);
                 bw.Write(GameDay);
@@ -970,6 +974,7 @@ namespace SailwindCoop.WorldServer
                 else if (magic == 0x57535435u) formatVersion = 5;
                 else if (magic == 0x57535436u) formatVersion = 6;
                 else if (magic == 0x57535437u) formatVersion = 7;
+                else if (magic == DurableCommandWorldMagic) formatVersion = DurableCommandSchemaVersion;
                 else throw new InvalidDataException("Invalid world-state.bin magic.");
                 SchemaVersion = br.ReadInt32();
                 if (formatVersion >= 7 && SchemaVersion != formatVersion)

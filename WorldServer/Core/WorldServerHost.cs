@@ -158,7 +158,12 @@ namespace SailwindCoop.WorldServer
                 if (prelockedCheckpoints == null)
                     CheckpointWriter.RequireNoPendingReplacement(_worldDir);
                 Config = overrideConfig ?? ServerConfig.LoadOrCreateGuarded(Path.Combine(_worldDir, "server.config.json"),
-                    out _, defaultWorldDirectory: ".", beforeWrite: candidate => candidate.ValidateCargoTradeModes());
+                    out _, defaultWorldDirectory: ".", beforeWrite: candidate =>
+                    {
+                        candidate.ValidateCargoTradeModes();
+                        candidate.ValidateDurableCommandSource(_worldDir);
+                    });
+                Config.ValidateDurableCommandSource(_worldDir);
                 // Reject conflicting ownership modes before opening storage or
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
@@ -169,12 +174,9 @@ namespace SailwindCoop.WorldServer
                     _carrierFeeCatalog = CargoCarrierFeeCatalog.Read(Path.Combine(_worldDir, CargoCarrierFeeCatalog.FileName));
                 if (!offlineMaintenanceMode && Config.RequireVerifiedSteamIdentity && steamResolver == null)
                     throw new InvalidOperationException("Verified Steam identity is required but no trusted verification provider is configured.");
+                string originalConfigWorldId = Config.WorldId;
                 if (ServerConfig.IsPlaceholderOrEmptyWorldId(Config.WorldId))
-                {
                     Config.WorldId = Guid.NewGuid().ToString("N");
-                    if (!offlineMaintenanceMode && !string.IsNullOrWhiteSpace(Config.ConfigFilePath))
-                        SaveConfigSafe();
-                }
 
                 Storage = new WorldStorageService(_worldDir, Config, prelockedCheckpoints, EmitLog);
                 Checkpoints = Storage.Checkpoints;
@@ -191,6 +193,11 @@ namespace SailwindCoop.WorldServer
                 bool needsCheckpointUpgrade = false;
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
+                    Checkpoints.VerifyCommandLayoutOnOpen(loadedManifest);
+                    if (Config.DurableCommandWorld.HasValue && Config.DurableCommandWorld.Value != loadedDb.IsDurableCommandWorld)
+                        throw new InvalidDataException(loadedDb.IsDurableCommandWorld
+                            ? "Durable command mode cannot be disabled on this WST8 world."
+                            : "Durable command mode requires a new, isolated WST8 world directory. Existing worlds are not migrated in place.");
                     needsCheckpointUpgrade = loadedManifest.VerifiedWorldStateVersion < WorldDatabase.CurrentSchemaVersion;
                     if (needsCheckpointUpgrade)
                         WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
@@ -211,11 +218,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < checkpointReceipts.Count; i++)
                         Receipts.Add(checkpointReceipts[i]);
                     if (!string.IsNullOrEmpty(Database.WorldId) && Database.WorldId != Config.WorldId)
-                    {
                         Config.WorldId = Database.WorldId;
-                        if (!offlineMaintenanceMode)
-                            SaveConfigSafe();
-                    }
                 }
                 else
                 {
@@ -256,18 +259,27 @@ namespace SailwindCoop.WorldServer
                     }
                     else
                     {
+                        if (Config.DurableCommandWorld == true)
+                        {
+                            if (offlineMaintenanceMode)
+                                throw new InvalidDataException("Offline maintenance cannot initialize a durable command world.");
+                            Checkpoints.CreateFreshDurableCommandLayout();
+                        }
                         Checkpoints.EnsureTemplate();
                         Database = Config.UseRealStarterWorld
                             ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
                             : WorldDatabase.CreateDefault(Config.WorldId);
+                        if (Config.DurableCommandWorld == true)
+                            Database.SchemaVersion = WorldDatabase.DurableCommandSchemaVersion;
                         WorldBootstrapOrigin = "new-world";
                     }
                     if (Config.WorldId != Database.WorldId)
-                    {
                         Config.WorldId = Database.WorldId;
-                        SaveConfigSafe();
-                    }
                 }
+
+                // Do not change the stored identity before rejecting an incompatible layout.
+                if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
+                    SaveConfigSafe();
 
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)
                 { OwnershipPolicy = Config.ItemOwnershipPolicy };

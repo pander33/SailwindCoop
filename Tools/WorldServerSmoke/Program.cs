@@ -123,6 +123,7 @@ internal static partial class Program
         Test("D4-1 Verified Steam account blacklist is separated from native UDP and passcode", TestVerifiedSteamAdmission);
         Test("WST1–7 world, PRO5 profiles and epoch/bootstrap migration", TestWorldSchema7Migration);
         Test("Frozen 7f4b868 checkpoint and wallet WAL", () => TestStorageGoldens(tempRoot));
+        Test("Fresh durable WST8 layout is sticky and fails closed before publication", () => TestDurableWorldLayout(tempRoot));
         Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
         Test("Verified v7 rollback copy preserves fallback and fails before upgrade", () => TestVerifiedV7RollbackCopy(tempRoot));
@@ -134,6 +135,7 @@ internal static partial class Program
         Test("Final drain retries the checkpoint only and verifies persisted state", () => TestFinalDrainCheckpointRetry(tempRoot));
         Test("Persistent final checkpoint failure retains the previous recovery point", () => TestFinalDrainCheckpointFailure(tempRoot));
         Test("Ordinary checkpoints reject an invalid staged generation before publication", () => TestInvalidStagedCheckpoint(tempRoot));
+        Test("Independent manifest fallback survives either pointer update failing", () => TestManifestSwitchFaults(tempRoot));
         Test("Covered and replayed operation receipts keep their exact result and revision", () => TestExactCheckpointReceipts(tempRoot));
         Test("Ambiguous WAL append and failed apply fence later writes and replay one effect", () => TestWalWriteFaultFence(tempRoot));
         Test("Live replay rejects unknown required WAL facts without publishing a checkpoint", () => TestRequiredWalFacts(tempRoot));

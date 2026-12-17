@@ -92,6 +92,51 @@ namespace SailwindCoop.WorldServer
         }
 
         internal const string PendingReplacementMarker = ".embedded-replacement.pending";
+        private const string DurableCommandMarker = "requires-wst8";
+        internal Action AfterDurableLayoutFenceForTest { get; set; }
+        internal bool HasDurableCommandLayout => HasDurableCommandLayoutIn(_worldDir);
+
+        internal static bool HasDurableCommandLayoutIn(string worldDir)
+            => File.Exists(Path.Combine(worldDir, "generations", DurableCommandMarker));
+
+        internal void CreateFreshDurableCommandLayout()
+        {
+            if (_lockStream == null || WorldServerHost.HasExistingCheckpointArtifacts(_worldDir) ||
+                File.Exists(Path.Combine(_worldDir, "template.save")) ||
+                Directory.Exists(Path.Combine(_worldDir, "plugin_data")))
+                throw new InvalidDataException("Create durable command worlds in a fresh, isolated world directory.");
+            // Legacy readers already refuse to initialize when generations contains any file.
+            // Write the fence before the first template, journal or checkpoint pointer exists.
+            WriteFileDurable(Path.Combine(_generationsDir, DurableCommandMarker), Encoding.UTF8.GetBytes("WST8\n"));
+            AfterDurableLayoutFenceForTest?.Invoke();
+        }
+
+        internal void VerifyCommandLayoutOnOpen(GenerationManifest loaded)
+        {
+            bool durable = loaded.VerifiedWorldStateVersion == WorldDatabase.DurableCommandSchemaVersion;
+            if (durable != HasDurableCommandLayout)
+                throw new InvalidDataException("The selected checkpoint and durable world layout do not match.");
+            if (!durable) return;
+
+            foreach (string pointer in new[]
+            {
+                _currentManifestPath, _currentManifestPath + ".bak", _previousManifestPath, _previousManifestPath + ".bak",
+            })
+            {
+                if (!TryReadManifestFile(pointer, out GenerationManifest alternative) || alternative.Generation <= 0) continue;
+                if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion)
+                    throw new InvalidDataException("A legacy checkpoint pointer exists in a durable command world.");
+                string worldStatePath = Path.Combine(_generationsDir,
+                    alternative.Generation.ToString("D6", CultureInfo.InvariantCulture), "world-state.bin");
+                if (!File.Exists(worldStatePath)) continue;
+                using (var stream = new FileStream(worldStatePath, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (var reader = new BinaryReader(stream))
+                {
+                    if (stream.Length >= 4 && reader.ReadUInt32() != WorldDatabase.DurableCommandWorldMagic)
+                        throw new InvalidDataException("A non-WST8 checkpoint exists behind a durable world pointer.");
+                }
+            }
+        }
 
         internal static void RequireNoPendingReplacement(string worldDir)
         {
@@ -155,12 +200,14 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Checkpoint template.save is missing. Restore the matching world backup.");
             byte[] template = ReadAllBytesShared(path, 128 * 1024 * 1024);
             hash = ComputeSha256Hex(template);
-            bool unpinnedLegacy = manifest.VerifiedWorldStateVersion < 7 && string.IsNullOrEmpty(manifest.TemplateSha256);
-            if (template.Length == 0 || (!unpinnedLegacy &&
-                !string.Equals(hash, manifest.TemplateSha256, StringComparison.OrdinalIgnoreCase)))
+            if (template.Length == 0 || !TemplateMatches(manifest, hash))
                 throw new InvalidDataException("Checkpoint template.save is empty or has a checksum mismatch. Restore the matching world backup.");
             return template;
         }
+
+        private static bool TemplateMatches(GenerationManifest manifest, string hash)
+            => (manifest.VerifiedWorldStateVersion < 7 && string.IsNullOrEmpty(manifest.TemplateSha256)) ||
+                string.Equals(hash, manifest.TemplateSha256, StringComparison.OrdinalIgnoreCase);
 
         internal GenerationManifest WriteAdminBaseline(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
         {
@@ -178,11 +225,14 @@ namespace SailwindCoop.WorldServer
 
         internal Action BeforeCurrentManifestPublishForTest { get; set; }
         internal Action<string> BeforeStagedVerificationForTest { get; set; }
+        internal Action BeforePreviousManifestPublishForTest { get; set; }
 
         public GenerationManifest WriteCheckpoint(WorldDatabase snapshot, IReadOnlyList<OperationReceiptRecord> receipts)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(CheckpointWriter));
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
+            if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
+                throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
             if (string.IsNullOrEmpty(_templateSha256)) EnsureTemplate();
 
             long gen = Math.Max(1, _nextGeneration);
@@ -239,31 +289,46 @@ namespace SailwindCoop.WorldServer
                 candidate.Generation != gen || verifiedWorld.LastOperationId != manifest.LastOperationId ||
                 verifiedWorld.WorldId != manifest.WorldId)
                 throw new IOException("Could not verify the staged checkpoint before publication.");
-            ReadCheckpointTemplate(_worldDir, candidate, out _);
+            ReadCheckpointTemplate(_worldDir, candidate, out string verifiedTemplateHash);
 
-            // Preserve the last validated pointer before switching current.manifest.
-            GenerationManifest prevManifest = null;
-            bool verified = File.Exists(_currentManifestPath) &&
-                TryLoadFromManifestPointerCore(_worldDir, _currentManifestPath, out _, out _, out prevManifest) &&
-                prevManifest != null;
+            bool primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out var oldCurrent);
+            if (!primaryWasGood)
+                TryReadVerifiedRecoveryPointer(_currentManifestPath + ".bak", verifiedTemplateHash, out oldCurrent);
+            bool previousWasGood = TryReadVerifiedRecoveryPointer(_previousManifestPath, verifiedTemplateHash, out var oldPrevious);
             VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
-            if (verified)
+
+            // Do not collapse two independent pointers before the new current is durable.
+            // AtomicSaveFile keeps the verified former primary as current.manifest.bak.
+            BeforeCurrentManifestPublishForTest?.Invoke();
+            AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length),
+                preserveBackup: !primaryWasGood);
+            _nextGeneration = gen + 1;
+
+            if (oldCurrent != null && (!previousWasGood || oldPrevious.Generation < oldCurrent.Generation))
             {
                 try
                 {
-                    byte[] prevBytes = Encoding.UTF8.GetBytes(prevManifest.ToJson());
-                    AtomicSaveFile.Write(_previousManifestPath, s => s.Write(prevBytes, 0, prevBytes.Length), preserveBackup: false);
+                    BeforePreviousManifestPublishForTest?.Invoke();
+                    byte[] prevBytes = Encoding.UTF8.GetBytes(oldCurrent.ToJson());
+                    AtomicSaveFile.Write(_previousManifestPath, s => s.Write(prevBytes, 0, prevBytes.Length),
+                        preserveBackup: !previousWasGood);
                 }
                 catch
                 {
-                    // Previous manifest pointer keeps whatever good generation already existed.
+                    // New current is already durable. Keep the independent older fallback and current backup.
                 }
             }
-
-            BeforeCurrentManifestPublishForTest?.Invoke();
-            AtomicSaveFile.Write(_currentManifestPath, s => s.Write(jsonBytes, 0, jsonBytes.Length), preserveBackup: false);
-            _nextGeneration = gen + 1;
             return manifest;
+        }
+
+        private bool TryReadVerifiedRecoveryPointer(string path, string templateHash, out GenerationManifest manifest)
+        {
+            if (TryLoadFromManifestPointerCore(_worldDir, path, out var db, out _, out manifest,
+                    allowPointerBackup: false, enforceOfflineBounds: false) &&
+                manifest.LastOperationId == db.LastOperationId && TemplateMatches(manifest, templateHash))
+                return true;
+            manifest = null;
+            return false;
         }
 
         private struct GenerationEntry
@@ -332,12 +397,17 @@ namespace SailwindCoop.WorldServer
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
+                string templatePath = Path.Combine(_worldDir, "template.save");
+                if (!File.Exists(templatePath)) return deleted;
+                byte[] template = ReadAllBytesShared(templatePath, 128 * 1024 * 1024);
+                if (template.Length == 0) return deleted;
+                string templateHash = ComputeSha256Hex(template);
                 ulong minOp = ulong.MaxValue;
                 for (int i = 0; i < retained.Count; i++)
                 {
                     string manPath = Path.Combine(retained[i].DirectoryPath, "manifest.json");
-                    if (!TryLoadFromManifestPointerCore(_worldDir, manPath, out var candidate, out _, out var gm) ||
-                        gm.Generation != retained[i].Generation || gm.LastOperationId != candidate.LastOperationId)
+                    if (!TryReadVerifiedRecoveryPointer(manPath, templateHash, out var gm) ||
+                        gm.Generation != retained[i].Generation)
                         return deleted; // No compaction when a retained cut cannot be proved.
                     if (gm.LastOperationId < minOp) minOp = gm.LastOperationId;
                 }
@@ -430,7 +500,8 @@ namespace SailwindCoop.WorldServer
             out WorldDatabase db,
             out List<OperationReceiptRecord> receipts,
             out GenerationManifest manifest,
-            bool allowPointerBackup = true)
+            bool allowPointerBackup = true,
+            bool enforceOfflineBounds = true)
         {
             db = null;
             receipts = new List<OperationReceiptRecord>();
@@ -451,8 +522,9 @@ namespace SailwindCoop.WorldServer
                 if (!File.Exists(worldPath) || !File.Exists(profilesPath) || !File.Exists(marketsPath))
                     return false;
 
-                int perFileLimit = allowPointerBackup ? int.MaxValue : 128 * 1024 * 1024;
-                if (!allowPointerBackup && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
+                bool boundedRead = !allowPointerBackup && enforceOfflineBounds;
+                int perFileLimit = boundedRead ? 128 * 1024 * 1024 : int.MaxValue;
+                if (boundedRead && ((File.GetAttributes(Path.GetDirectoryName(genDir)) |
                     File.GetAttributes(genDir)) & FileAttributes.ReparsePoint) != 0)
                     return false;
                 byte[] worldBytes = ReadAllBytesShared(worldPath, perFileLimit);
@@ -470,7 +542,7 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!File.Exists(sidecarPackPath))
                         return false;
-                    if (!allowPointerBackup &&
+                    if (boundedRead &&
                         (File.GetAttributes(Path.GetDirectoryName(sidecarPackPath)) & FileAttributes.ReparsePoint) != 0)
                         return false;
                     byte[] sidecarsBytes = ReadAllBytesShared(sidecarPackPath, perFileLimit);

@@ -130,7 +130,12 @@ namespace SailwindCoop.Sync
             cp.AcquireWorldLock();
             RequireFreshCheckpointTarget(targetWorldDir);
 
-            ServerConfig cfg = ServerConfig.LoadOrCreate(targetWorldDir);
+            ServerConfig cfg = ServerConfig.LoadOrCreateGuarded(Path.Combine(targetWorldDir, "server.config.json"),
+                out _, defaultWorldDirectory: ".", beforeWrite: candidate =>
+                {
+                    if (candidate.DurableCommandWorld == true)
+                        throw new InvalidDataException("A legacy save pack cannot initialize a durable command world.");
+                });
             var db = WorldDatabase.CreateDefault(cfg.WorldId);
             db.WorldEpoch = worldEpoch;
             db.GameDay = Math.Max(1, source.day);
