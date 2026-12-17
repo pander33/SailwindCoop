@@ -398,11 +398,16 @@ namespace SailwindCoop.WorldServer
             if (IsDeckAuthorityPending(sp.Frame == CoordFrame.Boat ? sp.BoatIndex : (ushort)0,
                 (uint)sp.InstanceId, (uint)Math.Max(0, sp.CrateId)) ||
                 !CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
-            if (Database.Items.TryGetValue((uint)sp.InstanceId, out var existing) &&
-                (Math.Max(1u, sp.Revision) < existing.ItemRevision ||
+            // The caller forwards accepted peer messages to other clients. In
+            // particular a late joiner has no tombstone in its bootstrap, and a
+            // snapshot's flags are not proof of an authorized server restore.
+            Database.Items.TryGetValue((uint)sp.InstanceId, out var existing);
+            if (existing != null &&
+                (existing.Placement == ItemPlacementKind.Tombstone ||
+                 existing.TombstoneReason == "MissionAbandon" ||
+                 Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
-            if (existing?.TombstoneReason == "MissionAbandon") return false;
             bool freight = sp.FreightId != Guid.Empty;
             if (freight && (operatorDebugOnly || !leaderSess.SupportsBoundMissionCargo || existing != null ||
                 sp.IsSnapshot || sp.IsBaselineItem || sp.StarterItem || sp.AuthorRequester != 0 || sp.CrateId != 0 ||
@@ -455,8 +460,6 @@ namespace SailwindCoop.WorldServer
             uint iid = unchecked((uint)sp.InstanceId);
             if (existing != null)
             {
-                if (existing.Placement == ItemPlacementKind.Tombstone)
-                    return true;
                 if (!IsItemInBubbleScope(existing, stateBubble))
                     return false;
                 // The spawn wire can identify carts, crates and boats, not a

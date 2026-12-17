@@ -731,20 +731,22 @@ namespace SailwindCoop.WorldServer
                 if (!skipAdminBaseline && !host._offlineMaintenanceMode)
                     host.WriteAndPruneCheckpoint(adminBaseline: true);
 
-                // Step 1 (live): leaf-first DespawnObjectMsg across the moved subtree so old bubbles drop duplicates.
+                // The old visual is removed only after the same-ID move is durable.
+                // A failed journal write must leave existing replicas alone.
+                host.Economy.CommitAdminItemMove(
+                    op, fingerprint, nowUtcMs,
+                    itemId, newPlacement, newVesselId, newParentId, newSceneKey,
+                    newPos, newRot, clearNailed: true, subtree);
+
+                // Live: evict old replicas leaf-first, then restore in the target
+                // scope parent-first. The database row is live throughout the move.
                 if (host._sessionsById.Count > 0)
                 {
                     for (int i = subtree.Count - 1; i >= 0; i--)
                         host.PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = unchecked((int)subtree[i]) });
                 }
 
-                // Step 2: WAL commit.
-                host.Economy.CommitAdminItemMove(
-                    op, fingerprint, nowUtcMs,
-                    itemId, newPlacement, newVesselId, newParentId, newSceneKey,
-                    newPos, newRot, clearNailed: true, subtree);
-
-                // Step 3 (live): parent-first SpawnObjectMsg + ItemOwnershipMsg via ScopedReplicationService.
+                // Restore through ScopedReplicationService, including parked-scope catch-up.
                 if (host._sessionsById.Count > 0)
                 {
                     if (newVesselId != Guid.Empty && db.Vessels.TryGetValue(newVesselId, out VesselRecord liveDst) && liveDst != null && !liveDst.IsStored)
