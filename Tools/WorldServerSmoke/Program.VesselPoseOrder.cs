@@ -39,7 +39,7 @@ internal static partial class Program
                 new ArraySegment<byte>(writer.CopyData()));
         }
 
-        void Checkpoint(long tick, float x, float rudder, float angular)
+        void Checkpoint(long tick, float x, float rudder, float angular, Quaternion? rotation = null)
         {
             SendModWireMsg(host, leader, new BubbleCheckpointMsg
             {
@@ -47,7 +47,7 @@ internal static partial class Program
                 Vessels = new[] { new VesselCheckpointDto
                 {
                     BoatIndex = vessel.BoatIndex, VesselId = vessel.VesselId, Generation = vessel.Generation,
-                    RealPos = At(x), Rot = Quaternion.identity, LinearVel = new Vector3(x / 100f, 0f, 0f),
+                    RealPos = At(x), Rot = rotation ?? Quaternion.identity, LinearVel = new Vector3(x / 100f, 0f, 0f),
                     AngularVel = new Vector3(0f, angular, 0f), RudderInput = rudder,
                 } },
             });
@@ -108,8 +108,13 @@ internal static partial class Program
         Far(leader, 900, 9, vessel.Generation + 1);
         Far(follower, 901, 10);
         Checkpoint(300, 11, 0.6f, 4f);
-        Assert(vessel.RealPos == At(11) && vessel.AngularVel.y == 4f && vessel.RudderInput == 0.6f,
-            "valid equal-time checkpoint supplies complete motion; rejected frames do not poison the head");
+        Assert(vessel.RealPos == At(6) && vessel.AngularVel.y == 1f && vessel.RudderInput == 0.6f,
+            "conflicting equal-time checkpoint preserves the first motion but independently advances rig details");
+        Checkpoint(300, 6, 0.7f, 5f, new Quaternion(0f, 0f, 0f, -1f));
+        Assert(vessel.RealPos == At(6) && vessel.AngularVel.y == 5f && vessel.RudderInput == 0.6f,
+            "compatible equal-time checkpoint can fill missing angular velocity only");
+        Checkpoint(300, 6, 0.7f, 6f);
+        Assert(vessel.AngularVel.y == 5f, "a second equal-time sample cannot overwrite existing angular velocity");
 
         Far(leader, 400, 12);
         ChangeLeader(out var freeze);
@@ -123,7 +128,13 @@ internal static partial class Program
         Far(leader, 20, 15);
         Assert(vessel.RealPos == At(15), "new producer's clock is not compared with the previous producer");
         ChangeLeader(out freeze);
-        var fresh = Final(freeze, 21, 16);
+        var conflicting = Final(freeze, 20, 16);
+        Assert(conflicting.RealPos == At(15) && vessel.RealPos == At(15), "conflicting same-time final offers the canonical pose");
+        Commit(freeze);
+
+        Far(leader, 5, 15);
+        ChangeLeader(out freeze);
+        var fresh = Final(freeze, 6, 16);
         Assert(fresh.RealPos == At(16) && vessel.RealPos == At(15), "fresh final is staged, not installed before commit");
         Commit(freeze);
         Assert(vessel.RealPos == At(16) && vessel.RudderInput == 0.8f, "matching commit installs final motion and details");

@@ -1,14 +1,15 @@
 using System;
 using System.Collections.Generic;
+using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.WorldServer
 {
     public sealed partial class WorldServerHost
     {
-        private enum VesselPoseSource : byte { None, Far, Checkpoint, Final }
+        private enum VesselPoseSource : byte { Far, Checkpoint, Final }
         [Flags]
-        private enum VesselPosePart : byte { None = 0, Motion = 1, Details = 2 }
+        private enum VesselPosePart : byte { None = 0, Motion = 1, Details = 2, Angular = 4 }
 
         // Runtime only. Tick is comparable within this vessel, layout, and
         // producer, not with the database's simulation-tick counter or with a
@@ -18,27 +19,19 @@ namespace SailwindCoop.WorldServer
             public Guid VesselId;
             public uint Generation, Producer;
             public long MotionTick, DetailsTick;
-            public VesselPoseSource MotionSource, DetailsSource;
+            public bool HasMotion, HasAngularAtMotionTick, HasDetails;
 
-            public VesselPosePart Select(long tick, VesselPoseSource source)
-            {
-                if (tick < 0L || Producer == 0u) return VesselPosePart.None;
-                VesselPosePart parts = VesselPosePart.None;
-                if (Wins(tick, source, MotionTick, MotionSource)) parts |= VesselPosePart.Motion;
-                if (source != VesselPoseSource.Far && Wins(tick, source, DetailsTick, DetailsSource))
-                    parts |= VesselPosePart.Details;
-                return parts;
-            }
+            // Older clients may emit 0 (unstamped). Preserve best-effort
+            // behavior until there is a comparable sample, never after it.
+            public bool CanAdvanceMotion(long tick) => tick >= 0L && Producer != 0u &&
+                (!HasMotion || tick > MotionTick || tick == 0L && MotionTick == 0L);
 
-            private static bool Wins(long tick, VesselPoseSource source, long priorTick, VesselPoseSource prior)
-            {
-                // Older clients may emit 0 (unstamped). Preserve best-effort
-                // behavior until there is a comparable sample, never after it.
-                // A fresh freeze may re-offer a final at the same clock tick.
-                // Its transfer ID and canonical view are checked separately.
-                return prior == VesselPoseSource.None || tick > priorTick ||
-                    tick == priorTick && (tick == 0L || source > prior || source == VesselPoseSource.Final);
-            }
+            public bool IsSameMotionTick(long tick) => HasMotion && tick > 0L && MotionTick == tick;
+
+            public bool CanAdvanceDetails(long tick, VesselPoseSource source) =>
+                tick >= 0L && Producer != 0u && source != VesselPoseSource.Far &&
+                (!HasDetails || tick > DetailsTick ||
+                    tick == DetailsTick && (tick == 0L || source == VesselPoseSource.Final));
         }
 
         private readonly Dictionary<ushort, VesselPoseHead> _vesselPoseHeads =
@@ -54,6 +47,20 @@ namespace SailwindCoop.WorldServer
 
         private void ResetVesselPoseHead(ushort boatIndex) => _vesselPoseHeads.Remove(boatIndex);
 
+        // Compare values exactly, rather than Unity's approximate operators.
+        // Negating all quaternion components represents the same rotation.
+        private static bool MatchesVesselMotion(VesselRecord vessel, Vector3 position, Quaternion rotation, Vector3 linearVelocity) =>
+            vessel.RealPos.Equals(position) && vessel.LinearVel.Equals(linearVelocity) &&
+            (vessel.Rot.Equals(rotation) || vessel.Rot.Equals(new Quaternion(-rotation.x, -rotation.y, -rotation.z, -rotation.w)));
+
+        private bool CanUseFinalVesselPose(VesselRecord vessel, uint producer, VesselHandoverSnapshotMsg snap)
+        {
+            VesselPoseHead head = GetVesselPoseHead(vessel, producer);
+            return head.CanAdvanceMotion(snap.Tick) || head.IsSameMotionTick(snap.Tick) &&
+                MatchesVesselMotion(vessel, snap.RealPos, snap.Rot, snap.LinearVel) &&
+                (!head.HasAngularAtMotionTick || vessel.AngularVel.Equals(snap.AngularVel));
+        }
+
         // Call only after wire, scope and generation validation. The reliable
         // checkpoint can advance rig details behind a newer Far pose, but its
         // angular velocity cannot be paired with that newer position.
@@ -61,23 +68,35 @@ namespace SailwindCoop.WorldServer
             Vector3 position, Quaternion rotation, Vector3 linearVelocity, Vector3? angularVelocity)
         {
             VesselPoseHead head = GetVesselPoseHead(vessel, producer);
-            VesselPosePart parts = head.Select(tick, source);
-            if ((parts & VesselPosePart.Motion) != 0)
+            VesselPosePart parts = VesselPosePart.None;
+            if (head.CanAdvanceMotion(tick))
             {
                 head.MotionTick = tick;
-                head.MotionSource = source;
+                head.HasMotion = true;
+                head.HasAngularAtMotionTick = angularVelocity.HasValue;
                 vessel.RealPos = position;
                 vessel.Rot = rotation;
                 vessel.LinearVel = linearVelocity;
                 if (angularVelocity.HasValue) vessel.AngularVel = angularVelocity.Value;
                 UpdateStarterHarbourLeftFlag(vessel);
                 UpdateAboardRoutingForVessel(vessel);
+                parts |= VesselPosePart.Motion;
             }
-            if ((parts & VesselPosePart.Details) != 0)
+            else if (angularVelocity.HasValue && !head.HasAngularAtMotionTick && head.IsSameMotionTick(tick) &&
+                MatchesVesselMotion(vessel, position, rotation, linearVelocity))
+            {
+                // The first stamped core wins. A matching richer sample can
+                // complete it, but a conflicting one cannot change the core.
+                vessel.AngularVel = angularVelocity.Value;
+                head.HasAngularAtMotionTick = true;
+                parts |= VesselPosePart.Angular;
+            }
+            if (head.CanAdvanceDetails(tick, source))
             {
                 head.DetailsTick = tick;
-                head.DetailsSource = source;
+                head.HasDetails = true;
                 vessel.LastCheckpointTick = tick; // Existing checkpoint field; not a pose fence.
+                parts |= VesselPosePart.Details;
             }
             if (parts != VesselPosePart.None) _vesselPoseHeads[vessel.BoatIndex] = head;
             return parts;

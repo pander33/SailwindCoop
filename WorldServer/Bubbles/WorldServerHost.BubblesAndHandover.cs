@@ -260,8 +260,7 @@ namespace SailwindCoop.WorldServer
                 !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
                 return false;
             if (vr.IsStored || (snap.Generation != 0 && vr.Generation != snap.Generation) ||
-                CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs ||
-                (GetVesselPoseHead(vr, producer).Select(snap.Tick, VesselPoseSource.Final) & VesselPosePart.Motion) == 0)
+                CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || !CanUseFinalVesselPose(vr, producer, snap))
                 return false;
 
             if (commit)
