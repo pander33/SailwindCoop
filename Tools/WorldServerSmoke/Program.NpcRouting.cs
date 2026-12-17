@@ -19,6 +19,30 @@ internal static partial class Program
         Assert(seen.Count == 163 && seen.Contains(162) && NpcBoatRouting.NextSlot(ref cursor, 0) == -1,
             "a 40-slot urgent cap cannot starve the high end of a 163-slot catalogue");
 
+        // Exercise the same live packer as NpcBoatSync at every boundary,
+        // including exactly full urgent packets at 16/32 and 1 slot of slack.
+        var livePacket = new List<NpcBoatStateMsg.Entry>();
+        for (int moving = 0; moving <= NpcBoatRouting.LiveUrgentLimit; moving++)
+        for (int parked = 0; parked <= NpcBoatRouting.LiveKeepaliveLimit; parked++)
+        {
+            var urgent = Enumerable.Range(0, moving).Select(i => new NpcBoatStateMsg.Entry { Index = (ushort)i }).ToArray();
+            var dormant = Enumerable.Range(100, parked).Select(i => new NpcBoatStateMsg.Entry { Index = (ushort)i }).ToArray();
+            var delivered = new List<ushort>();
+            int packets = 0;
+            for (int offset = 0; ;)
+            {
+                int count = NpcBoatRouting.FillLivePacket(urgent, dormant, offset, livePacket);
+                if (count == 0) break;
+                Assert(count <= NpcBoatStateMsg.MaxPerPacket, "live NPC datagram exceeded wire limit");
+                packets++;
+                delivered.AddRange(livePacket.Select(row => row.Index));
+                offset += count;
+            }
+            Assert(packets <= NpcBoatRouting.MaxLivePackets &&
+                delivered.SequenceEqual(urgent.Concat(dormant).Select(row => row.Index)),
+                $"live budget lost NPC refreshes: {moving} moving, {parked} parked");
+        }
+
         var transport = new ModApiSmokeTransport();
         var config = new ServerConfig { WorldId = "npc-route", Port = 0, PinFirstClientMods = false, UseRealStarterWorld = false };
         using var host = new WorldServerHost(Path.Combine(tempRoot, "npc-route"), transport, config);

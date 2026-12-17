@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using LiteNetLib.Utils;
 using UnityEngine;
 
@@ -10,6 +11,24 @@ namespace SailwindCoop.Net
         private const int EntryBytes = 50;
         internal const int MaxBodyBytes = BodyHeader + NpcBoatStateMsg.MaxPerPacket * EntryBytes;
         internal const int EnvelopeHeaderBytes = 3 * sizeof(uint) + sizeof(byte) + sizeof(int);
+        internal const int MaxLivePackets = 3;
+        internal const int LiveKeepaliveLimit = 8;
+        internal const int LiveUrgentLimit = NpcBoatStateMsg.MaxPerPacket * MaxLivePackets - LiveKeepaliveLimit;
+
+        // Reserve room in the whole tick, not in the last urgent datagram.
+        // An exactly full urgent packet must not consume the dormant budget.
+        internal static int FillLivePacket(IReadOnlyList<NpcBoatStateMsg.Entry> urgent,
+            IReadOnlyList<NpcBoatStateMsg.Entry> dormant, int offset, List<NpcBoatStateMsg.Entry> packet)
+        {
+            packet.Clear();
+            int urgentCount = Math.Min(urgent.Count, LiveUrgentLimit);
+            int total = urgentCount + Math.Min(dormant.Count, LiveKeepaliveLimit);
+            if (offset < 0 || offset >= total) return 0;
+            int end = Math.Min(total, offset + NpcBoatStateMsg.MaxPerPacket);
+            for (int i = offset; i < end; i++)
+                packet.Add(i < urgentCount ? urgent[i] : dormant[i - urgentCount]);
+            return packet.Count;
+        }
 
         internal static bool ProducerChanged(uint previousBubble, uint previousLeader, uint bubble, uint leader) =>
             previousBubble != bubble || previousLeader != leader;

@@ -45,13 +45,12 @@ namespace SailwindCoop.Sync
         private const float PosEpsilon = 0.1f;
         private const float RotEpsilonDeg = 1f;
         private const float UrgentRadiusSq = 1500f * 1500f;
-        private const int MaxUrgentBatches = 3;
         private const int BaselineBatchesPerTick = 3;
         private readonly Dictionary<NetPeer, int> _pendingClassicBaselines = new Dictionary<NetPeer, int>();
         private readonly List<NetPeer> _classicBaselineKeys = new List<NetPeer>();
         private readonly NetDataWriter _npcBody = new NetDataWriter();
         private int _urgentCursor, _dedicatedBaselineCursor = -1;
-        private const int MaxKeepalivePerTick = 8;
+        private const int MaxKeepalivePerTick = NpcBoatRouting.LiveKeepaliveLimit;
 
         /// <summary>Даже неподвижный корабль подтверждает себя раз в секунду — чтобы поздно вошедший
         /// клиент получил его позу, не дожидаясь, пока тот тронется.</summary>
@@ -76,7 +75,9 @@ namespace SailwindCoop.Sync
         private readonly List<NpcBoatStateMsg.Entry> _batch =
             new List<NpcBoatStateMsg.Entry>(NpcBoatStateMsg.MaxPerPacket);
         private readonly List<NpcBoatStateMsg.Entry> _urgentBatch =
-            new List<NpcBoatStateMsg.Entry>(NpcBoatStateMsg.MaxPerPacket * 2);
+            new List<NpcBoatStateMsg.Entry>(NpcBoatRouting.LiveUrgentLimit);
+        private readonly List<NpcBoatStateMsg.Entry> _dormantBatch =
+            new List<NpcBoatStateMsg.Entry>(MaxKeepalivePerTick);
         private readonly List<Vector3> _actorPositions = new List<Vector3>(8);
         private readonly NpcBoatStateMsg _outboundNpc = new NpcBoatStateMsg();
         private readonly NpcBoatStateMsg.Entry[][] _batchArrays = new NpcBoatStateMsg.Entry[NpcBoatStateMsg.MaxPerPacket + 1][];
@@ -174,9 +175,8 @@ namespace SailwindCoop.Sync
                 if (Time.timeScale <= 0.0001f || boats.Length == 0) return;
                 CollectActorPositions(_actorPositions);
                 _urgentBatch.Clear();
-                // Reserve part of the final packet for the dormant round robin,
-                // even if more moving actors qualify than fit in this tick.
-                int urgentCap = NpcBoatStateMsg.MaxPerPacket * MaxUrgentBatches - MaxKeepalivePerTick;
+                // Reserve dormant refreshes across all live packets this tick.
+                int urgentCap = NpcBoatRouting.LiveUrgentLimit;
                 int slots = Math.Min(boats.Length, ushort.MaxValue + 1);
                 for (int scanned = 0; scanned < slots && _urgentBatch.Count < urgentCap; scanned++)
                 {
@@ -187,28 +187,13 @@ namespace SailwindCoop.Sync
                         _urgentBatch.Add(Capture(idx, c));
                 }
 
-                int sentUrgent = 0;
-                int urgentSentBatches = 0;
-                while (sentUrgent < _urgentBatch.Count && urgentSentBatches < MaxUrgentBatches)
+                CollectDormantKeepalives(boats);
+                for (int offset = 0; ;)
                 {
-                    _batch.Clear();
-                    int take = Mathf.Min(NpcBoatStateMsg.MaxPerPacket, _urgentBatch.Count - sentUrgent);
-                    for (int k = 0; k < take; k++) _batch.Add(_urgentBatch[sentUrgent + k]);
-                    sentUrgent += take;
-                    urgentSentBatches++;
-
-                    // Fill leftover space in the final urgent packet with round-robin dormant keepalives.
-                    if (sentUrgent >= _urgentBatch.Count && _batch.Count < NpcBoatStateMsg.MaxPerPacket)
-                        AppendDormantKeepalives(boats, Mathf.Min(MaxKeepalivePerTick, NpcBoatStateMsg.MaxPerPacket - _batch.Count));
-
+                    int count = NpcBoatRouting.FillLivePacket(_urgentBatch, _dormantBatch, offset, _batch);
+                    if (count == 0) break;
                     SendNpcBatch();
-                }
-
-                if (_urgentBatch.Count == 0)
-                {
-                    _batch.Clear();
-                    AppendDormantKeepalives(boats, MaxKeepalivePerTick);
-                    if (_batch.Count > 0) SendNpcBatch();
+                    offset += count;
                 }
             }
             catch (Exception e)
@@ -217,21 +202,18 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private void AppendDormantKeepalives(IReadOnlyList<NPCBoatController> boats, int budget)
+        private void CollectDormantKeepalives(IReadOnlyList<NPCBoatController> boats)
         {
-            if (budget <= 0 || boats.Count == 0) return;
+            _dormantBatch.Clear();
+            if (boats.Count == 0) return;
             int scanned = 0;
-            int added = 0;
             int i = _rotateStart >= boats.Count ? 0 : _rotateStart;
             float now = Time.unscaledTime;
-            while (scanned < boats.Count && added < budget && _batch.Count < NpcBoatStateMsg.MaxPerPacket)
+            while (scanned < boats.Count && _dormantBatch.Count < MaxKeepalivePerTick)
             {
                 var c = boats[i];
                 if (i <= ushort.MaxValue && c != null && !IsUrgentBoat(i, c, out var prev) && (prev == null || now - prev.Stamp >= KeepaliveSec))
-                {
-                    _batch.Add(Capture(i, c));
-                    added++;
-                }
+                    _dormantBatch.Add(Capture(i, c));
                 i++;
                 if (i >= boats.Count) i = 0;
                 scanned++;
@@ -772,6 +754,7 @@ namespace SailwindCoop.Sync
             _sent.Clear();
             _batch.Clear();
             _urgentBatch.Clear();
+            _dormantBatch.Clear();
             _actorPositions.Clear();
             _rotateStart = _urgentCursor = 0;
             _dedicatedBaselineCursor = -1;
