@@ -158,6 +158,7 @@ namespace SailwindCoop.Net
         CrestAtomicFollowerClock = 1u << 17,
         NativeLampSocketsV1 = 1u << 18,
         NativeWallsV1 = 1u << 21,
+        HandTransfersV1 = 1u << 22,
         EoMarketSettings = 1u << 2,
         DeckHandoverFence = 1u << 3,
         VanillaExchange = 1u << 6,
@@ -378,7 +379,8 @@ namespace SailwindCoop.Net
         private const uint ServerCapabilitiesTag = 0x31504143u; // CAP1
         private const ushort MaxServerCapabilities = 16;
         private const ushort NativeRescueCapability = 1;
-        internal bool NativeRescueV2;
+        private const ushort HandTransfersCapability = 2;
+        internal bool NativeRescueV2, HandTransfersV1;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -411,11 +413,12 @@ namespace SailwindCoop.Net
                     w.Put(PreparedMissionPortMask.Value);
                 }
             }
-            if (NativeRescueV2)
+            if (NativeRescueV2 || HandTransfersV1)
             {
                 w.Put(ServerCapabilitiesTag);
-                w.Put((ushort)1);
-                w.Put(NativeRescueCapability);
+                w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0)));
+                if (NativeRescueV2) w.Put(NativeRescueCapability);
+                if (HandTransfersV1) w.Put(HandTransfersCapability);
             }
         }
 
@@ -447,7 +450,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            NativeRescueV2 = false;
+            NativeRescueV2 = HandTransfersV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
                 r.GetUInt();
@@ -463,6 +466,7 @@ namespace SailwindCoop.Net
                     if (id <= prior) throw new InvalidDataException("Server capabilities must be unique and ordered.");
                     prior = id;
                     if (id == NativeRescueCapability) NativeRescueV2 = true;
+                    if (id == HandTransfersCapability) HandTransfersV1 = true;
                 }
             }
         }

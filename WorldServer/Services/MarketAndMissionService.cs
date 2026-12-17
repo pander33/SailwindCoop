@@ -44,6 +44,11 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.MoneyOffer, (in PacketDispatchContext ctx) =>
             {
                 var offer = (MoneyOfferMsg)ctx.Message;
+                if (_host.Database.RequiresHandTransfers)
+                {
+                    _host.HandleDurableHandOffer(ctx.Session, offer, ctx.Channel, ctx.Method);
+                    return;
+                }
                 if (!offer.IsExact || (ctx.Session.SupportsExactMoneyOffers &&
                     ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.ChannelFor(MsgType.MoneyOffer)))
                     HandleMoneyOffer(ctx.Session, offer);
@@ -127,7 +132,7 @@ namespace SailwindCoop.WorldServer
             if (session.Stage != PeerJoinStage.Playing) return;
             xfer.FromNetId = session.NetId;
             xfer.Returned = false;
-            if (xfer.Amount > 0 && xfer.Currency < 4 && xfer.ToNetId != 0 && xfer.ToNetId != session.NetId &&
+            if (!_host.Database.RequiresHandTransfers && xfer.Amount > 0 && xfer.Currency < 4 && xfer.ToNetId != 0 && xfer.ToNetId != session.NetId &&
                 _host.SessionsByNetIdInternal.TryGetValue(xfer.ToNetId, out WorldClientSession rxSess) &&
                 rxSess.Stage == PeerJoinStage.Playing)
             {

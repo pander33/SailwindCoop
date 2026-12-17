@@ -209,6 +209,8 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("This server can inspect native lamp socket worlds, but cannot host them yet.");
                     if (!allowRescueLayout && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0)
                         throw new InvalidDataException(StagedRescueLayoutRefusal);
+                    if (Config.DurableHandTransfersV1.HasValue && Config.DurableHandTransfersV1.Value != loadedDb.RequiresHandTransfers)
+                        throw new InvalidDataException("DurableHandTransfersV1 cannot be changed after world creation.");
                     if (Config.DurableRescueV1.HasValue &&
                         Config.DurableRescueV1.Value != ((loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0))
                         throw new InvalidDataException("DurableRescueV1 cannot be changed after world creation.");
@@ -278,6 +280,7 @@ namespace SailwindCoop.WorldServer
                     else
                     {
                         DurableWorldFeatures required = Config.DurableRescueV1 == true ? DurableWorldFeatures.RescueV1 : DurableWorldFeatures.None;
+                        if (Config.DurableHandTransfersV1 == true) required |= DurableWorldFeatures.HandTransfersV1;
                         if (Config.DurableCommandWorld == true)
                         {
                             if (offlineMaintenanceMode)

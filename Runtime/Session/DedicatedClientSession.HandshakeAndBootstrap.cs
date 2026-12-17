@@ -483,6 +483,9 @@ namespace SailwindCoop.Runtime
                     coreFeatures |= HelloExtClientFeatures.MissionPortPolicy;
                 bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
                 string nativeRescueGame = "", nativeRescueScene = "";
+                // A server advertises the independent adapter only after opt-in.
+                _offeredHandTransfers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
+                if (_offeredHandTransfers) coreFeatures |= HelloExtClientFeatures.HandTransfersV1;
                 bool serverNeedsNativeRescue = ack.NativeRescueV2;
                 _offeredNativeRescue = serverNeedsNativeRescue && TryGetNativeRescueGameIdentity(out nativeRescueGame, out nativeRescueScene);
                 if (serverNeedsNativeRescue && !_offeredNativeRescue)
@@ -601,6 +604,7 @@ namespace SailwindCoop.Runtime
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
             SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
+            SupportsHandTransfers = _offeredHandTransfers && SupportsExactMoneyOffers && ack.HandTransfersV1;
             _preparedMissionPortMask = ack.PreparedMissionPortMask;
             bool verifiedMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
             SupportsCrewPreparedMissionDelivery = verifiedMissionScene && !WorldContentCompat.HasBetterPorts &&

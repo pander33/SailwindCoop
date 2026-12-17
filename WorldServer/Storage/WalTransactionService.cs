@@ -76,6 +76,7 @@ namespace SailwindCoop.WorldServer
             walTx.RegisterReplayHandler(new RescueWal(walTx));
             walTx.RegisterReplayHandler(new NativeLampSocketWal(walTx));
             walTx.RegisterReplayHandler(new NativeWallWal(walTx));
+            walTx.RegisterReplayHandler(new HandTransferWal(walTx));
             if (economy != null)
                 economy.BindTransactionService(walTx);
             if (modApi != null)

@@ -12,6 +12,7 @@ namespace SailwindCoop.WorldServer
         NativeLampSocketsV1 = 2,
         RescueNativeEffectsV1 = 4,
         NativeWallsV1 = 8,
+        HandTransfersV1 = 16,
     }
 
     /// <summary>
@@ -27,42 +28,60 @@ namespace SailwindCoop.WorldServer
         private const string NativeLampSockets = "NATIVE-LAMP-SOCKETS-1\n";
         private const string RescueEffects = "DURABLE-RESCUE-NATIVE-EFFECTS-1\n";
         private const string NativeWalls = "NATIVE-WALLS-1\n";
-        private const DurableWorldFeatures Known = DurableWorldFeatures.RescueV1 |
-            DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.RescueNativeEffectsV1 |
-            DurableWorldFeatures.NativeWallsV1;
+        private const string HandTransfers = "HAND-TRANSFERS-1\n";
+        private readonly struct FeatureStamp
+        {
+            internal readonly DurableWorldFeatures Feature;
+            internal readonly string Marker;
+            internal FeatureStamp(DurableWorldFeatures feature, string marker) { Feature = feature; Marker = marker; }
+        }
+
+        private static readonly FeatureStamp[] Markers =
+        {
+            new FeatureStamp(DurableWorldFeatures.RescueV1, Rescue),
+            new FeatureStamp(DurableWorldFeatures.NativeLampSocketsV1, NativeLampSockets),
+            new FeatureStamp(DurableWorldFeatures.RescueNativeEffectsV1, RescueEffects),
+            new FeatureStamp(DurableWorldFeatures.NativeWallsV1, NativeWalls),
+            new FeatureStamp(DurableWorldFeatures.HandTransfersV1, HandTransfers),
+        };
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & ~Known) != 0 ||
-                ((features & DurableWorldFeatures.NativeWallsV1) != 0 &&
-                 (features & DurableWorldFeatures.NativeLampSocketsV1) == 0) || ((features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 &&
-                (features & DurableWorldFeatures.RescueV1) == 0))
-                throw new InvalidDataException("Unknown or incomplete required durable world feature.");
-            return Encoding.ASCII.GetBytes(Baseline +
-                ((features & DurableWorldFeatures.RescueV1) != 0 ? Rescue : "") +
-                ((features & DurableWorldFeatures.NativeLampSocketsV1) != 0 ? NativeLampSockets : "") +
-                ((features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 ? RescueEffects : "") +
-                ((features & DurableWorldFeatures.NativeWallsV1) != 0 ? NativeWalls : ""));
+            if ((features & DurableWorldFeatures.NativeWallsV1) != 0 &&
+                    (features & DurableWorldFeatures.NativeLampSocketsV1) == 0 ||
+                (features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 &&
+                    (features & DurableWorldFeatures.RescueV1) == 0)
+                throw new InvalidDataException("Incomplete required durable world feature.");
+            var stamp = new StringBuilder(Baseline);
+            foreach (var marker in Markers)
+            {
+                if ((features & marker.Feature) == 0) continue;
+                stamp.Append(marker.Marker);
+                features &= ~marker.Feature;
+            }
+            if (features != DurableWorldFeatures.None || stamp.Length > MaxMarkerBytes)
+                throw new InvalidDataException("Unknown required durable world feature.");
+            return Encoding.ASCII.GetBytes(stamp.ToString());
         }
 
         internal static DurableWorldFeatures Decode(byte[] marker)
         {
             string stamp = Encoding.ASCII.GetString(marker ?? Array.Empty<byte>());
-            if (stamp == Baseline) return DurableWorldFeatures.None;
-            if (stamp == Baseline + Rescue) return DurableWorldFeatures.RescueV1;
-            if (stamp == Baseline + NativeLampSockets) return DurableWorldFeatures.NativeLampSocketsV1;
-            if (stamp == Baseline + Rescue + NativeLampSockets)
-                return DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeLampSocketsV1;
-            if (stamp == Baseline + Rescue + RescueEffects)
-                return DurableWorldFeatures.RescueV1 | DurableWorldFeatures.RescueNativeEffectsV1;
-            if (stamp == Baseline + Rescue + NativeLampSockets + RescueEffects)
-                return Known & ~DurableWorldFeatures.NativeWallsV1;
-            if (stamp == Baseline + NativeLampSockets + NativeWalls)
-                return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;
-            if (stamp == Baseline + Rescue + NativeLampSockets + NativeWalls)
-                return Known & ~DurableWorldFeatures.RescueNativeEffectsV1;
-            if (stamp == Baseline + Rescue + NativeLampSockets + RescueEffects + NativeWalls) return Known;
-            throw new InvalidDataException("Unsupported or damaged required durable world features.");
+            if (stamp.Length > MaxMarkerBytes || !stamp.StartsWith(Baseline, StringComparison.Ordinal))
+                throw new InvalidDataException("Invalid required durable world feature header.");
+            int offset = Baseline.Length;
+            DurableWorldFeatures features = DurableWorldFeatures.None;
+            foreach (var candidate in Markers)
+            {
+                if (candidate.Marker.Length > stamp.Length - offset ||
+                    string.CompareOrdinal(stamp, offset, candidate.Marker, 0, candidate.Marker.Length) != 0) continue;
+                features |= candidate.Feature;
+                offset += candidate.Marker.Length;
+            }
+            // Encode also enforces feature dependencies. The parser accepts no extra/reordered lines.
+            if (offset != stamp.Length || Encoding.ASCII.GetString(Encode(features)) != stamp)
+                throw new InvalidDataException("Unsupported or damaged required durable world features.");
+            return features;
         }
     }
 }

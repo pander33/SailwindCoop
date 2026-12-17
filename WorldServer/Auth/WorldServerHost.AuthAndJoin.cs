@@ -876,6 +876,8 @@ namespace SailwindCoop.WorldServer
                 flags |= (uint)HelloExtServerFlags.VanillaWarehouseStockFence;
             session.SupportsExactMoneyOffers = (hello.CoreFeatures & HelloExtClientFeatures.ExactMoneyOffers) != 0;
             if (session.SupportsExactMoneyOffers) flags |= (uint)HelloExtServerFlags.ExactMoneyOffers;
+            session.SupportsHandTransfers = Database.RequiresHandTransfers && session.SupportsExactMoneyOffers &&
+                (hello.CoreFeatures & HelloExtClientFeatures.HandTransfersV1) != 0;
             session.SupportsVanillaExchange = (hello.CoreFeatures & HelloExtClientFeatures.VanillaExchange) != 0;
             if (session.SupportsVanillaExchange) flags |= (uint)HelloExtServerFlags.VanillaExchange;
             session.SupportsCargoStorageAge = (hello.CoreFeatures & HelloExtClientFeatures.CargoStorageAge) != 0;
@@ -940,6 +942,7 @@ namespace SailwindCoop.WorldServer
             {
                 Mode = 1,
                 NativeRescueV2 = session.NativeRescue != null,
+                HandTransfersV1 = session.SupportsHandTransfers,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,
