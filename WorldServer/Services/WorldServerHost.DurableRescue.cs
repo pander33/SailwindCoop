@@ -30,8 +30,15 @@ namespace SailwindCoop.WorldServer
     {
         // A ticket belongs to the authenticated player and this world, not a particular NetId.
         // Confirming a missing/expired ticket never replans or writes another operation.
-        private readonly DurableIntentTickets<(DurableRescueIntent Intent, PortCatalogEntry Port)> _durableRescueTickets =
-            new DurableIntentTickets<(DurableRescueIntent, PortCatalogEntry)>(128, 15000L);
+        private readonly DurableIntentTickets<PreparedRescueTerms> _durableRescueTickets =
+            new DurableIntentTickets<PreparedRescueTerms>(128, 15000L);
+
+        private readonly struct PreparedRescueTerms
+        {
+            internal readonly DurableRescueIntent Intent;
+            internal readonly PortCatalogEntry Port;
+            internal PreparedRescueTerms(DurableRescueIntent intent, PortCatalogEntry port) { Intent = intent; Port = port; }
+        }
 
         internal bool DurableRescueAvailable => Wal.CanWriteDurableFeature(DurableWorldFeatures.RescueV1);
 
@@ -50,7 +57,7 @@ namespace SailwindCoop.WorldServer
                     port.PortIndex < 0 || port.PortIndex > short.MaxValue)
                     return RescueIntentResult.Refused;
 
-                return _durableRescueTickets.TryIssue(actor.PlayerId, worldEpoch, nonce, (intent, port), logicNowMs, out ticket)
+                return _durableRescueTickets.TryIssue(actor.PlayerId, worldEpoch, nonce, new PreparedRescueTerms(intent, port), logicNowMs, out ticket)
                     ? RescueIntentResult.Prepared : RescueIntentResult.Refused;
             }
         }

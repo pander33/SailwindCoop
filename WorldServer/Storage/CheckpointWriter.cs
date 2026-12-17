@@ -600,7 +600,7 @@ namespace SailwindCoop.WorldServer
                     byte[] packedFeatures = null;
                     loadedSidecars?.TryGetValue(DurableWorldLayout.FeatureSidecar, out packedFeatures);
                     if (embeddedFeatures == null ? packedFeatures != null :
-                        packedFeatures == null || !embeddedFeatures.AsSpan().SequenceEqual(packedFeatures))
+                        packedFeatures == null || !System.Linq.Enumerable.SequenceEqual(embeddedFeatures, packedFeatures))
                         return false;
                 }
                 receipts = loaded.LoadProfiles(profilesBytes);
