@@ -112,6 +112,15 @@ internal static partial class Program
             host.SimulateCrashDispose();
         }
 
+        cfg.DurableCommandWorld = null;
+        cfg.DurableRescueV1 = null;
+        AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
+        var startupOptions = new SailwindCoop.Server.ServerCliOptions { WorldArg = world, BaseDir = world };
+        string standaloneConfig = Path.Combine(world, "server.config.json");
+        Assert(!File.Exists(standaloneConfig), "fixture starts without a standalone configuration");
+        AssertLayoutRefused(() => SailwindCoop.Server.DedicatedServerApp.ResolveStartupConfig(
+            startupOptions, out _, out _, out _, out _));
+        Assert(!File.Exists(standaloneConfig), "standalone preflight must refuse before creating configuration");
         string oldDll = Environment.GetEnvironmentVariable("SAILWIND_V7_BASELINE_DLL");
         if (!string.IsNullOrWhiteSpace(oldDll)) AssertOldServerRefuses(oldDll, world);
         string readerOnlyDll = Environment.GetEnvironmentVariable("SAILWIND_WST8_GUARD_BASELINE_DLL");
@@ -120,13 +129,16 @@ internal static partial class Program
             AssertOldServerRefuses(readerOnlyDll, world, "exceeds transfer bounds");
             Console.WriteLine("Verified reader-only e532a8e0 rejects the required rescue marker and cannot skip a durable rescue record.");
         }
-        cfg.DurableCommandWorld = null;
-        cfg.DurableRescueV1 = null;
-        AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
-        AssertLayoutRefused(() => SailwindCoop.Server.DedicatedServerApp.ResolveStartupConfig(
-            new SailwindCoop.Server.ServerCliOptions { WorldArg = world, BaseDir = world }, out _, out _, out _, out _));
-        Assert(!File.Exists(Path.Combine(world, "server.config.json")),
-            "standalone preflight must refuse before creating configuration or starting transport");
+        // Historical binaries can leave their default config when probing a new layout. If
+        // present, verify the new CLI also refuses with that explicit input untouched.
+        if (File.Exists(standaloneConfig))
+        {
+            byte[] previousConfig = File.ReadAllBytes(standaloneConfig);
+            AssertLayoutRefused(() => SailwindCoop.Server.DedicatedServerApp.ResolveStartupConfig(
+                startupOptions, out _, out _, out _, out _));
+            Assert(previousConfig.SequenceEqual(File.ReadAllBytes(standaloneConfig)),
+                "startup refusal must not alter an existing config");
+        }
         Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var offline, out _, out _) &&
                offline.RequiredDurableFeatures == DurableWorldFeatures.RescueV1,
             "an existing required layout remains inspectable while live startup refuses it");
