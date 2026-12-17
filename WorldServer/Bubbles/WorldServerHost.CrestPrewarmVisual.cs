@@ -17,19 +17,26 @@ namespace SailwindCoop.WorldServer
 
         private readonly Dictionary<uint, CrestSample> _crestVisualSamples = new Dictionary<uint, CrestSample>();
         private readonly List<uint> _staleCrestSampleKeys = new List<uint>();
-        private const long CrestSampleAgeMs = 3500;
+        private const long CrestSampleAgeMs = 3500, CrestCaptureMaxLeadMs = 500;
+
+        private static bool FreshCrestSample(CrestSample sample, long nowMs) =>
+            nowMs >= sample.Arrived && nowMs - sample.Arrived <= CrestSampleAgeMs &&
+            NpcBoatRouting.IsRecentCaptureTick(sample.Frame.ServerTick, nowMs, CrestSampleAgeMs, CrestCaptureMaxLeadMs);
 
         private void ObserveCrestVisual(WorldClientSession session, ArraySegment<byte> payload)
         {
             if (session.Stage != PeerJoinStage.Playing || !session.SupportsCrestVisual ||
                 !session.Routing.IsBubbleLeader || payload.Array == null ||
                 !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble bubble) ||
-                bubble.LeaderNetId != session.NetId) return;
+                bubble.LeaderNetId != session.NetId || session.Routing.BubbleEpoch != bubble.BubbleEpoch) return;
             var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
             if (!(Protocol.ReadBody(MsgType.CrestPrewarmVisual, reader) is CrestPrewarmVisualMsg frame) ||
                 frame.ReceiverBubble != 0u || frame.SourceBubble != bubble.BubbleId ||
                 frame.SourceEpoch != bubble.BubbleEpoch || frame.SourceLeader != session.NetId) return;
             long nowMs = CurrentLogicMs();
+            // The producer watermark and throttle are shared by prewarm and
+            // follower playback. A rejected capture must not update either.
+            if (!NpcBoatRouting.IsRecentCaptureTick(frame.ServerTick, nowMs, CrestSampleAgeMs, CrestCaptureMaxLeadMs)) return;
             bool sameProducer = _crestVisualSamples.TryGetValue(bubble.BubbleId, out CrestSample prior) &&
                 prior.Frame.SourceEpoch == frame.SourceEpoch && prior.Frame.SourceLeader == frame.SourceLeader;
             if (sameProducer && (prior.Frame.ServerTick >= frame.ServerTick || nowMs - prior.Arrived < 500)) return;
@@ -47,8 +54,7 @@ namespace SailwindCoop.WorldServer
         private void RelayCrestFollowerSample(ActiveBubble bubble, CrestSample sample, long nowMs)
         {
             if (bubble.MemberNetIds.Count < 2 || !AllMembersSupportCrest(bubble, atomicClock: true) ||
-                (sample.LastFollowerRelay != 0L && nowMs - sample.LastFollowerRelay < 1000L) ||
-                !NpcBoatRouting.IsRecentCaptureTick(sample.Frame.ServerTick, nowMs, CrestSampleAgeMs, 500L)) return;
+                (sample.LastFollowerRelay != 0L && nowMs - sample.LastFollowerRelay < 1000L)) return;
             sample.LastFollowerRelay = nowMs;
             var broadcast = new WorldFanout(_transport, sample.Frame.ForReceiver(bubble.BubbleId, bubble.BubbleEpoch));
             foreach (uint netId in bubble.MemberNetIds)
@@ -63,7 +69,7 @@ namespace SailwindCoop.WorldServer
         {
             _staleCrestSampleKeys.Clear();
             foreach (var kv in _crestVisualSamples)
-                if (nowMs - kv.Value.Arrived > CrestSampleAgeMs ||
+                if (!FreshCrestSample(kv.Value, nowMs) ||
                     !Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble bubble) ||
                     kv.Value.Frame.SourceEpoch != bubble.BubbleEpoch || kv.Value.Frame.SourceLeader != bubble.LeaderNetId)
                     _staleCrestSampleKeys.Add(kv.Key);
@@ -87,7 +93,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!receiver.SupportsCrestVisual || receiver.NetId != dst.LeaderNetId ||
                 !_crestVisualSamples.TryGetValue(srcId, out CrestSample sample) ||
-                nowMs - sample.Arrived > CrestSampleAgeMs ||
+                !FreshCrestSample(sample, nowMs) ||
                 !Clusterer.CurrentBubbles.TryGetValue(srcId, out ActiveBubble src) ||
                 sample.Frame.SourceEpoch != src.BubbleEpoch || sample.Frame.SourceLeader != src.LeaderNetId ||
                 !AllMembersSupportCrest(src, receiver.SupportsCrestAtomicFollowerClock) ||

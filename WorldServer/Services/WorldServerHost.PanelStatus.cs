@@ -70,7 +70,27 @@ namespace SailwindCoop.WorldServer
                 pinnedMods,
                 BuildLoadedServerPluginsStatus());
 #if HEADLESS_SERVER
-            payload["serverPerformance"] = Storage.Performance.ToStatus();
+            var performance = Storage.Performance.ToStatus();
+            AppendNpcCacheStatus(performance, CurrentLogicMs());
+            if (_transport is LiteNetLibWorldTransport live)
+            {
+                // Transport lifetime totals. These are application messages
+                // including their type byte, not estimated UDP traffic or rates.
+                long sent = 0L, received = 0L, sentBytes = 0L, receivedBytes = 0L;
+                for (int id = 0; id <= byte.MaxValue; id++)
+                {
+                    WorldTrafficCounters traffic = live.GetTraffic((MsgType)id);
+                    sent += traffic.SentPackets;
+                    received += traffic.ReceivedPackets;
+                    sentBytes += traffic.SentBytes;
+                    receivedBytes += traffic.ReceivedBytes;
+                }
+                performance["appSentPackets"] = sent;
+                performance["appReceivedPackets"] = received;
+                performance["appSentBytes"] = sentBytes;
+                performance["appReceivedBytes"] = receivedBytes;
+            }
+            payload["serverPerformance"] = performance;
 #endif
             Dictionary<string, object> pluginSections = PanelExtensions?.CollectPluginStatusSections();
             if (pluginSections != null && pluginSections.Count > 0)

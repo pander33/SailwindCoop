@@ -39,12 +39,12 @@ internal static partial class Program
             bubble.MemberNetIds.Contains(disabled) && (bubble.LeaderNetId == a || bubble.LeaderNetId == b),
             "modern producer with both kinds of legacy members");
 
-        void Sample(uint sid, ActiveBubble group, uint epoch)
+        void Sample(uint sid, ActiveBubble group, uint epoch, long? captured = null)
         {
             var frame = new CrestPrewarmVisualMsg
             {
                 SourceBubble = group.BubbleId, SourceEpoch = epoch, SourceLeader = group.LeaderNetId,
-                ServerTick = host.CurrentLogicMsExternal(), OceanTime = 5000f, Rate = 1f,
+                ServerTick = captured ?? host.CurrentLogicMsExternal(), OceanTime = 5000f, Rate = 1f,
                 Sets = Enumerable.Range(1, CrestPrewarmVisualMsg.SetCount)
                     .Select(n => new CrestPrewarmVisualMsg.Set { Layout = (uint)n, Active = true,
                         Phases = new[] { 0.1f, 0.2f }, Weight = 0.5f }).ToArray(),
@@ -96,7 +96,14 @@ internal static partial class Program
         Assert(oldEpoch != bubble.BubbleEpoch && !tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg),
             "old epoch and follower samples cannot change the active time basis");
 
+        // A bad frame must not advance the producer's ordering watermark or
+        // consume its relay budget: a valid sample can arrive immediately after it.
+        Sample(publisher, bubble, bubble.BubbleEpoch, long.MaxValue);
+        Sample(publisher, bubble, bubble.BubbleEpoch, host.CurrentLogicMsExternal() - 4000L);
+        Assert(!tx.Sent.Any(p => p.Msg is CrestPrewarmVisualMsg), "future and expired visual frames are not relayed");
         Sample(publisher, bubble, bubble.BubbleEpoch);
+        Assert(tx.Sent.Count(p => p.Msg is CrestPrewarmVisualMsg) == 1,
+            "a stale or future Crest capture cannot block the next valid current producer sample");
         var received = tx.Sent.Single(p => p.Msg is CrestPrewarmVisualMsg);
         var atomic = (CrestPrewarmVisualMsg)received.Msg;
         Assert(received.SessionId == watcher && received.Method == LiteNetLib.DeliveryMethod.ReliableUnordered &&
@@ -105,5 +112,25 @@ internal static partial class Program
             !atomic.MatchesFollowerSource(bubble.BubbleId, bubble.BubbleEpoch, watcherNetId) &&
             atomic.OceanTime == 5000f && atomic.Sets[0].Phases[0] == 0.1f,
             "only the eligible follower sees a fully stamped, atomic phase and time sample");
+
+        tx.Sent.Clear();
+        long current = host.CurrentLogicMsExternal();
+        void Environment(long tick) => SendModWireMsg(host, publisher, new EnvStateMsg
+        {
+            Tick = tick, HasCrest = true, CrestOceanTime = 5000f, HostTimeScale = 1f,
+            WindRot = Quaternion.identity, WavesRot = Quaternion.identity,
+        });
+        Environment(long.MaxValue);
+        Environment(current - 6000L);
+        Environment(current);
+        Environment(current - 1L);
+        Environment(current);
+        Environment(current + 1L);
+        var forwarded = tx.Sent.Where(p => p.SessionId == watcher).Select(p => p.Msg)
+            .OfType<RelayStampedEnvelopeMsg>().Where(e => e.InnerMsgType == MsgType.EnvState)
+            .Select(e => ((EnvStateMsg)Protocol.ReadBody(MsgType.EnvState,
+                new LiteNetLib.Utils.NetDataReader(e.InnerPayload))).Tick);
+        Assert(forwarded.SequenceEqual(new[] { current, current + 1L }),
+            "delayed, duplicate, expired or future fallback frames cannot retarget the follower clock");
     }
 }

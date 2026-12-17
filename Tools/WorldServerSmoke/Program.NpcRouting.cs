@@ -162,6 +162,13 @@ internal static partial class Program
         Assert(replayed.SequenceEqual(new ushort[] { 145 }),
             "replay only fresh captures, rather than a slot whose receive time remains within the retention window");
 
+        Dictionary<string, object> Metrics() =>
+            (Dictionary<string, object>)host.BuildPanelStatusObject("running", 0, 0L, "fixture")["serverPerformance"];
+        var beforeSwap = Metrics();
+        Assert((int)beforeSwap["npcCachedSlots"] == 3 && (int)beforeSwap["npcFreshSlots"] == 1 &&
+            (long)beforeSwap["npcOldestReceiveAgeMs"] >= 7000L && (long)beforeSwap["npcOldestCaptureAgeMs"] >= 7000L,
+            "telemetry must distinguish stalled NPC slots from eligible baseline captures");
+
         host.OnPeerDisconnected(sessions[leader], "npc-test-replacement");
         var replacement = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(watcher));
         Assert(replacement.LeaderNetId != leader, "authority changed");
@@ -172,7 +179,107 @@ internal static partial class Program
         uint newcomer = Join(75, true);
         Assert(!transport.Sent.Any(p => p.SessionId == sessions[newcomer] && IsNpc(p.Msg)),
             "new follower does not replay the departed leader's NPCs");
+        Assert((int)Metrics()["npcCachedSlots"] == 0, "NPC age telemetry must retire with the old producer");
+        var active = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(newcomer));
+        Assert(host.Sessions.ByNetId[active.LeaderNetId].SupportsStampedNpcBoats, "replacement is a stamped producer");
+        packet.BubbleId = active.BubbleId;
+        packet.BubbleEpoch = active.BubbleEpoch;
+        packet.TrueSenderNetId = active.LeaderNetId;
+        row.Index = 153;
+        row.RealPos = new Vector3(9f, 4f, 2f);
+        packet.InnerPayload = Bytes(new NpcBoatStateMsg { Tick = host.CurrentLogicMsExternal(), Boats = new[] { row } });
+        SendModWireMsg(host, sessions[active.LeaderNetId], packet);
+        Assert(transport.Sent.Any(p => p.SessionId == sessions[newcomer] && p.Msg is RelayStampedEnvelopeMsg live &&
+            NpcBoatRouting.MatchesRoute(live, active.BubbleId, active.BubbleEpoch, active.LeaderNetId)),
+            "replacement produces in the new scope without waiting for the retired source");
+        transport.Sent.Clear();
+        uint rejoin = Join(77, true);
+        var rejoined = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(rejoin));
+        var rebuilt = transport.Sent.Single(p => p.SessionId == sessions[rejoin] && IsNpc(p.Msg));
+        Assert(rebuilt.Method == DeliveryMethod.ReliableOrdered && rebuilt.Msg is RelayStampedEnvelopeMsg frame &&
+            NpcBoatRouting.MatchesRoute(frame, rejoined.BubbleId, rejoined.BubbleEpoch, active.LeaderNetId) &&
+            NpcBoatRouting.ReadBody(new ArraySegment<byte>(frame.InnerPayload)).Boats.Single().Index == row.Index,
+            "a new ready follower sees only the replacement leader's baseline");
         TestNpcLegacyPublisher(tempRoot);
+        TestNpcLiveLease();
+        TestNpcFrameBudget(tempRoot);
+    }
+
+    private static void TestNpcLiveLease()
+    {
+        const int slots = 163, hz = 5, idleBudget = NpcBoatRouting.LiveKeepaliveLimit;
+        float limit = NpcBoatRouting.SlotLeaseSeconds(slots, idleBudget, hz);
+        var batch = new List<NpcBoatStateMsg.Entry>();
+        foreach (int moving in new[] { 16, 32 })
+        {
+            var urgent = Enumerable.Range(0, moving).Select(i => new NpcBoatStateMsg.Entry { Index = (ushort)i }).ToArray();
+            var idle = new List<NpcBoatStateMsg.Entry>(idleBudget);
+            var silence = new float[slots];
+            var updates = new int[slots];
+            int cursor = 0;
+            for (int step = 0; step < Math.Ceiling(2 * limit * hz); step++)
+            {
+                idle.Clear();
+                while (idle.Count < idleBudget)
+                {
+                    int slot = NpcBoatRouting.NextSlot(ref cursor, slots);
+                    if (slot >= moving) idle.Add(new NpcBoatStateMsg.Entry { Index = (ushort)slot });
+                }
+                for (int offset = 0; NpcBoatRouting.FillLivePacket(urgent, idle, offset, batch) != 0; offset += batch.Count)
+                    foreach (var e in batch) { updates[e.Index]++; silence[e.Index] = 0f; }
+                for (int i = moving; i < slots; i++)
+                    Assert(!NpcBoatRouting.AdvanceLease(ref silence[i], 1f / hz, false, limit),
+                        "a full movement packet starved an idle native slot beyond its lease");
+            }
+            Assert(updates.Skip(moving).All(n => n > 1), "dormant slots continue refreshing beyond two lease windows");
+        }
+    }
+
+    private static void TestNpcFrameBudget(string tempRoot)
+    {
+        int prepared = 0;
+        foreach (int recipients in new[] { 2, 8, 16, 32 })
+        {
+            var sink = new PerfWireSink();
+            using var host = FanoutHost(tempRoot, sink, recipients, out var group, out var leader);
+            leader.Routing.IsBubbleLeader = true;
+            host.Sessions.ById.Add(leader.SessionId, leader);
+            foreach (var peer in host.Sessions.ByNetId.Values)
+            {
+                peer.Routing.BubbleEpoch = group.BubbleEpoch;
+                peer.SupportsStampedNpcBoats = true;
+            }
+            var state = new NpcBoatStateMsg
+            {
+                Tick = host.CurrentLogicMsExternal(),
+                Boats = Enumerable.Range(0, NpcBoatStateMsg.MaxPerPacket).Select(i =>
+                    new NpcBoatStateMsg.Entry { Index = (ushort)i, Rot = Quaternion.identity }).ToArray(),
+            };
+            var wire = Protocol.Write(state).CopyData();
+            var stamped = Protocol.Write(new RelayStampedEnvelopeMsg
+            {
+                BubbleId = group.BubbleId, BubbleEpoch = group.BubbleEpoch, TrueSenderNetId = leader.NetId,
+                InnerMsgType = MsgType.NpcBoatState, InnerPayload = wire.Skip(1).ToArray(),
+            }).CopyData();
+            sink.Capture = new List<(uint, byte, DeliveryMethod, byte[])>();
+            void Route(DeliveryMethod mode) => host.OnPacketReceived(leader.SessionId, PeerExt.InteractiveChannel,
+                mode, MsgType.RelayStampedEnvelope, new ArraySegment<byte>(stamped, 1, stamped.Length - 1));
+            Route(DeliveryMethod.Unreliable);
+            Assert(sink.Sends == recipients && sink.Bytes == recipients * stamped.Length &&
+                sink.Capture.All(p => p.Session != leader.SessionId && p.Channel == PeerExt.ChannelFor(MsgType.NpcBoatState) &&
+                    p.Method == DeliveryMethod.Unreliable && p.Bytes.SequenceEqual(stamped)), "identical verified NPC wire fanout");
+            Console.WriteLine($"NPC recipients={recipients} frames={sink.Frames} sends={sink.Sends} bytes={sink.Bytes}");
+            prepared += (int)sink.Frames;
+            var legacy = host.Sessions.ByNetId[3];
+            legacy.SupportsStampedNpcBoats = false;
+            sink.Capture.Clear();
+            sink.Frames = 0;
+            Route(DeliveryMethod.ReliableOrdered);
+            Assert(sink.Capture.Count == recipients && sink.Capture.All(p => p.Method == DeliveryMethod.ReliableOrdered &&
+                p.Bytes.SequenceEqual(p.Session == legacy.SessionId ? wire : stamped)), "mixed NPC baseline keeps the legacy direct lane");
+            prepared += (int)sink.Frames;
+        }
+        Assert(prepared == 12, "one encoded frame per eligible wire lane, independent of recipient count");
     }
 
     private static void TestNpcLegacyPublisher(string tempRoot)

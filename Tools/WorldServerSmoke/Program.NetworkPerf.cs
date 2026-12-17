@@ -50,7 +50,18 @@ internal static partial class Program
         }
 
         public void SendRawEnvelope(uint id, byte channel, DeliveryMethod method, uint bubble, uint epoch,
-            uint sender, MsgType type, ArraySegment<byte> payload) => throw new NotSupportedException();
+            uint sender, MsgType type, ArraySegment<byte> payload)
+        {
+            var w = new NetDataWriter();
+            w.Put((byte)MsgType.RelayStampedEnvelope);
+            w.Put(bubble);
+            w.Put(epoch);
+            w.Put(sender);
+            w.Put((byte)type);
+            w.Put(payload.Count);
+            if (payload.Count > 0) w.Put(payload.Array, payload.Offset, payload.Count);
+            Record(id, channel, method, w, true);
+        }
         public void DisconnectPeer(uint id, RejectReason reason, string detail) { }
     }
 

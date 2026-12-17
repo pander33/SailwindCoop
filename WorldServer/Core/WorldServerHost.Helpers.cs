@@ -31,7 +31,7 @@ namespace SailwindCoop.WorldServer
         {
             public readonly HashSet<ushort> SentBoats = new HashSet<ushort>();
             public bool WasLeader;
-            public uint WaveSourceBubbleId;
+            public uint WaveSourceBubbleId, WaveSourceEpoch;
             public uint WaveTargetLeaderNetId;
             public bool WaveHasCycle;
             public int WavePhaseCount;
@@ -50,7 +50,7 @@ namespace SailwindCoop.WorldServer
             public bool HasWind;
             public Vector3 LiveWind;
             public uint ProducerNetId;
-            public long LastWindLogicMs;
+            public long LastWindLogicMs, LastEnvironmentTick, LastPhasesLogicMs;
         }
 
         private struct AuthorizedRefitLease
