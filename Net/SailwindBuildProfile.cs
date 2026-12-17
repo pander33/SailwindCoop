@@ -74,16 +74,6 @@ namespace SailwindCoop.Net
             return null;
         }
 
-        // HelloExt.GameBuild is the reported game version, not binary
-        // attestation. Intersect this policy with the negotiated feature bits.
-        internal static bool SupportsClaimedVersion(string gameVersion, SailwindBuildCapability required)
-        {
-            foreach (var profile in Profiles)
-                if (string.Equals(profile.GameVersion, gameVersion, StringComparison.Ordinal))
-                    return profile.Supports(required);
-            return false;
-        }
-
         internal static SailwindBuildProfile FindCatalog(string gameVersion, string steamBuild, string assemblySha256)
         {
             var profile = FindClient(gameVersion, assemblySha256);
