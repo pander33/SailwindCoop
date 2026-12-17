@@ -5,8 +5,8 @@ namespace SailwindCoop.Runtime
     /// <summary>What a player is told when the mod did not start (<see cref="StartupNotice"/>).</summary>
     public static class StartupText
     {
-        /// <summary>The game version this build was made for, as <c>Application.version</c> starts.</summary>
-        public const string SupportedGame = "0.41.1";
+        /// <summary>The game version this patch targets. Used only when startup fails, not for matchmaking.</summary>
+        public const string SupportedGame = "1.0.3";
 
         public static string Describe(string gameVersion, string fault)
             => DescribeFor(SupportedGame, gameVersion, fault);

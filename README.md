@@ -1,7 +1,7 @@
 # ⚓ Sailwind LAN/Steam Co-op
 
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
-[![Game](https://img.shields.io/badge/game-Sailwind%200.41.1%20%2F%201.0-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
+[![Game](https://img.shields.io/badge/game-Sailwind%201.0.3-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
 [![Players](https://img.shields.io/badge/players-2--11-brightgreen)](#features)
 [![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
@@ -11,7 +11,8 @@ local network, a VPN, or Steam.
 
 **Current Version:** 0.13.0
 **Wire Protocol:** 132. Every machine needs a build with protocol 132.
-**Requirements:** BepInEx 5.x, Sailwind 0.41.1 or 1.0
+**Current source on `main`:** Includes the Sailwind 1.0.3 (Steam build 27456040) compatibility
+patch; requires BepInEx 5.x. The previously released 0.13.0 download predates this patch.
 
 The mod is in early development (v0.13.0). Expect bugs, and please report them.
 

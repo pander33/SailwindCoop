@@ -13,7 +13,7 @@ using System.Runtime.CompilerServices;
 using HarmonyLib;
 using Mono.Cecil;
 
-internal static class Program
+internal static partial class Program
 {
     private static int _passed, _failed;
     private static void Assert(bool condition, string reason) { if (!condition) throw new Exception(reason); }
@@ -1244,38 +1244,32 @@ internal static class Program
                 Assert(trail[399].Contains(" WARN www") && trail[399].Length < 330, "a long line is cut");
                 Assert(log.RecentSnapshot().Length == 1, "information does not push warnings out of the short list");
             });
-            Test("a mod that did not start names the game version, or the reason on a supported one", () => {
-                string old = SailwindCoop.Runtime.StartupText.Describe("0.39", "TypeLoadException: Could not load type\nstack");
-                Assert(old.Contains("needs Sailwind 0.41.1") && old.Contains("this game is 0.39") &&
-                    old.Contains("Update the game") && !old.Contains("TypeLoad"), old);
-                string olderMinor = SailwindCoop.Runtime.StartupText.Describe("0.41", "fault");
-                Assert(olderMinor.Contains("needs Sailwind 0.41.1") && olderMinor.Contains("Update the game"), olderMinor);
-                string newer = SailwindCoop.Runtime.StartupText.Describe("1.0", "TypeLoadException: Could not load type\nstack");
-                Assert(newer.Contains("built for Sailwind 0.41.1") && newer.Contains("this game is 1.0") &&
-                    newer.Contains("Update Sailwind Co-op") && !newer.Contains("Update the game") && !newer.Contains("TypeLoad"), newer);
-                string newerPatch = SailwindCoop.Runtime.StartupText.Describe("0.41.10", "fault");
-                Assert(newerPatch.Contains("built for Sailwind 0.41.1") && newerPatch.Contains("Update Sailwind Co-op"), newerPatch);
-                string newerSuffix = SailwindCoop.Runtime.StartupText.Describe("1.0b", "fault");
-                Assert(newerSuffix.Contains("built for Sailwind 0.41.1") && newerSuffix.Contains("Update Sailwind Co-op"), newerSuffix);
-                string same = SailwindCoop.Runtime.StartupText.Describe("0.41.1", "TypeLoadException: Could not load type\nstack");
-                Assert(same.Contains("(0.41.1)") && same.Contains("TypeLoadException: Could not load type") && !same.Contains("stack"), same);
-                string sameSuffix = SailwindCoop.Runtime.StartupText.Describe("0.41.1b", "fault\nstack");
-                Assert(sameSuffix.Contains("(0.41.1b)") && sameSuffix.Contains("fault") && !sameSuffix.Contains("stack"), sameSuffix);
-                string unknown = SailwindCoop.Runtime.StartupText.Describe(null, null);
-                Assert(unknown.Contains("this game is unknown") && unknown.Contains("Check that your game and mod versions match"), unknown);
-                string unparseable = SailwindCoop.Runtime.StartupText.Describe("dev", null);
-                Assert(unparseable.Contains("this game is dev") && unparseable.Contains("Check that your game and mod versions match"), unparseable);
-                string newerRev = SailwindCoop.Runtime.StartupText.Describe("0.41.1.1", "fault");
-                Assert(newerRev.Contains("built for Sailwind 0.41.1") && newerRev.Contains("Update Sailwind Co-op"), newerRev);
-                string sameRev = SailwindCoop.Runtime.StartupText.Describe("0.41.1.0", "fault\nstack");
-                Assert(sameRev.Contains("(0.41.1.0)") && sameRev.Contains("fault") && !sameRev.Contains("stack"), sameRev);
-                Assert(SailwindCoop.Runtime.StartupText.Describe("v1.0", "fault").Contains("Update Sailwind Co-op"), "prefixed newer");
-                Assert(SailwindCoop.Runtime.StartupText.Describe("v0.39", "fault").Contains("Update the game"), "prefixed older");
-                string patchAfterOneZero = SailwindCoop.Runtime.StartupText.DescribeFor("1.0", "1.0.1", "fault");
-                Assert(patchAfterOneZero.Contains("built for Sailwind 1.0") && patchAfterOneZero.Contains("Update Sailwind Co-op") &&
-                    !patchAfterOneZero.Contains("Update the game"), patchAfterOneZero);
-                string shortOneZero = SailwindCoop.Runtime.StartupText.DescribeFor("1.0.0", "1.0", "fault\nstack");
-                Assert(shortOneZero.Contains("(1.0)") && shortOneZero.Contains("fault") && !shortOneZero.Contains("Update the game"), shortOneZero);
+            Test("stable Sailwind 1.0.3 startup notice describes the native fault or version mismatch", () => {
+                const string fault = "TypeLoadException: source reason\nstack";
+                foreach (string game in new[] { "1.0.3", "1.0.3f1", "1.0.3.0", "v1.0.3" })
+                {
+                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
+                    Assert(message.Contains("(" + game + ")") && message.Contains("source reason") &&
+                        !message.Contains("stack") && !message.Contains("Update"), game + " must keep the actual startup fault");
+                }
+                foreach (string game in new[] { "1.0.4", "1.1", "v1.1", "1.0.3.1" })
+                {
+                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
+                    Assert(message.Contains("built for Sailwind 1.0.3") && message.Contains(game) &&
+                        message.Contains("Update Sailwind Co-op") && !message.Contains("source reason"), message);
+                }
+                foreach (string game in new[] { "0.39", "1.0.2" })
+                {
+                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
+                    Assert(message.Contains("needs Sailwind 1.0.3") && message.Contains(game) &&
+                        message.Contains("Update the game") && !message.Contains("source reason"), message);
+                }
+                foreach (string game in new[] { null, "dev" })
+                {
+                    string message = SailwindCoop.Runtime.StartupText.Describe(game, fault);
+                    Assert(message.Contains("this game is " + (game ?? "unknown")) &&
+                        message.Contains("Check that your game and mod versions match"), message);
+                }
             });
             Test("the step signal fits beside the hand bits, and steps follow the distance walked", () => {
                 for (int ground = 0; ground <= 5; ground++)
@@ -1414,6 +1408,10 @@ internal static class Program
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
+            Test("Sailwind 1.0.3 native settings swap keeps accessible pause controls on failure", VerifyNativeSettingsPageToggle);
+            Test("Sailwind 1.0.3 shipyard reset is limited to the edited host anchor", VerifyStableAnchorShipyard);
+            Test("Sailwind 1.0.3 unrelated anchors skip the stock shipyard log and keep physics", VerifyAnchorShipyardBranch);
+            Test("Sailwind 1.0.3 Classic guest visual throw does not claim the host's mooring", VerifyStableGuestMooring);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails
                 {
@@ -1841,11 +1839,12 @@ internal static class Program
             { "Recovery", new[] { "RecoverPlayer(RecoveryReason)", "DoRecoverPlayer(RecoveryReason)", "RecoverBoat(RecoveryPort)" } },
             { "DayLog", new[] { "LogRecovery(Int32)" } },
             { "PurchasableBoat", new[] { "PurchaseBoat()" } },
-            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "EnableSettingsMenu()", "DisableSettingsMenu()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LoadGame(Int32)", "LateUpdate()" } },
+            { "StartMenu", new[] { "MoveMenuToPlayer()", "EnableStartMenu()", "DisableStartMenu()", "GameToSettings()", "SettingsToGame()", "DisableRecoveryMenu()", "EnableQuitConfirmMenu()", "ButtonClick(StartMenuButtonType)", "LoadGame(Int32)", "LateUpdate()" } },
             { "IslandMarket", new[] { "PurchaseGood(Int32)", "SellGood(Int32)" } },
             { "PortDude", new[] { "OnTriggerEnter(Collider)" } },
         };
         VerifyAssemblyMembers(gamePath, "Assembly-CSharp", gameFields, gameMethods);
+        VerifyNativeSettingsMenuMetadata(gamePath, expectedInstant: true);
 
         var crestFields = new Dictionary<string, string[]>
         {

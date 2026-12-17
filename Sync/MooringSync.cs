@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using HarmonyLib;
 using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -591,7 +592,8 @@ namespace SailwindCoop.Sync
             MooringCarryPatches.Apply(harmony);
             var hooks = new SailwindCoop.Runtime.PatchHookCatalog();
             Install(harmony, hooks, "Unmoor", Type.EmptyTypes, nameof(PreState), nameof(PostUnmoor));
-            Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreState), nameof(PostMoorTo));
+            Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) },
+                Sailwind103Abi.Verified ? nameof(PreMoorTo) : nameof(PreState), nameof(PostMoorTo));
             Install(harmony, hooks, "ChangeRopeLength", new[] { typeof(float) }, nameof(PreState), nameof(PostChangeLength));
             Install(harmony, hooks, "ThrowRopeTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreThrow), null);
             SailwindCoop.Runtime.PatchHealth.Report("Mooring", hooks);
@@ -616,6 +618,14 @@ namespace SailwindCoop.Sync
             }, Report);
             __state = state;
         }
+        private static bool PreMoorTo(PickupableBoatMooringRope __instance, GPButtonDockMooring __0, out RopeBefore __state)
+        {
+            __state = default;
+            if (MooringCarryPatches.SuppressGuestDirectCommit(__instance, __0)) return false;
+            PreState(__instance, out __state);
+            return true;
+        }
+
         private static void PreThrow(PickupableBoatMooringRope __instance)
             => SailwindCoop.Runtime.PatchGuard.Run(() => MarkDrop(__instance), Report);
         private static void PostUnmoor(PickupableBoatMooringRope __instance, RopeBefore __state)

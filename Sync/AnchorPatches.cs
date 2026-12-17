@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using HarmonyLib;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
+using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
@@ -55,8 +58,100 @@ namespace SailwindCoop.Sync
                 postfix: new HarmonyMethod(typeof(AnchorPatches), nameof(PostDrop))); patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Anchor), "ExtraFixedUpdate"),
                 prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PrePhysics))); patched++; }, Report);
-            PatchHealth.Report("Anchor", patched, 3, patched + "/3");
+            int expected = 3;
+            if (Sailwind103Abi.Verified)
+            {
+                expected += 2;
+                PatchGuard.Run(() =>
+                {
+                    var reset = AccessTools.DeclaredMethod(typeof(Anchor), "ResetAnchor", Type.EmptyTypes);
+                    if (reset == null || !reset.IsPrivate || reset.IsStatic || reset.IsGenericMethod ||
+                        reset.ReturnType != typeof(void))
+                        throw new MissingMethodException("Anchor", "ResetAnchor()");
+                    harmony.Patch(reset, prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
+                    patched++;
+
+                    // Keep the private prefix as a fallback if another patch has changed the
+                    // native branch. Only the exact branch skips the now-spurious vanilla log.
+                    var physics = AccessTools.DeclaredMethod(typeof(Anchor), "ExtraFixedUpdate", Type.EmptyTypes);
+                    harmony.Patch(physics, transpiler: new HarmonyMethod(typeof(AnchorPatches), nameof(GuardShipyardResetBranch)));
+                    if (_shipyardLogGuarded) patched++;
+                }, Report);
+            }
+            PatchHealth.Report("Anchor", patched, expected, patched + "/" + expected);
         }
+
+        private static bool _shipyardLogGuarded;
+        private static bool _reportedShipyardBranch;
+        private static bool _reportedUnresolvedShipyardReset;
+
+        private static IEnumerable<CodeInstruction> GuardShipyardResetBranch(IEnumerable<CodeInstruction> instructions)
+        {
+            var original = new List<CodeInstruction>(instructions);
+            try
+            {
+                var guarded = AnchorShipyardBranch.AddGate(original,
+                    AccessTools.DeclaredField(typeof(GameState), nameof(GameState.currentShipyard)),
+                    AccessTools.DeclaredMethod(typeof(Debug), nameof(Debug.Log), new[] { typeof(object) }),
+                    AccessTools.DeclaredMethod(typeof(Anchor), "ResetAnchor", Type.EmptyTypes),
+                    AccessTools.DeclaredMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
+                _shipyardLogGuarded = true;
+                return guarded;
+            }
+            catch (Exception error)
+            {
+                _shipyardLogGuarded = false;
+                if (!_reportedShipyardBranch)
+                {
+                    _reportedShipyardBranch = true;
+                    PatchGuard.Fail(Report, error);
+                }
+                return original;
+            }
+        }
+
+        private static bool PreShipyardReset(Anchor __instance)
+        {
+            var coop = CoopBehaviour.Instance;
+            var yard = GameState.currentShipyard;
+            bool sharedWorld = coop != null && (coop.PlayingCoop || coop.PendingJoinLeavesHostCopy);
+            bool host = coop?.Net?.Role == Role.Host && coop.PlayingCoop;
+            if (!sharedWorld || yard == null || !host)
+                return AnchorShipyardPolicy.AllowsReset(sharedWorld, yard != null, host, false, false);
+
+            try
+            {
+                // In 1.0.3 ExtraFixedUpdate invokes the private reset for every local anchor
+                // while a shipyard is open. Only that yard's authoritative hull may reset.
+                var joint = __instance != null ? __instance.GetComponent<ConfigurableJoint>() : null;
+                var anchorBody = joint != null ? joint.connectedBody : null;
+                var edited = yard.GetCurrentBoat();
+                var editedBody = edited != null ? edited.GetComponent<Rigidbody>() : null;
+                if (anchorBody == null || editedBody == null)
+                {
+                    ReportUnresolvedShipyardReset("the anchor or edited hull could not be resolved");
+                    return false;
+                }
+                bool sameBody = anchorBody == editedBody;
+                bool heldOrAttached = sameBody && (__instance.held != null ||
+                    AnchorSync.Instance?.IsCarried(__instance) == true || HooksHangMoreCompat.IsAttached(__instance));
+                return AnchorShipyardPolicy.AllowsReset(sharedWorld, true, host, sameBody, heldOrAttached);
+            }
+            catch (Exception error)
+            {
+                ReportUnresolvedShipyardReset(error.Message);
+                return false;
+            }
+        }
+
+        private static void ReportUnresolvedShipyardReset(string reason)
+        {
+            if (_reportedUnresolvedShipyardReset) return;
+            _reportedUnresolvedShipyardReset = true;
+            try { Plugin.Logger?.LogWarning("[AnchorPatches] Kept the shared anchor in place: " + reason + "."); }
+            catch { }
+        }
+
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[AnchorPatches] " + error.Message);
         private static void PostPickup(PickupableItem item)
             => PatchGuard.Run(() => { if (item is Anchor anchor) AnchorSync.Instance?.NotifyPickup(anchor); }, Report);

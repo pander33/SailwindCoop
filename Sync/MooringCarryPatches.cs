@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using SailwindCoop.Runtime;
 using UnityEngine;
@@ -11,6 +12,8 @@ namespace SailwindCoop.Sync
     {
         private static MethodInfo _returnRope;
         private static FieldInfo _justUnmoored;
+        private static readonly ConditionalWeakTable<PickupableBoatMooringRope, NativeGuestMooringThrow> GuestThrows =
+            new ConditionalWeakTable<PickupableBoatMooringRope, NativeGuestMooringThrow>();
 
         internal static void Apply(Harmony harmony)
         {
@@ -30,6 +33,10 @@ namespace SailwindCoop.Sync
                     harmony.Patch(m, prefix: Callback(nameof(PreRopeDrop)));
                 });
             }
+            if (Sailwind103Abi.Verified)
+                hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeSequence",
+                    new[] { typeof(Vector3), typeof(GPButtonDockMooring) },
+                    m => harmony.Patch(m, postfix: Callback(nameof(PostNativeThrowSequence))));
             PatchHealth.Report("Mooring carry", hooks);
         }
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(MooringCarryPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
@@ -47,6 +54,33 @@ namespace SailwindCoop.Sync
             => PatchGuard.Run(() => { if (__state != null && __state.held == null) MooringSync.Instance?.NotifyCarry(__state, false); }, Report);
         private static void PostThrow(PickupableBoatMooringRope __instance, GPButtonDockMooring mooring)
             => PatchGuard.Run(() => MooringSync.Instance?.NotifyThrow(__instance, mooring), Report);
+        private static void PostNativeThrowSequence(PickupableBoatMooringRope __instance,
+            GPButtonDockMooring __1, ref IEnumerator __result)
+        {
+            if (__result == null || __instance == null || __1 == null || InteractionContext.Suppressed) return;
+            try
+            {
+                if (MooringSync.Instance?.SuppressCarryTrigger(__instance) != true) return;
+                var visual = new NativeGuestMooringThrow(__result, __instance, __1);
+                GuestThrows.Remove(__instance);
+                GuestThrows.Add(__instance, visual);
+                __result = visual;
+            }
+            catch (Exception error) { Report(error); }
+        }
+
+        internal static bool SuppressGuestDirectCommit(PickupableBoatMooringRope rope, GPButtonDockMooring dock)
+        {
+            var visual = NativeGuestMooringThrow.AtCommit(rope, dock);
+            if (visual == null) return false;
+            if (GuestThrows.TryGetValue(rope, out var latest) && ReferenceEquals(latest, visual))
+            {
+                GuestThrows.Remove(rope);
+                MooringPatches.ForgetPickup(rope);
+            }
+            return true;
+        }
+
         private static bool PreRopeDrop(PickupableBoatMooringRope __instance)
         {
             return PatchGuard.Prefix(() =>

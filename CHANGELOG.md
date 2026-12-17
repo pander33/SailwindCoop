@@ -2,6 +2,13 @@
 
 All notable user-facing changes are documented in this file.
 
+## [Unreleased]
+
+Sailwind 1.0.3 compatibility patch for the stable LAN/Steam edition. Wire protocol **132** is unchanged.
+
+- The pause menu opens native Settings and Recovery with the new game signatures and restores the pause controls if a settings page fails.
+- A multiplayer shipyard only resets the anchor of the edited boat on the host. A guest throw shows the rope animation without reapplying the host's mooring.
+
 ## [0.13.0] - 2026-12-06
 
 Everyone must update to wire protocol **132**. Supports Sailwind 0.41.1 and 1.0 (verified on Sailwind 1.0 beta).
