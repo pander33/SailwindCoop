@@ -15,7 +15,7 @@ namespace SailwindCoop.Net
         internal ScopedPoseStamp(ScopedLease lease)
             : this(lease.Boat, lease.Generation, lease.Epoch, lease.Transfer) { }
 
-        private ScopedPoseStamp(ushort boat, uint generation, uint epoch, uint transfer)
+        internal ScopedPoseStamp(ushort boat, uint generation, uint epoch, uint transfer)
         {
             Boat = boat; Generation = generation; Epoch = epoch; Transfer = transfer;
         }

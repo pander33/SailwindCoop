@@ -54,14 +54,15 @@ internal static partial class Program
             ctx.ApplyBubbleAssign(1, epoch, 7, 7, new ushort[] { 19 }, Array.Empty<ushort>(), true);
             ctx.ConfigureScopedLeases(true, pending);
         }
+        var local = new LocalScopedVesselLease(lease.Vessel, lease.Boat, lease.Generation, lease.Bubble, lease.Epoch, lease.Transfer);
         Assign(3, new ushort[] { 19 });
         Assign(3, Array.Empty<ushort>()); // Grant arrived but Unity has not consumed it yet.
         Assert(!ctx.SimulatesBoat(19) && ctx.DrivesRemoteBoat(19), "empty roster can't release staged hull");
-        ctx.RecordActivatedScopedLease(lease);
+        ctx.RecordActivatedScopedLease(local);
         Assign(3, Array.Empty<ushort>());
         Assert(ctx.SimulatesBoat(19) && !ctx.DrivesRemoteBoat(19), "only consumed exact Grant opens physics");
         Assign(4, Array.Empty<ushort>());
-        ctx.RecordActivatedScopedLease(lease);
+        ctx.RecordActivatedScopedLease(local);
         Assert(!ctx.SimulatesBoat(19), "same holder and hull, stale epoch cannot reopen physics");
     }
 
@@ -224,9 +225,9 @@ internal static partial class Program
         Assert(host.CanPublishScopedVessel(s, ship.BoatIndex) &&
             ScopedSent(wire, 50, ScopedAuthorityOp.LeaseGranted).Length == 2, "fresh lease grant, repeat sends current decision");
 
-        BubbleCheckpointMsg Sample(int x) => new BubbleCheckpointMsg
+        BubbleCheckpointMsg Sample(ScopedLease scope, int x) => new BubbleCheckpointMsg
         {
-            BubbleId = lease.Bubble, BubbleEpoch = lease.Epoch, Tick = 10000 + x,
+            BubbleId = scope.Bubble, BubbleEpoch = scope.Epoch, Tick = 10000 + x,
             Vessels = new[] { new VesselCheckpointDto
             {
                 VesselId = ship.VesselId, BoatIndex = ship.BoatIndex, Generation = ship.Generation,
@@ -234,16 +235,29 @@ internal static partial class Program
             } }
         };
         var current = new[] { new ScopedPoseStamp(lease) };
-        ScopedSend(host, 50, Sample(21));
+        ScopedSend(host, 50, Sample(lease, 21));
         Assert(ship.RealPos.x != 21, "legacy pose has no negotiated transfer proof");
-        ScopedSend(host, 50, Sample(22), stamps: current);
+        ScopedSend(host, 50, Sample(lease, 22), stamps: current);
         Assert(ship.RealPos.x == 22, "stamped current checkpoint reaches the canonical pose path");
 
-        var joined = host.Clusterer.CurrentBubbles[lease.Bubble];
-        joined.BubbleEpoch++; // same live holder/hull, a new authoritative topology epoch
+        var follower = ScopedBegin(host, cfg, wire, 51, ship.RealPos, ship);
+        ScopedSceneReady(host, follower); // Adds a visible member without replacing the elected holder.
         Assert(!host.CanPublishScopedVessel(s, ship.BoatIndex), "changed route epoch invalidates even the same holder");
-        ScopedSend(host, 50, Sample(23), stamps: current);
-        Assert(ship.RealPos.x == 22, "delayed old pose cannot advance a new topology lease");
+        ScopedSend(host, 50, Sample(lease, 23), stamps: current);
+        Assert(ship.RealPos.x == 22, "delayed pose cannot write while the vessel is preparing");
+
+        host.OnPeerDisconnected(51, "follower cancelled");
+        host.Tick(150);
+        var reoffer = ScopedSent(wire, 50, ScopedAuthorityOp.LeasePrepare).Last();
+        Assert(ScopedAuthorityWire.TryLease(reoffer, out var fresh) && fresh.Holder.Equals(lease.Holder) &&
+            fresh.Vessel == lease.Vessel && fresh.Generation == lease.Generation && fresh.Epoch != lease.Epoch &&
+            fresh.Transfer != lease.Transfer, "same holder and vessel can only reopen with a different lease");
+        ScopedSend(host, 50, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, fresh));
+        Assert(host.CanPublishScopedVessel(s, ship.BoatIndex), "fresh exact transfer grants after the roster cycles");
+        ScopedSend(host, 50, Sample(fresh, 24), stamps: current);
+        Assert(ship.RealPos.x == 22, "stale transfer stays invalid even with current body epoch and larger tick");
+        ScopedSend(host, 50, Sample(fresh, 25), stamps: new[] { new ScopedPoseStamp(fresh) });
+        Assert(ship.RealPos.x == 25, "only new transfer owns the same vessel");
     }
 
     private static void TestScopedSlowCut(string root)
@@ -257,7 +271,11 @@ internal static partial class Program
             uint sid = (uint)(60 + attempt);
             var key = ScopedBegin(host, cfg, wire, sid, new Vector3(25 + 5000 * attempt, 0, 25));
             if (attempt == 1) ScopedSceneReady(host, key);
-            Assert(host.Economy.SyncPlayerReputation(producer.PlayerId, new[] { 3 + attempt, 1, 0, 0 },
+            Assert(host.Sessions.TryGetBySessionId(sid, out var joining), "scope has a joined actor");
+            // Mutate both an unrelated profile and the exact joining profile
+            // across attempts: neither is silently treated as a covered delta.
+            Guid changed = attempt == 1 ? joining.PlayerId : producer.PlayerId;
+            Assert(host.Economy.SyncPlayerReputation(changed, new[] { 3 + attempt, 1, 0, 0 },
                 10000 + attempt * 10000), "durable write while scene/catch-up is pending");
             if (attempt == 1)
                 ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));

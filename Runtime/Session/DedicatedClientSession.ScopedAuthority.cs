@@ -57,7 +57,7 @@ namespace SailwindCoop.Runtime
                     var v = checkpoint.Vessels[i];
                     if (!_authority.TryGetActiveScopedLease(v.BoatIndex, out var lease) ||
                         v.VesselId != lease.Vessel || v.Generation != lease.Generation) return true;
-                    stamps[i] = new ScopedPoseStamp(lease);
+                    stamps[i] = new ScopedPoseStamp(lease.Boat, lease.Generation, lease.Epoch, lease.Transfer);
                 }
                 checkpoint.ScopedStamps = stamps;
             }
@@ -66,7 +66,7 @@ namespace SailwindCoop.Runtime
                 ushort boat = msg is BoatStateMsg p ? p.BoatIndex : ((FarBoatStateMsg)msg).BoatIndex;
                 if (!_authority.TryGetActiveScopedLease(boat, out var lease) ||
                     BoatGenerationBook.Session.Get(boat) != lease.Generation) return true;
-                stamps = new[] { new ScopedPoseStamp(lease) };
+                stamps = new[] { new ScopedPoseStamp(lease.Boat, lease.Generation, lease.Epoch, lease.Transfer) };
             }
 
             var writer = Protocol.WriteShared(msg);

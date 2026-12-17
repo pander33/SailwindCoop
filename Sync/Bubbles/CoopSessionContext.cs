@@ -1,15 +1,26 @@
 using System;
 using System.Collections.Generic;
-using SailwindCoop.Net;
 
 namespace SailwindCoop.Sync
 {
+    internal readonly struct LocalScopedVesselLease
+    {
+        internal readonly Guid Vessel;
+        internal readonly ushort Boat;
+        internal readonly uint Generation, Bubble, Epoch, Transfer;
+
+        internal LocalScopedVesselLease(Guid vessel, ushort boat, uint generation, uint bubble, uint epoch, uint transfer)
+        {
+            Vessel = vessel; Boat = boat; Generation = generation; Bubble = bubble; Epoch = epoch; Transfer = transfer;
+        }
+    }
+
     public sealed class CoopSessionContext : IAuthorityContext
     {
         private readonly Func<bool> _legacyIsHost;
         private readonly HashSet<ushort> _simulatedBoats = new HashSet<ushort>();
         private readonly HashSet<ushort> _slavedBoats = new HashSet<ushort>();
-        private readonly Dictionary<ushort, ScopedLease> _activeScopedLeases = new Dictionary<ushort, ScopedLease>();
+        private readonly Dictionary<ushort, LocalScopedVesselLease> _activeScopedLeases = new Dictionary<ushort, LocalScopedVesselLease>();
         private bool _requiresScopedLeases;
         private readonly Dictionary<ushort, uint> _simulatedSinceEpoch = new Dictionary<ushort, uint>();
 
@@ -73,7 +84,7 @@ namespace SailwindCoop.Sync
                 foreach (ushort boat in revoked) _activeScopedLeases.Remove(boat);
         }
 
-        internal bool TryGetActiveScopedLease(ushort boat, out ScopedLease lease) =>
+        internal bool TryGetActiveScopedLease(ushort boat, out LocalScopedVesselLease lease) =>
             _activeScopedLeases.TryGetValue(boat, out lease) &&
             IsBubbleLeader && _simulatedBoats.Contains(boat) &&
             lease.Bubble == _activeBubbleId && lease.Epoch == _activeBubbleEpoch;
@@ -81,7 +92,7 @@ namespace SailwindCoop.Sync
         internal bool IsScopedLeasePending(ushort boat) => _requiresScopedLeases &&
             _simulatedBoats.Contains(boat) && !TryGetActiveScopedLease(boat, out _);
 
-        internal void RecordActivatedScopedLease(ScopedLease lease)
+        internal void RecordActivatedScopedLease(LocalScopedVesselLease lease)
         {
             if (_requiresScopedLeases && IsBubbleLeader && _simulatedBoats.Contains(lease.Boat) &&
                 lease.Bubble == _activeBubbleId && lease.Epoch == _activeBubbleEpoch)

@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
             public float WaitElapsed, RetryAt;
             public bool Reported, CommitSent;
             public Transform ReconciledBoat;
+            public Rigidbody StagedScopedBody;
             public ScopedLease? ScopedOffer;
             public bool ScopedGrant;
             public float ScopedGrantedAt;
@@ -186,6 +187,7 @@ namespace SailwindCoop.Sync
 
             for (int i = _pendingTakeovers.Count - 1; i >= 0; i--)
             {
+                if (i >= _pendingTakeovers.Count) break; // A lost projection can tear down the session.
                 PendingTakeover item = _pendingTakeovers[i];
                 ushort boatIndex = item.Snapshot.BoatIndex;
                 if (item.BubbleId != _authority.ActiveBubbleId ||
@@ -257,10 +259,12 @@ namespace SailwindCoop.Sync
             if (item.ScopedOffer.HasValue)
             {
                 var offer = item.ScopedOffer.Value;
-                if (_bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var current) ||
+                Rigidbody body = BoatSync.FindBody(boat);
+                if (body == null || _bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var current) ||
                     current.VesselId != offer.Vessel || current.Generation != offer.Generation ||
-                    !ApplyTakeover(item.Snapshot, boat, staged: true))
+                    !ApplyTakeover(item.Snapshot, boat, staged: true) || BoatSync.FindBody(boat) != body || !body.isKinematic)
                     return;
+                item.StagedScopedBody = body;
                 item.CommitSent = true;
                 item.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer), DeliveryMethod.ReliableOrdered);
                 return;
@@ -330,13 +334,14 @@ namespace SailwindCoop.Sync
                 BoatGenerationBook.Session.Compare(offer.Boat, offer.Generation) == GenerationOrder.Current &&
                 _bubbles != null && _bubbles.TryGetKnownVesselState(offer.Boat, out var manifest) &&
                 manifest.VesselId == offer.Vessel && manifest.Generation == offer.Generation &&
-                BoatSync.FindBody(boat) is Rigidbody body && body.isKinematic &&
+                item.StagedScopedBody != null && BoatSync.FindBody(boat) == item.StagedScopedBody &&
                 !ShipyardSync.Suspended(offer.Boat) && !BoatSync.WaitingForCargo(boat))
             {
                 var snap = item.Snapshot;
-                if (_boats.PromoteToDynamicLeader(offer.Boat, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
+                if (_boats.TryPromoteScopedHandover(offer.Boat, boat, item.StagedScopedBody, snap))
                 {
-                    _authority.RecordActivatedScopedLease(offer);
+                    _authority.RecordActivatedScopedLease(new LocalScopedVesselLease(offer.Vessel, offer.Boat,
+                        offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer));
                     FinishDeckTakeover(pendingIndex, snap);
                     return;
                 }

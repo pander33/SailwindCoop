@@ -49,7 +49,8 @@ namespace SailwindCoop.Runtime
         internal bool Pending { get; private set; }
         internal DedicatedJoinPhase Phase { get; private set; }
         internal bool HasScene => Pending &&
-            (Phase == DedicatedJoinPhase.CatchingUp || Phase == DedicatedJoinPhase.ApplyingCatchUp);
+            (Phase == DedicatedJoinPhase.CatchingUp || Phase == DedicatedJoinPhase.ApplyingCatchUp ||
+             Phase == DedicatedJoinPhase.AwaitingLiveGrant);
         internal bool IsApplyingCatchUp => Pending && Phase == DedicatedJoinPhase.ApplyingCatchUp;
 
         internal DedicatedJoinAttempt(Func<double> now) => _now = now ?? throw new ArgumentNullException(nameof(now));

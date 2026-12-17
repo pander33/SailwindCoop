@@ -1144,7 +1144,7 @@ namespace SailwindCoop.Sync
         {
             if (snap == null || !FreezeForHandover(boatIndex, out _, out _, out _, out _) ||
                 !_clientBoats.TryGetValue(boatIndex, out var cb) || !cb.OwnsBody || cb.Rb == null ||
-                !cb.Rb.isKinematic)
+                cb.Boat == null || FindBody(cb.Boat) != cb.Rb || !cb.Rb.isKinematic)
                 return false;
 
             var hull = cb.Boat;
@@ -1174,6 +1174,22 @@ namespace SailwindCoop.Sync
             }
             Physics.SyncTransforms();
             return cb.Rb.isKinematic;
+        }
+
+        internal bool TryPromoteScopedHandover(ushort boatIndex, Transform hull, Rigidbody stagedBody,
+            VesselHandoverSnapshotMsg snap)
+        {
+            if (snap == null || hull == null || stagedBody == null || hull != GetBoatByIndex(boatIndex) ||
+                !_clientBoats.TryGetValue(boatIndex, out var cb) || cb.Boat != hull || !cb.OwnsBody ||
+                cb.Rb != stagedBody || FindBody(hull) != stagedBody || !stagedBody.isKinematic)
+                return false;
+
+            if (!PromoteToDynamicLeader(boatIndex, snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel))
+                return false;
+            if (stagedBody != null && FindBody(hull) == stagedBody && !stagedBody.isKinematic) return true;
+            // Do not publish from a replacement body or a promotion that left it kinematic.
+            FreezeForHandover(boatIndex, out _, out _, out _, out _);
+            return false;
         }
 
         internal static bool NeedsCargoHold(bool cached, bool settled, bool kinematic)

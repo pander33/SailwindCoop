@@ -303,7 +303,10 @@ namespace SailwindCoop.Sync
                     ushort slaveIdx = msg.SlavedBoatIndices[i];
                     nextSlaved.Add(slaveIdx);
                     if (!_slavedBoats.Contains(slaveIdx))
+                    {
+                        if (ScopedAuthorityEnabled) _boats?.FreezeForHandover(slaveIdx, out _, out _, out _, out _);
                         _boats?.ResetRemotePoseReadiness(slaveIdx);
+                    }
                     _pendingHandoverReleaseAt.Remove(slaveIdx);
                     _pendingColdWakeupDeadlines.Remove(slaveIdx);
                     _freshColdWakeupBoats.Remove(slaveIdx);
@@ -314,7 +317,7 @@ namespace SailwindCoop.Sync
                 if (!nextSimulated.Contains(prevSlave) && !nextSlaved.Contains(prevSlave))
                 {
                     _pendingHandoverReleaseAt.Remove(prevSlave);
-                    _boats?.DisengageSlave(prevSlave);
+                    if (!ScopedAuthorityEnabled) _boats?.DisengageSlave(prevSlave);
                 }
             }
             if (prevSimulated != null)
@@ -326,7 +329,8 @@ namespace SailwindCoop.Sync
                     {
                         _pendingHandoverReleaseAt.Remove(prevSim);
                         _pendingColdWakeupDeadlines.Remove(prevSim);
-                        _boats?.DisengageSlave(prevSim);
+                        if (ScopedAuthorityEnabled) _boats?.FreezeForHandover(prevSim, out _, out _, out _, out _);
+                        else _boats?.DisengageSlave(prevSim);
                     }
                 }
             }

@@ -10,6 +10,7 @@ internal static partial class Program
         Test("D4a pre-scene deadline closes the attempt, preserving automatic and explicit retry", VerifyDedicatedPreSceneTimeout);
         Test("D4a scene-created disconnect before the final barrier cannot reset the retry budget", VerifyDedicatedPreBarrierDrop);
         Test("D4a attempt fencing drops stale callbacks and reports one outcome through the native and transport entry points", VerifyDedicatedAttemptFencing);
+        Test("D4c scoped post-projection grant is timed, exact and the sole route to native publication", VerifyDedicatedScopedLiveGrant);
     }
 
     private static void VerifyDedicatedPreSceneTimeout()
@@ -94,6 +95,48 @@ internal static partial class Program
             "only the completed catch-up may report success");
         retry.Arm(target, 2, 1, clock);
         Assert(retry.Active && retry.Attempt == 0, "a future post-ready loss can start a new budget");
+    }
+
+    private static void VerifyDedicatedScopedLiveGrant()
+    {
+        double clock = 0;
+        var join = new DedicatedJoinAttempt(() => clock);
+        long old = join.Begin();
+        Assert(join.TryRequestScene() && join.SceneLoaded(old) && join.TryApplyCatchUp(old, null, null) &&
+            join.RequestLiveGrant(old) && join.HasScene && !join.IsApplyingCatchUp &&
+            !join.End(old, DedicatedJoinOutcome.Ready, "").HasValue,
+            "projection cannot finish or enable writes before negotiated server grant");
+        clock = 30;
+        Assert(join.DeadlineFailure() != null &&
+            join.End(old, DedicatedJoinOutcome.TimedOut, join.DeadlineFailure()).HasValue,
+            "missing server grant must finish the current attempt");
+        long next = join.Begin();
+        Assert(join.TryRequestScene() && join.SceneLoaded(next) && join.TryApplyCatchUp(next, null, null) &&
+            join.RequestLiveGrant(next) && !join.AcceptLiveGrant(old) && join.AcceptLiveGrant(next) &&
+            join.End(next, DedicatedJoinOutcome.Ready, "").HasValue && !join.AcceptLiveGrant(next),
+            "old grant is ignored; the current grant yields one success");
+
+        using var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        MethodDefinition Entry(string type, string method) => asm.MainModule.Types.Single(t => t.Name == type)
+            .Methods.Single(m => m.Name == method);
+        int Call(MethodDefinition m, string name) => m.Body.Instructions.ToList()
+            .FindIndex(i => i.Operand is MethodReference c && c.Name == name);
+        var apply = Entry("DedicatedClientSession", "TryApplyScopedJoin");
+        var finish = Entry("DedicatedClientSession", "FinishScopedGrant");
+        Assert(Call(apply, "ReplayScoped") >= 0 && Call(apply, "ReplayScoped") < Call(apply, "RequestLiveGrant") &&
+            Call(apply, "RequestLiveGrant") < Call(apply, "Send") && Call(apply, "ReportJoinResult") < 0,
+            "Unity packet entry point projects all current prefix handlers before typed Applied, without UI success");
+        Assert(Call(finish, "AcceptLiveGrant") >= 0 && Call(finish, "AcceptLiveGrant") < Call(finish, "ReplayScoped") &&
+            Call(finish, "ReplayScoped") < Call(finish, "ReportJoinResult"),
+            "current grant, tail, then terminal success");
+        Assert(Call(Entry("DedicatedClientSession", "Send"), "CanSendScopedMessage") >= 0 &&
+            Call(Entry("DedicatedClientSession", "SendMarketEnvelope"), "CanSendScopedMessage") >= 0 &&
+            Call(Entry("DedicatedClientSession", "Send"), "TrySendScopedPose") >= 0,
+            "ordinary, market and pose send paths pass the dedicated gate");
+        var engage = Entry("VesselHandoverClient", "TryActivateScopedLease");
+        Assert(Call(engage, "TryPromoteScopedHandover") >= 0 &&
+            Call(engage, "TryPromoteScopedHandover") < Call(engage, "RecordActivatedScopedLease"),
+            "native prepared body is checked before the local authority record");
     }
 
     private static void VerifyDedicatedAttemptFencing()
