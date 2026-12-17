@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
 using System.Security.Cryptography;
 using SailwindCoop.WorldServer;
@@ -64,17 +65,32 @@ internal static partial class Program
         cfg.DurableCommandWorld = false;
         AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
         cfg.DurableCommandWorld = null;
+        string restoredArchive = Path.Combine(tempRoot, "command-layout-official-backup");
         using (var reopened = new WorldServerHost(world, new NullTransport(), cfg))
         {
             Assert(reopened.Database.IsDurableCommandWorld && reopened.Database.LastOperationId == committed &&
                    reopened.Database.Players[actor].Currencies[0] == 90 && reopened.Database.Players[partner].Currencies[0] == 10,
                 "omitted flag must reopen persisted WST8 and replay without downgrading");
+            string backupError = null;
+            using (var backups = new SailwindCoop.Server.WorldBackupService(reopened, _ => { }, err => backupError = err))
+                backups.Request();
+            Assert(backupError == null, "official durable world backup failed: " + backupError);
+            string zip = Directory.GetFiles(Path.Combine(world, "backups"), "*.zip").Single();
+            using (var archive = ZipFile.OpenRead(zip))
+                Assert(archive.GetEntry("generations/requires-wst8") != null && archive.GetEntry("previous.manifest") == null,
+                    "archive must include the layout marker and only its single verified pointer");
+            ZipFile.ExtractToDirectory(zip, restoredArchive);
         }
+        using (var restored = new WorldServerHost(restoredArchive, new NullTransport(), cfg))
+            Assert(restored.Database.IsDurableCommandWorld && restored.Database.LastOperationId == committed &&
+                   restored.Database.Players[actor].Currencies[0] == 90 && restored.ReplayedWalRecords == 0,
+                "extracted official backup must reopen as WST8 with the exact archived cut");
 
         string oldDll = Environment.GetEnvironmentVariable("SAILWIND_V7_BASELINE_DLL");
         if (!string.IsNullOrWhiteSpace(oldDll))
         {
             AssertOldServerRefuses(oldDll, failedInit);
+            AssertOldServerRefuses(oldDll, restoredArchive);
             string[] pointers = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak" };
             for (int i = 0; i < pointers.Length; i++)
             {
@@ -84,7 +100,7 @@ internal static partial class Program
                     "new reader must find the only pointer through " + pointers[i]);
                 AssertOldServerRefuses(oldDll, sample);
             }
-            Console.WriteLine("Verified 7f4b868 standalone reader refuses a pre-publication fence and every WST8 pointer.");
+            Console.WriteLine("Verified 7f4b868 rejects the pre-publication fence, the actual backup ZIP restore and every WST8 pointer.");
         }
 
         // Even a well-formed legacy backup is not safe in an active durable layout: it would let the old reader boot.
@@ -96,6 +112,9 @@ internal static partial class Program
         legacyManifest.Generation = copiedGeneration;
         File.WriteAllText(Path.Combine(world, "previous.manifest.bak"), legacyManifest.ToJson());
         AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
+        Assert(!CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out _) &&
+               !CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out _),
+            "offline inspection and portable transfer must also refuse a mixed layout");
     }
 
     private static void AssertLayoutRefused(Action open)

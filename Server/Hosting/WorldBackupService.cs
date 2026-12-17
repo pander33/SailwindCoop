@@ -62,7 +62,8 @@ namespace SailwindCoop.Server
                 RequireRegular(pointer);
                 byte[] bytes = File.ReadAllBytes(pointer);
                 var manifest = GenerationManifest.FromJson(Encoding.UTF8.GetString(bytes));
-                if (manifest.Generation != generation || manifest.WorldId != _host.Database.WorldId)
+                if (manifest.Generation != generation || manifest.WorldId != _host.Database.WorldId ||
+                    manifest.SchemaVersion != _host.Database.SchemaVersion)
                     throw new InvalidDataException("Checkpoint changed during backup.");
                 string prefix = "generations/" + generation.ToString("D6", CultureInfo.InvariantCulture) + "/";
                 RequireRegular(Path.Combine(world, "generations"));
@@ -80,6 +81,12 @@ namespace SailwindCoop.Server
                 string pointerHash = Convert.ToHexString(SHA256.HashData(bytes));
                 inputs.Add(("current.manifest", new MemoryStream(bytes, false), pointerHash));
                 inputs.Add((prefix + "manifest.json", new MemoryStream(bytes, false), pointerHash));
+                if (_host.Database.IsDurableCommandWorld)
+                {
+                    byte[] marker = CheckpointWriter.ReadVerifiedDurableCommandMarker(world);
+                    inputs.Add((CheckpointWriter.DurableCommandArchiveMarker, new MemoryStream(marker, false),
+                        Convert.ToHexString(SHA256.HashData(marker))));
+                }
                 Capture("template.save", manifest.TemplateSha256);
                 Capture(prefix + "world-state.bin", manifest.WorldStateSha256);
                 Capture(prefix + "profiles.bin", manifest.ProfilesSha256);

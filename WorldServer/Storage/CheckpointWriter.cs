@@ -92,12 +92,27 @@ namespace SailwindCoop.WorldServer
         }
 
         internal const string PendingReplacementMarker = ".embedded-replacement.pending";
-        private const string DurableCommandMarker = "requires-wst8";
+        internal const string DurableCommandArchiveMarker = "generations/requires-wst8";
+        private static readonly byte[] DurableCommandMarkerBytes = Encoding.UTF8.GetBytes("WST8\n");
         internal Action AfterDurableLayoutFenceForTest { get; set; }
         internal bool HasDurableCommandLayout => HasDurableCommandLayoutIn(_worldDir);
 
         internal static bool HasDurableCommandLayoutIn(string worldDir)
-            => File.Exists(Path.Combine(worldDir, "generations", DurableCommandMarker));
+            => File.Exists(Path.Combine(worldDir, DurableCommandArchiveMarker));
+
+        internal static byte[] ReadVerifiedDurableCommandMarker(string worldDir)
+        {
+            string path = Path.Combine(worldDir, DurableCommandArchiveMarker);
+            if (!File.Exists(path) || (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("Durable command layout marker is missing or not a regular file.");
+            byte[] marker = ReadAllBytesShared(path, DurableCommandMarkerBytes.Length);
+            if (marker.Length != DurableCommandMarkerBytes.Length)
+                throw new InvalidDataException("Invalid durable command layout marker.");
+            for (int i = 0; i < marker.Length; i++)
+                if (marker[i] != DurableCommandMarkerBytes[i])
+                    throw new InvalidDataException("Invalid durable command layout marker.");
+            return marker;
+        }
 
         internal void CreateFreshDurableCommandLayout()
         {
@@ -107,26 +122,30 @@ namespace SailwindCoop.WorldServer
                 throw new InvalidDataException("Create durable command worlds in a fresh, isolated world directory.");
             // Legacy readers already refuse to initialize when generations contains any file.
             // Write the fence before the first template, journal or checkpoint pointer exists.
-            WriteFileDurable(Path.Combine(_generationsDir, DurableCommandMarker), Encoding.UTF8.GetBytes("WST8\n"));
+            WriteFileDurable(Path.Combine(_worldDir, DurableCommandArchiveMarker), DurableCommandMarkerBytes);
             AfterDurableLayoutFenceForTest?.Invoke();
         }
 
         internal void VerifyCommandLayoutOnOpen(GenerationManifest loaded)
+            => VerifyCommandLayout(_worldDir, loaded);
+
+        private static void VerifyCommandLayout(string worldDir, GenerationManifest loaded)
         {
             bool durable = loaded.VerifiedWorldStateVersion == WorldDatabase.DurableCommandSchemaVersion;
-            if (durable != HasDurableCommandLayout)
+            if (durable != HasDurableCommandLayoutIn(worldDir))
                 throw new InvalidDataException("The selected checkpoint and durable world layout do not match.");
             if (!durable) return;
+            ReadVerifiedDurableCommandMarker(worldDir);
 
-            foreach (string pointer in new[]
+            foreach (string pointerName in new[]
             {
-                _currentManifestPath, _currentManifestPath + ".bak", _previousManifestPath, _previousManifestPath + ".bak",
+                "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak",
             })
             {
-                if (!TryReadManifestFile(pointer, out GenerationManifest alternative) || alternative.Generation <= 0) continue;
+                if (!TryReadManifestFile(Path.Combine(worldDir, pointerName), out GenerationManifest alternative) || alternative.Generation <= 0) continue;
                 if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion)
                     throw new InvalidDataException("A legacy checkpoint pointer exists in a durable command world.");
-                string worldStatePath = Path.Combine(_generationsDir,
+                string worldStatePath = Path.Combine(worldDir, "generations",
                     alternative.Generation.ToString("D6", CultureInfo.InvariantCulture), "world-state.bin");
                 if (!File.Exists(worldStatePath)) continue;
                 using (var stream = new FileStream(worldStatePath, FileMode.Open, FileAccess.Read, FileShare.Read))
@@ -233,6 +252,7 @@ namespace SailwindCoop.WorldServer
             if (snapshot == null) throw new ArgumentNullException(nameof(snapshot));
             if (snapshot.IsDurableCommandWorld != HasDurableCommandLayout)
                 throw new InvalidDataException("Cannot publish a world checkpoint outside its storage layout.");
+            if (snapshot.IsDurableCommandWorld) ReadVerifiedDurableCommandMarker(_worldDir);
             if (string.IsNullOrEmpty(_templateSha256)) EnsureTemplate();
 
             long gen = Math.Max(1, _nextGeneration);
@@ -290,6 +310,7 @@ namespace SailwindCoop.WorldServer
                 verifiedWorld.WorldId != manifest.WorldId)
                 throw new IOException("Could not verify the staged checkpoint before publication.");
             ReadCheckpointTemplate(_worldDir, candidate, out string verifiedTemplateHash);
+            if (snapshot.IsDurableCommandWorld) VerifyCommandLayout(_worldDir, candidate);
 
             bool primaryWasGood = TryReadVerifiedRecoveryPointer(_currentManifestPath, verifiedTemplateHash, out var oldCurrent);
             if (!primaryWasGood)
@@ -481,18 +502,30 @@ namespace SailwindCoop.WorldServer
             if (string.IsNullOrWhiteSpace(worldDir) || !Directory.Exists(worldDir))
                 return false;
 
-            string curPath = Path.Combine(worldDir, "current.manifest");
-            if (TryLoadFromManifestPointerCore(worldDir, curPath, out db, out receipts, out loadedManifest))
-                return true;
-
-            string prevPath = Path.Combine(worldDir, "previous.manifest");
-            return TryLoadFromManifestPointerCore(worldDir, prevPath, out db, out receipts, out loadedManifest);
+            if (!TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"), out db, out receipts, out loadedManifest) &&
+                !TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "previous.manifest"), out db, out receipts, out loadedManifest))
+                return false;
+            return ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref loadedManifest);
         }
 
         internal static bool TryLoadCurrentValidReadOnly(
             string worldDir, out WorldDatabase db, out List<OperationReceiptRecord> receipts, out GenerationManifest manifest)
             => TryLoadFromManifestPointerCore(worldDir, Path.Combine(worldDir, "current.manifest"),
-                out db, out receipts, out manifest, allowPointerBackup: false);
+                out db, out receipts, out manifest, allowPointerBackup: false) &&
+                ValidateReadOnlyLayout(worldDir, ref db, ref receipts, ref manifest);
+
+        private static bool ValidateReadOnlyLayout(string worldDir, ref WorldDatabase db,
+            ref List<OperationReceiptRecord> receipts, ref GenerationManifest manifest)
+        {
+            try { VerifyCommandLayout(worldDir, manifest); return true; }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException)
+            {
+                db = null;
+                receipts = new List<OperationReceiptRecord>();
+                manifest = null;
+                return false;
+            }
+        }
 
         private static bool TryLoadFromManifestPointerCore(
             string worldDir,
