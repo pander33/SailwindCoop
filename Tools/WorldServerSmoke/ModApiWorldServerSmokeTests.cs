@@ -89,7 +89,8 @@ internal static partial class Program
         out bool rejected,
         ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "",
         string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None,
-        string carrierGame = "", string carrierEo = "", string carrierSettings = "", Action beforeCatchUpAck = null)
+        string carrierGame = "", string carrierEo = "", string carrierSettings = "", Action beforeCatchUpAck = null,
+        string nativeRescueGame = "", string nativeRescueScene = "")
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -110,6 +111,7 @@ internal static partial class Program
             RequestedMode = (byte)(1 | extraMode),
             CoreFeatures = coreFeatures,
             CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
+            NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
             WorldId = host.Config.WorldId,
             PlayerName = name,
             GameBuild = gameVersion,

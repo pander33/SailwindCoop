@@ -607,7 +607,7 @@ namespace SailwindCoop.Sync
 
         internal void FlushDedicatedDelta()
         {
-            if (!Ready) return;
+            if (!Ready || Runtime.CoopBehaviour.Instance?.Dedicated?.HoldsNativeRescueWallet == true) return;
             int[] wallet = PlayerGold.currency;
             if (wallet == null) return;
             if (_dedicatedBaseline == null)
@@ -630,6 +630,23 @@ namespace SailwindCoop.Sync
             _dedicatedPending.Add(new DedicatedPendingDelta { Seq = _seq, WasShared = wasShared, Delta = delta });
             uint wireSeq = wasShared ? (_seq | DedicatedSharedSeqFlag) : _seq;
             SessionGateway.Send(_net, new WalletDeltaMsg { Seq = wireSeq, Delta = delta }, DeliveryMethod.ReliableOrdered);
+        }
+
+        // The server ordered this absolute state immediately before the confirmed recovery.
+        // Do not feed a server debit back through the client delta detector.
+        internal bool ApplyNativeRescueWallet(WalletStateMsg msg)
+        {
+            if (!Ready || msg?.Currency == null || PlayerGold.currency == null ||
+                msg.Currency.Length != 4 || PlayerGold.currency.Length != 4) return false;
+            uint ack = msg.AckSeq & 0x7FFFFFFFu;
+            for (int i = 0; i < _dedicatedPending.Count; i++)
+                if (_dedicatedPending[i].Seq > ack) return false;
+            _dedicatedPending.Clear();
+            _waiting = null;
+            _dedicatedShared = msg.Shared;
+            Array.Copy(msg.Currency, PlayerGold.currency, 4);
+            _dedicatedBaseline = (int[])msg.Currency.Clone();
+            return true;
         }
 
         private void ApplyDedicatedSnapshot(WalletStateMsg msg)

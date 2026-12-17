@@ -146,6 +146,7 @@ namespace SailwindCoop.WorldServer
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
             Checkpoints = prelockedCheckpoints;
             _offlineMaintenanceMode = offlineMaintenanceMode;
+            _qualifyNativeRescueForTests = qualifyStagedRescueLayoutForTests && !offlineMaintenanceMode;
             try
             {
                 _worldDir = worldDir ?? throw new ArgumentException("World directory must not be empty.", nameof(worldDir));

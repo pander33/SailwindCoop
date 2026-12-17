@@ -496,6 +496,8 @@ namespace SailwindCoop.Runtime
                 return;
             }
             TickSteamInvite();
+            TickNativeRescue();
+            if (!IsActive) return;
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
             if (dt > 0f)
@@ -608,7 +610,8 @@ namespace SailwindCoop.Runtime
 
         private PlayerCharacterStateMsg CaptureCharacterState(bool force)
         {
-            if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
+            if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing ||
+                GameState.currentlyLoading || _nativeRecoveryHeld)
                 return null;
             if (!force && GameState.recovering)
                 return null;
@@ -648,7 +651,7 @@ namespace SailwindCoop.Runtime
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
-            if (TrySendScopedPose(msg, method)) return;
+            if (TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
             PeerExt.Send(_serverPeer, msg, method);
         }
 
@@ -698,6 +701,13 @@ namespace SailwindCoop.Runtime
         private void StopCore(string reason, bool failed, bool preserveHouseScene)
         {
             if (_stopping) return;
+            // A raw transport drop may bypass the rescue timeout/rejoin branch.
+            // Never reuse an avatar that could still stand on the pre-commit support.
+            if (_nativeRecoveryHeld && _nativeRescue != null && _nativeRescue.Ticket != Guid.Empty)
+            {
+                CoopBehaviour.Instance?.InvalidateLoadedHostWorld();
+                preserveHouseScene = false;
+            }
             _stopping = true;
             EnteredAdminToken = "";
             LastAdminCommandResult = "";
@@ -706,6 +716,8 @@ namespace SailwindCoop.Runtime
             try
             {
                 ReleaseSteamInvite();
+                // Keep the recovery fence until the terminal packet is captured. Resetting
+                // now would send a pre-commit avatar without a stamp on raw transport loss.
                 ResetScopedJoin();
                 SupportsTradeBookQuotes = false;
                 SupportsCrestAtomicFollowerClock = false;
@@ -735,6 +747,7 @@ namespace SailwindCoop.Runtime
                             {
                                 // LiteNetLib sends its disconnect packet immediately. A
                                 // queued application message can vanish when Stop closes.
+                                if (SupportsNativeRescueV2) StampNativeRescueCharacter(terminal);
                                 _serverPeer.Disconnect(CharacterDepartureWire.Write(terminal));
                                 terminalSent = true;
                             }
@@ -756,6 +769,7 @@ namespace SailwindCoop.Runtime
                     if (_net.IsRunning) _net.Stop(sendDisconnectMessages: !terminalSent);
                     _net = null;
                 }
+                ResetNativeRescueClient();
                 _characterOnDisconnect = false;
                 _joinCommitted = false;
                 _serverPeer = null;
@@ -937,7 +951,8 @@ namespace SailwindCoop.Runtime
                 if (msg == null) return;
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
-                if (!HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
+                if (!HandleNativeRescuePacket(msg, peer, channelNumber, deliveryMethod) &&
+                    !HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
                     HandleMessage(type, msg, peer);
             }
             catch (Exception e)

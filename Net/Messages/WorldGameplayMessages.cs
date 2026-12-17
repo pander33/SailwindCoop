@@ -97,6 +97,11 @@ namespace SailwindCoop.Net
         public int[] Reputation = new int[ReputationSlotCount];
         public ulong ReputationGeneration;
 
+        // Private provenance for the final disconnect payload and the direct Embedded
+        // fallback. The ordinary PlayerCharacterState wire stays byte-for-byte unchanged.
+        internal ulong RecoveryEpoch, RecoverySession, RecoveryOperation;
+        internal uint RecoverySequence;
+
         public MsgType Type => MsgType.PlayerCharacterState;
 
         public void Serialize(NetDataWriter w)
@@ -128,6 +133,8 @@ namespace SailwindCoop.Net
 
         public void Deserialize(NetDataReader r)
         {
+            RecoveryEpoch = RecoverySession = RecoveryOperation = 0;
+            RecoverySequence = 0;
             if (r.AvailableBytes < WireBytes)
                 throw new InvalidDataException("Truncated PlayerCharacterStateMsg");
 

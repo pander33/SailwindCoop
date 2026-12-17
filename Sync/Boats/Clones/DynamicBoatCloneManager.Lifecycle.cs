@@ -292,6 +292,13 @@ namespace SailwindCoop.Sync
             bool forceDisembarkAll = false,
             Vector3? placeLocalPos = null,
             Quaternion? placeRot = null)
+            => EvacuateVesselCore(boatIndex, body, walkCol, forceDisembarkAll, placeLocalPos, placeRot, dropHeld: true);
+
+        internal static void ProjectNativeRescueShore(Vector3 placeLocalPos, Quaternion placeRot)
+            => EvacuateVesselCore(0, null, null, true, placeLocalPos, placeRot, dropHeld: false);
+
+        private static void EvacuateVesselCore(ushort boatIndex, Transform body, Transform walkCol,
+            bool forceDisembarkAll, Vector3? placeLocalPos, Quaternion? placeRot, bool dropHeld)
         {
             EnsureReflection();
             if (walkCol == null && body != null)
@@ -302,7 +309,7 @@ namespace SailwindCoop.Sync
             if (boatIndex != 0)
                 ShipyardSync.ReleaseControls(boatIndex);
 
-            DropHeldItemsForVessel(body, walkCol, forceDisembarkAll);
+            if (dropHeld) DropHeldItemsForVessel(body, walkCol, forceDisembarkAll);
 
             Transform worldParent = Refs.shiftingWorld;
             if (body != null || walkCol != null)

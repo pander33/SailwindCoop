@@ -278,6 +278,7 @@ namespace SailwindCoop.WorldServer
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
                 {
                     Mode = 0,
+                    NativeRescueV2 = NativeRescueAdapterActive,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -634,6 +635,18 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
             if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 
+            if (NativeRescueAdapterActive)
+            {
+                if (!AllowsNativeRescueClient(hello))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This experimental recovery world requires the verified vanilla Sailwind and matching recovery adapter.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                session.NativeRescue = new NativeRescuePeer();
+            }
+
             if (_warehouseProfile != null)
             {
                 string incompatible = null;
@@ -916,6 +929,7 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new HelloExtAckMsg
             {
                 Mode = 1,
+                NativeRescueV2 = session.NativeRescue != null,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

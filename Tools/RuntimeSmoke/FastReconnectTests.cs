@@ -616,12 +616,20 @@ internal static class FastReconnectTests
             Assert(Calls(Method(itemSync, "PrepareInPlaceRejoin"), "get_IsDedicatedActive") &&
                 Calls(Method(itemSync, "GetTrackedRevision"), "get_Version"),
                 "PrepareInPlaceRejoin must gate SendReadyPing on !IsDedicatedActive and GetTrackedRevision must consider Gate.Version");
+            bool EvacuatesWithDropFlag(string wrapper, bool expectDrop)
+            {
+                var instructions = Method(cloneMgr, wrapper).Body.Instructions.ToList();
+                int call = instructions.FindIndex(i => i.Operand is MethodReference m && m.Name == "EvacuateVesselCore");
+                return call > 0 && instructions[call - 1].OpCode.Code == (expectDrop ? Code.Ldc_I4_1 : Code.Ldc_I4_0);
+            }
             Assert(Calls(Method(cloneMgr, "EnsureVesselFromManifest"), "ApplyVesselAppearanceAndDamage") &&
                 Calls(Method(cloneMgr, "ReconcileVanillaVesselsInPlace"), "ApplyVesselAppearanceAndDamage") &&
                 Calls(Method(cloneMgr, "ReconcileVanillaVesselsInPlace"), "UnownAndResetVanillaVessel") &&
-                Calls(Method(cloneMgr, "EvacuateAndDisembarkVessel"), "DropHeldItemsForVessel") &&
-                Calls(Method(cloneMgr, "EvacuateAndDisembarkVessel"), "StandUp"),
-                "Vessel reconciliation/evacuation must apply appearance+damage, unown moorings/anchor, drop held items under RemoteApply, and StandUp");
+                EvacuatesWithDropFlag("EvacuateAndDisembarkVessel", expectDrop: true) &&
+                EvacuatesWithDropFlag("ProjectNativeRescueShore", expectDrop: false) &&
+                Calls(Method(cloneMgr, "EvacuateVesselCore"), "DropHeldItemsForVessel") &&
+                Calls(Method(cloneMgr, "EvacuateVesselCore"), "StandUp"),
+                "Legacy evacuation still drops held items; only confirmed native shore recovery retains them. Both share safe disembark and StandUp.");
             var onClock = Method(envSync, "OnWorldClockState");
             int setGlobalIdx = -1;
             int newDayIdx = -1;

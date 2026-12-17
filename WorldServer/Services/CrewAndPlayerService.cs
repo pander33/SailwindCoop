@@ -53,7 +53,8 @@ namespace SailwindCoop.WorldServer
             pState.NetId = session.NetId;
             bool joining = session.PendingTeleportVesselId != Guid.Empty;
             ushort destination = session.PendingTeleportTargetBoatIndex;
-            _host.UpdatePlayerPoseFromStateExternal(session, pState);
+            bool accepted = _host.UpdatePlayerPoseFromStateExternal(session, pState);
+            if (session.NativeRescue != null && !accepted) return;
             // Do not show origin or staging frames to the destination bubble.
             if (joining && (session.PendingTeleportVesselId != Guid.Empty ||
                 pState.Frame != CoordFrame.Boat || pState.BoatIndex != destination ||

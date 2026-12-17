@@ -170,6 +170,7 @@ namespace SailwindCoop.Net
         ExactMoneyOffers = 1u << 16,
         ScopedAuthorityV1 = 1u << 14,
         MissionPortPolicy = 1u << 19,
+        NativeRescueV2 = 1u << 15,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -207,6 +208,7 @@ namespace SailwindCoop.Net
         public HelloExtClientFeatures CoreFeatures;
         public string EoMarketSettings = "";
         public string CarrierGameAssembly = "", CarrierEoAssembly = "", CarrierEoSettings = "";
+        public string NativeRescueGameAssembly = "", NativeRescueSceneDigest = "";
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -257,6 +259,11 @@ namespace SailwindCoop.Net
                 }
                 if ((CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0)
                     BubbleWire.PutBoundedString(w, EoMarketSettings, 64);
+                if ((CoreFeatures & HelloExtClientFeatures.NativeRescueV2) != 0)
+                {
+                    BubbleWire.PutBoundedString(w, NativeRescueGameAssembly, 64);
+                    BubbleWire.PutBoundedString(w, NativeRescueSceneDigest, 64);
+                }
             }
         }
 
@@ -290,6 +297,7 @@ namespace SailwindCoop.Net
                 CargoProviderSettings = BubbleWire.ReadBoundedString(r, 64);
             }
             EoMarketSettings = "";
+            NativeRescueGameAssembly = NativeRescueSceneDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
             {
@@ -304,6 +312,11 @@ namespace SailwindCoop.Net
                 }
                 if ((CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0)
                     EoMarketSettings = BubbleWire.ReadBoundedString(r, 64);
+                if ((CoreFeatures & HelloExtClientFeatures.NativeRescueV2) != 0)
+                {
+                    NativeRescueGameAssembly = BubbleWire.ReadBoundedString(r, 64);
+                    NativeRescueSceneDigest = BubbleWire.ReadBoundedString(r, 64);
+                }
             }
         }
     }
@@ -358,6 +371,13 @@ namespace SailwindCoop.Net
         public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
         internal ulong? PreparedMissionPortMask;
 
+        // ServerFlags is saturated. Optional, sorted capability IDs extend this
+        // acknowledgement without consuming or reinterpreting a legacy flag.
+        private const uint ServerCapabilitiesTag = 0x31504143u; // CAP1
+        private const ushort MaxServerCapabilities = 16;
+        private const ushort NativeRescueCapability = 1;
+        internal bool NativeRescueV2;
+
         public MsgType Type => MsgType.HelloExtAck;
 
         public void Serialize(NetDataWriter w)
@@ -389,6 +409,12 @@ namespace SailwindCoop.Net
                     w.Put(PreparedMissionPortMask.Value);
                 }
             }
+            if (NativeRescueV2)
+            {
+                w.Put(ServerCapabilitiesTag);
+                w.Put((ushort)1);
+                w.Put(NativeRescueCapability);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -418,6 +444,24 @@ namespace SailwindCoop.Net
                 r.GetUInt();
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
+            }
+            NativeRescueV2 = false;
+            if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
+            {
+                r.GetUInt();
+                if (Mode > 1 || r.AvailableBytes < sizeof(ushort))
+                    throw new InvalidDataException("Invalid server capability trailer.");
+                ushort count = r.GetUShort();
+                if (count == 0 || count > MaxServerCapabilities || r.AvailableBytes != count * sizeof(ushort))
+                    throw new InvalidDataException("Invalid server capability count.");
+                ushort prior = 0;
+                for (int i = 0; i < count; i++)
+                {
+                    ushort id = r.GetUShort();
+                    if (id <= prior) throw new InvalidDataException("Server capabilities must be unique and ordered.");
+                    prior = id;
+                    if (id == NativeRescueCapability) NativeRescueV2 = true;
+                }
             }
         }
     }

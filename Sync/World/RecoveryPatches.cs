@@ -32,18 +32,118 @@ namespace SailwindCoop.Sync
         private static bool _sentDedicatedRequest;
         private static float _dedicatedWaitDeadline;
         private static int _dedicatedStepsPastReset;
+        private static string _nativeRescuePatchOwner;
+        private static bool _patchedNativeRescueEntry, _patchedNativeRescueSteps, _patchedNativeRescueBoat;
+
+        // A foreign Harmony entry may bypass the receipt boundary. Do not claim compatibility
+        // just because a method with the same name exists on the installed build.
+        internal static bool NativeRescuePrefixReady => _patchedNativeRescueEntry && _patchedNativeRescueSteps &&
+            _patchedNativeRescueBoat && OwnRecoveryHooksOnly("RecoverPlayer") && OwnRecoveryHooksOnly("DoRecoverPlayer") &&
+            OwnRecoveryHooksOnly("RecoverBoat");
+
+        private static bool OwnRecoveryHooksOnly(string method)
+        {
+            var original = AccessTools.Method(typeof(Recovery), method);
+            var info = original == null ? null : Harmony.GetPatchInfo(original);
+            if (info == null) return false;
+            foreach (string owner in info.Owners)
+                if (!string.Equals(owner, _nativeRescuePatchOwner, StringComparison.Ordinal)) return false;
+            return true;
+        }
+
+        private static DedicatedClientSession NativeRecoverySession
+        {
+            get
+            {
+                var ded = CoopBehaviour.Instance?.Dedicated;
+                return ded?.SupportsNativeRescueV2 == true ? ded : null;
+            }
+        }
+
+        internal static bool CanApplyNativeRescue => GameState.playing && !GameState.currentlyLoading && CoordSpace.Ready &&
+            Refs.ovrController != null && Refs.observerMirror != null && Refs.shiftingWorld != null;
+
+        internal static void HoldNativeRescueControls()
+        {
+            GameState.recovering = true;
+            _share = -1f;
+            Refs.SetPlayerControl(false);
+            MouseLook.ToggleMouseLook(false);
+            var sleep = global::Sleep.instance;
+            if (sleep != null && sleep.recoveryText != null)
+                sleep.recoveryText.text = "Waiting for server recovery...";
+        }
+
+        internal static void ReleaseNativeRescueControls()
+        {
+            CleanupAbortedRecoveryState(restoreWorldState: true);
+            var coop = CoopBehaviour.Instance;
+            if (GameState.playing && !GameState.currentlyLoading && GameState.inBed == null &&
+                (coop == null || !coop.WorldGameplayPaused && !coop.CoopMenuOpen &&
+                    (coop.GameMenu == null || !coop.GameMenu.WorldMenuOpen)) &&
+                !GameState.inCursorMenu)
+                Refs.SetPlayerControl(true);
+        }
+
+        internal static bool TryProjectNativeRescue(NativeRescueWire.ResultBody result)
+        {
+            if (result == null || !CanApplyNativeRescue ||
+                !NativeRecoveryCatalog.TryKnown(result.Port, out var surveyed) ||
+                (result.Pos - surveyed.RealPos).sqrMagnitude > 0.1f * 0.1f ||
+                Quaternion.Angle(result.Rot, surveyed.Rotation) > 0.5f)
+                return false;
+            RecoveryPort match = null;
+            foreach (var port in UnityEngine.Object.FindObjectsOfType<RecoveryPort>())
+            {
+                if (port == null || !port.isActiveAndEnabled || port.parentPort == null || port.parentPort.portIndex != result.Port)
+                    continue;
+                if (match != null) return false; // Multiple live sites cannot be resolved by enumeration order.
+                match = port;
+            }
+            if (match == null || (CoordSpace.LocalToReal(match.transform.position) - surveyed.RealPos).sqrMagnitude > 1f ||
+                Quaternion.Angle(match.transform.rotation, surveyed.Rotation) > 1f)
+                return false;
+
+            Transform priorHull = LocalEmbark.Hull();
+            if (priorHull != null)
+            {
+                ushort priorBoat = BoatLocator.IndexOf(priorHull);
+                if (priorBoat != 0 && priorBoat != BoatLocator.NoBoat) ShipyardSync.ReleaseControls(priorBoat);
+            }
+            DynamicBoatCloneManager.ProjectNativeRescueShore(CoordSpace.RealToLocal(result.Pos), result.Rot);
+            if ((CoordSpace.LocalToReal(Refs.ovrController.transform.position) - result.Pos).sqrMagnitude > 1f)
+                return false;
+            GameState.lastVisitedPort = match.parentPort;
+            PlayerNeeds.food = PlayerNeeds.foodDebt = PlayerNeeds.water = PlayerNeeds.sleep =
+                PlayerNeeds.sleepDebt = PlayerNeeds.vitamins = PlayerNeeds.protein = 100f;
+            // Pure journal/audio only. Neither native recovery coroutine nor private fee
+            // redirection runs after this authoritative operation.
+            _share = -1f;
+            try
+            {
+                var logs = DayLogs.instance;
+                if (logs != null && logs.dayLogs != null)
+                    for (int i = 0; i < result.Debits.Length && i < logs.dayLogs.Length; i++)
+                        if (result.Debits[i] != 0 && logs.dayLogs[i] != null) logs.dayLogs[i].LogRecovery(-result.Debits[i]);
+                UISoundPlayer.instance?.PlayGoldSound();
+            }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Native rescue] Result journal: " + ex.Message); }
+            return true;
+        }
 
         public static void Apply(Harmony harmony)
         {
             int patched = 0;
+            _nativeRescuePatchOwner = harmony.Id;
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "RecoverPlayer"),
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecover)),
-                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecover))); patched++; }, Report);
+                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecover))); _patchedNativeRescueEntry = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "DoRecoverPlayer"),
-                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecoverSteps))); patched++; }, Report);
+                prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecoverSteps)),
+                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecoverSteps))); _patchedNativeRescueSteps = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Recovery), "RecoverBoat"),
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreRecoverBoat)),
-                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecoverBoat))); patched++; }, Report);
+                postfix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PostRecoverBoat))); _patchedNativeRescueBoat = true; patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(DayLog), "LogRecovery"),
                 prefix: new HarmonyMethod(typeof(RecoveryPatches), nameof(PreLogFee))); patched++; }, Report);
             _boatRecovered = AccessTools.Field(typeof(Recovery), "boatRecovered");
@@ -129,8 +229,29 @@ namespace SailwindCoop.Sync
         internal static int Generation => _generation;
 
         // The game works the fee's share out where the player passed out, before it moves him.
-        private static void PreRecover()
+        private static bool PreRecover(RecoveryReason __0)
         {
+            var native = NativeRecoverySession;
+            if (native != null)
+            {
+                // Refuse the entire original entry, not just RecoverBoat: DoRecoverPlayer
+                // moves the avatar, resets needs and charges a fee before/after that step.
+                _incidentBoat = 0;
+                _incidentVessel = Guid.Empty;
+                PatchGuard.Run(CaptureIncidentVessel, Report);
+                ushort boat = ResolveCandidateRecoveryBoatIndex(native);
+                try
+                {
+                    native.BeginNativeRescue(__0, boat == 0 ? Guid.Empty : _incidentVessel, boat,
+                        boat == 0 ? 0u : BoatGenerationBook.Session.Get(boat));
+                }
+                catch (Exception ex) { Report(ex); }
+                // The native menu sets recovering before calling us. A refused start /
+                // status-only rejoin must not strand that flag or its input capture.
+                if (!native.HoldsNativeRescueWallet && GameState.recovering)
+                    PatchGuard.Run(ReleaseNativeRescueControls, Report);
+                return false;
+            }
             _share = -1f;
             // A recovery still under way would share the game's one boat flag with the new one.
             _generation++;
@@ -145,6 +266,7 @@ namespace SailwindCoop.Sync
             // Capture before vanilla recovery or our own disembark clears the occupied hull.
             if (SessionGateway.IsDedicatedActive)
                 PatchGuard.Run(CaptureIncidentVessel, Report);
+            return true;
         }
 
         // The recovery waits for its boat step at the end. On P2P client has no boat step; on Dedicated
@@ -152,7 +274,7 @@ namespace SailwindCoop.Sync
         private static void PostRecover()
             => PatchGuard.Run(() =>
             {
-                if (Client && !SessionGateway.IsDedicatedActive)
+                if (NativeRecoverySession == null && Client && !SessionGateway.IsDedicatedActive)
                     _boatRecovered?.SetValue(null, true);
             }, Report);
 
@@ -166,8 +288,16 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool PreRecoverSteps(ref IEnumerator __result)
+        {
+            if (NativeRecoverySession == null) return true;
+            __result = Nothing();
+            return false;
+        }
+
         private static void PostRecoverSteps(ref IEnumerator __result)
         {
+            if (NativeRecoverySession != null) return;
             IEnumerator steps = __result;
             PatchGuard.Run(() => { if (steps != null) steps = Run(steps, _generation, false); }, Report);
             __result = steps;
@@ -177,6 +307,7 @@ namespace SailwindCoop.Sync
         // server bubble coordination. On Dedicated we send RecoverVesselRequestMsg instead.
         private static bool PreRecoverBoat(RecoveryPort __0, ref IEnumerator __result)
         {
+            if (NativeRecoverySession != null) { __result = Nothing(); return false; }
             bool skip = false;
             bool dedicated = false;
             PatchGuard.Run(() => {

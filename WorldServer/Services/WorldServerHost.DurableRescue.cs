@@ -198,13 +198,14 @@ namespace SailwindCoop.WorldServer
             InvalidateRefitLeasesForBoat(vessel.BoatIndex);
         }
 
-        private void PublishDurableVesselRecovery(VesselRecord vessel)
+        private void PublishDurableVesselRecovery(VesselRecord vessel, uint actorOnMarket = 0)
         {
             VesselManifestDto manifest = BuildVesselManifest(vessel);
             foreach (WorldClientSession peer in _sessionsById.Values)
             {
                 if (peer.Stage != PeerJoinStage.Playing && peer.Stage != PeerJoinStage.WaitingCatchUpAck) continue;
-                _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
+                byte channel = actorOnMarket != 0 && peer.SessionId == actorOnMarket ? PeerExt.MarketChannel : PeerExt.InteractiveChannel;
+                _transport.SendToPeer(peer.SessionId, channel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
                     Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport, Succeeded = true,
                     BoatIndex = vessel.BoatIndex, VesselId = vessel.VesselId, RealPos = vessel.RealPos,
