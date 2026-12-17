@@ -66,6 +66,34 @@ namespace SailwindCoop.Sync
         private int _climbStepParity;
         private int _sweepParity;
 
+        internal enum HeldPropRole : byte { Other, Food, Bottle, Soup, Elixir, Pipe, Axe, Knife, Hammer, Oakum, Oar, Rod, Broom }
+
+        // Raw wire kinds (elixir and drink fold into the same overlay only after admission).
+        // Unknown/other sound events continue to be handled by their respective presenters.
+        internal static bool MatchesHeldAction(byte kind, HeldPropRole prop)
+        {
+            switch (kind)
+            {
+                case KindEatLoop: return prop == HeldPropRole.Food;
+                case KindDrink: return prop == HeldPropRole.Bottle || prop == HeldPropRole.Soup;
+                case KindElixir: return prop == HeldPropRole.Elixir;
+                case KindPour: return prop == HeldPropRole.Bottle;
+                case KindPipeSpark: case KindPipeInhale: case KindPipeExhale: return prop == HeldPropRole.Pipe;
+                case KindAxeSwing: case KindAxeBreak: return prop == HeldPropRole.Axe;
+                case KindKnifeCut: return prop == HeldPropRole.Knife;
+                case KindHammerTap: return prop == HeldPropRole.Hammer;
+                case KindOakumCaulk: return prop == HeldPropRole.Oakum;
+                case KindOarRow: return prop == HeldPropRole.Oar;
+                case KindRodCast: case KindRodReel: return prop == HeldPropRole.Rod;
+                case KindBroomSweep: return prop == HeldPropRole.Broom;
+                default: return true;
+            }
+        }
+
+        internal static bool UsesNativeConsumableGrip(byte kind) =>
+            kind == KindEatLoop || kind == KindDrink || kind == KindPour ||
+            kind == KindPipeInhale || kind == KindPipeExhale;
+
         private int _heldItemId;
         // Actions are delivered on a separate stream from held-item state. Once a known
         // prop leaves the hand, its timed action must not animate its replacement.

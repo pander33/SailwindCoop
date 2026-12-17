@@ -560,8 +560,11 @@ namespace SailwindCoop.Sync
 
         private static void ObserveRemoteHeldProp(RemoteAvatar avatar, ShipItem held)
         {
-            if (avatar.ActionOverlays.ObserveHeldItem(held != null ? held.GetInstanceID() : 0))
+            if (avatar.ActionOverlays.ObserveHeldItem(held != null && held.held == null ? held.GetInstanceID() : 0))
+            {
                 avatar.Rig?.CancelHeldItemShift();
+                avatar.BodyEffects.ClearHeldPipe();
+            }
         }
 
         public void PlayRemoteActionSound(PlayerSoundMsg msg)
@@ -574,12 +577,18 @@ namespace SailwindCoop.Sync
                 : 0f;
             a.ActionAudio.SetOcclusion(occ);
             a.ActionAudio.Play(headOrRoot, msg.Kind, msg.Flags, msg.Param, msg.ActorNetId);
-            ObserveRemoteHeldProp(a, ItemSync.Instance?.HeldItemOf(a.NetId));
+            // Exhaled breath, like the audio, belongs to the actor even after putting the pipe away.
+            if (msg.Kind == PlayerSoundKind.PipeExhale)
+                a.BodyEffects.TriggerPipeExhale(a.Go.transform, Mathf.Clamp(msg.Param / 25f, 0.25f, 5.5f));
+            ShipItem held = ItemSync.Instance?.HeldItemOf(a.NetId);
+            ObserveRemoteHeldProp(a, held);
+            // Audio can legitimately outlive a consumed/dropped prop. Never start or queue its
+            // hand movement on a different kind of prop (or an as-yet invisible one).
+            if (!AvatarActionOverlays.MatchesHeldAction((byte)msg.Kind, NativePropContact.Classify(held)))
+                return;
             a.ActionOverlays.Notify((byte)msg.Kind, msg.Flags, msg.Param, Time.unscaledTime);
             if (msg.Kind == PlayerSoundKind.PipeInhale)
                 a.BodyEffects.SetPipeInhale((msg.Flags & 1) != 0);
-            else if (msg.Kind == PlayerSoundKind.PipeExhale)
-                a.BodyEffects.TriggerPipeExhale(a.Go.transform, Mathf.Clamp(msg.Param / 25f, 0.25f, 5.5f));
             else if (msg.Kind == PlayerSoundKind.OarRow)
                 a.BodyEffects.TriggerOarStroke();
         }

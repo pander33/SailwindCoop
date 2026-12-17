@@ -9,6 +9,51 @@ namespace SailwindCoop.RuntimeSmoke
     {
         public static void Run(Action<string, Action> test, Action<bool, string> assert)
         {
+            test("Delayed consumable sounds cannot bind to an incompatible held item or an empty hand", () =>
+            {
+                foreach (AvatarActionOverlays.HeldPropRole role in Enum.GetValues(typeof(AvatarActionOverlays.HeldPropRole)))
+                {
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindPipeInhale, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Pipe), "pipe admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindDrink, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Bottle || role == AvatarActionOverlays.HeldPropRole.Soup), "drink admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindElixir, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Elixir), "elixir admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindEatLoop, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Food), "eat admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindPour, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Bottle), "pour admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindKnifeCut, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Knife), "knife admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindRodCast, role) ==
+                        (role == AvatarActionOverlays.HeldPropRole.Rod), "cast admission " + role);
+                    assert(AvatarActionOverlays.MatchesHeldAction(AvatarActionOverlays.KindRiggingClimb, role), "independent gesture");
+                }
+            });
+            test("Native cargo contacts widen with stock shape and remain bounded for sculpture and unknown cargo", () =>
+            {
+                var small = AvatarPoseMath.CargoHalfGrip(1.056f / 2);
+                var large = AvatarPoseMath.CargoHalfGrip(1.270f / 2);
+                var sculpture = AvatarPoseMath.CargoHalfGrip(1.508f / 2);
+                assert(small > .22f && large > small && sculpture > large && sculpture <= .44f, "wrong crate span");
+                assert(AvatarPoseMath.CargoHalfGrip(float.NaN) == 0 && AvatarPoseMath.CargoHalfGrip(float.PositiveInfinity) == 0 &&
+                       AvatarPoseMath.CargoHalfGrip(0f) == 0, "invalid dimensions skipped fallback");
+            });
+            test("Native consumable contact follows the prop and does not rewrite its transform", () =>
+            {
+                using (var asm = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+                {
+                    var p = asm.MainModule.GetType("SailwindCoop.Sync.NativePropContact");
+                    var grip = p.Methods.Single(m => m.Name == "TryGrip");
+                    var calls = grip.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+                    assert(calls.Any(m => m.Name == "get_center") && calls.Any(m => m.Name == "HeldItemOf") &&
+                           !calls.Any(m => m.Name.StartsWith("set_") || m.Name == "SetPositionAndRotation"), "not a read-only contact solve");
+                    var remotes = asm.MainModule.GetType("SailwindCoop.Sync.PlayerSync").Methods.Single(m => m.Name == "PlayRemoteActionSound");
+                    var order = remotes.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToList();
+                    assert(order.IndexOf("Play") >= 0 && order.IndexOf("MatchesHeldAction") > order.IndexOf("Play") &&
+                           order.IndexOf("Notify") > order.IndexOf("MatchesHeldAction"), "admission must gate animation, not audio");
+                }
+            });
             test("AvatarPoseMath.ExtractPlanarVelocity recovers 360-degree forward/back/strafe and guards unlatched world-frame boat drift", () =>
             {
                 AvatarPoseMath.ExtractPlanarVelocity(true, 2.5f, 0f, -2.5f, isBoatFrame: true, out float backFwd, out float backStr);

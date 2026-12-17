@@ -406,12 +406,16 @@ namespace SailwindCoop.Sync
                 Ik?.CancelHeldItemShift();
             }
 
+            private readonly NativePropContact _nativeContact = new NativePropContact();
             private byte _lastOverrideOverlayKind;
             private uint _lastCrewStrikeSeq;
             private float _lastBroomSweepStart = -999f;
 
             private void LateUpdate()
             {
+                // Item networking can change custody after Update sampled the animation.
+                if (OwnerAvatar != null && NetId != 0u)
+                    ObserveRemoteHeldProp(OwnerAvatar, ItemSync.Instance?.HeldItemOf(NetId));
                 if (Offset != null) Offset.AdvanceBlend();
                 bool inLiePose = Lying || (Offset != null && Offset.LieBlend > 0.25f);
 
@@ -488,7 +492,17 @@ namespace SailwindCoop.Sync
                         bool allowHeldMove = ov.OverridesHeldItem && !Ik.LeftActive &&
                                              AvatarBodyEffects.CanShiftRemoteHeldItem(NetId, ov.Kind);
                         if (allowHeldMove) _lastOverrideOverlayKind = ov.Kind;
-                        if (ov.RightHand && (!bothHandsBusy || !Ik.RightActive))
+                        // Native carry snapshots already include the mouth reach and bottle tilt.
+                        // Follow the replicated grip rather than rotating a wrist through a stationary
+                        // model, or rewriting the actual item/collider on a local player's camera.
+                        if (ov.RightHand && AvatarActionOverlays.UsesNativeConsumableGrip(ov.Kind))
+                        {
+                            if (Ik.RightActive && !Ik.LeftActive &&
+                                Ik.TryGetTargetWorld(true, out Vector3 sampled) &&
+                                _nativeContact.TryGrip(NetId, ov.Kind, sampled, out Vector3 grip))
+                                Ik.SetTarget(true, true, root.InverseTransformPoint(grip), relative: false, smooth: false);
+                        }
+                        else if (ov.RightHand && (!bothHandsBusy || !Ik.RightActive))
                             Ik.SetOverlayTarget(true, new Vector3(ov.RightRelTarget.X, ov.RightRelTarget.Y, ov.RightRelTarget.Z),
                                 ov.HasRightWrist, ov.RightWrist, overridesActive: allowHeldMove);
                         if (ov.LeftHand && (!bothHandsBusy || !Ik.LeftActive))

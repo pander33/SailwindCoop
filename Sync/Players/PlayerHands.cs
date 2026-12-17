@@ -53,6 +53,7 @@ namespace SailwindCoop.Sync
         private const float PumpOrbitRadius = 0.16f;
         private const float CrankHalfGrip = 0.05f;
         private const float BigItemHalfGrip = 0.22f;
+        private readonly CargoGrip _cargoGrip = new CargoGrip();
 
         public void Clear()
         {
@@ -67,6 +68,7 @@ namespace SailwindCoop.Sync
             IsMooringHaul = false;
             ActiveMooringHaul = false;
             _reachAnchor = null;
+            _cargoGrip.Clear();
         }
 
         /// <param name="bodyPos">Local player world position (render frame).</param>
@@ -147,9 +149,12 @@ namespace SailwindCoop.Sync
                 Vector3 p = item.transform.position;
                 if (item.big)
                 {
-                    Vector3 baseHold = p - up * 0.04f - fwd * 0.03f;
-                    RightWorld = baseHold + side * BigItemHalfGrip;
-                    LeftWorld = baseHold - side * BigItemHalfGrip;
+                    if (!_cargoGrip.TryGet(item, bodyPos, side, out RightWorld, out LeftWorld))
+                    {
+                        Vector3 baseHold = p - up * 0.04f - fwd * 0.03f;
+                        RightWorld = baseHold + side * BigItemHalfGrip;
+                        LeftWorld = baseHold - side * BigItemHalfGrip;
+                    }
                     HasRight = HasLeft = true;
                 }
                 else if (item is ShipItemBroom)

@@ -101,6 +101,15 @@ namespace SailwindCoop.Sync
             }
         }
 
+        public void ClearHeldPipe()
+        {
+            _inhaling = false;
+            _cachedPipe = null;
+            _cachedPipeSmoke = null;
+            _pipeProbeAt = _bowlSmokeAccum = _emberIntensity = 0f;
+            if (_emberLight != null) _emberLight.enabled = false;
+        }
+
         public void TriggerPipeExhale(Transform avatarRoot, float durationSec)
         {
             if (avatarRoot == null) return;
@@ -177,6 +186,10 @@ namespace SailwindCoop.Sync
         {
             ShipItem held = netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId);
             if (held == null || (netId != 0u && held.held != null) || held.big) return false;
+            // Vanilla already streams a held consumable's position AND orientation. Never move
+            // its physics root to match a synthetic wrist trajectory (including local first person).
+            if (AvatarActionOverlays.UsesNativeConsumableGrip(overlayKind) ||
+                !AvatarActionOverlays.MatchesHeldAction(overlayKind, NativePropContact.RoleOf(held))) return false;
             if (held is ShipItemFishingRod)
                 return overlayKind == AvatarActionOverlays.KindRodCast;
             if (held is ShipItemChipLog || held is ShipItemOar || held is ShipItemBroom)

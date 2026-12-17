@@ -9,6 +9,10 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class AvatarPoseMath
     {
+        // Below the shoulder-reach cap, geometry controls span; tiny/unknown shapes use vanilla fallback.
+        internal static float CargoHalfGrip(float halfWidth) =>
+            halfWidth > 0.04f && !float.IsInfinity(halfWidth) ? Math.Min(0.44f, halfWidth * 0.65f) : 0f;
+
         public const float WalkRefSpeedMps = 2.45f;
         public const float RunStartSpeedMps = 2.35f;
         public const float RunFullSpeedMps = 4.65f;
