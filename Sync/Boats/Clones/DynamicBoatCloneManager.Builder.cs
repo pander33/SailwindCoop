@@ -36,7 +36,6 @@ namespace SailwindCoop.Sync
             GameObject clonedBody = null;
             GameObject clonedWalkColObj = null;
             GameObject clonedAnchorObj = null;
-            GameObject anchorDummyParent = null;
 
             try
             {
@@ -111,38 +110,16 @@ namespace SailwindCoop.Sync
                     clonedWalkCol = clonedWalkColObj.transform;
                 }
 
-                // Parent Anchor inside 2-level dummy under clonedBody so Anchor.Awake() reparents cleanly.
-                if (clonedAnchorObj != null && clonedHullRb != null)
+                // Wake the native anchor from the same three-level hierarchy in either clone path.
+                if (clonedAnchorObj != null)
                 {
-                    anchorDummyParent = new GameObject("CoopAnchorParent");
-                    anchorDummyParent.transform.SetParent(clonedBody.transform, false);
+                    Transform anchorSupport = CreateClonedAnchorSupport(clonedHullRb);
                     clonedAnchorObj.name = proto.AnchorObj.name + "_CoopClone_" + cloneSceneIndex;
-                    clonedAnchorObj.transform.SetParent(anchorDummyParent.transform, false);
-
-                    Anchor clonedAnchor = clonedAnchorObj.GetComponent<Anchor>();
-                    ConfigurableJoint clonedJoint = clonedAnchorObj.GetComponent<ConfigurableJoint>();
-                    if (clonedJoint != null)
-                        clonedJoint.connectedBody = clonedHullRb;
-                    if (clonedAnchor != null)
-                    {
-                        if (_anchorSet != null) _anchorSet.SetValue(clonedAnchor, false);
-                        Vector3 bodyLocalAnchor = clonedJoint != null ? clonedJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
-                        clonedAnchorObj.transform.SetPositionAndRotation(
-                            clonedBody.transform.TransformPoint(bodyLocalAnchor),
-                            clonedBody.transform.rotation);
-                        SaveableObject anchorSo = clonedAnchorObj.GetComponent<SaveableObject>();
-                        if (anchorSo != null)
-                        {
-                            int anchorSceneIdx = cloneSceneIndex + AnchorSlotOffset;
-                            anchorSo.sceneIndex = anchorSceneIdx;
-                            anchorSo.extraSetting = false;
-                            ResetSaveableFlags(anchorSo);
-                            registeredIndices.Add(anchorSceneIdx);
-                        }
-                        clonedSaveable.anchor = clonedAnchor;
-                        if (clonedMoorings != null)
-                            clonedMoorings.anchor = clonedAnchor;
-                    }
+                    Anchor clonedAnchor = PrepareClonedAnchor(clonedAnchorObj, anchorSupport, clonedHullRb,
+                        cloneSceneIndex, registeredIndices, out _);
+                    clonedSaveable.anchor = clonedAnchor;
+                    if (clonedMoorings != null)
+                        clonedMoorings.anchor = clonedAnchor;
                     clonedAnchorObj.SetActive(true);
                 }
 
@@ -187,8 +164,6 @@ namespace SailwindCoop.Sync
 
                 if (clonedAnchorObj != null && clonedAnchorObj.transform.parent != shiftingWorld)
                     clonedAnchorObj.transform.SetParent(shiftingWorld, true);
-                if (anchorDummyParent != null)
-                    UnityEngine.Object.Destroy(anchorDummyParent);
 
                 if (clonedHorizon != null)
                     RegisterHorizonInSwitcher(clonedHorizon);
@@ -238,6 +213,61 @@ namespace SailwindCoop.Sync
                 if (clonedContainer != null) UnityEngine.Object.Destroy(clonedContainer);
                 if (staging != null) UnityEngine.Object.Destroy(staging);
             }
+        }
+
+        private const string CloneAnchorSupportName = "CoopAnchorParent";
+
+        private static Transform CreateClonedAnchorSupport(Rigidbody hull)
+        {
+            if (hull == null || hull.gameObject.activeInHierarchy)
+                throw new InvalidOperationException("Prepare the clone's anchor on an inactive hull Rigidbody.");
+            Transform root = hull.transform;
+
+            // A live template can itself be a clone. Its separately parented anchor is not
+            // copied with the hull, but its old support is. Strip only empty, transform-only
+            // supports on the inactive copy, never the source or any native hull content.
+            for (int i = root.childCount - 1; i >= 0; i--)
+            {
+                Transform child = root.GetChild(i);
+                if (child.name == CloneAnchorSupportName && child.childCount == 0 &&
+                    child.GetComponents<Component>().Length == 1)
+                    UnityEngine.Object.DestroyImmediate(child.gameObject);
+            }
+
+            var support = new GameObject(CloneAnchorSupportName).transform;
+            support.SetParent(root, false);
+            support.localPosition = Vector3.zero;
+            support.localRotation = Quaternion.identity;
+            support.localScale = Vector3.one;
+            // Awake moves Anchor -> shiftingWorld but captures this Transform for later ResetAnchor.
+            // The support is not a SaveableObject and is destroyed together with the hull.
+            return support;
+        }
+
+        private static Anchor PrepareClonedAnchor(GameObject obj, Transform support, Rigidbody hull,
+            int cloneSceneIndex, List<int> registeredIndices, out ConfigurableJoint joint)
+        {
+            Anchor anchor = obj.GetComponent<Anchor>();
+            joint = obj.GetComponent<ConfigurableJoint>();
+            if (anchor == null || joint == null || obj.activeInHierarchy)
+                throw new InvalidOperationException("The staged clone must carry an inactive native anchor with its joint.");
+
+            Vector3 bodyLocalAnchor = joint.connectedAnchor;
+            obj.transform.SetParent(support, false);
+            obj.transform.localPosition = bodyLocalAnchor;
+            obj.transform.localRotation = Quaternion.identity;
+            joint.connectedBody = hull;
+            if (_anchorSet != null) _anchorSet.SetValue(anchor, false);
+            SaveableObject anchorSaveable = obj.GetComponent<SaveableObject>();
+            if (anchorSaveable != null)
+            {
+                int anchorSceneIndex = cloneSceneIndex + AnchorSlotOffset;
+                anchorSaveable.sceneIndex = anchorSceneIndex;
+                anchorSaveable.extraSetting = false;
+                ResetSaveableFlags(anchorSaveable);
+                registeredIndices.Add(anchorSceneIndex);
+            }
+            return anchor;
         }
 
         private static void AssignRemainingChildSaveableIndices(
@@ -301,7 +331,6 @@ namespace SailwindCoop.Sync
             GameObject clonedWalkColObj = null;
             GameObject clonedBody = null;
             GameObject clonedAnchorObj = null;
-            GameObject anchorDummyParent = null;
 
             try
             {
@@ -493,55 +522,33 @@ namespace SailwindCoop.Sync
                 // 3b. Ensure any remaining child SaveableObjects under clonedBody get distinct indices.
                 AssignRemainingChildSaveableIndices(clonedBody, clonedSaveable, cloneSceneIndex, registeredIndices);
 
-                // 4. Clone Anchor into dummy 2-level child under clonedBody so Anchor.Awake() reparents to shiftingWorld.
+                // 4. Clone Anchor under the retained attachment while the hull is still inactive.
                 Rigidbody clonedBodyRbForAnchor = clonedBody.GetComponent<Rigidbody>();
-                if (templateAnchor != null && clonedBodyRbForAnchor != null)
+                if (templateAnchor != null)
                 {
-                    anchorDummyParent = new GameObject("CoopAnchorParent");
-                    anchorDummyParent.transform.SetParent(clonedBody.transform, false);
-
-                    clonedAnchorObj = UnityEngine.Object.Instantiate(templateAnchor.gameObject, anchorDummyParent.transform);
+                    Transform anchorSupport = CreateClonedAnchorSupport(clonedBodyRbForAnchor);
+                    clonedAnchorObj = UnityEngine.Object.Instantiate(templateAnchor.gameObject, anchorSupport);
                     clonedAnchorObj.name = templateAnchor.name + "_CoopClone_" + cloneSceneIndex;
                     MapHierarchyRecursive(templateAnchor.transform, clonedAnchorObj.transform, bodyTransformMap);
 
-                    Anchor clonedAnchor = clonedAnchorObj.GetComponent<Anchor>();
-                    ConfigurableJoint clonedJoint = clonedAnchorObj.GetComponent<ConfigurableJoint>();
-                    if (clonedJoint != null)
-                        clonedJoint.connectedBody = clonedBodyRbForAnchor;
+                    Anchor clonedAnchor = PrepareClonedAnchor(clonedAnchorObj, anchorSupport, clonedBodyRbForAnchor,
+                        cloneSceneIndex, registeredIndices, out ConfigurableJoint clonedJoint);
+                    clonedSaveable.anchor = clonedAnchor;
+                    if (clonedMoorings != null)
+                        clonedMoorings.anchor = clonedAnchor;
 
-                    if (clonedAnchor != null)
+                    RopeControllerAnchor rca = clonedBody.GetComponentInChildren<RopeControllerAnchor>(true);
+                    if (rca != null)
                     {
-                        if (_anchorSet != null) _anchorSet.SetValue(clonedAnchor, false);
-                        Vector3 bodyLocalAnchor = clonedJoint != null ? clonedJoint.connectedAnchor : new Vector3(0f, 0.5f, 1.5f);
-                        clonedAnchorObj.transform.SetPositionAndRotation(
-                            clonedBody.transform.TransformPoint(bodyLocalAnchor),
-                            clonedBody.transform.rotation);
-                        SaveableObject anchorSo = clonedAnchorObj.GetComponent<SaveableObject>();
-                        if (anchorSo != null)
+                        rca.joint = clonedJoint;
+                        if (_anchorControllerRopeEffect != null)
                         {
-                            int anchorSceneIdx = cloneSceneIndex + AnchorSlotOffset;
-                            anchorSo.sceneIndex = anchorSceneIdx;
-                            anchorSo.extraSetting = false;
-                            ResetSaveableFlags(anchorSo);
-                            registeredIndices.Add(anchorSceneIdx);
-                        }
-                        clonedSaveable.anchor = clonedAnchor;
-                        if (clonedMoorings != null)
-                            clonedMoorings.anchor = clonedAnchor;
-
-                        RopeControllerAnchor rca = clonedBody.GetComponentInChildren<RopeControllerAnchor>(true);
-                        if (rca != null)
-                        {
-                            rca.joint = clonedJoint;
-                            if (_anchorControllerRopeEffect != null)
+                            var origRope = _anchorControllerRopeEffect.GetValue(rca) as RopeEffect;
+                            if (origRope != null && bodyTransformMap.TryGetValue(origRope.transform, out Transform mappedAnchorTransform))
                             {
-                                var origRope = _anchorControllerRopeEffect.GetValue(rca) as RopeEffect;
-                                if (origRope != null && bodyTransformMap.TryGetValue(origRope.transform, out Transform mappedAnchorTransform))
-                                {
-                                    RopeEffect mappedRe = mappedAnchorTransform.GetComponent<RopeEffect>();
-                                    if (mappedRe != null)
-                                        _anchorControllerRopeEffect.SetValue(rca, mappedRe);
-                                }
+                                RopeEffect mappedRe = mappedAnchorTransform.GetComponent<RopeEffect>();
+                                if (mappedRe != null)
+                                    _anchorControllerRopeEffect.SetValue(rca, mappedRe);
                             }
                         }
                     }
@@ -662,8 +669,6 @@ namespace SailwindCoop.Sync
 
                 if (clonedAnchorObj != null && clonedAnchorObj.transform.parent != shiftingWorld)
                     clonedAnchorObj.transform.SetParent(shiftingWorld, true);
-                if (anchorDummyParent != null)
-                    UnityEngine.Object.Destroy(anchorDummyParent);
 
                 if (clonedHorizon != null)
                     RegisterHorizonInSwitcher(clonedHorizon);

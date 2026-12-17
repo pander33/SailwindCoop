@@ -215,6 +215,12 @@ internal static partial class Program
         string path = Path.Combine(dir, "profile.dat");
         try
         {
+            if (args.Contains("--anchor-compat-only"))
+            {
+                RunAnchorCompatibilityTests(args);
+                Console.WriteLine("Runtime anchor compatibility: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--authoritative-cargo-only"))
             {
                 RunAuthoritativeCargoTests(dir);
@@ -250,6 +256,7 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             Test("Refit adoption commits only after native installation", AuditRefitAdoption);
+            RunAnchorCompatibilityTests(Array.Empty<string>());
             RunPendingModTransactionAuditTests();
             RunModDataCallbackAuditTests();
             if (args.Contains("--audit-only"))

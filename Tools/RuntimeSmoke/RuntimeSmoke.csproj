@@ -63,6 +63,7 @@
     <Compile Include="..\..\Sync\Boats\BilgeWaterVisualMath.cs" Link="BilgeWaterVisualMath.cs" />
     <Compile Include="..\..\Sync\Boats\PumpVisualMotion.cs" Link="PumpVisualMotion.cs" />
     <Compile Include="..\..\Sync\Boats\AnchorStateGate.cs" Link="AnchorStateGate.cs" />
+    <Compile Include="..\..\Sync\Boats\AnchorShipyardPolicy.cs" Link="AnchorShipyardPolicy.cs" />
     <Compile Include="..\..\Sync\Bubbles\IAuthorityContext.cs" Link="IAuthorityContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\CoopSessionContext.cs" Link="CoopSessionContext.cs" />
     <Compile Include="..\..\Sync\Bubbles\CrestPhaseMath.cs" Link="CrestPhaseMath.cs" />

@@ -1,6 +1,9 @@
 using System;
+using System.Reflection;
+using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Runtime;
+using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
@@ -56,8 +59,97 @@ namespace SailwindCoop.Sync
                 postfix: new HarmonyMethod(typeof(AnchorPatches), nameof(PostDrop))); patched++; }, Report);
             PatchGuard.Run(() => { harmony.Patch(AccessTools.Method(typeof(Anchor), "ExtraFixedUpdate"),
                 prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PrePhysics))); patched++; }, Report);
-            PatchHealth.Report("Anchor", patched, 3, patched + "/3");
+            int expected = 3;
+            PatchGuard.Run(() =>
+            {
+                MethodInfo reset = AccessTools.DeclaredMethod(typeof(Anchor), "ResetAnchor", Type.EmptyTypes);
+                if (reset == null) return; // Normal before Sailwind 1.0.3.
+                expected++;
+                if (!reset.IsPrivate || reset.IsStatic || reset.IsGenericMethod || reset.ReturnType != typeof(void) ||
+                    !HasNativeShipyardCaller(reset))
+                    throw new InvalidOperationException("Unverified Anchor.ResetAnchor call site; not installing the shipyard guard.");
+                harmony.Patch(reset, prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
+                patched++;
+            }, Report);
+            PatchHealth.Report("Anchor", patched, expected, patched + "/" + expected);
         }
+
+        // Target only the private shipyard reset, not RopeControllerAnchor.ResetAnchor
+        // (also used for load and handover). Reject an unexpected new direct caller.
+        private static bool HasNativeShipyardCaller(MethodInfo reset)
+        {
+            MethodInfo expectedCaller = AccessTools.DeclaredMethod(typeof(Anchor), "ExtraFixedUpdate", Type.EmptyTypes);
+            int calls = 0;
+            foreach (MethodInfo method in typeof(Anchor).GetMethods(BindingFlags.Instance | BindingFlags.Static |
+                         BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly))
+            {
+                if (method.GetMethodBody() == null) continue;
+                foreach (CodeInstruction instruction in PatchProcessor.GetOriginalInstructions(method))
+                {
+                    if (!Equals(instruction.operand, reset)) continue;
+                    if ((instruction.opcode != OpCodes.Call && instruction.opcode != OpCodes.Callvirt) ||
+                        !Equals(method, expectedCaller) || ++calls != 1)
+                        return false;
+                }
+            }
+            return calls == 1;
+        }
+
+        private static bool _reportedUnresolvedShipyardReset;
+
+        private static bool PreShipyardReset(Anchor __instance)
+        {
+            var yard = GameState.currentShipyard;
+            var coop = CoopBehaviour.Instance;
+            bool coOpWorld = coop != null && (coop.IsMultiplayerConnected || coop.IsDedicatedWorldContext ||
+                coop.PendingJoinLeavesHostCopy);
+            if (yard == null || !coOpWorld)
+                return AnchorShipyardPolicy.Decide(coOpWorld, yard != null, false, null, false, false) ==
+                    AnchorShipyardResetDecision.RunNative;
+
+            try
+            {
+                var joint = __instance != null ? __instance.GetComponent<ConfigurableJoint>() : null;
+                var anchorBody = joint != null ? joint.connectedBody : null;
+                GameObject edited = yard.GetCurrentBoat();
+                var editedBody = edited != null ? edited.GetComponent<Rigidbody>() : null;
+                bool pierPreview = ReferenceEquals(ShipyardSync.Instance?.PierEditor, yard);
+                bool? sameBody = anchorBody == null || editedBody == null ? (bool?)null : anchorBody == editedBody;
+                bool simulatesBoat = false;
+                bool heldOrAttached = false;
+                if (sameBody == true && !pierPreview)
+                {
+                    ushort boat = ShipyardSync.ResolveHull(editedBody.transform);
+                    if (boat == BoatLocator.NoBoat)
+                        sameBody = null;
+                    else
+                    {
+                        simulatesBoat = SessionGateway.IsGameplayConnected(coop.Net) &&
+                            !coop.ClientAwaitingWorldSync && SessionGateway.SimulatesBoat(coop.Net, boat);
+                        heldOrAttached = __instance.held != null || AnchorSync.Instance?.IsCarried(__instance) == true ||
+                            HooksHangMoreCompat.IsAttached(__instance);
+                    }
+                }
+                var decision = AnchorShipyardPolicy.Decide(coOpWorld, true, pierPreview, sameBody, simulatesBoat, heldOrAttached);
+                if (decision == AnchorShipyardResetDecision.UnresolvedHull)
+                    ReportUnresolvedShipyardReset("the anchor or edited hull could not be resolved");
+                return decision == AnchorShipyardResetDecision.RunNative;
+            }
+            catch (Exception e)
+            {
+                ReportUnresolvedShipyardReset(e.Message);
+                return false;
+            }
+        }
+
+        private static void ReportUnresolvedShipyardReset(string reason)
+        {
+            if (_reportedUnresolvedShipyardReset) return;
+            _reportedUnresolvedShipyardReset = true;
+            try { Plugin.Logger?.LogWarning("[AnchorPatches] Kept the shared anchor in place: " + reason + "."); }
+            catch { }
+        }
+
         private static void Report(Exception error) => Plugin.Logger.LogWarning("[AnchorPatches] " + error.Message);
         private static bool PrePickup(PickupableItem item)
             => SailwindCoop.Runtime.PatchGuard.Prefix(() =>
