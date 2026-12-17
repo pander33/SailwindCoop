@@ -91,13 +91,13 @@ namespace SailwindCoop.Runtime
             wallet.FlushDedicatedDelta();
             try
             {
-                if (File.Exists(_handJournalPath)) throw new InvalidDataException("A previous transfer is still pending.");
-                AtomicSaveFile.Write(_handJournalPath, f =>
+                using var journalLock = LockHandJournal();
+                AtomicSaveFile.WriteNew(_handJournalPath, f =>
                 {
                     f.WriteByte(HandTransferWire.Version);
                     byte[] bytes = control.Ticket.ToByteArray();
                     f.Write(bytes, 0, bytes.Length);
-                }, preserveBackup: false);
+                });
             }
             catch (Exception ex)
             {
@@ -117,13 +117,22 @@ namespace SailwindCoop.Runtime
         private void CompleteHandStatus(string notice)
         {
             // The server sends current WalletState; this status never applies a debit or credit.
-            try { File.Delete(_handJournalPath); }
+            Guid newerTicket = Guid.Empty;
+            try
+            {
+                using var journalLock = LockHandJournal();
+                var saved = ReadHandTicket(_handJournalPath);
+                if (saved == _pendingHandTicket) File.Delete(_handJournalPath);
+                else newerTicket = saved; // Other local process already retired this ticket.
+            }
             catch (Exception ex)
             {
                 _handJournalBlocked = true;
                 Plugin.Logger?.LogWarning("[Hand transfer] Couldn't remove status ticket: " + ex.Message);
             }
-            _pendingHandTicket = Guid.Empty;
+            _pendingHandTicket = newerTicket;
+            _handStatusChecks = 0;
+            _nextHandStatus = Time.realtimeSinceStartup;
             CoopBehaviour.Instance?.ShowToast(notice, 6f);
         }
 
@@ -139,14 +148,7 @@ namespace SailwindCoop.Runtime
                 string scope = WorldId + "\n" + WorldEpoch + "\n" + PlayerId.ToString("N");
                 _handJournalPath = Path.Combine(Path.GetDirectoryName(key),
                     "hand-status-" + IdentityCrypto.ToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(scope))) + ".bin");
-                if (!File.Exists(_handJournalPath)) return;
-                using var f = File.OpenRead(_handJournalPath);
-                using var r = new BinaryReader(f);
-                if (f.Length != 17 || r.ReadByte() != HandTransferWire.Version)
-                    throw new InvalidDataException("Invalid hand transfer status ticket.");
-                Guid ticket = new Guid(r.ReadBytes(16));
-                if (ticket == Guid.Empty) throw new InvalidDataException("Missing hand transfer status ticket.");
-                _pendingHandTicket = ticket;
+                _pendingHandTicket = ReadHandTicket(_handJournalPath);
                 _nextHandStatus = Time.realtimeSinceStartup;
             }
             catch (Exception ex)
@@ -155,6 +157,24 @@ namespace SailwindCoop.Runtime
                 Plugin.Logger?.LogWarning("[Hand transfer] Couldn't read saved ticket: " + ex.Message);
                 CoopBehaviour.Instance?.ShowToast("Could not check the previous transfer. No new money was sent.", 6f);
             }
+        }
+
+        private FileStream LockHandJournal() =>
+            new FileStream(_handJournalPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+
+        private static Guid ReadHandTicket(string path)
+        {
+            try
+            {
+                using var f = File.OpenRead(path);
+                using var r = new BinaryReader(f);
+                if (f.Length != 17 || r.ReadByte() != HandTransferWire.Version)
+                    throw new InvalidDataException("Invalid hand transfer status ticket.");
+                Guid ticket = new Guid(r.ReadBytes(16));
+                if (ticket == Guid.Empty) throw new InvalidDataException("Missing hand transfer status ticket.");
+                return ticket;
+            }
+            catch (FileNotFoundException) { return Guid.Empty; }
         }
 
         private void TickHandTransfer()

@@ -1802,6 +1802,24 @@ internal static partial class Program
                 Assert(guest.MugHeat.Equals(host.MugHeat), "TakeWorldOwned did not copy MugHeat");
                 Assert(host.Equals(guest, ageing: true), "TakeWorldOwned left mismatch on world-owned fields");
             });
+            Test("A second writer cannot replace an unresolved operation journal", () => {
+                string dir = Path.Combine(Path.GetTempPath(), "sw-status-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(dir);
+                string journal = Path.Combine(dir, "pending.bin");
+                try
+                {
+                    AtomicSaveFile.WriteNew(journal, s => s.WriteByte(42));
+                    ExpectFailure(() => AtomicSaveFile.WriteNew(journal, s => s.WriteByte(21)));
+                    Assert(File.ReadAllBytes(journal).SequenceEqual(new byte[] { 42 }),
+                        "exclusive publication preserves the first complete ticket");
+                    Assert(Directory.GetFiles(dir).Length == 1, "failed publication removes only its own staging file");
+                }
+                finally
+                {
+                    File.Delete(journal);
+                    Directory.Delete(dir);
+                }
+            });
             Test("AtomicSaveFile.WriteWorld preserves primary and backups on replace failure and handles stress", () => {
                 string stressWorld = Path.Combine(dir, "stress-world.save");
                 Func<int, string> stressBackup = index => Path.Combine(dir, "stress-world_backup" + index + ".save");

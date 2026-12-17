@@ -39,6 +39,11 @@ namespace SailwindCoop.Sync
         public static void Write(string path, Action<Stream> serialize, bool preserveBackup = false)
             => WriteStaged(path, serialize, temp => Commit(temp, path, preserveBackup));
 
+        // Pending operation journals cannot replace an earlier unresolved request,
+        // even when two local processes observe the target before either commits.
+        internal static void WriteNew(string path, Action<Stream> serialize)
+            => WriteStaged(path, serialize, temp => File.Move(temp, path));
+
         // Rotation should be more conservative than checking whether a normal save completed.
         // Check the whole NRBF envelope without invoking BinaryFormatter on the previous slot.
         // A matching envelope is not a full graph validation; in particular this cannot detect
