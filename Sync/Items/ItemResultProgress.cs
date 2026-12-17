@@ -16,6 +16,12 @@ namespace SailwindCoop.Sync
 
         internal static bool RetiresSharedIdentity(bool leader, ItemDisappearance cause)
             => leader && (cause == ItemDisappearance.NativeDestruction || cause == ItemDisappearance.ClassicPrivateBelt);
+
+        internal static bool SpawnNotOlder(uint revision, long tick, uint minimumRevision, long minimumTick)
+            => revision > minimumRevision || (revision == minimumRevision && tick >= minimumTick);
+
+        internal static bool ProjectionPoseInReach(bool validatedSpawn, bool spawnInReach, bool oldProjectionInReach)
+            => validatedSpawn ? spawnInReach : oldProjectionInReach;
     }
 
     internal struct ItemMembershipReconcileRequest

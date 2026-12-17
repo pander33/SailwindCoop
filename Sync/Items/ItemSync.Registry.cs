@@ -231,6 +231,7 @@ namespace SailwindCoop.Sync
                 if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex);
                 return;
             }
+            ObserveProjectionSpawn(msg, fromPeer);
             if (!_baselineReady) { _pendingSpawns[msg.InstanceId] = msg; return; }
             bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);
             if (sceneWasDeferred && (msg.PrefabIndex != stored.Record.PrefabIndex ||
@@ -252,7 +253,7 @@ namespace SailwindCoop.Sync
                 var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, msg.Frame, msg.BoatIndex, msg.Pos,
                     msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: true,
                     authorRequestId: msg.AuthorRequester == myNetId ? msg.AuthorRequestId : 0,
-                    baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0);
+                    baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0, projectionSpawn: msg);
                 if (_localClaimed.Contains(msg.InstanceId))
                 {
                     _pendingSpawns.Remove(msg.InstanceId);
@@ -1083,7 +1084,8 @@ namespace SailwindCoop.Sync
         /// </summary>
         private ItemEntry ResolveClient(int instanceId, int prefabIndex, CoordFrame frame, ushort boatIndex,
                                          Vector3 wirePos, float amount, float health, bool sold, bool nailed,
-                                         bool allowSpawn, uint authorRequestId = 0, bool baseline = false)
+                                         bool allowSpawn, uint authorRequestId = 0, bool baseline = false,
+                                         SpawnObjectMsg projectionSpawn = null)
         {
             if (instanceId <= 0 || prefabIndex <= 0 || _tombstones.Contains(instanceId)) return null;
             if (allowSpawn && !CanReceiveSharedPrefab(prefabIndex)) return null;
@@ -1102,7 +1104,7 @@ namespace SailwindCoop.Sync
             if (!_baselineReady) return null;   // wait until our own save items are loaded
 
             bool lostProjection = _projectionLosses.TryGet(instanceId, out var loss);
-            if (allowSpawn && lostProjection && !MayRecreateLostProjection(instanceId, prefabIndex, loss)) return null;
+            if (allowSpawn && lostProjection && !MayRecreateLostProjection(instanceId, prefabIndex, loss, projectionSpawn)) return null;
             if (_saveIdentity.Contains(instanceId, prefabIndex) &&
                 !_pendingDedicatedBootstrapSpawns.TryGet(instanceId, out _) && !lostProjection)
             {

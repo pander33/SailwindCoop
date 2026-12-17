@@ -41,6 +41,24 @@ internal static class DedicatedItemTests
 
     internal static void Run(Action<string, Action> test)
     {
+        test("Verified current spawn repairs an evicted replica at its new position, not its old one", () =>
+        {
+            Check(ItemDisappearancePolicy.ProjectionPoseInReach(true, true, false), "near current authority spawn blocked by distant eviction");
+            Check(!ItemDisappearancePolicy.ProjectionPoseInReach(false, true, false), "unverified pose bypassed distant eviction");
+            Check(!ItemDisappearancePolicy.ProjectionPoseInReach(true, false, true), "old location recreated a currently distant item");
+            Check(ItemDisappearancePolicy.SpawnNotOlder(12, 31, 12, 30) &&
+                  ItemDisappearancePolicy.SpawnNotOlder(13, 1, 12, 30) &&
+                  !ItemDisappearancePolicy.SpawnNotOlder(12, 29, 12, 30) &&
+                  !ItemDisappearancePolicy.SpawnNotOlder(11, 99, 12, 30), "projection freshness must order revision then tick");
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            bool Calls(string method, string target) => items.Methods.Single(m => m.Name == method).Body.Instructions.Any(
+                i => i.Operand is MethodReference call && call.Name == target);
+            Check(Calls("OnSpawnObject", "ObserveProjectionSpawn") && Calls("ObserveProjectionSpawn", "IsFromServerOrHost") &&
+                  Calls("MayRecreateLostProjection", "ProjectionSpawnSourceCurrent") &&
+                  Calls("MayRecreateLostProjection", "CachedLocalItemIds") &&
+                  Calls("RetryItemProjectionLosses", "ProjectionInReach"), "recovery must preserve source, cache and original manifest checks");
+        });
         test("Native replica eviction is never retirement; confirmed gameplay and Classic belt stay authorized", () =>
         {
             Check(ItemDisappearancePolicy.FromNativeDestroy(true, true, true) == ItemDisappearance.RangeEviction,

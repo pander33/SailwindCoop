@@ -1,4 +1,6 @@
+using System;
 using System.Collections.Generic;
+using LiteNetLib;
 using SailwindCoop.Net;
 using UnityEngine;
 
@@ -19,6 +21,11 @@ namespace SailwindCoop.Sync
             internal CoordFrame Frame;
             internal ushort Boat;
             internal Vector3 WirePos;
+            internal uint MinimumRevision, SpawnBubble, SpawnEpoch;
+            internal long MinimumTick;
+            internal ulong SpawnSession;
+            internal SpawnObjectMsg VerifiedSpawn;
+            internal NetPeer SpawnPeer;
         }
 
         private readonly DeferredBootstrapSpawns<LostItemProjection> _projectionLosses =
@@ -65,7 +72,11 @@ namespace SailwindCoop.Sync
                 !ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId)) return;
 
             var pose = entry.RemotePose ?? entry.AppliedRemoteState;
-            var loss = new LostItemProjection { Cause = cause, PrefabIndex = entry.PrefabIndex, ReadyAt = Time.unscaledTime + 0.1f };
+            var loss = new LostItemProjection
+            {
+                Cause = cause, PrefabIndex = entry.PrefabIndex, ReadyAt = Time.unscaledTime + 0.1f,
+                MinimumRevision = Math.Max(entry.Revision, entry.Gate.Version), MinimumTick = pose?.Tick ?? long.MinValue,
+            };
             if (entry.HasEvictionPosition)
             {
                 loss.HasPosition = true;
@@ -88,22 +99,89 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private bool MayRecreateLostProjection(int id, int prefab, LostItemProjection loss)
+        private void ObserveProjectionSpawn(SpawnObjectMsg spawn, NetPeer peer)
         {
+            // Not a general pose override: only a real, loose-world SpawnObject
+            // admitted from the current host/server can supersede an eviction point.
+            if (peer == null || !SessionGateway.IsFromServerOrHost(_net, peer) ||
+                !_projectionLosses.TryGet(spawn.InstanceId, out var loss) || loss.PrefabIndex != spawn.PrefabIndex ||
+                !spawn.Sold || spawn.Attached || spawn.Nailed || spawn.HolderNetId != 0 ||
+                spawn.CrateId != 0 || spawn.CargoPort >= 0 || spawn.InventorySlot >= 0 ||
+                !ItemDisappearancePolicy.SpawnNotOlder(spawn.Revision, spawn.Tick, loss.MinimumRevision, loss.MinimumTick) ||
+                !LooseSpawnFrameAllowed(spawn)) return;
+
+            var coop = SessionGateway.IsDedicatedPlaying ? Runtime.CoopBehaviour.Instance : null;
+            if (coop != null && (coop.Dedicated == null || coop.Authority?.HasBubbleAssignment != true ||
+                !SessionGateway.IsServerPushInDedicated(_net, peer))) return;
+            if (loss.VerifiedSpawn != null && ProjectionSpawnSourceCurrent(loss) &&
+                !ItemDisappearancePolicy.SpawnNotOlder(spawn.Revision, spawn.Tick,
+                    loss.VerifiedSpawn.Revision, loss.VerifiedSpawn.Tick)) return;
+
+            loss.VerifiedSpawn = spawn;
+            loss.SpawnPeer = peer;
+            loss.SpawnSession = coop?.Dedicated?.SessionId ?? 0;
+            loss.SpawnBubble = coop?.Authority?.ActiveBubbleId ?? 0;
+            loss.SpawnEpoch = coop?.Authority?.ActiveBubbleEpoch ?? 0;
+        }
+
+        private bool ProjectionSpawnSourceCurrent(LostItemProjection loss)
+        {
+            if (loss.SpawnPeer == null || !SessionGateway.IsFromServerOrHost(_net, loss.SpawnPeer)) return false;
+            if (!SessionGateway.IsDedicatedPlaying) return loss.SpawnSession == 0;
+            var coop = Runtime.CoopBehaviour.Instance;
+            return loss.SpawnSession != 0 && coop?.Dedicated?.SessionId == loss.SpawnSession &&
+                coop.Authority?.ActiveBubbleId == loss.SpawnBubble && coop.Authority.ActiveBubbleEpoch == loss.SpawnEpoch;
+        }
+
+        private bool LooseSpawnFrameAllowed(SpawnObjectMsg spawn)
+        {
+            var pos = spawn.Pos;
+            var rot = spawn.Rot;
+            if (!FiniteProjectionValue(pos.x) || !FiniteProjectionValue(pos.y) || !FiniteProjectionValue(pos.z) ||
+                !FiniteProjectionValue(rot.x) || !FiniteProjectionValue(rot.y) || !FiniteProjectionValue(rot.z) ||
+                !FiniteProjectionValue(rot.w)) return false;
+            if (spawn.Frame == CoordFrame.World)
+                return spawn.BoatIndex == 0 || spawn.BoatIndex == BoatLocator.NoBoat;
+            return spawn.Frame == CoordFrame.Boat && spawn.BoatIndex != 0 && spawn.BoatIndex != BoatLocator.NoBoat &&
+                SessionGateway.IsDedicatedBubbleBoat(_net, spawn.BoatIndex);
+        }
+
+        private static bool FiniteProjectionValue(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        private bool MayRecreateLostProjection(int id, int prefab, LostItemProjection loss, SpawnObjectMsg spawn)
+        {
+            if (loss.PrefabIndex != prefab || Time.unscaledTime < loss.ReadyAt) return false;
             var camera = Camera.main;
-            return loss.PrefabIndex == prefab && camera != null && ProjectionInReach(loss, camera.transform.position) &&
-                (loss.Cause == ItemDisappearance.RangeEviction || !CachedLocalItemIds().Contains(id));
+            if (camera == null) return false;
+            var viewer = camera.transform.position;
+            bool verified = spawn != null && ReferenceEquals(spawn, loss.VerifiedSpawn) &&
+                ProjectionSpawnSourceCurrent(loss) && LooseSpawnFrameAllowed(spawn);
+            if (spawn != null &&
+                (!ItemDisappearancePolicy.SpawnNotOlder(spawn.Revision, spawn.Tick, loss.MinimumRevision, loss.MinimumTick) ||
+                 (loss.VerifiedSpawn != null && ProjectionSpawnSourceCurrent(loss) &&
+                    !ItemDisappearancePolicy.SpawnNotOlder(spawn.Revision, spawn.Tick,
+                        loss.VerifiedSpawn.Revision, loss.VerifiedSpawn.Tick)))) return false;
+            bool inReach = ItemDisappearancePolicy.ProjectionPoseInReach(verified,
+                verified && WirePoseInReach(spawn.Frame, spawn.BoatIndex, spawn.Pos, viewer),
+                !verified && ProjectionInReach(loss, viewer));
+            // Even a live spawn must not duplicate a replica held by a native cache.
+            return inReach && ((loss.Cause == ItemDisappearance.RangeEviction && !verified) ||
+                !CachedLocalItemIds().Contains(id));
         }
 
         private static bool ProjectionInReach(LostItemProjection loss, Vector3 viewer)
         {
             if (Time.unscaledTime < loss.ReadyAt) return false; // allow native end-of-frame destruction
-            if (!loss.HasPosition) return true;
+            return !loss.HasPosition || WirePoseInReach(loss.Frame, loss.Boat, loss.WirePos, viewer);
+        }
+
+        private static bool WirePoseInReach(CoordFrame frame, ushort boatIndex, Vector3 pos, Vector3 viewer)
+        {
             if (!CoordSpace.Ready) return false;
-            Transform boat = loss.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(loss.Boat) : null;
-            if (loss.Frame == CoordFrame.Boat && boat == null) return false;
-            Vector3 pos = boat != null ? boat.TransformPoint(loss.WirePos) : CoordSpace.RealToLocal(loss.WirePos);
-            return (viewer - pos).sqrMagnitude <= ProjectionRestoreRadius * ProjectionRestoreRadius;
+            var boat = frame == CoordFrame.Boat ? BoatLocator.FindByIndex(boatIndex) : null;
+            if (frame == CoordFrame.Boat && boat == null) return false;
+            Vector3 local = boat != null ? boat.TransformPoint(pos) : CoordSpace.RealToLocal(pos);
+            return (viewer - local).sqrMagnitude <= ProjectionRestoreRadius * ProjectionRestoreRadius;
         }
 
         private void RetryItemProjectionLosses()
