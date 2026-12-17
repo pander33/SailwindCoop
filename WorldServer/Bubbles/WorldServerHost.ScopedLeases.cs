@@ -48,9 +48,13 @@ namespace SailwindCoop.WorldServer
                 return CanPublishScopedVessel(s, pose.BoatIndex);
             if (msg is IBoatLayoutMessage layout)
             {
-                if (layout.LayoutBoat == 0 || layout.LayoutBoat == ushort.MaxValue) return true;
-                if (!Database.TryGetVesselByBoatIndex(layout.LayoutBoat, out var vessel) ||
-                    vessel.Generation != layout.LayoutGeneration) return false;
+                if (layout.LayoutBoat == 0 || layout.LayoutBoat == ushort.MaxValue)
+                    return !MessageDirection.IsBubbleLeaderRequest(type) && type != MsgType.ControlState;
+                if (!Database.TryGetVesselByBoatIndex(layout.LayoutBoat, out var vessel) || vessel.IsStored ||
+                    vessel.Generation != layout.LayoutGeneration || vessel.AssignedBubbleId != s.Routing.BubbleId ||
+                    !Clusterer.CurrentBubbles.TryGetValue(s.Routing.BubbleId, out var bubble) ||
+                    bubble.BubbleEpoch != s.Routing.BubbleEpoch || !bubble.MemberNetIds.Contains(s.NetId) ||
+                    !bubble.SimulatedBoatIndices.Contains(layout.LayoutBoat)) return false;
                 bool dualRequest = type == MsgType.ControlEvent || type == MsgType.PumpStroke;
                 return s.Routing.IsBubbleLeader ||
                     (MessageDirection.IsBubbleBroadcastState(type) && !dualRequest && !MessageDirection.IsBubbleLeaderRequest(type))
@@ -201,7 +205,7 @@ namespace SailwindCoop.WorldServer
             }
 
             if (!Handovers.TryGetActive(ready.Boat, out var pending) ||
-                !pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready) ||
+                pending.ScopedRetired || !pending.ScopedOffer.HasValue || !pending.ScopedOffer.Value.Equals(ready) ||
                 CurrentLogicMs() - pending.SnapshotAtMs >= HandoverCoordinator.ScopedPrepareTimeoutMs ||
                 !Database.TryGetVesselByBoatIndex(ready.Boat, out var vessel) || vessel.IsStored ||
                 vessel.VesselId != ready.Vessel || vessel.Generation != ready.Generation ||
@@ -217,9 +221,8 @@ namespace SailwindCoop.WorldServer
             {
                 // Fence this confirm; a still-live exact source must supply a
                 // new Final, not be snapped back to the last durable pose.
-                ScopedLease? source = pending.ScopedContinuingSource;
-                if (source.HasValue && TryGetScopedFinalSource(source.Value, vessel, out var holder))
-                    BeginScopedVesselHandover(vessel, bubble, CurrentLogicMs(), holder.NetId, source);
+                if (pending.ScopedContinuingSource.HasValue)
+                    RecoverScopedFinal(pending, CurrentLogicMs());
                 else
                     BeginScopedVesselHandover(vessel, bubble, CurrentLogicMs(), 0u, null);
                 return;
@@ -235,6 +238,36 @@ namespace SailwindCoop.WorldServer
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
                 ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseGranted, grant));
 
+        private void RecoverScopedFinal(PendingHandover old, long nowMs)
+        {
+            // Keep the source witness even after expiry. Dropping this entry
+            // would let the next cluster tick silently cold-start a live hull.
+            old.ScopedRetired = true;
+            if (!old.ScopedContinuingSource.HasValue ||
+                !Database.TryGetVesselByBoatIndex(old.BoatIndex, out var vessel) ||
+                !TryGetScopedFinalSource(old.ScopedContinuingSource.Value, vessel, out var holder) ||
+                !Clusterer.CurrentBubbles.TryGetValue(old.NewBubbleId, out var bubble) ||
+                bubble.BubbleEpoch != old.NewEpoch || bubble.LeaderNetId != old.NewLeaderNetId ||
+                vessel.AssignedBubbleId != bubble.BubbleId || !bubble.SimulatedBoatIndices.Contains(old.BoatIndex))
+                return; // A topology or source change is reconciled by StepClustering.
+
+            // At most one new transfer for the same route. Its own Freeze
+            // must produce a new Final. Neither old Final nor Ready can win.
+            bool retry = !old.ScopedReacquired;
+            if (retry)
+            {
+                BeginScopedVesselHandover(vessel, bubble, nowMs, holder.NetId, old.ScopedContinuingSource);
+                if (Handovers.TryGetActive(old.BoatIndex, out var next))
+                    next.ScopedReacquired = true;
+            }
+            string text = "Boat #" + old.BoatIndex + (retry
+                ? ": controls paused. Retrying handover with a fresh position."
+                : ": handover failed. Disconnect and rejoin to resume controls.");
+            EmitLog("Scoped transfer " + old.HandoverId + " retired. " + text);
+            _transport.SendToPeer(holder.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new GameplayNoticeMsg { Kind = GameplayNoticeKind.ActionUnavailable, Detail = text });
+        }
+
         private void PollScopedHandovers(long nowMs)
         {
             var next = Handovers.PollScopedTimeouts(nowMs, Config.HandoverTimeoutMs, Database, out var expired);
@@ -247,12 +280,19 @@ namespace SailwindCoop.WorldServer
                         "; keeping the hull fenced rather than using its old saved pose.");
                 }
             foreach (var old in expired)
+            {
+                if (old.ScopedContinuingSource.HasValue)
+                {
+                    RecoverScopedFinal(old, nowMs);
+                    continue;
+                }
                 if (_sessionsByNetId.TryGetValue(old.NewLeaderNetId, out var candidate))
                 {
                     candidate.ScopedLeaseBackoffUntilMs = nowMs + ScopedLeaseBackoffMs;
                     EmitLog("Scoped vessel preparation timed out for boat #" + old.BoatIndex +
                         "; closing that authority offer and choosing a ready leader.");
                 }
+            }
             if (expired.Count != 0)
                 StepClustering(nowMs, forceRun: true);
             DispatchHandoverSnapshots(next);

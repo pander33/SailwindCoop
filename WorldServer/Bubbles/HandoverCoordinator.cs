@@ -33,6 +33,8 @@ namespace SailwindCoop.WorldServer
         // A continuing, exact source cannot be replaced with a persisted pose.
         internal ScopedLease? ScopedContinuingSource;
         internal bool ScopedFreshFinalRetried;
+        internal bool ScopedReacquired;
+        internal bool ScopedRetired;
     }
 
     /// <summary>
@@ -48,6 +50,9 @@ namespace SailwindCoop.WorldServer
         public int ActiveCount => _activeById.Count;
         // Experimental opt-in preparation budget; separate from Final/Freeze.
         internal const long ScopedPrepareTimeoutMs = 15_000;
+        // A continuing source gets a separate window to Final its current
+        // live body. The legacy fallback deadline is not safe for this case.
+        internal const long ScopedFinalTimeoutMs = 15_000;
 
         internal bool CommitScoped(uint sender, ScopedLease ready)
         {
@@ -69,8 +74,12 @@ namespace SailwindCoop.WorldServer
             var sends = new List<KeyValuePair<uint, VesselHandoverSnapshotMsg>>();
             foreach (var h in _activeById.Values)
             {
+                if (h.ScopedRetired) continue;
                 if (h.Stage == HandoverStage.FreezeSent && h.ScopedContinuingSource.HasValue)
-                    continue; // Must obtain Final from this continuing live body.
+                {
+                    if (nowMs - h.StartedAtMs >= ScopedFinalTimeoutMs) expired.Add(h);
+                    continue; // A live holder can never fall back to a persisted pose.
+                }
                 if (h.Stage == HandoverStage.FreezeSent &&
                     (h.OldLeaderNetId == 0u || nowMs - h.StartedAtMs >= freezeTimeoutMs))
                 {
@@ -84,9 +93,7 @@ namespace SailwindCoop.WorldServer
                 long age = nowMs - h.SnapshotAtMs;
                 if (age >= ScopedPrepareTimeoutMs)
                 {
-                    if (!h.ScopedContinuingSource.HasValue) expired.Add(h);
-                    // An expired fresh offer stays fenced; no implicit cold
-                    // promotion on the same live body after a preparation timeout.
+                    expired.Add(h);
                 }
                 else if (age >= ScopedPrepareTimeoutMs / 2 && h.SnapshotRetries == 0)
                 {
@@ -94,15 +101,19 @@ namespace SailwindCoop.WorldServer
                     sends.Add(new KeyValuePair<uint, VesselHandoverSnapshotMsg>(h.NewLeaderNetId, h.OfferedSnapshot));
                 }
             }
-            foreach (var h in expired) CancelBoat(h.BoatIndex);
+            foreach (var h in expired)
+            {
+                if (h.ScopedContinuingSource.HasValue) h.ScopedRetired = true;
+                else CancelBoat(h.BoatIndex);
+            }
             return sends;
         }
 
         internal IEnumerable<PendingHandover> TakeScopedFreshFinalRetries(long nowMs, int freezeTimeoutMs)
         {
             foreach (PendingHandover h in _activeById.Values)
-                if (h.ScopedContinuingSource.HasValue && h.Stage == HandoverStage.FreezeSent &&
-                    !h.ScopedFreshFinalRetried && nowMs - h.StartedAtMs >= freezeTimeoutMs)
+                if (h.ScopedContinuingSource.HasValue && !h.ScopedRetired && h.Stage == HandoverStage.FreezeSent &&
+                    !h.ScopedFreshFinalRetried && nowMs - h.StartedAtMs >= Math.Min(ScopedFinalTimeoutMs / 2, freezeTimeoutMs))
                 {
                     h.ScopedFreshFinalRetried = true;
                     yield return h;
@@ -235,7 +246,9 @@ namespace SailwindCoop.WorldServer
             forwardMsg = null;
             if (snapshot == null) return false;
             if (!_activeById.TryGetValue(snapshot.HandoverId, out PendingHandover pending)) return false;
-            if (pending.Stage != HandoverStage.FreezeSent) return false;
+            if (pending.Stage != HandoverStage.FreezeSent || pending.ScopedRetired ||
+                (pending.ScopedContinuingSource.HasValue && nowMs - pending.StartedAtMs >= ScopedFinalTimeoutMs))
+                return false;
             if (pending.OldLeaderNetId != senderNetId || pending.NewEpoch != snapshot.NewEpoch) return false;
             if (pending.BoatIndex != snapshot.BoatIndex) return false;
 
@@ -252,7 +265,7 @@ namespace SailwindCoop.WorldServer
             completed = null;
             if (commit == null) return false;
             if (!_activeById.TryGetValue(commit.HandoverId, out PendingHandover pending)) return false;
-            if (pending.NewLeaderNetId != senderNetId || pending.NewEpoch != commit.NewEpoch) return false;
+            if (pending.ScopedRetired || pending.NewLeaderNetId != senderNetId || pending.NewEpoch != commit.NewEpoch) return false;
             if (pending.BoatIndex != commit.BoatIndex || pending.OfferedSnapshot == null ||
                 (pending.Stage != HandoverStage.SnapshotForwarded && pending.Stage != HandoverStage.FailedOver))
                 return false;

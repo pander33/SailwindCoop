@@ -22,6 +22,9 @@ internal static partial class Program
         Test("Scoped joins absorb real steady private reputation traffic but resnapshot related or unknown durable writes",
             () => TestScopedSlowCut(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
+        Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
+        Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
+            () => TestScopedUdpRecovery(tempRoot));
     }
 
     private static void TestScopedBarrierAndRoster()
@@ -411,6 +414,205 @@ internal static partial class Program
         Assert(ScopedSent(wire, 62, ScopedAuthorityOp.Resnapshot).Length == 1 &&
             ScopedSent(wire, 62, ScopedAuthorityOp.LiveGranted).Length == 0,
             "visible own profile does not have post-cut native projection proof");
+    }
+
+    private static void TestScopedFinalDeadline()
+    {
+        var c = new HandoverCoordinator();
+        var db = new WorldDatabase();
+        var boat = db.AddStarterVessel(101, new Vector3(12, 0, 3));
+        var key = new ScopedJoinKey(Guid.NewGuid(), 7, 9, 1, 0, 0, 1);
+        var source = new ScopedLease(key, boat.VesselId, boat.BoatIndex, boat.Generation, 3, 1, 9, 20);
+        var freeze = c.BeginScopedHandover(boat.BoatIndex, boat.VesselId, 3, 2, 7, 7, 100, source);
+        long deadline = 100 + HandoverCoordinator.ScopedFinalTimeoutMs;
+        Assert(c.TakeScopedFreshFinalRetries(1600, 1500).Count() == 1 &&
+            !c.TakeScopedFreshFinalRetries(1700, 1500).Any(), "one retry inside the same Final window");
+        var late = new VesselHandoverSnapshotMsg { HandoverId = freeze.HandoverId, NewEpoch = 2,
+            BoatIndex = boat.BoatIndex, Generation = boat.Generation, Tick = 50, Rot = Quaternion.identity };
+        Assert(!c.OnSnapshotReceived(7, late, deadline, out _, out _),
+            "network receive before timeout polling must not extend an expired transfer");
+        Assert(c.PollScopedTimeouts(deadline, 1500, db, out var expired).Count == 0 && expired.Count == 1 &&
+            expired[0].ScopedRetired && c.HasActiveHandover(boat.BoatIndex), "retire but keep the exact live-body fence");
+        Assert(c.PollScopedTimeouts(deadline * 4, 1500, db, out expired).Count == 0 && expired.Count == 0 &&
+            !c.TakeScopedFreshFinalRetries(deadline * 4, 1500).Any(), "one terminal decision, no retry loop");
+        c.CancelBoat(boat.BoatIndex);
+        c.BeginHandover(boat.BoatIndex, boat.VesselId, 3, 3, 7, 8, 100);
+        Assert(c.PollTimeouts(1600, 1500, db).Single().Value.RealPos.x == 12,
+            "legacy mode retains its own canonical fallback");
+    }
+
+    private static void TestScopedUdpRecovery(string root)
+    {
+        // Real LiteNetLib sockets and the signed Dedicated join. Advance only
+        // server logic deadlines; there is no wall-clock sleep for lease expiry.
+        RunScopedUdpRecovery(root, loseFinal: true);
+        RunScopedUdpRecovery(root, loseFinal: false);
+    }
+
+    private static void RunScopedUdpRecovery(string root, bool loseFinal)
+    {
+        var cfg = new ServerConfig { WorldId = loseFinal ? "udp-scoped-final" : "udp-scoped-ready",
+            Port = 0, RequireScopedAuthorityV1 = true, CrewMode = ServerConfig.CrewModeSingleCrew };
+        using var udp = new LiteNetLibWorldTransport(10, 10000);
+        Assert(udp.Start("127.0.0.1", 0, 4), "scoped loopback server must bind an ephemeral port");
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), udp, cfg);
+        using var a = new TestUdpClient { PendingCoreFeatures = ScopedTestFeatures };
+        using var b = new TestUdpClient { PendingCoreFeatures = ScopedTestFeatures };
+        var clients = new[] { a, b };
+        // Isolate this vessel from seeded starter ports. A second unserved
+        // hull would independently expire and legitimately elect a new leader.
+        const float waterZ = 25000f;
+        var ship = host.Database.AddStarterVessel(101, new Vector3(10, 0, waterZ));
+        foreach (var client in clients)
+        {
+            var p = host.Database.GetOrCreatePlayer(client.Identity.PlayerId, "Skipper", "npc:auto|scoped");
+            p.SupportKind = SupportAnchorKind.Vessel;
+            p.SupportVesselId = ship.VesselId;
+            p.SupportBoatIndex = ship.BoatIndex;
+            p.SupportPos = ship.RealPos;
+            p.HasCompletedInitialSpawn = true;
+            client.Connect(udp.BoundPort, cfg.WorldId, "Skipper");
+        }
+        void Wait(Func<bool> done, string reason)
+        {
+            var sw = System.Diagnostics.Stopwatch.StartNew();
+            while (!done())
+            {
+                if (sw.ElapsedMilliseconds > 5000)
+                    throw new TimeoutException("Scoped UDP " + reason + " (playing=" + host.PlayingCount +
+                        ", leader=" + a.LeaderNetId + ", epoch=" + a.BubbleEpoch + ", stage=" +
+                        (host.Handovers.TryGetActive(ship.BoatIndex, out var h) ? h.Stage.ToString() : "none") + ").");
+                PumpAllClients(host, clients, 1);
+            }
+        }
+        BubbleControlEnvelopeMsg[] Events(TestUdpClient client, ScopedAuthorityOp op) =>
+            client.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Where(e => e.SubType == (ushort)op).ToArray();
+        void Join(TestUdpClient client, string name)
+        {
+            Wait(() => client.Peer?.ConnectionState == ConnectionState.Connected, "connect");
+            client.SendHello(cfg.WorldId, name, host.Checkpoints.TemplateSha256);
+            Wait(() => client.BootstrapEnds == 1 && Events(client, ScopedAuthorityOp.JoinBegin).Length == 1, "bootstrap");
+            Assert(ScopedAuthorityWire.TryKey(Events(client, ScopedAuthorityOp.JoinBegin).Single(), out var key), "scope key");
+            client.Send(new ClientBootstrapReadyMsg { SessionId = key.Session, SceneLoadOk = true, AppliedBaselineTick = key.Tick });
+            Wait(() => client.CatchUpBarriers == 3 && Events(client, ScopedAuthorityOp.JoinFence).Length == 1, "fence");
+            Assert(ScopedAuthorityWire.TryFence(Events(client, ScopedAuthorityOp.JoinFence).Single(), out var fence) &&
+                key.Equals(fence.Key), "exact signed join key");
+            client.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            Wait(() => Events(client, ScopedAuthorityOp.LiveGranted).Length != 0, "live grant");
+        }
+        ScopedLease Prepare(TestUdpClient client, uint transfer = 0)
+        {
+            bool Match(BubbleControlEnvelopeMsg e) => ScopedAuthorityWire.TryLease(e, out var l) &&
+                l.Boat == ship.BoatIndex && (transfer == 0 || l.Transfer == transfer);
+            Wait(() => Events(client, ScopedAuthorityOp.LeasePrepare).Any(Match), "prepare " + transfer);
+            ScopedAuthorityWire.TryLease(Events(client, ScopedAuthorityOp.LeasePrepare).Last(Match), out var lease);
+            Wait(() => client.ReceivedAll.OfType<VesselHandoverSnapshotMsg>().Any(lease.MatchesSnapshot), "snapshot");
+            return lease;
+        }
+        void Grant(TestUdpClient client, ScopedLease lease)
+        {
+            client.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+            Wait(() => Events(client, ScopedAuthorityOp.LeaseGranted).Any(e =>
+                ScopedAuthorityWire.TryLease(e, out var current) && current.Equals(lease)), "lease grant");
+        }
+        VesselHandoverFreezeMsg Freeze(uint after)
+        {
+            bool Match(VesselHandoverFreezeMsg f) => f.HandoverId > after && f.BoatIndices.Contains(ship.BoatIndex);
+            Wait(() => a.ReceivedAll.OfType<VesselHandoverFreezeMsg>().Any(Match), "fresh freeze");
+            return a.ReceivedAll.OfType<VesselHandoverFreezeMsg>().Last(Match);
+        }
+        void Final(VesselHandoverFreezeMsg f, int x) => a.Send(new VesselHandoverSnapshotMsg
+        {
+            HandoverId = f.HandoverId, NewEpoch = f.NewEpoch, Generation = ship.Generation, BoatIndex = ship.BoatIndex,
+            Tick = 20000L + x, RealPos = new Vector3(x, 0, waterZ), Rot = Quaternion.identity
+        });
+        void Steer(uint request, uint generation) => b.Send(new SteerRequestMsg
+        {
+            BoatIndex = ship.BoatIndex, Generation = generation, RequestId = request, Input = 0.3f
+        });
+        int SteeringCount() => a.StampedEnvelopes.Count(e => e.InnerMsgType == MsgType.SteerRequest &&
+            e.TrueSenderNetId == b.AssignedNetId);
+        void Pose(TestUdpClient client, ScopedLease scope, int x)
+        {
+            var check = new BubbleCheckpointMsg
+            {
+                BubbleId = scope.Bubble, BubbleEpoch = scope.Epoch, Tick = 30000L + x,
+                Vessels = new[] { new VesselCheckpointDto { VesselId = ship.VesselId, BoatIndex = ship.BoatIndex,
+                    Generation = ship.Generation, RealPos = new Vector3(x, 0, waterZ), Rot = Quaternion.identity } }
+            };
+            var writer = Protocol.WriteShared(check);
+            ScopedPoseStamp.Append(writer, new[] { new ScopedPoseStamp(scope) });
+            client.Peer.SendWritten(writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        Join(a, "Skipper A");
+        var original = Prepare(a);
+        Grant(a, original);
+        Assert(host.Sessions.TryGetBySessionId(original.Holder.Session, out var source) &&
+            host.CanPublishScopedVessel(source, ship.BoatIndex), "first holder acquired the hull");
+        Join(b, "Skipper B");
+        var first = Freeze(original.Transfer);
+        Assert(first.NewLeaderNetId == a.AssignedNetId && !host.CanPublishScopedVessel(source, ship.BoatIndex),
+            "same holder must Final again after a roster change");
+        Steer(1, ship.Generation);
+        Pose(a, original, 32);
+        ScopedLease stale = default;
+        if (!loseFinal)
+        {
+            Final(first, 20);
+            stale = Prepare(a, first.HandoverId);
+        }
+        Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var blocked) &&
+            blocked.HandoverId == first.HandoverId && blocked.ScopedContinuingSource.HasValue, "retained source");
+        host.Tick(loseFinal ? blocked.StartedAtMs + HandoverCoordinator.ScopedFinalTimeoutMs + 1 :
+            blocked.SnapshotAtMs + HandoverCoordinator.ScopedPrepareTimeoutMs + 1);
+        var retry = Freeze(first.HandoverId);
+        Assert(retry.NewEpoch == first.NewEpoch && ship.RealPos.x == 10 &&
+            !host.CanPublishScopedVessel(source, ship.BoatIndex), "new transfer, no cold regrant: loseFinal=" + loseFinal +
+            " route " + first.NewLeaderNetId + ":" + first.NewEpoch + " -> " + retry.NewLeaderNetId + ":" + retry.NewEpoch +
+            ", x=" + ship.RealPos.x + ", source=" + source.NetId + ", transfer=" + first.HandoverId + ">" + retry.HandoverId +
+            ", active=" + host.CanPublishScopedVessel(source, ship.BoatIndex));
+        if (loseFinal) Final(first, 45);
+        else a.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, stale));
+        Final(retry, 24);
+        var fresh = Prepare(a, retry.HandoverId);
+        Assert(fresh.Transfer != first.HandoverId && ship.RealPos.x == 10, "late Final/Ready cannot commit");
+        if (loseFinal)
+        {
+            Grant(a, fresh);
+            Assert(ship.RealPos.x == 24 && host.CanPublishScopedVessel(source, ship.BoatIndex), "exact new Final committed");
+            Steer(2, ship.Generation + 1);
+            Steer(3, ship.Generation);
+            Wait(() => SteeringCount() != 0, "current wheel request");
+            Pose(a, fresh, 25);
+            Wait(() => ship.RealPos.x == 25, "fresh checkpoint");
+            Pose(a, original, 50);
+            Steer(4, ship.Generation);
+            Wait(() => SteeringCount() >= 2, "subsequent wheel request");
+            PumpAllClients(host, clients, 5);
+            Assert(SteeringCount() == 2 && ship.RealPos.x == 25, "only active controls, only current pose");
+        }
+        else
+        {
+            Assert(host.Handovers.TryGetActive(ship.BoatIndex, out var last), "second offer pending");
+            host.Tick(last.SnapshotAtMs + HandoverCoordinator.ScopedPrepareTimeoutMs + 1);
+            Wait(() => a.ReceivedAll.OfType<GameplayNoticeMsg>().Any(n => n.Detail.Contains("Disconnect and rejoin")),
+                "terminal notice");
+            a.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, fresh));
+            host.Tick(last.SnapshotAtMs + 4 * HandoverCoordinator.ScopedPrepareTimeoutMs);
+            PumpAllClients(host, clients, 5);
+            Assert(last.ScopedRetired && ship.RealPos.x == 10 && !host.CanPublishScopedVessel(source, ship.BoatIndex) &&
+                SteeringCount() == 0 && !a.ReceivedAll.OfType<VesselHandoverFreezeMsg>().Any(f => f.HandoverId > retry.HandoverId),
+                "no hidden loop or fallback on a live body");
+        }
+        a.Net.DisconnectPeer(a.Peer);
+        Wait(() => host.PlayingCount == 1, "source disconnect");
+        var successor = Prepare(b);
+        Grant(b, successor);
+        Pose(b, successor, 27);
+        Wait(() => ship.RealPos.x == 27, "successor checkpoint");
+        Assert(successor.Holder.Session != original.Holder.Session && successor.Transfer != fresh.Transfer,
+            "new simulator must obtain its own grant after the source leaves");
     }
 
     private static void TestScopedPrepareTimeout()

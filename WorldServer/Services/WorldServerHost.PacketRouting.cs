@@ -237,6 +237,10 @@ namespace SailwindCoop.WorldServer
                         Router.ForwardToBubbleLeader(session.Routing, reqBubble, _routingByNetId, type, payload, method);
                         return;
                     }
+                    // Requests are a separate route from leader broadcasts. Do
+                    // not queue steering or forces against a staged/replaced hull.
+                    if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
+                        return;
                     if (type == MsgType.ResyncRequest && (session.ModFeatures & ModFeatures.EconomicEvents) != 0)
                     {
                         var resyncReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
@@ -983,6 +987,10 @@ namespace SailwindCoop.WorldServer
                 case MsgType.ControlRequest:
                 case MsgType.AnchorRequest:
                 case MsgType.SteerRequest:
+                case MsgType.PushRequest:
+                case MsgType.OarStroke:
+                case MsgType.MooringCarryRequest:
+                case MsgType.MooringCarryState:
                 case MsgType.DamageRequest:
                 case MsgType.WheelLockRequest:
                 case MsgType.MooringRequest:
