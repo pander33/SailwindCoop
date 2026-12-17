@@ -12,6 +12,7 @@ namespace SailwindCoop.Sync
         private float _deadline;
 
         internal bool HasPending => _pending.IsValid;
+        internal bool BlocksRefit(ushort boat) => HasPending && _pending.Boat == boat;
         internal void Clear() { _pending = default; _deadline = 0f; }
 
         internal bool Start(NativeLampSocketIntent intent, float now)

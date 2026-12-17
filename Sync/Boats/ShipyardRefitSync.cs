@@ -468,6 +468,14 @@ namespace SailwindCoop.Sync
             if (hull == null) { SessionGateway.Send(_net, peer, new RefitStateMsg { BoatIndex = message.BoatIndex, Requester = actor,
                 RequestId = message.RequestId, Outcome = RefitOutcome.MissingObject }, DeliveryMethod.ReliableOrdered); return; }
             if (message.Baseline) { SendRefit(peer, hull.Committed); return; }
+            // A suspended editor can outlive the server's reservation. Recheck
+            // the actual hull and current scope before applying queued orders.
+            if (CoopBehaviour.Instance?.Dedicated?.BlocksNativeFittingRefit(hull.Id, message.Generation, localPayment: false) == true)
+            {
+                SessionGateway.Send(_net, peer, new RefitStateMsg { BoatIndex = hull.Id, Requester = actor,
+                    RequestId = message.RequestId, Outcome = RefitOutcome.PartialFault }, DeliveryMethod.ReliableOrdered);
+                return;
+            }
             if (Suspended(hull.Id)) { _refitWaiting.Add(new Packet { Type = message.Type, Message = message, Peer = peer, EnvelopeSenderNetId = SessionGateway.IsDedicatedActive ? actor : 0u }); return; }
             var result = new RefitStateMsg { BoatIndex = hull.Id, Requester = actor, RequestId = message.RequestId };
             if (!_refits.TryBegin(actor, message.RequestId, result, out var previous)) { SendRefit(peer, previous); return; }

@@ -94,12 +94,26 @@ internal static class NativeLampSocketProjectionTests
         view.Reset(key, 1, 3);
         Check(!view.GuardsLegacyPlacement(a.Item), "a new confirmed scope drops the old hand deadline");
 
+        Check(view.BlocksRefit(b.Boat), "a new scope needs a fitting cut before accepting payment");
+        view.Reset(key, 1, 2);
+        Check(Receive(true, 15, 0, 1, b) == NativeSocketStageResult.Staged && !Tick() &&
+              !view.NeedsNativeBoat(b.Boat) && view.BlocksRefit(b.Boat) && !view.BlocksRefit(43) &&
+              Receive(false, 16, 0, 1, Claim(b.Item, b.Hook, 3, detached: true)) == NativeSocketStageResult.Staged &&
+              view.BlocksRefit(b.Boat) && !Tick() && !view.BlocksRefit(b.Boat),
+            "only the attached hull stays fenced through the physical detach, not forever after it");
+        view.NoteWitness(b.Boat, 10f);
+        Check(view.WitnessPending(b.Boat, 11f) && !view.WitnessPending(43, 11f) && !view.WitnessPending(b.Boat, 18f),
+            "holder payment waits for a bounded, hull-specific fitting decision");
+        view.Reset(key, 1, 3);
+        Check(!view.WitnessPending(b.Boat, 11f), "old witnesses never block the next scope");
+
         var local = new NativeLampLocalRequest();
         var action = NativeLampSocketAction.DetachToHand;
         var firstRequest = new NativeLampSocketIntent(key, Guid.NewGuid(), vessel, action, b.Boat, b.Generation, 1, 2, b.Item, b.Hook);
         var later = new NativeLampSocketIntent(key, Guid.NewGuid(), vessel, action, b.Boat, b.Generation, 1, 3, b.Item, b.Hook);
         var hand = Claim(b.Item, b.Hook, 3, detached: true);
-        Check(local.Start(firstRequest, 5f) && local.Matches(hand, action, key, 1, 2, 6f) &&
+        Check(local.Start(firstRequest, 5f) && local.BlocksRefit(b.Boat) && !local.BlocksRefit(43) &&
+              local.Matches(hand, action, key, 1, 2, 6f) &&
               !local.Matches(hand, action, key, 1, 3, 6f) && local.Expire(key, 1, 3, 6f) &&
               local.Start(later, 6f) && !local.Refuse(firstRequest.Request),
             "old scope or outcome cannot authorize a same-ID hand action or block the next current request");

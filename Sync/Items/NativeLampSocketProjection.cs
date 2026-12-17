@@ -29,6 +29,23 @@ namespace SailwindCoop.Sync
         internal int KnownCount => _known.Count;
         internal IEnumerable<NativeLampSocketBinding> Bindings => _known.Values;
         internal bool TryGet(uint item, out NativeLampSocketBinding row) => _known.TryGetValue(item, out row);
+        private readonly Dictionary<ushort, float> _witnessUntil = new Dictionary<ushort, float>();
+
+        // The holder may confirm a local order between witnessing another
+        // player's fitting and receiving the authoritative result.
+        internal void NoteWitness(ushort boat, float now) => _witnessUntil[boat] = now + 8f;
+        internal bool WitnessPending(ushort boat, float now) =>
+            _witnessUntil.TryGetValue(boat, out float until) && now < until;
+
+        internal bool BlocksRefit(ushort boat)
+        {
+            if (!_ready || _candidate != null) return true;
+            foreach (var row in _known.Values)
+                if (row.Boat == boat && (row.Disposition == NativeSocketDisposition.Attached ||
+                    _unresolved.Contains(row.Item))) return true;
+            return false;
+        }
+
         internal bool NeedsNativeBoat(ushort boat)
         {
             if (!_ready) return true;
@@ -45,6 +62,7 @@ namespace SailwindCoop.Sync
             _cut = 0;
             _ready = false;
             _handWait.Reset();
+            _witnessUntil.Clear();
             _known.Clear();
             _occupancy.Clear();
             _pending.Clear();

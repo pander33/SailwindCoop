@@ -178,6 +178,19 @@ namespace SailwindCoop.Sync
                 }
                 if (sync == null || InteractionContext.Suppressed) { allowed = true; return; }
                 if (currentBoat != null && !DedicatedBoatAccess.CanRefitBoat(currentBoat.transform)) return;
+                // ConfirmOrder charges the player before CommitLocal sends a
+                // request. Leave the unpaid editor and cancellation available.
+                var dedicated = CoopBehaviour.Instance?.Dedicated;
+                if (dedicated?.UsesNativeLampSockets == true)
+                {
+                    ushort boat = currentBoat == null ? BoatLocator.NoBoat : ShipyardSync.ResolveHull(currentBoat.transform);
+                    if (boat == BoatLocator.NoBoat ||
+                        dedicated.BlocksNativeFittingRefit(boat, Net.BoatGenerationBook.Session.Get(boat), localPayment: true))
+                    {
+                        DedicatedBoatAccess.ShowRefitNotice(true, "Remove wall fittings and hanging lamps, then wait for the boat to sync.");
+                        return;
+                    }
+                }
                 state = new Order { Editor = __instance, Repair = __instance.IncludeRepair(), Clean = __instance.IncludeHullCleaning(),
                     Previous = _order, PreviousConfirming = ShipyardSync.Instance.Confirming };
                 state.Scope = InteractionContext.Begin(InteractionSource.LocalInput); _order = state; sync.Confirming = true;
