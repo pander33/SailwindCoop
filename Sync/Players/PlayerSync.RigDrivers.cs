@@ -476,7 +476,8 @@ namespace SailwindCoop.Sync
                 Transform root = transform.parent != null ? transform.parent : transform;
                 bool eyeOverride = false;
                 if (BodyEffects != null)
-                    eyeOverride = BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, inLiePose, EmoteActive);
+                    eyeOverride = BodyEffects.LateTickHeldItems(NetId, root, HeadTransform, HeadWorldRot, Ik, inLiePose,
+                        EmoteActive, Loco != null && Loco.ActiveOverlay.Kind == AvatarActionOverlays.KindRodReel);
 
                 if (Ik != null && Loco != null && !inLiePose && !EmoteActive && !eyeOverride)
                 {

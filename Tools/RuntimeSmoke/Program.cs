@@ -194,6 +194,12 @@ internal static partial class Program
             Console.WriteLine("Runtime native settings: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--belt-water-tool-animation-only"))
+        {
+            SailwindCoop.RuntimeSmoke.BeltWaterToolAnimationTests.Run(Test, Assert);
+            Console.WriteLine("Belt and water tools: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--avatar-animation-only"))
         {
             SailwindCoop.RuntimeSmoke.AvatarAnimationTests.Run(Test, Assert);
@@ -1782,6 +1788,7 @@ internal static partial class Program
             SocialAndConnectTests.Run(Test, Assert, dir);
             SailwindCoop.RuntimeSmoke.AvatarAppearanceTests.Run(Test, Assert, dir);
             SailwindCoop.RuntimeSmoke.AvatarAnimationTests.Run(Test, Assert);
+            SailwindCoop.RuntimeSmoke.BeltWaterToolAnimationTests.Run(Test, Assert);
             SailwindCoop.RuntimeSmoke.VoiceChatTests.Run(Test, Assert, dir);
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);

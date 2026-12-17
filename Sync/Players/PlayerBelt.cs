@@ -58,6 +58,9 @@ namespace SailwindCoop.Sync
             public Light Light;
             public Renderer Paper;
             public Material PaperOn, PaperOff;
+            public bool CompactSpyglass;
+            public Vector3 ModelCenter;
+            public float ModelLength;
         }
 
         private readonly Dictionary<uint, View> _views = new Dictionary<uint, View>();
@@ -308,9 +311,21 @@ namespace SailwindCoop.Sync
                     float angle = SlotAngles[slot] * Mathf.Deg2Rad;
                     var t = copy.Go.transform;
                     t.SetParent(view.Root.transform, false);
-                    t.localPosition = new Vector3(Mathf.Sin(angle) * Radius, -0.05f, Mathf.Cos(angle) * Radius);
-                    t.localRotation = Quaternion.Euler(0f, SlotAngles[slot], 0f);
-                    t.localScale = Vector3.one * ItemScale;
+                    Vector3 pocket = new Vector3(Mathf.Sin(angle) * Radius, -0.05f, Mathf.Cos(angle) * Radius);
+                    Quaternion rotation = Quaternion.Euler(0f, SlotAngles[slot], 0f);
+                    float scale = ItemScale;
+                    if (copy.CompactSpyglass)
+                    {
+                        scale = AvatarPoseMath.CompactBeltSpyglassScale(copy.ModelLength, ItemScale);
+                        // The objective points down and slightly away from the torso; the
+                        // model's geometric centre, not its asymmetric pivot, sits in the pocket.
+                        rotation *= Quaternion.Euler(82f, 0f, 0f);
+                        pocket.y -= 0.07f;
+                        pocket -= rotation * (copy.ModelCenter * scale);
+                    }
+                    t.localPosition = pocket;
+                    t.localRotation = rotation;
+                    t.localScale = Vector3.one * scale;
                 }
                 view.Slots[slot] = copy;
             }
@@ -365,18 +380,49 @@ namespace SailwindCoop.Sync
                 catch (Exception e) { Plugin.Logger.LogWarning("[PlayerBelt] lamp fields: " + e.Message); }
             }
 
+            Transform[] retracting = null;
+            float travel = 0f;
+            if (prefabIndex >= 160 && prefabIndex <= 162 && prefab.GetComponent<ShipItemSpyglass>() != null)
+            {
+                var spyglass = prefab.GetComponent<ShipItemSpyglass>();
+                try
+                {
+                    retracting = ItemComponents.Read<Transform[]>(spyglass, "movingParts");
+                    travel = ItemComponents.Read<float>(spyglass, "partsMovement");
+                }
+                catch (MissingFieldException) { } // Leave unrecognised shapes on the legacy mount.
+            }
+            bool compact = retracting != null && retracting.Length > 0 && travel > 0f;
+            bool hasScopeBounds = false;
+            Bounds scopeBounds = default;
             foreach (var renderer in VisibleRenderers(prefab))
             {
                 var filter = renderer.GetComponent<MeshFilter>();
                 if (filter == null || filter.sharedMesh == null) continue;
+                // The native root renderer is an interaction outline, not the telescope body.
+                if (compact && renderer.transform == origin) continue;
                 var part = new GameObject(renderer.name);
                 part.layer = layer;
                 PlaceLike(part.transform, copy.Go.transform, origin, renderer.transform);
+                if (compact)
+                {
+                    // Same local positions as vanilla at zoom=0, calculated on the mesh-only
+                    // copy. Never call OnEnterInventory or mutate a prefab/collider/camera.
+                    part.transform.localPosition += SpyglassRetractionOffset(origin, renderer.transform, retracting, travel);
+                    ExtendModelBounds(ref scopeBounds, ref hasScopeBounds, part.transform, filter.sharedMesh.bounds);
+                }
                 part.AddComponent<MeshFilter>().sharedMesh = filter.sharedMesh;
                 var mesh = part.AddComponent<MeshRenderer>();
                 mesh.sharedMaterials = renderer.sharedMaterials;
                 mesh.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
                 if (renderer == paper) copy.Paper = mesh;
+            }
+
+            if (compact && hasScopeBounds && scopeBounds.size.z > 0.01f)
+            {
+                copy.CompactSpyglass = true;
+                copy.ModelCenter = scopeBounds.center;
+                copy.ModelLength = scopeBounds.size.z;
             }
 
             Light source = null;
@@ -404,6 +450,35 @@ namespace SailwindCoop.Sync
                 copy.Light = light;
             }
             return copy;
+        }
+
+        private static Vector3 SpyglassRetractionOffset(Transform origin, Transform renderer,
+            Transform[] movingParts, float travel)
+        {
+            Vector3 offset = Vector3.zero;
+            foreach (Transform section in movingParts)
+            {
+                if (section == null || section.parent == null ||
+                    (renderer != section && !renderer.IsChildOf(section))) continue;
+                Vector3 delta = new Vector3(0f, 0f, -travel) - section.localPosition;
+                offset += origin.InverseTransformVector(section.parent.TransformVector(delta));
+            }
+            return offset;
+        }
+
+        private static void ExtendModelBounds(ref Bounds bounds, ref bool initialized, Transform part, Bounds mesh)
+        {
+            Matrix4x4 m = Matrix4x4.TRS(part.localPosition, part.localRotation, part.localScale);
+            for (int i = 0; i < 8; i++)
+            {
+                Vector3 corner = mesh.center + new Vector3(
+                    (i & 1) != 0 ? mesh.extents.x : -mesh.extents.x,
+                    (i & 2) != 0 ? mesh.extents.y : -mesh.extents.y,
+                    (i & 4) != 0 ? mesh.extents.z : -mesh.extents.z);
+                Vector3 point = m.MultiplyPoint3x4(corner);
+                if (initialized) bounds.Encapsulate(point);
+                else { bounds = new Bounds(point, Vector3.zero); initialized = true; }
+            }
         }
 
         /// <summary>Renderers a player sees on the item: enabled, in active objects, and of the

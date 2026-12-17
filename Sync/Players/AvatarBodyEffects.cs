@@ -219,7 +219,8 @@ namespace SailwindCoop.Sync
             Quaternion headWorldRot,
             AvatarArmIk ik,
             bool lying,
-            bool emoteActive)
+            bool emoteActive,
+            bool rodReeling)
         {
             RestoreEyePoseInternal(removeFromList: true);
             if (avatarRoot == null) return false;
@@ -229,6 +230,8 @@ namespace SailwindCoop.Sync
                 if (lying || emoteActive || ik == null) return false;
                 ShipItem localHeld = ItemSync.Instance?.LocalHeldItem;
                 if (localHeld == null) return false;
+                if (localHeld is ShipItemFishingRod localRod)
+                    return ApplyRodGrips(localRod, avatarRoot, ik, rodReeling);
                 if (localHeld is ShipItemSpyglass localSpy)
                 {
                     float eyeBlend = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(-22f, 0f, localSpy.heldRotationOffset));
@@ -273,6 +276,8 @@ namespace SailwindCoop.Sync
             _oarWakeAccum = 0f;
             StopRemoteOarAudio();
             if (lying || emoteActive) return false;
+            if (held is ShipItemFishingRod rod && ik != null)
+                return ApplyRodGrips(rod, avatarRoot, ik, rodReeling);
 
             Quaternion faceRot = (headWorldRot.x == 0f && headWorldRot.y == 0f && headWorldRot.z == 0f && headWorldRot.w == 0f)
                 ? avatarRoot.rotation
@@ -437,6 +442,22 @@ namespace SailwindCoop.Sync
                 rear.z = bounds.min.z;
                 return true;
             }
+        }
+
+        private static bool ApplyRodGrips(ShipItemFishingRod rod, Transform root, AvatarArmIk ik, bool reeling)
+        {
+            if (!ItemToolGrips.TryRodHandle(rod, out Vector3 handle)) return false;
+            bool hasRight = ik.TryGetTargetWorld(true, out Vector3 right);
+            bool hasLeft = ik.TryGetTargetWorld(false, out Vector3 left);
+            bool holdingRight = !hasLeft || (hasRight && (right - handle).sqrMagnitude <= (left - handle).sqrMagnitude);
+            ik.SetTarget(holdingRight, true, root.InverseTransformPoint(handle), relative: false, smooth: false, lockstep: true);
+            // The spare hand tracks the native moving crank only during a reel and only while free.
+            if (reeling && !(holdingRight ? ik.LeftActive : ik.RightActive) &&
+                ItemToolGrips.TryRodCrank(rod, out Vector3 crank))
+                ik.SetTarget(!holdingRight, true, root.InverseTransformPoint(crank), relative: false, smooth: false, lockstep: true);
+            // Root casting motion and native line geometry have already been replicated.
+            // Prevent the generic action layer from shifting the rod after the line update.
+            return true;
         }
 
         private static void ApplyQuadrantGrips(ShipItemQuadrant quad, Transform avatarRoot, AvatarArmIk ik)
@@ -1485,14 +1506,10 @@ namespace SailwindCoop.Sync
 
             UpdateRemoteOarAudio(netId, oar, isOverWater, activelyRowing);
 
-            if (!lying && !emoteActive && ik != null)
+            if (!lying && !emoteActive && ik != null && ItemToolGrips.TryOar(oar, out Vector3 rightWorld, out Vector3 leftWorld))
             {
-                Vector3 shaft = oar.transform.forward;
-                Vector3 oarPos = oar.transform.position;
-                Vector3 rightWorld = oarPos - shaft * 0.10f;
-                Vector3 leftWorld = oarPos + shaft * 0.22f;
-                ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false);
-                ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false);
+                ik.SetTarget(true, true, avatarRoot.InverseTransformPoint(rightWorld), relative: false, smooth: false, lockstep: true);
+                ik.SetTarget(false, true, avatarRoot.InverseTransformPoint(leftWorld), relative: false, smooth: false, lockstep: true);
             }
         }
 

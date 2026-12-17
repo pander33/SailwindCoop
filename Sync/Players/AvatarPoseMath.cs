@@ -64,6 +64,9 @@ namespace SailwindCoop.Sync
             return Math.Max(0f, limit - candidateNear);
         }
 
+        public static float CompactBeltSpyglassScale(float length, float normalScale)
+            => length > 0.01f ? Math.Min(normalScale, 0.34f / length) : normalScale;
+
         public struct Vec3
         {
             public float X, Y, Z;

@@ -131,6 +131,17 @@ namespace SailwindCoop.Sync
                 LeftWorld = leftItem.transform.position - fwd * 0.025f - up * 0.015f;
                 HasRight = HasLeft = true;
             }
+            else if (item is ShipItemOar oar && ItemToolGrips.TryOar(oar, out Vector3 oarRight, out Vector3 oarLeft))
+            {
+                RightWorld = oarRight;
+                LeftWorld = oarLeft;
+                HasRight = HasLeft = true;
+            }
+            else if (item is ShipItemFishingRod rod && ItemToolGrips.TryRodHandle(rod, out Vector3 rodHandle))
+            {
+                if (heldByLeftOnly) { LeftWorld = rodHandle; HasLeft = true; }
+                else { RightWorld = rodHandle; HasRight = true; }
+            }
             else if (item != null)
             {
                 Vector3 p = item.transform.position;
@@ -147,14 +158,6 @@ namespace SailwindCoop.Sync
                     Vector3 shaft = item.transform.up;
                     RightWorld = p + shaft * 0.16f;
                     LeftWorld = p - shaft * 0.14f;
-                    HasRight = HasLeft = true;
-                }
-                else if (item is ShipItemOar)
-                {
-                    // Oar shaft runs along item.transform.forward (+Z) toward the blade
-                    Vector3 shaft = item.transform.forward;
-                    RightWorld = p - shaft * 0.10f;
-                    LeftWorld = p + shaft * 0.22f;
                     HasRight = HasLeft = true;
                 }
                 else if (heldByLeftOnly)
