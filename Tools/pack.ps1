@@ -224,6 +224,14 @@ function Pack([string]$name) {
         [System.IO.File]::WriteAllText((Join-Path $stage 'manifest.json'), ($full | ConvertTo-Json -Depth 5), [System.Text.UTF8Encoding]::new($false))
     }
 
+    # Both archives redistribute these managed libraries. Keep the upstream
+    # notices with each archive, not just with the optional BepInEx bundle.
+    foreach ($notice in 'LiteNetLib-LICENSE.txt', 'Facepunch.Steamworks-LICENSE.txt') {
+        $licensePath = Join-Path (Join-Path $PSScriptRoot 'ReleaseNotices') $notice
+        if (-not (Test-Path -LiteralPath $licensePath -PathType Leaf)) { Fail "Missing required library notice: $notice" }
+        Copy-Item -LiteralPath $licensePath -Destination $stage -Force
+    }
+
     foreach ($file in @('SailwindCoop.dll', 'LiteNetLib.dll', 'sounds\landho.wav') + $steamLibraries + $voiceLibraries) {
         if (-not (Test-Path (Join-Path $stage $file))) { Fail "$file is missing from the $name archive" }
     }

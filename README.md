@@ -164,4 +164,4 @@ in the file. The ones most often changed:
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+SailwindCoop source code is MIT-licensed; see [LICENSE](LICENSE). Bundled dependencies retain their own licenses. The archive includes the LiteNetLib and Facepunch.Steamworks notices beside the plugin and the Opus and RNNoise notices in `native/`.
