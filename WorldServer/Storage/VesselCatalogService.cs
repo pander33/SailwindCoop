@@ -59,6 +59,8 @@ namespace SailwindCoop.WorldServer
 
         private readonly object _lock = new object();
         private readonly Dictionary<int, VesselCatalogEntry> _entries = new Dictionary<int, VesselCatalogEntry>();
+        // Keep reserved/legacy hull identities in _entries without admitting new purchases.
+        private readonly HashSet<int> _saleBlocked = new HashSet<int>();
         private readonly Action<string> _log;
 
         private int _defaultShipPriceGold = 2500;
@@ -112,6 +114,13 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        public bool CanBuyShipSceneIndex(ushort sceneIndex)
+        {
+            lock (_lock)
+                return _entries.TryGetValue(sceneIndex, out VesselCatalogEntry entry) &&
+                       !entry.IsHouse && entry.IsPurchasable && !_saleBlocked.Contains(sceneIndex);
+        }
+
         public bool IsStarterHullPrefab(int prefabIndex)
         {
             lock (_lock)
@@ -132,13 +141,14 @@ namespace SailwindCoop.WorldServer
             return "Boat #" + sceneIndex;
         }
 
+        // Keep the historical signature for callers; price fallbacks come from the server only.
         public int GetShipGoldPrice(int sceneIndex, int expectedFallback = 2500)
         {
             lock (_lock)
             {
                 if (_entries.TryGetValue(sceneIndex, out VesselCatalogEntry entry) && !entry.IsHouse && entry.PriceGold > 0)
                     return entry.PriceGold;
-                return Math.Max(_defaultShipPriceGold, expectedFallback);
+                return _defaultShipPriceGold;
             }
         }
 
@@ -151,9 +161,9 @@ namespace SailwindCoop.WorldServer
                     if (entry.PriceGold > 0)
                         return entry.PriceGold;
                     int minPrice = entry.MinPriceGold > 0 ? entry.MinPriceGold : _defaultHouseMinPriceGold;
-                    return Math.Max(minPrice, expectedFallback);
+                    return minPrice;
                 }
-                return Math.Max(_defaultHouseMinPriceGold, expectedFallback);
+                return _defaultHouseMinPriceGold;
             }
         }
 
@@ -201,7 +211,11 @@ namespace SailwindCoop.WorldServer
             if (entry.SceneIndex <= 0 || entry.SceneIndex > ushort.MaxValue)
                 throw new ArgumentOutOfRangeException(nameof(entry), "SceneIndex must be in 1..65535.");
             lock (_lock)
+            {
                 _entries[entry.SceneIndex] = entry;
+                // Explicit runtime registration is an operator/plugin-owned catalogue decision.
+                _saleBlocked.Remove(entry.SceneIndex);
+            }
         }
 
         private void LoadEmbeddedDefaults()
@@ -302,6 +316,14 @@ namespace SailwindCoop.WorldServer
                     int minPriceGold = obj.ContainsKey("minPriceGold")
                         ? Math.Max(0, SimpleJson.GetInt(obj, "minPriceGold", hasExisting ? prev.MinPriceGold : _defaultHouseMinPriceGold))
                         : (hasExisting ? prev.MinPriceGold : (isHouse ? _defaultHouseMinPriceGold : 0));
+                    if (isOverride && isHouse && obj.ContainsKey("minPriceGold") && !obj.ContainsKey("priceGold"))
+                        priceGold = Math.Max(priceGold, minPriceGold);
+                    if (obj.ContainsKey("allowNewPurchases"))
+                    {
+                        if (SimpleJson.GetBool(obj, "allowNewPurchases", !_saleBlocked.Contains(sceneIndex)))
+                            _saleBlocked.Remove(sceneIndex);
+                        else _saleBlocked.Add(sceneIndex);
+                    }
                     float sellRefundRatio = obj.ContainsKey("sellRefundRatio")
                         ? ClampRatio(ReadFloat(obj, "sellRefundRatio", hasExisting ? prev.SellRefundRatio : _defaultSellRefundRatio), _defaultSellRefundRatio)
                         : (hasExisting ? prev.SellRefundRatio : _defaultSellRefundRatio);

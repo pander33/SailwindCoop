@@ -227,16 +227,24 @@ internal static partial class Program
         if (args.Contains("--server-perf")) return RunServerPerf();
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
+        bool vesselPricesOnly = args.Contains("--vessel-prices-only");
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only")) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (vesselPricesOnly)
+            {
+                Test("Pinned vessel and house prices, operator overrides and legacy #252 reservation", () => TestNativeVesselPrices(tempRoot));
+                Test("Dedicated purchase and resale use server-authored prices", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
+                Console.WriteLine("WorldServer vessel prices: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--mod-bonds-only"))
             {
                 RunModBondTests(tempRoot);
@@ -428,6 +436,7 @@ internal static partial class Program
                 () => TestPanelV2OfflineResetAndWorldInspect(tempRoot));
             Test("Panel v2 Wave 2: WorldMapPlugin v3 cargo aggregation, cycle/belt guards, adaptive tracks.json, crew observer, and API v2 fallback",
                 () => TestPanelV2WorldMapV3CargoTracksAndAbiFallback(tempRoot));
+            Test("Pinned vessel and house prices, operator overrides and legacy #252 reservation", () => TestNativeVesselPrices(tempRoot));
             Test("Dedicated ships, StarterSet, 50% sell, shipyard refit WST3, exclusive houses, and PRO3 needs", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
             Test("Three unmoored sleepers join from AFK and keep 9x for at least two game hours",
                 () => TestThreeSleepersAtSea(tempRoot));
@@ -8425,6 +8434,47 @@ internal static partial class Program
         }
     }
 
+    private static void TestNativeVesselPrices(string tempRoot)
+    {
+        var stock = VesselCatalogService.Default;
+        // Exact active PurchasableBoat fields in the installed 1.0.3 level24,
+        // extracted independently of the server JSON and matched by SaveableObject.sceneIndex.
+        var ships = new Dictionary<ushort, int> { [10] = 42, [20] = 75, [30] = 260, [40] = 50,
+            [50] = 110, [70] = 333, [80] = 88, [90] = 44 };
+        var houses = new Dictionary<ushort, int> { [201] = 300, [202] = 444, [203] = 1300,
+            [204] = 170, [205] = 280, [206] = 800 };
+        var entries = stock.GetAllVessels();
+        Assert(entries.Count == 15 &&
+               entries.Count(e => stock.CanBuyShipSceneIndex((ushort)e.SceneIndex)) == ships.Count &&
+               entries.Count(e => e.IsHouse) == houses.Count, "Unexpected native seller coverage");
+        foreach (var ship in ships)
+            Assert(stock.CanBuyShipSceneIndex(ship.Key) && stock.GetShipGoldPrice(ship.Key, int.MaxValue) == ship.Value,
+                "Invalid native ship price at #" + ship.Key);
+        foreach (var house in houses)
+            Assert(stock.IsHouseSceneIndex(house.Key) && stock.GetHouseGoldPrice(house.Key, int.MaxValue) == house.Value,
+                "Invalid native house price at #" + house.Key);
+        Assert(!stock.CanBuyShipSceneIndex(252) && stock.IsPurchasableShipSceneIndex(252) &&
+               stock.DescribeHull(252) == "Cutter" && stock.GetSellRefundGold(252, 6000) == 3000,
+            "#252 must retain legacy identity and recorded refunds but reject new stock purchases");
+        Assert(stock.GetSellRefundGold(20, 16000) == 8000, "Existing recorded costs must drive resale refunds");
+        Assert(stock.GetShipGoldPrice(65000, int.MaxValue) == 2500 &&
+               stock.GetHouseGoldPrice(65000, int.MaxValue) == 5000, "A client quote became a fallback price");
+
+        string worldDir = Path.Combine(tempRoot, "native-prices-world-override");
+        Directory.CreateDirectory(worldDir);
+        File.WriteAllText(Path.Combine(worldDir, VesselCatalogService.OverrideFileName),
+            "{\"defaults\":{\"defaultHouseMinPriceGold\":625,\"defaultShipPriceGold\":90},\"vessels\":[" +
+            "{\"sceneIndex\":201,\"priceGold\":123},{\"sceneIndex\":202,\"minPriceGold\":900}," +
+            "{\"sceneIndex\":310,\"isHouse\":true},{\"sceneIndex\":311,\"priceGold\":0}," +
+            "{\"sceneIndex\":252,\"allowNewPurchases\":true,\"priceGold\":5050}]}");
+        var custom = new VesselCatalogService(worldDir);
+        Assert(custom.GetHouseGoldPrice(201, int.MaxValue) == 123 && custom.GetHouseGoldPrice(202, int.MaxValue) == 900 &&
+               custom.GetHouseGoldPrice(310, int.MaxValue) == 625 && custom.GetShipGoldPrice(311, int.MaxValue) == 90,
+            "Explicit operator prices, legacy floor or trusted defaults did not retain precedence");
+        Assert(custom.CanBuyShipSceneIndex(252) && custom.GetShipGoldPrice(252, 1) == 5050,
+            "Explicitly configured custom hull cannot reactivate a reserved legacy purchase key");
+    }
+
     private static void TestDedicatedShipsHousesStarterSetAndRefit(string tempRoot)
     {
         Assert(WorldPortCatalog.Ports.Length == 32, "Expected 32 ports in WorldPortCatalog");
@@ -8497,12 +8547,26 @@ internal static partial class Program
                 Assert(credA.Status == (byte)OperationReceiptStatus.Applied && credB.Status == (byte)OperationReceiptStatus.Applied, "Gold Lions credit failed");
                 int aliceGoldBeforeBuy = prA.Currencies[3];
 
-                // Purchase unlimited Sanbuq clone #1 (SceneIndex = 20, 16000 Gold).
+                // Legacy #252 still reserves its index but has no stock seller.
+                cA.Send(new VesselPurchaseOrHouseRequestMsg
+                {
+                    SceneIndex = 252,
+                    ExpectedPrice = 5000,
+                    SpawnPos = new Vector3(-43634.7f, 0f, -44085.9f),
+                    SpawnRot = Quaternion.identity,
+                    ClientRequestId = 100u,
+                });
+                PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
+                    m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == 100u && !m.Succeeded),
+                    5000, host, cA, cB);
+                Assert(prA.Currencies[3] == aliceGoldBeforeBuy, "Disabled stock seller changed the buyer's balance");
+
+                // Native Sanbuq is 75 Gold regardless of the advertised price sent by a client.
                 cA.Send(new VesselPurchaseOrHouseRequestMsg
                 {
                     SceneIndex = 20,
                     Region = 0,
-                    ExpectedPrice = 16000,
+                    ExpectedPrice = 1,
                     SpawnPos = new Vector3(-43634.7f, 0f, -44085.9f),
                     SpawnRot = Quaternion.identity,
                     ClientRequestId = 101u,
@@ -8515,8 +8579,8 @@ internal static partial class Program
                 VesselLifecycleStateMsg cloneMsg = cA.ReceivedLifecycles.First(m => m.Kind == VesselLifecycleStateMsg.KindSpawnedPurchasedClone && m.RequestId == 101u);
                 ushort cloneBoatIdx = cloneMsg.BoatIndex;
                 Assert(cloneBoatIdx >= WorldDatabase.FirstClonedBoatIndex, "Purchased ship must be allocated cloned boatIndex >= 1000");
-                Assert(prA.Currencies[3] == aliceGoldBeforeBuy - 16000, "PurchaseCloneVessel must deduct 16000 Gold");
-                Assert(host.Database.TryGetVesselByBoatIndex(cloneBoatIdx, out VesselRecord cloneVr) && cloneVr.PurchasePriceGold == 16000,
+                Assert(prA.Currencies[3] == aliceGoldBeforeBuy - 75, "PurchaseCloneVessel must deduct 75 Gold");
+                Assert(host.Database.TryGetVesselByBoatIndex(cloneBoatIdx, out VesselRecord cloneVr) && cloneVr.PurchasePriceGold == 75,
                     "Purchased vessel record missing or PurchasePriceGold mismatch");
 
                 // Apply shipyard refit on cloned vessel.
@@ -8547,7 +8611,7 @@ internal static partial class Program
                     m.Kind == VesselLifecycleStateMsg.KindHouseOwnershipSync && m.RequestId == 102u && m.Succeeded),
                     5000, host, cA, cB);
                 Assert(host.Database.OwnedHouses.TryGetValue(201, out Guid h201Owner) && h201Owner == aliceCrewId, "House 201 owner mismatch");
-                Assert(prA.Currencies[3] == goldBeforeHouse - 8000, "House 201 must deduct 8000 Gold");
+                Assert(prA.Currencies[3] == goldBeforeHouse - 300, "House 201 must deduct 300 Gold, not the client's quote");
 
                 cB.Send(new VesselPurchaseOrHouseRequestMsg
                 {
@@ -8577,7 +8641,7 @@ internal static partial class Program
                     cA.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.Succeeded && m.BoatIndex == cloneBoatIdx) &&
                     cB.ReceivedLifecycles.Any(m => m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.Succeeded && m.BoatIndex == cloneBoatIdx),
                     5000, host, cA, cB);
-                Assert(prA.Currencies[3] == goldBeforeSell + 8000, "SellVessel must refund 50% (8000 Gold)");
+                Assert(prA.Currencies[3] == goldBeforeSell + 37, "SellVessel must refund 50% of 75 Gold (37 Gold after truncation)");
                 Assert(!host.Database.TryGetVesselByBoatIndex(cloneBoatIdx, out _), "Sold vessel must be removed from Database");
 
                 // Purchase second clone + refit + send PlayerCharacterStateMsg, then save checkpoint WST3/PRO3/world_houses and restart.
@@ -9125,7 +9189,7 @@ internal static partial class Program
                     bobPid = cB.Identity.PlayerId;
                     expectedPhaseBGold3 = host.Database.Players[alicePid].Currencies[3] +
                                           host.Database.Players[bobPid].Currencies[3] +
-                                          25000 - 8000 - 2500 + 1250;
+                                          25000 - 300 - 42 + 21;
                     Guid aliceCrewId = host.Database.Players[alicePid].CrewId;
                     bobCrewId = host.Database.Players[bobPid].CrewId;
                     ushort aliceBoat = host.Database.Vessels[host.Database.Crews[aliceCrewId].OwnedVesselIds[0]].BoatIndex;
@@ -9366,7 +9430,7 @@ internal static partial class Program
                     PumpUntilAll(() => cA.ReceivedLifecycles.Any(m =>
                         m.Kind == VesselLifecycleStateMsg.KindRemovedSoldVessel && m.Succeeded && m.BoatIndex == walCloneBoat),
                         5000, host, cA, cB);
-                    Assert(host.Database.Crews[bobCrewId].Treasury[3] == treasuryBeforeSell + 1250,
+                    Assert(host.Database.Crews[bobCrewId].Treasury[3] == treasuryBeforeSell + 21,
                         "Expected 50% refund on sold clone vessel into shared crew treasury");
 
                     cA.Send(new SleepRequestMsg
@@ -12346,7 +12410,7 @@ internal static partial class Program
             Assert(host.Services.Get<ScopedReplicationService>() == host.Replication, "ScopedReplicationService missing from ServiceContainer");
 
             // VesselCatalogService embedded defaults + vessels-catalog.override.json unified schema
-            Assert(host.VesselCatalog.GetShipGoldPrice(20) == 16000 && host.VesselCatalog.GetHullAnchorageClearance(70) == 28f &&
+            Assert(host.VesselCatalog.GetShipGoldPrice(20) == 75 && host.VesselCatalog.GetHullAnchorageClearance(70) == 28f &&
                    host.VesselCatalog.IsHouseSceneIndex(201) && host.VesselCatalog.IsStarterHullPrefab(10),
                 "VesselCatalogService embedded defaults mismatch");
             string vesselOverrideDir = Path.Combine(tempRoot, "vessel-override-unified");

@@ -14,7 +14,7 @@
       "isStarter": true,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 2500,
+      "priceGold": 42,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
     },
@@ -25,7 +25,7 @@
       "isStarter": false,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 16000,
+      "priceGold": 75,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 22.0
     },
@@ -36,7 +36,7 @@
       "isStarter": false,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 42000,
+      "priceGold": 260,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 28.0
     },
@@ -47,7 +47,7 @@
       "isStarter": true,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 2500,
+      "priceGold": 50,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
     },
@@ -58,7 +58,7 @@
       "isStarter": false,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 18000,
+      "priceGold": 110,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 22.0
     },
@@ -69,7 +69,7 @@
       "isStarter": false,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 45000,
+      "priceGold": 333,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 28.0
     },
@@ -80,7 +80,7 @@
       "isStarter": false,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 15000,
+      "priceGold": 88,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 22.0
     },
@@ -91,7 +91,7 @@
       "isStarter": true,
       "isPurchasable": true,
       "isHouse": false,
-      "priceGold": 2500,
+      "priceGold": 44,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
     },
@@ -101,6 +101,7 @@
       "region": 3,
       "isStarter": false,
       "isPurchasable": true,
+      "allowNewPurchases": false,
       "isHouse": false,
       "priceGold": 5000,
       "sellRefundRatio": 0.5,
@@ -113,7 +114,7 @@
       "isStarter": false,
       "isPurchasable": false,
       "isHouse": true,
-      "priceGold": 0,
+      "priceGold": 300,
       "minPriceGold": 5000,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
@@ -125,7 +126,7 @@
       "isStarter": false,
       "isPurchasable": false,
       "isHouse": true,
-      "priceGold": 0,
+      "priceGold": 444,
       "minPriceGold": 5000,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
@@ -137,7 +138,7 @@
       "isStarter": false,
       "isPurchasable": false,
       "isHouse": true,
-      "priceGold": 0,
+      "priceGold": 1300,
       "minPriceGold": 5000,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
@@ -149,7 +150,7 @@
       "isStarter": false,
       "isPurchasable": false,
       "isHouse": true,
-      "priceGold": 0,
+      "priceGold": 170,
       "minPriceGold": 5000,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
@@ -161,7 +162,7 @@
       "isStarter": false,
       "isPurchasable": false,
       "isHouse": true,
-      "priceGold": 0,
+      "priceGold": 280,
       "minPriceGold": 5000,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0
@@ -173,7 +174,7 @@
       "isStarter": false,
       "isPurchasable": false,
       "isHouse": true,
-      "priceGold": 0,
+      "priceGold": 800,
       "minPriceGold": 5000,
       "sellRefundRatio": 0.5,
       "anchorageClearanceMeters": 18.0

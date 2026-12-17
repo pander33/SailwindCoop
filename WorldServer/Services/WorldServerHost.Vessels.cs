@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
             VesselCatalogService vesselCatalog = VesselCatalog ?? VesselCatalogService.Default;
             if (vesselCatalog.IsHouseSceneIndex(req.SceneIndex))
             {
-                int price = vesselCatalog.GetHouseGoldPrice(req.SceneIndex, req.ExpectedPrice);
+                int price = vesselCatalog.GetHouseGoldPrice(req.SceneIndex);
                 if (!Economy.PurchaseExclusiveHouse(session.PlayerId, req.SceneIndex, price, wallNowMs, out string houseErr))
                 {
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
@@ -46,7 +46,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!vesselCatalog.IsPurchasableShipSceneIndex(req.SceneIndex) || !IsReasonablePos(req.SpawnPos) || !IsFinite(req.SpawnRot))
+            if (!vesselCatalog.CanBuyShipSceneIndex(req.SceneIndex) || !IsReasonablePos(req.SpawnPos) || !IsFinite(req.SpawnRot))
             {
                 _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, new VesselLifecycleStateMsg
                 {
@@ -59,7 +59,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            int shipPrice = vesselCatalog.GetShipGoldPrice(req.SceneIndex, req.ExpectedPrice);
+            int shipPrice = vesselCatalog.GetShipGoldPrice(req.SceneIndex);
             if (Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>())
             {
                 var actionEvt = new SailwindCoop.Server.Contracts.VesselActionValidatingEvent

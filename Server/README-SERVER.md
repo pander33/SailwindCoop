@@ -272,6 +272,22 @@ If using `--world`, update that argument too, since it overrides the config.
 Do not merge with old manifests or WAL segments. Restart and confirm the world ID
 and generation before allowing players back in.
 
+## Ship and house prices
+
+By default, the server charges the Gold Lion price from the active Sailwind
+1.0.3 seller (for example: Dhow 42, Sanbuq 75, house #201 300). The server
+does not use a client-supplied price. Custom prices in the world's
+`vessels-catalog.override.json` still apply after a server update and restart;
+they can differ from the native sign. Use `priceGold` for an exact custom price,
+or keep `minPriceGold` as a house price floor. Previous purchase records are not
+repriced. The legacy Cutter key #252 is reserved but has no stock seller;
+only enable `allowNewPurchases` for that key when your mod supplies that hull.
+
+For maintainers, `Tools/verify-vanilla-vessel-catalog103.py <Sailwind_Data>`
+optionally checks the embedded prices against a local Steam 1.0.3 installation
+using Python and UnityPy 1.25.4. The verifier is read-only and neither UnityPy
+nor a copy of the game is required on a dedicated server.
+
 ## Configuration (`server.config.json`)
 
 On **first launch**, `SailwindCoop.Server` automatically generates a clean, minimal `server.config.json` (without internal engine clutter) right next to `start-server.bat` / `start-server.sh` / `SailwindCoop.Server` — or inside `<world>/server.config.json` when `--world <dir>` is passed without `--config`. Because `server.config.json` is not bundled in release archives, unzipping a future update over an existing server folder preserves your settings (`server.config.example.json` is included only as a readable reference).
