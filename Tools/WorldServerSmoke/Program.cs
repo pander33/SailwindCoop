@@ -143,6 +143,7 @@ internal static partial class Program
         Test("Durable rescue tickets are bound to actor and world and replay one exact decision", () => TestDurableRescueWal(tempRoot));
         Test("Staged native rescue applies fees, needs and shore atomically through a guarded WAL version", () => TestDurableNativeRescueEffects(tempRoot));
         Test("Native rescue qualification, authenticated wire, live receipt fences and restart status", () => TestNativeRescueIngress(tempRoot));
+        Test("Native vessel recovery revokes a live scoped lease and rejects stale poses", () => TestNativeRescueLease(tempRoot));
         Test("Combined durable rescue and socket flags remain canonical and fail closed", TestDurableLayoutCombination);
         Test("EO 1.2.4 cargo condition authority, legacy framing, restart and late join", TestEoCargoCondition);
         Test("Schema 5 upgrade retains automatic storage and verified backup", () => TestVesselMigration(tempRoot));
@@ -235,6 +236,7 @@ internal static partial class Program
                 Test("Recovery ticket and rollback", () => TestDurableRescueWal(tempRoot));
                 Test("Native effects replay", () => TestDurableNativeRescueEffects(tempRoot));
                 Test("Native rescue ingress", () => TestNativeRescueIngress(tempRoot));
+                Test("Native rescue and scoped lease", () => TestNativeRescueLease(tempRoot));
                 Test("Character departure", () => TestCharacterDepartureSnapshot(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }

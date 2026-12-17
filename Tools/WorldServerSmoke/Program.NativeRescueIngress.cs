@@ -9,6 +9,78 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void TestNativeRescueLease(string tempRoot)
+    {
+        const uint sid = 44u;
+        var cfg = new ServerConfig { WorldId = "rescue-scoped-lease", Port = 0, RequireScopedAuthorityV1 = true,
+            UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSingleCrew };
+        string world = Path.Combine(tempRoot, cfg.WorldId);
+        var features = DurableWorldFeatures.RescueV1 | DurableWorldFeatures.RescueNativeEffectsV1;
+        var db = WorldDatabase.CreateDefault(cfg.WorldId);
+        db.InitializeDurableCommandWorld(features);
+        using (var seed = new CheckpointWriter(world))
+        {
+            seed.AcquireWorldLock();
+            seed.CreateFreshDurableCommandLayout(features);
+            seed.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+        }
+        var wire = new CapturingTransport();
+        using var host = new WorldServerHost(world, wire, cfg, prelockedCheckpoints: null, qualifyStagedRescueLayoutForTests: true);
+        host.Tick(50);
+        Assert(NativeRecoveryCatalog.TryKnown(0, out var port), "verified site for scoped recovery");
+        var ship = host.Database.AddStarterVessel(101, port.RealPos + new Vector3(15, 0, 0));
+        ship.WaterLevel = 0.8f;
+        var key = ScopedBegin(host, cfg, wire, sid, port.RealPos, nativeRescue: true);
+        ScopedSceneReady(host, key);
+        var fence = ScopedFence(wire, key);
+        var s = host.Sessions.ById[sid];
+        var actor = host.Database.Players[s.PlayerId];
+        ship.OwnerCrewId = actor.CrewId;
+        ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+        host.Tick(100);
+        var offer = ScopedSent(wire, sid, ScopedAuthorityOp.LeasePrepare).LastOrDefault();
+        Assert(ScopedAuthorityWire.TryLease(offer, out var lease) && lease.Vessel == ship.VesselId,
+            "actual scoped vessel offer for the recovery target");
+        ScopedSend(host, sid, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+        Assert(host.CanPublishScopedVessel(s, ship.BoatIndex), "simulator owns the exact pre-rescue generation");
+
+        var sample = NativeRescueWire.Sample(db.WorldEpoch, 0, 1, new PlayerStateMsg { Frame = CoordFrame.World,
+            BoatIndex = ushort.MaxValue, Pos = port.RealPos, Rot = Quaternion.identity, HeadRot = Quaternion.identity });
+        var serialized = new NetDataWriter();
+        sample.Serialize(serialized);
+        host.OnPacketReceived(sid, PeerExt.InteractiveChannel, DeliveryMethod.Unreliable, sample.Type,
+            new ArraySegment<byte>(serialized.CopyData()));
+        Assert(s.NativeRescue.HasPose, "accepted live actor pose");
+        NativeRescueWire.ReplyBody Command(NativeRescueRequest kind, Guid id)
+        {
+            var req = kind == NativeRescueRequest.Prepare
+                ? NativeRescueWire.Request(kind, key.WorldEpoch, id, ship.VesselId, ship.BoatIndex, ship.Generation)
+                : NativeRescueWire.Request(kind, key.WorldEpoch, id);
+            ScopedSend(host, sid, req, PeerExt.MarketChannel);
+            var result = wire.Sent.Where(p => p.SessionId == sid && p.Channel == PeerExt.MarketChannel)
+                .Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>().Last(e => e.SubType == NativeRescueWire.ReplySubtype);
+            Assert(NativeRescueWire.TryReply(result, out var reply) && reply.Id == id && reply.Kind == kind,
+                "same actor receives the native lease decision");
+            return reply;
+        }
+        var prepared = Command(NativeRescueRequest.Prepare, Guid.NewGuid());
+        Assert(prepared.Status == NativeRescueResult.Prepared, "prepare holds the current lease");
+        var recovered = Command(NativeRescueRequest.Confirm, prepared.Ticket);
+        Assert(recovered.Status == NativeRescueResult.Committed && recovered.Result.Outcome == NativeRescueOutcome.VesselAndShore &&
+            recovered.Result.Generation == lease.Generation + 1 && ship.Generation == recovered.Result.Generation &&
+            !host.CanPublishScopedVessel(s, ship.BoatIndex), "a committed move cannot leave the old simulator live");
+        var after = ship.RealPos;
+        var delayed = new BubbleCheckpointMsg
+        {
+            BubbleId = lease.Bubble, BubbleEpoch = lease.Epoch, Tick = Math.Max(10000L, lease.SampleTick) + 1,
+            Vessels = new[] { new VesselCheckpointDto { VesselId = ship.VesselId, BoatIndex = ship.BoatIndex,
+                Generation = ship.Generation, RealPos = after + new Vector3(250f, 0f, 0f), Rot = Quaternion.identity } }
+        };
+        ScopedSend(host, sid, delayed, stamps: new[] { new ScopedPoseStamp(lease) });
+        Assert(ship.RealPos == after && ship.WaterLevel == 0f,
+            "even a packet naming the new generation cannot reuse the old scope");
+    }
+
     private static void TestNativeRescueIngress(string tempRoot)
     {
         const uint noMissionDeadlineBit = 1u << 10; // develop 6361d3e9
