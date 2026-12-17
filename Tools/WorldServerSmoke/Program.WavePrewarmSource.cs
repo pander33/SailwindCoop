@@ -43,11 +43,17 @@ internal static partial class Program
             host.Clusterer.CurrentBubbles.Values.Any(b => b.LeaderNetId == eastNetId) &&
             host.Clusterer.CurrentBubbles.Values.Any(b => b.LeaderNetId == westNetId), "three separate active bubbles");
 
-        void Waves(uint sid, float time)
-        {
+        void Cycle(uint sid, float time) =>
             SendModWireMsg(host, sid, new EnvStateMsg { Tick = 100, HasCrest = true, CrestOceanTime = time,
                 HostTimeScale = 1f, CrestWindWavesWeight = 0.6f, WindRot = Quaternion.identity, WavesRot = Quaternion.identity });
-            SendModWireMsg(host, sid, new WavePhasesMsg { Sets = new[] { new[] { time / 100f, 0.8f } } });
+
+        void Phases(uint sid, float value) =>
+            SendModWireMsg(host, sid, new WavePhasesMsg { Sets = new[] { new[] { value, 0.8f } } });
+
+        void Waves(uint sid, float time)
+        {
+            Cycle(sid, time);
+            Phases(sid, time / 100f);
         }
 
         void Move(uint sid, VesselRecord vessel, float x)
@@ -83,5 +89,46 @@ internal static partial class Program
         Assert(ToHome().Any(p => p.TargetLeaderNetId == westNetId && p.Cycle.CurrentTime == 64f &&
             p.PhasesWindAndInertia.Length > 0 && p.IncomingVessels.Any(v => v.BoatIndex == west.BoatIndex)),
             "once the first source leaves, an already preloaded second source is selected and sent again");
+
+        uint firstSpare = Join(83u, west, "West spare one");
+        uint secondSpare = Join(84u, west, "West spare two");
+        host.Tick(tick += 500L);
+        uint WestLeader() => host.Clusterer.CurrentBubbles.Values.Single(b => b.SimulatedBoatIndices.Contains(west.BoatIndex)).LeaderNetId;
+        Assert(WestLeader() == westNetId, "joining spare players retains the original wave producer");
+
+        uint ReplaceProducer(uint sessionId)
+        {
+            tx.Sent.Clear();
+            host.OnPeerDisconnected(sessionId, "wave cache fixture");
+            host.Tick(tick += 500L);
+            uint replacement = WestLeader();
+            var proposals = ToHome().Where(p => p.TargetLeaderNetId == replacement).ToArray();
+            Assert((replacement == firstSpare || replacement == secondSpare) && proposals.Length > 0 &&
+                proposals.All(p => p.Cycle.CurrentTime < 0f && p.PhasesWindAndInertia.Length == 0),
+                "replacement source's prewarm must not carry any sample from the departed leader");
+            return host.Sessions.ByNetId[replacement].SessionId;
+        }
+
+        uint phaseOnly = ReplaceProducer(82u);
+        tx.Sent.Clear();
+        Phases(phaseOnly, 0.23f);
+        host.Tick(tick += 500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime < 0f &&
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.23f, 0.8f })),
+            "the first new leader can supply its phases before it has sent wind or a cycle");
+
+        uint latest = ReplaceProducer(phaseOnly);
+        tx.Sent.Clear();
+        Cycle(latest, 96f);
+        host.Tick(tick += 500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 96f &&
+            p.PhasesWindAndInertia.Length == 0), "the latest leader's cycle is not combined with the previous phase-only cache");
+
+        tx.Sent.Clear();
+        Phases(latest, 0.92f);
+        host.Tick(tick += 500L);
+        Assert(ToHome().Any(p => p.TargetLeaderNetId == WestLeader() && p.Cycle.CurrentTime == 96f &&
+            p.PhasesWindAndInertia.SequenceEqual(new[] { 0.92f, 0.8f })),
+            "prewarm resumes with both samples from the same current leader");
     }
 }

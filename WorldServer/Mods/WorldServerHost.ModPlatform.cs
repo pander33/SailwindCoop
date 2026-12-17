@@ -700,7 +700,7 @@ namespace SailwindCoop.WorldServer
                     _host._bubbleWaveStateByBubbleId.TryGetValue(b.BubbleId, out ws);
                     bool hasWind = ws != null &&
                                    ws.HasWind &&
-                                   ws.WindLeaderNetId == b.LeaderNetId &&
+                                   ws.ProducerNetId == b.LeaderNetId &&
                                    (nowLogicMs - ws.LastWindLogicMs) >= 0L &&
                                    (nowLogicMs - ws.LastWindLogicMs) <= LiveWindTtlMs;
                     list.Add(new BubbleWorldSnapshot

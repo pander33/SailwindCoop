@@ -846,16 +846,11 @@ namespace SailwindCoop.WorldServer
                 var staleIds = new List<uint>();
                 foreach (KeyValuePair<uint, BubbleWaveState> kv in _bubbleWaveStateByBubbleId)
                 {
-                    if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble ab) || ab == null)
-                    {
+                    // Wind, cycle and phases belong to one producer, even
+                    // when only a WavePhases sample has arrived so far.
+                    if (!Clusterer.CurrentBubbles.TryGetValue(kv.Key, out ActiveBubble ab) ||
+                        ab == null || kv.Value == null || kv.Value.ProducerNetId != ab.LeaderNetId)
                         staleIds.Add(kv.Key);
-                    }
-                    else if (kv.Value != null && kv.Value.HasWind && kv.Value.WindLeaderNetId != ab.LeaderNetId)
-                    {
-                        kv.Value.HasWind = false;
-                        kv.Value.WindLeaderNetId = 0u;
-                        kv.Value.LastWindLogicMs = 0L;
-                    }
                 }
                 for (int i = 0; i < staleIds.Count; i++)
                     _bubbleWaveStateByBubbleId.Remove(staleIds[i]);
@@ -1093,6 +1088,19 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private BubbleWaveState GetOrCreateLeaderWaveState(uint bubbleId, uint producerNetId)
+        {
+            // A new sample must never mix with fields from a previously
+            // cached leader, even before the next prewarm cache sweep.
+            if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state) ||
+                state == null || state.ProducerNetId != producerNetId)
+            {
+                state = new BubbleWaveState { ProducerNetId = producerNetId };
+                _bubbleWaveStateByBubbleId[bubbleId] = state;
+            }
+            return state;
+        }
+
         private void CacheLeaderWaveState(uint bubbleId, uint senderNetId, MsgType type, ArraySegment<byte> payload)
         {
             if (payload.Array == null || payload.Count <= 0)
@@ -1111,14 +1119,9 @@ namespace SailwindCoop.WorldServer
                         return;
                     }
 
-                    if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
-                    {
-                        state = new BubbleWaveState();
-                        _bubbleWaveStateByBubbleId[bubbleId] = state;
-                    }
+                    BubbleWaveState state = GetOrCreateLeaderWaveState(bubbleId, senderNetId);
                     state.HasWind = true;
                     state.LiveWind = env.Wind;
-                    state.WindLeaderNetId = senderNetId;
                     state.LastWindLogicMs = CurrentLogicMs();
 
                     if (env.HasCrest &&
@@ -1156,11 +1159,7 @@ namespace SailwindCoop.WorldServer
                     if (flat.Count == 0)
                         return;
 
-                    if (!_bubbleWaveStateByBubbleId.TryGetValue(bubbleId, out BubbleWaveState state))
-                    {
-                        state = new BubbleWaveState();
-                        _bubbleWaveStateByBubbleId[bubbleId] = state;
-                    }
+                    BubbleWaveState state = GetOrCreateLeaderWaveState(bubbleId, senderNetId);
                     state.Phases = flat.ToArray();
                 }
             }
