@@ -532,6 +532,13 @@ internal static partial class Program
         });
         int SteeringCount() => a.StampedEnvelopes.Count(e => e.InnerMsgType == MsgType.SteerRequest &&
             e.TrueSenderNetId == b.AssignedNetId);
+        void Refit(uint request, uint generation, bool baseline = false) => b.Send(new RefitRequestMsg
+        {
+            BoatIndex = ship.BoatIndex, Generation = generation, RequestId = request, Baseline = baseline
+        });
+        bool RefitReceived(uint request) => a.StampedEnvelopes.Any(e => e.InnerMsgType == MsgType.RefitRequest &&
+            e.TrueSenderNetId == b.AssignedNetId &&
+            Protocol.ReadBody(e.InnerMsgType, new NetDataReader(e.InnerPayload)) is RefitRequestMsg r && r.RequestId == request);
         void Pose(TestUdpClient client, ScopedLease scope, int x)
         {
             var check = new BubbleCheckpointMsg
@@ -555,6 +562,10 @@ internal static partial class Program
         Assert(first.NewLeaderNetId == a.AssignedNetId && !host.CanPublishScopedVessel(source, ship.BoatIndex),
             "same holder must Final again after a roster change");
         Steer(1, ship.Generation);
+        Refit(101, ship.Generation);
+        Refit(102, 0, baseline: true);
+        Wait(() => RefitReceived(102), "read-only refit preview during freeze");
+        Assert(!RefitReceived(101), "a pending handover must reject a mutating refit before forwarding it");
         Pose(a, original, 32);
         ScopedLease stale = default;
         if (!loseFinal)
@@ -581,9 +592,12 @@ internal static partial class Program
         {
             Grant(a, fresh);
             Assert(ship.RealPos.x == 24 && host.CanPublishScopedVessel(source, ship.BoatIndex), "exact new Final committed");
+            Refit(103, ship.Generation + 1);
+            Refit(104, ship.Generation);
             Steer(2, ship.Generation + 1);
             Steer(3, ship.Generation);
             Wait(() => SteeringCount() != 0, "current wheel request");
+            Assert(!RefitReceived(103) && RefitReceived(104), "only a current-generation refit reaches the granted holder");
             Pose(a, fresh, 25);
             Wait(() => ship.RealPos.x == 25, "fresh checkpoint");
             Pose(a, original, 50);
