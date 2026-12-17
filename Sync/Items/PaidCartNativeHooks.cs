@@ -1,14 +1,11 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
-using System.Security.Cryptography;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
-using SailwindCoop.WorldServer;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -19,20 +16,7 @@ namespace SailwindCoop.Sync
     {
         private static readonly HashSet<MethodBase> StagedMethods = new HashSet<MethodBase>();
         private static Attempt _current;
-        private static bool? _verifiedGame;
-
-        private static bool VerifiedGame()
-        {
-            if (_verifiedGame.HasValue) return _verifiedGame.Value;
-            try
-            {
-                using (var stream = File.OpenRead(typeof(CargoCarrier).Assembly.Location))
-                using (var hash = SHA256.Create())
-                    _verifiedGame = IdentityCrypto.ToHex(hash.ComputeHash(stream)) == CargoPriceGridProvider.GameAssemblyDigest;
-            }
-            catch { _verifiedGame = false; }
-            return _verifiedGame.Value;
-        }
+        private static bool VerifiedGame() => NativeSailwindBuild.Supports(SailwindBuildCapability.PaidCart);
 
         private sealed class Attempt
         {
@@ -54,8 +38,17 @@ namespace SailwindCoop.Sync
             return hooks.Install(typeof(CargoCarrier), name, args, target =>
             {
                 HarmonyMethod Hook(string member) => new HarmonyMethod(typeof(PaidCartNativeHooks), member);
-                harmony.Patch(target, prefix: Hook(withdraw ? nameof(BeginWithdraw) : nameof(BeginInsert)),
-                    finalizer: Hook(nameof(End)), transpiler: Hook(nameof(Transpile)));
+                try
+                {
+                    harmony.Patch(target, prefix: Hook(withdraw ? nameof(BeginWithdraw) : nameof(BeginInsert)),
+                        finalizer: Hook(nameof(End)), transpiler: Hook(nameof(Transpile)));
+                }
+                catch
+                {
+                    // A transpiler can match before Harmony fails to install it.
+                    StagedMethods.Remove(target);
+                    throw;
+                }
             });
         }
 
@@ -142,7 +135,7 @@ namespace SailwindCoop.Sync
             _current = a.Parent;
             try
             {
-                bool placed = Placed(a) && (!a.Armed || a.Expected == 0 || a.Fee.WasStaged);
+                bool placed = __exception == null && Placed(a) && (!a.Armed || a.Expected == 0 || a.Fee.WasStaged);
                 bool accepted = a.Fee.Finish(placed, ReferenceEquals(a.Wallet, PlayerGold.currency), a.Wallet, a.Coin);
                 if (accepted)
                 {

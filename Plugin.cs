@@ -113,6 +113,7 @@ namespace SailwindCoop
             // Off unless the user opted in: a normal session writes nothing to LogOutput.log.
             // BepInEx still records that this plugin loaded, so its presence stays visible.
             Logger = new Runtime.CoopLog(base.Logger, Cfg.EnableLogging.Value);
+            Runtime.NativeSailwindBuild.Initialize();
             // Honour the setting when it is changed outside the menu — editing the .cfg while the game
             // runs (BepInEx re-reads it) or via ConfigurationManager. Without this a user could follow
             // the config description, flip it, reproduce the bug, and still get an empty log.

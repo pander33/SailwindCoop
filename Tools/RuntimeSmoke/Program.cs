@@ -175,6 +175,11 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--sailwind-build-profile-only"))
+        {
+            Test("Native cart profiles are cached and abort failed payments", VerifyNativeSailwindBuildUsage);
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--classic-mission-reward-only"))
         {
             Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
@@ -255,6 +260,7 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             RunDedicatedParityTests(dir);
+            Test("Native cart profiles are cached and abort failed payments", VerifyNativeSailwindBuildUsage);
             Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
             Test("Money hand confirmation uses the repainted terms and matching generation", VerifyExactMoneyOfferUi);
             Test("world pause keeps the clock held until the last reason clears", () => {

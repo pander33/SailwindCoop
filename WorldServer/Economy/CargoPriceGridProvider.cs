@@ -12,7 +12,7 @@ namespace SailwindCoop.WorldServer
         internal const string Kind = "PriceGridV1";
         internal const string NativeKind = "NativeQuotesV2";
         internal const string ReleasedEoDigest = "77e199fbdc1f6c2c292d213bc62cf548fa330e27cbf841363d5a2649afcbb31f";
-        internal const string GameAssemblyDigest = "218c096056c1838ac54bd9fa1a059b8bdd83549fa5ed3d5060739bcb134c6ec4";
+        internal const string GameAssemblyDigest = SailwindBuildProfile.Assembly102;
         internal const string EconomyOverhaulGuid = "DogEggz.EconomyOverhaul";
         internal const string EconomyOverhaulVersion = "1.2.4";
         internal string AssemblySha256, SettingsSha256;
