@@ -86,6 +86,7 @@ internal static partial class Program
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
         Test("Negotiated native shelf contention, cancellation and recovery", () => TestNativeShelfReservations(tempRoot));
+        Test("Dedicated retained operation excludes retired outputs but keeps siblings", () => TestRetiredOperationProjection(tempRoot));
         Test("Dedicated mission hand-in targets one journal and never a neighboring crew", () => TestMissionDeliveryRoute(tempRoot));
         Test("Bound native freight: partial hand-in, cancellation, crash replay and recycled slot", () => TestBoundFreight(tempRoot));
         Test("Vanilla freight uses native Lagoon currency and reputation regions", () => TestPreparedMissionNativeRegions(tempRoot));

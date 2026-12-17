@@ -264,6 +264,41 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A replayed operation can predate an output's retirement. A late joiner
+        // has no tombstone for it: Created would materialize it and Changed would
+        // wait indefinitely. Keep the other outputs and all consumed inputs.
+        private ArraySegment<byte> PrepareItemOperationRelay(ActiveBubble bubble, WorldClientSession leader,
+            ItemOperationResultMsg result, ArraySegment<byte> original)
+        {
+            bool Retired(ItemStateMsg state) =>
+                state.InstanceId > 0 && Database.Items.TryGetValue((uint)state.InstanceId, out var item) &&
+                item.Placement == ItemPlacementKind.Tombstone;
+
+            int created = 0, changed = 0;
+            foreach (var row in result.Created)
+                if (!Retired(row.State)) result.Created[created++] = row;
+            foreach (var state in result.Changed)
+                if (!Retired(state)) result.Changed[changed++] = state;
+
+            bool filtered = created != result.Created.Length || changed != result.Changed.Length;
+            if (filtered)
+            {
+                Array.Resize(ref result.Created, created);
+                Array.Resize(ref result.Changed, changed);
+            }
+
+            // Evaluate surviving rows with the leader's original result status.
+            InheritOperationOwnership(bubble, leader, result);
+            if (!filtered) return original;
+
+            // PartialFault lets an existing client discard unmatched local
+            // predictions while applying every surviving result normally.
+            if (result.Status == ItemOperationBody.Applied) result.Status = ItemOperationBody.PartialFault;
+            var writer = new NetDataWriter();
+            result.Serialize(writer);
+            return new ArraySegment<byte>(writer.Data, 0, writer.Length);
+        }
+
         private void InheritOperationOwnership(ActiveBubble bubble, WorldClientSession leader, ItemOperationResultMsg result)
         {
             if (result.Status != ItemOperationBody.Applied) return;

@@ -510,7 +510,7 @@ namespace SailwindCoop.WorldServer
                                          (Database.Items.TryGetValue((uint)changed.InstanceId, out var collateral) &&
                                           changed.Amount < collateral.Amount))) return;
                             }
-                            InheritOperationOwnership(stateBubble, session, result);
+                            payload = PrepareItemOperationRelay(stateBubble, session, result, payload);
                         }
                         else if (type == MsgType.SpawnObject)
                         {
