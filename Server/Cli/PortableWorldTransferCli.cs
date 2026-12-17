@@ -201,26 +201,34 @@ namespace SailwindCoop.Server
             }
         }
 
-        private static bool IsWorldItem(ItemRecord item, WorldDatabase db, HashSet<Guid> ships)
+        // A mounted hook may itself look like an ordinary nailed deck object.
+        // Never flatten either endpoint, including one hidden behind a public child.
+        private static bool IsPinned(ItemRecord item, WorldDatabase db) =>
+            item.NativeWall.HasValue || item.NativeSocket != NativeSocketKind.None ||
+            db.IsNativeLampSocketEndpoint(item.ItemId);
+
+        private static bool IsWorldItem(ItemRecord item, WorldDatabase db, HashSet<Guid> ships, OwnerSelection owner = null)
         {
             ItemRecord current = item;
             for (int depth = 0; depth < 16; depth++)
             {
-                if (current == null || current.NativeSocket != NativeSocketKind.None ||
+                if (current == null || IsPinned(current, db) || current.HolderPlayerId != Guid.Empty ||
                     !ItemCatalogService.Default.TryGetItem(current.PrefabIndex, out _) ||
-                    current.AccessMode != ItemAccessMode.Public || current.OwnerPlayerId != Guid.Empty ||
-                    current.OwnerCrewId != Guid.Empty || current.HolderPlayerId != Guid.Empty ||
-                    current.MissionIndex >= 0 ||
-                    (current.VesselId != Guid.Empty && !ships.Contains(current.VesselId)))
+                    !string.IsNullOrEmpty(current.SceneKey) ||
+                    (current.VesselId != Guid.Empty && !ships.Contains(current.VesselId))) return false;
+                bool own = owner != null && owner.IsOurs(current);
+                if (own ? !current.IsSold : current.AccessMode != ItemAccessMode.Public ||
+                    current.OwnerPlayerId != Guid.Empty || current.OwnerCrewId != Guid.Empty || current.MissionIndex >= 0)
                     return false;
                 switch (current.Placement)
                 {
                     case ItemPlacementKind.WorldShore:
-                        return string.IsNullOrEmpty(current.SceneKey);
+                        return current.ParentItemId == 0 && current.VesselId == Guid.Empty;
                     case ItemPlacementKind.VesselDeck:
-                        return ships.Contains(current.VesselId);
+                        return current.ParentItemId == 0 && ships.Contains(current.VesselId);
                     case ItemPlacementKind.Container:
-                        if (!db.Items.TryGetValue(current.ParentItemId, out current)) return false;
+                        if (current.ParentItemId == 0 || !db.Items.TryGetValue(current.ParentItemId, out current) ||
+                            current == null || !ItemCatalogService.Default.IsContainerPrefab(current.PrefabIndex)) return false;
                         break;
                     default: return false;
                 }

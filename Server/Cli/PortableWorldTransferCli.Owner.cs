@@ -43,7 +43,7 @@ namespace SailwindCoop.Server
                 return true; // Unique clones map to native scenes. Duplicate scenes fail validation.
             }
 
-            private bool IsOurs(ItemRecord item) =>
+            internal bool IsOurs(ItemRecord item) =>
                 (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId == _owner.PlayerId) ||
                 (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == _crew.CrewId);
 
@@ -65,7 +65,7 @@ namespace SailwindCoop.Server
                     if (item.Placement == ItemPlacementKind.PlayerBelt && held)
                     {
                         if ((!own && !neutral) || item.SlotKey >= 5 ||
-                            _owner.BeltItemIds[item.SlotKey] != item.ItemId || item.NativeSocket != NativeSocketKind.None ||
+                            _owner.BeltItemIds[item.SlotKey] != item.ItemId || IsPinned(item, _db) ||
                             item.ParentItemId != 0 || item.Nailed || !item.IsSold || item.MissionIndex >= 0)
                             throw new InvalidDataException("An owner belt slot is borrowed, unsupported or inconsistent.");
                         // Never export stale world/vessel coordinates from before pickup.
@@ -76,16 +76,9 @@ namespace SailwindCoop.Server
                         selected.Add(belt);
                         continue;
                     }
-                    if (!own && !held)
-                    {
-                        if (IsWorldItem(item, _db, ships)) selected.Add(item);
-                        continue;
-                    }
-                    if (!own || item.HolderPlayerId != Guid.Empty || item.NativeSocket != NativeSocketKind.None ||
-                        item.Placement > ItemPlacementKind.Container || !item.IsSold ||
-                        !string.IsNullOrEmpty(item.SceneKey) || (item.VesselId != Guid.Empty && !ships.Contains(item.VesselId)))
-                        throw new InvalidDataException("An owned item has unsupported custody, fixture, carrier or scene data. Stow it first.");
-                    selected.Add(item);
+                    if (IsWorldItem(item, _db, ships, this)) selected.Add(item);
+                    else if (own || held)
+                        throw new InvalidDataException("An owned item or its parent has unsupported custody, fixture, carrier or scene data. Stow it first.");
                 }
                 return selected.ToArray();
             }
