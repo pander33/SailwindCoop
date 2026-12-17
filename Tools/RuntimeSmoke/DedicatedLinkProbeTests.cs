@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using Mono.Cecil;
+using Mono.Cecil.Cil;
 using SailwindCoop.Net;
 
 internal static class DedicatedLinkProbeTests
@@ -174,12 +175,17 @@ internal static class DedicatedLinkProbeTests
             int networkPoll = CallIndex(poll, "PollEvents", "NetManager");
             int queued = CallIndex(send, "RecordQueued", "DedicatedLinkProbeWindow");
             int realSend = CallIndex(send, "Send", "PeerExt");
+            var sendOps = send.Body.Instructions.ToList();
+            int checkIdentity = sendOps.FindIndex(ins => ins.Operand is FieldReference field &&
+                field.Name == "_periodicTimeSync" &&
+                (ins.Next.OpCode.Code == Code.Bne_Un_S || ins.Next.OpCode.Code == Code.Bne_Un ||
+                    ins.Next.Operand is MethodReference call && call.Name == "ReferenceEquals"));
             assert(prePoll >= 0 && prePoll < networkPoll && CallIndex(poll, "get_LinkWarningsSuspended", "CoopBehaviour") >= 0 &&
                 poll.Body.Instructions.Any(ins => ins.Operand is FieldReference field && field.Name == "_joinCommitted"),
                 "probe reset/warmup was not gated before events were polled");
             assert(realSend >= 0 && queued > realSend && CallIndex(poll, "Send", "DedicatedClientSession") > networkPoll &&
                 References(poll, "_periodicTimeSync") && References(send, "_periodicTimeSync") &&
-                CallIndex(send, "ReferenceEquals") >= 0 && CallIndex(send, "ReferenceEquals") < queued &&
+                checkIdentity > realSend && checkIdentity < queued &&
                 CallIndex(hello, "Send", "DedicatedClientSession") >= 0 && !References(hello, "_periodicTimeSync"),
                 "bootstrap sync was counted or a suppressed send became a check");
             assert(CallIndex(receiver, "IsServerPeer", "DedicatedClientSession") >= 0 &&
