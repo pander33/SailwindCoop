@@ -29,6 +29,7 @@ namespace SailwindCoop.Sync
         private CrestPrewarmVisualMsg _visualTarget;
         private float _visualReceived;
         private bool _visualConverged;
+        private readonly float[][] _temporalFrequencies = new float[CrestPrewarmVisualMsg.SetCount][];
 
         public bool IsActive { get; private set; }
         public float MaxErrorRad { get; private set; }
@@ -84,6 +85,7 @@ namespace SailwindCoop.Sync
             }
             if (_visualTarget != null && ApplyVisualTarget(dt, water))
                 return;
+            float targetTime = 0f;
             if (_hasTargetCycleTime)
             {
                 float age = _cyclePrewarmElapsed;
@@ -94,7 +96,7 @@ namespace SailwindCoop.Sync
                     if (netAge >= 0f && netAge <= 30f)
                         age = netAge;
                 }
-                water.SlewPrewarmTime(_targetCycleTime + age, dt);
+                targetTime = _targetCycleTime + age;
             }
 
             var fom = FloatingOriginManager.instance;
@@ -134,6 +136,7 @@ namespace SailwindCoop.Sync
             }
 
             float phaseError = 0f;
+            bool projectsTime = false;
             if (_leaderPhases != null)
             {
                 int localCount = 0;
@@ -151,6 +154,8 @@ namespace SailwindCoop.Sync
                 phaseError = float.PositiveInfinity;
                 if (CrestPhaseMath.HasCompletePrewarmPhaseLayout(_leaderPhases.Length, localCount, missingBoundary))
                 {
+                    double timeOffset = 0d;
+                    projectsTime = _hasTargetCycleTime && TryPrepareTimeProjection(water, sets, null, targetTime, out timeOffset);
                     int offset = 0;
                     int activeSets = 0;
                     int alignedSets = 0;
@@ -174,6 +179,8 @@ namespace SailwindCoop.Sync
                                 deltaZ,
                                 dt,
                                 CrestPhaseMath.DefaultMaxSlewRadPerSec,
+                                projectsTime ? _temporalFrequencies[i] : null,
+                                timeOffset,
                                 out float setErr);
                             if (slewed == count)
                             {
@@ -189,7 +196,9 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            float clockError = !_hasTargetCycleTime ? 0f
+            if (_hasTargetCycleTime && !projectsTime)
+                water.SlewPrewarmTime(targetTime, dt);
+            float clockError = !_hasTargetCycleTime || projectsTime ? 0f
                 : water.Installed ? water.SlewError : float.PositiveInfinity;
             if (CrestPhaseMath.PrewarmConverged(ref _stableSec, dt, phaseError, weightError, clockError))
             {
@@ -275,7 +284,9 @@ namespace SailwindCoop.Sync
                 _stableSec = 0f;
                 return true;
             }
-            water.SlewPrewarmTime(msg.OceanTime + age * msg.Rate, step);
+            float targetTime = msg.OceanTime + age * msg.Rate;
+            bool projectsTime = TryPrepareTimeProjection(water, sets, msg, targetTime, out double timeOffset);
+            if (!projectsTime) water.SlewPrewarmTime(targetTime, step);
             float worst = 0f, weightError = 0f;
             float dx = msg.OriginX - fom.outCurrentOffset.x, dz = msg.OriginZ - fom.outCurrentOffset.z;
             for (int i = 0; i < sets.Length; i++)
@@ -290,16 +301,42 @@ namespace SailwindCoop.Sync
                 if (!target.Active) continue;
                 int aligned = CrestPhaseMath.SlewPhaseArray(set._phases, target.Phases, 0, target.Phases.Length,
                     set._wavelengths, set._angleDegs, set._windDirectionAngle, dx, dz, step,
-                    CrestPhaseMath.DefaultMaxSlewRadPerSec, out float phaseError);
+                    CrestPhaseMath.DefaultMaxSlewRadPerSec, projectsTime ? _temporalFrequencies[i] : null, timeOffset,
+                    out float phaseError);
                 worst = aligned == target.Phases.Length ? Mathf.Max(worst, phaseError) : float.PositiveInfinity;
             }
             MaxErrorRad = worst;
-            if (CrestPhaseMath.PrewarmConverged(ref _stableSec, step, worst, weightError, water.Installed ? water.SlewError : float.PositiveInfinity))
+            float clockError = projectsTime ? 0f : water.Installed ? water.SlewError : float.PositiveInfinity;
+            if (CrestPhaseMath.PrewarmConverged(ref _stableSec, step, worst, weightError, clockError))
             {
                 _visualTarget = null;
                 _visualConverged = true;
                 IsActive = false;
             }
+            return true;
+        }
+
+        private bool TryPrepareTimeProjection(CrestWaterSync water, ShapeGerstnerBatched[] sets,
+            CrestPrewarmVisualMsg visual, float targetTime, out double timeOffset)
+        {
+            timeOffset = 0d;
+            var ocean = OceanRenderer.Instance;
+            if (ocean == null || !Finite(targetTime) || !water.TryGetPrewarmEvaluationTime(out float localTime) ||
+                sets.Length > _temporalFrequencies.Length)
+                return false;
+
+            double delta = (double)targetTime - localTime;
+            bool any = false;
+            for (int i = 0; i < sets.Length; i++)
+            {
+                var set = sets[i];
+                if (set == null || !set.isActiveAndEnabled || (visual != null && !visual.Sets[i].Active)) continue;
+                if (!CrestWaterSync.TryFillTemporalFrequencies(set, ocean.Gravity, delta, ref _temporalFrequencies[i]))
+                    return false;
+                any = true;
+            }
+            if (!any) return false;
+            timeOffset = delta;
             return true;
         }
 

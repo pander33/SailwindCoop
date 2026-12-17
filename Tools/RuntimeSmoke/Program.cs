@@ -237,6 +237,12 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             Test("Crest fallback phase matches the direct solution", AuditCrestFallback);
+            Test("Crest prewarm projects both clock directions across origin changes", TestCrestClockProjection);
+            if (args.Contains("--crest-clock-only"))
+            {
+                Console.WriteLine("Runtime Crest clocks: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             Test("Refit adoption commits only after native installation", AuditRefitAdoption);
             RunPendingModTransactionAuditTests();
             RunModDataCallbackAuditTests();

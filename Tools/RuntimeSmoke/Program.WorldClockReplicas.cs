@@ -4,6 +4,73 @@ using SailwindCoop.Sync;
 
 internal static partial class Program
 {
+    private static void TestCrestClockProjection()
+    {
+        float[] lengths = { 8.7f, 19.42f, 44.6f };
+        float[] angles = { 14f, 28f, 67f };
+        float[] leader = { 0.1f, 2.8f, 5.3f };
+        foreach (double offset in new[] { -60d, 60d })
+        {
+            var frequencies = new float[lengths.Length];
+            for (int i = 0; i < lengths.Length; i++)
+                Assert(CrestPhaseMath.TrySharedTimeFrequency(lengths[i], 9.81f, 1f, 1f, offset, out frequencies[i]),
+                    "vanilla CPU and GPU spectra agree on time translation");
+            Assert(!CrestPhaseMath.TrySharedTimeFrequency(lengths[0], 9.81f, 1f, 1.5f, offset, out _),
+                "render-only spectrum changes must keep the original monotonic clock fallback");
+            var local = new float[lengths.Length];
+            for (int i = 0; i < local.Length; i++)
+            {
+                float target = CrestPhaseMath.ComputeTimeOriginAdjustedTargetPhase(
+                    leader[i], lengths[i], 20f, angles[i], 1000f, -250f, frequencies[i], offset);
+                local[i] = CrestPhaseMath.RepeatPositive(target + (float)System.Math.PI, CrestPhaseMath.TwoPi);
+            }
+
+            // Start at worst-case phase opposition; keep native numeric time
+            // advancing while the visual phases align in its own time base.
+            float stable = 0f, error = float.PositiveInfinity;
+            double localClock = 1500d;
+            float shiftX = 1000f, shiftZ = -250f;
+            for (int frame = 0; frame < 250; frame++)
+            {
+                if (frame == 50)
+                {
+                    // Model the native SetOrigin adjustment while approaching.
+                    for (int i = 0; i < local.Length; i++)
+                        local[i] = CrestPhaseMath.ComputeOriginAdjustedTargetPhase(local[i], lengths[i], 20f, angles[i], -1000f, 1000f);
+                    shiftX -= 1000f;
+                    shiftZ += 1000f;
+                }
+                double previous = localClock;
+                localClock += .04d;
+                Assert(CrestPhaseMath.SlewPhaseArray(local, leader, 0, leader.Length, lengths, angles, 20f,
+                    shiftX, shiftZ, .04f, CrestPhaseMath.DefaultMaxSlewRadPerSec, frequencies, offset, out error) == local.Length &&
+                    localClock > previous, "phase projection leaves the renderer's clock strictly advancing");
+                if (CrestPhaseMath.PrewarmConverged(ref stable, .04f, error, 0f, 0f)) break;
+            }
+            Assert(stable >= .75f && error < .01f, "both offset signs converge within the 10-second synthetic budget");
+            for (int i = 0; i < local.Length; i++)
+            {
+                CrestPhaseMath.ComputeWaveVectorXZ(lengths[i], 20f, angles[i], out float kx, out float kz);
+                double remoteArgument = leader[i] + (double)kx * shiftX + (double)kz * shiftZ + frequencies[i] * (localClock + offset);
+                double localArgument = local[i] + frequencies[i] * localClock;
+                Assert(System.Math.Abs(System.Math.Sin(remoteArgument) - System.Math.Sin(localArgument)) < .012,
+                    "projected wave at the same real coordinate must match the source across an origin shift");
+            }
+        }
+
+        Assert(!CrestPhaseMath.TrySharedTimeFrequency(10f, 9.81f, 1f, 1f, double.NaN, out _),
+            "invalid clock samples cannot arm a phase projection");
+
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            var slewer = plugin.MainModule.Types.Single(t => t.Name == "CrestPhaseSlewer");
+            foreach (string method in new[] { "Tick", "ApplyVisualTarget" })
+                Assert(slewer.Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
+                    i.Operand is MethodReference call && call.Name == "TryPrepareTimeProjection"),
+                    method + " uses temporal projection in the compiled client");
+        }
+    }
+
     private static void TestClassicCalendarReconcile()
     {
         var clock = new ClassicCalendarPolicy();

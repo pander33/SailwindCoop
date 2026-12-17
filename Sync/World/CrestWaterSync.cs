@@ -231,6 +231,37 @@ namespace SailwindCoop.Sync
             _provider._deltaTime = step;
         }
 
+        internal bool TryGetPrewarmEvaluationTime(out float time)
+        {
+            var ocean = OceanRenderer.Instance;
+            time = 0f;
+            if (ocean == null) return false;
+            if (_installed && _autonomousTime && _patched == ocean) AdvanceAutonomousClock();
+            time = ocean.CurrentTime;
+            return Finite(time) && time >= 0f;
+        }
+
+        internal static bool TryFillTemporalFrequencies(ShapeGerstnerBatched set, float gravity,
+            double timeOffset, ref float[] frequencies)
+        {
+            int count = set?._phases?.Length ?? 0;
+            var spectrum = set != null ? set._spectrum : null;
+            if (count == 0 || spectrum == null || set._componentsPerOctave < 1 ||
+                set._wavelengths == null || set._wavelengths.Length < count ||
+                set._angleDegs == null || set._angleDegs.Length < count ||
+                spectrum._gravityScales == null || spectrum._gravityScales.Length <= (count - 1) / set._componentsPerOctave)
+                return false;
+            if (frequencies == null || frequencies.Length < count) frequencies = new float[count];
+            for (int j = 0; j < count; j++)
+            {
+                if (!Finite(set._angleDegs[j]) || !Finite(set._windDirectionAngle) ||
+                    !CrestPhaseMath.TrySharedTimeFrequency(set._wavelengths[j], gravity, spectrum._gravityScale,
+                        spectrum._gravityScales[j / set._componentsPerOctave], timeOffset, out frequencies[j]))
+                    return false;
+            }
+            return true;
+        }
+
         internal void SlewPrewarmTime(float targetTime, float dt)
         {
             if (_failed || float.IsNaN(targetTime) || float.IsInfinity(targetTime)) return;

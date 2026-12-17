@@ -127,6 +127,36 @@ namespace SailwindCoop.Sync
             }
         }
 
+        // Native CPU buoyancy uses g=9.81, while Crest's render batches use
+        // OceanRenderer.Gravity times the spectrum and octave multipliers.
+        // A shared phase offset is only safe if their accumulated difference
+        // over this translation is within the phase convergence tolerance.
+        internal static bool TrySharedTimeFrequency(float wavelength, float oceanGravity,
+            float spectrumGravity, float octaveGravity, double timeOffset, out float frequency)
+        {
+            frequency = 0f;
+            if (!(wavelength > 0.0001f && wavelength <= 100000f && oceanGravity > 0f &&
+                  spectrumGravity > 0f && octaveGravity > 0f && Math.Abs(timeOffset) <= 86400d))
+                return false;
+            float k = TwoPi / wavelength;
+            float cpu = k * (float)Math.Sqrt(9.81f / k);
+            float gpu = k * (float)Math.Sqrt(wavelength * (oceanGravity * spectrumGravity) * octaveGravity * (1f / TwoPi));
+            if (!(cpu > 0f && cpu <= float.MaxValue && gpu > 0f && gpu <= float.MaxValue &&
+                  Math.Abs((gpu - (double)cpu) * timeOffset) <= .005d))
+                return false;
+            frequency = cpu;
+            return true;
+        }
+
+        internal static float ComputeTimeOriginAdjustedTargetPhase(float leaderPhase, float wavelength,
+            float windDirAngleDeg, float componentAngleDeg, float deltaOriginX, float deltaOriginZ,
+            float frequency, double timeOffset)
+        {
+            ComputeWaveVectorXZ(wavelength, windDirAngleDeg, componentAngleDeg, out float kx, out float kz);
+            double phase = leaderPhase + (double)kx * deltaOriginX + (double)kz * deltaOriginZ + frequency * timeOffset;
+            return (float)(phase - Math.Floor(phase / TwoPi) * TwoPi);
+        }
+
         private static float MeasureWindPhaseError(
             float[] initialPhases,
             float[] remoteWindPhases,
@@ -181,7 +211,13 @@ namespace SailwindCoop.Sync
             float deltaOriginZ,
             float dt,
             float maxSlewRadPerSec,
-            out float maxAbsErrorRad)
+            out float maxAbsErrorRad) => SlewPhaseArray(localPhases, leaderPhases, leaderOffset, count,
+                wavelengths, angleDegs, windDirAngleDeg, deltaOriginX, deltaOriginZ, dt, maxSlewRadPerSec,
+                null, 0d, out maxAbsErrorRad);
+
+        internal static int SlewPhaseArray(float[] localPhases, float[] leaderPhases, int leaderOffset, int count,
+            float[] wavelengths, float[] angleDegs, float windDirAngleDeg, float deltaOriginX, float deltaOriginZ,
+            float dt, float maxSlewRadPerSec, float[] frequencies, double timeOffset, out float maxAbsErrorRad)
         {
             maxAbsErrorRad = 0f;
             if (localPhases == null || leaderPhases == null || wavelengths == null || angleDegs == null || count <= 0)
@@ -191,15 +227,14 @@ namespace SailwindCoop.Sync
             if (leaderOffset < 0 || leaderOffset >= leaderPhases.Length) return 0;
             usable = Math.Min(usable, leaderPhases.Length - leaderOffset);
 
+            if (frequencies != null && frequencies.Length < usable) return 0;
             for (int i = 0; i < usable; i++)
             {
-                float target = ComputeOriginAdjustedTargetPhase(
-                    leaderPhases[leaderOffset + i],
-                    wavelengths[i],
-                    windDirAngleDeg,
-                    angleDegs[i],
-                    deltaOriginX,
-                    deltaOriginZ);
+                float target = frequencies == null
+                    ? ComputeOriginAdjustedTargetPhase(leaderPhases[leaderOffset + i], wavelengths[i],
+                        windDirAngleDeg, angleDegs[i], deltaOriginX, deltaOriginZ)
+                    : ComputeTimeOriginAdjustedTargetPhase(leaderPhases[leaderOffset + i], wavelengths[i],
+                        windDirAngleDeg, angleDegs[i], deltaOriginX, deltaOriginZ, frequencies[i], timeOffset);
 
                 float current = localPhases[i];
                 float absErr = Math.Abs(ShortestPhaseError(target, current));
