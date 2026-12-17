@@ -10,8 +10,78 @@ using UnityEngine;
 
 internal static partial class Program
 {
+    private static void TestPortableAttachmentTransfer(string root)
+    {
+        const DurableWorldFeatures features = DurableWorldFeatures.NativeWallsV1 | DurableWorldFeatures.NativeLampSocketsV1;
+        string world = Path.Combine(root, "wall-transfer");
+        var db = WorldDatabase.CreateDefault("wall-transfer");
+        db.InitializeDurableCommandWorld(features);
+        Guid owner = Guid.NewGuid(), foreign = Guid.NewGuid();
+        var cfg = new ServerConfig { WorldId = db.WorldId, ImportOwnerPlayerId = owner, DurableCommandWorld = true };
+        db.GetOrCreatePlayer(owner, "Owner", "");
+        db.GetOrCreatePlayer(foreign, "Other", "");
+        var ship = db.AddStarterVessel(10, new Vector3(12, 0, 7));
+        var hook = new ItemRecord
+        {
+            ItemId = 401, PrefabIndex = NativeLampSocketCatalog.LampHook, Placement = ItemPlacementKind.VesselDeck,
+            Nailed = true, VesselId = ship.VesselId, LocalPos = new Vector3(1, 1, 1),
+        };
+        db.Items[401] = hook;
+        db.Items[402] = new ItemRecord
+        {
+            ItemId = 402, PrefabIndex = 110, ParentItemId = 401, Placement = ItemPlacementKind.Fixture,
+            VesselId = ship.VesselId, NativeSocket = NativeSocketKind.VanillaLamp, ItemRevision = 2,
+            LifecycleRevision = 2, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = foreign,
+        };
+        db.Items[403] = new ItemRecord
+        {
+            ItemId = 403, PrefabIndex = 79, Placement = ItemPlacementKind.Fixture, VesselId = ship.VesselId,
+            ItemRevision = 2, LifecycleRevision = 2, LocalPos = hook.LocalPos, LastConfirmedPos = hook.LocalPos,
+            LastConfirmedKind = SupportAnchorKind.Vessel, LastConfirmedVesselId = ship.VesselId,
+            NativeWall = new NativeWallMountMark(NativeWallFrame.VesselWalkColV1, ship.VesselId, ship.Generation,
+                403, 79, 2, ship.BoatIndex, ship.PrefabIndex),
+        };
+        // A public descendant cannot smuggle an unrelated owner's crate into the
+        // selected tree. A neutral child of the selected owner's crate is allowed.
+        db.Items[404] = new ItemRecord { ItemId = 404, PrefabIndex = 10, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = foreign };
+        db.Items[405] = new ItemRecord { ItemId = 405, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 404 };
+        db.Items[406] = new ItemRecord { ItemId = 406, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 405 };
+        db.Items[407] = new ItemRecord { ItemId = 407, PrefabIndex = 10, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = owner };
+        db.Items[408] = new ItemRecord { ItemId = 408, PrefabIndex = 10, Placement = ItemPlacementKind.Container, ParentItemId = 407 };
+        void Save(bool initial = false)
+        {
+            using var cp = new CheckpointWriter(world);
+            cp.AcquireWorldLock();
+            if (initial) cp.CreateFreshDurableCommandLayout(features);
+            cp.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+        }
+        Save(true);
+        using (var journal = new WalJournal(world)) journal.OpenAndScan(0, out _);
+        string all = Path.Combine(root, "wall-public.json"), own = Path.Combine(root, "wall-owner.json");
+        PortableWorldTransferCli.WriteWorldOnly(world, all, cfg);
+        PortableWorldTransferCli.WriteCopy(world, own, cfg, owner);
+        var publicCopy = PortableTransferReader.Parse(File.ReadAllBytes(all));
+        var privateCopy = PortableTransferReader.Parse(File.ReadAllBytes(own));
+        Assert(publicCopy.RequiredFeatures == features && privateCopy.RequiredFeatures == features &&
+            publicCopy.Bootstrap.Items.Count == 0 &&
+            privateCopy.Bootstrap.Items.Select(i => i.ItemId).SequenceEqual(new uint[] { 407, 408 }),
+            "Parent and occupant stay together; no foreign or pinned ancestry in either scope.");
+        string denied = Path.Combine(root, "wall-denied.json");
+        hook.AccessMode = ItemAccessMode.Personal;
+        hook.OwnerPlayerId = owner;
+        Save();
+        Refused(() => PortableWorldTransferCli.WriteCopy(world, denied, cfg, owner), "Owner hook has a foreign occupant");
+        hook.OwnerPlayerId = foreign;
+        db.Items[406].OwnerPlayerId = owner;
+        db.Items[406].AccessMode = ItemAccessMode.Personal;
+        Save();
+        Refused(() => PortableWorldTransferCli.WriteCopy(world, denied, cfg, owner), "Owner child under a foreign root");
+        Assert(!File.Exists(denied), "A failed private projection cannot publish partial data.");
+    }
+
     private static void TestPortableOwnerTransfer(string root)
     {
+        TestPortableAttachmentTransfer(root);
         const DurableWorldFeatures features = DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeLampSocketsV1;
         string world = Path.Combine(root, "private-owner-world");
         string output = Path.Combine(root, "owner-copy.json");
