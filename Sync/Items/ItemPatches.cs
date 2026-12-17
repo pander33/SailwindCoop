@@ -48,7 +48,7 @@ namespace SailwindCoop.Sync
             // reproduce that aim, so we sync the result (target.nailed) from the two sites that change it:
             // NailItem (nail completes after the 2s hold) and OnAltActivate (instant un-nail).
             bool nailFence = TryPatch(harmony, hooks, typeof(ShipItemHammer), "NailItem", new[] { typeof(ShipItem) }, prefixName: nameof(PreNailItem), postfixName: nameof(PostNailItem));
-            TryPatch(harmony, hooks, typeof(ShipItemHammer), "OnAltActivate", Type.EmptyTypes, prefixName: nameof(PreHammerAltActivate), postfixName: nameof(PostHammerAltActivate));
+            bool unNailFence = TryPatch(harmony, hooks, typeof(ShipItemHammer), "OnAltActivate", Type.EmptyTypes, prefixName: nameof(PreHammerAltActivate), postfixName: nameof(PostHammerAltActivate));
             // A caught fish is created on the client by FishingRodFish.CollectFish (returns the new item);
             // forward it so the host authors the authoritative copy (client item replication is host-only).
             TryPatch(harmony, hooks, typeof(FishingRodFish), "CollectFish", Type.EmptyTypes, postfixName: nameof(PostCollectFish));
@@ -59,7 +59,7 @@ namespace SailwindCoop.Sync
                 prefixName: nameof(PreRodItemClick), postfixName: nameof(PostRodItemClick));
             bool lampFence = TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreLampHookItemClick), postfixName: nameof(PostLampHookItemClick));
-            NativeLampHooksInstalled = pickupFence && dropFence && lampFence;
+            NativeLampHooksInstalled = pickupFence && dropFence && lampFence && nailFence && unNailFence;
             InstallNativeWallInputs(harmony, hooks);
             // Crates: mirror inventory membership (Insert/Withdraw) and relay unseal (item creation) to host.
             TryPatch(harmony, hooks, typeof(CrateInventory), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateInsert));
@@ -188,13 +188,13 @@ namespace SailwindCoop.Sync
             extra.text = string.IsNullOrEmpty(current) ? label : current + "\n" + label;
         }
 
-        private static bool PrePickup(PickupableItem item)
+        private static bool PrePickup(GoPointer __instance, PickupableItem item)
         {
             try
             {
                 var items = ItemSync.Instance;
                 if (item is ShipItem shipItem &&
-                    (items?.TakeNativeLampLocalPickup(shipItem) == true ||
+                    (items?.TakeNativeLampLocalPickup(__instance, shipItem) == true ||
                      items?.HeldByRemotePlayer(shipItem) == true || items?.ClassicCarrierSaveProtects(shipItem) == true ||
                      items?.DeckAuthorityHeld(shipItem) == true ||
                      items?.IsPendingChopOutput(shipItem) == true ||
@@ -445,7 +445,8 @@ namespace SailwindCoop.Sync
         private static bool PreNailItem(ShipItem __0, out NailBefore __state)
         {
             __state = null;
-            if (ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true) return false;
+            if (ItemSync.Instance?.ProtectNativeFitting(__0) == true ||
+                ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true) return false;
             NailBefore state = null;
             SailwindCoop.Runtime.PatchGuard.Run(() => {
                 if (__0 != null) state = new NailBefore { Target = __0, Nailed = __0.nailed };
@@ -456,7 +457,7 @@ namespace SailwindCoop.Sync
 
         private static bool PreDestroy(ShipItem __instance) =>
             ItemSync.Instance?.ClassicCarrierSaveProtects(__instance) != true;
-        private static void PreHammerAltActivate(ShipItemHammer __instance, out NailBefore __state)
+        private static bool PreHammerAltActivate(ShipItemHammer __instance, out NailBefore __state)
         {
             NailBefore state = null;
             SailwindCoop.Runtime.PatchGuard.Run(() => {
@@ -464,6 +465,7 @@ namespace SailwindCoop.Sync
                 if (target != null) state = new NailBefore { Target = target, Nailed = target.nailed };
             }, e => WarnPatch("[ItemPatches] PreHammerAltActivate: " + e));
             __state = state;
+            return state == null || ItemSync.Instance?.ProtectNativeFitting(state.Target) != true;
         }
         private static void PostNailItem(NailBefore __state)
         {

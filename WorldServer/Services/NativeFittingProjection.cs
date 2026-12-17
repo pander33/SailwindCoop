@@ -94,7 +94,8 @@ namespace SailwindCoop.WorldServer
                     child.Parent != lamp.Hook || child.Prefab != lamp.ItemPrefab || child.Revision != lamp.Revision ||
                     child.Life != lamp.Life || child.Vessel != lamp.Vessel || child.Generation != lamp.Generation ||
                     child.Boat != lamp.Boat || !_candidate.TryGetValue(lamp.Hook, out var parent) ||
-                    !parent.Nailed || parent.Prefab != lamp.HookPrefab || parent.Vessel != child.Vessel ||
+                    parent.Kind != NativeFittingKind.Wall && (parent.Kind != NativeFittingKind.DeckHook || !parent.Nailed) ||
+                    parent.Prefab != lamp.HookPrefab || parent.Vessel != child.Vessel ||
                     parent.Generation != child.Generation || parent.Boat != child.Boat || parent.Hull != child.Hull ||
                     !expected.Add(lamp.Item) || !expected.Add(lamp.Hook)) return false;
             }
@@ -121,9 +122,12 @@ namespace SailwindCoop.WorldServer
         {
             if (lamp.Disposition != NativeSocketDisposition.DetachedToHand ||
                 !_live.TryGetValue(lamp.Item, out var child) || child.Kind != NativeFittingKind.Occupant ||
-                child.Parent != lamp.Hook || child.Life >= lamp.Life || child.Revision >= lamp.Revision) return;
+                child.Parent != lamp.Hook || child.Life >= lamp.Life || child.Revision >= lamp.Revision ||
+                child.Vessel != lamp.Vessel || child.Boat != lamp.Boat || child.Generation != lamp.Generation ||
+                child.Prefab != lamp.ItemPrefab || !_live.TryGetValue(lamp.Hook, out var hook) ||
+                hook.Prefab != lamp.HookPrefab) return;
             _live.Remove(lamp.Item); _unresolved.Remove(lamp.Item);
-            if (_live.TryGetValue(lamp.Hook, out var hook) && hook.Kind == NativeFittingKind.DeckHook)
+            if (hook.Kind == NativeFittingKind.DeckHook)
             {
                 _live.Remove(lamp.Hook); _unresolved.Remove(lamp.Hook);
             }

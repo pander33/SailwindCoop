@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
     internal static class NativeLampSocketPlacement
     {
         // Keep planning and checkpoint validation bounded. This is intentionally
-        // a sparse deck-only vertical; it does not pretend to model arbitrary
+        // a sparse deck/typed-wall path; it does not pretend to model arbitrary
         // stove, furniture, shore, or mod fixture behavior.
         internal const int MaxActive = 4096;
         private const int MaxPlanningItems = 32768;
@@ -25,7 +25,8 @@ namespace SailwindCoop.WorldServer
                 !db.Items.TryGetValue(change.Item, out var item) || !db.Items.TryGetValue(change.Hook, out var hook) ||
                 !MatchesEndpoint(item, change.Item, change.ItemPrefab, change.ItemRevision, change.ItemLife, change.Vessel) ||
                 !MatchesEndpoint(hook, change.Hook, change.HookPrefab, change.HookRevision, change.HookLife, change.Vessel) ||
-                !IsMountedDeckHook(hook) || item.Nailed)
+                !IsMountedHook(hook) || item.Nailed ||
+                hook.NativeWall.HasValue && !NativeWallPlacementPlanner.TryResolveMount(db, hook.ItemId, hook.NativeWall, out _))
                 return false;
 
             bool attaching = change.Action == NativeLampSocketAction.AttachFromHand;
@@ -78,11 +79,14 @@ namespace SailwindCoop.WorldServer
             item.IsSold && item.MissionIndex < 0 && !item.Nailed &&
             item.Placement == ItemPlacementKind.Fixture && item.HolderPlayerId == Guid.Empty &&
             item.ParentItemId == hook.ItemId && item.SlotKey == 0 && string.IsNullOrEmpty(item.SceneKey) &&
-            IsMountedDeckHook(hook);
+            IsMountedHook(hook);
 
-        private static bool IsMountedDeckHook(ItemRecord hook) =>
-            hook.IsSold && hook.MissionIndex < 0 && hook.Nailed && hook.NativeSocket == NativeSocketKind.None &&
-            (hook.Placement == ItemPlacementKind.VesselDeck ||
+        // A newly witnessed wall root is already fixed by its WalkCol.
+        // Vanilla CreateJoint requires a free socket, not an extra nail.
+        // Loose, unmarked deck hooks still require the original nail proof.
+        private static bool IsMountedHook(ItemRecord hook) =>
+            hook.IsSold && hook.MissionIndex < 0 && hook.NativeSocket == NativeSocketKind.None &&
+            (hook.Placement == ItemPlacementKind.VesselDeck && hook.Nailed && !hook.NativeWall.HasValue ||
              hook.Placement == ItemPlacementKind.Fixture && hook.NativeWall.HasValue) &&
             hook.HolderPlayerId == Guid.Empty &&
             hook.ParentItemId == 0 && hook.SlotKey == 0 && string.IsNullOrEmpty(hook.SceneKey) &&

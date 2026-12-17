@@ -60,7 +60,11 @@ namespace SailwindCoop.Sync
             if (InteractionContext.Suppressed || session?.UsesNativeLampSockets != true ||
                 !IsVanillaLampSocket(hook) || !(held is ShipItem item) ||
                 !NativeLampSocketCatalog.Matches(PrefabIndexOf(hook), PrefabIndexOf(item)) ||
-                !hook.nailed || item.GetComponent<HangableItem>() == null) return false;
+                item.GetComponent<HangableItem>() == null) return false;
+            bool typed = session.TryGetNativeFitting((uint)InstanceIdOf(hook), out var mount) &&
+                mount.Kind == NativeFittingKind.Wall;
+            if (!typed && !hook.nailed) return false;
+            if (typed && !VerifiedWallHook(hook, mount)) return true;
             if (HeldItem() == item && TrySharedIdentity(item, out int childId, out _) &&
                 TrySharedIdentity(hook, out int hookId, out _))
                 session.RequestNativeLampSocket(NativeLampSocketAction.AttachFromHand, (uint)childId, (uint)hookId,
@@ -68,7 +72,27 @@ namespace SailwindCoop.Sync
             return true; // Interactive: wait for durable disposition, not a local click result.
         }
 
-        internal bool TakeNativeLampLocalPickup(ShipItem item)
+        private bool VerifiedWallHook(ShipItemLampHook hook, NativeFittingSeed mount)
+        {
+            var proxy = hook.GetItemRigidbody();
+            var walk = hook.currentWalkCol;
+            return mount.Kind == NativeFittingKind.Wall && (uint)InstanceIdOf(hook) == mount.Item &&
+                PrefabIndexOf(hook) == mount.Prefab && GetTrackedRevision((int)mount.Item) == mount.Revision &&
+                NativeLampSession?.NeedsNativeEndpoint(mount.Item) == false && hook.held == null &&
+                NativeLampHookBoat(hook) == mount.Boat && BoatGenerationBook.Session.Get(mount.Boat) == mount.Generation &&
+                walk != null && proxy != null && proxy.attached && proxy.transform.parent == walk &&
+                WallNearPosition(walk.InverseTransformPoint(proxy.transform.position), mount.Pose.Position) &&
+                Mathf.Abs(Quaternion.Dot(Quaternion.Inverse(walk.rotation) * proxy.transform.rotation,
+                    mount.Pose.Rotation)) >= .99999f;
+        }
+
+        // Generic hammer writes cannot change an active bond outside the
+        // typed placement writer. Ordinary loose deck items are unaffected.
+        internal bool ProtectNativeFitting(ShipItem item) =>
+            item != null && !InteractionContext.Suppressed && NativeLampSession?.UsesNativeLampSockets == true &&
+            BlocksNativeLampLegacyItem(InstanceIdOf(item));
+
+        internal bool TakeNativeLampLocalPickup(GoPointer pointer, ShipItem item)
         {
             var session = NativeLampSession;
             if (InteractionContext.Suppressed || session?.UsesNativeLampSockets != true || item == null ||
@@ -76,13 +100,13 @@ namespace SailwindCoop.Sync
             if (session.WallActionPending) return true;
             if (session.TryGetNativeFitting((uint)id, out var mount) && mount.Kind == NativeFittingKind.Wall)
             {
-                try { RequestWallPickup(item, mount); }
+                try { RequestWallPickup(pointer, item, mount); }
                 catch (Exception e) { Plugin.Logger?.LogWarning("[ItemSync] Native wall pickup unavailable: " + e.Message); }
                 return true; // Don't consume a typed fixture before durable detach.
             }
             if (session.TryGetNativeLampBinding((uint)id, out var bond) && bond.Disposition == NativeSocketDisposition.Attached)
             {
-                if (HeldItem() == null)
+                if (pointer != null && HeldItem() == null && pointer == _gp)
                     session.RequestNativeLampSocket(NativeLampSocketAction.DetachToHand, bond.Item, bond.Hook, bond.Boat);
                 return true;
             }
@@ -131,6 +155,10 @@ namespace SailwindCoop.Sync
             if (state != NativeSocketEndpointState.Current) return state;
             var hook = parent.Item as ShipItemLampHook;
             if (!IsVanillaLampSocket(hook)) return NativeSocketEndpointState.Replaced;
+            if (NativeLampSession?.TryGetNativeFitting(row.Hook, out var mount) == true &&
+                mount.Kind == NativeFittingKind.Wall)
+                return mount.Vessel == row.Vessel && mount.Generation == row.Generation && mount.Boat == row.Boat &&
+                    VerifiedWallHook(hook, mount) ? NativeSocketEndpointState.Current : NativeSocketEndpointState.Replaced;
             return hook.nailed && NativeLampHookBoat(hook) == row.Boat
                 ? NativeSocketEndpointState.Current : NativeSocketEndpointState.Waiting;
         }
