@@ -24,6 +24,7 @@ namespace SailwindCoop.Sync
             _droppedBeforeBind.Remove(item);
             if (pointer != null && pointer.GetHeldItem() == item) InstrumentPickedUp(item);
             int pickedId = InstanceIdOf(item);
+            _pendingBeltProjections.Remove(pickedId);
             _pendingBootstrapMemberships.Remove(pickedId);
             if (SessionGateway.IsBubbleLeader(_net))
             {
@@ -1130,7 +1131,7 @@ namespace SailwindCoop.Sync
                 RefreshItems(force: false);
                 if (!_byItem.TryGetValue(item, out e)) return;
             }
-            if (IsGuestOnlyPrefab(e.PrefabIndex)) return;
+            if (IsGuestOnlyPrefab(e.PrefabIndex) || IsBeltProjectionPending(e.InstanceId)) return;
             _localHeld[item] = SessionGateway.LocalNetId(_net);
             if (!InPersonalInventory(item))
                 SetPuppet(item, true);    // hand-held items stay visual/kinematic; belt slots need vanilla ItemRigidbody
@@ -1372,7 +1373,8 @@ namespace SailwindCoop.Sync
             // A new revision is what makes SendExtraState send the item. Drying, spoiling, a burning
             // log and a burning lamp move every frame, so compared exactly every such item in the
             // world was sent twice a second for the whole session.
-            if (!DeckAuthorityHeld(e) && !ItemSemanticState.Settled(e.LastSemantic, state, LampFull(e)))
+            if (!IsBeltProjectionPending(e.InstanceId) && !DeckAuthorityHeld(e) &&
+                !ItemSemanticState.Settled(e.LastSemantic, state, LampFull(e)))
             {
                 if (++e.Revision == 0) ++e.Revision;
                 e.LastSemantic = state;

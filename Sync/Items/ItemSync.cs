@@ -454,7 +454,7 @@ namespace SailwindCoop.Sync
                     e.PuppetSettled = false;
                     e.PuppetSettledWorld = false;
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
-                        !PreserveStoredItemOnPromotion(e))
+                        !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
                         SetPuppet(e, DeckAuthorityHeld(e), e.Item.GetItemRigidbody());
                 }
                 _refreshTimer = 2f;
@@ -685,6 +685,7 @@ namespace SailwindCoop.Sync
         internal void SeedServerBeltIds(IList<SailwindCoop.WorldServer.ItemRecord> items, Guid holder)
         {
             _serverBeltIds.Clear();
+            _pendingBeltProjections.Clear();
             if (items == null || holder == Guid.Empty) return;
             for (int i = 0; i < items.Count; i++)
             {
@@ -692,7 +693,11 @@ namespace SailwindCoop.Sync
                 if (item != null && item.ItemId > 0u && item.ItemId <= int.MaxValue &&
                     item.Placement == SailwindCoop.WorldServer.ItemPlacementKind.PlayerBelt &&
                     item.HolderPlayerId == holder)
+                {
                     _serverBeltIds.Add((int)item.ItemId);
+                    if (item.ItemRevision != 0 && item.SlotKey < 5 && item.PrefabIndex > 0)
+                        _pendingBeltProjections[(int)item.ItemId] = item;
+                }
             }
         }
 
@@ -1008,49 +1013,6 @@ namespace SailwindCoop.Sync
             if (!_seededServerRevisions.TryGetValue(msg.InstanceId, out uint rev) || rev < msg.Revision)
                 _seededServerRevisions[msg.InstanceId] = msg.Revision;
             _nextRestoreCheck = 0f;
-        }
-
-        private void ReconcileOwnServerBelt(IList<SailwindCoop.WorldServer.ItemRecord> items, Guid localPlayerId)
-        {
-            var slots = GPButtonInventorySlot.inventorySlots;
-            if (slots == null || items == null || localPlayerId == Guid.Empty)
-                return;
-            using (InteractionContext.Begin(InteractionSource.Baseline))
-            {
-                foreach (var slot in slots)
-                {
-                    if (slot == null || slot.currentItem == null) continue;
-                    int id = InstanceIdOf(slot.currentItem);
-                    // The server still has this named item, but not in this player's belt.
-                    // Remove stale local belt membership before reconciling its shared copy.
-                    if (!_serverBeltIds.Contains(id) && ItemDedicatedBridge.IsAuthoritativeLiveItem(id))
-                        slot.WithdrawItem();
-                }
-                for (int i = 0; i < items.Count; i++)
-                {
-                    var rec = items[i];
-                    if (rec == null || rec.Placement != SailwindCoop.WorldServer.ItemPlacementKind.PlayerBelt ||
-                        rec.HolderPlayerId != localPlayerId || rec.ItemId == 0u || rec.ItemId > int.MaxValue ||
-                        rec.SlotKey >= slots.Length)
-                        continue;
-                    var slot = slots[rec.SlotKey];
-                    if (slot == null || slot.currentItem != null)
-                        continue; // Do not discard an independently saved local/legacy item.
-                    int id = (int)rec.ItemId;
-                    var item = FindLiveItem(id, rec.PrefabIndex);
-                    if (item == null && CanReceiveSharedPrefab(rec.PrefabIndex))
-                        item = SpawnClientItem(id, rec.PrefabIndex, CoordFrame.World, BoatLocator.NoBoat,
-                            CoordSpace.LocalToReal(slot.transform.position), Quaternion.identity, rec.Amount, rec.Health,
-                            sold: true, nailed: false);
-                    if (item != null && !InPersonalInventory(item))
-                    {
-                        ApplyScalarState(item, rec.Amount, rec.Health, sold: true, rec.Nailed);
-                        ApplyMissionIndex(item, id, rec.MissionIndex);
-                        ItemComponents.RestoreSavedValues(item, rec);
-                        slot.InsertItem(item);
-                    }
-                }
-            }
         }
 
         internal static SailwindCoop.WorldServer.ItemPlacementKind ResolveRestoredItemPlacement(SpawnObjectMsg msg)
@@ -1765,7 +1727,8 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || DeckAuthorityHeld(e) || ClassicCarrierSaveProtects(e.Item)) continue;
+                if (e.Item == null || IsBeltProjectionPending(e.InstanceId) ||
+                    DeckAuthorityHeld(e) || ClassicCarrierSaveProtects(e.Item)) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable) || e.InventorySlot >= 0 || InPersonalInventory(e.Item)) continue;
 
@@ -2085,6 +2048,7 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _items.Count; i++)
             {
                 var e = _items[i];
+                if (IsBeltProjectionPending(e.InstanceId)) continue;
                 bool wasSettled = e.PuppetSettled;
                 bool wasFloating = e.ClientFloatingOnCrest;
                 if (e.HolderNetId == myNetId)
@@ -2828,7 +2792,8 @@ namespace SailwindCoop.Sync
             for (int i = from; i < end; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || DeckAuthorityHeld(e) || (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)) continue;
+                if (e.Item == null || IsBeltProjectionPending(e.InstanceId) ||
+                    DeckAuthorityHeld(e) || (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)) continue;
                 // Other callers of BuildState (operation capture, pose stream) advance the revision too,
                 // so compare with the revision this pass last sent rather than with the value before the call.
                 // Probe semantic state without BuildPose first; compute wire pose only when broadcasting.
@@ -3000,6 +2965,7 @@ namespace SailwindCoop.Sync
             _droppedBeforeBind.Clear();
             _deferredDedicatedBeltConsumes.Clear();
             _serverBeltIds.Clear();
+            _pendingBeltProjections.Clear();
             _pendingBootstrapMemberships.Clear();
             _nextBootstrapMembershipRetry = 0f;
             _pendingClientItems.Clear();

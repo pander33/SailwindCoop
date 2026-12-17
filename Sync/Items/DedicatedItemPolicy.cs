@@ -2,8 +2,21 @@ using System.Collections.Generic;
 
 namespace SailwindCoop.Sync
 {
+    internal enum BeltRepairAction { Wait, Superseded, Insert, FinishNative, BindPointer, Complete }
+
     internal static class DedicatedItemPolicy
     {
+        internal static BeltRepairAction BeltRepair(object item, object occupant, object target,
+            object physical, bool nativeComplete)
+        {
+            if (physical != null && !ReferenceEquals(physical, target)) return BeltRepairAction.Superseded;
+            if (item == null || target == null || (occupant != null && !ReferenceEquals(occupant, item)))
+                return BeltRepairAction.Wait;
+            if (physical == null) return BeltRepairAction.Insert;
+            if (!nativeComplete) return BeltRepairAction.FinishNative;
+            return occupant == null ? BeltRepairAction.BindPointer : BeltRepairAction.Complete;
+        }
+
         // Allow network rounding, but not a nearby parallel plane or a reversed
         // normal. Absolute quaternion dot accepts equivalent q and -q.
         internal static bool WallProxyAligned(float distanceSq, float rotationDot)

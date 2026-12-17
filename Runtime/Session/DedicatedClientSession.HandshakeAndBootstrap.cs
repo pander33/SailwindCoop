@@ -124,8 +124,8 @@ namespace SailwindCoop.Runtime
                     }
                 }
             }
-            if (!wasInPlace)
-                coop?.Items?.QueueColdBootstrapBeltRepair(this);
+            // In-place rejoins also need native Start/OnLoad before belt insertion.
+            coop?.Items?.QueueColdBootstrapBeltRepair(this);
         }
 
         private static void ApplyBootstrapPlayerInPlace(PlayerRecord player)

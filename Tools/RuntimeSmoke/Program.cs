@@ -127,7 +127,7 @@ internal static partial class Program
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
-        Test("Dedicated cold join reconciles only unchanged own belt items", TestDedicatedColdBeltRepair);
+        Test("Dedicated cold and in-place joins reconcile only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
         Test("Vanilla save round trip preserves private mod data and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
@@ -4217,6 +4217,24 @@ internal static partial class Program
                     var coldPrefs = (System.Collections.IList)scType.GetField("savedPrefabs").GetValue(cold);
                     int PrefabId(object prefabRow) => (int)spdType.GetField("instanceId").GetValue(prefabRow);
                     var coldIds = coldPrefs.Cast<object>().Select(PrefabId).ToArray();
+                    // The pickup happened 43 km from the player's actual vessel.
+                    // Even a successfully inserted native belt is culled on that first
+                    // cached distance if its transient save row is not staged nearby.
+                    object coldBelt = coldPrefs.Cast<object>().Single(p => PrefabId(p) == 502);
+                    object exportedBelt = synthPrefs.Cast<object>().Single(p => PrefabId(p) == 502);
+                    float BeltAxis(object belt, string axis)
+                    {
+                        object p = spdType.GetField("position").GetValue(belt);
+                        return (float)p.GetType().GetField(axis).GetValue(p);
+                    }
+                    Assert(Math.Abs(BeltAxis(coldBelt, "x") - 43000f) < 0.05f &&
+                           Math.Abs(BeltAxis(coldBelt, "y") - 2f) < 0.05f &&
+                           Math.Abs(BeltAxis(coldBelt, "z") + 12f) < 0.05f &&
+                           (int)spdType.GetField("inventorySlot").GetValue(coldBelt) == 2 &&
+                           (int)spdType.GetField("itemParentObject").GetValue(coldBelt) == 0 &&
+                           (int)spdType.GetField("crateId").GetValue(coldBelt) == 0 &&
+                           Math.Abs(BeltAxis(exportedBelt, "x") - 1f) < 0.05f,
+                        "only the join image stages the owner's belt at the resolved player spawn");
                     var omittedIds = omitted.Cast<object>().Select(row => (uint)row.GetType().GetField("ItemId").GetValue(row)).ToArray();
                     Assert(!coldIds.Contains(501) && !coldIds.Contains(503) && coldIds.Contains(500) && coldIds.Contains(504),
                         "cold join cannot drop loose child/cart copies into the native loader");

@@ -577,6 +577,13 @@ namespace SailwindCoop.Sync
             int slot = PersonalInventorySlotOf(item);
 
             int id = InstanceIdOf(item);
+            // SaveablePrefab.PutInInventory can complete after catch-up. Do not
+            // echo its native callback as a new claim for the same server slot.
+            // A real pickup already cancels the projection in NotifyPickup.
+            if (slot >= 0 && _pendingBeltProjections.TryGetValue(id, out var pendingBelt) &&
+                pendingBelt.SlotKey == slot && pendingBelt.PrefabIndex == PrefabIndexOf(item) &&
+                IsBeltProjectionPending(id)) return;
+            _pendingBeltProjections.Remove(id);
             if (IsServerBeltIdentity(id) ||
                 (SessionGateway.IsDedicatedPlaying && slot >= 0 && id > 0 && item.sold && !IsGuestOnlyPrefab(PrefabIndexOf(item))))
             {

@@ -110,6 +110,7 @@ namespace SailwindCoop.Sync
             _hostIds.Remove(id);
             _lastKnownSharedIds.Remove(id);
             _localClaimed.Remove(id);
+            _pendingBeltProjections.Remove(id);
             _serverBeltIds.Remove(id);
             _saveIdentity.Remove(id);
             _lastLoadedSaveIdentity.Remove(id);

@@ -651,6 +651,11 @@ namespace SailwindCoop.Sync
 
             var vesselSceneMap = new Dictionary<Guid, int>();
             ApplyBootstrapObjectsAndPlayer(container, bootstrap, player, vesselSceneMap);
+            // Only the transient join image: a belt record can still point at last
+            // week's pickup coordinates. Native distance culling caches its first
+            // reading before PutInInventory runs, even if the slot later succeeds.
+            var joinPlayer = deferredSceneItems == null ? null :
+                container.savedObjects?.Find(obj => obj != null && obj.sceneIndex == 0);
 
             var vesselById = new Dictionary<Guid, VesselRecord>(bootstrap.Vessels.Count);
             for (int i = 0; i < bootstrap.Vessels.Count; i++)
@@ -673,7 +678,9 @@ namespace SailwindCoop.Sync
             {
                 ItemRecord item = bootstrap.Items[i];
                 DecodeItemMetadataKey(item.SceneKey, out int encodedParentObj, out int encodedInvSlot);
-                if (deferredSceneItems != null && (encodedInvSlot >= 100 ||
+                bool stageOwnBelt = joinPlayer != null && item.Placement == ItemPlacementKind.PlayerBelt &&
+                    player.PlayerId != Guid.Empty && item.HolderPlayerId == player.PlayerId && item.SlotKey < 5;
+                if (deferredSceneItems != null && !stageOwnBelt && (encodedInvSlot >= 100 ||
                     (item.Placement == ItemPlacementKind.Container && item.ParentItemId != 0)))
                 {
                     // The native save loader indexes CargoCarrier.carriers after two frames,
@@ -683,7 +690,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                int parentObj = encodedParentObj;
+                int parentObj = stageOwnBelt ? 0 : encodedParentObj;
                 VesselRecord itemVessel = null;
                 if (item.VesselId != Guid.Empty &&
                     vesselSceneMap.TryGetValue(item.VesselId, out int vScene) &&
@@ -705,7 +712,7 @@ namespace SailwindCoop.Sync
                     ? (int)item.SlotKey
                     : (encodedInvSlot >= 100 ? encodedInvSlot : -1);
 
-                int crateId = item.ParentItemId > 0 ? unchecked((int)item.ParentItemId) : 0;
+                int crateId = !stageOwnBelt && item.ParentItemId > 0 ? unchecked((int)item.ParentItemId) : 0;
 
                 // SaveablePrefab.Load treats data.position as body-local (SaveableObject.TransformPoint)
                 // and data.rotation as world rotation. ItemRecord stores body-local rotation for
@@ -716,7 +723,7 @@ namespace SailwindCoop.Sync
                     saveRot = SanitizeRotation(itemVessel.Rot) * saveRot;
 
                 var prefab = new SavePrefabData(
-                    item.LocalPos,
+                    stageOwnBelt ? (Vector3)joinPlayer.position : item.LocalPos,
                     saveRot,
                     item.PrefabIndex,
                     item.IsSold,

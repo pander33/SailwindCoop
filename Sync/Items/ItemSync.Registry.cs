@@ -29,7 +29,7 @@ namespace SailwindCoop.Sync
                 _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return;
             // An unloaded island can remain absent for hours. Don't requeue the
             // entire manifest every frame because one placement is unresolved.
-            if (PlacementPending(e)) return;
+            if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return;
             if (DeckAuthorityHeld(e))
             {
                 QueueDeferredManifest(peer);
@@ -77,7 +77,7 @@ namespace SailwindCoop.Sync
 
         private void BroadcastDespawn(ItemEntry e)
         {
-            if (e == null || PlacementPending(e)) return;
+            if (e == null || PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return;
             _tombstones.Add(e.InstanceId);
             ForgetRetiredCargoAge(e.InstanceId);
             if (e.InstanceId > 0)
