@@ -557,7 +557,7 @@ namespace SailwindCoop.Sync
 
             if (msg.Action == ItemAction.LampHook)
             {
-                if (ItemComponents.InStove(e.Item)) return;
+                if (ItemComponents.InStove(e.Item) || HooksHangMoreCompat.IsAttached(e.Item)) return;
                 var hookEntry = HostLookup(msg.CrateId, msg.CargoIndex);
                 var hook = hookEntry != null ? hookEntry.Item as ShipItemLampHook : FindLiveItem(msg.CrateId, msg.CargoIndex) as ShipItemLampHook;
                 var verifiedPrevious = ReadVanillaLampSocketClaim(e.Item);
@@ -591,8 +591,15 @@ namespace SailwindCoop.Sync
                             hung = vanillaSocket ? TryReplayVanillaLampSocket(e.Item, hook) :
                                 (hangableItem.IsHanging() || (hook.OnItemClick(e.Item) && hangableItem.IsHanging()));
                         }
-                        catch (Exception ex) { Plugin.Logger.LogWarning("[ItemSync] LampHook replay: " + ex.Message); }
+                        catch (Exception ex)
+                        {
+                            Plugin.Logger.LogWarning("[ItemSync] LampHook replay: " + ex.Message);
+                            hung = vanillaSocket && HasVerifiedNativeLampHook(e.Item, hook);
+                        }
                     }
+                    // Old peers can still request a native click for a tool
+                    // that the installed HHM patch takes into its own holder.
+                    if (!hung && HooksHangMoreCompat.IsAttached(e.Item)) return;
                     if (!hung)
                     {
                         // An occupied or failed socket must not unset the real

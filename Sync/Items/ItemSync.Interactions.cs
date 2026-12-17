@@ -846,6 +846,9 @@ namespace SailwindCoop.Sync
             if (!IsClientSession) return;
             var item = heldItem as ShipItem;
             if (hook == null || item == null || item.GetComponent<HangableItem>() == null) return;
+            // HooksHangMore can handle the exact same ShipItemLampHook via
+            // Harmony, using an explicit holder bond instead of a native joint.
+            if (HooksHangMoreCompat.IsAttached(item)) return;
             if (IsVanillaLampSocket(hook) && !HasVerifiedNativeLampHook(item, hook))
             {
                 ClearUnbackedNativeLampClaim(item);

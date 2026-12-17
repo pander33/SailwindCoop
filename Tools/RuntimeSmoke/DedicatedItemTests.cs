@@ -330,6 +330,23 @@ internal static class DedicatedItemTests
                   CallAt("TryReplayVanillaLampSocket", "HasVerifiedNativeLampHook") < CallAt("TryReplayVanillaLampSocket", "OnItemClick") &&
                   CallAt("DisconnectHangable", "ClearUnbackedNativeLampClaim") < CallAt("DisconnectHangable", "DisconnectJoint"),
                 "native click, replay and detach must not accept a wrong socket or clear another occupant");
+
+            var replay = items.Methods.Single(m => m.Name == "TryReplayVanillaLampSocket");
+            var clickOffset = replay.Body.Instructions[CallAt(replay.Name, "OnItemClick")].Offset;
+            var cleanupOffset = replay.Body.Instructions[CallAt(replay.Name, "RestoreFailedNativeLampAttempt")].Offset;
+            Check(replay.Body.ExceptionHandlers.Any(h => h.HandlerType == Mono.Cecil.Cil.ExceptionHandlerType.Finally &&
+                    h.TryStart.Offset <= clickOffset && clickOffset < h.TryEnd.Offset &&
+                    h.HandlerStart.Offset <= cleanupOffset && cleanupOffset < h.HandlerEnd.Offset) &&
+                  CallAt("RestoreFailedNativeLampAttempt", "get_connectedBody") >= 0 &&
+                  CallAt("RestoreFailedNativeLampAttempt", "get_connectedBody") < CallAt("RestoreFailedNativeLampAttempt", "RemoveJoint") &&
+                  CallAt("RestoreFailedNativeLampAttempt", "ClearUnbackedNativeLampClaim") >= 0,
+                "failed replay, including native exceptions, must clear only a new empty joint");
+            var hhm = plugin.MainModule.GetType("SailwindCoop.Sync.HooksHangMoreCompat");
+            Check(CallAt("NotifyLampHook", "IsAttached") >= 0 &&
+                  CallAt("NotifyLampHook", "IsAttached") < CallAt("NotifyLampHook", "HasVerifiedNativeLampHook") &&
+                  hhm.Methods.Single(m => m.Name == "AttachPostfixCore").Body.Instructions.Any(i =>
+                      i.Operand is MethodReference call && call.Name == "Send"),
+                "an explicit HHM bond bypasses native-joint rejection and keeps its own publication path");
         });
         test("Cold, fast and late crate projections stage at the exact current parent", () =>
         {

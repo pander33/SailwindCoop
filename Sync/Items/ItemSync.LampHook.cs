@@ -49,18 +49,29 @@ namespace SailwindCoop.Sync
             if (hookProxy == null || hookProxy.GetBody() == null || itemProxy == null || itemProxy.GetBody() == null ||
                 hookProxy.GetComponent<ConfigurableJoint>() != null) return false;
             ClearUnbackedNativeLampClaim(item);
-            // Do not infer native success from the bool returned by OnItemClick.
-            hook.OnItemClick(item);
-            if (HasVerifiedNativeLampHook(item, hook)) return true;
+            try
+            {
+                // A patched click can return true without ever making a native joint.
+                hook.OnItemClick(item);
+                return HasVerifiedNativeLampHook(item, hook);
+            }
+            finally
+            {
+                RestoreFailedNativeLampAttempt(item, hook, hookProxy);
+            }
+        }
 
-            // Roll back only an empty joint created by this invocation, never an
-            // occupied socket. The proxy had no joint before the native call.
-            var halfBorn = hookProxy.GetComponents<ConfigurableJoint>();
-            if (ReadVanillaLampSocketClaim(item) == hook && halfBorn.Length == 1 &&
-                halfBorn[0] != null && halfBorn[0].connectedBody == null)
-                hook.RemoveJoint();
+        private static void RestoreFailedNativeLampAttempt(ShipItem item, ShipItemLampHook hook, ItemRigidbody hookProxy)
+        {
+            // The preflight required no joint. Roll back only an empty new
+            // joint with this item's claim; never touch a connected joint.
+            if (hookProxy != null && ReadVanillaLampSocketClaim(item) == hook)
+            {
+                var halfBorn = hookProxy.GetComponents<ConfigurableJoint>();
+                if (halfBorn.Length == 1 && halfBorn[0] != null && halfBorn[0].connectedBody == null)
+                    hook.RemoveJoint();
+            }
             ClearUnbackedNativeLampClaim(item);
-            return false;
         }
     }
 }
