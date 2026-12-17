@@ -27,7 +27,7 @@ internal static partial class Program
             var sailor = host.Database.GetOrCreatePlayer(key.PlayerId, "Sailor" + index, "");
             sailor.SupportKind = SupportAnchorKind.Shore;
             sailor.SupportPos = center;
-            var flags = HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
+            var flags = HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
                 HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo;
             if (enabled) flags |= HelloExtClientFeatures.ReleasedMissionDelivery;
             nets[index] = AuthenticateModClient(host, tx, sid, key, sailor.Name, null, out bool rejected,

@@ -402,6 +402,19 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
+        private void ObserveMissionPortPolicy(ModStateDeltaMsg delta, NetPeer peer, byte channel, DeliveryMethod method)
+        {
+            if (!HasMissionPortPolicy || !IsServerPeer(peer) || channel != PeerExt.InteractiveChannel ||
+                method != DeliveryMethod.ReliableOrdered ||
+                delta.SourceNetId != 1u || delta.ModId != WorldServerHost.SystemServerEndpointsModId) return;
+            foreach (var e in delta.Entries ?? Array.Empty<ModStateDeltaEntry>())
+                if (e != null && e.ModId == delta.ModId && e.KeyId == MissionPortPolicy.SystemKey &&
+                    e.Scope == ModStateScope.Global && e.Visibility == ModVisibility.Public &&
+                    e.WritePolicy == ModWritePolicy.ServerPluginOnly && e.DeltaFlags == ModStateDeltaFlags.FromServerPlugin &&
+                    e.EntityUInt == 0u && e.EntityGuid == Guid.Empty && MissionPortPolicy.TryDecode(e.Value, out ulong mask))
+                    _preparedMissionPortMask = mask;
+        }
+
         private void HandleHelloExtAck(HelloExtAckMsg ack)
         {
             if (ack.Mode == 0)
@@ -463,6 +476,11 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                // Older protocol-143 challenges without the SCF1 extension
+                // still receive their original featureless response.
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0)
+                    coreFeatures |= HelloExtClientFeatures.MissionPortPolicy;
+                bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0)
                     coreFeatures |= HelloExtClientFeatures.ExactMoneyOffers;
                 if ((requestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0 &&
@@ -482,7 +500,7 @@ namespace SailwindCoop.Runtime
                 {
                     coreFeatures |= HelloExtClientFeatures.PreparedMissionDelivery;
                     if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0 &&
-                        NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene))
+                        nativeMissionScene && !WorldContentCompat.HasBetterPorts)
                     {
                         coreFeatures |= HelloExtClientFeatures.CrewPreparedMissionDelivery;
                         if ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0)
@@ -498,8 +516,7 @@ namespace SailwindCoop.Runtime
                     coreFeatures |= HelloExtClientFeatures.BubbleModProducers;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0 && MissionPatches.CreditMissionFenceReady)
                     coreFeatures |= HelloExtClientFeatures.CreditNativeMissionFence;
-                if ((ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0 &&
-                    NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene))
+                if ((ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0 && nativeMissionScene)
                     coreFeatures |= HelloExtClientFeatures.PreparedMissionReputationFence;
                 if (MissionPatches.BoundFreightReady && (coreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0 &&
                     (coreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0 &&
@@ -568,13 +585,15 @@ namespace SailwindCoop.Runtime
             ServerTick = _clock != null ? _clock.ServerTick : ack.ServerTick;
             SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
             SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
-            bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
-            SupportsCrewPreparedMissionDelivery = nativeMissionScene && MissionPatches.CreditMissionFenceReady &&
+            _preparedMissionPortMask = ack.PreparedMissionPortMask;
+            bool verifiedMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
+            SupportsCrewPreparedMissionDelivery = verifiedMissionScene && !WorldContentCompat.HasBetterPorts &&
+                MissionPatches.CreditMissionFenceReady &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;
             NoMissionDeadline = (ack.ServerFlags & (uint)HelloExtServerFlags.NoMissionDeadline) != 0;
-            SupportsPreparedMissionReputationFence = nativeMissionScene &&
+            SupportsPreparedMissionReputationFence = verifiedMissionScene &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
             SupportsBoundMissionCargo = MissionPatches.BoundFreightReady && SupportsCrewPreparedMissionDelivery &&
                 SupportsPreparedMissionReputationFence && (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;

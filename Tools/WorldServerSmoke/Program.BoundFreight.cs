@@ -47,7 +47,7 @@ internal static partial class Program
             Assert(ServerConfig.FromJson(config.ToJson()).MissionTimerMode == mode, "timer round-trip");
         }
         string dir = Path.Combine(root, config.WorldId);
-        const HelloExtClientFeatures flags = HelloExtClientFeatures.PreparedMissionDelivery |
+        const HelloExtClientFeatures flags = HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery |
             HelloExtClientFeatures.CrewPreparedMissionDelivery | HelloExtClientFeatures.PreparedMissionReputationFence |
             HelloExtClientFeatures.BoundMissionCargo;
         var id = IdentityCrypto.GenerateIdentity();
@@ -95,6 +95,13 @@ internal static partial class Program
             host.Database.Items[584] = new ItemRecord { ItemId = 584, PrefabIndex = 55, MissionIndex = 0,
                 Placement = ItemPlacementKind.WorldShore, LocalPos = center, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = player.PlayerId };
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
+            RegisterPolicyFixturePort(host, journal.DestinationPort);
+            Accept(first);
+            Spawn(580, first);
+            Assert(crew.SavedMissions.Count == 0 && host.Economy.FreightId(crewId, 0) == Guid.Empty &&
+                !host.Database.Items.ContainsKey(580),
+                "a newly ineligible route cannot bind a native acceptance or create a tagged crate");
+            host.Ports.UnregisterOwner("policy-fixture");
             Accept(first);
             Assert(crew.SavedMissions.Count == 1 && host.Economy.FreightId(crewId, 0) == first, "first identity accepted");
             Spawn(581, first);

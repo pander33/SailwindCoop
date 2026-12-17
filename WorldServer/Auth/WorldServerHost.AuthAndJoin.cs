@@ -864,15 +864,22 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
             if (_transport is LiteNetLibWorldTransport) flags |= (uint)HelloExtServerFlags.CharacterOnDisconnect;
             session.SupportsPreparedMissionDelivery = (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionDelivery) != 0;
-            session.SurveyedVanillaMissionScene = SailwindBuildProfile.SupportsClaimedVersion(
+            session.SupportsMissionPortPolicy = (hello.CoreFeatures & HelloExtClientFeatures.MissionPortPolicy) != 0;
+            session.UnderstandsBoundMissionCargo = session.SupportsMissionPortPolicy ||
+                (hello.CoreFeatures & HelloExtClientFeatures.BoundMissionCargo) != 0;
+            session.HasBetterPortsForMissionPolicy = MissionPortPolicy.HasBetterPorts(normalizedCaps) ||
+                (session.ModFeatures & ModFeatures.BetterPorts) != 0;
+            bool knownNativeMissionBuild = SailwindBuildProfile.SupportsClaimedVersion(
                 hello.GameBuild, SailwindBuildCapability.VanillaMissionScene);
-            session.SupportsCrewPreparedMissionDelivery = session.SupportsPreparedMissionDelivery && session.SurveyedVanillaMissionScene &&
+            session.SurveyedVanillaMissionScene = knownNativeMissionBuild && session.SupportsMissionPortPolicy &&
+                session.SupportsPreparedMissionDelivery && !session.HasBetterPortsForMissionPolicy &&
                 (hello.CoreFeatures & HelloExtClientFeatures.CrewPreparedMissionDelivery) != 0;
+            session.SupportsCrewPreparedMissionDelivery = session.SurveyedVanillaMissionScene;
             if (session.SupportsCrewPreparedMissionDelivery) flags |= (uint)HelloExtServerFlags.CrewPreparedMissionDelivery;
             session.SupportsReleasedMissionDelivery = session.SupportsCrewPreparedMissionDelivery &&
                 (hello.CoreFeatures & HelloExtClientFeatures.ReleasedMissionDelivery) != 0;
             if (session.SupportsReleasedMissionDelivery) flags |= (uint)HelloExtServerFlags.ReleasedMissionDelivery;
-            session.SupportsPreparedMissionReputationFence = session.SurveyedVanillaMissionScene &&
+            session.SupportsPreparedMissionReputationFence = knownNativeMissionBuild && session.SupportsMissionPortPolicy &&
                 (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0;
             if (session.SupportsPreparedMissionReputationFence) flags |= (uint)HelloExtServerFlags.PreparedMissionReputationFence;
             session.SupportsBoundMissionCargo = session.SupportsPreparedMissionReputationFence && session.SupportsCrewPreparedMissionDelivery &&
@@ -922,6 +929,8 @@ namespace SailwindCoop.WorldServer
                 EffectiveModFeatures = (ulong)effectiveModFeatures,
                 PublicEndpoint = Config.PublicEndpoint ?? "",
                 EffectiveModApis = session.EffectiveModApis,
+                PreparedMissionPortMask = session.SupportsMissionPortPolicy
+                    ? PreparedMissionPorts.BuildAllowedMask(Ports) : (ulong?)null,
             });
         }
 

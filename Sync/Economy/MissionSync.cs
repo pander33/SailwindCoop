@@ -32,6 +32,7 @@ namespace SailwindCoop.Sync
             public uint Request;
             public Guid Crew;
             public MissionEntry Journal;
+            public bool RequirePreparation;
             public float Until;
         }
         private readonly List<PendingDelivery> _pendingDeliveries = new List<PendingDelivery>();
@@ -299,8 +300,15 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an accept to the host instead of running it locally. Returns true if forwarded.</summary>
         public bool RequestAccept(Mission mission)
         {
-            if (mission != null && SessionGateway.IsBubbleLeader(_net) && BoundFreightAvailable)
-                BeginFreight(mission);
+            if (mission != null && SessionGateway.IsBubbleLeader(_net))
+            {
+                if (FreightProjectionPending)
+                {
+                    ShowHandInSyncHint("Wait for your mission journal to sync.");
+                    return true;
+                }
+                if (BoundFreightAvailable) BeginFreight(mission);
+            }
             if (_suppressLocalPatch || !IsConnectedClient || mission == null) return false;
             SaveMissionData d;
             try { d = mission.PrepareSaveData(); }
@@ -403,7 +411,12 @@ namespace SailwindCoop.Sync
         public bool RequestAbandon(int missionIndex)
         {
             if (_suppressLocalPatch || missionIndex < 0 || missionIndex >= Slots) return false;
-            if (SessionGateway.IsDedicatedPlaying && _freightIds[missionIndex] != Guid.Empty)
+            if (FreightProjectionPending)
+            {
+                ShowHandInSyncHint("Wait for your mission journal to sync.");
+                return true;
+            }
+            if (SessionGateway.IsDedicatedPlaying && IsBoundFreightSlot(missionIndex))
             {
                 RequestFreightCancel(missionIndex);
                 return true;
@@ -520,13 +533,25 @@ namespace SailwindCoop.Sync
                                 : items.TryGetLocallyHeldKey(item, out id, out prefab))) return false;
             // The trigger fires repeatedly for the same crate.
             if (id == _lastDeliverId && Time.realtimeSinceStartup - _lastDeliverAt < 1f) return false;
-            bool proposedSameCrew = !postalDropOff && !stagedCargo && CrewPreparedDeliveryAvailable &&
-                IsDedicatedSameCrewAsLeader() && !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>());
+            bool dedicatedFreight = SessionGateway.IsDedicatedPlaying && !postalDropOff && !stagedCargo;
+            Good localGood = dedicatedFreight && item.CompareTag("Good") ? item.GetComponent<Good>() : null;
+            Mission localMission = localGood?.GetAssignedMission();
+            bool attributionKnown = TryClassifyFreightGood(localGood, out bool bound);
+            bool prepared = dedicatedFreight && CrewPreparedDeliveryAvailable && CanPrepareFreightRoute(localMission) &&
+                !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>()) &&
+                (!ItemOwnership.IsExplicitPublicMissionCargo(id) || bound);
+            if (dedicatedFreight && (FreightProjectionPending || !attributionKnown || bound && !prepared))
+            {
+                ShowHandInSyncHint(bound && !FreightProjectionPending ? "This bound cargo needs a compatible route and crew leader." :
+                    "Wait for your mission journal to sync.");
+                return false;
+            }
+            bool proposedSameCrew = prepared && IsDedicatedSameCrewAsLeader();
             if (SessionGateway.IsDedicatedPlaying && !postalDropOff &&
                 (!IsDedicatedSameCrewAsLeader() || proposedSameCrew))
             {
-                Good localGood = item.CompareTag("Good") ? item.GetComponent<Good>() : null;
-                Mission localMission = localGood != null ? localGood.GetAssignedMission() : null;
+                if (localGood == null && item.CompareTag("Good")) localGood = item.GetComponent<Good>();
+                if (localMission == null) localMission = localGood?.GetAssignedMission();
                 if (localMission == null || localMission.destinationPort == null || localMission.destinationPort.portIndex != portIndex)
                 {
                     _lastDeliverId = id;
@@ -540,7 +565,8 @@ namespace SailwindCoop.Sync
                     }
                     return true;
                 }
-                if (!TryArmDelivery(localGood, prefab, portIndex, out requestId, requireCurrentJournal: proposedSameCrew))
+                if (!TryArmDelivery(localGood, prefab, portIndex, out requestId, requireCurrentJournal: proposedSameCrew,
+                    requirePreparation: bound))
                 {
                     if (proposedSameCrew) ShowHandInSyncHint();
                     return false;
@@ -549,7 +575,10 @@ namespace SailwindCoop.Sync
             _lastDeliverId = id;
             _lastDeliverAt = Time.realtimeSinceStartup;
             SessionGateway.Send(_net, new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab, PortIndex = portIndex,
-                           PostalDropOff = postalDropOff, RequestId = requestId, StagedCargo = stagedCargo },
+                           PostalDropOff = postalDropOff, RequestId = requestId, StagedCargo = stagedCargo,
+                           // A known ordinary follower accepts a permission-checked
+                           // legacy route only if the server still proves it unbound.
+                           PrepareOnly = bound },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
             Plugin.Logger.LogInfo("[MissionSync] out deliver item=" + id + " port=" + portIndex);
             return true;
@@ -557,10 +586,11 @@ namespace SailwindCoop.Sync
 
         private static bool CrewPreparedDeliveryAvailable =>
             SessionGateway.IsDedicatedPlaying && !SessionGateway.AtomicCargoCredit && !EconomyOverhaulCompat.Present &&
-            !MissionReworkCompat.Ready && !MissionReworkCompat.HostUsesStaging &&
+            !MissionReworkCompat.Ready && !MissionReworkCompat.HostUsesStaging && !WorldContentCompat.HasBetterPorts &&
             Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsCrewPreparedMissionDelivery == true;
 
-        private bool TryArmDelivery(Good good, int prefab, int port, out uint request, bool requireCurrentJournal = false)
+        private bool TryArmDelivery(Good good, int prefab, int port, out uint request, bool requireCurrentJournal = false,
+            bool requirePreparation = false)
         {
             request = 0;
             int slot = good.GetMissionIndex();
@@ -586,17 +616,18 @@ namespace SailwindCoop.Sync
             _pendingDeliveries.Add(new PendingDelivery
             {
                 Request = token, Crew = _journalCrew, Journal = _serverBase[index], Until = now + 35f,
+                RequirePreparation = requirePreparation,
             });
             request = token;
             return true;
         }
 
-        private void ShowHandInSyncHint()
+        private void ShowHandInSyncHint(string message = "Cargo delivery is syncing. Move the cargo out and try again.")
         {
             float now = SafeRealtimeSinceStartup();
             if (now < _nextHandInSyncHintAt) return;
             _nextHandInSyncHintAt = now + 4f;
-            NotificationUi.instance?.ShowNotification("Cargo delivery is syncing. Move the cargo out and try again.");
+            NotificationUi.instance?.ShowNotification(message);
         }
 
         // Foreign cargo has no native mission on this leader. Only the actual
@@ -624,34 +655,44 @@ namespace SailwindCoop.Sync
         // notifications (e.g. wrong port), but not a negotiated hand-in payout.
         internal bool RequestLeaderDelivery(Port port, Good good)
         {
-            if (!CrewPreparedDeliveryAvailable || !SessionGateway.IsBubbleLeader(_net) || port == null || good == null ||
+            if (!SessionGateway.IsDedicatedPlaying || !SessionGateway.IsBubbleLeader(_net) || port == null || good == null ||
                 good.GetAssignedMission()?.destinationPort != port ||
-                PostalExpansionCompat.IsLetter(good.GetComponent<SaveablePrefab>()) ||
-                !SailwindCoop.WorldServer.WorldPortCatalog.TryGetPort(port.portIndex, out _)) return false;
+                PostalExpansionCompat.IsLetter(good.GetComponent<SaveablePrefab>())) return false;
+            if (FreightProjectionPending || !TryClassifyFreightGood(good, out bool bound))
+            {
+                ShowHandInSyncHint("Wait for your mission journal to sync.");
+                return true;
+            }
             var item = good.GetComponent<ShipItem>();
             var items = ItemSync.Instance;
             bool remoteHolder = false;
-            if (items == null || !items.TryDedicatedLeaderHandInIdentity(item, out int id, out int prefab, out remoteHolder))
+            int id = 0, prefab = 0;
+            bool currentItem = items != null && items.TryDedicatedLeaderHandInIdentity(item, out id, out prefab, out remoteHolder);
+            if (remoteHolder) return true; // A follower's own relay still owns its hand-in.
+            if (!CrewPreparedDeliveryAvailable || !CanPrepareFreightRoute(good.GetAssignedMission()))
             {
-                if (!remoteHolder) ShowHandInSyncHint();
+                if (bound) ShowHandInSyncHint("This bound cargo needs a compatible route and crew leader.");
+                return bound; // Only known ordinary cargo may use native delivery.
+            }
+            if (!currentItem)
+            {
+                ShowHandInSyncHint();
                 return true;
             }
             if (ItemOwnership.IsExplicitPublicMissionCargo(id))
-            {
-                int slot = good.GetMissionIndex();
-                return slot >= 0 && slot < Slots && _freightIds[slot] != Guid.Empty;
-            }
+                return bound;
             float now = SafeRealtimeSinceStartup();
             if (id == _lastDeliverId && now - _lastDeliverAt < 1f) return true;
             _lastDeliverId = id;
             _lastDeliverAt = now;
-            if (!TryArmDelivery(good, prefab, port.portIndex, out uint request, requireCurrentJournal: true))
+            if (!TryArmDelivery(good, prefab, port.portIndex, out uint request, requireCurrentJournal: true,
+                requirePreparation: true))
             {
                 ShowHandInSyncHint();
                 return true;
             }
             SessionGateway.Send(_net, new MissionDeliverMsg { InstanceId = id, PrefabIndex = prefab,
-                PortIndex = port.portIndex, RequestId = request }, LiteNetLib.DeliveryMethod.ReliableOrdered);
+                PortIndex = port.portIndex, RequestId = request, PrepareOnly = true }, LiteNetLib.DeliveryMethod.ReliableOrdered);
             return true;
         }
 
@@ -667,6 +708,11 @@ namespace SailwindCoop.Sync
                 Port port = ports != null && msg.PortIndex >= 0 && msg.PortIndex < ports.Length ? ports[msg.PortIndex] : null;
                 ShipItem item = ItemSync.Instance?.HostFindItem(msg.InstanceId, msg.PrefabIndex);
                 Good good = item != null && item.CompareTag("Good") ? item.GetComponent<Good>() : null;
+                if (!msg.PrepareOnly && !msg.PostalDropOff && BlocksNativeFreightDelivery(good))
+                {
+                    ReplyDelivery(fromPeer, msg, false, "Cargo cannot be handed in before the server journal is ready.");
+                    return;
+                }
                 if (SessionGateway.IsDedicatedPlaying && !IsPeerInLeaderCrew(fromPeer))
                 {
                     if (port == null || good == null)
@@ -694,6 +740,13 @@ namespace SailwindCoop.Sync
                     }
                     if (msg.PrepareOnly)
                     {
+                        if (Runtime.CoopBehaviour.Instance?.Dedicated is Runtime.DedicatedClientSession d &&
+                            d.HasMissionPortPolicy && (!CrewPreparedDeliveryAvailable ||
+                                !d.CanPrepareMissionPorts(msg.PortIndex, msg.PortIndex)))
+                        {
+                            ReplyDelivery(fromPeer, msg, false, "The leader no longer has a qualified delivery route.");
+                            return;
+                        }
                         // This scene confirms the physical item only. Even a disconnect
                         // before settlement must leave the crate usable on the next try.
                         ReplyDelivery(fromPeer, msg, true, "SOLO_DELIVER:" + goodSlot + ":" + msg.PortIndex);
@@ -711,6 +764,8 @@ namespace SailwindCoop.Sync
                 {
                     bool allowed = CrewPreparedDeliveryAvailable && !msg.PostalDropOff && !msg.StagedCargo &&
                         port != null && mission != null && mission.destinationPort == port &&
+                        (Runtime.CoopBehaviour.Instance?.Dedicated?.HasMissionPortPolicy != true ||
+                            CanPrepareFreightRoute(mission)) &&
                         mission.GetDeliveredCount() < mission.goodCount &&
                         !PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>());
                     if (allowed)
@@ -781,7 +836,8 @@ namespace SailwindCoop.Sync
                         Runtime.CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.CrewId != pending.Crew) return;
                     MissionEntry expected = pending.Journal;
                     int slot = expected.MissionIndex;
-                    if (msg.Text != "SOLO_DELIVER:" + slot + ":" + expected.DestinationPort ||
+                    if (pending.RequirePreparation || FreightProjectionPending || IsBoundFreightSlot(slot) ||
+                        msg.Text != "SOLO_DELIVER:" + slot + ":" + expected.DestinationPort ||
                         PlayerMissions.missions == null || slot >= PlayerMissions.missions.Length) return;
                     var local = PlayerMissions.missions[slot];
                     if (local == null || local.GetDeliveredCount() >= local.goodCount) return;
@@ -1269,7 +1325,8 @@ namespace SailwindCoop.Sync
 
         // Good.Deliver clears the tag before invoking Mission.DeliverGood and then
         // destroys its ShipItem, even if a Mission.DeliverGood prefix skipped payout.
-        private static bool PreCreditCargoDelivery() => !RefuseNativeCreditMission();
+        private static bool PreCreditCargoDelivery(Good __instance) => !RefuseNativeCreditMission() &&
+            MissionSync.Instance?.BlocksNativeFreightDelivery(__instance) != true;
 
         private static FieldInfo _fPortDudePort;
 
@@ -1487,7 +1544,7 @@ namespace SailwindCoop.Sync
         private static bool PreDeliver(Mission __instance, out DeliveryState __state)
         {
             __state = null;
-            if (RefuseNativeCreditMission()) return false;
+            if (RefuseNativeCreditMission() || MissionSync.Instance?.BlocksNativeFreightReward(__instance) == true) return false;
             try
             {
                 if (__instance == null || __instance.destinationPort == null) return true;

@@ -169,6 +169,7 @@ namespace SailwindCoop.Net
         VanillaWarehouseCheckout = 1u << 12,
         ExactMoneyOffers = 1u << 16,
         ScopedAuthorityV1 = 1u << 14,
+        MissionPortPolicy = 1u << 19,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -307,6 +308,38 @@ namespace SailwindCoop.Net
         }
     }
 
+    // Authenticated acknowledgement and refresh carry the same complete,
+    // permission-free set of port IDs eligible for stock prepared freight.
+    internal static class MissionPortPolicy
+    {
+        internal const uint AckTag = 0x3150464du; // MFP1
+        internal const ushort SystemKey = 3;
+        internal const string BetterPortsGuid = "com.winter.betterports";
+
+        internal static ulong PortBit(int port) => port >= 0 && port < 64 ? 1UL << port : 0UL;
+        internal static bool Allows(ulong mask, int origin, int destination) =>
+            (mask & PortBit(origin)) != 0 && (mask & PortBit(destination)) != 0;
+
+        internal static byte[] Encode(ulong mask)
+        {
+            var w = new NetDataWriter();
+            w.Put(mask);
+            return w.CopyData();
+        }
+
+        internal static bool TryDecode(byte[] bytes, out ulong mask)
+        {
+            mask = 0;
+            if (bytes == null || bytes.Length != sizeof(ulong)) return false;
+            mask = new NetDataReader(bytes).GetULong();
+            return true;
+        }
+
+        internal static bool HasBetterPorts(ModCapabilityEntry[] capabilities) =>
+            Array.Exists(capabilities ?? Array.Empty<ModCapabilityEntry>(), e => e != null &&
+                string.Equals(e.Guid, BetterPortsGuid, StringComparison.OrdinalIgnoreCase));
+    }
+
     public sealed class HelloExtAckMsg : INetMessage
     {
         public byte Mode;
@@ -323,6 +356,7 @@ namespace SailwindCoop.Net
         public ulong EffectiveModFeatures;
         public string PublicEndpoint = "";
         public NegotiatedModApiEntry[] EffectiveModApis = Array.Empty<NegotiatedModApiEntry>();
+        internal ulong? PreparedMissionPortMask;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -346,7 +380,15 @@ namespace SailwindCoop.Net
             w.Put((ushort)modApis.Length);
             for (int i = 0; i < modApis.Length; i++)
                 (modApis[i] ?? new NegotiatedModApiEntry()).Write(w);
-            if (Mode == 1) w.Put(WorldEpoch);
+            if (Mode == 1)
+            {
+                w.Put(WorldEpoch);
+                if (PreparedMissionPortMask.HasValue)
+                {
+                    w.Put(MissionPortPolicy.AckTag);
+                    w.Put(PreparedMissionPortMask.Value);
+                }
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -370,6 +412,13 @@ namespace SailwindCoop.Net
             if (Mode == 1 && r.AvailableBytes < sizeof(ulong))
                 throw new InvalidDataException("Missing authenticated world epoch");
             WorldEpoch = Mode == 1 ? r.GetULong() : 0UL;
+            PreparedMissionPortMask = null;
+            if (Mode == 1 && r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == MissionPortPolicy.AckTag)
+            {
+                r.GetUInt();
+                if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
+                PreparedMissionPortMask = r.GetULong();
+            }
         }
     }
 

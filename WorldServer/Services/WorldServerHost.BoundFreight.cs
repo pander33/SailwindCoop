@@ -23,7 +23,7 @@ namespace SailwindCoop.WorldServer
 
         private Guid[] FreightProjection(WorldClientSession session, CrewRecord crew)
         {
-            if (!session.SupportsBoundMissionCargo) return null;
+            if (!session.UnderstandsBoundMissionCargo) return null;
             var ids = new Guid[CrewMissionStateMsg.MaxMissions];
             foreach (var m in crew.SavedMissions)
                 if (m.MissionIndex < ids.Length) ids[m.MissionIndex] = Economy.FreightId(crew.CrewId, m.MissionIndex);

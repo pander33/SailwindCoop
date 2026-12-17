@@ -33,7 +33,16 @@ namespace SailwindCoop.WorldServer
                 !Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) ||
                 !Database.Crews.TryGetValue(actor.CrewId, out var crew)) return;
 
+            // For a policy-aware sender the existing PrepareOnly bit is also a
+            // no-downgrade intent. The server still decides whether it fits.
+            bool requiresPreparation = source.SupportsMissionPortPolicy && request.PrepareOnly;
             bool foreignCrew = hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode;
+            if (source.SupportsMissionPortPolicy && foreignCrew && !witnessedRelease &&
+                !request.PostalDropOff && request.RequestId == 0)
+            {
+                SendMissionDeliveryResult(source, 0, false, "Your crew route changed. Move the cargo out and try again.");
+                return;
+            }
             if (foreignCrew && request.PostalDropOff)
             {
                 SendMissionDeliveryResult(source, request.RequestId, false,
@@ -50,7 +59,12 @@ namespace SailwindCoop.WorldServer
                 foreach (var mission in crew.SavedMissions)
                     if (mission.MissionIndex == cargo.MissionIndex) journal = mission;
             }
-            if (foreignCrew && !journal.HasValue) return;
+            if (foreignCrew && !journal.HasValue)
+            {
+                if (requiresPreparation)
+                    SendMissionDeliveryResult(source, request.RequestId, false, "Cargo does not match your current mission.");
+                return;
+            }
 
             // Both the requester and the leader must understand non-destructive
             // preparation in this crew relationship; the cross-crew-only builds
@@ -58,9 +72,8 @@ namespace SailwindCoop.WorldServer
             bool peersReady = foreignCrew
                 ? source.SupportsPreparedMissionDelivery && leader.SupportsPreparedMissionDelivery
                 : source.SupportsCrewPreparedMissionDelivery && leader.SupportsCrewPreparedMissionDelivery;
-            bool surveyedVanillaPorts = source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene &&
-                ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0;
-            request.PrepareOnly = journal.HasValue && journal.Value.PostalKind == 0 &&
+            bool surveyedVanillaPorts = source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene;
+            request.PrepareOnly = surveyedVanillaPorts && journal.HasValue && journal.Value.PostalKind == 0 &&
                 !request.StagedCargo && peersReady && (request.RequestId != 0 || witnessedRelease) && !HasCanonicalCargoCredit &&
                 journal.Value.ModFlags == 0 && (foreignCrew || cargo.AccessMode != ItemAccessMode.Public) &&
                 ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0 &&
@@ -68,10 +81,28 @@ namespace SailwindCoop.WorldServer
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, surveyedVanillaPorts, out _);
             // A release witness already came from the physical authority. It is
             // never a destructive legacy relay or an instruction to run vanilla.
-            if (witnessedRelease && !request.PrepareOnly) return;
-            if (!request.PrepareOnly && journal.HasValue && Economy.FreightId(crew.CrewId, journal.Value.MissionIndex) != Guid.Empty)
+            if (witnessedRelease && !request.PrepareOnly)
+            {
+                SendMissionDeliveryResult(source, 0, false, "Server-checked delivery is unavailable for this route or crew leader.");
+                return;
+            }
+            if (requiresPreparation && !request.PrepareOnly)
+            {
+                SendMissionDeliveryResult(source, request.RequestId, false,
+                    "Server-checked delivery is unavailable for this route or crew leader. No cargo was handed in.");
+                return;
+            }
+            if (!request.PrepareOnly &&
+                (journal.HasValue && Economy.FreightId(crew.CrewId, journal.Value.MissionIndex) != Guid.Empty ||
+                 Database.Items.TryGetValue((uint)request.InstanceId, out var persisted) && Economy.IsBoundFreightItem(persisted)))
             {
                 SendMissionDeliveryResult(source, request.RequestId, false, "Update the crew clients before delivering this cargo.");
+                return;
+            }
+            if (source.SupportsMissionPortPolicy && !request.PrepareOnly && !request.PostalDropOff && !request.StagedCargo &&
+                (!journal.HasValue || journal.Value.PostalKind != 0 || journal.Value.ModFlags != 0))
+            {
+                SendMissionDeliveryResult(source, request.RequestId, false, "The server could not verify an ordinary unbound delivery.");
                 return;
             }
             bool self = source.SessionId == leader.SessionId;
@@ -337,9 +368,18 @@ namespace SailwindCoop.WorldServer
                 // Compatibility: old observers still understand the original two
                 // relative notices, not an absolute per-player generation.
                 member.SkipRepOverwriteUntilWallMs = now + 5000L;
+                // A policy-aware observer may lack the native reputation
+                // projector (e.g. unknown scene), but still needs bound IDs.
+                var freight = FreightProjection(member, crew);
                 if (legacyOrigin != null)
-                    _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, legacyOrigin);
-                _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, legacyDestination);
+                {
+                    var originNotice = freight == null ? legacyOrigin : NewState(0, (byte)origin, rep, false);
+                    originNotice.FreightIds = freight;
+                    _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, originNotice);
+                }
+                var destinationNotice = freight == null ? legacyDestination : NewState(amount, destination, rep, complete);
+                destinationNotice.FreightIds = freight;
+                _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, destinationNotice);
             }
         }
 

@@ -5,6 +5,15 @@ namespace SailwindCoop.WorldServer
     // a source of truth for those fields at the Lagoon ports.
     internal static class PreparedMissionPorts
     {
+        internal static ulong BuildAllowedMask(PortCatalogService ports)
+        {
+            ulong mask = 0;
+            foreach (var port in WorldPortCatalog.Ports)
+                if (TryResolve(ports, port.PortIndex, surveyedVanilla: true, out _))
+                    mask |= SailwindCoop.Net.MissionPortPolicy.PortBit(port.PortIndex);
+            return mask;
+        }
+
         internal static bool TryResolve(PortCatalogService ports, int portIndex, bool surveyedVanilla, out PortCatalogEntry endpoint)
         {
             endpoint = default;

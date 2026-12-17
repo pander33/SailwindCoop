@@ -105,7 +105,7 @@ internal static partial class Program
         var config = new ServerConfig { WorldId = "mission-crew-prepared", Port = 0, UseRealStarterWorld = false,
             CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
         string dir = Path.Combine(root, config.WorldId);
-        const HelloExtClientFeatures flags = HelloExtClientFeatures.PreparedMissionDelivery |
+        const HelloExtClientFeatures flags = HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery |
             HelloExtClientFeatures.CrewPreparedMissionDelivery | HelloExtClientFeatures.PreparedMissionReputationFence;
         var ids = new[] { IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity() };
         var journal = new MissionEntry { MissionIndex = 0, OriginPort = 9, DestinationPort = 0, GoodPrefabIndex = 55,
@@ -309,7 +309,8 @@ internal static partial class Program
             player.SupportPos = position;
             nets[i] = AuthenticateModClient(host, tx, (uint)(90 + i), id, "Sailor" + i, null, out bool rejected,
                 gameVersion: prepared ? "1.0.2" : "",
-                coreFeatures: prepared ? HelloExtClientFeatures.PreparedMissionDelivery : HelloExtClientFeatures.None);
+                coreFeatures: prepared ? HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery |
+                    HelloExtClientFeatures.CrewPreparedMissionDelivery : HelloExtClientFeatures.None);
             Assert(!rejected, "mission fixture admitted");
             SendModWireMsg(host, (uint)(90 + i), new PlayerStateMsg { NetId = nets[i], Frame = CoordFrame.World,
                 Pos = position, Rot = Quaternion.identity });

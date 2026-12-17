@@ -173,6 +173,10 @@ namespace SailwindCoop.Runtime
         internal bool SupportsPreparedMissionReputationFence { get; private set; }
         internal bool NoMissionDeadline { get; private set; }
         internal bool SupportsBoundMissionCargo { get; private set; }
+        private ulong? _preparedMissionPortMask;
+        internal bool HasMissionPortPolicy => _preparedMissionPortMask.HasValue;
+        internal bool CanPrepareMissionPorts(int origin, int destination) =>
+            _preparedMissionPortMask.HasValue && MissionPortPolicy.Allows(_preparedMissionPortMask.Value, origin, destination);
         private ulong _appliedMissionReputationGeneration;
         internal bool SupportsVanillaWarehouseStockFence { get; private set; }
         internal bool SupportsVanillaWarehouseCheckout { get; private set; }
@@ -396,6 +400,7 @@ namespace SailwindCoop.Runtime
             SupportsCrestAtomicFollowerClock = false;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
+            _preparedMissionPortMask = null;
             NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
             _appliedMissionReputationGeneration = 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
@@ -705,6 +710,7 @@ namespace SailwindCoop.Runtime
                 SupportsTradeBookQuotes = false;
                 SupportsCrestAtomicFollowerClock = false;
                 SupportsAuthoritativeCargoTrade = false;
+                _preparedMissionPortMask = null;
                 NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
                 _appliedMissionReputationGeneration = 0;
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
@@ -929,6 +935,8 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                if (msg is ModStateDeltaMsg modDelta)
+                    ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
                 if (!HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
                     HandleMessage(type, msg, peer);
             }

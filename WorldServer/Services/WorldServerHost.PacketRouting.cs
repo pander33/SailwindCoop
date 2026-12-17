@@ -729,6 +729,8 @@ namespace SailwindCoop.WorldServer
             SendPersonalWalletSnapshot(session);
             SendCrewRosterToSession(session);
             // The profile may have changed between bootstrap capture and Playing.
+            // A port override may have changed while this client loaded.
+            SendMissionPortPolicyAtJoin(session);
             SendCrewMissionsToSession(session, projectReputation: true);
             ReplayBubbleWorldState(session, logicNowMs);
             ReplayUnlockedOnsenToSession(session);

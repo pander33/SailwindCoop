@@ -17,6 +17,18 @@ internal static partial class Program
                 Calls(initialize, "OpenRead") && Calls(initialize, "get_ModuleVersionId") && Calls(initialize, "FindClient") &&
                 !Calls(Find("NativeSailwindBuild", "Supports"), "Initialize"),
                 "the production path reads only during startup and matches both the loaded module and disk bytes");
+            Assert(Calls(initialize, "VerifyMissionScene") && Calls(Find("NativeSailwindBuild", "MatchFile"), "OpenRead") &&
+                !Calls(Find("NativeSailwindBuild", "Supports"), "MatchFile"),
+                "the scene pin reads both required files only during startup");
+            var beginFreight = Find("MissionSync", "BeginFreight");
+            var classify = Find("MissionSync", "TryClassifyFreightGood");
+            var handIn = Find("MissionSync", "RequestLeaderDelivery").Body.Instructions.ToList();
+            int holderFence = handIn.FindIndex(i => i.Operand is MethodReference r && r.Name == "TryDedicatedLeaderHandInIdentity");
+            int routeGate = handIn.FindIndex(i => i.Operand is MethodReference r && r.Name == "CanPrepareFreightRoute");
+            Assert(Calls(beginFreight, "CanPrepareFreightRoute") && Calls(classify, "TryMissionSlot") &&
+                Calls(classify, "TryGetValue") && Calls(Find("MissionPatches", "PreCreditCargoDelivery"), "BlocksNativeFreightDelivery") &&
+                Calls(Find("MissionSync", "OnMissionDeliverResult"), "IsBoundFreightSlot") && holderFence >= 0 && routeGate > holderFence,
+                "client preflights accept, resolves ownership rather than only slot, and keeps holder/receipt/native guards");
             var warehouse = Find("AuthoritativeCargoTradePatches", "CanUseVanillaCheckout");
             Assert(warehouse.Body.Instructions.Any(i => i.Operand is MethodReference r && r.Name == "Supports" &&
                 r.DeclaringType.Name == "NativeSailwindBuild") && !Calls(warehouse, "OpenRead"),

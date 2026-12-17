@@ -40,7 +40,7 @@ internal static partial class Program
             player.SupportPos = position;
             nets[index] = AuthenticateModClient(host, tx, session, id, player.Name, null, out bool rejected,
                 gameVersion: index == 1 ? nextLeaderVersion : index == 2 ? requesterVersion : "1.0.2",
-                coreFeatures: HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery);
+                coreFeatures: HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery);
             Assert(!rejected && nets[index] != 0 && host.SessionsByIdInternal[session].SupportsCrewPreparedMissionDelivery,
                 "same or mixed surveyed mission cohort admitted");
             SendModWireMsg(host, session, new PlayerStateMsg { NetId = nets[index], Frame = CoordFrame.World,

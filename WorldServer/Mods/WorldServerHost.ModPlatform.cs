@@ -77,7 +77,8 @@ namespace SailwindCoop.WorldServer
                 for (int i = 0; i < entries.Count; i++)
                 {
                     ModStateDeltaEntry e = entries[i];
-                    if (e == null) continue;
+                    if (e == null || e.ModId == SystemServerEndpointsModId && e.KeyId == MissionPortPolicy.SystemKey &&
+                        !target.SupportsMissionPortPolicy) continue;
                     if (e.ModId != ModStateStore.SystemPeerDirectoryModId &&
                         e.ModId != SystemServerEndpointsModId &&
                         !HasModId(target.ModApis, e.ModId))
@@ -210,11 +211,31 @@ namespace SailwindCoop.WorldServer
                 });
         }
 
+        private ModStateDeltaEntry BuildMissionPortPolicyDelta() => new ModStateDeltaEntry
+        {
+            ModId = SystemServerEndpointsModId, KeyId = MissionPortPolicy.SystemKey,
+            Scope = ModStateScope.Global, Visibility = ModVisibility.Public,
+            WritePolicy = ModWritePolicy.ServerPluginOnly, DeltaFlags = ModStateDeltaFlags.FromServerPlugin,
+            Value = MissionPortPolicy.Encode(PreparedMissionPorts.BuildAllowedMask(Ports)),
+        };
+
+        private void SendMissionPortPolicyAtJoin(WorldClientSession session)
+        {
+            if (!session.SupportsMissionPortPolicy) return;
+            _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                new ModStateDeltaMsg
+                {
+                    ModId = SystemServerEndpointsModId, SourceNetId = 1u,
+                    Entries = new[] { BuildMissionPortPolicyDelta() },
+                });
+        }
+
         private void BroadcastCustomBerths()
         {
             if (_sessionsById.Count == 0) return;
             var entries = new List<ModStateDeltaEntry>();
             AppendCustomBerths(entries, sendEmpty: true);
+            entries.Add(BuildMissionPortPolicyDelta());
             BroadcastModDeltas(1u, entries);
         }
 

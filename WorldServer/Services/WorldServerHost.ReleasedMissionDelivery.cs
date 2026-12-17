@@ -144,7 +144,7 @@ namespace SailwindCoop.WorldServer
                 !TryMissionCargoWorldPos(item, out var pos) || source.PendingTeleportVesselId != Guid.Empty ||
                 !IsReasonablePos(source.Routing.RealPos) || (source.Routing.RealPos - pos).sqrMagnitude > 32f * 32f ||
                 (witness.PortIndex == 0 && !Ports.HasPortOverride(0) &&
-                    ((source.ModFeatures | leader.ModFeatures) & ModFeatures.BetterPorts) == 0 && !NearGoldRockHandIn(pos)))
+                    source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene && !NearGoldRockHandIn(pos)))
                 return;
             _missionReleases.Remove(id);
             if (!MatchesReleasedMission(crew, release))

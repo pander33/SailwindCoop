@@ -47,7 +47,7 @@ internal static partial class Program
         actor.SupportKind = SupportAnchorKind.Shore;
         actor.SupportPos = pos;
         const uint sid = 86;
-        const HelloExtClientFeatures flags = HelloExtClientFeatures.PreparedMissionDelivery |
+        const HelloExtClientFeatures flags = HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery |
             HelloExtClientFeatures.CrewPreparedMissionDelivery;
         uint net = AuthenticateModClient(host, tx, sid, id, "Sailor", null, out bool rejected,
             gameVersion: gameVersion, coreFeatures: flags);

@@ -23,7 +23,7 @@ internal static partial class Program
         var originator = IdentityCrypto.GenerateIdentity();
         var witness = IdentityCrypto.GenerateIdentity();
         var third = lateSplit ? IdentityCrypto.GenerateIdentity() : null;
-        const HelloExtClientFeatures flags = HelloExtClientFeatures.PreparedMissionDelivery |
+        const HelloExtClientFeatures flags = HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.PreparedMissionDelivery |
             HelloExtClientFeatures.CrewPreparedMissionDelivery;
         var center = WorldServerHost.GoldRockHandInCenter;
         var tx = new ModApiSmokeTransport();
