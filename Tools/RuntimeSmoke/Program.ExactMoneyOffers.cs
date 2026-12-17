@@ -34,6 +34,12 @@ internal static partial class Program
                 receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("Check with the recipient before retrying.")) &&
                 !receive.Any(i => i.OpCode.Code == Code.Ldstr && ((string)i.Operand).Contains("You gave ")),
                 "Classic distinguishes a routed request from a confirmed credit and warns against retrying blindly");
+            var direct = Find("DedicatedClientSession", "SendWalletTransfer").Body.Instructions.ToList();
+            int phase = direct.FindIndex(i => i.Operand is MethodReference m && m.Name == "get_State");
+            int scoped = direct.FindIndex(i => i.Operand is MethodReference m && m.Name == "CanSendScopedMessage");
+            int transport = direct.FindIndex(i => i.Operand is MethodReference m && m.Name == "SendDedicatedWalletTransfer");
+            Assert(phase >= 0 && scoped > phase && transport > scoped,
+                "the dedicated wallet transport is gated until scoped gameplay is granted");
             var giveBody = Find("WalletSync", "Give").Body.Instructions.ToList();
             int flush = giveBody.FindIndex(i => i.Operand is MethodReference m && m.Name == "FlushDedicatedDelta");
             int send = giveBody.FindIndex(i => i.Operand is MethodReference m && m.Name == "SendWalletTransfer");
