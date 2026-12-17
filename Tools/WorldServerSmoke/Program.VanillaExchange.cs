@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using LiteNetLib.Utils;
 using SailwindCoop.Net;
+using SailwindCoop.Server.Contracts;
 using SailwindCoop.WorldServer;
 
 internal static partial class Program
@@ -27,7 +28,9 @@ internal static partial class Program
             SendModWireMsg(host, 61, order.Encode());
             var reply = tx.Sent.Where(p => p.SessionId == 61).Select(p => p.Msg).OfType<WorldAdminEnvelopeMsg>()
                 .Single(x => x.SubType == (ushort)WorldAdminSubType.VanillaExchangeResult);
-            Assert(order.Matches(reply.Payload, out var result), "confirmation linked to its own request");
+            Assert(order.Matches(reply.Payload, out var result) &&
+                order.Id.ToByteArray().Concat(new[] { (byte)result }).SequenceEqual(reply.Payload),
+                "legacy reply bytes are the input request ID and one status byte");
             return result;
         }
         VanillaExchange accepted;
@@ -72,6 +75,20 @@ internal static partial class Program
             Assert(Confirm(Order()) == ExchangeResult.Unavailable && wallet[0] == 50 && wallet[1] == int.MaxValue,
                 "destination overflow cannot debit source");
             wallet[1] = 7;
+            bool reentered = false;
+            using (host.Events.Subscribe<EconomyOpValidatingEvent>(ev =>
+            {
+                if (ev.OpKind != (ushort)WalOpKind.VanillaExchange || reentered) return;
+                reentered = true;
+                host.EconomyService.AdjustWallet(trader.PlayerId, 0, -1);
+            }))
+            {
+                before = host.Database.LastOperationId;
+                Assert(Confirm(Order()) == ExchangeResult.Insufficient && reentered && wallet[0] == 49 && wallet[1] == 7 &&
+                    host.Database.LastOperationId == before + 1 && !tx.Sent.Any(p => p.Msg is EconomyStateMsg),
+                    "a reentrant policy change leaves only its own debit; the exchange must stage after the hook");
+            }
+            host.EconomyService.AdjustWallet(trader.PlayerId, 0, 1);
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
             before = host.Database.LastOperationId;
             var olderReplay = host.Database.CloneSnapshot();
@@ -80,12 +97,24 @@ internal static partial class Program
             Assert(tx.Sent.Count(p => p.Msg is EconomyStateMsg m && m.MarketRevision == 2 &&
                 m.Rates[0] == 1f + 50 * 0.002f * 0.001f && m.Rates[1] == 2f - 99 * 0.002f * 0.001f) == 2 &&
                 tx.Sent.Count(p => p.Msg is WalletStateMsg w && w.Currency[1] == 106) == 2, "both clients get rates and balances");
-            Assert(Confirm(accepted) == ExchangeResult.Duplicate && host.Database.LastOperationId == before + 1, "duplicate before restart");
+            Assert(tx.Sent.Select(p => p.Msg.Type).SequenceEqual(new[]
+                { MsgType.EconomyState, MsgType.EconomyState, MsgType.WalletState, MsgType.WalletState, MsgType.WorldAdminEnvelope }),
+                "live fanout still projects rates and both wallets before the initiator reply");
+            Assert(Confirm(accepted) == ExchangeResult.Duplicate && host.Database.LastOperationId == before + 1 &&
+                !tx.Sent.Any(p => p.Msg is EconomyStateMsg || p.SessionId == 62),
+                "duplicate before restart does not project the exchange twice");
 
             WalJournal.ScanReadOnly(dir, before, out var exchangeTail);
             var frame = exchangeTail.Single();
             Assert(frame.OpKind == (ushort)WalOpKind.VanillaExchange && frame.Facts[0] == 252,
                 "exchange facts must not use a legacy record marker");
+            Assert(frame.OperationId == before + 1 && frame.PlayerId == trader.PlayerId &&
+                frame.ClientRequestGuid == accepted.Id && frame.Receipt.SequenceEqual(accepted.Encode().Payload),
+                "the durable receipt remains the exact legacy order bytes under its original request identity");
+            // Captured from the same fixture on the pre-refactor exchange path.
+            Assert(Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(frame.Facts)) ==
+                "B1344425DC283C7F6A04E1B3DE6C239AB2889EBB1A8C39C389C3BBF29D98A09F",
+                "existing exchange facts, including the complete market snapshot, remain byte-identical");
             var oldWallet = olderReplay.Crews[accepted.Treasury].Treasury;
             byte[] oldMarket = olderReplay.Sidecars[ServerModCompatCoordinator.SidecarMarket];
             var fallback = new EconomyEngine(olderReplay, new ReceiptCache(), isSingleCrewMode: true, readOnlyMode: true);
