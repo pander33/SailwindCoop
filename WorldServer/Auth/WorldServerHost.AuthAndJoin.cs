@@ -241,6 +241,7 @@ namespace SailwindCoop.WorldServer
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
             if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
 
+            if (NativeRescueAdapterActive) flags |= (uint)HelloExtServerFlags.NativeRescueV2;
             if (_cargoTradeCatalog?.PriceGrid == null) flags |= (uint)HelloExtServerFlags.EoMarketSettings;
             if (_warehouseProfile != null) flags |= (uint)HelloExtServerFlags.VanillaWarehouseCheckout;
             if (CargoTradeActive) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoTrade;
@@ -633,6 +634,19 @@ namespace SailwindCoop.WorldServer
             if (Config.MissionTimerMode == ServerConfig.NoDeadline) flags |= (uint)HelloExtServerFlags.NoMissionDeadline;
             if (Config.AllowAllOnlineSleepFastForward) flags |= (uint)HelloExtServerFlags.AllowSleepFastForward;
             if (RequiresScopedAuthorityV1) flags |= (uint)HelloExtServerFlags.ScopedAuthorityV1;
+
+            if (NativeRescueAdapterActive)
+            {
+                if (!AllowsNativeRescueClient(hello))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This experimental recovery world requires the verified vanilla Sailwind and matching recovery adapter.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                session.NativeRescue = new NativeRescuePeer();
+                flags |= (uint)HelloExtServerFlags.NativeRescueV2;
+            }
 
             if (_warehouseProfile != null)
             {

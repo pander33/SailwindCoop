@@ -496,6 +496,8 @@ namespace SailwindCoop.Runtime
                 return;
             }
             TickSteamInvite();
+            TickNativeRescue();
+            if (!IsActive) return;
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
             if (dt > 0f)
@@ -608,7 +610,8 @@ namespace SailwindCoop.Runtime
 
         private PlayerCharacterStateMsg CaptureCharacterState(bool force)
         {
-            if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading)
+            if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing ||
+                GameState.currentlyLoading || _nativeRecoveryHeld)
                 return null;
             if (!force && GameState.recovering)
                 return null;
@@ -648,7 +651,7 @@ namespace SailwindCoop.Runtime
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
-            if (TrySendScopedPose(msg, method)) return;
+            if (TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
             PeerExt.Send(_serverPeer, msg, method);
         }
 
@@ -706,6 +709,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 ReleaseSteamInvite();
+                ResetNativeRescueClient();
                 ResetScopedJoin();
                 SupportsTradeBookQuotes = false;
                 SupportsCrestAtomicFollowerClock = false;
@@ -937,7 +941,8 @@ namespace SailwindCoop.Runtime
                 if (msg == null) return;
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
-                if (!HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
+                if (!HandleNativeRescuePacket(msg, peer, channelNumber, deliveryMethod) &&
+                    !HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
                     HandleMessage(type, msg, peer);
             }
             catch (Exception e)

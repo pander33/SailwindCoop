@@ -1,0 +1,76 @@
+using System;
+using System.Linq;
+using System.Reflection;
+using Mono.Cecil;
+
+internal static partial class Program
+{
+    private static void VerifyNativeRescueClientAttempt()
+    {
+        Assembly plugin = Assembly.LoadFrom(ItemReliabilityTests.PluginPath());
+        Type attemptType = plugin.GetType("SailwindCoop.Runtime.NativeRescueClientAttempt", throwOnError: true);
+        Type replyType = plugin.GetType("SailwindCoop.Net.NativeRescueWire+ReplyBody", throwOnError: true);
+        const BindingFlags Instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var player = Guid.NewGuid();
+        var ticket = Guid.NewGuid();
+        var nonce = Guid.NewGuid();
+        const ulong epoch = 5, session = 6;
+        object attempt = Activator.CreateInstance(attemptType, Instance, null, new object[] { epoch, session, player, nonce }, null);
+        object reply = Activator.CreateInstance(replyType, nonPublic: true);
+        void Field(object instance, string name, object value)
+        {
+            FieldInfo field = instance.GetType().GetField(name, Instance);
+            field.SetValue(instance, field.FieldType.IsEnum ? Enum.Parse(field.FieldType, (string)value) : value);
+        }
+        bool Call(string name, params object[] args) =>
+            (bool)attemptType.GetMethod(name, Instance).Invoke(attempt, args);
+
+        Field(reply, "Epoch", epoch); Field(reply, "Id", nonce);
+        Field(reply, "Kind", "Prepare"); Field(reply, "Status", "Prepared"); Field(reply, "CanProject", true);
+        Assert(Call("CanUse", reply, session, player) && !Call("CanProject", reply, session, player),
+            "prepare never authorizes native mutation");
+        Field(attempt, "Phase", "Confirming"); Field(attempt, "Ticket", ticket);
+        Field(reply, "Kind", "Confirm"); Field(reply, "Status", "Committed"); Field(reply, "Id", ticket);
+        Assert(Call("CanProject", reply, session, player) &&
+            !Call("CanProject", reply, session + 1, player) && !Call("CanProject", reply, session, Guid.NewGuid()),
+            "only the exact active authenticated attempt projects");
+        Field(reply, "Epoch", epoch + 1);
+        Assert(!Call("CanProject", reply, session, player), "a different world incarnation is not a match");
+        Field(reply, "Epoch", epoch); Field(reply, "CanProject", false);
+        Assert(!Call("CanProject", reply, session, player) && Call("RequireExplicitRetryAfter", false, false) &&
+            !Call("RequireExplicitRetryAfter", true, true),
+            "ambiguous result requires a new deliberate attempt but a clean completed rescue does not block the next incident");
+        Field(attempt, "Phase", "Historical"); Field(reply, "Kind", "Status"); Field(reply, "CanProject", true);
+        Assert(Call("CanUse", reply, session, player) && !Call("CanProject", reply, session, player) &&
+            !Call("RequireExplicitRetryAfter", false, false),
+            "a previous connection's receipt can only be reported; it neither moves nor prevents new automatic recoveries");
+    }
+
+    private static void VerifyNativeRescueEntry()
+    {
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        using var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
+        MethodDefinition Find(AssemblyDefinition asm, string type, string name) =>
+            asm.MainModule.Types.Single(t => t.Name == type).Methods.Single(m => m.Name == name);
+        bool Calls(MethodDefinition m, string name) =>
+            m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+
+        var entry = Find(game, "Recovery", "RecoverPlayer");
+        Assert(Calls(entry, "DoRecoverPlayer") && Calls(entry, "StartCoroutine"),
+            "the surveyed native entry starts the normal recovery coroutine");
+        var prefix = Find(plugin, "RecoveryPatches", "PreRecover");
+        Assert(prefix.ReturnType.MetadataType == MetadataType.Boolean && Calls(prefix, "get_NativeRecoverySession") &&
+            Calls(prefix, "BeginNativeRescue") && Calls(prefix, "ReleaseNativeRescueControls") == false &&
+            !Calls(prefix, "TryProjectNativeRescue"), "negotiated prefix returns before native effects, with separate terminal cleanup");
+        var receipt = Find(plugin, "DedicatedClientSession", "HandleNativeRescuePacket");
+        var rejoin = Find(plugin, "DedicatedClientSession", "RequireNativeRescueRejoin");
+        var native = Find(plugin, "RecoveryPatches", "TryProjectNativeRescue");
+        var wallet = Find(plugin, "WalletSync", "ApplyNativeRescueWallet");
+        Assert(Calls(receipt, "IsServerPeer") && Calls(receipt, "CanProject") &&
+            Calls(receipt, "TryProjectNativeRescue") && Calls(receipt, "ApplyNativeRescueWallet") &&
+            Calls(rejoin, "InvalidateLoadedHostWorld") && Calls(native, "ProjectNativeRescueShore") &&
+            Calls(native, "LogRecovery") && !Calls(native, "RecoverPlayer") &&
+            !Calls(native, "DoRecoverPlayer") && !Calls(wallet, "FlushDedicatedDelta"),
+            "current server receipt projects once without starting the native fee coroutine or echoing the balance");
+    }
+}

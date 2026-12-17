@@ -14,6 +14,8 @@ internal static partial class Program
         Test("D4c scoped post-projection grant is timed, exact and the sole route to native publication", VerifyDedicatedScopedLiveGrant);
         Test("D4c staged local hull excludes network interpolation while its lease is pending", VerifyScopedPendingPlaybackFence);
         Test("D4c scoped freeze relinquishes horizon physics before claiming the near body", VerifyScopedFarOwnershipTransfer);
+        Test("Native rescue receipt is scoped to the current attempt, not replayed after a fresh bootstrap", VerifyNativeRescueClientAttempt);
+        Test("Native recovery interception stops the original entry before any fee or teleport", VerifyNativeRescueEntry);
     }
 
     private static void VerifyDedicatedPreSceneTimeout()

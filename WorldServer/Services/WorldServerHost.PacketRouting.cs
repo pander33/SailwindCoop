@@ -43,8 +43,15 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if (type == MsgType.BubbleControlEnvelope &&
-                TryHandleScopedAuthorityPacket(session, channel, method, payload))
+            if (type == MsgType.BubbleControlEnvelope)
+            {
+                if (TryHandleNativeRescueEnvelope(session, channel, method, payload)) return;
+                if (TryHandleScopedAuthorityPacket(session, channel, method, payload)) return;
+            }
+            if (session.NativeRescue != null &&
+                (type == MsgType.PlayerState || type == MsgType.PlayerCharacterState ||
+                 type == MsgType.WalletDelta && (session.NativeRescue.HoldingWallet ||
+                    channel != PeerExt.MarketChannel || method != DeliveryMethod.ReliableOrdered)))
                 return;
 
             if (RequiresScopedAuthorityV1 && !session.ScopedGrantSent &&
@@ -760,7 +767,7 @@ namespace SailwindCoop.WorldServer
         internal void SendHandoverSnapshotExternal(WorldClientSession target, VesselHandoverSnapshotMsg fwd, long logicNowMs)
             => SendHandoverSnapshot(target, fwd, logicNowMs);
 
-        internal void UpdatePlayerPoseFromStateExternal(WorldClientSession session, PlayerStateMsg pState)
+        internal bool UpdatePlayerPoseFromStateExternal(WorldClientSession session, PlayerStateMsg pState)
             => UpdatePlayerPoseFromState(session, pState);
 
         internal VesselRecord ClaimPurchasedBoatIfTrackedExternal(Guid playerId, ushort boatIndex, long nowWallMs)

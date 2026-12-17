@@ -224,6 +224,7 @@ namespace SailwindCoop.Runtime
 
         private void HandleMessage(MsgType type, INetMessage msg, NetPeer peer)
         {
+            if (HoldNativeRescueWalletState(msg)) return;
             if (Modules.TryDispatchPacket(type, msg, peer))
                 return;
 
@@ -481,6 +482,15 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0)
                     coreFeatures |= HelloExtClientFeatures.MissionPortPolicy;
                 bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
+                string nativeRescueGame = "", nativeRescueScene = "";
+                bool serverNeedsNativeRescue = (ack.ServerFlags & (uint)HelloExtServerFlags.NativeRescueV2) != 0;
+                _offeredNativeRescue = serverNeedsNativeRescue && TryGetNativeRescueGameIdentity(out nativeRescueGame, out nativeRescueScene);
+                if (serverNeedsNativeRescue && !_offeredNativeRescue)
+                {
+                    EndLink("native-rescue-build-mismatch", "This world requires a verified vanilla game build and recovery adapter.");
+                    return;
+                }
+                if (_offeredNativeRescue) coreFeatures |= HelloExtClientFeatures.NativeRescueV2;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0)
                     coreFeatures |= HelloExtClientFeatures.ExactMoneyOffers;
                 if ((requestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0 &&
@@ -537,6 +547,7 @@ namespace SailwindCoop.Runtime
                     CoreFeatures = coreFeatures,
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
+                    NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
                     WorldId = ack.WorldId,
                     PlayerName = _playerName,
                     Avatar = _avatar,
@@ -602,6 +613,12 @@ namespace SailwindCoop.Runtime
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
             SupportsShelfReservations = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaShelfReservations) != 0;
             SupportsDeckHandoverFence = (ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0;
+            SupportsNativeRescueV2 = (ack.ServerFlags & (uint)HelloExtServerFlags.NativeRescueV2) != 0;
+            if (SupportsNativeRescueV2 != _offeredNativeRescue)
+            {
+                EndLink("native-rescue-negotiation-changed", "Recovery capability changed during join.");
+                return;
+            }
             SupportsScopedAuthorityV1 = (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) != 0;
             if (SupportsScopedAuthorityV1 && !SupportsDeckHandoverFence)
             {

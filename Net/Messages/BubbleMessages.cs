@@ -126,6 +126,7 @@ namespace SailwindCoop.Net
         CargoPriceGrid = 1u << 8,
         VerifiedCargoCondition = 1u << 9,
         NoMissionDeadline = 1u << 10,
+        NativeRescueV2 = 1u << 10,
         ExactMoneyOffers = 1u << 11,
         EconomyNativeQuotes124 = 1u << 12,
         AtomicCargoCredit = 1u << 14,
@@ -170,6 +171,7 @@ namespace SailwindCoop.Net
         ExactMoneyOffers = 1u << 16,
         ScopedAuthorityV1 = 1u << 14,
         MissionPortPolicy = 1u << 19,
+        NativeRescueV2 = 1u << 15,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -207,6 +209,7 @@ namespace SailwindCoop.Net
         public HelloExtClientFeatures CoreFeatures;
         public string EoMarketSettings = "";
         public string CarrierGameAssembly = "", CarrierEoAssembly = "", CarrierEoSettings = "";
+        public string NativeRescueGameAssembly = "", NativeRescueSceneDigest = "";
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -257,6 +260,11 @@ namespace SailwindCoop.Net
                 }
                 if ((CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0)
                     BubbleWire.PutBoundedString(w, EoMarketSettings, 64);
+                if ((CoreFeatures & HelloExtClientFeatures.NativeRescueV2) != 0)
+                {
+                    BubbleWire.PutBoundedString(w, NativeRescueGameAssembly, 64);
+                    BubbleWire.PutBoundedString(w, NativeRescueSceneDigest, 64);
+                }
             }
         }
 
@@ -290,6 +298,7 @@ namespace SailwindCoop.Net
                 CargoProviderSettings = BubbleWire.ReadBoundedString(r, 64);
             }
             EoMarketSettings = "";
+            NativeRescueGameAssembly = NativeRescueSceneDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
             {
@@ -304,6 +313,11 @@ namespace SailwindCoop.Net
                 }
                 if ((CoreFeatures & HelloExtClientFeatures.EoMarketSettings) != 0)
                     EoMarketSettings = BubbleWire.ReadBoundedString(r, 64);
+                if ((CoreFeatures & HelloExtClientFeatures.NativeRescueV2) != 0)
+                {
+                    NativeRescueGameAssembly = BubbleWire.ReadBoundedString(r, 64);
+                    NativeRescueSceneDigest = BubbleWire.ReadBoundedString(r, 64);
+                }
             }
         }
     }

@@ -46,6 +46,7 @@ namespace SailwindCoop.WorldServer
         internal int ScopedQueueBytes;
         internal long ScopedLeaseBackoffUntilMs;
         public uint LastWalletDeltaSeq;
+        internal NativeRescuePeer NativeRescue;
         internal bool SupportsVanillaExchange;
         internal bool SupportsExactMoneyOffers;
         internal bool SupportsShelfReservations;
