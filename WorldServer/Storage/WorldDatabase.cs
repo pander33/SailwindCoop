@@ -946,7 +946,15 @@ namespace SailwindCoop.WorldServer
                 var items = new List<ItemRecord>(Items.Values);
                 items.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
                 bw.Write(items.Count);
-                for (int i = 0; i < items.Count; i++) WriteItem(bw, items[i]);
+                bool wallLayout = RequiresNativeWalls;
+                bool lampLayout = RequiresNativeLampSockets;
+                for (int i = 0; i < items.Count; i++)
+                {
+                    if (!wallLayout && items[i].NativeWall.HasValue ||
+                        !lampLayout && items[i].NativeSocket != NativeSocketKind.None)
+                        throw new InvalidDataException("A legacy layout cannot discard native fitting identities.");
+                    WriteItem(bw, items[i]);
+                }
 
                 EoCargoConditions.Save(this, items);
                 var sidecarKeys = new List<string>(Sidecars.Keys);

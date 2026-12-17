@@ -73,6 +73,13 @@ namespace SailwindCoop.Sync
             var session = NativeLampSession;
             if (InteractionContext.Suppressed || session?.UsesNativeLampSockets != true || item == null ||
                 !TrySharedIdentity(item, out int id, out _)) return false;
+            if (session.WallActionPending) return true;
+            if (session.TryGetNativeFitting((uint)id, out var mount) && mount.Kind == NativeFittingKind.Wall)
+            {
+                try { RequestWallPickup(item, mount); }
+                catch (Exception e) { Plugin.Logger?.LogWarning("[ItemSync] Native wall pickup unavailable: " + e.Message); }
+                return true; // Don't consume a typed fixture before durable detach.
+            }
             if (session.TryGetNativeLampBinding((uint)id, out var bond) && bond.Disposition == NativeSocketDisposition.Attached)
             {
                 if (HeldItem() == null)

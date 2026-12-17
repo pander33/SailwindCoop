@@ -60,6 +60,7 @@ namespace SailwindCoop.Sync
             bool lampFence = TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreLampHookItemClick), postfixName: nameof(PostLampHookItemClick));
             NativeLampHooksInstalled = pickupFence && dropFence && lampFence;
+            InstallNativeWallInputs(harmony, hooks);
             // Crates: mirror inventory membership (Insert/Withdraw) and relay unseal (item creation) to host.
             TryPatch(harmony, hooks, typeof(CrateInventory), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateInsert));
             TryPatch(harmony, hooks, typeof(CrateInventory), "WithdrawItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateWithdraw));

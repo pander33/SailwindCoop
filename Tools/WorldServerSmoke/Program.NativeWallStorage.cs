@@ -113,6 +113,11 @@ internal static partial class Program
                 cold.Items[held.ItemId].NativeWall.HasValue && cold.IsNativeLampSocketEndpoint(held.ItemId) &&
                 cold.NativeLampSocketOwnership.WallCount == 1 && !cold.IsNativeLampSocketEndpoint(legacy.ItemId),
                 "cold checkpoint restores the exact endpoint and ownership index");
+            var downgraded = cold.CloneSnapshot();
+            downgraded.Sidecars[DurableWorldLayout.FeatureSidecar] = DurableWorldLayout.Encode((DurableWorldFeatures)7);
+            Assert(!NativeWallPlacementPlanner.TryResolveMount(downgraded, held.ItemId, mounted.NativeWall, out _),
+                "a marker-7 world cannot acquire a wall from the item table");
+            AssertLayoutRefused(() => downgraded.SerializeWorldState());
             cold.Vessels[vessel.VesselId].Generation++;
             AssertLayoutRefused(() => cold.SerializeWorldState());
             var invalid = recovered.SerializeWorldState();

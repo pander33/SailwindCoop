@@ -13,8 +13,9 @@ namespace SailwindCoop.Runtime
         private readonly NativeFittingProjection _nativeFittings = new NativeFittingProjection();
         // This is a separate release gate: pinned IL, isolated fixtures and
         // lamp acceptance alone cannot qualify the native wall hit pipeline.
-        private static readonly bool NativeWallUnityQualified = false;
-        internal bool UsesNativeWalls => UsesNativeLampSockets && _nativeWallMode && NativeWallUnityQualified;
+        internal static readonly bool NativeWallUnityQualified = false;
+        internal static bool NativeWallAdapterReady => NativeWallUnityQualified && ItemPatches.NativeWallHooksInstalled;
+        internal bool UsesNativeWalls => UsesNativeLampSockets && _nativeWallMode && NativeWallAdapterReady;
         internal bool NeedsNativeEndpoint(uint item) => UsesNativeWalls && _nativeFittings.HasPending(item);
         internal bool TryGetNativeFitting(uint item, out NativeFittingSeed seed)
         {
@@ -38,6 +39,7 @@ namespace SailwindCoop.Runtime
         {
             _nativeLampAdvertised = _nativeLampModeConfirmed = _nativeWallMode = false;
             _nativeFittings.Reset(default, 0, 0);
+            _wallQuery = _wallHand = default; _wallPollAfter = _wallHandUntil = 0;
             _wallRequest = Guid.Empty;
             _nativeLampBubble = _nativeLampEpoch = 0;
             _nativeLampProjection.Reset(default, 0, 0);
@@ -48,7 +50,7 @@ namespace SailwindCoop.Runtime
         {
             bool walls = NativeLampSocketWire.TryMode(env, fromServer: true, out var key, walls: true);
             if (!walls && !NativeLampSocketWire.TryMode(env, fromServer: true, out key)) return false;
-            if (walls && !NativeWallUnityQualified || !_nativeLampAdvertised || !SupportsScopedAuthorityV1 ||
+            if (walls && !NativeWallAdapterReady || !_nativeLampAdvertised || !SupportsScopedAuthorityV1 ||
                 !NativeLampClientQualification.CanAdvertise || channel != PeerExt.BulkStateChannel ||
                 State != DedicatedClientState.LoadingBootstrap || !_scopedJoin.Equals(key))
             {
@@ -66,6 +68,16 @@ namespace SailwindCoop.Runtime
             if (!UsesNativeLampSockets || !_scopedJoin.IsValid) return false;
             uint bubble = _authority.ActiveBubbleId, epoch = _authority.ActiveBubbleEpoch;
             if (bubble == 0 || epoch == 0) return false;
+            if (UsesNativeWalls && NativeWallWire.TryHand(env, true, out var recipient, out var hand))
+            {
+                if (_joinCommitted && _scopedJoin.Equals(recipient) && bubble == hand.Bubble && epoch == hand.Epoch &&
+                    _wallQuery.Matches(hand.WithLifecycle(0)))
+                {
+                    _wallHand = hand;
+                    _wallHandUntil = Time.unscaledTime + 2f;
+                }
+                return true;
+            }
             if (UsesNativeWalls && NativeWallWire.TryEvidence(env, true, out var wallLease,
                 out var wallActor, out var wallRequest, out var wallChange))
             {
@@ -161,6 +173,37 @@ namespace SailwindCoop.Runtime
                 (!_nativeWallMode || !_nativeFittings.Requires(boat)) && !_nativeLampProjection.NeedsNativeBoat(boat);
         }
 
+        private NativeWallBasis _wallQuery, _wallHand;
+        private float _wallPollAfter, _wallHandUntil;
+        internal bool TryWallHand(ushort boat, int id, int prefab, uint revision, out NativeWallBasis basis)
+        {
+            basis = default;
+            if (!UsesNativeWalls || !_joinCommitted || State != DedicatedClientState.Playing ||
+                !_nativeFittings.IsReady || _nativeLampBubble != _authority.ActiveBubbleId ||
+                _nativeLampEpoch != _authority.ActiveBubbleEpoch ||
+                !Bubbles.TryGetKnownVesselState(boat, out var vessel) || vessel == null ||
+                BoatGenerationBook.Session.Get(boat) != vessel.Generation) return false;
+            var query = new NativeWallBasis(_scopedJoin.Session, _scopedJoin.WorldEpoch, vessel.VesselId,
+                boat, vessel.Generation, _nativeLampBubble, _nativeLampEpoch, id, prefab, revision, 0);
+            float now = Time.unscaledTime;
+            if (now < _wallHandUntil && _wallHand.IsValid && _wallHand.WithLifecycle(0).Matches(query))
+            {
+                basis = _wallHand;
+                return true;
+            }
+            if (now >= _wallPollAfter && query.HasIdentity)
+            {
+                _wallPollAfter = now + .5f;
+                _wallQuery = query;
+                Send(NativeWallWire.Hand(false, _scopedJoin, query), DeliveryMethod.ReliableOrdered);
+            }
+            return false;
+        }
+
+        internal bool WallActionPending => UsesNativeWalls && _wallRequest != Guid.Empty &&
+            _wallIntent.Basis.Bubble == _authority.ActiveBubbleId && _wallIntent.Basis.Epoch == _authority.ActiveBubbleEpoch &&
+            Time.unscaledTime < _wallUntil;
+
         private Guid _wallRequest;
         private NativeWallChange _wallIntent;
         private float _wallUntil;
@@ -179,7 +222,8 @@ namespace SailwindCoop.Runtime
             _wallRequest = Guid.NewGuid();
             _wallIntent = change;
             _wallUntil = Time.unscaledTime + 6f;
-            Send(NativeWallWire.Intent(_scopedJoin, _wallRequest, change));
+            _wallHand = _wallQuery = default;
+            Send(NativeWallWire.Intent(_scopedJoin, _wallRequest, change), DeliveryMethod.ReliableOrdered);
             return true;
         }
 
