@@ -798,6 +798,11 @@ namespace SailwindCoop.Sync
                 if (msg.CrateId == msg.InstanceId) return ItemApplyStatus.Applied;
                 msg.CargoPort = -1;
             }
+            var deferredIssue = SailwindCoop.WorldServer.ItemAncestorIssue.None;
+            if (_pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var deferred) &&
+                !MatchesDeferredBootstrapPlacement(deferred, msg.PrefabIndex, msg.Revision, msg.CrateId,
+                    msg.CargoPort, msg.Frame, msg.BoatIndex, out deferredIssue))
+                return ItemApplyStatus.Applied;
             if (!_hostIds.Contains(msg.InstanceId))
                 return WaitForItemState(msg, "item identity");
             if (!_byInstanceId.TryGetValue(msg.InstanceId, out var e) || e.Item == null)
@@ -807,8 +812,10 @@ namespace SailwindCoop.Sync
             if (PlacementPending(e))
             {
                 if (msg.Revision < e.Revision) return ItemApplyStatus.Applied;
-                if (!BootstrapSpatialReady(msg.Frame, msg.BoatIndex, 0, out _))
-                    return WaitForItemState(msg, "spatial parent");
+                bool parentReady = msg.CrateId > 0
+                    ? TryGetBootstrapCrateStage(msg.CrateId, deferredIssue, out _, out _, out _, out _)
+                    : BootstrapSpatialReady(msg.Frame, msg.BoatIndex, 0, out _);
+                if (!parentReady) return WaitForItemState(msg, "spatial parent");
             }
             uint myNetId = SessionGateway.LocalNetId(_net);
             var accepted = e.Gate.CaptureSnapshot();

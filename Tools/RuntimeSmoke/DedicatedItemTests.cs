@@ -365,6 +365,34 @@ internal static class DedicatedItemTests
                   Calls("TryGetBootstrapCrateStage", "InverseTransformPoint"),
                 "staging must find the same live crate after root motion, not apply the child's old coordinates");
         });
+        test("An equal-revision retransmission cannot move an unresolved item out of its saved container", () =>
+        {
+            const uint saved = 17;
+            bool Matches(uint revision, int crate, int cargo, bool anchor = true) =>
+                DedicatedItemPolicy.MatchesDeferredPlacement(saved, revision, 21, -1, crate, cargo, anchor);
+            Check(Matches(saved, 21, -1) && !Matches(saved, 0, -1) && !Matches(saved, 22, -1) &&
+                  !Matches(saved, 21, 3) && !Matches(saved, 21, -1, false) &&
+                  !Matches(saved - 1, 21, -1) && Matches(saved + 1, 0, -1) &&
+                  Matches(saved + 1, 22, -1),
+                "only a newer revision may supersede stored membership, not another lane retransmitting it");
+            Check(!DedicatedItemPolicy.MatchesDeferredPlacement(saved, saved, 0, 3, 0, 5, true),
+                "cargo carrier is a structural edge, not optional pose data");
+
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            int CallAt(string method, string target) => items.Methods.Single(m => m.Name == method).Body.Instructions.ToList()
+                .FindIndex(i => i.Operand is MethodReference call && call.Name == target);
+            Check(CallAt("OnSpawnObject", "MatchesDeferredBootstrapPlacement") >= 0 &&
+                  CallAt("OnSpawnObject", "MatchesDeferredBootstrapPlacement") < CallAt("OnSpawnObject", "ObserveProjectionSpawn") &&
+                  CallAt("OnSpawnObject", "MatchesDeferredBootstrapPlacement") < CallAt("OnSpawnObject", "ResolveClient") &&
+                  CallAt("TryApplyItemState", "MatchesDeferredBootstrapPlacement") >= 0 &&
+                  CallAt("TryApplyItemState", "MatchesDeferredBootstrapPlacement") < CallAt("TryApplyItemState", "SetHolder") &&
+                  CallAt("TryMaterializeDeferredState", "MatchesDeferredBootstrapPlacement") >= 0 &&
+                  CallAt("TryMaterializeDeferredState", "MatchesDeferredBootstrapPlacement") < CallAt("TryMaterializeDeferredState", "SpawnClientItem") &&
+                  CallAt("TryGetBootstrapCrateStage", "RestingHouseOf") >= 0 &&
+                  CallAt("TryGetBootstrapCrateStage", "ParentBoat") >= 0,
+                "all real materializers must check the same pending placement before changing proof, pose or ownership");
+        });
         test("D1 item gates are wired into the live client", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

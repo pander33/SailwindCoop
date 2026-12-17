@@ -231,11 +231,13 @@ namespace SailwindCoop.Sync
                 if (!durableSale) SendSold(msg.InstanceId, msg.PrefabIndex);
                 return;
             }
+            bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);
+            var ancestryIssue = SailwindCoop.WorldServer.ItemAncestorIssue.None;
+            if (sceneWasDeferred &&
+                !MatchesDeferredBootstrapPlacement(stored, msg.PrefabIndex, msg.Revision, msg.CrateId,
+                    msg.CargoPort, msg.Frame, msg.BoatIndex, out ancestryIssue)) return;
             ObserveProjectionSpawn(msg, fromPeer);
             if (!_baselineReady) { _pendingSpawns[msg.InstanceId] = msg; return; }
-            bool sceneWasDeferred = _pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var stored);
-            if (sceneWasDeferred && (msg.PrefabIndex != stored.Record.PrefabIndex ||
-                msg.Revision < stored.Record.ItemRevision)) return;
             CoordFrame spawnFrame = msg.Frame;
             ushort spawnBoat = msg.BoatIndex;
             Vector3 spawnPos = msg.Pos;
@@ -244,8 +246,6 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsDedicatedActive && msg.CrateId == msg.InstanceId) return;
             bool storedCrate = SessionGateway.IsDedicatedActive && msg.CrateId > 0;
             if (storedCrate) cargoPort = -1;
-            var ancestryIssue = sceneWasDeferred && msg.Revision == stored.Record.ItemRevision
-                ? stored.AncestorIssue : SailwindCoop.WorldServer.ItemAncestorIssue.None;
             if (SessionGateway.IsDedicatedActive && (!BootstrapAttachmentReady(cargoPort, msg.CrateId) ||
                 (storedCrate && !TryGetBootstrapCrateStage(msg.CrateId, ancestryIssue, out spawnFrame, out spawnBoat,
                     out spawnPos, out spawnRot))))

@@ -104,6 +104,31 @@ namespace SailwindCoop.Sync
             return slot >= 100 ? slot - 100 : -1;
         }
 
+        private static bool MatchesDeferredBootstrapPlacement(DeferredBootstrapItem pending, int prefab, uint revision,
+            int crate, int carrier, CoordFrame frame, ushort boat, out ItemAncestorIssue issue)
+        {
+            issue = revision == pending.Record.ItemRevision ? pending.AncestorIssue : ItemAncestorIssue.None;
+            if (pending.Record.PrefabIndex != prefab || crate < 0 || carrier < -1) return false;
+
+            int savedCrate = BootstrapCrateId(pending.Record);
+            bool anchorMatches;
+            if (savedCrate > 0)
+                anchorMatches = issue == ItemAncestorIssue.None || issue == ItemAncestorIssue.MissingParent;
+            else
+            {
+                // A legacy pose does not carry a fixture link or a native
+                // house parent. Let the original saved scene retry, never
+                // substitute a same-revision loose world pose for that edge.
+                bool house = pending.SpatialParent > 0 && pending.SpatialParent < ushort.MaxValue &&
+                    WorldPortCatalog.IsHouseSceneIndex((ushort)pending.SpatialParent);
+                anchorMatches = issue == ItemAncestorIssue.None && !house && pending.Record.ParentItemId == 0 &&
+                    pending.Record.Placement != ItemPlacementKind.Container &&
+                    frame == pending.Frame && (frame != CoordFrame.Boat || boat == pending.Boat);
+            }
+            return DedicatedItemPolicy.MatchesDeferredPlacement(pending.Record.ItemRevision, revision, savedCrate,
+                BootstrapCarrierId(pending.Record), crate, savedCrate > 0 && crate > 0 ? -1 : carrier, anchorMatches);
+        }
+
         private bool TryGetBootstrapCrateStage(int crateId, ItemAncestorIssue issue, out CoordFrame frame, out ushort boatIndex,
             out Vector3 pos, out Quaternion rot)
         {
@@ -120,7 +145,14 @@ namespace SailwindCoop.Sync
                 !BootstrapAttachmentReady(-1, crateId)) return false;
 
             var parent = entry.Item;
-            var hull = parent.currentActualBoat != null ? parent.currentActualBoat : ParentBoat(parent.transform);
+            var physicalHull = ParentBoat(parent.transform);
+            var reportedHull = parent.currentActualBoat;
+            bool house = RestingHouseOf(parent) != null;
+            // A confirmed native house parent beats a stale deck trigger. If
+            // two physical parents disagree, wait rather than pick one deck.
+            if (physicalHull != null && (house || (reportedHull != null && reportedHull != physicalHull)))
+                return false;
+            var hull = house ? null : (physicalHull != null ? physicalHull : reportedHull);
             if (hull != null)
             {
                 boatIndex = BoatLocator.IndexOf(hull);
@@ -182,13 +214,14 @@ namespace SailwindCoop.Sync
         private ItemEntry TryMaterializeDeferredState(ItemStateMsg msg)
         {
             if (!_pendingDedicatedBootstrapSpawns.TryGet(msg.InstanceId, out var pending) ||
-                !ReferenceEquals(pending.Live, null) || pending.Record.PrefabIndex != msg.PrefabIndex || msg.Revision < pending.Record.ItemRevision ||
+                !ReferenceEquals(pending.Live, null) ||
+                !MatchesDeferredBootstrapPlacement(pending, msg.PrefabIndex, msg.Revision, msg.CrateId,
+                    msg.CargoPort, msg.Frame, msg.BoatIndex, out var issue) ||
                 !CanReceiveSharedPrefab(msg.PrefabIndex) || !BootstrapAttachmentReady(msg.CargoPort, msg.CrateId)) return null;
             var frame = msg.Frame;
             ushort boat = msg.BoatIndex;
             var pos = msg.Pos;
             var rot = msg.Rot;
-            var issue = msg.Revision == pending.Record.ItemRevision ? pending.AncestorIssue : ItemAncestorIssue.None;
             if (msg.CrateId > 0)
             {
                 if (msg.CrateId == msg.InstanceId || !TryGetBootstrapCrateStage(msg.CrateId, issue, out frame, out boat, out pos, out rot))

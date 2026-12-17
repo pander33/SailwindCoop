@@ -42,6 +42,13 @@ namespace SailwindCoop.Sync
             => expected != null && ReferenceEquals(expected, current) && prefab == currentPrefab &&
                !claimed && !acceptedState;
 
+        // A retransmission of an already saved revision can supply missing
+        // dependencies, but cannot change that revision's placement identity.
+        internal static bool MatchesDeferredPlacement(uint saved, uint incoming, int savedCrate, int savedCarrier,
+            int incomingCrate, int incomingCarrier, bool compatibleAnchor)
+            => incoming > saved || (incoming == saved && compatibleAnchor &&
+                savedCrate == incomingCrate && savedCarrier == incomingCarrier);
+
         // BoatLocalItems owns only the rows actually present in its native cache.
         // Reserve an absent id once for this manifest (including duplicate rows).
         internal static bool ReserveColdDeckSpawn(HashSet<int> represented, int id, bool live, bool unavailable)
