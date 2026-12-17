@@ -136,7 +136,7 @@ namespace SailwindCoop.WorldServer
         private bool BlocksNativeSocketItem(uint item) =>
             _db.IsNativeLampSocketEndpoint(item) || NativeSocketEndpointInFlight?.Invoke(item) == true;
 
-        private bool BlocksNativeSocketVessel(System.Guid vessel) =>
+        internal bool BlocksNativeSocketVessel(System.Guid vessel) =>
             _db.NativeLampSocketOwnership.HasVessel(vessel) || NativeSocketVesselInFlight?.Invoke(vessel) == true;
     }
 }

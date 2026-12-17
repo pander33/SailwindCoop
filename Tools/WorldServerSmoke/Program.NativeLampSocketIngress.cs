@@ -383,6 +383,17 @@ internal static partial class Program
             NetId = follower.NetId, Tick = 44, Frame = CoordFrame.Boat, BoatIndex = newLease.Boat,
             Pos = Vector3.zero, Rot = Quaternion.identity,
         });
+        void CheckRefitRoute(uint request, bool baseline, bool forwarded, string reason)
+        {
+            long beforeRoute = host.Router.LeaderRequestsForwarded;
+            ScopedSend(host, follower.SessionId, new RefitRequestMsg
+            {
+                BoatIndex = newLease.Boat, Generation = newLease.Generation, RequestId = request, Baseline = baseline,
+            });
+            Assert(host.Router.LeaderRequestsForwarded == beforeRoute + (forwarded ? 1 : 0), reason);
+        }
+        CheckRefitRoute(201, true, true, "read-only hull previews must remain visible with installed fittings");
+        CheckRefitRoute(202, false, false, "an installed fitting must block a mutating refit before relay");
         Guid guestRequest = Guid.NewGuid();
         var guestIntent = new NativeLampSocketIntent(follower.ScopedJoin, guestRequest, newLease.Vessel,
             NativeLampSocketAction.DetachToHand, newLease.Boat, newLease.Generation, newLease.Bubble,
@@ -405,5 +416,34 @@ internal static partial class Program
                host.Database.Items[lamp.ItemId].HolderPlayerId == follower.PlayerId &&
                host.Database.Items[lamp.ItemId].OwnerPlayerId == lamp.OwnerPlayerId,
             "distinct active holder confirms one verified detach to the follower, preserving the original item's owner");
+        if (walls) CheckRefitRoute(203, false, false, "a remaining wall mount still blocks refits after lamp removal");
+        else
+        {
+            var pending = new NativeLampSocketIntent(follower.ScopedJoin, Guid.NewGuid(), newLease.Vessel,
+                NativeLampSocketAction.AttachFromHand, newLease.Boat, newLease.Generation, newLease.Bubble,
+                newLease.Epoch, lamp.ItemId, hook.ItemId);
+            ScopedSend(host, follower.SessionId, NativeLampSocketWire.Intent(pending), PeerExt.InteractiveChannel);
+            var probe = transport.Sent.Where(p => p.SessionId == simulator.SessionId).Select(p => p.Msg)
+                .OfType<BubbleControlEnvelopeMsg>().Single(e => NativeLampSocketWire.TryProbe(e,
+                    out _, out _, out var req, out _) && req == pending.Request);
+            Assert(NativeLampSocketWire.TryProbe(probe, out _, out _, out _, out var proposed),
+                "a fresh fitting is pending a distinct holder's acceptance");
+            CheckRefitRoute(204, false, false, "a pending fitting must block a refit even before the first mount commits");
+            void Move(uint tick, float x) => ScopedSend(host, follower.SessionId, new PlayerStateMsg
+            {
+                NetId = follower.NetId, Tick = tick, Frame = CoordFrame.Boat, BoatIndex = newLease.Boat,
+                Pos = new Vector3(x, 0, 0), Rot = Quaternion.identity,
+            });
+            Move(45, 25f);
+            ScopedSend(host, simulator.SessionId, NativeLampSocketWire.Witness(newLease, follower.NetId,
+                pending.Request, proposed), PeerExt.InteractiveChannel);
+            Move(46, 0);
+            CheckRefitRoute(205, false, true, "an unmounted hull is available once the rejected fitting releases its ticket");
+            int prior = transport.Sent.Count;
+            ScopedSend(host, follower.SessionId, NativeLampSocketWire.Intent(pending), PeerExt.InteractiveChannel);
+            Assert(transport.Sent.Skip(prior).Any(p => p.SessionId == follower.SessionId && p.Msg is BubbleControlEnvelopeMsg e &&
+                NativeLampSocketWire.TryOutcome(e, follower.ScopedJoin, false, out var req) && req == pending.Request),
+                "a relayed refit also blocks a later fitting until the refit grant ends");
+        }
     }
 }
