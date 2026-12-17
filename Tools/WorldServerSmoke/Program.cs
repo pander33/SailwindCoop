@@ -1494,6 +1494,7 @@ internal static partial class Program
         public bool AutoSendCacheBypass;
         public bool AutoCompleteChallenge = true;
         public byte AuthRequestedMode = 1;
+        public HelloExtClientFeatures PendingCoreFeatures;
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public RejectReason LastRejectReason;
@@ -1608,6 +1609,7 @@ internal static partial class Program
                         {
                             ProtocolVersion = Protocol.Version,
                             RequestedMode = AuthRequestedMode,
+                            CoreFeatures = PendingCoreFeatures,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,

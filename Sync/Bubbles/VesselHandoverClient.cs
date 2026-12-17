@@ -50,6 +50,16 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < freeze.BoatIndices.Length; i++)
             {
                 ushort boatIndex = freeze.BoatIndices[i];
+                // A server-directed reacquire can keep the same bubble epoch.
+                // Discard the old staged body before capturing another Final;
+                // it must not apply late, even if the new hull is not ready.
+                for (int p = _pendingTakeovers.Count - 1; p >= 0; p--)
+                {
+                    var previous = _pendingTakeovers[p].ScopedOffer;
+                    if (previous.HasValue && previous.Value.Boat == boatIndex &&
+                        previous.Value.Transfer != freeze.HandoverId)
+                        _pendingTakeovers.RemoveAt(p);
+                }
                 Transform boat = _boats != null ? _boats.GetBoatByIndex(boatIndex) : BoatLocator.FindByIndex(boatIndex);
                 if (boat == null)
                 {
@@ -344,6 +354,8 @@ namespace SailwindCoop.Sync
                         offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer);
                     _authority.RecordActivatedScopedLease(activated);
                     FinishDeckTakeover(pendingIndex, snap);
+                    Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +
+                        " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation);
                     SailwindCoop.ModApi.ModApiRuntime.OnDedicatedScopedVesselActivated(_authority, activated);
                     return;
                 }
