@@ -92,6 +92,7 @@ namespace SailwindCoop.WorldServer
                 return existing.Player == player.PlayerId && existing.Join.Equals(actor) && existing.Holder.Equals(lease) &&
                     NativeWallFacts.Equal(NativeWallFacts.Encode(existing.Change), NativeWallFacts.Encode(change));
             if (_nativeWallTickets.Count >= MaxLampTickets || HasPendingWall(player.PlayerId, request) ||
+                HasPendingFittingRefit(vessel, nowMs) ||
                 _nativeSocketTickets.ContainsKey(request) || BlocksPendingNativeLampEndpoint((uint)b.Item) ||
                 !FittingInReach(player, vessel, change.Pose.Position, nowMs) ||
                 !Database.Items.TryGetValue((uint)b.Item, out var item) || item == null ||

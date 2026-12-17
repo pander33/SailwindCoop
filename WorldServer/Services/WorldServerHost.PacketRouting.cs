@@ -279,6 +279,7 @@ namespace SailwindCoop.WorldServer
                             // Baseline previews above remain available while controls are frozen.
                             if (RequiresScopedAuthorityV1 &&
                                 (!refitReader.EndOfData || refitReq.Generation != refitVr.Generation ||
+                                 Economy.BlocksNativeSocketVessel(refitVr.VesselId) ||
                                  session.Routing.BubbleEpoch != reqBubble.BubbleEpoch ||
                                  !reqBubble.MemberNetIds.Contains(session.NetId) || session.NetId == reqBubble.LeaderNetId ||
                                  !_sessionsByNetId.TryGetValue(reqBubble.LeaderNetId, out var refitHolder) ||

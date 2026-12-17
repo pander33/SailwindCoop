@@ -28,6 +28,12 @@ namespace SailwindCoop.WorldServer
         internal bool NativeLampSocketRuntime => _qualifiedNativeLampRuntime && Database?.RequiresNativeLampSockets == true &&
             RequiresScopedAuthorityV1 && !_offlineMaintenanceMode;
 
+        // The inverse of the pre-relay refit guard. A holder may already be
+        // applying the approved refit locally, before its new generation arrives.
+        private bool HasPendingFittingRefit(VesselRecord vessel, long nowMs) =>
+            _authorizedRefitLeases.TryGetValue(RefitLeaseKey(vessel.AssignedBubbleId, vessel.BoatIndex), out var lease) &&
+            lease.VesselId == vessel.VesselId && lease.OwnerCrewId == vessel.OwnerCrewId && nowMs <= lease.ExpiryLogicMs;
+
         private bool BlocksPendingNativeLampEndpoint(uint id)
         {
             if (BlocksPendingWallItem(id)) return true;
@@ -188,7 +194,7 @@ namespace SailwindCoop.WorldServer
                 return prior.Player == actor.PlayerId && prior.Intent.Equals(intent) && prior.Holder.Equals(lease);
             foreach (var ticket in _nativeSocketTickets.Values)
                 if (ticket.Player == actor.PlayerId) return false;
-            if (_nativeSocketTickets.Count >= MaxLampTickets ||
+            if (_nativeSocketTickets.Count >= MaxLampTickets || HasPendingFittingRefit(vessel, nowMs) ||
                 BlocksPendingNativeLampEndpoint(intent.Hook) || BlocksPendingNativeLampEndpoint(intent.Item) ||
                 !Database.Items.TryGetValue(intent.Item, out var item) || item == null ||
                 !Database.Items.TryGetValue(intent.Hook, out var hook) || hook == null ||
