@@ -93,18 +93,19 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private void RequestWallPickup(ShipItem item, NativeFittingSeed seed)
+        private void RequestWallPickup(GoPointer pointer, ShipItem item, NativeFittingSeed seed)
         {
             var session = NativeLampSession;
             var authority = Runtime.CoopBehaviour.Instance?.Authority;
-            if (session?.UsesNativeWalls != true || authority == null || _gp == null || seed.Nailed ||
+            if (session?.UsesNativeWalls != true || authority == null || seed.Nailed || pointer == null ||
+                HeldItem() != null || _gp != pointer ||
                 session.NeedsNativeEndpoint(seed.Item) || session.WallActionPending ||
                 seed.Kind != NativeFittingKind.Wall) return;
             var basis = new NativeWallBasis(session.SessionId, session.WorldEpoch, seed.Vessel, seed.Boat,
                 seed.Generation, authority.ActiveBubbleId, authority.ActiveBubbleEpoch, (int)seed.Item, seed.Prefab,
                 seed.Revision, seed.Life);
             var confirmed = new ConfirmedNativeWall(basis, seed.Pose.Position, seed.Pose.Rotation);
-            if (ArmNativeWallPickup(item, _gp, basis, confirmed) != null)
+            if (ArmNativeWallPickup(item, pointer, basis, confirmed) != null)
                 session.RequestNativeWall(new NativeWallChange(NativeWallAction.Detach, NativeWallFrame.VesselWalkColV1,
                     basis, seed.Pose));
         }

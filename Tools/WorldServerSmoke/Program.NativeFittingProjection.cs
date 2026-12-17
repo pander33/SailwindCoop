@@ -64,5 +64,17 @@ internal static partial class Program
         Assert(p.Stage(Snapshot(0, hook), true) && p.Stage(Snapshot(1, lamp), true) &&
             p.Commit(12, new[] { bond }) && p.Pump(s => s.Item == 5 ? NativeFittingResult.Waiting : Apply(s)) &&
             p.Requires(1020) && p.Pump(Apply) && !p.Requires(1020), "reversed load order restores the exact same bond");
+        var wallHook = new NativeFittingSeed(NativeFittingKind.Wall, vessel, 1020, 3, 10, 4, 79, 2, 2, 0, 0,
+            false, 1, 80, new float[5], hook.Pose);
+        p.Reset(key, 44, 9);
+        Assert(p.Stage(start, true) && p.Stage(Snapshot(1, wallHook), true) && p.Commit(12, new[] { bond }),
+            "exact wall anchor is sufficient even without an unrelated deck nail");
+        p.RetireLamp(new NativeLampSocketBinding(NativeSocketDisposition.DetachedToHand, vessel, 1020, 4,
+            5, 110, 4, 79, 3, 3, 7));
+        Assert(p.Guards(4) && p.Guards(5), "wrong hull generation cannot release a pending wall bond");
+        p.RetireLamp(new NativeLampSocketBinding(NativeSocketDisposition.DetachedToHand, vessel, 1020, 3,
+            5, 110, 4, 79, 3, 3, 7));
+        Assert(p.Guards(4) && !p.Guards(5) && p.Pump(Apply) && !p.Requires(1020),
+            "detach before materialization retains only the original typed wall root");
     }
 }

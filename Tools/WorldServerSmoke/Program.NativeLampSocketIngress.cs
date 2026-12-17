@@ -8,9 +8,9 @@ using UnityEngine;
 
 internal static partial class Program
 {
-    private static void TestNativeLampSocketIngress(string root, bool walls = false)
+    private static void TestNativeLampSocketIngress(string root, bool walls = false, bool wallHook = false)
     {
-        string worldId = walls ? "native-walls-qualified-ingress" : "native-lamp-qualified-ingress";
+        string worldId = wallHook ? "socket-on-wall" : walls ? "native-walls-qualified-ingress" : "native-lamp-qualified-ingress";
         var features = DurableWorldFeatures.NativeLampSocketsV1 |
             (walls ? DurableWorldFeatures.NativeWallsV1 : DurableWorldFeatures.None);
         string world = Path.Combine(root, worldId);
@@ -151,7 +151,7 @@ internal static partial class Program
         {
             var wall = new ItemRecord
             {
-                ItemId = 4014, PrefabIndex = 115, Placement = ItemPlacementKind.PlayerHand, VesselId = vessel.VesselId,
+                ItemId = 4014, PrefabIndex = wallHook ? NativeLampSocketCatalog.LampHook : 115, Placement = ItemPlacementKind.PlayerHand, VesselId = vessel.VesselId,
                 HolderPlayerId = actor.PlayerId, OwnerPlayerId = Guid.NewGuid(), AccessMode = ItemAccessMode.Personal,
             };
             host.Database.Items.Remove(lamp.ItemId);
@@ -231,6 +231,12 @@ internal static partial class Program
                 !host.Database.Items[wall.ItemId].NativeWall.HasValue, "confirmed detach returns the exact same item");
             Pose(Vector3.zero);
             Perform(Change(NativeWallAction.Place, host.Database.Items[wall.ItemId]), Guid.NewGuid());
+            if (wallHook)
+            {
+                host.Database.Items.Remove(hook.ItemId);
+                hook = host.Database.Items[wall.ItemId];
+                Assert(!hook.Nailed && hook.NativeWall.HasValue, "the native wall hook does not require a separate nail");
+            }
             host.Database.Items.Add(lamp.ItemId, lamp);
         }
 
@@ -259,6 +265,16 @@ internal static partial class Program
                attached.ParentItemId == hook.ItemId && attached.OwnerPlayerId == lamp.OwnerPlayerId &&
                attached.Amount == lamp.Amount && host.Database.IsNativeLampSocketEndpoint(hook.ItemId),
             "one verified witness commits the original lamp to one socket, preserving ownership and scalars");
+        if (wallHook)
+        {
+            var combined = new WorldDatabase();
+            combined.LoadWorldState(host.Database.SerializeWorldState());
+            Assert(combined.Items[hook.ItemId].NativeWall.HasValue && !combined.Items[hook.ItemId].Nailed &&
+                combined.NativeLampSocketOwnership.HasMountedChild(hook.ItemId) &&
+                combined.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp &&
+                combined.Items[lamp.ItemId].ParentItemId == hook.ItemId,
+                "cold snapshot preserves a typed un-nailed wall root and the exact lamp connected to it");
+        }
         Witness(lease, attach, facts);
         Act(attach);
         Assert(host.Database.LastOperationId == before + 1, "same request cannot repeat the applied attachment");
@@ -272,7 +288,7 @@ internal static partial class Program
         });
         ScopedSend(host, peer, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)hook.ItemId });
         Assert(host.Database.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp &&
-               host.Database.Items[hook.ItemId].Placement == ItemPlacementKind.VesselDeck,
+               host.Database.Items[hook.ItemId].Placement == (wallHook ? ItemPlacementKind.Fixture : ItemPlacementKind.VesselDeck),
             "legacy pose and disappearance cannot replace either committed endpoint");
         Assert(!host.Economy.PluginDespawnItem(hook.ItemId, 99_000, out _) &&
                !host.Economy.SellCrewVessel(actor.PlayerId, vessel.VesselId, vessel.BoatIndex, _ => false, _ => false,
@@ -285,8 +301,9 @@ internal static partial class Program
         var detached = host.Database.Items[lamp.ItemId];
         Assert(host.Database.LastOperationId == before + 2 && detached.NativeSocket == NativeSocketKind.None &&
                detached.Placement == ItemPlacementKind.PlayerHand && detached.HolderPlayerId == actor.PlayerId &&
-               !host.Database.IsNativeLampSocketEndpoint(hook.ItemId),
-            "durable detach returns the exact same item to only the actor's hand");
+               !host.Database.NativeLampSocketOwnership.HasMountedChild(hook.ItemId) &&
+               host.Database.IsNativeLampSocketEndpoint(hook.ItemId) == wallHook,
+            "durable detach returns the exact same item to only the actor's hand without releasing a wall root");
         ScopedSend(host, peer, new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)lamp.ItemId });
         ScopedSend(host, peer, new ItemStateMsg
         {
@@ -347,9 +364,10 @@ internal static partial class Program
         if (walls)
             Assert(transport.Sent.Where(p => p.SessionId == 71).Select(p => p.Msg).OfType<BubbleControlEnvelopeMsg>()
                 .Any(e => NativeFixtureWire.TryRead(e, true, otherKey, other.Routing.BubbleId, other.Routing.BubbleEpoch,
-                    out _, out _, out _, out var rows) && rows.Length == 3 &&
+                    out _, out _, out _, out var rows) && rows.Length == (wallHook ? 2 : 3) &&
                     rows.Any(row => row.Item == 4014 && row.Kind == NativeFittingKind.Wall) &&
-                    rows.Any(row => row.Item == hook.ItemId && row.Kind == NativeFittingKind.DeckHook) &&
+                    rows.Any(row => row.Item == hook.ItemId && row.Kind ==
+                        (wallHook ? NativeFittingKind.Wall : NativeFittingKind.DeckHook)) &&
                     rows.Any(row => row.Item == lamp.ItemId && row.Kind == NativeFittingKind.Occupant && row.Parent == hook.ItemId)),
                 "late scope seeds both ends even if neither object appeared in the initial radius");
         var laterFreeze = transport.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg)
@@ -405,5 +423,16 @@ internal static partial class Program
                host.Database.Items[lamp.ItemId].HolderPlayerId == follower.PlayerId &&
                host.Database.Items[lamp.ItemId].OwnerPlayerId == lamp.OwnerPlayerId,
             "distinct active holder confirms one verified detach to the follower, preserving the original item's owner");
+        if (wallHook)
+        {
+            var endpoint = host.Database.Items[hook.ItemId];
+            Assert(endpoint.NativeWall.HasValue && !endpoint.Nailed &&
+                host.Database.IsNativeLampSocketEndpoint(endpoint.ItemId) &&
+                !host.Database.NativeLampSocketOwnership.HasMountedChild(endpoint.ItemId),
+                "removing the lamp cannot also unmount the wall root");
+            var snapshot = new WorldDatabase();
+            snapshot.LoadWorldState(host.Database.SerializeWorldState());
+            Assert(snapshot.Items[hook.ItemId].NativeWall.HasValue, "the empty wall anchor survives a compound restart");
+        }
     }
 }
