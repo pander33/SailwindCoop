@@ -61,9 +61,9 @@ internal static partial class Program
             int parent = NativeAnchorCallIndex(setup, "SetParent");
             int point = NativeAnchorCallIndex(setup, "set_localPosition");
             int connect = NativeAnchorCallIndex(setup, "set_connectedBody");
-            Assert(Calls(prepare, "get_activeInHierarchy") && bodyPoint >= 0 && bodyPoint < parent &&
-                   parent < point && point < connect && Calls(prepare, "ResetSaveableFlags"),
-                "anchor comes from an inactive clone, capturing its connection and setting its hull-local pose before wake-up");
+            Assert(Calls(prepare, "get_activeInHierarchy") && parent >= 0 && parent < connect &&
+                   connect < bodyPoint && bodyPoint < point && Calls(prepare, "ResetSaveableFlags"),
+                "anchor comes from an inactive clone; bind the new body before reading its possibly automatic anchor point");
 
             foreach (string name in new[] { "CloneFromPrototype", "CloneTemplateCore" })
             {

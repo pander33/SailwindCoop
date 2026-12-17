@@ -252,11 +252,13 @@ namespace SailwindCoop.Sync
             if (anchor == null || joint == null || obj.activeInHierarchy)
                 throw new InvalidOperationException("The staged clone must carry an inactive native anchor with its joint.");
 
-            Vector3 bodyLocalAnchor = joint.connectedAnchor;
             obj.transform.SetParent(support, false);
-            obj.transform.localPosition = bodyLocalAnchor;
-            obj.transform.localRotation = Quaternion.identity;
+            // Stock anchor joints use autoConfigureConnectedAnchor. Preserve the native
+            // rebind order of both clone paths: resolve the connection on the new body,
+            // then use that body-local point as the anchor's Awake/reset position.
             joint.connectedBody = hull;
+            obj.transform.localPosition = joint.connectedAnchor;
+            obj.transform.localRotation = Quaternion.identity;
             if (_anchorSet != null) _anchorSet.SetValue(anchor, false);
             SaveableObject anchorSaveable = obj.GetComponent<SaveableObject>();
             if (anchorSaveable != null)
