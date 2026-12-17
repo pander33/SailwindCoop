@@ -20,3 +20,16 @@ Choose a new output file in an existing folder outside the game install. The exp
 - Supply coefficients, local currency defaults, formulas' constants, and prefab health/amount are initial inputs, **not** a snapshot of a live world's prices, wallets, or stock. No market should reseed over an existing committed state after restart.
 - For a vanilla purchase, quote the current supply and then decrease supply by one. For a sale, quote at current supply plus one before increasing supply. Both apply the local currency rate even with no exchange fee.
 - Exporting proves neither the live Unity UI behavior nor full economy parity for mods or daily economy. This is the data source for the explicitly supported Dedicated path.
+
+## Comparing Sailwind 1.0.3 without enabling it
+
+The exact Steam build **27456040** can be inspected with the same extractor. It verifies all
+15 input hashes and writes a non-deployable audit document. Do not copy this output to a world.
+The optional comparison checks the warehouse constants already shipped for 1.0.2: port and good
+IDs, prefab indexes, currencies, static pricing and limits, and warehouse/trigger positions and
+dimensions at game float precision. It does not certify live supply or FX, the shelf or mission
+scenes, Economy Overhaul, or a saved world's configured catalog.
+
+```powershell
+py .\Tools\export-vanilla-cargo-catalog.py --game-dir "D:\SteamLibrary\steamapps\common\Sailwind" --audit-build 27456040 --compare-warehouse .\WorldServer\Economy\VanillaWarehouse102.cs --output "$env:TEMP\sailwind-1.0.3-market-audit.json"
+```
