@@ -8,6 +8,65 @@ using UnityEngine;
 
 internal static partial class Program
 {
+
+    private static void TestLiveWarehouseNativeSpawn(string root)
+    {
+        const int serpentIsle = 14;
+        const uint peer = 61, previousItem = 250;
+        var historicalAnchor = new Vector3(39614.9336f, 1.96999991f, -37909.293f);
+        // Steam 27456040: Port 14's market Transform.position plus the world Vector3.up
+        // in IslandMarket.SpawnGood. This tilted market distinguishes it from transform.up.
+        var nativeDrop = new Vector3(39615.5f, 2.97000003f, -37908.4688f);
+        var config = new ServerConfig { WorldId = "live-warehouse-native-spawn", Port = 0, UseRealStarterWorld = false,
+            VanillaWarehouseCheckout = true, CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        string directory = Path.Combine(root, config.WorldId);
+        var port = VanillaWarehouse102.Create().Ports[serpentIsle];
+        Assert(port.Anchor.Equals(historicalAnchor) && port.ContainsSaleCargo(historicalAnchor) &&
+            port.ContainsSaleCargo(nativeDrop), "checkout anchor and trigger footprint are unchanged");
+
+        var trader = IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        var host = new WorldServerHost(directory, tx, config);
+        uint granted;
+        try
+        {
+            uint netId = AuthenticateModClient(host, tx, peer, trader, "Serpent Isle trader", null, out bool rejected,
+                gameVersion: "1.0.3", coreFeatures: HelloExtClientFeatures.VanillaWarehouseCheckout);
+            Assert(!rejected, "the surveyed 1.0.3 checkout is admitted");
+            SendModWireMsg(host, peer, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                Pos = historicalAnchor, Rot = Quaternion.identity });
+            host.Tick(host.ClockMs + 500);
+            host.Database.Players[trader.PlayerId].Currencies[port.Currency] = 10000;
+            host.Database.Items.Add(previousItem, new ItemRecord { ItemId = previousItem, PrefabIndex = 1,
+                LocalPos = historicalAnchor, LastConfirmedPos = historicalAnchor });
+            host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
+
+            SendModWireMsg(host, peer, new EconomyStateMsg { VanillaStock = true, HasFx = true,
+                Rates = new[] { 1d, 2d, 3d, 4d },
+                Ports = new[] { new MarketPort { Port = serpentIsle, Supply = new[] { 0f, 5f }, Bonus = float.NaN } } });
+            SendModWireMsg(host, peer, new CargoTradeQuoteRequestMsg { RequestId = Guid.NewGuid(), PortId = serpentIsle,
+                Currency = port.Currency, Buys = new[] { new CargoBuyLine { Good = 1, Quantity = 1 } } });
+            var quote = tx.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg).OfType<CargoTradeQuoteMsg>().Single();
+            Assert(quote.Code == CargoTxCode.Ok, "quote accepted at the existing merchant anchor: " + quote.Detail);
+            SendModWireMsg(host, peer, new CargoTradeCommitMsg { RequestId = quote.RequestId,
+                QuoteId = quote.QuoteId, WorldEpoch = host.Database.WorldEpoch });
+            var receipt = tx.Sent.Where(p => p.SessionId == peer).Select(p => p.Msg).OfType<CargoTradeReceiptMsg>().Single();
+            Assert(receipt.Code == CargoTxCode.Ok, "purchase committed: " + receipt.Detail);
+            granted = receipt.GrantedIds.Single();
+            var purchased = host.Database.Items[granted];
+            Assert(purchased.Placement == ItemPlacementKind.WorldShore && purchased.LocalPos.Equals(nativeDrop) &&
+                purchased.LastConfirmedPos.Equals(nativeDrop) && purchased.LocalRot.Equals(port.Rotation),
+                "only a new warehouse purchase uses the native world-up spawn without changing rotation");
+            Assert(host.Database.Items[previousItem].LocalPos.Equals(historicalAnchor), "existing cargo was not moved");
+        }
+        finally { host.SimulateCrashDispose(); }
+
+        using var restored = new WorldServerHost(directory, new ModApiSmokeTransport(), config);
+        Assert(restored.ReplayedWalRecords == 1 && restored.Database.Items[granted].LocalPos.Equals(nativeDrop) &&
+            restored.Database.Items[previousItem].LocalPos.Equals(historicalAnchor),
+            "checkpoint and WAL preserve both the original and the corrected coordinates");
+    }
+
     private static void TestLiveWarehouse(string root)
     {
         var config = new ServerConfig { WorldId = "live-warehouse", Port = 0, UseRealStarterWorld = false,
@@ -31,7 +90,8 @@ internal static partial class Program
             {
                 var actual = profile.Ports[row.Id];
                 Assert(row.Currency == actual.Currency && row.AllowsConversion == actual.AllowsConversion &&
-                    row.Anchor.Equals(actual.Anchor) && row.Spawn.Equals(actual.Spawn) && row.TriggerCenter.Equals(actual.TriggerCenter) &&
+                    // Format 1 retains its historical anchor and pickup metadata. Only live checkout moves new spawns.
+                    row.Anchor.Equals(actual.Anchor) && row.Spawn.Equals(actual.Anchor) && row.TriggerCenter.Equals(actual.TriggerCenter) &&
                     row.TriggerHalfSize.Equals(actual.TriggerHalfSize) && row.Rotation.Equals(actual.Rotation) &&
                     row.Warehouse.Equals(actual.Warehouse), "survey geometry at port " + row.Id);
                 foreach (var good in row.Goods.Values)

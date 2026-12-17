@@ -230,7 +230,7 @@ class Assets:
                           "Health": health, "Amount": amount, "UniqueOrigin": origin})
         return goods
 
-    def decode_market(self, entry, goods, cap):
+    def decode_market(self, entry, goods, cap, *, native_spawn=False):
         obj, raw = entry
         gn = one("i", raw, 36)
         require(gn == 65, "unexpected good count")
@@ -249,7 +249,10 @@ class Assets:
         currency = one("i", p[0], str_end(p[0], 44) + 24)
         require(0 <= port_id < 34 and 0 <= currency <= 3, "invalid port")
         pos, q, scale = self.world_transform(tr[0])
+        # Keep the Format 1 position and pinned live checkout's admission anchor.
         x, y, z = add(pos, rotate(q, (0.0, 1.0, 0.0)))
+        # Exact 27456040 IslandMarket.SpawnGood uses the static Vector3.up.
+        spawn = add(pos, (0.0, 1.0, 0.0)) if native_spawn else (x, y, z)
         yaw = math.degrees(math.atan2(2 * (q[3] * q[1] + q[0] * q[2]),
                                      1 - 2 * (q[0] ** 2 + q[1] ** 2)))
         cx, cy, cz = add(pos, rotate(q, mul(scale, xyz(col[0].m_Center))))
@@ -257,7 +260,8 @@ class Assets:
         rows = [dict(g, Production=prod[g["Good"]], PurchaseLimit=lim,
                      Buyable=g["UniqueOrigin"] in (-1, port_id)) for g in goods]
         return dict(PortId=port_id, Currency=currency, X=x, Y=y, Z=z, Yaw=yaw,
-                    SpawnX=x, SpawnY=y, SpawnZ=z, Qx=q[0], Qy=q[1], Qz=q[2], Qw=q[3], WarehouseX=pos[0], WarehouseY=pos[1], WarehouseZ=pos[2],
+                    SpawnX=spawn[0], SpawnY=spawn[1], SpawnZ=spawn[2], Qx=q[0], Qy=q[1], Qz=q[2], Qw=q[3],
+                    WarehouseX=pos[0], WarehouseY=pos[1], WarehouseZ=pos[2],
                     TriggerX=cx, TriggerY=cy, TriggerZ=cz,
                     TriggerSizeX=sx, TriggerSizeY=sy, TriggerSizeZ=sz,
                     RestockCap=(override or cap) * 0.33, CycleDuration=duration,
@@ -294,7 +298,8 @@ def export(data, audit_build=None):
             all(r > 0 for r in fx), "invalid global tuning")
     goods = a.decode_goods(scene["PrefabsDirectory"][0])
     require(len(goods) == 62, "unexpected count of payable goods")
-    ports = sorted((a.decode_market(i, goods, cap) for i in scene["IslandMarket"]), key=lambda p: p["PortId"])
+    ports = sorted((a.decode_market(i, goods, cap, native_spawn=audit_build is not None)
+                    for i in scene["IslandMarket"]), key=lambda p: p["PortId"])
     require(len({p["PortId"] for p in ports}) == 32, "duplicate port ID")
     settings = [x.read_typetree()["bundleVersion"] for x in a.files["globalgamemanagers"].objects.values() if x.type.name == "PlayerSettings"]
     require(len(settings) == 1 and settings[0] == version, "unexpected game version")
@@ -339,7 +344,8 @@ def compare_live_warehouse(audit, baseline):
         key = f"port {m[1]}"
         compare(f"{key} currency", int(m[2]), port["Currency"])
         compare(f"{key} converts", m[3] == "true", port["AllowsConversion"])
-        for prefix, axes, expr in zip(("Spawn", "Q", "Warehouse", "Trigger", "TriggerSize"),
+        # The first literal is the historical merchant anchor, not SpawnGood.
+        for prefix, axes, expr in zip(("", "Q", "Warehouse", "Trigger", "TriggerSize"),
                                       ("XYZ", "xyzw", "XYZ", "XYZ", "XYZ"), m.groups()[4:]):
             values = [number(v) for v in expr.split(",")]
             require(len(axes) == len(values), f"unexpected {key} {prefix} shape")
@@ -380,7 +386,8 @@ def main():
         data = export(gdir / "Sailwind_Data", args.audit_build)
         if args.compare_warehouse:
             compare_live_warehouse(data, args.compare_warehouse.read_text(encoding="utf-8-sig"))
-            print("Warehouse102 static facts match at game float precision; live prices and stock not certified.")
+            print("Warehouse102 pinned facts match at game float precision. "
+                  "Audit spawn positions use native world +Y; live prices and stock not certified.")
         text = json.dumps(data, ensure_ascii=True, allow_nan=False, sort_keys=True, separators=(",", ":")) + "\n"
         with output.open("x", encoding="utf-8", newline="\n") as f:
             f.write(text)

@@ -83,6 +83,7 @@ internal static partial class Program
         RunScopedAuthorityTests(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
         Test("Vanilla warehouse live FX, competing last unit, stale owner, sale, and crash recovery", () => TestLiveWarehouse(tempRoot));
+        Test("Sailwind 1.0.3 checkout spawns above the tilted market without moving saved cargo", () => TestLiveWarehouseNativeSpawn(tempRoot));
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));

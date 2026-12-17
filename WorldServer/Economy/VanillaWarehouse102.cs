@@ -16,13 +16,15 @@ namespace SailwindCoop.WorldServer
                 GameVersion = "1.0.2", GameBuild = "27229928", LiveWarehouse = true
             };
 
-            void Add(int port, byte region, bool conversion, float threshold, Vector3 spawn,
+            void Add(int port, byte region, bool conversion, float threshold, Vector3 anchor,
                 Quaternion rotation, Vector3 warehouse, Vector3 center, Vector3 size)
             {
                 var row = new CargoTradeCatalog.Port
                 {
                     Id = port, Currency = region, AllowsConversion = conversion,
-                    Spawn = spawn, Anchor = spawn, Rotation = WorldPortCatalog.NormalizeOrIdentity(rotation),
+                    // Native SpawnGood raises cargo along world Y, even at tilted markets.
+                    // Keep the historical admission anchor and sale volume independent.
+                    Spawn = warehouse + Vector3.up, Anchor = anchor, Rotation = WorldPortCatalog.NormalizeOrIdentity(rotation),
                     Warehouse = warehouse, TriggerCenter = center, TriggerHalfSize = size * 0.5f,
                     PriceCap = 100f, Positive = 0.38f, Negative = 1.68f
                 };

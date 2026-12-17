@@ -15,7 +15,7 @@ Choose a new output file in an existing folder outside the game install. The exp
 
 ## Content and limits
 
-- All 32 market IDs tie to the vanilla port registry. Position, actual spawn, rotation and the warehouse trigger come from the installed scene and the transform chain. Their X/Z positions agreed with this repository's independently surveyed port data to within 0.06 m.
+- All 32 market IDs tie to the vanilla port registry. The recorded position, spawn, rotation and warehouse trigger come from the installed scene and its transform chain. Their X/Z positions agreed with this repository's independently surveyed port data to within 0.06 m.
 - The 62 payable goods use native Good IDs and verified SaveablePrefab indices. The missing good slot 45 and the zero-price good 51 are excluded from this payable lane. Buyability incorporates the port restrictions; the server must still apply the current supply threshold. Serialized thresholds can be negative.
 - Supply coefficients, local currency defaults, formulas' constants, and prefab health/amount are initial inputs, **not** a snapshot of a live world's prices, wallets, or stock. No market should reseed over an existing committed state after restart.
 - For a vanilla purchase, quote the current supply and then decrease supply by one. For a sale, quote at current supply plus one before increasing supply. Both apply the local currency rate even with no exchange fee.
@@ -26,8 +26,11 @@ Choose a new output file in an existing folder outside the game install. The exp
 The exact Steam build **27456040** can be inspected with the same extractor. It verifies all
 15 input hashes and writes a non-deployable audit document. Do not copy this output to a world.
 The optional comparison checks the warehouse constants already shipped for 1.0.2: port and good
-IDs, prefab indexes, currencies, static pricing and limits, and warehouse/trigger positions and
-dimensions at game float precision. The audit also checks the serialized 1% exchange fee.
+IDs, prefab indexes, currencies, static pricing and limits, and the merchant anchor and sale
+trigger at game float precision. The audit also checks the serialized 1% exchange fee. Its
+pickup coordinates use `market.position + Vector3.up`, as vanilla does, including tilted
+warehouses. Live checkout uses that placement for new cargo only. Format 1 export, the
+existing catalog pin, merchant anchors, and saved cargo coordinates are unchanged.
 It does not certify live supply or FX rates, the shelf or mission scenes, Economy Overhaul,
 or a saved world's configured catalog.
 
