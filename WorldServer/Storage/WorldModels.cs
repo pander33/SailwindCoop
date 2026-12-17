@@ -210,6 +210,10 @@ namespace SailwindCoop.WorldServer
         public long LastTickUtcMs;
         public string TombstoneReason = "";
 
+        // The native socket kind is encoded only by the required WST8
+        // fixture section, never inferred from generic Attachment flags.
+        internal NativeSocketKind NativeSocket;
+
         // Runtime-only high-water mark for loose ItemState samples, not a save
         // or bootstrap timestamp. Every new leader lease starts independently.
         internal LoosePoseClock LastLoosePose;

@@ -122,6 +122,7 @@ internal static partial class Program
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
         Test("Item structural ancestry follows the exact container root and rejects broken edges", TestStructuralItemAncestry);
+        Test("Native socket plans use exact custody, occupancy and versioned checkpoint facts", TestNativeLampSocketPlans);
         Test("Dedicated peer manifests cannot resurrect retired items; admin moves publish only after WAL", () => TestItemRetirementAndAdminMove(tempRoot));
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));
