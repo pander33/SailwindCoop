@@ -100,6 +100,9 @@ internal static partial class Program
             ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = cfg.WorldId,
             PlayerName = "Scoped test skipper", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
             CoreFeatures = features,
+            GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : "",
+            NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
+            NativeRescueSceneDigest = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameSceneDigest : "",
             AuthSignature = IdentityCrypto.Sign(identity.PrivateKey,
                 IdentityCrypto.BuildHelloSignaturePayload(Protocol.Version, cfg.WorldId, identity.PublicKey, challenge.ChallengeOrAck)),
             CachedTemplateSha256 = host.Checkpoints.TemplateSha256
@@ -107,7 +110,7 @@ internal static partial class Program
     }
 
     private static ScopedJoinKey ScopedBegin(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
-        uint sid, Vector3 pos, VesselRecord ship = null)
+        uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false)
     {
         var id = IdentityCrypto.GenerateIdentity();
         var p = host.Database.GetOrCreatePlayer(id.PlayerId, "Scoped test skipper", "npc:auto|scoped");
@@ -116,7 +119,8 @@ internal static partial class Program
         p.SupportVesselId = ship?.VesselId ?? Guid.Empty;
         p.SupportBoatIndex = ship?.BoatIndex ?? (ushort)0;
         p.HasCompletedInitialSpawn = true;
-        ScopedHello(host, cfg, wire, sid, id, ScopedTestFeatures, requiresScope: true);
+        var features = nativeRescue ? ScopedTestFeatures | HelloExtClientFeatures.NativeRescueV2 : ScopedTestFeatures;
+        ScopedHello(host, cfg, wire, sid, id, features, requiresScope: true);
         ScopedSend(host, sid, new TemplateRequestMsg
         {
             TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1,
