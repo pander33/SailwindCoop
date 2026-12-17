@@ -141,6 +141,9 @@ namespace SailwindCoop.Sync {
   public static bool HasConsumableTemplate(int prefab)=>prefab==ModConsumable.FirstBox||prefab==310;
   public bool IsClientSession;
   public readonly List<int> Sold=new List<int>();
+  public readonly List<ShipItem> GameplayNativeRemovals=new List<ShipItem>();
+  internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool hookBound, bool gameplayRemoval)
+  { if (gameplayRemoval && !rangeEviction) GameplayNativeRemovals.Add(item); }
   public void NotifyClientAuthored(ShipItem item){}
   public void NotifySold(ShipItem item,int id,int prefab){Sold.Add(id);}
  }
@@ -186,7 +189,7 @@ namespace SailwindCoop.Sync {
   internal static IslandMarket ReadSelectedMarket(EconomyUI ui)=>ui?.SelectedMarket;
   internal static bool TryFallbackTrade(EconomyUI ui)=>AllowFallbackTrade(ui);
  }
- internal static class InteractionContext { internal static bool Suppressed; }
+ internal static class InteractionContext { internal static bool Suppressed; internal static bool HasInput=>false; }
  internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
  internal sealed class CoopBehaviour {
   internal static CoopBehaviour Instance;
@@ -836,14 +839,17 @@ public static class CompatChecks {
  var tradeSync=ItemSync.Instance;
  tradeSync.IsClientSession=true;
  tradeSync.Sold.Clear();
+ tradeSync.GameplayNativeRemovals.Clear();
  var rejectedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=125,prefabIndex=12}};
  var selectedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=126,prefabIndex=12},ThrowAfterDestroy=true};
  try{ItemPatches.DestroyWarehouseFixture(selectedGoods);}catch(InvalidOperationException){}
- Check(!rejectedGoods.Destroyed && selectedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}),
+ Check(!rejectedGoods.Destroyed && selectedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}) &&
+    tradeSync.GameplayNativeRemovals.SequenceEqual(new[]{selectedGoods}),
     "vanilla sale publishes only the native-selected crate even if a later call throws");
  var skippedGoods=new ShipItem{Save=new SaveablePrefab{instanceId=127,prefabIndex=12},SkipDestroy=true};
  ItemPatches.DestroyWarehouseFixture(skippedGoods);
- Check(!skippedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}),
+ Check(!skippedGoods.Destroyed && tradeSync.Sold.SequenceEqual(new[]{126}) &&
+    tradeSync.GameplayNativeRemovals.SequenceEqual(new[]{selectedGoods}),
     "vanilla sale never publishes a skipped native destruction");
  EconomyOverhaulCompat.Present=true;
  var modGoods=new ShipItem{Save=new SaveablePrefab{instanceId=129,prefabIndex=12},sold=true};
@@ -1031,11 +1037,21 @@ $guardSource = 'namespace SailwindCoop.Sync { internal static partial class Econ
 $boat = Get-Content (Join-Path $repo 'Sync/Boats/BoatSync.cs') -Raw
 $boatSource = 'namespace SailwindCoop.Sync { public sealed partial class BoatSync {' + (Get-ProductionMethod $boat 'public void OnBoatState(') + (Get-ProductionMethod $boat 'public void ReleaseBoat(') + '}}'
 $items = Get-Content (Join-Path $repo 'Sync/Items/ItemPatches.cs') -Raw
-$warehouseStart = $items.IndexOf('        private static bool UsesModWarehouseHooks')
-$warehouseEnd = $items.IndexOf('        private sealed class MarketSpawnState', $warehouseStart)
-$warehouse = $items.Substring($warehouseStart, $warehouseEnd - $warehouseStart)
+# Keep this harness on the actual warehouse code without compiling unrelated
+# Harmony/Unity IL hooks. RuntimeSmoke validates the native eviction binding.
+$warehouseDeclarations = @($items -split "\r?\n" | Where-Object {
+    $_ -match '^\s*(private static bool UsesModWarehouseHooks\s*=>|\[ThreadStatic\] private static WarehouseSale _warehouseSale;\s*$)'
+})
+if ($warehouseDeclarations.Count -ne 2) { throw 'Missing production warehouse declarations' }
+$warehouse = foreach ($signature in @('private sealed class WarehouseSale', 'private static void DestroyWarehouseSale(',
+        'private static void PostWarehouseDestroy(')) {
+    Get-ProductionMethod $items $signature
+}
 $itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPatches {' +
-    (Get-ProductionMethod $items 'private static bool PreUnseal(') + $warehouse + @'
+    (Get-ProductionMethod $items 'private static bool PreUnseal(') + ($warehouseDeclarations -join "`n") +
+    ($warehouse -join "`n") + @'
+    private static bool _nativeItemRangeEvictionBound;
+    [ThreadStatic] private static ShipItem _nativeRangeEvictionItem;
     public static void DestroyWarehouseFixture(ShipItem item)=>DestroyWarehouseSale(item);
     public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran);
     }}
