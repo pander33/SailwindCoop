@@ -141,9 +141,11 @@ namespace SailwindCoop.WorldServer
 
         internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig,
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
-            IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false)
+            IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
+            bool qualifyNativeLampLayoutForTests = false)
         {
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
+            _qualifiedNativeLampRuntime = qualifyNativeLampLayoutForTests && !offlineMaintenanceMode;
             Checkpoints = prelockedCheckpoints;
             _offlineMaintenanceMode = offlineMaintenanceMode;
             _qualifyNativeRescueForTests = qualifyStagedRescueLayoutForTests && !offlineMaintenanceMode;
@@ -202,7 +204,8 @@ namespace SailwindCoop.WorldServer
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
                     Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
-                    if (loadedDb.RequiresNativeLampSockets && !offlineMaintenanceMode)
+                    if (loadedDb.RequiresNativeLampSockets && !offlineMaintenanceMode &&
+                        (!_qualifiedNativeLampRuntime || !RequiresScopedAuthorityV1))
                         throw new InvalidDataException("This server can inspect native lamp socket worlds, but cannot host them yet.");
                     if (!allowRescueLayout && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0)
                         throw new InvalidDataException(StagedRescueLayoutRefusal);
@@ -298,7 +301,11 @@ namespace SailwindCoop.WorldServer
                     SaveConfigSafe();
 
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)
-                { OwnershipPolicy = Config.ItemOwnershipPolicy };
+                {
+                    OwnershipPolicy = Config.ItemOwnershipPolicy,
+                    NativeSocketEndpointInFlight = BlocksPendingNativeLampEndpoint,
+                    NativeSocketVesselInFlight = BlocksPendingNativeLampVessel,
+                };
                 Dice = new ServerDiceEngine(Economy, deferRollAdvance: true);
                 PluginHost = new ServerPluginHost(EmitLog);
                 Economy.PluginHooks = PluginHost;
@@ -433,6 +440,7 @@ namespace SailwindCoop.WorldServer
             PollNetwork();
             if (RequiresStorageRecovery) return;
             FlushScheduledDisconnects(logicNowMs);
+            ExpireNativeLampTickets(logicNowMs);
             Scheduler?.Pump(logicNowMs);
             if (RequiresStorageRecovery) return;
 

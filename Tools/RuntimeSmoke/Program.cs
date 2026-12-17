@@ -128,6 +128,7 @@ internal static partial class Program
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();
+        RunNativeWallWitnessTests(ResolveGameRootDir(FindRepoRoot()));
         Test("Dedicated cold and in-place joins reconcile only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);

@@ -262,6 +262,14 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            if (Database.NativeLampSocketOwnership.HasVessel(vr.VesselId) || BlocksPendingNativeLampVessel(vr.VesselId))
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new VesselLifecycleStateMsg { Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                        RequestId = req.ClientRequestId, Succeeded = false, BoatIndex = req.BoatIndex,
+                        ErrorReason = "Detach committed native fittings before teleporting this hull." });
+                return;
+            }
             bool crewMatch = vr.OwnerCrewId != Guid.Empty
                 ? vr.OwnerCrewId == pr.CrewId && (Config.IsSingleCrewMode || vr.AllowsControls(pr.PlayerId))
                 : Config.IsSingleCrewMode;

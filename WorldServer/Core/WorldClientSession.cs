@@ -43,6 +43,13 @@ namespace SailwindCoop.WorldServer
         internal uint ScopedCoveredRevision;
         internal ScopedJoinFence? ScopedFence;
         internal bool ScopedGrantSent, ScopedResnapshotSent;
+        internal bool SupportsNativeLampSocket, NativeLampModeConfirmed, NativeLampBaselineApplied;
+        internal uint NativeLampSnapshotBubble, NativeLampSnapshotEpoch;
+        internal ulong NativeLampSnapshotCut;
+        internal Guid NativeLampPoseVessel;
+        internal uint NativeLampPoseGeneration, NativeLampPoseBubble, NativeLampPoseEpoch;
+        internal long NativeLampPoseAt, NativeLampPoseTick = long.MinValue;
+        internal Vector3 NativeLampPose;
         internal int ScopedQueueBytes;
         internal long ScopedLeaseBackoffUntilMs;
         public uint LastWalletDeltaSeq;

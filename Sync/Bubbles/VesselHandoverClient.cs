@@ -274,6 +274,8 @@ namespace SailwindCoop.Sync
                     current.VesselId != offer.Vessel || current.Generation != offer.Generation ||
                     !ApplyTakeover(item.Snapshot, boat, staged: true) || BoatSync.FindBody(boat) != body || !body.isKinematic)
                     return;
+                var native = SailwindCoop.Runtime.CoopBehaviour.Instance?.Dedicated;
+                if (native != null && !native.NativeLampBoatReadyForGrant(boatIndex)) return;
                 item.StagedScopedBody = body;
                 item.CommitSent = true;
                 item.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer), DeliveryMethod.ReliableOrdered);

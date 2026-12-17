@@ -79,6 +79,8 @@ internal static partial class Program
             Assert(tx.ReplayAll(pending) == 1 && tx.ReplayAll(pending) == 0 &&
                    recovered.LastOperationId == operation && recovered.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp &&
                    recovered.Items[lamp.ItemId].ParentItemId == hook.ItemId &&
+                   recovered.IsNativeLampSocketEndpoint(lamp.ItemId) && recovered.IsNativeLampSocketEndpoint(hook.ItemId) &&
+                   !recovered.IsNativeLampSocketEndpoint(hook.ItemId + 900) &&
                    recovered.Items[lamp.ItemId].ItemRevision == lamp.ItemRevision + 1,
                 "same typed projector keeps exact item across crash replay, once");
             var sockets = new NativeLampSocketWal(tx);
@@ -125,7 +127,8 @@ internal static partial class Program
             System.IO.Compression.ZipFile.ExtractToDirectory(Directory.GetFiles(Path.Combine(world, "backups"), "*.zip").Single(), officialArchive);
         }
         Assert(CheckpointWriter.TryLoadLatestValidReadOnly(officialArchive, out var archived, out _, out _) &&
-               archived.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp,
+               archived.Items[lamp.ItemId].NativeSocket == NativeSocketKind.VanillaLamp &&
+               archived.IsNativeLampSocketEndpoint(hook.ItemId),
             "official archive preserves the typed socket snapshot and sticky feature marker");
         using (var host = new WorldServerHost(ordinary, new NullTransport(),
             new ServerConfig { WorldId = "d5-durable-ordinary", DurableCommandWorld = true, UseRealStarterWorld = false }))

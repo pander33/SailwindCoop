@@ -204,7 +204,8 @@ namespace SailwindCoop.Sync
 
         public void OnSpawnObject(SpawnObjectMsg msg, LiteNetLib.NetPeer fromPeer)
         {
-            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return;
+            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
+                BlocksNativeLampLegacyItem(msg.CrateId)) return;
             if (ItemDedicatedBridge.IsDedicatedServerRestorePush(_net, msg, fromPeer))
             {
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))
@@ -326,7 +327,7 @@ namespace SailwindCoop.Sync
             bool isDirectDedicatedDespawn = SessionGateway.IsDedicatedPlaying &&
                 SessionGateway.IsServerPushInDedicated(_net, fromPeer) && msg.InstanceId > 0;
             if (!SessionGateway.IsBubbleMember(_net) && !isDirectDedicatedDespawn) return;
-            if (msg.Kind != (byte)NetObjKind.Item) return;
+            if (msg.Kind != (byte)NetObjKind.Item || BlocksNativeLampLegacyItem(msg.InstanceId)) return;
             if (msg.InstanceId > 0)
             {
                 _restoringItems.Remove(msg.InstanceId);

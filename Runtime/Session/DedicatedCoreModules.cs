@@ -116,7 +116,10 @@ namespace SailwindCoop.Runtime
         }
 
         public override void OnFrameTick(float dt)
-            => _session.Handovers.Tick(dt, _session.CurrentStreamTick);
+        {
+            _session.PumpNativeLampProjection();
+            _session.Handovers.Tick(dt, _session.CurrentStreamTick);
+        }
 
         public override void OnTeardown()
             => _session.Handovers.Clear();

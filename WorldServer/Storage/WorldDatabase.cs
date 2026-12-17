@@ -29,7 +29,12 @@ namespace SailwindCoop.WorldServer
             IsDurableCommandWorld && Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] marker)
                 ? DurableWorldLayout.Decode(marker) : DurableWorldFeatures.None;
 
+        internal bool RequiresNativeWalls => (RequiredDurableFeatures & DurableWorldFeatures.NativeWallsV1) != 0;
         internal bool RequiresNativeLampSockets => (RequiredDurableFeatures & DurableWorldFeatures.NativeLampSocketsV1) != 0;
+        internal readonly NativeLampSocketOwnership NativeLampSocketOwnership = new NativeLampSocketOwnership();
+        internal bool IsNativeLampSocketEndpoint(uint item) =>
+            NativeLampSocketOwnership.Any && (NativeLampSocketOwnership.HasMountedChild(item) ||
+            Items.TryGetValue(item, out var child) && (child?.NativeSocket == NativeSocketKind.VanillaLamp || child?.NativeWall != null));
 
         internal void InitializeDurableCommandWorld(DurableWorldFeatures features)
         {
@@ -706,6 +711,7 @@ namespace SailwindCoop.WorldServer
                 copy.VesselByBoatIndex[v.BoatIndex] = kv.Key;
             }
             foreach (var kv in Items) copy.Items[kv.Key] = kv.Value.Clone();
+            if (RequiresNativeLampSockets) copy.NativeLampSocketOwnership.Restore(copy.Items.Values);
             foreach (var kv in Players) copy.Players[kv.Key] = kv.Value.Clone();
             foreach (var kv in Crews) copy.Crews[kv.Key] = kv.Value.Clone();
             foreach (var kv in Markets) copy.Markets[kv.Key] = kv.Value.Clone();
@@ -967,6 +973,7 @@ namespace SailwindCoop.WorldServer
                     bw.Write(vessel.LastManualRestoreUtcMs);
                 }
                 bw.Write(WorldEpoch);
+                if (RequiresNativeWalls) NativeWallSnapshot.Write(bw, this);
                 if (RequiresNativeLampSockets) NativeLampSocketSnapshot.Write(bw, this);
                 return ms.ToArray();
             }
@@ -1050,7 +1057,10 @@ namespace SailwindCoop.WorldServer
                 }
                 WorldEpoch = formatVersion >= 7 ? br.ReadUInt64() : 1UL;
                 if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
+                if (RequiresNativeWalls) NativeWallSnapshot.Read(br, this);
                 if (RequiresNativeLampSockets) NativeLampSocketSnapshot.Read(br, this);
+                if (RequiresNativeWalls) NativeWallSnapshot.ValidateChildren(this);
+                NativeLampSocketOwnership.Restore(RequiresNativeLampSockets ? Items.Values : (IEnumerable<ItemRecord>)Array.Empty<ItemRecord>());
                 if (formatVersion >= 6 && ms.Position != ms.Length)
                     throw new InvalidDataException("Unexpected trailing bytes after the world-state trailer.");
                 RestoreSpawnSidecar();

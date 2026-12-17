@@ -22,6 +22,7 @@ namespace SailwindCoop.Runtime
 
         private void ResetScopedJoin()
         {
+            ResetNativeLampMode();
             SupportsScopedAuthorityV1 = false;
             _scopedJoin = default;
             _scopedFence = null;
@@ -38,8 +39,14 @@ namespace SailwindCoop.Runtime
             if (!SupportsScopedAuthorityV1 || (_joinCommitted && _scopedLiveReceived) ||
                 ScopedAuthorityWire.AllowedBeforeLive(msg.Type))
                 return true;
-            return msg is BubbleControlEnvelopeMsg env && env.SubType == (ushort)ScopedAuthorityOp.JoinApplied &&
-                State == DedicatedClientState.WaitingLiveGrant;
+            if (!(msg is BubbleControlEnvelopeMsg env)) return false;
+            if (UsesNativeLampSockets &&
+                (State == DedicatedClientState.LoadingBootstrap && NativeLampSocketWire.TryMode(env, fromServer: false, out var mode, walls: _nativeWallMode) &&
+                    _scopedJoin.Equals(mode) ||
+                 NativeLampSocketWire.TryBaselineApplied(env, _scopedJoin, out uint bubble, out uint epoch, out _) &&
+                    _projectingScopedJoin && bubble == _authority.ActiveBubbleId && epoch == _authority.ActiveBubbleEpoch))
+                return true;
+            return env.SubType == (ushort)ScopedAuthorityOp.JoinApplied && State == DedicatedClientState.WaitingLiveGrant;
         }
 
         private bool TrySendScopedPose(INetMessage msg, DeliveryMethod method)
@@ -78,6 +85,15 @@ namespace SailwindCoop.Runtime
         private bool HandleScopedPacket(MsgType type, INetMessage msg, NetPeer peer, byte channel,
             DeliveryMethod method, int packetBytes)
         {
+            if (msg is BubbleControlEnvelopeMsg lamp && NativeLampSocketWire.IsEnvelope(lamp))
+            {
+                if (!IsServerPeer(peer) || method != DeliveryMethod.ReliableOrdered) return true;
+                if (TryNativeLampMode(lamp, channel)) return true;
+                if (!UsesNativeLampSockets || channel != PeerExt.InteractiveChannel) return true;
+                if (_joinCommitted) { HandleNativeLampDelivery(lamp); return true; }
+                // During bootstrap, buffer canonical deliveries with their
+                // exact interactive cut and replay only after scene apply.
+            }
             if (msg is BubbleControlEnvelopeMsg env && ScopedAuthorityWire.IsScoped(env.SubType))
             {
                 if (SupportsScopedAuthorityV1 && IsServerPeer(peer) && method == DeliveryMethod.ReliableOrdered)
@@ -197,7 +213,8 @@ namespace SailwindCoop.Runtime
                 PrimeScopedProjection();
                 if (!ReplayScoped(ticket, _scopedBefore)) return;
                 if (_authority.ActiveBubbleId != fence.Bubble || _authority.ActiveBubbleEpoch != fence.Epoch ||
-                    _authority.IsBubbleLeader)
+                    _authority.IsBubbleLeader || UsesNativeLampSockets &&
+                    (!_nativeLampProjection.IsReady || UsesNativeWalls && !_nativeFittings.IsReady || _nativeLampBubble != fence.Bubble || _nativeLampEpoch != fence.Epoch))
                 {
                     RequireFreshScopedBootstrap("scoped-baseline-route", "The world moved during scene load. Rejoin for a fresh snapshot.");
                     return;
@@ -232,6 +249,15 @@ namespace SailwindCoop.Runtime
             {
                 if (!IsCurrentJoin(ticket)) return false;
                 var entry = queue[i];
+                if (entry.Message is BubbleControlEnvelopeMsg lamp && NativeLampSocketWire.IsEnvelope(lamp))
+                {
+                    if (!HandleNativeLampDelivery(lamp))
+                    {
+                        RequireFreshScopedBootstrap("native-lamp-baseline-invalid", "Native fittings could not be loaded. Rejoin for a fresh view.");
+                        return false;
+                    }
+                    continue;
+                }
                 HandleMessage(entry.Type, entry.Message, entry.Peer);
             }
             queue.Clear();

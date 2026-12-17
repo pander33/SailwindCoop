@@ -63,6 +63,7 @@ namespace SailwindCoop.WorldServer
         VanillaExchange = 29,
         DurableRescueV1 = 30,
         NativeLampSocketV1 = 31,
+        NativeWallV1 = 32,
     }
 
     public sealed class VesselRecord
@@ -214,6 +215,10 @@ namespace SailwindCoop.WorldServer
         // The native socket kind is encoded only by the required WST8
         // fixture section, never inferred from generic Attachment flags.
         internal NativeSocketKind NativeSocket;
+        internal NativeWallMountMark? NativeWall;
+        // A legacy ID-only despawn cannot prove it happened after a typed hand
+        // transition. The release guard is session-local; reconnect reads WAL.
+        internal uint NativeSocketReleaseRevision;
 
         // Runtime-only high-water mark for loose ItemState samples, not a save
         // or bootstrap timestamp. Every new leader lease starts independently.

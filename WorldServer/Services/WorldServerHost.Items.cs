@@ -386,6 +386,7 @@ namespace SailwindCoop.WorldServer
         private bool CanPlaceInCrate(ActiveBubble bubble, int instanceId, int crateId)
         {
             if (crateId <= 0) return true;
+            if (BlocksNativeLampPlacement((uint)crateId)) return false;
             if (!Database.Items.TryGetValue((uint)crateId, out var parent) || !IsItemInBubbleScope(parent, bubble))
                 return false;
             // Keep the entire chain within the eight records understood by bootstrap.
@@ -430,6 +431,7 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
                 return true;
+            if (BlocksNativeLampPlacement((uint)sp.InstanceId)) return false;
             if (IsDeckAuthorityPending(sp.Frame == CoordFrame.Boat ? sp.BoatIndex : (ushort)0,
                 (uint)sp.InstanceId, (uint)Math.Max(0, sp.CrateId)) ||
                 !CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
@@ -443,6 +445,10 @@ namespace SailwindCoop.WorldServer
                  Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (existing?.NativeSocketReleaseRevision > 0 && sp.Revision <= existing.NativeSocketReleaseRevision &&
+                (sp.CrateId != 0 || sp.CargoPort >= 0 || sp.InventorySlot >= 0 || sp.Attached ||
+                 sp.HolderNetId == 0 || !_sessionsByNetId.TryGetValue(sp.HolderNetId, out var releasedHolder) ||
+                 releasedHolder.PlayerId != existing.HolderPlayerId)) return false;
             bool freight = sp.FreightId != Guid.Empty;
             if (freight && (operatorDebugOnly || !leaderSess.SupportsBoundMissionCargo || existing != null ||
                 sp.IsSnapshot || sp.IsBaselineItem || sp.StarterItem || sp.AuthorRequester != 0 || sp.CrateId != 0 ||
@@ -716,7 +722,7 @@ namespace SailwindCoop.WorldServer
             if (dso.Kind != (byte)NetObjKind.Item || dso.InstanceId <= 0)
                 return true;
             uint iid = unchecked((uint)dso.InstanceId);
-            if (IsDeckAuthorityPending(itemId: iid)) return false;
+            if (BlocksNativeLampPlacement(iid) || IsDeckAuthorityPending(itemId: iid)) return false;
             if (_cargoTradeCatalog?.Credit != null && Economy.IsCargoCreditCollateral(iid)) return false;
             if (IsManagedCarrierItem(dso.InstanceId)) return false;
             if (Database.Items.TryGetValue(iid, out ItemRecord rec) && rec != null)
@@ -724,8 +730,8 @@ namespace SailwindCoop.WorldServer
                 if (!IsItemInBubbleScope(rec, stateBubble) || Economy.IsBoundFreightItem(rec) ||
                     rec.TombstoneReason == "MissionAbandon")
                     return false;
-                if (rec.Placement == ItemPlacementKind.PlayerBelt)
-                    return false; // Belt identity belongs to the durable holder, not the current leader's scene.
+                if (rec.Placement == ItemPlacementKind.PlayerBelt || rec.NativeSocketReleaseRevision != 0)
+                    return false; // Private custody and typed-departure IDs cannot be retired by an unstamped scene event.
                 // A stale local destruction must not retire an unspent product or
                 // overwrite the authoritative consume tombstone. Empty boxes may go.
                 if ((rec.Amount > 0 || rec.Placement == ItemPlacementKind.Tombstone) &&
@@ -761,7 +767,7 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             uint iid = unchecked((uint)st.InstanceId);
-            if (!CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
+            if (BlocksNativeLampPlacement(iid) || !CanPlaceInCrate(stateBubble, st.InstanceId, st.CrateId)) return false;
             Database.Items.TryGetValue(iid, out ItemRecord rec);
             if (BlocksLegacyManagedCarrier(rec, st.CargoPort)) return false;
             if (EoCargoCondition.Tagged(st.Extras) &&
@@ -775,6 +781,10 @@ namespace SailwindCoop.WorldServer
             if (rec.Placement == ItemPlacementKind.Tombstone || Math.Max(1u, st.Revision) < rec.ItemRevision)
                 return false;
             if (!IsItemInBubbleScope(rec, stateBubble))
+                return false;
+            if (rec.NativeSocketReleaseRevision != 0 && st.Revision <= rec.NativeSocketReleaseRevision &&
+                (st.CrateId != 0 || st.CargoPort >= 0 || st.InventorySlot >= 0 || st.Attached ||
+                 holderSess == null || holderSess.PlayerId != rec.HolderPlayerId))
                 return false;
             if (!st.Sold)
                 return true;

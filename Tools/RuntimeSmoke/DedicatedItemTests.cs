@@ -348,6 +348,36 @@ internal static class DedicatedItemTests
                       i.Operand is MethodReference call && call.Name == "Send"),
                 "an explicit HHM bond bypasses native-joint rejection and keeps its own publication path");
         });
+        test("Native lamp lab uses read-only witness and only projects an authoritative receipt", () =>
+        {
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var patches = plugin.MainModule.GetType("SailwindCoop.Sync.ItemPatches");
+            var session = plugin.MainModule.GetType("SailwindCoop.Runtime.DedicatedClientSession");
+            int CallAt(TypeDefinition t, string method, string target) =>
+                t.Methods.Single(m => m.Name == method).Body.Instructions.ToList()
+                    .FindIndex(i => i.Operand is MethodReference call && call.Name == target);
+            Check(CallAt(items, "WitnessNativeLampSocket", "HasVerifiedNativeLampHook") >= 0 &&
+                  CallAt(items, "WitnessNativeLampSocket", "TryReplayVanillaLampSocket") < 0 &&
+                  CallAt(items, "WitnessNativeLampSocket", "DropItem") < 0 &&
+                  CallAt(items, "WitnessNativeLampSocket", "OnDrop") < 0,
+                "holder evidence must not attach an item or clear the hand before WAL confirmation");
+            Check(CallAt(items, "NativeLampChildReady", "GetTrackedRevision") >= 0 &&
+                  CallAt(items, "ProjectNativeLampSocket", "NativeLampChildReady") >= 0 &&
+                  CallAt(items, "ProjectNativeLampSocket", "NativeLampChildReady") < CallAt(items, "ProjectNativeLampSocket", "TryReplayVanillaLampSocket") &&
+                  CallAt(items, "ProjectNativeLampSocket", "TryReplayVanillaLampSocket") >= 0 &&
+                  CallAt(items, "ProjectNativeLampSocket", "TryReplayVanillaLampSocket") < CallAt(items, "ProjectNativeLampSocket", "OnDrop") &&
+                  CallAt(items, "ProjectNativeLampSocket", "OnDrop") < CallAt(items, "ProjectNativeLampSocket", "DropItem") &&
+                  CallAt(items, "ProjectNativeLampSocket", "DisconnectJoint") >= 0 &&
+                  CallAt(items, "ProjectNativeLampSocket", "NoteNativeLampProjected") > CallAt(items, "ProjectNativeLampSocket", "DropItem"),
+                "projection makes the exact joint, runs native same-hand drop order, and records the verified result");
+            Check(CallAt(patches, "PreLampHookItemClick", "TakeNativeLampLocalClick") >= 0 &&
+                  CallAt(patches, "PrePickup", "TakeNativeLampLocalPickup") >= 0 &&
+                  CallAt(session, "PumpNativeLampProjection", "Tick") >= 0 &&
+                  CallAt(session, "ReplayScoped", "HandleNativeLampDelivery") >= 0 &&
+                  CallAt(items, "ObserveItemLeavingRegistry", "RestageNativeLampLocalEviction") >= 0,
+                "real native inputs, scoped projection cut, readiness retries and local cull must connect without enabling qualification");
+        });
         test("Cold, fast and late crate projections stage at the exact current parent", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
