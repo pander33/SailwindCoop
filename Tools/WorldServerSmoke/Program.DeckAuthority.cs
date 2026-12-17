@@ -208,6 +208,7 @@ internal static partial class Program
             !transport.Sent.Any(s => s.Msg is VesselHandoverCommitMsg),
             "stale accepted pose released the deck without a new canonical offer");
         TestAttachedDeckFailover(host);
+        TestBeltWithdrawalUdp(tempRoot);
     }
 
     private static void TestAttachedDeckFailover(WorldServerHost host)

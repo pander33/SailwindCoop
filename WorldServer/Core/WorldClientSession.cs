@@ -82,6 +82,7 @@ namespace SailwindCoop.WorldServer
         internal bool UnderstandsBoundMissionCargo;
         internal bool HasBetterPortsForMissionPolicy;
         public ushort AboardBoatIndex;
+        internal DeferredBeltWithdrawal BeltWithdrawal;
         public Vector3 PendingTeleportTargetPos;
         public Guid PendingTeleportVesselId;
         public Vector3 PendingTeleportSourcePos;
