@@ -112,6 +112,7 @@ internal static partial class Program
         Test("WAL rejects complete corruption and gaps without truncation", () => TestJournalCorruption(tempRoot));
         Test("Leader choice uses live network and checkpoint measurements", TestLeaderLinkTelemetry);
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
+        Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));

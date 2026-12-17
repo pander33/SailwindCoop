@@ -1012,7 +1012,10 @@ namespace SailwindCoop.WorldServer
                         int originStepsZ = 0;
                         BubbleWaveState srcWaveState = null;
 
-                        if (srcBubbleId != 0u &&
+                        // Every nearby group can preload boats, but only the
+                        // selected source can change this receiver's wave target.
+                        // A nonempty manifest with no target is not a wave clear.
+                        if (srcBubbleId != 0u && srcBubbleId == currentWaveSrcBubbleId &&
                             Clusterer.CurrentBubbles.TryGetValue(srcBubbleId, out ActiveBubble srcBubble))
                         {
                             targetLeaderNetId = srcBubble.LeaderNetId;
