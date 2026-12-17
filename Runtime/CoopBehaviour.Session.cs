@@ -1897,7 +1897,10 @@ namespace SailwindCoop.Runtime
                 if (GameState.currentlyLoading)
                     session.NotifyWorldSceneStarted(ticket);
                 else if (!requested)
+                {
                     requested = TryStartDedicatedScene(slot);
+                    if (GameState.currentlyLoading) session.NotifyWorldSceneStarted(ticket);
+                }
                 yield return null;
             }
         }

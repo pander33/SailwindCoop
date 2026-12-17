@@ -87,9 +87,9 @@ internal static partial class Program
 
         long successful = join.Begin();
         Assert(join.TryRequestScene() && join.SceneLoaded(successful), "in-place path reports the same scene boundary");
-        Assert(join.TryApplyCatchUp(successful, required, new HashSet<uint>(required)) &&
+        Assert(join.TryApplyCatchUp(successful, required, new HashSet<uint>(required)) && join.IsApplyingCatchUp &&
             !join.TryApplyCatchUp(successful, required, new HashSet<uint>(required)), "barriers must apply exactly once");
-        Assert(join.End(successful, DedicatedJoinOutcome.Ready, "").HasValue &&
+        Assert(join.End(successful, DedicatedJoinOutcome.Ready, "").HasValue && !join.IsApplyingCatchUp &&
             !join.End(successful, DedicatedJoinOutcome.Failed, "duplicate").HasValue,
             "only the completed catch-up may report success");
         retry.Arm(target, 2, 1, clock);
@@ -139,6 +139,10 @@ internal static partial class Program
                 Calls(end, "End") && Calls(end, "ReportJoinResult") &&
                 Calls(Entry(session, "Stop"), "End") && Calls(Entry(session, "Stop"), "ReportJoinResult"),
                 "timeouts, disconnections and cancellation must use the same terminal gate");
+            var applying = Entry(session, "IsApplyingJoinCatchUp");
+            Assert(Calls(Entry(coop, "OnGameMessage"), "IsApplyingJoinCatchUp") &&
+                Calls(applying, "get_IsApplyingCatchUp") && Calls(applying, "IsServerPeer"),
+                "only the current Dedicated peer's validated catch-up projection bypasses the warm join gate");
             var onResult = Entry(coop, "HandleDedicatedJoinFinished");
             var complete = Entry(coop, "CompleteDedicatedJoin");
             var disconnected = Entry(coop, "HandleDedicatedDisconnected");

@@ -55,7 +55,9 @@ namespace SailwindCoop.Runtime
             if (wasInPlace)
                 OnInPlaceReconnectCompleted?.Invoke(this);
             Plugin.Logger?.LogInfo("[Dedicated] Scene and catch-up applied; CatchUpAck sent (NetId=" + AssignedNetId + ")");
-            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, Bootstrap.LastBootstrap);
+            // The projector seeded these already, before replaying removals and
+            // replacements. Reapplying the old baseline would resurrect them.
+            SailwindCoop.ModApi.ModApiRuntime.OnDedicatedCatchUpComplete(WorldId, AssignedNetId, PlayerId, bootstrap: null);
             Modules.NotifyWorldLoaded();
         }
 

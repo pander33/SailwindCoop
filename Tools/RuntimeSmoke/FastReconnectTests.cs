@@ -605,7 +605,10 @@ internal static class FastReconnectTests
             var refitPatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardRefitPatches");
             var farBoats = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.FarBoatRenderer");
 
-            Assert(Calls(Method(dedicated, "TryCompleteCatchUp"), "FlushDeferredDedicatedBeltConsumes") &&
+            var tryCompleteCatchUp = Method(dedicated, "TryCompleteCatchUp");
+            var applyCatchUp = Method(dedicated, "ApplyCatchUpProjection");
+            Assert(Calls(tryCompleteCatchUp, "ApplyCatchUpProjection") &&
+                Calls(applyCatchUp, "FlushDeferredDedicatedBeltConsumes") &&
                 Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "SpawnClientItem") &&
                 Calls(Method(itemSync, "ReconcileDedicatedBootstrapItemsInPlace"), "BindClientSpawn") &&
                 Calls(Method(itemSync, "PrepareInPlaceRejoin"), "SendReadyPing"),
@@ -660,7 +663,7 @@ internal static class FastReconnectTests
                 Calls(Method(itemSync, "OnBubbleAuthorityChanged"), "GetTrackedRevision"),
                 "Cold join and cold wake-up must seed bootstrap item revisions and reconcile cached/live DeckItems");
             var reefControls = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ControlsSync");
-            Assert(Calls(Method(dedicated, "TryCompleteCatchUp"), "ApplyBootstrapSailState") &&
+            Assert(Calls(applyCatchUp, "ApplyBootstrapSailState") &&
                 Calls(Method(cloneMgr, "EnsureVesselFromManifest"), "ApplyManifestReefState") &&
                 Calls(Method(bubbleCtrl, "ApplyBoatSubsystems"), "ApplyReplicatedRopeLength") &&
                 Calls(Method(farBoats, "ApplyCompactSails"), "ApplyReplicatedRopeLength") &&
@@ -683,17 +686,19 @@ internal static class FastReconnectTests
             Assert(Calls(Method(itemSync, "OnDespawnObject"), "get_IsDedicatedPlaying"),
                 "ItemSync.OnDespawnObject must allow direct dedicated despawns on bubble leaders");
 
-            var tryCompleteCatchUp = Method(dedicated, "TryCompleteCatchUp");
             var catchUpInst = tryCompleteCatchUp.Body.Instructions.ToList();
-            int stateSetIdx = catchUpInst.FindIndex(i =>
+            var projectionInst = applyCatchUp.Body.Instructions.ToList();
+            int stateSetIdx = projectionInst.FindIndex(i =>
                 (i.Operand is MethodReference mr && mr.Name == "set_State") ||
                 (i.Operand is FieldReference fr && fr.Name.IndexOf("<State>", StringComparison.Ordinal) >= 0));
-            int modFlushIdx = catchUpInst.FindIndex(i =>
+            int modFlushIdx = projectionInst.FindIndex(i =>
                 i.Operand is FieldReference fr && fr.Name == "_pendingModBaselines");
             int modCompleteIdx = catchUpInst.FindIndex(i =>
                 i.Operand is MethodReference mr && mr.Name == "OnDedicatedCatchUpComplete");
-            Assert(stateSetIdx >= 0 && modFlushIdx > stateSetIdx && modCompleteIdx > modFlushIdx,
-                "TryCompleteCatchUp must enter Playing before flushing _pendingModBaselines and invoking OnDedicatedCatchUpComplete");
+            int projectIdx = catchUpInst.FindIndex(i =>
+                i.Operand is MethodReference mr && mr.Name == "ApplyCatchUpProjection");
+            Assert(stateSetIdx >= 0 && modFlushIdx > stateSetIdx && projectIdx >= 0 && modCompleteIdx > projectIdx,
+                "Catch-up must enter Playing for projection, flush pending baselines, then report Mod API completion");
 
             Assert(Calls(Method(coop, "get_CanSaveActiveClientProfile"), "get_IsDedicatedWorldContext"),
                 "CoopBehaviour.CanSaveActiveClientProfile must check IsDedicatedWorldContext");
@@ -711,8 +716,8 @@ internal static class FastReconnectTests
             var handleMessage = Method(dedicated, "HandleMessage");
             Assert(!Calls(handleMessage, "ReconcileAllMooringsAndAnchorsInPlace") &&
                    !Calls(handleBootstrapEnd, "ReconcileAllMooringsAndAnchorsInPlace") &&
-                   CalledBefore(tryCompleteCatchUp, "set_State", "ReconcileAllMooringsAndAnchorsInPlace"),
-                "ReconcileAllMooringsAndAnchorsInPlace must run in TryCompleteCatchUp after State becomes Playing, never in LoadingBootstrap HandleMessage");
+                   CalledBefore(applyCatchUp, "set_State", "ReconcileAllMooringsAndAnchorsInPlace"),
+                "ReconcileAllMooringsAndAnchorsInPlace must run in catch-up projection after State becomes Playing, never in LoadingBootstrap HandleMessage");
             Assert(Calls(Method(savePatches, "WriteWorld"), "StripDynamicClonesFromSaveContainer") &&
                 Calls(Method(savePatches, "WriteWorld"), "CollectRemotePersonalSaveExclusionIds") &&
                 Calls(Method(savePatches, "PreSaveGame"), "PrepareEmbeddedBubbleWorldForVanillaSave") &&
@@ -730,7 +735,7 @@ internal static class FastReconnectTests
                 "ReconcileDedicatedBootstrapItemsInPlace must keep world-space house item rotations without double-multiplying by houseSo.transform.rotation");
             int getStateIdx = catchUpInst.FindIndex(i =>
                 i.Operand is MethodReference mr && mr.Name == "get_State");
-            Assert(getStateIdx >= 0 && getStateIdx + 1 < stateSetIdx &&
+            Assert(getStateIdx >= 0 && getStateIdx + 1 < projectIdx &&
                    catchUpInst[getStateIdx + 1].OpCode == OpCodes.Ldc_I4_5,
                 "TryCompleteCatchUp must require State == DedicatedClientState.WaitingCatchUp (5) before transitioning to Playing");
         }

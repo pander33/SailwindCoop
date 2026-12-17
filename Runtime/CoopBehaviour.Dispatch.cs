@@ -69,7 +69,10 @@ namespace SailwindCoop.Runtime
                         return;
                 }
             }
-            if (ClientAwaitingWorldSync)
+            // A warm rejoin is still provisional here. Allow only the current
+            // Dedicated peer's accepted catch-up replay through; a late packet
+            // from the old attempt or classic transport must stay gated.
+            if (ClientAwaitingWorldSync && Dedicated?.IsApplyingJoinCatchUp(fromPeer) != true)
             {
                 switch (type)
                 {

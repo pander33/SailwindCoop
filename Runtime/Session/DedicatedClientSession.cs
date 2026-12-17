@@ -56,6 +56,8 @@ namespace SailwindCoop.Runtime
         internal long JoinTicket => _joinAttempt.Ticket;
         internal bool IsCurrentJoin(long ticket) => _joinAttempt.IsCurrent(ticket);
         internal void NotifyWorldSceneStarted(long ticket) => _joinAttempt.SceneStarted(ticket);
+        internal bool IsApplyingJoinCatchUp(NetPeer peer) =>
+            _joinAttempt.IsApplyingCatchUp && State == DedicatedClientState.Playing && IsServerPeer(peer);
         internal Action<DedicatedJoinResult> OnJoinFinished;
 
         private void ReportJoinResult(DedicatedJoinResult? result)
