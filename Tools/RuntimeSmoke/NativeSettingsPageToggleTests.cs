@@ -94,21 +94,21 @@ internal static partial class Program
             "fallback routes to a visible pause page and cursor without leaving pause or changing time");
     }
 
-    private static void VerifyStartupTextForAccepted103()
+    private static void VerifyStartupTextForTarget103()
     {
         const string fault = "TypeLoadException: source reason\nstack";
         foreach (string game in new[] { "1.0.2", "1.0.3" })
         {
-            string message = StartupText.DescribeRange(StartupText.MinSupportedGame, "1.0.3", game, fault);
+            string message = StartupText.Describe(game, fault);
             Assert(message.Contains("(" + game + ")") && message.Contains("source reason") &&
                 !message.Contains("stack") && !message.Contains("Update"), game + " must keep the actual startup fault");
         }
         foreach (string game in new[] { "1.0.4", "1.1" })
         {
-            string message = StartupText.DescribeRange(StartupText.MinSupportedGame, "1.0.3", game, fault);
+            string message = StartupText.Describe(game, fault);
             Assert(message.Contains("built for Sailwind 1.0.3") && message.Contains(game) &&
                 message.Contains("Update Sailwind Co-op") && !message.Contains("source reason"),
-                game + " must warn about a newer game after the supported bound is eventually raised");
+                game + " must warn when the game is newer than the build target");
         }
     }
 

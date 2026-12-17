@@ -8,8 +8,8 @@ namespace SailwindCoop.Runtime
         /// <summary>Minimum Sailwind game version supported by this build.</summary>
         public const string MinSupportedGame = "0.41.1";
 
-        /// <summary>Highest Sailwind game version this build was made for, as <c>Application.version</c> starts.</summary>
-        public const string SupportedGame = "1.0.1";
+        /// <summary>Highest Sailwind game version targeted by this build; startup diagnostic only.</summary>
+        public const string SupportedGame = "1.0.3";
 
         public static string Describe(string gameVersion, string fault)
             => DescribeRange(MinSupportedGame, SupportedGame, gameVersion, fault);
