@@ -25,6 +25,7 @@ namespace SailwindCoop.Server
         public string ResetPlayerArg;
         public string ExportTransferPath;
         public bool TransferWorldOnly;
+        public Guid TransferOwner;
         public string RpcId;
         public string StatusFileArg;
         public int? RegionOverride;
@@ -116,6 +117,12 @@ namespace SailwindCoop.Server
                     }
                     else if (string.Equals(arg, "--world-only", StringComparison.OrdinalIgnoreCase))
                         options.TransferWorldOnly = true;
+                    else if (string.Equals(arg, "--owner-copy", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (options.TransferOwner != Guid.Empty || i + 1 >= args.Length ||
+                            !Guid.TryParse(args[++i], out options.TransferOwner) || options.TransferOwner == Guid.Empty)
+                        { Console.Error.WriteLine("Supply one verified owner UUID for --owner-copy."); exitCode = 2; return false; }
+                    }
                     else if (string.Equals(arg, "--world-rpc-file", StringComparison.OrdinalIgnoreCase))
                     {
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
@@ -257,7 +264,7 @@ namespace SailwindCoop.Server
             Console.WriteLine("         (--name <worldName>) (--passcode <code>) (--port <udpPort>) (--bind <ip>) (--max-clients <n>)");
             Console.WriteLine("         (--inspect-save <slot.save>) (--inspect-save-json <slot.save>) (--inspect-world-json <worldDir>)");
             Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
-            Console.WriteLine("         --world <stopped-world-dir> --export-transfer <new-file.json> --world-only");
+            Console.WriteLine("         --world <stopped-world-dir> --export-transfer <new-file.json> (--world-only | --owner-copy <verified UUID>)");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off],");

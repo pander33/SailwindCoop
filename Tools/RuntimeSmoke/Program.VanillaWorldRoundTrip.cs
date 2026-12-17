@@ -29,6 +29,7 @@ internal static partial class Program
         {
             Assembly plugin = Assembly.Load(File.ReadAllBytes(pluginPath));
             Type save = Assembly.Load("Assembly-CSharp").GetType("SaveContainer", true);
+            VerifyPortableOwnerCopy(plugin, save, tempRoot);
             FieldInfo modField = save.GetField("modData"), fxField = save.GetField("currencyRates");
             object MakeSave(Dictionary<string, string> data, float[] rates)
             {

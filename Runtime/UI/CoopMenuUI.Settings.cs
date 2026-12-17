@@ -362,7 +362,13 @@ namespace SailwindCoop.Runtime
         private string _transferDigest;
         private string _transferSummary;
         private float _transferUntil;
-        private bool _viewTransferLocal, _viewTransferConfirm;
+        private bool _viewTransferLocal, _viewTransferConfirm, _transferOwnerCopy;
+
+        private Guid ExistingTransferIdentity()
+        {
+            return _coop.Dedicated != null && _coop.Dedicated.TryGetCurrentSlotPlayerId(out Guid current)
+                ? current : Guid.Empty;
+        }
 
         private void DrawWorldTransfer()
         {
@@ -380,25 +386,28 @@ namespace SailwindCoop.Runtime
             if (confirm)
             {
                 GUILayout.Label(_transferSummary, _muted);
-                GUILayout.Label("New pilot at Neverdin, empty wallet. Ships become owned. No profiles, missions, houses, " +
-                    "mods, contracts, item extras, drawings, scene state, weather, logs or dock tension. No slot is replaced.", _muted);
+                GUILayout.Label(_transferOwnerCopy
+                    ? "Private copy: your personal balance, belt, needs, houses and supported missions. No other profiles or shared accounts."
+                    : "New pilot at Neverdin, empty wallet. No profiles, missions, houses or item extras.", _muted);
+                GUILayout.Label("Ships become owned. No mods, contracts, fixtures, drawings, scene state, weather, logs or dock tension. " +
+                    "Experimental: no slot is replaced.", _muted);
             }
-            if (!GUILayout.Button(confirm ? "Create partial .save copy" : "Preview BepInEx/WorldTransfer.json",
+            if (!GUILayout.Button(confirm ? (_transferOwnerCopy ? "Create private .save copy" : "Create partial .save copy") : "Preview BepInEx/WorldTransfer.json",
                 _button, GUILayout.Height(ButtonHeight))) return;
             if (!local || confirm != (_transferDigest != null)) return;
             try
             {
                 if (!confirm)
                 {
-                    _transferSummary = PortableTransferAuthoring.Preview(out _transferDigest);
+                    _transferSummary = PortableTransferAuthoring.Preview(ExistingTransferIdentity, out _transferDigest, out _transferOwnerCopy);
                     _transferUntil = Time.realtimeSinceStartup + 45f;
-                    _status = "Review partial transfer before creating a copy.";
+                    _status = "Review the transfer and omissions before creating a copy.";
                 }
                 else
                 {
                     string approved = _transferDigest;
                     _transferDigest = null;
-                    _status = PortableTransferAuthoring.Publish(approved);
+                    _status = PortableTransferAuthoring.Publish(approved, ExistingTransferIdentity);
                 }
             }
             catch (Exception ex)

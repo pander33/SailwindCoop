@@ -170,7 +170,7 @@ global traders, each accepted paired fleet and market observation is flushed to
 the WAL before the server publishes it. Keep the matching executable for crash
 recovery; older releases cannot replay this operation.
 
-### Portable world-only handoff
+### Offline copy for Sailwind 1.0.3 (experimental)
 
 The offline `--export-transfer` action requires the normal world lock file and the effective server
 configuration. It verifies the current checkpoint, template checksum and complete contiguous WAL;
@@ -178,12 +178,39 @@ it does not repair or write to the source or silently fall back to a previous ch
 JSON path outside the source directory. Stop and save the server normally first; a damaged checkpoint,
 incomplete journal, missing lock or unsettled escrow blocks export.
 
-The JSON contains recognized active public vessels, supported public loose/deck/container objects,
-clock and recorded vanilla market quantities where applicable, plus checkpoint/operation identity
-and explicit omissions. It excludes accounts, private inventory, raw template/sidecars, custom and
-stored boats, and authoritative cargo-market state. It's not a game save, and cannot replace a full
-world backup. Keep the Hosted pack for full fidelity. For a trusted local Embedded world, use the
-existing owner's **Sync World to Save** action; standalone native output is not yet available.
+Choose exactly one mode. Neither replaces a server backup or installs a game slot.
+
+- **World only:** `--world <stopped-world-dir> --export-transfer <new-file.json> --world-only`
+  gives a new pilot at Neverdin with empty pockets. It copies supported public ships,
+  loose/deck/container items, the clock and available vanilla market quantities. No profiles,
+  wallets or private inventory are included.
+- **Private owner:** `--world <stopped-world-dir> --export-transfer <new-file.json> --owner-copy <UUID>`
+  requires the verified co-op PlayerId to match `ImportOwnerPlayerId` in the supplied configuration.
+  Use an offline copy of that configuration when necessary, not a change to the running server.
+  Only an existing solo crew with a personal wallet qualifies. The copy adds that pilot's
+  position, needs, four balances including personal reserve, native reputations, belt, supported
+  houses, items and fully accounted ordinary missions. The same local co-op identity must be
+  active when previewing and creating the save. No keys, names, avatars or other profiles are
+  exported. The identity check prevents accidental mix-ups; it does **not** encrypt the JSON.
+
+Keep both files private. Use only a trusted original export from your own server. Copy the
+unchanged JSON into `BepInEx/WorldTransfer.json` on a matching client. In an offline vanilla
+world open **F8 → Settings → Diagnostics → Preview BepInEx/WorldTransfer.json**. Check the
+counts and omissions, then confirm within 45 seconds. The client verifies the source again,
+checks the native scene and writes a new `BepInEx/WorldOnly-<digest>.save` or
+`BepInEx/OwnerCopy-<digest>.save` without replacing any file. Try the result in a separate
+test profile with an unused slot before relying on it. Do not copy identity keys, use a
+shared save folder for testing or overwrite the original save.
+
+Before an owner copy, resolve any pending imports, finish custom contracts, stow held or
+borrowed items, remove unsupported attachments and raise anchors. A missing belt binding,
+unresolved mission cargo, unsupported deck mapping, active anchor without a known pose,
+duplicate native hull scene or incompatible catalog blocks creation. Unique eligible ships
+become owned native hulls. Cross-vessel lines, exact dock tension, stored ships, custom rigs,
+mod state, fixtures, event and weather history, drawings, logs, receipts, private third-party
+assets and the authoritative cargo ledger are not transferred. This is a vanilla projection,
+not a WST migration. It neither enables raw server-side save imports nor repairs old records.
+Always keep the full stopped world, plugin data, configuration and game slots.
 
 ## How Players Join (No F8 Required)
 
@@ -203,6 +230,7 @@ Flags defined in `Server/Program.cs`:
 | `--world <dir>` | Override the world directory directly (when passed without `--config`, loads/creates `<world>/server.config.json`, matching Docker and legacy CLI scripts). |
 | `--import-save <file>` | Legacy argument. New raw vanilla import is refused; use **Export World Pack**. |
 | `--world <dir> --export-transfer <new-file.json> --world-only` | Read a stopped world or complete immutable backup and publish a partial world-only JSON handoff. Pass `--config <file>` if the effective configuration is outside the chosen world. Not a playable save. |
+| `--world <dir> --export-transfer <new-file.json> --owner-copy <UUID>` | Private handoff for a verified solo owner. Use the same client's offline F8 preview to create a separate experimental vanilla save. |
 | `--region <name>` | Starting region when creating a new world: `alankh` (`0`, default), `emerald` (`1`), or `aestrin` (`2`). |
 | `--name <worldName>` | Override `WorldName` shown in the in-game server list and bookmarks. |
 | `--passcode <code>` | Set or override `Passcode` (`""` disables passcode protection). |

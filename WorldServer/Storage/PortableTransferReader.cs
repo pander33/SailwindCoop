@@ -10,12 +10,14 @@ using UnityEngine;
 namespace SailwindCoop.WorldServer
 {
     // One deliberately narrow grammar, shared by the .NET smoke tests and Unity/Mono.
-    // Accept only the CLI's compact v1 field order. No reflection, recursive generic JSON
+    // Accept only the CLI's compact versioned field order. No reflection, recursive generic JSON
     // parsing, duplicate/unknown fields, CLR type names or arbitrary byte streams.
-    internal sealed class PortableTransferReader
+    internal sealed partial class PortableTransferReader
     {
         internal const int MaxBytes = 64 * 1024 * 1024 + 1024;
         private const string Prefix = "{\"format\":\"sailwind-world-transfer.v1\",\"mode\":\"world-only-partial\",\"payloadSha256\":\"";
+        private const string PublicPrefix = "{\"format\":\"sailwind-world-transfer.v2\",\"mode\":\"world-only-partial\",\"payloadSha256\":\"";
+        private const string OwnerPrefix = "{\"format\":\"sailwind-world-transfer.v2\",\"mode\":\"owner-copy\",\"payloadSha256\":\"";
         private const string Middle = "\",\"payload\":";
         private static readonly UTF8Encoding StrictUtf8 = new UTF8Encoding(false, true);
         private readonly string _json;
@@ -34,32 +36,38 @@ namespace SailwindCoop.WorldServer
 
         internal static PortableTransferReader Parse(byte[] bytes)
         {
-            int offset = Prefix.Length + 64 + Middle.Length;
-            Require(bytes != null && bytes.Length > offset + 2 && bytes.Length <= MaxBytes &&
+            Require(bytes != null && bytes.Length > Prefix.Length + 64 && bytes.Length <= MaxBytes &&
                 bytes[bytes.Length - 1] == (byte)'}', "Invalid transfer length/envelope.");
+            string start = Encoding.ASCII.GetString(bytes, 0, Prefix.Length);
+            string prefix = start.StartsWith(OwnerPrefix, StringComparison.Ordinal) ? OwnerPrefix :
+                start == PublicPrefix ? PublicPrefix : Prefix;
+            int offset = prefix.Length + 64 + Middle.Length;
+            Require(bytes.Length > offset + 2, "Truncated transfer header.");
             string header = Encoding.ASCII.GetString(bytes, 0, offset);
-            Require(header.StartsWith(Prefix, StringComparison.Ordinal) && header.EndsWith(Middle, StringComparison.Ordinal),
-                "Expected the original CLI world-only v1 JSON.");
+            Require(header.StartsWith(prefix, StringComparison.Ordinal) && header.EndsWith(Middle, StringComparison.Ordinal),
+                "Expected the original CLI transfer JSON.");
             string digest;
             using (var sha = SHA256.Create())
                 digest = BitConverter.ToString(sha.ComputeHash(bytes, offset, bytes.Length - offset - 1)).Replace("-", "");
-            Require(header == Prefix + digest + Middle, "Transfer payload checksum mismatch.");
+            Require(header == prefix + digest + Middle, "Transfer payload checksum mismatch.");
             try
             {
                 var reader = new PortableTransferReader(StrictUtf8.GetString(bytes, offset, bytes.Length - offset - 1))
-                    { Digest = digest };
-                reader.ReadPayload();
+                    { Digest = digest, HasOwner = prefix == OwnerPrefix };
+                if (prefix == Prefix) reader.ReadPayload(false);
+                else reader.ReadV2();
+                Require(reader._at == reader._json.Length, "Trailing transfer data.");
                 return reader;
             }
             catch (DecoderFallbackException e) { throw new InvalidDataException("Invalid UTF-8 transfer.", e); }
         }
 
-        private void ReadPayload()
+        private void ReadPayload(bool v2)
         {
             First("worldId"); Bootstrap.WorldId = WorldIdentity();
             Require(!string.IsNullOrWhiteSpace(Bootstrap.WorldId), "Missing world identity.");
             Next("worldEpoch"); Bootstrap.WorldEpoch = Unsigned();
-            Next("sourceSchema"); Bootstrap.SchemaVersion = Int(1, WorldDatabase.CurrentSchemaVersion);
+            Next("sourceSchema"); Bootstrap.SchemaVersion = Int(1, v2 ? WorldDatabase.DurableCommandSchemaVersion : WorldDatabase.CurrentSchemaVersion);
             Next("checkpointGeneration"); Generation = (long)Unsigned(long.MaxValue);
             Next("checkpointTick"); Bootstrap.BaselineTick = (long)Unsigned(long.MaxValue);
             Next("throughOperationId"); ThroughOperationId = Unsigned();
@@ -112,20 +120,22 @@ namespace SailwindCoop.WorldServer
             Next("crossVesselMooringsExcluded"); ExcludedLinks = Int(0, int.MaxValue);
             Next("itemsExcluded"); ExcludedItems = Int(0, int.MaxValue);
             Next("domains"); var domains = Many(3, () => Quoted(180));
-            Require(domains.Count == 3 &&
+            if (HasOwner)
+                Require(domains.Count == 3 && domains[0] == OwnerOmissions[0] && domains[1] == OwnerOmissions[1] &&
+                    domains[2] == OwnerOmissions[2], "Unsupported owner transfer coverage.");
+            else Require(domains.Count == 3 &&
                 domains[0] == "profiles, wallets, ownership, houses, private items, missions and contracts" &&
                 domains[1] == "mods, custom rigs, plugin files, scene props, chart drawings, logs and receipts" &&
                 domains[2] == "vessel control transients, weather, event and shelf state, item extras and scene metadata",
                 "Unsupported transfer coverage.");
             Expect("}}");
-            Require(_at == _json.Length, "Trailing transfer data.");
         }
 
         private VesselRecord ReadShip()
         {
             var v = new VesselRecord();
             First("VesselId"); v.VesselId = Id();
-            Next("BoatIndex"); v.BoatIndex = (ushort)Int(1, WorldDatabase.FirstClonedBoatIndex - 1);
+            Next("BoatIndex"); v.BoatIndex = (ushort)Int(1, HasOwner ? 65400 : WorldDatabase.FirstClonedBoatIndex - 1);
             Next("PrefabIndex"); v.PrefabIndex = Int(1, WorldDatabase.FirstClonedBoatIndex - 1);
             Require(VesselCatalogService.Default.TryGetVessel(v.PrefabIndex, out var hull)
                 && !hull.IsHouse, "Unknown or non-native vessel scene.");
@@ -177,7 +187,8 @@ namespace SailwindCoop.WorldServer
             First("ItemId"); item.ItemId = (uint)Unsigned(int.MaxValue);
             Next("PrefabIndex"); item.PrefabIndex = Int(0, 65535);
             Require(ItemCatalogService.Default.TryGetItem(item.PrefabIndex, out _), "Unknown item prefab.");
-            Next("Placement"); item.Placement = (ItemPlacementKind)Int(0, 2);
+            Next("Placement"); item.Placement = (ItemPlacementKind)Int(0, HasOwner ? 4 : 2);
+            Require(item.Placement != ItemPlacementKind.Fixture, "Native fixture data is not portable.");
             Next("VesselId"); item.VesselId = Id();
             Next("ParentItemId"); item.ParentItemId = (uint)Unsigned(int.MaxValue);
             Next("position"); item.LocalPos = Point();
@@ -205,6 +216,8 @@ namespace SailwindCoop.WorldServer
                 }
                 Require(current.ParentItemId == 0 && (item.VesselId == Guid.Empty || item.VesselId == current.VesselId),
                     "Inconsistent item parent.");
+                if (HasOwner && current == item && item.Placement == ItemPlacementKind.PlayerBelt &&
+                    current.VesselId == Guid.Empty && !item.Nailed && item.IsSold) return null;
                 if (current.Placement == ItemPlacementKind.WorldShore && current.VesselId == Guid.Empty) return null;
                 if (current.Placement == ItemPlacementKind.VesselDeck && _ships.TryGetValue(current.VesselId, out var vessel))
                     return vessel;

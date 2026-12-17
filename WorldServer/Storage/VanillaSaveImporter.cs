@@ -59,6 +59,8 @@ namespace SailwindCoop.WorldServer
         public float Vitamins = 100f;
         public float Protein = 100f;
         public float Alcohol;
+        public float FoodDebt = 100f, SleepDebt = 100f;
+        public float TobaccoWhite, TobaccoGreen, TobaccoBlack, TobaccoBrown;
         public bool HasPlayerPose;
         public Vector3 PlayerPosition;
         public Quaternion PlayerRotation = Quaternion.identity;
@@ -222,27 +224,21 @@ namespace SailwindCoop.WorldServer
             var boatByScene = new Dictionary<int, Guid>();
             var reservedBoatIndices = new HashSet<ushort>();
 
-            // Pass 1: import owned/purchased boats (SaveObjectData with customization != null && extraSetting == true).
-            // Fallback: if a custom/modded save has no customization markers at all, import positive sceneIndex with extraSetting == true.
-            bool anyCustomizationSeen = false;
-            for (int i = 0; i < parsed.Objects.Count; i++)
-            {
-                if (parsed.Objects[i].HasCustomization)
-                {
-                    anyCustomizationSeen = true;
-                    break;
-                }
-            }
+            // A factory-rig hull can have null customization even when another ship
+            // has a custom rig. A dock rope also has extraSetting=true but is NOT
+            // a hull. Only retain the old catalog-less fallback for saves with
+            // neither a recognized hull nor any customization marker.
+            bool IsHull(ParsedSaveObject obj) => obj.HasCustomization ||
+                (VesselCatalogService.Default.TryGetVessel(obj.SceneIndex, out var entry) && !entry.IsHouse);
+            bool catalogless = !parsed.Objects.Exists(IsHull);
+            bool IsOwnedHull(ParsedSaveObject obj) => obj.SceneIndex > 0 && obj.SceneIndex < ushort.MaxValue &&
+                !WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex) && obj.ExtraSetting &&
+                (catalogless || IsHull(obj));
 
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue ||
-                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
-                bool isOwnedBoat = anyCustomizationSeen
-                    ? (obj.HasCustomization && obj.ExtraSetting)
-                    : obj.ExtraSetting;
-                if (!isOwnedBoat) continue;
+                if (!IsOwnedHull(obj)) continue;
                 reservedBoatIndices.Add((ushort)obj.SceneIndex);
             }
 
@@ -250,12 +246,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < parsed.Objects.Count; i++)
             {
                 ParsedSaveObject obj = parsed.Objects[i];
-                if (obj.SceneIndex <= 0 || obj.SceneIndex >= ushort.MaxValue ||
-                    WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
-                bool isOwnedBoat = anyCustomizationSeen
-                    ? (obj.HasCustomization && obj.ExtraSetting)
-                    : obj.ExtraSetting;
-                if (!isOwnedBoat) continue;
+                if (!IsOwnedHull(obj)) continue;
 
                 ushort boatIdx;
                 if (assignedDirect.Add((ushort)obj.SceneIndex))
@@ -325,7 +316,7 @@ namespace SailwindCoop.WorldServer
                 ParsedSaveObject obj = parsed.Objects[i];
                 if (obj.SceneIndex <= 0 ||
                     obj.SceneIndex >= ushort.MaxValue ||
-                    obj.HasCustomization ||
+                    obj.HasCustomization || boatByScene.ContainsKey(obj.SceneIndex) ||
                     !obj.ExtraSetting ||
                     WorldPortCatalog.IsHouseSceneIndex((ushort)obj.SceneIndex)) continue;
 
@@ -388,6 +379,12 @@ namespace SailwindCoop.WorldServer
             var pendingOwner = new PlayerRecord
             {
                 Food = VanillaOwnerImport.FiniteOr(parsed.Food, 100f),
+                FoodDebt = VanillaOwnerImport.FiniteOr(parsed.FoodDebt, 100f),
+                SleepDebt = VanillaOwnerImport.FiniteOr(parsed.SleepDebt, 100f),
+                Tobacco = VanillaOwnerImport.FiniteOr(parsed.TobaccoWhite, 0f),
+                TobaccoGreen = VanillaOwnerImport.FiniteOr(parsed.TobaccoGreen, 0f),
+                TobaccoBlack = VanillaOwnerImport.FiniteOr(parsed.TobaccoBlack, 0f),
+                TobaccoBrown = VanillaOwnerImport.FiniteOr(parsed.TobaccoBrown, 0f),
                 Water = VanillaOwnerImport.FiniteOr(parsed.Water, 100f),
                 Sleep = VanillaOwnerImport.FiniteOr(parsed.Sleep, 100f),
                 Vitamins = VanillaOwnerImport.FiniteOr(parsed.Vitamins, 100f),
@@ -527,6 +524,12 @@ namespace SailwindCoop.WorldServer
                     LastVisitedPort = GetInt(root, "lastVisitedPort", -1),
                     CurrentCurrency = GetInt(root, "currentCurrency", 0),
                     Food = GetFloat(root, "food", 100f),
+                    FoodDebt = GetFloat(root, "foodDebt", 100f),
+                    SleepDebt = GetFloat(root, "sleepDebt", 100f),
+                    TobaccoWhite = GetFloat(root, "tobaccoWhite", 0f),
+                    TobaccoGreen = GetFloat(root, "tobaccoGreen", 0f),
+                    TobaccoBlack = GetFloat(root, "tobaccoBlack", 0f),
+                    TobaccoBrown = GetFloat(root, "tobaccoBrown", 0f),
                     Water = GetFloat(root, "water", 100f),
                     Sleep = GetFloat(root, "sleep", 100f),
                     Vitamins = rawVit > 0f ? rawVit : 100f,

@@ -2,6 +2,8 @@ using System;
 using System.IO;
 using System.Security.Cryptography;
 using BepInEx;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
 using SailwindCoop.WorldServer;
 using UnityEngine;
 
@@ -9,32 +11,40 @@ namespace SailwindCoop.Sync
 {
     // Local, explicit F8 action only. Never read a game save, template, profile or
     // mod sidecar. Unity is consulted for its native scene/prefab registry, not state.
-    internal static class PortableTransferAuthoring
+    internal static partial class PortableTransferAuthoring
     {
         private const string Input = "WorldTransfer.json";
 
-        internal static string Preview(out string digest)
+        internal static string Preview(Func<Guid> identity, out string digest, out bool ownerCopy)
         {
             var transfer = ReadInput();
+            ownerCopy = transfer.HasOwner;
+            if (ownerCopy) transfer.RequireOwner(identity());
             BuildContainer(transfer); // Complete preflight without serializing or writing.
             digest = transfer.Digest;
             var world = transfer.Bootstrap;
-            return "Partial copy, day " + world.GameDay + ": " + world.Vessels.Count + " ships, " +
+            return (ownerCopy ? "Private owner copy, day " : "Partial copy, day ") + world.GameDay + ": " + world.Vessels.Count + " ships, " +
                 world.Items.Count + " items. Excluded: " + transfer.ExcludedShips + " ships, " +
                 transfer.ExcludedItems + " items, " + transfer.ExcludedLinks + " links. Markets: " +
                 transfer.MarketState + ".";
         }
 
-        internal static string Publish(string approvedDigest)
+        internal static string Publish(string approvedDigest, Func<Guid> identity)
         {
             var transfer = ReadInput();
             Require(transfer.Digest == approvedDigest, "Transfer changed. Preview it again.");
+            if (transfer.HasOwner) transfer.RequireOwner(identity());
             SaveContainer save = BuildContainer(transfer);
             byte[] data = ClientBootstrapSynthesizer.SerializeContainer(save);
             Require(data.Length > 0 && data.Length <= ClientBootstrapSynthesizer.MaxTemplateBytes,
                 "Invalid native output length.");
-            string root = SafeRoot();
-            string stem = "WorldOnly-" + transfer.Digest.Substring(0, 16);
+            VerifyNativeCopy(save, data);
+            return PublishNewFile(SafeRoot(), transfer, data);
+        }
+
+        internal static string PublishNewFile(string root, PortableTransferReader transfer, byte[] data)
+        {
+            string stem = (transfer.HasOwner ? "OwnerCopy-" : "WorldOnly-") + transfer.Digest.Substring(0, 16);
             string output = Path.Combine(root, stem + ".save");
             string stage = output + ".stage-" + Guid.NewGuid().ToString("N");
             bool created = false;
@@ -99,8 +109,10 @@ namespace SailwindCoop.Sync
         private static SaveContainer BuildContainer(PortableTransferReader transfer)
         {
             // Verified against this game's DTOs and SaveLoadManager.LoadGame. Re-audit on game updates.
-            Require(typeof(SaveContainer).Module.ModuleVersionId == new Guid("e49a7ee7-0714-42bd-9087-d7f424d2c13b"),
-                "Unverified Sailwind build: native transfer is disabled.");
+            var build = SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
+            Require(build != null && typeof(SaveContainer).Module.ModuleVersionId == build.ModuleId &&
+                NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene),
+                "Native copy requires verified Sailwind 1.0.3 and vanilla scene data.");
             Require(GameState.playing && !GameState.currentlyLoading && SaveLoadManager.instance != null &&
                 PrefabsDirectory.instance != null && PlayerGold.currency != null && PlayerGold.currency.Length == 4,
                 "Load a local vanilla-compatible world first.");
@@ -119,9 +131,17 @@ namespace SailwindCoop.Sync
             ClientBootstrapSynthesizer.ResetPersonalState(save);
             WorldDatabase.GetRegionStarterSpec(0, out _, out _, out _, out Vector3 dock, out Quaternion rotation,
                 out _, out _, out _, out _, out _);
+            if (transfer.HasOwner)
+            {
+                ValidateOwnerRegistry(transfer, registry, prefabs, out dock, out rotation);
+                ApplyOwner(save, transfer);
+            }
             save.savedObjects.Add(new SaveObjectData(dock, rotation, Quaternion.identity, 0, false,
                 0, 0, 0, null, null, null));
 
+            foreach (ushort house in world.PlayerCrewHouses)
+                save.savedObjects.Add(new SaveObjectData(Vector3.zero, Quaternion.identity, Quaternion.identity,
+                    house, true, 0, 0, 0, null, null, null));
             foreach (var ship in world.Vessels)
             {
                 int scene = ship.PrefabIndex;
@@ -153,11 +173,8 @@ namespace SailwindCoop.Sync
                     prefabs.directory[item.PrefabIndex].GetComponent<SaveablePrefab>() != null,
                     "Missing native item #" + item.PrefabIndex);
                 var ship = transfer.VesselFor(item);
-                Quaternion orientation = item.VesselId != Guid.Empty && ship != null
-                    ? ship.Rot * item.LocalRot : item.LocalRot;
-                save.savedPrefabs.Add(new SavePrefabData(item.LocalPos, orientation, item.PrefabIndex, item.IsSold,
-                    item.Nailed, item.Health, item.Amount, -1, checked((int)item.ParentItemId), -1,
-                    ship?.PrefabIndex ?? 0, item.DaysInStorage, checked((int)item.ItemId)));
+                Require(ship == null || registry[ship.PrefabIndex].localItems != null, "Missing vessel item cache.");
+                save.savedPrefabs.Add(ProjectItem(item, ship, dock));
             }
 
             if (transfer.Markets.Count != 0)
