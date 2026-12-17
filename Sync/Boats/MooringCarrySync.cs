@@ -467,7 +467,7 @@ namespace SailwindCoop.Sync
                 msg.Requester == cancel.Pickup.Actor && msg.RequestId == cancel.Pickup.Request &&
                 (!msg.Held || msg.HolderNetId != cancel.Pickup.Actor))
                 _nativeThrowCancels.Remove(msg.Index); // old positive Pickup ACK is not a cancel receipt
-            if (carry.Item.held != null && msg.Part == 0 && msg.Held && carry.NativePickup is NativePickupContext pickup &&
+            if (msg.Part == 0 && msg.Held && carry.NativePickup is NativePickupContext pickup &&
                 pickup.ScopeCurrent() && NativeMooringCarryAuthority.RejectsPredictedPickup(pickup.Actor, pickup.Request,
                     msg.Requester, msg.RequestId, msg.HolderNetId))
             {
@@ -479,6 +479,8 @@ namespace SailwindCoop.Sync
                         pointer.DropItem();
                     carry.NativePickup = null;
                 }
+                else if (pointer == null && DiscardRejectedNativeThrow(carry, pickup))
+                    carry.NativePickup = null;
             }
             if (carry.Item.held != null || (msg.Part == 0 && HasPendingThrow(msg.Index)) || (msg.LinkPending && msg.Part == 0 && !msg.Held)) return;
             uint previous = carry.Holder; bool previousFromDock = carry.FromDock;

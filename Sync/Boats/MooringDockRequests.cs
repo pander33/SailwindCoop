@@ -217,6 +217,18 @@ namespace SailwindCoop.Sync
             SendCarryRequest(carry, MooringCarryAction.Drop);
         }
 
+        private bool DiscardRejectedNativeThrow(Carry carry, NativePickupContext pickup)
+        {
+            if (!_pendingThrows.TryGetValue(carry.Index, out var pending) || pending.NativeFence == null ||
+                !ReferenceEquals(pending.Pickup, pickup) || !ReferenceEquals(pending.Rope, carry.Item) ||
+                pending.Rope == null || pending.Rope.held != null || pending.Rope.IsMoored()) return false;
+            _pendingThrows.Remove(carry.Index);
+            MooringCarryPatches.RetireNativeThrow(pending.Rope, pending.NativeFence, rollback: false);
+            StopRopeMotion(pending.Rope);
+            // The caller now applies the true holder's pose; never flush the rejected actor's deferred Drop.
+            return true;
+        }
+
         private void ClearStaleThrowCarry(ushort index, PendingThrow pending)
         {
             if (!pending.DeferredDrop || !_carries.TryGetValue(index * 2, out var carry) ||

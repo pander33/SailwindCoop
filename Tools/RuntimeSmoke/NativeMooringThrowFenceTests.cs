@@ -179,6 +179,8 @@ internal static partial class Program
             Calls(Find("MooringSync", "OnCarryRequest"), "MatchesHold") &&
             Calls(Find("MooringSync", "OnCarryRequest"), "CanAcceptPickup") &&
             Calls(Find("MooringSync", "OnCarryState"), "RejectsPredictedPickup") &&
+            Calls(Find("MooringSync", "OnCarryState"), "DiscardRejectedNativeThrow") &&
+            !Calls(Find("MooringSync", "DiscardRejectedNativeThrow"), "FlushDeferredThrowDrop") &&
             Calls(Find("MooringSync", "OnMooringRequest"), "IsAfterPickup") &&
             Calls(Find("MooringSync", "OnCarryRequest"), "IsRetired"),
             "the real incoming paths require a matching pickup and cannot start a stale return tween");
