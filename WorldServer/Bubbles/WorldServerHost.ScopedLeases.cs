@@ -122,6 +122,9 @@ namespace SailwindCoop.WorldServer
         private void BeginScopedVesselHandover(VesselRecord vessel, ActiveBubble bubble, long nowMs, uint oldLeader,
             ScopedLease? continuingSource)
         {
+            // Even a same-epoch reacquisition creates a different grant. A refit
+            // authorized for the previous holder must not survive the transfer.
+            InvalidateRefitLeasesForBoat(vessel.BoatIndex);
             var freeze = Handovers.BeginScopedHandover(vessel.BoatIndex, vessel.VesselId, bubble.BubbleId,
                 bubble.BubbleEpoch, oldLeader, bubble.LeaderNetId, nowMs, continuingSource);
             if (oldLeader != 0u && _sessionsByNetId.TryGetValue(oldLeader, out var previousHolder))

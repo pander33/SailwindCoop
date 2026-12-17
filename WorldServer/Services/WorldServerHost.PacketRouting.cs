@@ -274,6 +274,19 @@ namespace SailwindCoop.WorldServer
                         }
                         if (!refitReq.Baseline)
                         {
+                            // A mutating refit is applied by the holder before it returns RefitState.
+                            // Gating only that response would already have changed the wrong hull.
+                            // Baseline previews above remain available while controls are frozen.
+                            if (RequiresScopedAuthorityV1 &&
+                                (!refitReader.EndOfData || refitReq.Generation != refitVr.Generation ||
+                                 session.Routing.BubbleEpoch != reqBubble.BubbleEpoch ||
+                                 !reqBubble.MemberNetIds.Contains(session.NetId) || session.NetId == reqBubble.LeaderNetId ||
+                                 !_sessionsByNetId.TryGetValue(reqBubble.LeaderNetId, out var refitHolder) ||
+                                 !CanPublishScopedVessel(refitHolder, refitReq.BoatIndex)))
+                            {
+                                RejectedByDirectionGateCount++;
+                                return;
+                            }
                             _authorizedRefitLeases[RefitLeaseKey(reqBubble.BubbleId, refitReq.BoatIndex)] = new AuthorizedRefitLease
                             {
                                 ExpiryLogicMs = CurrentLogicMs() + 15000L,
