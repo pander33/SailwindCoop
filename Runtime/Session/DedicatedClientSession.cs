@@ -99,6 +99,9 @@ namespace SailwindCoop.Runtime
         }
         private long _helloSendLocalTick;
         private float _timeSyncTimer;
+        private readonly TimeSyncMsg _periodicTimeSync = new TimeSyncMsg();
+        private readonly DedicatedLinkProbeWindow _linkProbes = new DedicatedLinkProbeWindow();
+        internal DedicatedProbeStatus LinkProbeStatus => _linkProbes.Status;
         private float _characterSyncTimer;
         private DatagramTunnel _tunnel;
         private bool _ownsSteamClientRelay;
@@ -136,6 +139,7 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _socketFailures;
         public float SilenceMs => _serverPeer != null ? _serverPeer.TimeSinceLastPacket : 0f;
 
+        // Raw LiteNetLib diagnostics: ACK gaps and sent datagrams are not a UDP loss ratio.
         public bool SampleTrafficStats(out long sent, out long lost)
         {
             if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
@@ -421,6 +425,7 @@ namespace SailwindCoop.Runtime
             _subscriptionId = 0u;
             _maxBarrierSeq = 0u;
             _timeSyncTimer = 0f;
+            _linkProbes.Reset();
             _characterSyncTimer = 0f;
             LastError = "";
             LastAdminCommandResult = "";
@@ -485,6 +490,9 @@ namespace SailwindCoop.Runtime
                 }
             }
 
+            _linkProbes.BeginPoll(_clock?.LocalTick ?? 0L, JoinTicket, SessionId,
+                _clock != null && _joinCommitted && State == DedicatedClientState.Playing && IsConnected &&
+                GameState.playing && !GameState.currentlyLoading && CoopBehaviour.Instance?.LinkWarningsSuspended != true);
             if (_net != null && _net.IsRunning)
                 _net.PollEvents();
 
@@ -511,11 +519,9 @@ namespace SailwindCoop.Runtime
                     if (_timeSyncTimer >= 1f)
                     {
                         _timeSyncTimer = 0f;
-                        Send(new TimeSyncMsg
-                        {
-                            IsReply = false,
-                            ClientSendTick = _clock != null ? _clock.LocalTick : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                        }, DeliveryMethod.Unreliable);
+                        _periodicTimeSync.ClientSendTick = _clock != null
+                            ? _clock.LocalTick : DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                        Send(_periodicTimeSync, DeliveryMethod.Unreliable);
                     }
                     _characterSyncTimer += dt;
                     if (_characterSyncTimer >= 12f)
@@ -654,6 +660,10 @@ namespace SailwindCoop.Runtime
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
             if (TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
             PeerExt.Send(_serverPeer, msg, method);
+            // The one-shot handshake uses a different message, so it remains
+            // an RTT sample without entering the gameplay reply window.
+            if (method == DeliveryMethod.Unreliable && _clock != null && ReferenceEquals(msg, _periodicTimeSync))
+                _linkProbes.RecordQueued(JoinTicket, SessionId, _periodicTimeSync.ClientSendTick);
         }
 
         internal bool SendWalletTransfer(MoneyTransferMsg msg) => msg != null &&
@@ -774,6 +784,7 @@ namespace SailwindCoop.Runtime
                 ResetHandTransfer();
                 _characterOnDisconnect = false;
                 _joinCommitted = false;
+                _linkProbes.Reset();
                 _serverPeer = null;
                 _passcode = "";
 

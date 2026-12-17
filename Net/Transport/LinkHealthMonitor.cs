@@ -8,6 +8,7 @@ namespace SailwindCoop.Net
         HighPing = 1,
         PacketLoss = 2,
         HostSilent = 3,
+        UnansweredServerChecks = 4,
     }
 
     /// <summary>
@@ -41,7 +42,9 @@ namespace SailwindCoop.Net
         private bool _pingActive;
         private double _pingOverSince = -1.0;
         private string _pendingToast;
-        private readonly double[] _lastToastAt = { -999.0, -999.0, -999.0, -999.0 };
+        private readonly double[] _lastToastAt = { -999.0, -999.0, -999.0, -999.0, -999.0 };
+        private bool _usesServerChecks;
+        private int _checkedServerProbes;
 
         public LinkIssueKind Issue { get; private set; }
         public int Metric { get; private set; }
@@ -56,6 +59,17 @@ namespace SailwindCoop.Net
             bool loadingOrTransfer,
             string peerLabel = null,
             int peerSetKey = 0)
+            => AdvanceCore(nowSec, active, rttMs, silenceMs, loadingOrTransfer, peerLabel,
+                false, default, packetsSent, packetsLost, peerSetKey);
+
+        internal void AdvanceDedicated(double nowSec, bool active, double rttMs, float silenceMs,
+            bool loadingOrTransfer, string peerLabel, DedicatedProbeStatus probes)
+            => AdvanceCore(nowSec, active, rttMs, silenceMs, loadingOrTransfer, peerLabel,
+                true, probes, 0, 0, 0);
+
+        private void AdvanceCore(double nowSec, bool active, double rttMs, float silenceMs,
+            bool loadingOrTransfer, string peerLabel, bool usesServerChecks, DedicatedProbeStatus probes,
+            long packetsSent, long packetsLost, int peerSetKey)
         {
             LinkIssueKind prevIssue = Issue;
             if (!active || loadingOrTransfer)
@@ -66,12 +80,77 @@ namespace SailwindCoop.Net
                 return;
             }
 
+            if (_usesServerChecks != usesServerChecks)
+            {
+                ResetDetectors();
+                _usesServerChecks = usesServerChecks;
+            }
+            _checkedServerProbes = probes.Checked;
+
             float safeSilence = float.IsNaN(silenceMs) || float.IsInfinity(silenceMs) || silenceMs < 0f ? 0f : silenceMs;
             if (!_silentActive && safeSilence >= SilenceWarnMs)
                 _silentActive = true;
             else if (_silentActive && safeSilence < SilenceClearMs)
                 _silentActive = false;
 
+            if (!usesServerChecks) AdvanceClassicLoss(nowSec, packetsSent, packetsLost, peerSetKey);
+
+            double safeRtt = double.IsNaN(rttMs) || double.IsInfinity(rttMs) || rttMs < 0.0 ? 0.0 : rttMs;
+            if (!_pingActive)
+            {
+                if (safeRtt >= PingWarnMs)
+                {
+                    if (_pingOverSince < 0.0) _pingOverSince = nowSec;
+                    else if (nowSec - _pingOverSince >= PingHoldSec) _pingActive = true;
+                }
+                else
+                {
+                    _pingOverSince = -1.0;
+                }
+            }
+            else if (safeRtt < PingClearMs)
+            {
+                _pingActive = false;
+                _pingOverSince = -1.0;
+            }
+
+            if (_silentActive)
+            {
+                Issue = LinkIssueKind.HostSilent;
+                Metric = Math.Max(3, (int)Math.Floor(safeSilence / 1000f));
+            }
+            else if (usesServerChecks && probes.Degraded)
+            {
+                Issue = LinkIssueKind.UnansweredServerChecks;
+                Metric = probes.Unanswered;
+            }
+            else if (!usesServerChecks && _lossActive)
+            {
+                Issue = LinkIssueKind.PacketLoss;
+                Metric = Math.Max(1, (int)Math.Round(_lastLossPct));
+            }
+            else if (_pingActive)
+            {
+                Issue = LinkIssueKind.HighPing;
+                Metric = (int)Math.Round(safeRtt);
+            }
+            else
+            {
+                Issue = LinkIssueKind.None;
+                Metric = 0;
+            }
+
+            if (Issue != LinkIssueKind.None &&
+                Issue != prevIssue &&
+                nowSec - _lastToastAt[(int)Issue] >= ToastCooldownSec)
+            {
+                _lastToastAt[(int)Issue] = nowSec;
+                _pendingToast = FormatBadge(peerLabel);
+            }
+        }
+
+        private void AdvanceClassicLoss(double nowSec, long packetsSent, long packetsLost, int peerSetKey)
+        {
             long sent = packetsSent < 0 ? 0 : packetsSent;
             long lost = packetsLost < 0 ? 0 : packetsLost;
             if (!_hasBaseline || peerSetKey != _prevPeerSetKey || sent < _prevSent || lost < _prevLost)
@@ -123,54 +202,6 @@ namespace SailwindCoop.Net
                     }
                 }
             }
-
-            double safeRtt = double.IsNaN(rttMs) || double.IsInfinity(rttMs) || rttMs < 0.0 ? 0.0 : rttMs;
-            if (!_pingActive)
-            {
-                if (safeRtt >= PingWarnMs)
-                {
-                    if (_pingOverSince < 0.0) _pingOverSince = nowSec;
-                    else if (nowSec - _pingOverSince >= PingHoldSec) _pingActive = true;
-                }
-                else
-                {
-                    _pingOverSince = -1.0;
-                }
-            }
-            else if (safeRtt < PingClearMs)
-            {
-                _pingActive = false;
-                _pingOverSince = -1.0;
-            }
-
-            if (_silentActive)
-            {
-                Issue = LinkIssueKind.HostSilent;
-                Metric = Math.Max(3, (int)Math.Floor(safeSilence / 1000f));
-            }
-            else if (_lossActive)
-            {
-                Issue = LinkIssueKind.PacketLoss;
-                Metric = Math.Max(1, (int)Math.Round(_lastLossPct));
-            }
-            else if (_pingActive)
-            {
-                Issue = LinkIssueKind.HighPing;
-                Metric = (int)Math.Round(safeRtt);
-            }
-            else
-            {
-                Issue = LinkIssueKind.None;
-                Metric = 0;
-            }
-
-            if (Issue != LinkIssueKind.None &&
-                Issue != prevIssue &&
-                nowSec - _lastToastAt[(int)Issue] >= ToastCooldownSec)
-            {
-                _lastToastAt[(int)Issue] = nowSec;
-                _pendingToast = FormatBadge(peerLabel);
-            }
         }
 
         public bool TryTakeToast(out string message)
@@ -182,6 +213,7 @@ namespace SailwindCoop.Net
 
         private LinkIssueKind _cachedBadgeIssue = LinkIssueKind.None;
         private int _cachedBadgeMetric = -1;
+        private int _cachedBadgeTotal = -1;
         private string _cachedBadgeLabel;
         private string _cachedBadgeText = "";
 
@@ -189,12 +221,13 @@ namespace SailwindCoop.Net
         {
             if (Issue == LinkIssueKind.None) return "";
             string label = string.IsNullOrWhiteSpace(peerLabel) ? "host" : peerLabel.Trim();
-            if (Issue == _cachedBadgeIssue && Metric == _cachedBadgeMetric &&
+            if (Issue == _cachedBadgeIssue && Metric == _cachedBadgeMetric && _checkedServerProbes == _cachedBadgeTotal &&
                 string.Equals(label, _cachedBadgeLabel, StringComparison.Ordinal))
                 return _cachedBadgeText;
 
             _cachedBadgeIssue = Issue;
             _cachedBadgeMetric = Metric;
+            _cachedBadgeTotal = _checkedServerProbes;
             _cachedBadgeLabel = label;
             switch (Issue)
             {
@@ -203,6 +236,9 @@ namespace SailwindCoop.Net
                     break;
                 case LinkIssueKind.PacketLoss:
                     _cachedBadgeText = "Packet loss: " + Metric + "%";
+                    break;
+                case LinkIssueKind.UnansweredServerChecks:
+                    _cachedBadgeText = "Server checks unanswered: " + Metric + "/" + _checkedServerProbes;
                     break;
                 case LinkIssueKind.HighPing:
                     _cachedBadgeText = "High ping: " + Metric + " ms";
@@ -237,6 +273,9 @@ namespace SailwindCoop.Net
             _pingActive = false;
             _pingOverSince = -1.0;
             _pendingToast = null;
+            _usesServerChecks = false;
+            _checkedServerProbes = 0;
+            _cachedBadgeTotal = -1;
             _cachedBadgeIssue = LinkIssueKind.None;
             _cachedBadgeMetric = -1;
             _cachedBadgeLabel = null;

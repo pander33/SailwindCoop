@@ -113,6 +113,9 @@ namespace SailwindCoop.Runtime
         private bool _overlayVisible = false;
         private readonly LinkHealthMonitor _linkHealth = new LinkHealthMonitor();
         private string _linkPeerLabel = "";
+        internal bool LinkWarningsSuspended => GameState.currentlyLoading ||
+            SaveTransfer?.Receiving == true || SaveTransfer?.Sending == true ||
+            HostPause?.Frozen == true || Pause?.Active == true;
         private DebugPanel _debugPanel;
         private AvatarSelectUI _avatarUI;
         private CoopLog.Repeat _avatarFailures;
@@ -1163,34 +1166,24 @@ namespace SailwindCoop.Runtime
             }
 
             bool dedicatedLinkActive = SessionGateway.IsDedicatedPlaying && Dedicated != null && Dedicated.IsConnected;
-            bool linkActive = dedicatedLinkActive || (Net.State == LinkState.Connected &&
-                              (Net.Role == Role.Client ? ClientJoined : Net.ReadyPeerCount > 0));
-            bool loadingOrPaused = GameState.currentlyLoading ||
-                                   SaveTransfer.Receiving ||
-                                   SaveTransfer.Sending ||
-                                   HostPause?.Frozen == true ||
-                                   Pause?.Active == true;
-            double rttMs;
-            float silenceMs;
-            long sentPkts;
-            long lostPkts;
-            int peerSetKey;
+            bool loadingOrPaused = LinkWarningsSuspended;
             if (dedicatedLinkActive)
             {
-                rttMs = Net.Clock.HasSample ? Net.Clock.RttMs : -1.0;
-                silenceMs = Dedicated.SilenceMs;
-                Dedicated.SampleTrafficStats(out sentPkts, out lostPkts);
-                peerSetKey = 1;
                 _linkPeerLabel = "server";
+                double rttMs = Net.Clock.HasSample ? Net.Clock.RttMs : -1.0;
+                _linkHealth.AdvanceDedicated(Time.realtimeSinceStartup, true, rttMs, Dedicated.SilenceMs,
+                    loadingOrPaused, _linkPeerLabel, Dedicated.LinkProbeStatus);
             }
             else
             {
-                rttMs = Net.WorstRttMs;
-                silenceMs = Net.WorstSilenceMs(out _linkPeerLabel);
-                Net.SampleTrafficStats(out sentPkts, out lostPkts, out peerSetKey);
+                bool linkActive = Net.State == LinkState.Connected &&
+                    (Net.Role == Role.Client ? ClientJoined : Net.ReadyPeerCount > 0);
+                double rttMs = Net.WorstRttMs;
+                float silenceMs = Net.WorstSilenceMs(out _linkPeerLabel);
+                Net.SampleTrafficStats(out long sentPkts, out long lostPkts, out int peerSetKey);
+                _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, rttMs, silenceMs,
+                    sentPkts, lostPkts, loadingOrPaused, _linkPeerLabel, peerSetKey);
             }
-            _linkHealth.Advance(Time.realtimeSinceStartup, linkActive, rttMs, silenceMs,
-                sentPkts, lostPkts, loadingOrPaused, _linkPeerLabel, peerSetKey);
             if (_linkHealth.TryTakeToast(out string linkToast) && Plugin.Cfg.ConnectionIndicator.Value)
                 _notifications?.Add(linkToast, 4f);
 

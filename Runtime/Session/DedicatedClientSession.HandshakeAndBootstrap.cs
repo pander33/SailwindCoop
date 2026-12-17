@@ -368,7 +368,11 @@ namespace SailwindCoop.Runtime
 
                 case TimeSyncMsg tSync:
                     if (tSync.IsReply && _clock != null)
+                    {
+                        if (ReceivingUnreliable)
+                            _linkProbes.RecordReply(JoinTicket, SessionId, tSync.ClientSendTick, _clock.LocalTick);
                         _clock.OnReply(tSync.ClientSendTick, tSync.ServerTick);
+                    }
                     ServerTick = _clock != null ? _clock.ServerTick : tSync.ServerTick;
                     break;
 
