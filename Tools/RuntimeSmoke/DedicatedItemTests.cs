@@ -8,6 +8,22 @@ internal static class DedicatedItemTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("Dedicated crate retry rejects expiry, replaced custody, and inactive authority before native mutation", () =>
+        {
+            Check(CrateRetryFence.Decide(true, true, true, 1, 2) == CrateRetryDecision.Apply, "current crate command blocked");
+            Check(CrateRetryFence.Decide(true, true, true, 2, 2) == CrateRetryDecision.Reject, "expired crate command reached physics");
+            Check(CrateRetryFence.Decide(true, true, false, 1, 2) == CrateRetryDecision.Reject, "changed hand/source reached physics");
+            Check(CrateRetryFence.Decide(true, false, true, 1, 2) == CrateRetryDecision.Discard &&
+                  CrateRetryFence.Decide(false, true, true, 1, 2) == CrateRetryDecision.Discard,
+                "old authority or replaced item can still apply or acknowledge a stale command");
+            int faults = 0;
+            for (int wait = 0; wait < 40; wait++)
+                Check(!CrateRetryFence.RecordProjectionFault(ref faults, false, 8), "late source exhausted the retry budget");
+            Check(faults == 0, "source or native wait consumed fault budget");
+            for (int failed = 1; failed <= 8; failed++)
+                Check(CrateRetryFence.RecordProjectionFault(ref faults, true, 8) == (failed == 8), "native fault threshold");
+            Check(!CrateRetryFence.RecordProjectionFault(ref faults, true, 8) && faults == 8, "resync repeats without a newer baseline");
+        });
         test("D1-1 Dedicated item control waits for BubbleAssign before and after authority reset", () =>
         {
             var auth = new CoopSessionContext(() => true);

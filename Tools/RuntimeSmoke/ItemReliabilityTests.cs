@@ -397,15 +397,25 @@ internal static class ItemReliabilityTests
         {
             var items = plugin.MainModule.Types.Single(type => type.FullName == "SailwindCoop.Sync.ItemSync");
             var ready = Method(items, "CrateChangeReady");
-            Assert(Calls(ready, "GetBody") && Calls(Method(items, "CrateBodyReady"), "GetBody") &&
+            Assert(Calls(ready, "GetBody") && Calls(ready, "CrateInventoryFor") &&
+                Calls(Method(items, "CrateBodyReady"), "GetBody") &&
                 ready.Body.Instructions.Count(instruction => instruction.Operand is MethodReference called &&
-                    called.Name == "CrateBodyReady") == 2, "item, target or source body guard missing");
+                    called.Name == "CrateBodyReady") >= 3, "item, target, registered source or duplicate source guard missing");
             Assert(Calls(Method(items, "MembershipTargetsReady"), "CrateChangeReady") &&
                 Methods(items).Any(method => method.HasBody && method.Name.Contains("TryApplyCrateMembership") &&
-                    Calls(method, "CrateChangeReady")), "membership bypassed body readiness");
+                    Calls(method, "CrateChangeReady")) &&
+                Calls(Method(items, "BootstrapSourceMembershipReady"), "CrateChangeReady") &&
+                Calls(Method(items, "RetryDeferredBootstrapSpawns"), "BootstrapSourceMembershipReady") &&
+                CalledBefore(Method(items, "RetryPendingBootstrapMemberships"), "BootstrapSourceMembershipReady", "TryApplyCrateMembership"),
+                "membership bypassed body readiness");
+            var retry = Method(items, "RetryCrateRequests");
             Assert(Calls(Method(items, "Tick"), "RetryCrateRequests") &&
-                Calls(Method(items, "RetryCrateRequests"), "TryApplyCrateMembership") &&
-                Calls(Method(items, "RetryCrateRequests"), "SendCrateResult"), "host does not finish deferred requests");
+                CalledBefore(retry, "CrateActorCurrent", "TryApplyCrateMembership") &&
+                CalledBefore(retry, "CrateSourceUnchanged", "TryApplyCrateMembership") &&
+                CalledBefore(retry, "Decide", "TryApplyCrateMembership") &&
+                Calls(retry, "SendCrateResult") && Calls(retry, "RejectPendingCrate") &&
+                Calls(Method(items, "OnBubbleAuthorityChanged"), "ClearPendingCrateRequests"),
+                "host does not fence and finish deferred requests");
             var body = Method(items, "ApplyOperation").Body.Instructions.ToList();
             int prepare = body.FindIndex(instruction => instruction.Operand is MethodReference called && called.Name == "PrepareCreatedCrateItems");
             int begin = body.FindIndex(instruction => instruction.Operand is MethodReference called && called.Name == "TryBegin");
@@ -467,7 +477,8 @@ internal static class ItemReliabilityTests
                 Calls(Method(items, "ApplyAcceptedItemRequest"), "CancelCrateRequest") &&
                 Calls(Method(items, "NotifyPickup"), "CancelCrateRequest") &&
                 Calls(Method(items, "Tick"), "SendCancelledCrateResults") &&
-                Calls(Method(items, "SendCancelledCrateResults"), "Send"), "cancelled request has no reply path");
+                CalledBefore(Method(items, "SendCancelledCrateResults"), "CrateActorCurrent", "RejectPendingCrate") &&
+                Calls(Method(items, "RejectPendingCrate"), "Send"), "cancelled request has no same-authority reply path");
         }
         var gate = new ItemStateGate();
         Assert(gate.Receive(4, 10, 0, 0, 10, out _, out _), "baseline missed");

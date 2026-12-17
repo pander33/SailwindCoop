@@ -359,10 +359,9 @@ namespace SailwindCoop.Sync
             {
                 _pendingCargoRequests.Remove(e.InstanceId);
                 _pendingBootstrapMemberships.Remove(e.InstanceId);
+                CancelCrateRequest(e.InstanceId);
             }
             if (!pose) CancelPendingDynamic(e.Item);
-            if (msg.Action == ItemAction.Crate || msg.Action == ItemAction.Pickup || consume)
-                CancelCrateRequest(e.InstanceId);
             if (!continuous && !(msg.Action == ItemAction.State && e.HolderNetId == actor)) ClearClientHeldPose(e);
             if (!continuous && msg.Action != ItemAction.Crate && msg.RequestId != 0)
             { e.AckRequester = actor; e.AckRequest = msg.RequestId; }
@@ -438,10 +437,10 @@ namespace SailwindCoop.Sync
 
             if (msg.Action == ItemAction.Crate)
             {
+                var pending = CaptureCrateRequest(e, msg, actor, fromPeer);
                 var status = TryApplyCrateMembership(e.Item, msg.CrateId);
                 if (status == ItemApplyStatus.Pending)
-                    _pendingCrateRequests[e.InstanceId] = new PendingCrateRequest
-                    { Item = e.Item, Message = msg, Actor = actor, Peer = fromPeer, Deadline = Time.unscaledTime + 2f };
+                    _pendingCrateRequests[e.InstanceId] = pending;
                 else
                     SendCrateResult(e, msg, actor, status);
                 return;

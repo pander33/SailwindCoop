@@ -5,6 +5,21 @@ namespace SailwindCoop.Sync
 {
     internal enum ItemResultSection { Identity, CreatedState, Changed, Hull, Rainbow, Weather, Consumed, RejectedCreation }
     internal enum ItemApplyStatus { Applied, Pending, Fault }
+
+    internal enum CrateRetryDecision { Discard, Reject, Apply }
+
+    internal static class CrateRetryFence
+    {
+        internal static CrateRetryDecision Decide(bool subjectCurrent, bool actorCurrent,
+            bool sourceUnchanged, float now, float deadline)
+        {
+            if (!subjectCurrent || !actorCurrent) return CrateRetryDecision.Discard;
+            return !sourceUnchanged || now >= deadline ? CrateRetryDecision.Reject : CrateRetryDecision.Apply;
+        }
+
+        internal static bool RecordProjectionFault(ref int faults, bool faulted, int limit)
+            => faulted && faults < limit && ++faults == limit;
+    }
     internal sealed class ItemMembership<T> where T : class
     {
         private readonly HashSet<T> unfinished = new HashSet<T>();

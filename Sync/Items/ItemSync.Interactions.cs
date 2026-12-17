@@ -111,10 +111,14 @@ namespace SailwindCoop.Sync
         private void ApplyCrateMembership(ShipItem item, int crateId) => TryApplyCrateMembership(item, crateId);
         private sealed class PendingCrateRequest
         {
+            internal ItemEntry Entry;
             internal ShipItem Item;
             internal ItemRequestMsg Message;
-            internal uint Actor;
+            internal uint Actor, Bubble, Epoch, Revision, Holder;
+            internal ulong Session;
             internal LiteNetLib.NetPeer Peer;
+            internal GoPointer NativeHolder;
+            internal int Crate, Carrier, Slot;
             internal float Deadline;
         }
         private readonly Dictionary<int, PendingCrateRequest> _pendingCrateRequests = new Dictionary<int, PendingCrateRequest>();
@@ -128,39 +132,98 @@ namespace SailwindCoop.Sync
             _cancelledCrateRequests.Add(pending);
         }
 
+        private PendingCrateRequest CaptureCrateRequest(ItemEntry entry, ItemRequestMsg msg, uint actor, LiteNetLib.NetPeer peer)
+        {
+            var coop = SessionGateway.IsDedicatedPlaying ? Runtime.CoopBehaviour.Instance : null;
+            return new PendingCrateRequest
+            {
+                Entry = entry, Item = entry.Item, Message = msg, Actor = actor, Peer = peer,
+                Session = coop?.Dedicated?.SessionId ?? 0, Bubble = coop?.Authority?.ActiveBubbleId ?? 0,
+                Epoch = coop?.Authority?.ActiveBubbleEpoch ?? 0, Revision = entry.Revision,
+                Holder = entry.HolderNetId, NativeHolder = entry.Item.held, Slot = entry.InventorySlot,
+                Crate = CrateIdOf(entry.Item), Carrier = CargoPortOf(entry.Item), Deadline = Time.unscaledTime + 2f
+            };
+        }
+
+        private bool CrateActorCurrent(PendingCrateRequest pending)
+        {
+            if (!SessionGateway.IsBubbleLeader(_net) || !SessionGateway.IsConnected(_net)) return false;
+            if (SessionGateway.IsDedicatedPlaying)
+            {
+                var coop = Runtime.CoopBehaviour.Instance;
+                return pending.Session != 0 && coop?.Dedicated?.SessionId == pending.Session &&
+                    pending.Bubble != 0 && coop.Authority?.ActiveBubbleId == pending.Bubble &&
+                    coop.Authority.ActiveBubbleEpoch == pending.Epoch &&
+                    coop.Dedicated.Bubbles.HasMember(pending.Actor);
+            }
+            return pending.Session == 0 && pending.Bubble == 0 &&
+                pending.Peer?.ConnectionState == LiteNetLib.ConnectionState.Connected &&
+                _net.CanPeerExchangeItems(pending.Peer) && _net.PlayerNetIdForPeer(pending.Peer) == pending.Actor;
+        }
+
+        private bool CrateSubjectCurrent(PendingCrateRequest pending)
+            => _byInstanceId.TryGetValue(pending.Message.InstanceId, out var entry) &&
+                ReferenceEquals(entry, pending.Entry) && ReferenceEquals(entry.Item, pending.Item) &&
+                IsCurrentItemEntry(entry) && !_tombstones.Contains(entry.InstanceId);
+
+        private bool CrateSourceUnchanged(PendingCrateRequest pending)
+        {
+            var e = pending.Entry;
+            return e.Revision == pending.Revision && e.HolderNetId == pending.Holder &&
+                e.InventorySlot == pending.Slot && CrateIdOf(e.Item) == pending.Crate &&
+                CargoPortOf(e.Item) == pending.Carrier && !LocalHand(e.Item) &&
+                ReferenceEquals(e.Item.held, pending.NativeHolder) && !ClassicCarrierSaveProtects(e.Item) &&
+                !DeckAuthorityHeld(e) && !DeckAuthorityHeld(pending.Message.BoatIndex);
+        }
+
+        private void RejectPendingCrate(PendingCrateRequest pending)
+        {
+            // Corrections don't advance the host's acknowledged action, which
+            // may already belong to a newer request from this or another actor.
+            if (pending.Message.RequestId == 0) return;
+            var state = BuildState(pending.Entry, _net.Clock.ServerTick);
+            state.Requester = pending.Actor;
+            state.RequestId = pending.Message.RequestId;
+            SessionGateway.Send(_net, pending.Peer, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
         private void SendCancelledCrateResults()
         {
             foreach (var pending in _cancelledCrateRequests)
-            {
-                // Read the result after the replacing action has run. A despawn supersedes the reply.
-                if (pending.Peer?.ConnectionState != LiteNetLib.ConnectionState.Connected ||
-                    !_byInstanceId.TryGetValue(pending.Message.InstanceId, out var entry) ||
-                    entry.Item == null || entry.Item != pending.Item || _destroyingItems.Contains(entry.Item)) continue;
-                var state = BuildState(entry, _net.Clock.ServerTick);
-                state.Requester = pending.Actor;
-                state.RequestId = pending.Message.RequestId;
-                SessionGateway.Send(_net, pending.Peer, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            }
+                if (CrateActorCurrent(pending) && CrateSubjectCurrent(pending))
+                    RejectPendingCrate(pending);
+            _cancelledCrateRequests.Clear();
+        }
+
+        private void ClearPendingCrateRequests()
+        {
+            _pendingCrateRequests.Clear();
             _cancelledCrateRequests.Clear();
         }
 
         private void RetryCrateRequests()
         {
             if (_pendingCrateRequests.Count == 0) return;
+            float now = Time.unscaledTime;
             _crateRequestScratch.AddRange(_pendingCrateRequests.Keys);
             foreach (int id in _crateRequestScratch)
             {
                 if (!_pendingCrateRequests.TryGetValue(id, out var pending)) continue;
-                if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null ||
-                    entry.Item != pending.Item || _destroyingItems.Contains(entry.Item))
+                bool subjectCurrent = CrateSubjectCurrent(pending);
+                bool actorCurrent = subjectCurrent && CrateActorCurrent(pending);
+                var decision = CrateRetryFence.Decide(subjectCurrent, actorCurrent,
+                    actorCurrent && CrateSourceUnchanged(pending), now, pending.Deadline);
+                if (decision != CrateRetryDecision.Apply)
                 {
                     _pendingCrateRequests.Remove(id);
+                    if (decision == CrateRetryDecision.Reject) RejectPendingCrate(pending);
                     continue;
                 }
-                var status = TryApplyCrateMembership(entry.Item, pending.Message.CrateId);
-                if (status == ItemApplyStatus.Pending && Time.unscaledTime < pending.Deadline) continue;
+
+                var status = TryApplyCrateMembership(pending.Item, pending.Message.CrateId);
+                if (status == ItemApplyStatus.Pending) continue;
                 _pendingCrateRequests.Remove(id);
-                SendCrateResult(entry, pending.Message, pending.Actor, status);
+                SendCrateResult(pending.Entry, pending.Message, pending.Actor, status);
             }
             _crateRequestScratch.Clear();
         }
@@ -188,7 +251,7 @@ namespace SailwindCoop.Sync
             var target = CrateInventoryFor(crateId);
             return _crateMembership.Apply(item,
                 () => sv != null && sv.currentCrateId == crateId && CrateListsMatch(item, target) && (crateId == 0 ||
-                    (target != null && target.containedItems.Contains(item))),
+                    (target != null && target.containedItems?.Contains(item) == true)),
                 () => sv != null && CrateChangeReady(item, sv.currentCrateId, crateId, target),
                 () => {
                     ApplyingCrate = true;
@@ -230,22 +293,27 @@ namespace SailwindCoop.Sync
         private bool CrateListsMatch(ShipItem item, CrateInventory target)
         {
             foreach (var inventory in CrateInventories())
-                if (inventory != null && inventory != target && inventory.containedItems.Contains(item)) return false;
+                if (inventory != null && inventory != target && inventory.containedItems?.Contains(item) == true) return false;
             return true;
         }
         private static bool IsCrateSource(CrateInventory inventory, ShipItem item, int sourceId)
-            => inventory.containedItems.Contains(item) ||
+            => inventory.containedItems?.Contains(item) == true ||
                 (sourceId != 0 && inventory.GetComponent<SaveablePrefab>()?.instanceId == sourceId);
 
         private static bool CrateBodyReady(CrateInventory inventory)
-            => inventory.GetComponent<ShipItem>()?.itemRigidbodyC?.GetBody() != null;
+            => inventory != null && inventory.containedItems != null &&
+                inventory.GetComponent<ShipItem>()?.itemRigidbodyC?.GetBody() != null;
 
         private bool CrateChangeReady(ShipItem item, int sourceId, int crateId, CrateInventory target)
         {
             // Both vanilla methods call UpdateMass on the item and the crate after mutating
             // membership. The proxy component exists before Start creates its Rigidbody.
             bool itemReady = item.itemRigidbodyC?.GetBody() != null;
-            if (crateId != 0 && (target == null || !itemReady || !CrateBodyReady(target))) return false;
+            if (crateId != 0 && (!itemReady || !CrateBodyReady(target))) return false;
+            // A missing registered source can still load from a native cache;
+            // do not leave a stale membership in that source on late load.
+            if (sourceId > 0 && sourceId != crateId && !_tombstones.Contains(sourceId) &&
+                (!itemReady || !CrateBodyReady(CrateInventoryFor(sourceId)))) return false;
             foreach (var inventory in CrateInventories())
                 if (inventory != null && inventory != target && IsCrateSource(inventory, item, sourceId) &&
                     (!itemReady || !CrateBodyReady(inventory))) return false;

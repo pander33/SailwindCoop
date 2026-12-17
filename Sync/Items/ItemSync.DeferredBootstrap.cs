@@ -82,6 +82,15 @@ namespace SailwindCoop.Sync
             return crate != null && CrateBodyReady(crate);
         }
 
+        private bool BootstrapSourceMembershipReady(ShipItem item, int carrier, int crateId)
+        {
+            if (item == null) return true; // no old native membership for a not-yet-created replica
+            int source = CrateIdOf(item);
+            int sourceCarrier = CargoPortOf(item);
+            return ((source == 0 && crateId == 0) || CrateChangeReady(item, source, crateId, CrateInventoryFor(crateId))) &&
+                (sourceCarrier == carrier || BootstrapCarrierReady(sourceCarrier));
+        }
+
         private static int BootstrapCrateId(ItemRecord row) =>
             row.Placement == ItemPlacementKind.Container && row.ParentItemId <= int.MaxValue
                 ? (int)row.ParentItemId : 0;
@@ -197,7 +206,8 @@ namespace SailwindCoop.Sync
                 // split across two scan windows. Do not spend a spawn attempt here.
                 if (record.ParentItemId != 0 && queue.TryGet((int)record.ParentItemId, out _)) continue;
                 if (!BootstrapSpatialReady(deferred.Frame, deferred.Boat, deferred.SpatialParent, out _) ||
-                    !BootstrapAttachmentReady(BootstrapCarrierId(record), BootstrapCrateId(record))) continue;
+                    !BootstrapAttachmentReady(BootstrapCarrierId(record), BootstrapCrateId(record)) ||
+                    !BootstrapSourceMembershipReady(deferred.Live, BootstrapCarrierId(record), BootstrapCrateId(record))) continue;
                 if (!queue.BeginAttempt(id))
                 {
                     Plugin.Logger.LogWarning("[ItemSync] Deferred bootstrap spawn failed repeatedly: " + id);
