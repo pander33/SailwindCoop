@@ -173,11 +173,16 @@ internal static partial class Program
             Calls(Method(itemSync, "CanReceiveSharedPrefab"), "LiveItemProblem"),
             "the eight templates must not be trusted solely by ref after a live rename or substitution");
         var compat = plugin.MainModule.Types.Single(t => t.Name == "BetterFishingCompat");
-        Assert(Calls(Method(compat, "OwnsPinnedPrefabAlias"), "get_ModuleVersionId") &&
-            Calls(Method(compat, "OwnsPinnedPrefabAlias"), "GetField") &&
-            Calls(Method(compat, "OwnsPinnedPrefabAlias"), "ReferenceEquals") &&
-            Calls(Method(compat, "OwnsPinnedPrefabAlias"), "HasHash"),
-            "the live exception needs an exact loaded Items reference and pinned file contents");
+        var ownership = Method(compat, "OwnsPinnedPrefabAlias");
+        // Release Roslyn lowers ReferenceEquals(field.GetValue(null), prefab) to a reference branch.
+        bool comparesExactPrefab = ownership.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+            call.Name == "GetValue" && call.DeclaringType.FullName == "System.Reflection.FieldInfo" &&
+            i.Next?.OpCode == OpCodes.Ldarg_1 && i.Next.Next != null &&
+            (i.Next.Next.OpCode == OpCodes.Beq || i.Next.Next.OpCode == OpCodes.Beq_S ||
+             (i.Next.Next.Operand is MethodReference compare && compare.Name == "ReferenceEquals")));
+        Assert(Calls(ownership, "get_ModuleVersionId") && Calls(ownership, "GetField") && comparesExactPrefab &&
+            ownership.Body.Instructions.Count(i => i.Operand is MethodReference call && call.Name == "HasHash") == 2,
+            "the live exception needs an exact loaded Items reference and both pinned files");
     }
 
     private static void VerifyBetterFishingPinnedPackage(string path)
