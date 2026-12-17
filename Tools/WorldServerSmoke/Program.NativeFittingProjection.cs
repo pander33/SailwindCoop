@@ -76,5 +76,19 @@ internal static partial class Program
             5, 110, 4, 79, 3, 3, 7));
         Assert(p.Guards(4) && !p.Guards(5) && p.Pump(Apply) && !p.Requires(1020),
             "detach before materialization retains only the original typed wall root");
+
+        p.Reset(key, 44, 9);
+        bool Waiting(float now) => p.Pump(_ => NativeFittingResult.Waiting, now);
+        var cold = NativeFixtureWire.Deliver(true, key, 44, 9, 12, 0, 1, new[] { Wall() });
+        var after = NativeFixtureWire.Deliver(true, key, 44, 9, 13, 0, 1, Array.Empty<NativeFittingSeed>());
+        Assert(p.Stage(cold, true) && p.Commit(12, Array.Empty<NativeLampSocketBinding>()) &&
+            Waiting(1) && Waiting(1000) && p.Requires(1020), "unloaded distant wall is not a timed hand transition");
+        Assert(p.Stage(Delta(13, Wall(true, 3)), false) && Waiting(1001) && Waiting(1008) &&
+            p.Stage(after, true) && p.Commit(13, Array.Empty<NativeLampSocketBinding>()) &&
+            !Waiting(1009) && p.Guards(6) && p.Requires(1020), "same-scope cut cannot extend an unresolved hand forever");
+        p.Reset(key, 44, 9);
+        Assert(p.Stage(cold, true) && p.Commit(12, Array.Empty<NativeLampSocketBinding>()) &&
+            p.Stage(Delta(13, Wall(true, 3)), false) && Waiting(1001) && p.Pump(Apply, 1007) &&
+            !p.Guards(6) && !p.Requires(1020), "late exact hand succeeds before resnapshot deadline");
     }
 }

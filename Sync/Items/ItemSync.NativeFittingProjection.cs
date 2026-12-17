@@ -36,7 +36,12 @@ namespace SailwindCoop.Sync
                 {
                     if (!_byInstanceId.TryGetValue(id, out var entry))
                     {
-                        if (seed.Kind == NativeFittingKind.Hand || Camera.main == null ||
+                        // Don't invent a local pickup from a stale grant. For an
+                        // observer, however, the same exact detached item can
+                        // load after the event and adopt the remote hand.
+                        if (seed.Kind == NativeFittingKind.Hand && seed.Holder == SessionGateway.LocalNetId(_net))
+                            return NativeFittingResult.Conflict;
+                        if (Camera.main == null ||
                             !WirePoseInReach(CoordFrame.Boat, seed.Boat, seed.Pose.Position, Camera.main.transform.position) ||
                             _projectionLosses.TryGet(id, out var loss) && (loss.PrefabIndex != seed.Prefab ||
                                 loss.MinimumRevision > seed.Revision || Time.unscaledTime < loss.ReadyAt) ||
