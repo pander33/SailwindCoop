@@ -39,7 +39,7 @@ namespace SailwindCoop.WorldServer
                     return false;
                 next.LastTickUtcMs = utcMs;
                 receipt = _tx.CommitExternalTransaction(OpKind, actor, request, utcMs, facts, facts,
-                    _ => _tx.Database.Items[next.ItemId] = next);
+                    _ => _tx.Database.NativeLampSocketOwnership.Apply(_tx.Database, next));
                 return true;
             }
         }
@@ -53,8 +53,11 @@ namespace SailwindCoop.WorldServer
                 !NativeLampSocketPlacement.TryPlan(_tx.Database, record.PlayerId, change, out var next))
                 throw new InvalidDataException("Invalid or incompatible required native lamp socket WAL operation.");
             next.LastTickUtcMs = record.UtcMs;
-            _tx.Database.Items[next.ItemId] = next;
+            _tx.Database.NativeLampSocketOwnership.Apply(_tx.Database, next);
         }
+
+        internal static bool TryReadReceipt(byte[] result, ulong epoch, out NativeLampSocketChange change) =>
+            TryDecode(result, out ulong world, out change) && epoch == world;
 
         private static byte[] Encode(ulong epoch, NativeLampSocketChange change)
         {

@@ -177,6 +177,8 @@ namespace SailwindCoop.WorldServer
 
         private bool CanRunDurableVesselRecovery(WorldClientSession session, VesselRecord vessel, PortCatalogEntry port)
         {
+            if (Database.NativeLampSocketOwnership.HasVessel(vessel.VesselId) || BlocksPendingNativeLampVessel(vessel.VesselId))
+                return false;
             if (Events == null || !Events.HasSubscribers<SailwindCoop.Server.Contracts.VesselActionValidatingEvent>()) return true;
             var evt = new SailwindCoop.Server.Contracts.VesselActionValidatingEvent
             {

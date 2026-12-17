@@ -31,7 +31,8 @@ namespace SailwindCoop.WorldServer
         // EO, not a server-side outright sale, must settle collateral first.
         internal Func<uint, bool> CollateralLocked;
         internal bool CanSellCargo(PlayerRecord seller, ItemRecord item)
-            => ItemAccessPolicyEngine.CanSellCargo(_db, OwnershipPolicy, seller, item, CollateralLocked);
+            => item != null && !BlocksNativeSocketItem(item.ItemId) &&
+                ItemAccessPolicyEngine.CanSellCargo(_db, OwnershipPolicy, seller, item, CollateralLocked);
 
         internal bool ChangeAccess(PlayerRecord actor, uint id, ItemAccessMode mode, Guid recipient, long now)
         {

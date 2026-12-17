@@ -356,6 +356,11 @@ namespace SailwindCoop.WorldServer
                     error = "Item not found.";
                     return false;
                 }
+                if (BlocksNativeSocketItem(itemId) || item.NativeSocketReleaseRevision != 0)
+                {
+                    error = "Native socket custody cannot be removed by a generic item command.";
+                    return false;
+                }
                 CommitCrewMutation(Guid.Empty, CrewMutationSubOp.PluginItemMutation, nowUtcMs, bw =>
                 {
                     bw.Write((byte)2); // despawn
@@ -420,6 +425,8 @@ namespace SailwindCoop.WorldServer
         {
             if (_db.Items.TryGetValue(itemId, out ItemRecord item) && item != null)
             {
+                if (_db.IsNativeLampSocketEndpoint(itemId) || item.NativeSocketReleaseRevision != 0)
+                    throw new System.IO.InvalidDataException("Generic plugin despawn conflicts with a typed native socket.");
                 item.Placement = ItemPlacementKind.Tombstone;
                 item.VesselId = Guid.Empty;
                 item.ParentItemId = 0u;

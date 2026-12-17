@@ -131,7 +131,9 @@ internal static partial class Program
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
         Test("Item structural ancestry follows the exact container root and rejects broken edges", TestStructuralItemAncestry);
         Test("Native socket plans use exact custody, occupancy and versioned checkpoint facts", TestNativeLampSocketPlans);
+        Test("Native wall plans keep exact hull/body placement, custody and lifecycle without writing", TestNativeWallPlacementPlan);
         Test("Native lamp socket WAL, exact recovery, official ZIP and earlier WST8 downgrade fences", () => TestNativeLampSocketStorage(tempRoot));
+        Test("Native socket packet ingress requires scope, actor reach and exact lease before commit", () => TestNativeLampSocketIngress(tempRoot));
         Test("Dedicated peer manifests cannot resurrect retired items; admin moves publish only after WAL", () => TestItemRetirementAndAdminMove(tempRoot));
         RunModBondTests(tempRoot);
         Test("Vanilla export checkpoint preserves private mod data and authoritative rates", () => TestVanillaExportStateCheckpoint(tempRoot));

@@ -184,7 +184,7 @@ namespace SailwindCoop.WorldServer
                 SettledItemPoseDto si = cp.SettledItems[i];
                 if (!IsFinite(si.LocalPos) || !IsFinite(si.LocalRot) || !IsFinite(si.Health) || !IsFinite(si.Amount))
                     continue;
-                if (!Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) ||
+                if (BlocksNativeLampPlacement(si.ItemId) || !Database.Items.TryGetValue(si.ItemId, out ItemRecord ir) ||
                     ir == null ||
                     ir.Placement == ItemPlacementKind.Tombstone || Database.IsItemAnchoredToStoredVessel(ir) ||
                     ir.Placement == ItemPlacementKind.PlayerBelt ||
@@ -303,6 +303,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (live == null || !IsFinite(live.LocalPos) || !IsFinite(live.LocalRot) ||
                     !IsFinite(live.LinearVel) || !IsFinite(live.AngularVel) ||
+                    BlocksNativeLampPlacement(live.ItemId) ||
                     !Database.Items.TryGetValue(live.ItemId, out ItemRecord ir) ||
                     !HandoverCoordinator.IsLooseDeckItem(ir, vr) || ir.PrefabIndex != live.PrefabIndex ||
                     live.ItemRevision < ir.ItemRevision || !IsItemInBubbleScope(ir, bubble))
@@ -411,6 +412,7 @@ namespace SailwindCoop.WorldServer
             if (allowBoatAttach && vr != null)
             {
                 session.AboardBoatIndex = state.BoatIndex;
+                ObserveNativeLampActorPose(session, vr, state.Pos, state.Tick);
                 if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
                 {
                     pr.SupportKind = SupportAnchorKind.Vessel;
@@ -422,6 +424,7 @@ namespace SailwindCoop.WorldServer
             else
             {
                 session.AboardBoatIndex = 0;
+                ObserveNativeLampActorPose(session, null, Vector3.zero, state.Tick);
                 if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
                 {
                     pr.SupportKind = SupportAnchorKind.Shore;
@@ -741,6 +744,9 @@ namespace SailwindCoop.WorldServer
                         EnqueueCatchUp(sess, PeerExt.InteractiveChannel, assign);
                     else
                         _transport.SendToPeer(sess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, assign);
+
+                    if (sess.Stage == PeerJoinStage.Playing && NativeLampSocketRuntime)
+                        SendNativeLampBaseline(sess, tr.BubbleId, tr.BubbleEpoch);
 
                     if (sess.Stage == PeerJoinStage.Playing &&
                         (!prevBubblesByNetId.TryGetValue(netId, out uint prevBubbleId) || prevBubbleId != tr.BubbleId))

@@ -167,8 +167,10 @@ namespace SailwindCoop.Sync
 
         internal bool BlockHandoverItemMessage(INetMessage message)
         {
-            if (!HandoverManifestHeld()) return false;
-            bool IsHeld(int id) => _byInstanceId.TryGetValue(id, out var item) && DeckAuthorityHeld(item);
+            bool handover = HandoverManifestHeld();
+            if (!handover && NativeLampSession?.UsesNativeLampSockets != true) return false;
+            bool IsHeld(int id) => BlocksNativeLampLegacyItem(id) ||
+                handover && _byInstanceId.TryGetValue(id, out var item) && DeckAuthorityHeld(item);
             bool StateHeld(ItemStateMsg item) => item != null &&
                 (DeckAuthorityHeld(item.BoatIndex) || IsHeld(item.InstanceId) || IsHeld(item.CrateId));
             switch (message)
@@ -177,7 +179,7 @@ namespace SailwindCoop.Sync
                 case SpawnObjectMsg spawn when spawn.Kind == (byte)NetObjKind.Item:
                     return DeckAuthorityHeld(spawn.BoatIndex) || IsHeld(spawn.InstanceId) || IsHeld(spawn.CrateId);
                 case DespawnObjectMsg despawn when despawn.Kind == (byte)NetObjKind.Item:
-                    return despawn.InstanceId == 0 || IsHeld(despawn.InstanceId);
+                    return handover && despawn.InstanceId == 0 || IsHeld(despawn.InstanceId);
                 case ItemExtraStateMsg extra: return IsHeld(extra.InstanceId);
                 case ItemOperationResultMsg operation:
                     foreach (var state in operation.Changed) if (StateHeld(state)) return true;

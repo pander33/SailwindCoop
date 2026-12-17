@@ -52,6 +52,8 @@ namespace SailwindCoop.Sync
         private void ObserveItemLeavingRegistry(ItemEntry entry, bool isLeader)
         {
             var cause = entry.Disappearance;
+            if (entry.InstanceId > 0 && NativeLampSession?.RestageNativeLampLocalEviction((uint)entry.InstanceId) == true)
+                cause = ItemDisappearance.RangeEviction; // An active typed link is not a native retirement receipt.
             if (cause == ItemDisappearance.Unknown && isLeader && !SessionGateway.IsDedicatedActive &&
                 entry.Item != null && InPersonalInventory(entry.Item))
                 cause = ItemDisappearance.ClassicPrivateBelt;

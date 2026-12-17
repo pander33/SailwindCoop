@@ -1774,6 +1774,8 @@ namespace SailwindCoop.WorldServer
 
         private void ApplyStoreIdleStarterVessel(Guid vesselId, long storedAtUtcMs)
         {
+            if (_db.NativeLampSocketOwnership.HasVessel(vesselId))
+                throw new System.IO.InvalidDataException("Storing this hull would strand a typed native socket.");
             if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null) return;
             vr.IsStored = true;
             vr.StoredAtUtcMs = storedAtUtcMs;

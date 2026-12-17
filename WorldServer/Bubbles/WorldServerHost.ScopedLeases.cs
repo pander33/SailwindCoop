@@ -165,6 +165,7 @@ namespace SailwindCoop.WorldServer
                 pending.ScopedVesselBasis = DigestScopedVesselBasis(vessel, pending.ScopedManifest);
             }
 
+            if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, lease.Bubble, lease.Epoch)) return false;
             SendPrewarmManifestChunks(s, enqueueIfLoading: false, 0u, 0, 0,
                 new List<VesselManifestDto> { pending.ScopedManifest }, null, null, nowMs);
             _transport.SendToPeer(s.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
@@ -190,6 +191,7 @@ namespace SailwindCoop.WorldServer
         private void HandleScopedLeaseReady(WorldClientSession s, BubbleControlEnvelopeMsg env)
         {
             if (!s.ScopedGrantSent || s.Stage != PeerJoinStage.Playing ||
+                NativeLampSocketRuntime && !HasAppliedNativeLampScope(s) ||
                 !ScopedAuthorityWire.TryLease(env, out var ready) || !s.ScopedJoin.Equals(ready.Holder))
                 return;
 

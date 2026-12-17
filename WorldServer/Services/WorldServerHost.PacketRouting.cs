@@ -43,9 +43,15 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            if (type == MsgType.BubbleControlEnvelope &&
-                TryHandleScopedAuthorityPacket(session, channel, method, payload))
-                return;
+            if (type == MsgType.BubbleControlEnvelope)
+            {
+                if (NativeLampSocketWire.IsEnvelope(payload))
+                {
+                    HandleNativeLampSocketPacket(session, channel, method, payload);
+                    return;
+                }
+                if (TryHandleScopedAuthorityPacket(session, channel, method, payload)) return;
+            }
 
             if (RequiresScopedAuthorityV1 && !session.ScopedGrantSent &&
                 !ScopedAuthorityWire.AllowedBeforeLive(type))
@@ -173,7 +179,7 @@ namespace SailwindCoop.WorldServer
                             !Database.Players.ContainsKey(session.PlayerId) ||
                             IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
                                 (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId))) return;
-                        if (IsManagedCarrierItem(action.InstanceId) ||
+                        if (IsLegacyNativeLampRequest(action) || IsManagedCarrierItem(action.InstanceId) ||
                             (action.Action == ItemAction.Cargo && BlocksLegacyManagedCarrier(null, action.CargoPort))) return;
                         if (action.InstanceId > 0 && Database.Items.TryGetValue((uint)action.InstanceId, out var item))
                         {
@@ -296,7 +302,8 @@ namespace SailwindCoop.WorldServer
                         (_carrierFeeCatalog != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1))
                     {
                         var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                        if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op) || BlocksLegacyManagedOperation(op)) return;
+                        if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op) ||
+                            BlocksLegacyManagedOperation(op) || BlocksNativeLampOperation(op)) return;
                         if (Handovers.ActiveCount != 0)
                         {
                             foreach (var change in op.Changes)
@@ -531,7 +538,7 @@ namespace SailwindCoop.WorldServer
                         {
                             var operationReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result) ||
-                                BlocksLegacyManagedOperation(result)) return;
+                                BlocksLegacyManagedOperation(result) || BlocksNativeLampOperation(result)) return;
                             if (Handovers.ActiveCount != 0)
                             {
                                 foreach (var changed in result.Changed)

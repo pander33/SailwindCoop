@@ -141,8 +141,9 @@ namespace SailwindCoop.WorldServer
                     vessel.IsStored)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown or stored vessel.");
 
-                if (RentalWal.IsLeased(_db, vesselId))
-                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Rented vessels cannot be refitted.");
+                if (RentalWal.IsLeased(_db, vesselId) || BlocksNativeSocketVessel(vesselId))
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected,
+                        "Return the rental or detach committed native fittings before refitting.");
 
                 if (vessel.ActiveYardVisitId != Guid.Empty && vessel.ActiveYardVisitId != yardVisitId)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Vessel is currently being refitted.");
@@ -176,6 +177,11 @@ namespace SailwindCoop.WorldServer
                     }
                 }
 
+                if (BlocksNativeSocketVessel(vesselId))
+                {
+                    newGeneration = 0u;
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Native fittings changed during refit.");
+                }
                 byte[] facts = EncodeFacts(bw =>
                 {
                     bw.Write((byte)4);
@@ -741,7 +747,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (!_db.Vessels.TryGetValue(vesselId, out VesselRecord vr) || vr == null || vr.IsStored)
                     return false;
-                if (!vr.IsStarterVessel || vr.HasLeftStarterHarbour || vr.OwnerCrewId == Guid.Empty || vr.ActiveYardVisitId != Guid.Empty)
+                if (!vr.IsStarterVessel || vr.HasLeftStarterHarbour || vr.OwnerCrewId == Guid.Empty ||
+                    vr.ActiveYardVisitId != Guid.Empty || BlocksNativeSocketVessel(vesselId))
                     return false;
 
                 CommitCrewMutation(Guid.Empty, CrewMutationSubOp.StoreIdleStarterVessel, nowUtcMs, bw =>
@@ -1102,6 +1109,11 @@ namespace SailwindCoop.WorldServer
                     error = "A rented vessel must be returned to its home berth.";
                     return false;
                 }
+                if (BlocksNativeSocketVessel(vr.VesselId))
+                {
+                    error = "Detach committed native fittings before selling this vessel.";
+                    return false;
+                }
                 if (vr.IsStored)
                 {
                     error = "Stored vessel cannot be sold until restored.";
@@ -1200,6 +1212,11 @@ namespace SailwindCoop.WorldServer
                         return false;
                     }
                 }
+                if (BlocksNativeSocketVessel(vr.VesselId))
+                {
+                    error = "Native fittings changed during vessel sale.";
+                    return false;
+                }
                 refundGold = calcRefund;
                 soldSnapshot = vr.Clone();
                 ResolveActiveWallet(actor, out CrewRecord sharedCrew);
@@ -1251,7 +1268,7 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (!_db.TryGetVesselByBoatIndex(refit.BoatIndex, out VesselRecord vr) || vr == null || vr.IsStored ||
-                    RentalWal.IsLeased(_db, vr.VesselId))
+                    RentalWal.IsLeased(_db, vr.VesselId) || BlocksNativeSocketVessel(vr.VesselId))
                     return false;
                 portId = ResolveNearestPortIdOrNone(vr.RealPos, 650f);
                 if (PluginHooks != null)
@@ -1274,6 +1291,7 @@ namespace SailwindCoop.WorldServer
                     if (verdict.IsDenied)
                         return false;
                 }
+                if (BlocksNativeSocketVessel(vr.VesselId)) return false;
                 int[] parts = (int[])(refit.Parts ?? Array.Empty<int>()).Clone();
                 int[] colors = (int[])(refit.CustomColors ?? Array.Empty<int>()).Clone();
                 NetSailConfiguration[] sails = VesselRecord.CloneSails(refit.Sails);
@@ -1427,6 +1445,8 @@ namespace SailwindCoop.WorldServer
             Guid walletCrewId = default(Guid),
             Vector3? soldShorePos = null)
         {
+            if (_db.NativeLampSocketOwnership.HasVessel(vesselId))
+                throw new System.IO.InvalidDataException("Vessel retirement conflicts with a typed native socket.");
             int[] wallet = ResolveRecordedWallet(actorPlayerId, useTreasury, walletCrewId, out _);
             if (wallet != null && refundGold > 0)
                 wallet[3] = SaturatingAdd(wallet[3], refundGold);

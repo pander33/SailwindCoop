@@ -310,6 +310,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            session.SupportsNativeLampSocket = NativeLampSocketWire.MatchesCapability(hello.CoreFeatures);
+            if (NativeLampSocketRuntime && !session.SupportsNativeLampSocket)
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This world requires verified native lamp socket support.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
             bool authorized = Identity.AuthorizeJoin(hello, Config.WorldId, Protocol.Version, session.Challenge,
                 out Guid playerId, out RejectReason rejectReason, out string authDetail);
             // Do not retain credentials during mod verification or invoke plugin hooks with them.
@@ -944,6 +953,21 @@ namespace SailwindCoop.WorldServer
 
             long baselineTick = Database.ServerTick;
             if (RequiresScopedAuthorityV1) BeginScopedJoin(session, baselineTick);
+            if (NativeLampSocketRuntime)
+            {
+                session.NativeLampModeConfirmed = false;
+                session.NativeLampBaselineApplied = false;
+                session.NativeLampSnapshotBubble = session.NativeLampSnapshotEpoch = 0;
+                session.NativeLampSnapshotCut = 0;
+                _transport.SendToPeer(session.SessionId, PeerExt.BulkStateChannel, DeliveryMethod.ReliableOrdered,
+                    NativeLampSocketWire.Mode(session.ScopedJoin, confirmed: false));
+                return; // ModeAck is on the authenticated interactive lane.
+            }
+            SendJoinBootstrapAtCut(session, baselineTick);
+        }
+
+        private void SendJoinBootstrapAtCut(WorldClientSession session, long baselineTick)
+        {
             byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
                 includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0);
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));

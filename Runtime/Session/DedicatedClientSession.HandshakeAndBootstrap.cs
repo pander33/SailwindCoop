@@ -511,7 +511,11 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.DeckHandoverFence) != 0)
                     coreFeatures |= HelloExtClientFeatures.DeckHandoverFence;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) != 0)
+                {
                     coreFeatures |= HelloExtClientFeatures.ScopedAuthorityV1;
+                    _nativeLampAdvertised = NativeLampClientQualification.CanAdvertise;
+                    if (_nativeLampAdvertised) coreFeatures |= HelloExtClientFeatures.NativeLampSocketsV1;
+                }
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.BubbleModProducers) != 0)
                     coreFeatures |= HelloExtClientFeatures.BubbleModProducers;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.AtomicCargoCredit) != 0 && MissionPatches.CreditMissionFenceReady)

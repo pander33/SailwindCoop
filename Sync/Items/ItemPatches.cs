@@ -25,11 +25,13 @@ namespace SailwindCoop.Sync
         private static FieldInfo _fLookExtraText;
         private static FieldInfo _fCrateButtonItem;
 
+        internal static bool NativeLampHooksInstalled { get; private set; }
+
         public static void Apply(Harmony harmony)
         {
             var hooks = new SailwindCoop.Runtime.PatchHookCatalog();
             bool pickupFence = TryPatch(harmony, hooks, typeof(GoPointer), "PickUpItem", new[] { typeof(PickupableItem) }, prefixName: nameof(PrePickup), postfixName: nameof(PostPickup));
-            TryPatch(harmony, hooks, typeof(GoPointer), "DropItem", Type.EmptyTypes, prefixName: nameof(PreDrop), postfixName: nameof(PostDrop));
+            bool dropFence = TryPatch(harmony, hooks, typeof(GoPointer), "DropItem", Type.EmptyTypes, prefixName: nameof(PreDrop), postfixName: nameof(PostDrop));
             TryPatch(harmony, hooks, typeof(ItemRigidbody), "Start", Type.EmptyTypes, postfixName: nameof(PostItemRigidbodyStart));
             if (!TryPatch(harmony, hooks, typeof(ItemRigidbody), "FixedUpdate", Type.EmptyTypes,
                 prefixName: nameof(PreItemRigidbodyFixedUpdate), postfixName: nameof(PostItemRigidbodyFixedUpdate),
@@ -55,8 +57,9 @@ namespace SailwindCoop.Sync
             TryPatch(harmony, hooks, typeof(ShipItemFishingRod), "DetachHook", Type.EmptyTypes, prefixName: nameof(PreRodItemClick), postfixName: nameof(PostDetachHook));
             TryPatch(harmony, hooks, typeof(ShipItemFishingRod), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreRodItemClick), postfixName: nameof(PostRodItemClick));
-            TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnItemClick", new[] { typeof(PickupableItem) },
-                postfixName: nameof(PostLampHookItemClick));
+            bool lampFence = TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnItemClick", new[] { typeof(PickupableItem) },
+                prefixName: nameof(PreLampHookItemClick), postfixName: nameof(PostLampHookItemClick));
+            NativeLampHooksInstalled = pickupFence && dropFence && lampFence;
             // Crates: mirror inventory membership (Insert/Withdraw) and relay unseal (item creation) to host.
             TryPatch(harmony, hooks, typeof(CrateInventory), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateInsert));
             TryPatch(harmony, hooks, typeof(CrateInventory), "WithdrawItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateWithdraw));
@@ -190,7 +193,8 @@ namespace SailwindCoop.Sync
             {
                 var items = ItemSync.Instance;
                 if (item is ShipItem shipItem &&
-                    (items?.HeldByRemotePlayer(shipItem) == true || items?.ClassicCarrierSaveProtects(shipItem) == true ||
+                    (items?.TakeNativeLampLocalPickup(shipItem) == true ||
+                     items?.HeldByRemotePlayer(shipItem) == true || items?.ClassicCarrierSaveProtects(shipItem) == true ||
                      items?.DeckAuthorityHeld(shipItem) == true ||
                      items?.IsPendingChopOutput(shipItem) == true ||
                      items?.IsPendingConversionTarget(shipItem) == true))
@@ -497,6 +501,13 @@ namespace SailwindCoop.Sync
                 ItemSync.Instance?.OnLocalRodHook(__instance, attached: true, consumedHook: hook);
             }
             catch (Exception e) { WarnPatch("[ItemPatches] PostRodItemClick: " + e.Message); }
+        }
+
+        private static bool PreLampHookItemClick(ShipItemLampHook __instance, PickupableItem __0, ref bool __result)
+        {
+            if (ItemSync.Instance?.TakeNativeLampLocalClick(__instance, __0) != true) return true;
+            __result = false; // Native will not drop the hand until the authoritative projection.
+            return false;
         }
 
         private static void PostLampHookItemClick(ShipItemLampHook __instance, PickupableItem __0, bool __result)

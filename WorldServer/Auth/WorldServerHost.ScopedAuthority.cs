@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer
         private bool VerifyScopedBootstrapReady(WorldClientSession s, ClientBootstrapReadyMsg ready)
         {
             if (!RequiresScopedAuthorityV1) return true;
+            if (NativeLampSocketRuntime && !s.NativeLampModeConfirmed) return false;
             if (s.ScopedResnapshotSent || ready.SessionId != s.ScopedJoin.Session ||
                 ready.AppliedBaselineTick != s.ScopedJoin.Tick) return false;
             if (VerifyScopedJoinCut(s)) return true;
@@ -53,6 +54,11 @@ namespace SailwindCoop.WorldServer
             }
             var fence = new ScopedJoinFence(s.ScopedJoin, s.Routing.BubbleId, s.Routing.BubbleEpoch, interactive, market, bulk);
             if (!fence.IsValid)
+            {
+                RequestScopedResnapshot(s);
+                return false;
+            }
+            if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, fence.Bubble, fence.Epoch))
             {
                 RequestScopedResnapshot(s);
                 return false;
@@ -139,7 +145,7 @@ namespace SailwindCoop.WorldServer
                 SendScopedLiveGrant(s, applied);
                 return;
             }
-            if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
+            if (s.Stage != PeerJoinStage.WaitingCatchUpAck || NativeLampSocketRuntime && !HasAppliedNativeLampScope(s)) return;
             if (!VerifyScopedJoinCut(s) || s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
             {
                 RequestScopedResnapshot(s);

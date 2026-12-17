@@ -56,6 +56,7 @@ namespace SailwindCoop.WorldServer
             {
                 ItemRecord next = pending.Dequeue();
                 if (!seen.Add(next.ItemId) || next.MissionIndex >= 0 || collateralLocked?.Invoke(next.ItemId) == true ||
+                    db.IsNativeLampSocketEndpoint(next.ItemId) ||
                     (policy != ItemOwnershipPolicy.Open && !CanUse(seller, next)))
                     return false;
                 foreach (var contract in db.Contracts.Values)

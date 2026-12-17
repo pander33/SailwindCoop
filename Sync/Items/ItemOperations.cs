@@ -870,7 +870,7 @@ namespace SailwindCoop.Sync
         }
         public void OnOperationResult(ItemOperationResultMsg msg, LiteNetLib.NetPeer peer)
         {
-            if (!SessionGateway.IsBubbleMember(_net)) return;
+            if (!SessionGateway.IsBubbleMember(_net) || BlocksNativeLampLegacyResult(msg)) return;
             if (msg.Status == ItemOperationBody.WaitingTarget) return;
             foreach (var creation in msg.Created)
                 if (!_tombstones.Contains(creation.State.InstanceId) && !CanReceiveSharedPrefab(creation.State.PrefabIndex)) return;

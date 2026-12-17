@@ -31,6 +31,13 @@
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />
     <Compile Include="..\..\Net\Messages\BubbleMessages.cs" Link="Net\Messages\BubbleMessages.cs" />
     <Compile Include="..\..\Net\Messages\ScopedAuthorityWire.cs" Link="Net\Messages\ScopedAuthorityWire.cs" />
+    <Compile Include="..\..\Net\Messages\NativeLampSocketWire.cs" Link="Net\Messages\NativeLampSocketWire.cs" />
+    <Compile Include="..\..\Net\Messages\NativeLampSocketChange.cs" Link="Net\Messages\NativeLampSocketChange.cs" />
+    <Compile Include="..\..\WorldServer\Services\NativeLampSocketCatalog.cs" Link="NativeLampSocketCatalog.cs" />
+    <Compile Include="..\..\Sync\Items\NativeLampSocketProjection.cs" Link="NativeLampSocketProjection.cs" />
+    <Compile Include="..\..\Sync\Items\NativeLampLocalRequest.cs" Link="NativeLampLocalRequest.cs" />
+    <Compile Include="..\..\Sync\Items\DedicatedItemPolicy.cs" Link="DedicatedItemPolicy.cs" />
+    <Compile Include="..\..\Sync\Items\ItemResultProgress.cs" Link="ItemResultProgress.cs" />
     <Compile Include="..\..\Net\Messages\ScopedPoseStamp.cs" Link="Net\Messages\ScopedPoseStamp.cs" />
     <Compile Include="..\..\Net\Messages\PlayerMessages.cs" Link="Net\Messages\PlayerMessages.cs" />
     <Compile Include="..\..\Net\Messages\BoatMessages.cs" Link="Net\Messages\BoatMessages.cs" />

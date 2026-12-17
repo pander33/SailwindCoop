@@ -789,7 +789,8 @@ namespace SailwindCoop.Sync
         }
         private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false)
         {
-            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return ItemApplyStatus.Applied;
+            if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
+                BlocksNativeLampLegacyItem(msg.CrateId)) return ItemApplyStatus.Applied;
             if (!SessionGateway.IsBubbleMember(_net) || _tombstones.Contains(msg.InstanceId)) return ItemApplyStatus.Applied;
             // Direct crate membership wins over inherited cart metadata. The
             // root crate may be in a cart; its children are not separate cart rows.
