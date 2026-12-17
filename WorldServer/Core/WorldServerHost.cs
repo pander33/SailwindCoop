@@ -141,8 +141,9 @@ namespace SailwindCoop.WorldServer
 
         internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig,
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
-            IVerifiedSteamAccountResolver steamResolver = null)
+            IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false)
         {
+            bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
             Checkpoints = prelockedCheckpoints;
             _offlineMaintenanceMode = offlineMaintenanceMode;
             try
@@ -162,8 +163,10 @@ namespace SailwindCoop.WorldServer
                     {
                         candidate.ValidateCargoTradeModes();
                         candidate.ValidateDurableCommandSource(_worldDir);
+                        if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, candidate);
                     });
                 Config.ValidateDurableCommandSource(_worldDir);
+                if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, Config);
                 // Reject conflicting ownership modes before opening storage or
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
@@ -200,6 +203,8 @@ namespace SailwindCoop.WorldServer
                     Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
                     if (loadedDb.RequiresNativeLampSockets && !offlineMaintenanceMode)
                         throw new InvalidDataException("This server can inspect native lamp socket worlds, but cannot host them yet.");
+                    if (!allowRescueLayout && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0)
+                        throw new InvalidDataException(StagedRescueLayoutRefusal);
                     if (Config.DurableRescueV1.HasValue &&
                         Config.DurableRescueV1.Value != ((loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0))
                         throw new InvalidDataException("DurableRescueV1 cannot be changed after world creation.");

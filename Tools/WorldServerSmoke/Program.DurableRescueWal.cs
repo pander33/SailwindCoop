@@ -13,6 +13,7 @@ internal static partial class Program
         var cfg = new ServerConfig { WorldId = "durable-rescue-ticket-crash", DurableCommandWorld = true, DurableRescueV1 = true,
             UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSoloTeams };
         var identity = IdentityCrypto.GenerateIdentity();
+        cfg.AdminIds.Add(identity.PlayerId.ToString("N"));
         var other = IdentityCrypto.GenerateIdentity();
         ulong committed, epoch;
         Guid ticket, targetId, sourceId;
@@ -20,7 +21,10 @@ internal static partial class Program
         const uint sid = 19, strangerSid = 20;
         long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-        using (var host = new WorldServerHost(world, new ModApiSmokeTransport(), cfg))
+        AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
+        Assert(!Directory.Exists(world), "live startup must refuse an unqualified layout before creating a world");
+        using (var host = new WorldServerHost(world, new ModApiSmokeTransport(), cfg,
+            prelockedCheckpoints: null, qualifyStagedRescueLayoutForTests: true))
         {
             var wire = (ModApiSmokeTransport)host.TransportInternal;
             AuthenticateModClient(host, wire, sid, identity, "Rescue", Array.Empty<ModRegistrationRecord>(), out bool reject);
@@ -37,6 +41,28 @@ internal static partial class Program
             sourceId = source.VesselId;
             targetGeneration = target.Generation;
             epoch = host.Database.WorldEpoch;
+            var priorSupport = host.Database.Players[actor.PlayerId].SupportPos;
+            ulong priorOpId = host.Database.LastOperationId;
+            SendModWireMsg(host, sid, new RecoverVesselRequestMsg
+            {
+                Mode = RecoverVesselRequestMsg.ModePlayerAndVessel, BoatIndex = target.BoatIndex,
+                DestinationPortIndex = 9, ClientRequestId = 113u,
+            });
+            SendModWireMsg(host, sid, new WorldAdminEnvelopeMsg
+            {
+                SubType = (ushort)WorldAdminSubType.None,
+                Payload = System.Text.Encoding.UTF8.GetBytes("debug tp-confirm 9 101 2147483648"),
+            });
+            foreach (uint rejectedRequest in new[] { 113u, 0x80000000u })
+                Assert(wire.Sent.Any(p => p.SessionId == sid && p.Msg is VesselLifecycleStateMsg response &&
+                    response.RequestId == rejectedRequest && !response.Succeeded && response.ErrorReason == WorldServerHost.LegacyRescueUnavailable),
+                    "old gameplay and admin commands both receive an honest rejected lifecycle outcome");
+            Assert(wire.Sent.Any(p => p.SessionId == sid && p.Msg is WorldAdminEnvelopeMsg reply &&
+                    reply.SubType == (ushort)WorldAdminSubType.CommandResult &&
+                    System.Text.Encoding.UTF8.GetString(reply.Payload) == WorldServerHost.LegacyRescueUnavailable) &&
+                host.Database.Players[actor.PlayerId].SupportPos == priorSupport && target.Generation == targetGeneration &&
+                target.WaterLevel == 0.8f && host.Database.LastOperationId == priorOpId,
+                "neither legacy writer may bypass the required rescue facts");
             source.Moorings.Add(new MooringLinkDto { IsVesselTarget = true, TargetBoatIndex = target.BoatIndex });
             host.WriteEmbeddedCheckpoint();
             // The unrelated dock line was attached after the checkpoint; replay must preserve
@@ -96,8 +122,13 @@ internal static partial class Program
         }
         cfg.DurableCommandWorld = null;
         cfg.DurableRescueV1 = null;
+        AssertLayoutRefused(() => { using var fail = new WorldServerHost(world, new NullTransport(), cfg); });
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var offline, out _, out _) &&
+               offline.RequiredDurableFeatures == DurableWorldFeatures.RescueV1,
+            "an existing required layout remains inspectable while live startup refuses it");
         var resumedWire = new ModApiSmokeTransport();
-        using (var resumed = new WorldServerHost(world, resumedWire, cfg))
+        using (var resumed = new WorldServerHost(world, resumedWire, cfg,
+            prelockedCheckpoints: null, qualifyStagedRescueLayoutForTests: true))
         {
             var vessel = resumed.Database.Vessels[targetId];
             var source = resumed.Database.Vessels[sourceId];

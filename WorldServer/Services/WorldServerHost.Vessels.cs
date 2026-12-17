@@ -198,10 +198,28 @@ namespace SailwindCoop.WorldServer
                 Clusterer.ResetPlayerBubbleAffinity(session.NetId);
         }
 
+        internal const string LegacyRescueUnavailable = "Legacy recovery is disabled in this experimental durable rescue world.";
+        private bool RequiresDurableRescue => (Database.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0;
+
         private void HandleRecoverVesselRequest(WorldClientSession session, RecoverVesselRequestMsg req, long logicNowMs, bool adminOverride = false)
         {
             if (session.Stage != PeerJoinStage.Playing || req == null)
                 return;
+            // Do not let an old client (or the old Debug TP adapter) bypass required WAL facts.
+            // Base WST7 and storage-only WST8 still use the unchanged legacy recovery path.
+            if (RequiresDurableRescue)
+            {
+                _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered,
+                    new VesselLifecycleStateMsg
+                    {
+                        Kind = VesselLifecycleStateMsg.KindRecoveredVesselTeleport,
+                        RequestId = req.ClientRequestId,
+                        BoatIndex = req.BoatIndex,
+                        Succeeded = false,
+                        ErrorReason = LegacyRescueUnavailable,
+                    });
+                return;
+            }
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
                 return;
 

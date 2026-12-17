@@ -278,6 +278,7 @@ namespace SailwindCoop.WorldServer
                     DestinationPortIndex = (ushort)portIndex,
                     ClientRequestId = requestId,
                 }, CurrentLogicMs(), adminOverride: true);
+                if (RequiresDurableRescue) return LegacyRescueUnavailable;
                 EmitLog("[Admin] Debug teleport requested by \"" + SanitizeForLog(adminSess.PlayerName, 40) + "\" to port #" + portIndex +
                     (boatIndex > 0 ? " with vessel #" + boatIndex : " on foot") + ".");
                 return "Teleport requested to port #" + portIndex + ".";

@@ -28,6 +28,18 @@ namespace SailwindCoop.WorldServer
 
     public sealed partial class WorldServerHost
     {
+        internal const string StagedRescueLayoutRefusal =
+            "This world requires experimental durable recovery, which has no qualified live client adapter. Use offline inspection.";
+
+        private static void RequireUnstagedRecoveryLayout(string worldDir, ServerConfig config)
+        {
+            if (config.DurableRescueV1 == true ||
+                (CheckpointWriter.HasDurableCommandLayoutIn(worldDir) &&
+                 (DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(worldDir)) &
+                    DurableWorldFeatures.RescueV1) != 0))
+                throw new InvalidDataException(StagedRescueLayoutRefusal);
+        }
+
         // A ticket belongs to the authenticated player and this world, not a particular NetId.
         // Confirming a missing/expired ticket never replans or writes another operation.
         private readonly DurableIntentTickets<PreparedRescueTerms> _durableRescueTickets =
