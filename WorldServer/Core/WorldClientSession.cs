@@ -55,7 +55,7 @@ namespace SailwindCoop.WorldServer
         public uint LastWalletDeltaSeq;
         internal NativeRescuePeer NativeRescue;
         internal bool SupportsVanillaExchange;
-        internal bool SupportsExactMoneyOffers;
+        internal bool SupportsExactMoneyOffers, SupportsHandTransfers;
         internal bool SupportsShelfReservations;
         internal int LastShelfRequest;
         internal ushort RequestedRosterBoat;

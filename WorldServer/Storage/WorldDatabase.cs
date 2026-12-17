@@ -29,6 +29,7 @@ namespace SailwindCoop.WorldServer
             IsDurableCommandWorld && Sidecars.TryGetValue(DurableWorldLayout.FeatureSidecar, out byte[] marker)
                 ? DurableWorldLayout.Decode(marker) : DurableWorldFeatures.None;
 
+        internal bool RequiresHandTransfers => (RequiredDurableFeatures & DurableWorldFeatures.HandTransfersV1) != 0;
         internal bool RequiresNativeWalls => (RequiredDurableFeatures & DurableWorldFeatures.NativeWallsV1) != 0;
         internal bool RequiresNativeLampSockets => (RequiredDurableFeatures & DurableWorldFeatures.NativeLampSocketsV1) != 0;
         internal readonly NativeLampSocketOwnership NativeLampSocketOwnership = new NativeLampSocketOwnership();

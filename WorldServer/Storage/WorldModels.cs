@@ -64,6 +64,7 @@ namespace SailwindCoop.WorldServer
         DurableRescueV1 = 30,
         NativeLampSocketV1 = 31,
         NativeWallV1 = 32,
+        HandTransferV1 = 33,
     }
 
     public sealed class VesselRecord

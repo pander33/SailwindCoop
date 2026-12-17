@@ -406,7 +406,7 @@ namespace SailwindCoop.Runtime
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
-            SupportsExactMoneyOffers = false;
+            SupportsExactMoneyOffers = SupportsHandTransfers = false;
             _pendingExchange = null;
             ResetShelfReservations();
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
@@ -497,6 +497,7 @@ namespace SailwindCoop.Runtime
             }
             TickSteamInvite();
             TickNativeRescue();
+            TickHandTransfer();
             if (!IsActive) return;
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
@@ -728,7 +729,7 @@ namespace SailwindCoop.Runtime
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
-                SupportsExactMoneyOffers = false;
+                SupportsExactMoneyOffers = SupportsHandTransfers = false;
                 _pendingExchange = null;
                 ResetShelfReservations();
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
@@ -770,6 +771,7 @@ namespace SailwindCoop.Runtime
                     _net = null;
                 }
                 ResetNativeRescueClient();
+                ResetHandTransfer();
                 _characterOnDisconnect = false;
                 _joinCommitted = false;
                 _serverPeer = null;
@@ -951,7 +953,8 @@ namespace SailwindCoop.Runtime
                 if (msg == null) return;
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
-                if (!HandleNativeRescuePacket(msg, peer, channelNumber, deliveryMethod) &&
+                if (!HandleHandTransferPacket(msg, peer, channelNumber, deliveryMethod) &&
+                    !HandleNativeRescuePacket(msg, peer, channelNumber, deliveryMethod) &&
                     !HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
                     HandleMessage(type, msg, peer);
             }

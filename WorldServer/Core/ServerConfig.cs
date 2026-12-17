@@ -467,10 +467,13 @@ namespace SailwindCoop.WorldServer
         // null: create a legacy world by default, or keep the persisted mode of an existing world.
         public bool? DurableCommandWorld;
         public bool? DurableRescueV1;
+        public bool? DurableHandTransfersV1;
 
         internal void ValidateDurableCommandSource(string worldDirectory, bool importOnCommandLine = false)
         {
             bool existingDurableWorld = CheckpointWriter.HasDurableCommandLayoutIn(worldDirectory);
+            if (DurableHandTransfersV1 == true && DurableCommandWorld != true && !existingDurableWorld)
+                throw new InvalidDataException("DurableHandTransfersV1 requires a fresh, isolated durable command world.");
             if (DurableRescueV1 == true && DurableCommandWorld != true && !existingDurableWorld)
                 throw new InvalidDataException("DurableRescueV1 requires a fresh, isolated durable command world.");
             if ((DurableCommandWorld == true || existingDurableWorld) &&
@@ -686,6 +689,7 @@ namespace SailwindCoop.WorldServer
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
             if (DurableCommandWorld.HasValue) dict["DurableCommandWorld"] = DurableCommandWorld.Value;
             if (DurableRescueV1.HasValue) dict["DurableRescueV1"] = DurableRescueV1.Value;
+            if (DurableHandTransfersV1.HasValue) dict["DurableHandTransfersV1"] = DurableHandTransfersV1.Value;
             if (BubbleCheckpointIntervalMs != defaults.BubbleCheckpointIntervalMs) dict["BubbleCheckpointIntervalMs"] = BubbleCheckpointIntervalMs;
             if (HandoverTimeoutMs != defaults.HandoverTimeoutMs) dict["HandoverTimeoutMs"] = HandoverTimeoutMs;
             if (CatchUpMaxPendingDeltas != defaults.CatchUpMaxPendingDeltas) dict["CatchUpMaxPendingDeltas"] = CatchUpMaxPendingDeltas;
@@ -749,6 +753,12 @@ namespace SailwindCoop.WorldServer
                 if (!(durableMode is bool enabled))
                     throw new InvalidDataException("DurableCommandWorld must be true or false when specified.");
                 cfg.DurableCommandWorld = enabled;
+            }
+            if (map.TryGetValue("DurableHandTransfersV1", out object transferMode))
+            {
+                if (!(transferMode is bool enabled))
+                    throw new InvalidDataException("DurableHandTransfersV1 must be true or false when specified.");
+                cfg.DurableHandTransfersV1 = enabled;
             }
             if (map.TryGetValue("DurableRescueV1", out object rescueMode))
             {

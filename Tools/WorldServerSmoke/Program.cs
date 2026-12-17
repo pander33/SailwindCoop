@@ -87,6 +87,7 @@ internal static partial class Program
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));
+        RunHandTransferTests(tempRoot);
         Test("Dedicated wallet transfer revalidates balances and accounts after plugin policy", () => TestWalletTransferAfterPolicy(tempRoot));
         Test("Dedicated native wallet changes and transfers share one reliable UDP stream", () => TestDedicatedWalletTransferOrder(tempRoot));
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
@@ -203,6 +204,13 @@ internal static partial class Program
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 
+    private static void RunHandTransferTests(string tempRoot)
+    {
+        Test("Durable hand transfer capability and wire", TestHandTransferWire);
+        Test("Durable hand transfer admission, retry, crash and aged receipt", () => TestDurableHandTransfers(tempRoot));
+        Test("Durable hand transfer treasury snapshot and real UDP", () => TestHandTransferWalletRoutes(tempRoot));
+    }
+
     private static int Main(string[] args)
     {
         if (args.Length == 2 && args[0] == "--cargo-catalog-only")
@@ -234,6 +242,11 @@ internal static partial class Program
             if (args.Contains("--vessel-clock-only"))
             {
                 TestVesselClockRegressions(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--hand-transfers-only"))
+            {
+                RunHandTransferTests(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--native-rescue-only"))

@@ -50,6 +50,7 @@ namespace SailwindCoop.WorldServer
                     HandleNativeLampSocketPacket(session, channel, method, payload);
                     return;
                 }
+                if (TryHandleHandTransferEnvelope(session, channel, method, payload)) return;
                 if (TryHandleNativeRescueEnvelope(session, channel, method, payload)) return;
                 if (TryHandleScopedAuthorityPacket(session, channel, method, payload)) return;
             }

@@ -66,6 +66,8 @@ namespace SailwindCoop.Sync
                 };
                 if (SessionGateway.IsDedicatedPlaying)
                 {
+                    if (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsHandTransfers == true)
+                        return "This world requires a confirmed hand offer.";
                     // Same reliable channel as earlier wallet changes. A delayed
                     // native expense cannot be overtaken by this transfer.
                     FlushDedicatedDelta();
@@ -314,7 +316,23 @@ namespace SailwindCoop.Sync
                     msg.Kind == MoneyOfferKind.OfferExact)
                     ObserveOfferStatus(msg.Refusal(MoneyOfferKind.UnavailableExact));
             }
+            else if (SessionGateway.IsDedicatedPlaying &&
+                Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsHandTransfers == true)
+                Runtime.CoopBehaviour.Instance.Dedicated.SendHandOffer(msg);
             else SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
+        }
+
+        internal bool CanConfirmHandTransfer(HandTransferWire.Control authorization) =>
+            _offerActive && _offerTo == authorization.Other && Ready &&
+            CanHandTransferTo(_offerTo) && authorization.Currency < CurrencyCount &&
+            PlayerGold.currency[authorization.Currency] >= authorization.Amount &&
+            _offerTerms.AllowsTake(authorization.Terms, _publishedOffer.Generation, Time.unscaledTime - _offerSentAt) &&
+            GetOfferDeliveryState(_offerTo) == MoneyOfferDeliveryState.Received;
+
+        internal void RetireConfirmedHandOffer()
+        {
+            _offerActive = false;
+            _offerTaken = true;
         }
 
         private MoneyOfferKind ClassicOfferRefusal(uint target) => _net.ReadyPlayerSupports(target, ModFeatures.None)
@@ -379,6 +397,8 @@ namespace SailwindCoop.Sync
                         break;
                     case MoneyOfferKind.Take:
                     case MoneyOfferKind.TakeExact:
+                        if (SessionGateway.IsDedicatedPlaying &&
+                            Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsHandTransfers == true) break;
                         if (!_offerActive || _offerTo != msg.FromNetId ||
                             !_offerTerms.AllowsTake(msg.Terms, _publishedOffer.Generation, Time.unscaledTime - _offerSentAt) ||
                             (msg.IsExact && GetOfferDeliveryState(msg.FromNetId) != MoneyOfferDeliveryState.Received)) break;
