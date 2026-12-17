@@ -1006,6 +1006,8 @@ internal static partial class Program
                 Assert(gate.Receive(12, 7, 2, 7) && !gate.HasPending, "drop reply rejected after ignored snapshot");
                 Assert(gate.Receive(13, 0, 0, 7), "next snapshot rejected");
             });
+            Test("native 1.0.3 mooring resumes only in current scope and preserves follower authority", VerifyNativeMooringThrowFence);
+            Test("installed 1.0.3 deferred mooring is guarded at the actual native call", VerifyNativeMooringThrowWiring);
             Test("mooring dock wait cannot acknowledge or erase latest local intent", () => {
                 var pending = new PendingMooringState<string>(); string applied = null;
                 pending.BeginRequest(7);

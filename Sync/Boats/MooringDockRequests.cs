@@ -19,6 +19,7 @@ namespace SailwindCoop.Sync
             internal float LengthSq;
             internal float Deadline;
             internal bool DeferredDrop;
+            internal NativeMooringThrowFence NativeFence;
         }
         private const float DockRetrySeconds = 1f, ThrowVisualSeconds = 0.85f;
         private readonly Dictionary<ushort, DeferredDock> _dockRequests = new Dictionary<ushort, DeferredDock>();
@@ -35,6 +36,7 @@ namespace SailwindCoop.Sync
         private readonly List<ushort> _handoverRetryScratch = new List<ushort>();
         private readonly Dictionary<ushort, PendingThrow> _pendingThrows = new Dictionary<ushort, PendingThrow>();
         private readonly List<ushort> _pendingThrowDone = new List<ushort>();
+        private ulong _nativeThrowLifecycle;
         private float _nextDockRetry;
         private float _nextHandoverRetry;
         private float _pendingInitialMooringDeadline;
@@ -126,8 +128,48 @@ namespace SailwindCoop.Sync
         }
         internal bool HasPendingThrow(ushort index) => _pendingThrows.ContainsKey(index);
 
+        internal Func<bool> CaptureNativeThrowScope(PickupableBoatMooringRope rope, out bool drivesRemote, out bool mapped)
+        {
+            drivesRemote = false;
+            mapped = false;
+            if (_fleet != null)
+            {
+                foreach (var c in _fleet.Values)
+                    if (c.IndexOf(rope) >= 0) return c.CaptureNativeThrowScope(rope, out drivesRemote, out mapped);
+                return null;
+            }
+            int index = IndexOf(rope);
+            mapped = index >= 0;
+            if (!mapped) return null;
+            var coop = Runtime.CoopBehaviour.Instance;
+            var session = coop?.Dedicated;
+            var authority = coop?.Authority;
+            if (session == null || authority?.HasBubbleAssignment != true || !SessionGateway.IsDedicatedPlaying ||
+                session.SessionId == 0 || session.WorldEpoch == 0 || session.AssignedNetId == 0) return null;
+            bool local = SessionGateway.SimulatesBoat(_net, _boatId);
+            bool remote = SessionGateway.DrivesRemoteBoat(_net, _boatId);
+            if (local == remote) return null;
+            drivesRemote = remote;
+            ulong connection = session.SessionId, world = session.WorldEpoch, lifecycle = _nativeThrowLifecycle;
+            uint actor = session.AssignedNetId, bubble = authority.ActiveBubbleId, epoch = authority.ActiveBubbleEpoch;
+            uint leader = authority.LeaderNetId, generation = BoatGenerationBook.Session.Get(_boatId);
+            return () => SessionGateway.IsDedicatedPlaying && ReferenceEquals(coop, Runtime.CoopBehaviour.Instance) &&
+                ReferenceEquals(coop.Dedicated, session) && ReferenceEquals(coop.Authority, authority) &&
+                session.SessionId == connection && session.WorldEpoch == world && session.AssignedNetId == actor &&
+                authority.HasBubbleAssignment && authority.ActiveBubbleId == bubble &&
+                authority.ActiveBubbleEpoch == epoch && authority.LeaderNetId == leader &&
+                _nativeThrowLifecycle == lifecycle && BoatGenerationBook.Session.Get(_boatId) == generation &&
+                rope != null && IndexOf(rope) == index &&
+                local == SessionGateway.SimulatesBoat(_net, _boatId) &&
+                remote == SessionGateway.DrivesRemoteBoat(_net, _boatId);
+        }
+
+        private void InvalidateNativeThrowScope() => _nativeThrowLifecycle++;
+
         private void ClearPendingThrows()
         {
+            foreach (var entry in _pendingThrows.Values)
+                if (entry.NativeFence != null) MooringCarryPatches.RetireNativeThrow(entry.Rope, entry.NativeFence);
             _pendingThrows.Clear();
             _pendingThrowDone.Clear();
         }
@@ -152,11 +194,26 @@ namespace SailwindCoop.Sync
             SendCarryRequest(carry, MooringCarryAction.Drop);
         }
 
+        private void ClearStaleThrowCarry(ushort index, PendingThrow pending)
+        {
+            if (!pending.DeferredDrop || !_carries.TryGetValue(index * 2, out var carry) ||
+                !ReferenceEquals(carry.Item, pending.Rope) || carry.Item == null || carry.Item.held != null ||
+                carry.Holder != SessionGateway.LocalNetId(_net)) return;
+            // Do not publish a release as this new authority or evict another holder.
+            RestoreCarry(carry);
+            carry.Holder = 0;
+            carry.Pose.Clear();
+            carry.RemoteHeldPose = null;
+            carry.HasVelHistory = false;
+        }
+
         private void TickPendingThrows()
         {
             if (_pendingThrows.Count == 0 || !SessionGateway.IsConnected(_net)) return;
             if (!SessionGateway.DrivesRemoteBoat(_net, _boatId))
             {
+                foreach (var pair in _pendingThrows)
+                    if (pair.Value.NativeFence != null) ClearStaleThrowCarry(pair.Key, pair.Value);
                 ClearPendingThrows();
                 return;
             }
@@ -165,7 +222,7 @@ namespace SailwindCoop.Sync
             foreach (var pair in _pendingThrows)
             {
                 var p = pair.Value;
-                if (p.Rope == null || p.Rope.transform == null || p.Rope.IsMoored() ||
+                if (p.NativeFence?.ScopeCurrent == false || p.Rope == null || p.Rope.transform == null || p.Rope.IsMoored() ||
                     !ItemComponents.Read<bool>(p.Rope, "throwing") || now >= p.Deadline)
                     _pendingThrowDone.Add(pair.Key);
             }
@@ -174,6 +231,14 @@ namespace SailwindCoop.Sync
                 ushort idx = _pendingThrowDone[i];
                 if (!_pendingThrows.TryGetValue(idx, out var p)) continue;
                 _pendingThrows.Remove(idx);
+                // The fallback timer is the second producer for this throw.
+                // A former scope must not send either Moor or Drop there.
+                if (p.NativeFence?.ScopeCurrent == false)
+                {
+                    ClearStaleThrowCarry(idx, p);
+                    MooringCarryPatches.RetireNativeThrow(p.Rope, p.NativeFence);
+                    continue;
+                }
                 if (p.Rope != null && p.Rope.transform != null)
                 {
                     if (DedicatedBoatAccess.CanUseDockMooring(p.Dock, p.Rope, notify: false))
@@ -230,7 +295,8 @@ namespace SailwindCoop.Sync
                 DockId = DockIdentity(dock),
                 LengthSq = rope.currentRopeLengthSquared,
                 Deadline = Time.unscaledTime + ThrowVisualSeconds,
-                DeferredDrop = false
+                DeferredDrop = false,
+                NativeFence = MooringCarryPatches.GetNativeThrowFence(rope, dock)
             };
         }
 

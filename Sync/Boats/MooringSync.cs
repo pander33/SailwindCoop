@@ -799,6 +799,7 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             if (_fleet != null) { _dockBySpring.Clear(); MooringPatches.ClearIntents(); _fleet.Clear(); _recoveries.Clear(); return; }
+            InvalidateNativeThrowScope();
             _cachedBoat = null;
             _bm = null;
             _nextRopeSearch = 0f;
@@ -847,7 +848,7 @@ namespace SailwindCoop.Sync
             MooringCarryPatches.Apply(harmony);
             var hooks = new SailwindCoop.Runtime.PatchHookCatalog();
             Install(harmony, hooks, "Unmoor", Type.EmptyTypes, nameof(PreState), nameof(PostUnmoor));
-            Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreState), nameof(PostMoorTo));
+            Install(harmony, hooks, "MoorTo", new[] { typeof(GPButtonDockMooring) }, nameof(PreMoorTo), nameof(PostMoorTo));
             Install(harmony, hooks, "ChangeRopeLength", new[] { typeof(float) }, nameof(PreState), nameof(PostChangeLength));
             SailwindCoop.Runtime.PatchHealth.Report("Mooring", hooks);
             Plugin.Logger.LogInfo("[MooringPatches] " + hooks.Detail);
@@ -871,6 +872,14 @@ namespace SailwindCoop.Sync
             }, Report);
             __state = state;
         }
+        private static bool PreMoorTo(PickupableBoatMooringRope __instance, GPButtonDockMooring __0, out RopeBefore __state)
+        {
+            __state = default;
+            if (!NativeMooringThrowFence.AllowsMoor(__instance, __0)) return false;
+            PreState(__instance, out __state);
+            return true;
+        }
+
         private static void PostUnmoor(PickupableBoatMooringRope __instance, RopeBefore __state)
             => SailwindCoop.Runtime.PatchGuard.Run(() => {
                 if (__instance == null || !__state.Captured || !__state.Moored || __instance.IsMoored()) return;

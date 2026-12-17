@@ -1,6 +1,7 @@
 using System;
 using System.Collections;
 using System.Reflection;
+using System.Runtime.CompilerServices;
 using HarmonyLib;
 using SailwindCoop.Runtime;
 using UnityEngine;
@@ -12,6 +13,12 @@ namespace SailwindCoop.Sync
         private static MethodInfo _returnRope;
         private static FieldInfo _justUnmoored;
         private static FieldInfo _maxLength;
+        private static readonly ConditionalWeakTable<PickupableBoatMooringRope, NativeMooringThrowFence> NativeThrows =
+            new ConditionalWeakTable<PickupableBoatMooringRope, NativeMooringThrowFence>();
+
+        // The stock 1.0.3 iterator calls MoorTo directly. Older builds rely
+        // on OnTriggerEnter and keep their existing interaction path.
+        private static readonly Guid VerifiedDirectThrowModule = new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494");
 
         internal static void Apply(Harmony harmony)
         {
@@ -37,6 +44,10 @@ namespace SailwindCoop.Sync
                     harmony.Patch(m, prefix: Callback(nameof(PreRopeDrop)));
                 });
             }
+            if (typeof(PickupableBoatMooringRope).Module.ModuleVersionId == VerifiedDirectThrowModule)
+                hooks.Install(typeof(PickupableBoatMooringRope), "ThrowRopeSequence",
+                    new[] { typeof(Vector3), typeof(GPButtonDockMooring) },
+                    m => harmony.Patch(m, postfix: Callback(nameof(PostNativeThrowSequence))));
             PatchHealth.Report("Mooring carry", hooks);
         }
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(MooringCarryPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
@@ -82,6 +93,55 @@ namespace SailwindCoop.Sync
                 MooringPatches.MarkDrop(__instance);
                 MooringSync.Instance?.NotifyThrow(__instance, mooring);
             }, Report);
+        private static void PostNativeThrowSequence(PickupableBoatMooringRope __instance, GPButtonDockMooring __1,
+            ref IEnumerator __result)
+        {
+            if (__result == null || __instance == null || __1 == null || !SessionGateway.IsDedicatedPlaying ||
+                !InteractionContext.HasInput || InteractionContext.Suppressed) return;
+            try
+            {
+                var sync = MooringSync.Instance;
+                bool remote = false, mapped = false;
+                var scope = sync?.CaptureNativeThrowScope(__instance, out remote, out mapped);
+                // An unresolved tracked boat is not permission to fall back to
+                // a native write. Untracked/solo ropes keep the game's path.
+                if (scope == null && !mapped && !BelongsToKnownVessel(__instance)) return;
+                NativeMooringThrowFence fence = null;
+                bool IsLatest() => NativeThrows.TryGetValue(__instance, out var latest) && ReferenceEquals(latest, fence);
+                fence = new NativeMooringThrowFence(__result, __instance, __1, () => IsLatest() && scope?.Invoke() == true,
+                    () => __1 != null && DedicatedBoatAccess.CanUseDockMooring(__1, __instance, notify: false),
+                    () => { if (IsLatest()) MooringPatches.ForgetPickup(__instance); }, remote);
+                NativeThrows.Remove(__instance);
+                NativeThrows.Add(__instance, fence);
+                __result = fence;
+            }
+            catch (Exception ex) { Report(ex); }
+        }
+
+        private static bool BelongsToKnownVessel(PickupableBoatMooringRope rope)
+        {
+            var body = rope.GetBoatRigidbody();
+            for (var hull = body != null ? body.transform : null; hull != null; hull = hull.parent)
+            {
+                ushort boat = BoatLocator.IndexOf(hull);
+                if (boat != 0 && boat != BoatLocator.NoBoat &&
+                    (SessionGateway.IsDedicatedKnownVessel(boat) || SessionGateway.IsDedicatedBubbleBoat(null, boat))) return true;
+            }
+            return false;
+        }
+
+        internal static void RetireNativeThrow(PickupableBoatMooringRope rope, NativeMooringThrowFence fence)
+        {
+            if (ReferenceEquals(rope, null) || !NativeThrows.TryGetValue(rope, out var current) ||
+                !ReferenceEquals(current, fence)) return;
+            NativeThrows.Remove(rope);
+            MooringPatches.ForgetPickup(rope);
+        }
+
+        internal static NativeMooringThrowFence GetNativeThrowFence(PickupableBoatMooringRope rope, GPButtonDockMooring dock)
+            => SessionGateway.IsDedicatedPlaying && NativeThrows.TryGetValue(rope, out var fence) && fence.IsFor(dock)
+                ? fence : null;
+
         private static bool PreRopeDrop(PickupableBoatMooringRope __instance)
         {
             return PatchGuard.Prefix(() =>

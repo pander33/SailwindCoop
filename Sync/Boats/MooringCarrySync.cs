@@ -198,6 +198,7 @@ namespace SailwindCoop.Sync
                 foreach (var c in _fleet.Existing) c.ResetClientResync();
                 return;
             }
+            InvalidateNativeThrowScope();
             _resyncAsked = false;
             _clientStates.Clear();
             _missingApplyDock.Clear();
