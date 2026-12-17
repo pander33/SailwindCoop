@@ -162,6 +162,7 @@ namespace SailwindCoop.Runtime
         internal long CurrentStreamTick => _clock != null ? _clock.ServerTick : ServerTick;
         public bool SupportsTradeBookQuotes { get; private set; }
         public bool SupportsCrestVisual { get; private set; }
+        internal bool SupportsCrestAtomicFollowerClock { get; private set; }
         internal bool SupportsCargoStorageAge { get; private set; }
         internal bool SupportsAuthoritativeCargoCarrierFees { get; private set; }
         internal bool SupportsStampedNpcBoats { get; private set; }
@@ -391,6 +392,7 @@ namespace SailwindCoop.Runtime
             SessionId = 0UL;
             AssignedNetId = 0u;
             ServerTick = 0L;
+            SupportsCrestAtomicFollowerClock = false;
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
             SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
@@ -696,6 +698,7 @@ namespace SailwindCoop.Runtime
                 ReleaseSteamInvite();
                 ResetScopedJoin();
                 SupportsTradeBookQuotes = false;
+                SupportsCrestAtomicFollowerClock = false;
                 SupportsAuthoritativeCargoTrade = false;
                 SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
                 _appliedMissionReputationGeneration = 0;

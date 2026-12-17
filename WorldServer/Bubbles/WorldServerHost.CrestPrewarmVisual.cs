@@ -11,6 +11,7 @@ namespace SailwindCoop.WorldServer
         private sealed class CrestSample
         {
             public long Arrived;
+            internal long LastFollowerRelay;
             public CrestPrewarmVisualMsg Frame;
         }
 
@@ -29,10 +30,30 @@ namespace SailwindCoop.WorldServer
                 frame.ReceiverBubble != 0u || frame.SourceBubble != bubble.BubbleId ||
                 frame.SourceEpoch != bubble.BubbleEpoch || frame.SourceLeader != session.NetId) return;
             long nowMs = CurrentLogicMs();
-            if (_crestVisualSamples.TryGetValue(bubble.BubbleId, out CrestSample prior) &&
-                prior.Frame.SourceEpoch == frame.SourceEpoch && prior.Frame.SourceLeader == frame.SourceLeader &&
-                (prior.Frame.ServerTick >= frame.ServerTick || nowMs - prior.Arrived < 500)) return;
-            _crestVisualSamples[bubble.BubbleId] = new CrestSample { Arrived = nowMs, Frame = frame };
+            bool sameProducer = _crestVisualSamples.TryGetValue(bubble.BubbleId, out CrestSample prior) &&
+                prior.Frame.SourceEpoch == frame.SourceEpoch && prior.Frame.SourceLeader == frame.SourceLeader;
+            if (sameProducer && (prior.Frame.ServerTick >= frame.ServerTick || nowMs - prior.Arrived < 500)) return;
+            var accepted = new CrestSample
+            {
+                Arrived = nowMs, Frame = frame, LastFollowerRelay = sameProducer ? prior.LastFollowerRelay : 0L,
+            };
+            _crestVisualSamples[bubble.BubbleId] = accepted;
+            RelayCrestFollowerSample(bubble, accepted, nowMs);
+        }
+
+        private void RelayCrestFollowerSample(ActiveBubble bubble, CrestSample sample, long nowMs)
+        {
+            if (bubble.MemberNetIds.Count < 2 || !AllMembersSupportCrest(bubble, atomicClock: true) ||
+                (sample.LastFollowerRelay != 0L && nowMs - sample.LastFollowerRelay < 1000L) ||
+                !NpcBoatRouting.IsRecentCaptureTick(sample.Frame.ServerTick, nowMs, CrestSampleAgeMs, 500L)) return;
+            sample.LastFollowerRelay = nowMs;
+            var broadcast = new WorldFanout(_transport, sample.Frame.ForReceiver(bubble.BubbleId, bubble.BubbleEpoch));
+            foreach (uint netId in bubble.MemberNetIds)
+            {
+                if (netId == bubble.LeaderNetId || !_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) ||
+                    peer.Routing.BubbleId != bubble.BubbleId || peer.Routing.BubbleEpoch != bubble.BubbleEpoch) continue;
+                broadcast.Send(peer.SessionId, PeerExt.ChannelFor(MsgType.CrestPrewarmVisual), DeliveryMethod.ReliableUnordered);
+            }
         }
 
         private void PruneCrestVisual(long nowMs)
@@ -47,12 +68,13 @@ namespace SailwindCoop.WorldServer
             _staleCrestSampleKeys.Clear();
         }
 
-        private bool AllMembersSupportCrest(ActiveBubble bubble)
+        private bool AllMembersSupportCrest(ActiveBubble bubble, bool atomicClock = false)
         {
             if (bubble == null || bubble.MemberNetIds.Count == 0) return false;
             foreach (uint netId in bubble.MemberNetIds)
                 if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession peer) ||
-                    peer.Stage != PeerJoinStage.Playing || !peer.SupportsCrestVisual)
+                    peer.Stage != PeerJoinStage.Playing || !peer.SupportsCrestVisual ||
+                    (atomicClock && !peer.SupportsCrestAtomicFollowerClock))
                     return false;
             return true;
         }
@@ -65,7 +87,8 @@ namespace SailwindCoop.WorldServer
                 nowMs - sample.Arrived > CrestSampleAgeMs ||
                 !Clusterer.CurrentBubbles.TryGetValue(srcId, out ActiveBubble src) ||
                 sample.Frame.SourceEpoch != src.BubbleEpoch || sample.Frame.SourceLeader != src.LeaderNetId ||
-                !AllMembersSupportCrest(src) || !AllMembersSupportCrest(dst)) return;
+                !AllMembersSupportCrest(src, receiver.SupportsCrestAtomicFollowerClock) ||
+                !AllMembersSupportCrest(dst, receiver.SupportsCrestAtomicFollowerClock)) return;
 
             if (state.VisualSource == srcId && state.VisualSourceEpoch == src.BubbleEpoch &&
                 state.VisualDestinationEpoch == dst.BubbleEpoch && state.VisualTick == sample.Frame.ServerTick) return;

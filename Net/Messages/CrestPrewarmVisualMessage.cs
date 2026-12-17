@@ -5,7 +5,8 @@ using LiteNetLib.Utils;
 namespace SailwindCoop.Net
 {
     // One compatible leader sample, captured atomically from a single local Crest frame.
-    // Upload receiver fields are zero; server stamps them before sending to an eligible leader.
+    // Upload receiver fields are zero; server stamps them before sending to an eligible
+    // observer. A same-bubble sample is used only by negotiated follower playback.
     public sealed class CrestPrewarmVisualMsg : INetMessage
     {
         public const int SetCount = 3;
@@ -73,6 +74,10 @@ namespace SailwindCoop.Net
                 if (!(Math.Abs(v) <= 100000000f)) return false;
             return true;
         }
+
+        internal bool MatchesFollowerSource(uint bubble, uint epoch, uint leader) =>
+            bubble != 0u && epoch != 0u && leader != 0u && SourceBubble == bubble && ReceiverBubble == bubble &&
+            SourceEpoch == epoch && ReceiverEpoch == epoch && SourceLeader == leader;
 
         public CrestPrewarmVisualMsg ForReceiver(uint bubble, uint epoch) => new CrestPrewarmVisualMsg
         {

@@ -255,6 +255,7 @@ namespace SailwindCoop.WorldServer
             {
                 if (Config.VanillaShelfReservations) flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
                 flags |= (uint)(HelloExtServerFlags.CargoStorageAge | HelloExtServerFlags.ExactMoneyOffers);
+                flags |= (uint)HelloExtServerFlags.CrestAtomicFollowerClock;
                 flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
                 flags |= (uint)HelloExtServerFlags.BubbleModProducers;
                 flags |= (uint)(HelloExtServerFlags.VanillaExchange | HelloExtServerFlags.CrewPreparedMissionDelivery |
@@ -838,6 +839,8 @@ namespace SailwindCoop.WorldServer
             session.SupportsHorizonVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagHorizonVisual) != 0;
             if (session.SupportsHorizonVisual) _horizonVisualPeerCount++;
             session.SupportsCrestVisual = (hello.RequestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0;
+            session.SupportsCrestAtomicFollowerClock = session.SupportsCrestVisual &&
+                (hello.CoreFeatures & HelloExtClientFeatures.CrestAtomicFollowerClock) != 0;
             // The fence is optional and uses the existing real-stock seed path. Never make
             // an EO provider or the separate authoritative checkout satisfy this contract.
             if (!CargoTradeActive && ModCompat?.SupportsVanillaWarehouseStockFence == true &&
@@ -853,6 +856,7 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsAuthoritativeCargoCarrierFees) flags |= (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees;
             if (session.SupportsCargoStorageAge) flags |= (uint)HelloExtServerFlags.CargoStorageAge;
             if (session.SupportsCrestVisual) flags |= (uint)HelloExtServerFlags.CrestVisualPrewarm;
+            if (session.SupportsCrestAtomicFollowerClock) flags |= (uint)HelloExtServerFlags.CrestAtomicFollowerClock;
             if (session.SupportsHorizonVisual) flags |= (uint)HelloExtServerFlags.HorizonVisual;
             if (_transport is LiteNetLibWorldTransport) flags |= (uint)HelloExtServerFlags.CharacterOnDisconnect;
             session.SupportsPreparedMissionDelivery = (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionDelivery) != 0;

@@ -61,13 +61,38 @@ internal static partial class Program
         Assert(!CrestPhaseMath.TrySharedTimeFrequency(10f, 9.81f, 1f, 1f, double.NaN, out _),
             "invalid clock samples cannot arm a phase projection");
 
+        var fence = new CrestPhaseProjectionFence();
+        Assert(fence.ObserveNativeTime(1500f), "the prewarm observes the local presentation clock");
+        fence.Record(10f, -60d);
+        Assert(!fence.AllowLegacyPhases(11f, -60d) && fence.TargetInNativeBasis(1440f, 11f) == 1500d,
+            "after prewarm, a delayed raw frame must not overwrite the projected basis of the new primary stream");
+        Assert(!fence.ObserveNativeTime(10f) && fence.ObserveNativeTime(1501f),
+            "a provider replacement cannot make an earlier time eligible for phase projection");
+        Assert(!fence.AllowLegacyPhases(14f, -59d) && fence.TargetInNativeBasis(1440f, 14f) == 1440d,
+            "loss of atomic samples takes the monotonic legacy convergence lane without overwriting unmatched phases");
+        Assert(fence.AllowLegacyPhases(15f, -.01d) && !fence.HasProjection,
+            "only a converged legacy clock can release the retimed phase basis");
+        fence.Clear();
+        Assert(fence.ObserveNativeTime(10f), "a new ocean can establish its own monotonic baseline");
+
         using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
         {
             var slewer = plugin.MainModule.Types.Single(t => t.Name == "CrestPhaseSlewer");
-            foreach (string method in new[] { "Tick", "ApplyVisualTarget" })
-                Assert(slewer.Methods.Single(m => m.Name == method).Body.Instructions.Any(i =>
-                    i.Operand is MethodReference call && call.Name == "TryPrepareTimeProjection"),
-                    method + " uses temporal projection in the compiled client");
+            Assert(slewer.Methods.Single(m => m.Name == "ApplyVisualTarget").Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && call.Name == "TryPrepareTimeProjection"),
+                "only an atomic sample can use temporal projection in the compiled client");
+            Assert(!slewer.Methods.Single(m => m.Name == "Tick").Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && call.Name == "TryPrepareTimeProjection"),
+                "legacy raw prewarm must keep its original clock path");
+            var water = plugin.MainModule.Types.Single(t => t.Name == "CrestWaterSync");
+            Assert(!water.Methods.Single(m => m.Name == "TryGetPrewarmEvaluationTime").Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && (call.Name == "AdvanceClock" || call.Name == "AdvanceAutonomousClock")) &&
+                slewer.Methods.Single(m => m.Name == "TryPrepareTimeProjection").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference call && call.Name == "CommitPrewarmEvaluationTime"),
+                "an incompatible spectrum must not consume the frame before legacy clock fallback");
+            Assert(water.Methods.Single(m => m.Name == "OnWavePhases").Body.Instructions.Any(i =>
+                i.Operand is MethodReference call && call.Name == "AllowLegacyWavePhases"),
+                "the actual raw receiver enforces the post-prewarm phase fence");
         }
     }
 

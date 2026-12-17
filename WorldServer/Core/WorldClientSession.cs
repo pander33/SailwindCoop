@@ -65,6 +65,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsInteractiveSpawn;
         public bool SupportsHorizonVisual;
         public bool SupportsCrestVisual;
+        internal bool SupportsCrestAtomicFollowerClock;
         public bool SupportsCargoStorageAge;
         public bool SupportsAuthoritativeCargoCarrierFees;
         public string EoMarketSettings = "";

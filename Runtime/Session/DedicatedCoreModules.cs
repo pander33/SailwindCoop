@@ -21,8 +21,16 @@ namespace SailwindCoop.Runtime
         {
             router.Register(MsgType.CrestPrewarmVisual, (msg, _) =>
             {
-                if (_session.SupportsCrestVisual && _session.State == DedicatedClientState.Playing)
-                    _session.WaveSlewer.AddVisualTarget((CrestPrewarmVisualMsg)msg, _session.AuthorityInternal);
+                if (!_session.SupportsCrestVisual || _session.State != DedicatedClientState.Playing) return;
+                var frame = (CrestPrewarmVisualMsg)msg;
+                var authority = _session.AuthorityInternal;
+                if (frame.SourceBubble == frame.ReceiverBubble)
+                {
+                    if (_session.SupportsCrestAtomicFollowerClock)
+                        _session.WaveSlewer.AddFollowerVisualTarget(frame, authority);
+                }
+                else
+                    _session.WaveSlewer.AddVisualTarget(frame, authority, _session.SupportsCrestAtomicFollowerClock);
             });
         }
 
@@ -33,14 +41,14 @@ namespace SailwindCoop.Runtime
                 !_session.AuthorityInternal.IsBubbleLeader || UnityEngine.Time.unscaledTime < _nextCrestSample) return;
             _nextCrestSample = UnityEngine.Time.unscaledTime + 1.5f;
             CrestPrewarmVisualMsg sample = _session.CrestWaterInternal?.CaptureVisualPrewarm(
-                _session.AuthorityInternal, _session.AssignedNetId, _session.ServerTick);
+                _session.AuthorityInternal, _session.AssignedNetId, _session.CurrentStreamTick);
             if (sample != null) _session.Send(sample, DeliveryMethod.ReliableUnordered);
         }
 
         public override void OnTeardown()
         {
             _nextCrestSample = 0f;
-            _session.WaveSlewer.Clear();
+            _session.WaveSlewer.ClearSession();
         }
     }
 

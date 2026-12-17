@@ -114,6 +114,9 @@ namespace SailwindCoop.Sync
         private float _slewError;
         private float _hostTimeScale = 1f;
         private bool _haveHostTime;
+        private OceanRenderer _phaseProjectionOcean;
+        private CrestPhaseProjectionFence _phaseProjection;
+        private float _rawHostTarget, _rawHostReceived;
 
         // форма волны
         private OceanUpdaterCrest _updater;
@@ -192,7 +195,8 @@ namespace SailwindCoop.Sync
 
             // Стартуем с текущего времени океана, а не с нуля: иначе первый же кадр даст скачок фазы
             // на десятки секунд.
-            _provider._time = ocean.CurrentTime;
+            if (!TryObserveNativeTime(ocean, out float localTime)) return;
+            _provider._time = localTime;
             _provider._deltaTime = Time.deltaTime;
             _slewError = 0f;
 
@@ -209,14 +213,26 @@ namespace SailwindCoop.Sync
         /// класса. Шаг масштабируется хостовым <c>timeScale</c>, поэтому остановка мира
         /// останавливает воду и у гостя.
         /// </summary>
+        private bool OwnsTimeProvider(OceanRenderer ocean) => _installed && _provider != null &&
+            ocean != null && _patched == ocean && ReferenceEquals(ocean.TimeProvider, _provider);
+
+        private float RemoteClockStep()
+        {
+            float step = Time.deltaTime * _hostTimeScale;
+            return Finite(step) && step > 0f ? step : 0f;
+        }
+
+        private float RemoteClockSlew(float step) => Finite(_slewError)
+            ? Mathf.Clamp(_slewError, -SlewFraction * step, SlewFraction * step)
+            : 0f;
+
         private void AdvanceClock()
         {
-            if (_provider == null || _lastClockAdvanceFrame == Time.frameCount) return;
+            if (!OwnsTimeProvider(OceanRenderer.Instance) || _lastClockAdvanceFrame == Time.frameCount) return;
             _lastClockAdvanceFrame = Time.frameCount;
-            float step = Time.deltaTime * _hostTimeScale;
-            if (!Finite(step) || step < 0f) step = 0f;
+            float step = RemoteClockStep();
             if (!Finite(_slewError)) _slewError = 0f;
-            float slew = Mathf.Clamp(_slewError, -SlewFraction * step, SlewFraction * step);
+            float slew = RemoteClockSlew(step);
             _provider._time += step + slew;
             _slewError -= slew;
             _provider._deltaTime = step;
@@ -224,21 +240,65 @@ namespace SailwindCoop.Sync
 
         private void AdvanceAutonomousClock()
         {
-            if (_provider == null || _lastClockAdvanceFrame == Time.frameCount) return;
+            if (!OwnsTimeProvider(OceanRenderer.Instance) || _lastClockAdvanceFrame == Time.frameCount) return;
             _lastClockAdvanceFrame = Time.frameCount;
             float step = Mathf.Max(0f, Time.deltaTime);
             _provider._time += step;
             _provider._deltaTime = step;
         }
 
+        private bool TryObserveNativeTime(OceanRenderer ocean, out float time)
+        {
+            time = ocean.CurrentTime;
+            if (_phaseProjectionOcean != ocean)
+            {
+                _phaseProjectionOcean = ocean;
+                _phaseProjection.Clear();
+            }
+            return _phaseProjection.ObserveNativeTime(time);
+        }
+
         internal bool TryGetPrewarmEvaluationTime(out float time)
         {
             var ocean = OceanRenderer.Instance;
             time = 0f;
-            if (ocean == null) return false;
-            if (_installed && _autonomousTime && _patched == ocean) AdvanceAutonomousClock();
-            time = ocean.CurrentTime;
-            return Finite(time) && time >= 0f;
+            if (ocean == null || !TryObserveNativeTime(ocean, out time)) return false;
+            // Preview the time Crest will evaluate this frame, but do not
+            // consume its update until every wave set has passed validation.
+            if (OwnsTimeProvider(ocean) && _lastClockAdvanceFrame != Time.frameCount)
+            {
+                if (_haveHostTime)
+                {
+                    float step = RemoteClockStep();
+                    time += step + RemoteClockSlew(step);
+                }
+                else if (_autonomousTime) time += Mathf.Max(0f, Time.deltaTime);
+            }
+            return Finite(time);
+        }
+
+        internal void CommitPrewarmEvaluationTime()
+        {
+            if (_haveHostTime) AdvanceClock();
+            else if (_autonomousTime) AdvanceAutonomousClock();
+        }
+
+        internal void RecordPhaseTimeProjection(double timeOffset)
+        {
+            // Keep the basis over BubbleAssign: its raw baseline can arrive on
+            // another channel before the new leader's full atomic sample.
+            _phaseProjection.Record(Time.unscaledTime, timeOffset);
+        }
+
+        private bool AllowLegacyWavePhases()
+        {
+            var ocean = OceanRenderer.Instance;
+            if (ocean == null || _phaseProjectionOcean != ocean || !_phaseProjection.HasProjection) return true;
+            float age = Time.unscaledTime - _rawHostReceived;
+            double error = _haveHostTime && age >= 0f && age <= 1f
+                ? (double)_rawHostTarget + age * _hostTimeScale - ocean.CurrentTime
+                : double.PositiveInfinity;
+            return _phaseProjection.AllowLegacyPhases(Time.unscaledTime, error);
         }
 
         internal static bool TryFillTemporalFrequencies(ShapeGerstnerBatched set, float gravity,
@@ -266,13 +326,13 @@ namespace SailwindCoop.Sync
         {
             if (_failed || float.IsNaN(targetTime) || float.IsInfinity(targetTime)) return;
             var ocean = OceanRenderer.Instance;
-            if (ocean == null) return;
+            if (ocean == null || !TryObserveNativeTime(ocean, out _)) return;
 
             if (_installed && _patched != ocean)
                 Remove(forceRestore: true);
             if (!_installed)
                 Install(ocean);
-            if (!_installed || _provider == null) return;
+            if (!OwnsTimeProvider(ocean)) return;
 
             _autonomousTime = true;
             _lastPrewarmSlewFrame = Time.frameCount;
@@ -318,7 +378,9 @@ namespace SailwindCoop.Sync
                 GameState.playing &&
                 !GameState.currentlyLoading &&
                 Runtime.CoopBehaviour.Instance?.PlayingCoop == true &&
-                (_provider.CurrentTime > Time.time || prewarmSlewingThisFrame);
+                OwnsTimeProvider(_patched) &&
+                (_provider.CurrentTime > Time.time || prewarmSlewingThisFrame ||
+                    (_phaseProjectionOcean == _patched && _phaseProjection.HasProjection));
             if (keepMonotonicProvider)
             {
                 _autonomousTime = true;
@@ -332,7 +394,8 @@ namespace SailwindCoop.Sync
             try
             {
                 // _patched мог быть уничтожен вместе со сценой — тогда восстанавливать нечего.
-                if (_patched != null && TimeProviderField != null)
+                if (_patched != null && TimeProviderField != null &&
+                    ReferenceEquals(TimeProviderField.GetValue(_patched), _provider))
                     TimeProviderField.SetValue(_patched, _previous);
             }
             catch (Exception e)
@@ -422,6 +485,8 @@ namespace SailwindCoop.Sync
             if (age > 1f) age = 1f;   // разрыв связи не должен разгонять воду
             float targetTime = msg.CrestOceanTime + age * msg.HostTimeScale;
             if (!Finite(targetTime)) return;
+            _rawHostTarget = targetTime;
+            _rawHostReceived = Time.unscaledTime;
             _hostTimeScale = msg.HostTimeScale;
             _haveHostTime = true;
             _autonomousTime = false;
@@ -429,12 +494,16 @@ namespace SailwindCoop.Sync
             _hostDistanceToLand = msg.CrestDistanceToLand;
             _hostEyesClosed = msg.CrestEyesClosed;
             _haveHostInputs = true;
-            if (_installed && _provider != null)
+            if (OwnsTimeProvider(OceanRenderer.Instance))
             {
-                float err = targetTime - _provider._time;
-                if (!Finite(err) || !Finite(_slewError) || err > SnapSec)
+                bool projected = _phaseProjectionOcean == _patched && _phaseProjection.HasProjection;
+                float localTarget = projected
+                    ? (float)_phaseProjection.TargetInNativeBasis(targetTime, Time.unscaledTime)
+                    : targetTime;
+                float err = localTarget - _provider._time;
+                if (!Finite(err) || (!projected && err > SnapSec))
                 {
-                    _provider._time = targetTime;
+                    if (!Finite(_provider._time) || localTarget > _provider._time) _provider._time = localTarget;
                     _slewError = 0f;
                 }
                 else
@@ -618,7 +687,7 @@ namespace SailwindCoop.Sync
         /// <summary>Клиент: принять фазы хоста.</summary>
         public void OnWavePhases(Net.WavePhasesMsg msg)
         {
-            if (msg == null || msg.Sets == null) return;
+            if (msg == null || msg.Sets == null || !AllowLegacyWavePhases()) return;
             var updater = Updater();
             if (updater == null) return;
             try
@@ -775,6 +844,8 @@ namespace SailwindCoop.Sync
             _lastClockAdvanceFrame = -1;
             _windInitPhases = null;
             _windInitOriginOffset = Vector3.zero;
+            _phaseProjectionOcean = null;
+            _phaseProjection.Clear();
             ResetRemoteAtmosphere();
             PhasesApplied = false;
             _phaseSendStamp = float.NegativeInfinity;

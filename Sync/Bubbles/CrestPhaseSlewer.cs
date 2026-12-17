@@ -29,6 +29,11 @@ namespace SailwindCoop.Sync
         private CrestPrewarmVisualMsg _visualTarget;
         private float _visualReceived;
         private bool _visualConverged;
+        private bool _visualAllowsProjection;
+        private CrestPrewarmVisualMsg _followerVisual;
+        private float _followerReceived;
+        private long _lastFollowerTick;
+        private uint _lastFollowerBubble, _lastFollowerEpoch, _lastFollowerLeader;
         private readonly float[][] _temporalFrequencies = new float[CrestPrewarmVisualMsg.SetCount][];
 
         public bool IsActive { get; private set; }
@@ -73,7 +78,9 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt, CrestWaterSync water)
         {
-            if (!IsActive || water == null || !Finite(dt) || dt <= 0f || Time.timeScale <= 0f) return;
+            if (water == null || !Finite(dt) || dt <= 0f || Time.timeScale <= 0f) return;
+            if (_followerVisual != null && ApplyVisualTarget(dt, water, follower: true)) return;
+            if (!IsActive) return;
 
             _cyclePrewarmElapsed += dt;
             if (_cyclePrewarmElapsed >= MaxPrewarmSec)
@@ -136,7 +143,6 @@ namespace SailwindCoop.Sync
             }
 
             float phaseError = 0f;
-            bool projectsTime = false;
             if (_leaderPhases != null)
             {
                 int localCount = 0;
@@ -154,8 +160,6 @@ namespace SailwindCoop.Sync
                 phaseError = float.PositiveInfinity;
                 if (CrestPhaseMath.HasCompletePrewarmPhaseLayout(_leaderPhases.Length, localCount, missingBoundary))
                 {
-                    double timeOffset = 0d;
-                    projectsTime = _hasTargetCycleTime && TryPrepareTimeProjection(water, sets, null, targetTime, out timeOffset);
                     int offset = 0;
                     int activeSets = 0;
                     int alignedSets = 0;
@@ -179,8 +183,6 @@ namespace SailwindCoop.Sync
                                 deltaZ,
                                 dt,
                                 CrestPhaseMath.DefaultMaxSlewRadPerSec,
-                                projectsTime ? _temporalFrequencies[i] : null,
-                                timeOffset,
                                 out float setErr);
                             if (slewed == count)
                             {
@@ -196,9 +198,8 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (_hasTargetCycleTime && !projectsTime)
-                water.SlewPrewarmTime(targetTime, dt);
-            float clockError = !_hasTargetCycleTime || projectsTime ? 0f
+            if (_hasTargetCycleTime) water.SlewPrewarmTime(targetTime, dt);
+            float clockError = !_hasTargetCycleTime ? 0f
                 : water.Installed ? water.SlewError : float.PositiveInfinity;
             if (CrestPhaseMath.PrewarmConverged(ref _stableSec, dt, phaseError, weightError, clockError))
             {
@@ -211,7 +212,7 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal void AddVisualTarget(CrestPrewarmVisualMsg msg, IAuthorityContext authority)
+        internal void AddVisualTarget(CrestPrewarmVisualMsg msg, IAuthorityContext authority, bool allowsProjection)
         {
             if (msg == null || authority == null || !authority.IsBubbleLeader || !authority.HasBubbleAssignment ||
                 msg.ReceiverBubble != authority.ActiveBubbleId || msg.ReceiverEpoch != authority.ActiveBubbleEpoch ||
@@ -224,24 +225,49 @@ namespace SailwindCoop.Sync
             if (_visualTarget == null || _visualTarget.SourceEpoch != msg.SourceEpoch || _visualTarget.SourceBubble != msg.SourceBubble)
                 _stableSec = 0f;
             _visualTarget = msg;
+            _visualAllowsProjection = allowsProjection;
             _visualReceived = Time.unscaledTime;
             IsActive = true;
         }
 
-        private bool ApplyVisualTarget(float dt, CrestWaterSync water)
+        internal void AddFollowerVisualTarget(CrestPrewarmVisualMsg msg, CoopSessionContext authority)
         {
-            CrestPrewarmVisualMsg msg = _visualTarget;
+            if (msg == null || authority == null || !authority.HasBubbleAssignment || authority.IsBubbleLeader ||
+                !msg.MatchesFollowerSource(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId) ||
+                msg.Sets == null || msg.Sets.Length != CrestPrewarmVisualMsg.SetCount)
+                return;
+            if (_lastFollowerBubble == msg.SourceBubble && _lastFollowerEpoch == msg.SourceEpoch &&
+                _lastFollowerLeader == msg.SourceLeader && msg.ServerTick <= _lastFollowerTick)
+                return;
+            _followerVisual = msg;
+            _lastFollowerBubble = msg.SourceBubble;
+            _lastFollowerEpoch = msg.SourceEpoch;
+            _lastFollowerLeader = msg.SourceLeader;
+            _lastFollowerTick = msg.ServerTick;
+            _followerReceived = Time.unscaledTime;
+        }
+
+        private bool RejectVisualTarget(bool follower)
+        {
+            if (follower) _followerVisual = null;
+            else _visualTarget = null;
+            _stableSec = 0f;
+            return false;
+        }
+
+        private bool ApplyVisualTarget(float dt, CrestWaterSync water, bool follower = false)
+        {
+            CrestPrewarmVisualMsg msg = follower ? _followerVisual : _visualTarget;
+            float received = follower ? _followerReceived : _visualReceived;
             var coop = Runtime.CoopBehaviour.Instance;
-            var authority = coop != null ? coop.Authority : null;
+            var authority = coop?.Dedicated?.AuthorityInternal;
             var fom = FloatingOriginManager.instance;
-            if (authority == null || !authority.IsBubbleLeader ||
-                authority.ActiveBubbleId != msg.ReceiverBubble || authority.ActiveBubbleEpoch != msg.ReceiverEpoch ||
-                Time.unscaledTime - _visualReceived > 3.5f)
-            {
-                _visualTarget = null;
-                _stableSec = 0f;
-                return false;
-            }
+            if (authority == null || !authority.HasBubbleAssignment ||
+                (follower
+                    ? authority.IsBubbleLeader || !msg.MatchesFollowerSource(authority.ActiveBubbleId, authority.ActiveBubbleEpoch, authority.LeaderNetId)
+                    : !authority.IsBubbleLeader || authority.ActiveBubbleId != msg.ReceiverBubble || authority.ActiveBubbleEpoch != msg.ReceiverEpoch) ||
+                Time.unscaledTime - received > 3.5f)
+                return RejectVisualTarget(follower);
             if (GameState.waitingForShift || CoordSpace.ShiftingThisFrame || fom == null)
             {
                 _stableSec = 0f;
@@ -264,20 +290,14 @@ namespace SailwindCoop.Sync
             if (!usable || !anyActive)
             {
                 // Leave the currently valid legacy horizon target alone. No partial multiset writes.
-                _visualTarget = null;
-                _stableSec = 0f;
-                return false;
+                return RejectVisualTarget(follower);
             }
 
             var net = coop.Net;
             float age = net != null ? (float)((net.Clock.ServerTimeMs - msg.ServerTick) * .001) : -1f;
             if (net != null && net.Clock.HasSample && (age > 3.5f || age < -0.5f))
-            {
-                _visualTarget = null;
-                _stableSec = 0f;
-                return false;
-            }
-            if (!(age >= 0f && age <= 3.5f)) age = Mathf.Clamp(Time.unscaledTime - _visualReceived, 0f, 3.5f);
+                return RejectVisualTarget(follower);
+            if (!(age >= 0f && age <= 3.5f)) age = Mathf.Clamp(Time.unscaledTime - received, 0f, 3.5f);
             float step = Mathf.Min(.1f, Time.deltaTime);
             if (!(step > 0f) || msg.Rate <= 0f)
             {
@@ -285,8 +305,15 @@ namespace SailwindCoop.Sync
                 return true;
             }
             float targetTime = msg.OceanTime + age * msg.Rate;
-            bool projectsTime = TryPrepareTimeProjection(water, sets, msg, targetTime, out double timeOffset);
-            if (!projectsTime) water.SlewPrewarmTime(targetTime, step);
+            double timeOffset = 0d;
+            bool projectsTime = (follower || _visualAllowsProjection) &&
+                TryPrepareTimeProjection(water, sets, msg, targetTime, out timeOffset);
+            if (!projectsTime)
+            {
+                if (follower || (_visualAllowsProjection && !water.TryGetPrewarmEvaluationTime(out _)))
+                    return RejectVisualTarget(follower);
+                water.SlewPrewarmTime(targetTime, step);
+            }
             float worst = 0f, weightError = 0f;
             float dx = msg.OriginX - fom.outCurrentOffset.x, dz = msg.OriginZ - fom.outCurrentOffset.z;
             for (int i = 0; i < sets.Length; i++)
@@ -306,6 +333,8 @@ namespace SailwindCoop.Sync
                 worst = aligned == target.Phases.Length ? Mathf.Max(worst, phaseError) : float.PositiveInfinity;
             }
             MaxErrorRad = worst;
+            if (projectsTime && Finite(worst)) water.RecordPhaseTimeProjection(timeOffset);
+            if (follower) return true;
             float clockError = projectsTime ? 0f : water.Installed ? water.SlewError : float.PositiveInfinity;
             if (CrestPhaseMath.PrewarmConverged(ref _stableSec, step, worst, weightError, clockError))
             {
@@ -336,11 +365,19 @@ namespace SailwindCoop.Sync
                 any = true;
             }
             if (!any) return false;
+            water.CommitPrewarmEvaluationTime();
             timeOffset = delta;
             return true;
         }
 
         private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
+        internal void ClearSession()
+        {
+            Clear();
+            _lastFollowerTick = 0L;
+            _lastFollowerBubble = _lastFollowerEpoch = _lastFollowerLeader = 0u;
+        }
 
         public void Clear()
         {
@@ -349,6 +386,11 @@ namespace SailwindCoop.Sync
             _visualTarget = null;
             _visualReceived = 0f;
             _visualConverged = false;
+            _visualAllowsProjection = false;
+            _followerVisual = null;
+            _followerReceived = 0f;
+            // Keep the accepted tick until teardown or a verified new route.
+            // A neighbor-only manifest may clear prewarm without replacing the producer.
             _leaderPhases = null;
             _leaderOriginStepsX = 0;
             _leaderOriginStepsZ = 0;

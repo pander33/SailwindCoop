@@ -465,6 +465,9 @@ namespace SailwindCoop.Runtime
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0)
                     coreFeatures |= HelloExtClientFeatures.ExactMoneyOffers;
+                if ((requestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0 &&
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.CrestAtomicFollowerClock) != 0)
+                    coreFeatures |= HelloExtClientFeatures.CrestAtomicFollowerClock;
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0 &&
                     AuthoritativeCargoTradePatches.CanUseVanillaCheckout())
                     coreFeatures |= HelloExtClientFeatures.VanillaWarehouseCheckout;
@@ -592,6 +595,8 @@ namespace SailwindCoop.Runtime
             SupportsStampedNpcBoats = (ack.ServerFlags & (uint)HelloExtServerFlags.StampedNpcBoats) != 0;
             SupportsCrestVisual = Plugin.Cfg != null && Plugin.Cfg.CrestExtendedPrewarm.Value &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrestVisualPrewarm) != 0u;
+            SupportsCrestAtomicFollowerClock = SupportsCrestVisual &&
+                (ack.ServerFlags & (uint)HelloExtServerFlags.CrestAtomicFollowerClock) != 0u;
             SupportsAuthoritativeCargoTrade = AuthoritativeCargoTradePatches.Installed &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoTrade) != 0;
             SupportsCargoPriceGrid = SupportsAuthoritativeCargoTrade && (ack.ServerFlags & (uint)HelloExtServerFlags.CargoPriceGrid) != 0;
