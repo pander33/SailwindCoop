@@ -180,6 +180,18 @@ internal static partial class Program
             Test("Native cart profiles are cached and abort failed payments", VerifyNativeSailwindBuildUsage);
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--native-settings-compat-only"))
+        {
+            string game = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_COMPAT_GAME");
+            bool? instant = args.Contains("--legacy-settings") ? false :
+                args.Contains("--hotfix-settings") ? true : (bool?)null;
+            Test("native settings snapshot and world menu instant call sites", () =>
+                VerifyNativeSettingsMenuMetadata(string.IsNullOrEmpty(game) ? GameAssemblyPath() : game, instant));
+            Test("native settings swap and fail-safe pause controls", VerifyNativeSettingsPageToggle);
+            Test("startup notice distinguishes 1.0.2/1.0.3 faults from later game versions", VerifyStartupTextForAccepted103);
+            Console.WriteLine("Runtime native settings: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--classic-mission-reward-only"))
         {
             Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
@@ -1751,6 +1763,7 @@ internal static partial class Program
             Test("compiled plugin DLL is up to date with project sources", VerifyPluginFreshness);
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
+            Test("startup notice distinguishes 1.0.2/1.0.3 faults from later game versions", VerifyStartupTextForAccepted103);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails
                 {

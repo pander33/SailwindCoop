@@ -71,8 +71,8 @@ namespace SailwindCoop.Runtime
 
         private static readonly FieldInfo AnimsPlaying = AccessTools.Field(typeof(StartMenu), "animsPlaying");
         private static readonly MethodInfo MoveToPlayer = AccessTools.Method(typeof(StartMenu), "MoveMenuToPlayer");
-        private static readonly MethodInfo ShowNativeSettings = NativeSettingsPageToggle.Resolve(typeof(StartMenu), visible: true);
-        private static readonly MethodInfo HideNativeSettings = NativeSettingsPageToggle.Resolve(typeof(StartMenu), visible: false);
+        private NativeSettingsPageToggle _showNativeSettings, _hideNativeSettings;
+        private bool _nativeSettingsFailureReported;
 
         private readonly CoopBehaviour _coop;
         private readonly CoopMenuUI _window;
@@ -324,6 +324,12 @@ namespace SailwindCoop.Runtime
             if (_broken || menu == null || !GameState.playing || GameState.currentlyLoading || !GameState.inCursorMenu) return;
             if (_menu == null && !BindMenu(menu)) return;
             if (_menu != menu || _pausePage == null) return;
+            if (!_showNativeSettings.Available || !_hideNativeSettings.Available)
+            {
+                // Leave the stock menu open when its private page-boundary shape is unsupported.
+                ReportNativeSettingsFault(new MissingMethodException("StartMenu", "settings page toggles"));
+                return;
+            }
             _worldOpenedViaMenuPause = GameMenuPause.HasOpenWorldMenu(_menu);
             _quitOpenedFromPause = false;
             if (_settingsUI != null) _settingsUI.SetActive(false);
@@ -344,7 +350,7 @@ namespace SailwindCoop.Runtime
         {
             if (_broken || _menu == null || menu != _menu || !GameState.playing || GameState.currentlyLoading || _pausePage == null)
                 return true;
-            if (IsMenuAnimating(menu)) return true;
+            if (IsMenuAnimating(menu) || !_showNativeSettings.Available || !_hideNativeSettings.Available) return true;
 
             if (button == StartMenuButtonType.QuitMenu)
             {
@@ -364,16 +370,15 @@ namespace SailwindCoop.Runtime
                 if (_recoveryUI != null && _recoveryUI.activeInHierarchy)
                 {
                     PlayUiSound(UISounds.buttonBack);
-                    Invoke("DisableRecoveryMenu");
-                    SetNativeSettingsPage(visible: true);
-                    if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+                    // Consume this Back even on a partial failure: vanilla can see the newly
+                    // activated settings page and resume the game during the same click.
+                    SwapNativeSettingsPage(visible: true, () => Invoke("DisableRecoveryMenu"));
                     return false;
                 }
                 if (_settingsUI != null && _settingsUI.activeInHierarchy)
                 {
                     PlayUiSound(UISounds.buttonBack);
-                    SetNativeSettingsPage(visible: false);
-                    OpenPausePage();
+                    SwapNativeSettingsPage(visible: false, OpenPausePage);
                     return false;
                 }
             }
@@ -458,6 +463,7 @@ namespace SailwindCoop.Runtime
             _pauseTitle = null;
             _pauseBody = null;
             _settingsUI = null;
+            _showNativeSettings = _hideNativeSettings = default;
             _recoveryUI = null;
             _confirmQuitUI = null;
             ReleaseScrollBgMats();
@@ -631,8 +637,10 @@ namespace SailwindCoop.Runtime
                 if (_menu != null && was == Place.Title) Invoke("EnableStartMenu");
                 if (_menu != null && wasInWorldMenu && _settingsUI != null)
                 {
-                    try { SetNativeSettingsPage(visible: true); }
-                    catch { _settingsUI.SetActive(true); }
+                    if (!TrySetVanillaSettings(visible: true))
+                        _settingsUI.SetActive(true);
+                    if (GameState.playing && !GameState.currentlyLoading && GameState.inCursorMenu)
+                        KeepPauseMenuCursor();
                 }
             }
             catch (Exception e) { Plugin.Logger.LogWarning("[GameMenu] The game's menu page was not given back: " + e.Message); }
@@ -668,6 +676,8 @@ namespace SailwindCoop.Runtime
                 return false;
             }
             _menu = menu;
+            _showNativeSettings = NativeSettingsPageToggle.Resolve(typeof(StartMenu), visible: true);
+            _hideNativeSettings = NativeSettingsPageToggle.Resolve(typeof(StartMenu), visible: false);
             _boundAt = Time.unscaledTime;
             Plugin.Logger.LogInfo("[GameMenu] Pause menu and Co-op pages attached to StartMenu");
             return true;
@@ -1028,10 +1038,11 @@ namespace SailwindCoop.Runtime
         private void OpenVanillaSettingsFromPauseMenu()
         {
             PlayUiSound(UISounds.buttonClick);
-            ClosePausePage();
-            _quitOpenedFromPause = false;
-            SetNativeSettingsPage(visible: true);
-            if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+            SwapNativeSettingsPage(visible: true, () =>
+            {
+                ClosePausePage();
+                _quitOpenedFromPause = false;
+            });
         }
 
         private void OpenQuitConfirmFromPauseMenu()
@@ -1144,8 +1155,71 @@ namespace SailwindCoop.Runtime
             _coop.Teleport.Request();
         }
 
-        private void SetNativeSettingsPage(bool visible) =>
-            NativeSettingsPageToggle.InvokeInstant(_menu, visible ? ShowNativeSettings : HideNativeSettings, visible);
+        private bool TrySetVanillaSettings(bool visible)
+        {
+            var toggle = visible ? _showNativeSettings : _hideNativeSettings;
+            if (!toggle.TryInvoke(_menu, visible, out Exception fault))
+            {
+                ReportNativeSettingsFault(fault);
+                return false;
+            }
+            if (_settingsUI != null && _settingsUI.activeSelf == visible)
+                return true;
+            ReportNativeSettingsFault(new InvalidOperationException("The native settings page did not change."));
+            return false;
+        }
+
+        private void SwapNativeSettingsPage(bool visible, Action afterSwap)
+        {
+            try
+            {
+                // Do not hide the source page before the destination is known to work.
+                if (TrySetVanillaSettings(visible))
+                {
+                    afterSwap();
+                    if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+                    return;
+                }
+            }
+            catch (Exception fault) { ReportNativeSettingsFault(fault); }
+            RestorePauseAfterSettingsFault();
+        }
+
+        private void RestorePauseAfterSettingsFault()
+        {
+            if (_menu == null || !GameState.playing || GameState.currentlyLoading) return;
+
+            _quitOpenedFromPause = false;
+            try { OpenPausePage(); }
+            catch (Exception fault) { ReportNativeSettingsFault(fault); }
+
+            try
+            {
+                // If the co-op page itself is unavailable, give the player the stock page
+                // directly. Do not call SettingsToGame or change the world's clock.
+                bool pauseReady = _pausePage != null && _pausePage.activeInHierarchy;
+                if (_settingsUI != null) _settingsUI.SetActive(!pauseReady);
+                if (_recoveryUI != null && (pauseReady || (_settingsUI != null && _settingsUI.activeInHierarchy)))
+                    _recoveryUI.SetActive(false);
+            }
+            catch (Exception fault) { ReportNativeSettingsFault(fault); }
+            try { KeepPauseMenuCursor(); }
+            catch (Exception fault) { ReportNativeSettingsFault(fault); }
+        }
+
+        private static void KeepPauseMenuCursor()
+        {
+            MouseLook.ToggleMouseLookAndCursor(newState: false);
+            MouseLook.ToggleMouseLook(newState: false);
+            if (!Physics.autoSyncTransforms) Physics.SyncTransforms();
+        }
+
+        private void ReportNativeSettingsFault(Exception error)
+        {
+            if (_nativeSettingsFailureReported) return;
+            _nativeSettingsFailureReported = true;
+            Report(NativeSettingsPageToggle.RootCause(error));
+        }
 
         private void Invoke(string method)
         {
