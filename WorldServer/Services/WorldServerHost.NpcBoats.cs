@@ -36,6 +36,7 @@ namespace SailwindCoop.WorldServer
                 !Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble bubble) ||
                 bubble.LeaderNetId != session.NetId || session.Routing.BubbleEpoch != bubble.BubbleEpoch) return;
 
+            var original = payload;
             if (session.SupportsStampedNpcBoats)
             {
                 if (type != MsgType.RelayStampedEnvelope || payload.Array == null ||
@@ -60,27 +61,22 @@ namespace SailwindCoop.WorldServer
                 if (cache.Poses.TryGetValue(e.Index, out var prev) ? prev.Tick < state.Tick : cache.Poses.Count < NpcSamplesPerBubble)
                     cache.Poses[e.Index] = new NpcSample { Tick = state.Tick, ArrivedAt = now, Pose = e };
 
+            // Reuse a frame only after validating the exact outer route,
+            // payload boundaries, every native slot and the source clock above.
+            // Direct and stamped clients still have distinct wire formats.
+            var direct = new WorldFanout(_transport, MsgType.NpcBoatState, payload);
+            var stamped = new WorldFanout(_transport, MsgType.RelayStampedEnvelope, original);
             foreach (uint netId in bubble.MemberNetIds)
-                if (netId != session.NetId && _sessionsByNetId.TryGetValue(netId, out var target) &&
-                    target.Stage == PeerJoinStage.Playing && target.Routing.BubbleId == bubble.BubbleId &&
-                    target.Routing.BubbleEpoch == bubble.BubbleEpoch)
-                    SendNpcBody(target, bubble, method, payload, cache.StampedProducer);
-        }
-
-        private void SendNpcBody(WorldClientSession target, ActiveBubble bubble, DeliveryMethod method,
-            ArraySegment<byte> payload, bool stampedProducer)
-        {
-            if (target.SupportsStampedNpcBoats)
             {
-                // A legacy producer's packet cannot prove either its assignment
-                // epoch or that an index came from the native slot list.
-                // Keep the modern follower's local simulation in that case.
-                if (stampedProducer)
-                    _transport.SendRawEnvelope(target.SessionId, NpcChannel, method, bubble.BubbleId,
-                        bubble.BubbleEpoch, bubble.LeaderNetId, MsgType.NpcBoatState, payload);
+                if (netId == session.NetId || !_sessionsByNetId.TryGetValue(netId, out var target) ||
+                    target.Stage != PeerJoinStage.Playing || target.Routing.BubbleId != bubble.BubbleId ||
+                    target.Routing.BubbleEpoch != bubble.BubbleEpoch) continue;
+                if (!target.SupportsStampedNpcBoats)
+                    direct.Send(target.SessionId, NpcChannel, method);
+                else if (cache.StampedProducer)
+                    stamped.Send(target.SessionId, NpcChannel, method);
+                // No authority proof from a legacy producer: leave modern AI native.
             }
-            else
-                _transport.SendRawDirect(target.SessionId, NpcChannel, method, MsgType.NpcBoatState, payload);
         }
 
         private void SendNpcReadyBaseline(WorldClientSession target, long now)
@@ -118,8 +114,15 @@ namespace SailwindCoop.WorldServer
                 i += count;
                 writer.Reset();
                 new NpcBoatStateMsg { Tick = tick, Boats = poses }.Serialize(writer);
-                SendNpcBody(target, bubble, DeliveryMethod.ReliableOrdered,
-                    new ArraySegment<byte>(writer.Data, 0, writer.Length), cache.StampedProducer);
+                // The ready baseline is rebuilt for one receiver's current
+                // epoch, not forwarded using an earlier membership envelope.
+                var body = new ArraySegment<byte>(writer.Data, 0, writer.Length);
+                if (target.SupportsStampedNpcBoats)
+                    _transport.SendRawEnvelope(target.SessionId, NpcChannel, DeliveryMethod.ReliableOrdered,
+                        bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId, MsgType.NpcBoatState, body);
+                else
+                    _transport.SendRawDirect(target.SessionId, NpcChannel, DeliveryMethod.ReliableOrdered,
+                        MsgType.NpcBoatState, body);
             }
         }
 
