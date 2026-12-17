@@ -208,7 +208,7 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
-        /// Entry-backed fast path for <see cref="SetPuppet(ShipItem, bool)"/> called every frame in
+        /// Entry-backed fast path for <see cref="SetPuppet(ShipItem, bool, bool)"/> called every frame in
         /// <see cref="ApplyRemote"/>: avoids collider hierarchy scans and reflection on already-puppeted
         /// items whose puppet/solid/probe/wall-attach flags and rigidbody state have not changed.
         /// </summary>
@@ -263,7 +263,7 @@ namespace SailwindCoop.Sync
         /// network puppets and for items carried by a client: GoPointer still moves item.transform
         /// locally, but the item cannot push the client-side kinematic boat or local props.
         /// </summary>
-        private static void SetPuppet(ShipItem item, bool puppet)
+        private static void SetPuppet(ShipItem item, bool puppet, bool preserveAttachment = false)
         {
             try
             {
@@ -312,7 +312,11 @@ namespace SailwindCoop.Sync
                 var body = irb != null ? irb.GetBody() : null;
                 if (body != null)
                 {
-                    if (!puppet && HoldsSleepingCargo(item)) FreezeCargoBody(body);
+                    if (!puppet && preserveAttachment && irb.attached)
+                    {
+                        if (!body.isKinematic) SetKinematic(body, true);
+                    }
+                    else if (!puppet && HoldsSleepingCargo(item)) FreezeCargoBody(body);
                     else if (body.isKinematic != puppet)
                     {
                         SetKinematic(body, puppet);
