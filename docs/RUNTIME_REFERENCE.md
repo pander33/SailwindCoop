@@ -738,7 +738,8 @@ Domain notes:
   lacks one Unity does not create it and reports that only in `Player.log`. `Plugin.Awake` adds
   it through `Runtime/UI/StartupNotice.cs`, which then shows an on-screen notice and logs the reason
   past the logging switch. `StartupNotice` must not name a game class;
-  `Runtime/UI/StartupText.cs` covers Sailwind `0.41.1` through `1.0.1` (`MinSupportedGame` / `SupportedGame`).
+  `Runtime/UI/StartupText.cs` uses Sailwind `1.0.3` as its startup diagnostic target (`SupportedGame`).
+  This diagnostic is not the build admission policy for native game features.
 - **Proximity voice chat:** Protocol 128 adds spatial proximity voice chat over `CoopNet`
   (`LAN`, VPN, and `Steam` P2P) and `WorldServer` (`RelayRouter.RelayVoice`) using native win-x64 `/MT`
   `libs/native/sailwind_opus.dll` (`libopus v1.5.2`) and `libs/native/sailwind_rnnoise.dll` (`rnnoise v0.2`, SSE2 dispatch), built

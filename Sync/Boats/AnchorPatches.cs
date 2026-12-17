@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using HarmonyLib;
@@ -70,9 +71,24 @@ namespace SailwindCoop.Sync
                     throw new InvalidOperationException("Unverified Anchor.ResetAnchor call site; not installing the shipyard guard.");
                 harmony.Patch(reset, prefix: new HarmonyMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
                 patched++;
+
+                // The native diagnostic precedes the call. Skip both on an unrelated anchor,
+                // but keep the private prefix as a last check and as the safe fallback if
+                // another transpiler has changed the exact native log/reset branch.
+                expected++;
+                MethodInfo physics = AccessTools.DeclaredMethod(typeof(Anchor), "ExtraFixedUpdate", Type.EmptyTypes);
+                harmony.Patch(physics, transpiler: new HarmonyMethod(typeof(AnchorPatches), nameof(GuardShipyardResetBranch)));
+                patched++;
             }, Report);
             PatchHealth.Report("Anchor", patched, expected, patched + "/" + expected);
         }
+
+        private static IEnumerable<CodeInstruction> GuardShipyardResetBranch(IEnumerable<CodeInstruction> instructions)
+            => AnchorShipyardBranch.AddGate(instructions,
+                AccessTools.DeclaredField(typeof(GameState), nameof(GameState.currentShipyard)),
+                AccessTools.DeclaredMethod(typeof(Debug), nameof(Debug.Log), new[] { typeof(object) }),
+                AccessTools.DeclaredMethod(typeof(Anchor), "ResetAnchor", Type.EmptyTypes),
+                AccessTools.DeclaredMethod(typeof(AnchorPatches), nameof(PreShipyardReset)));
 
         // Target only the private shipyard reset, not RopeControllerAnchor.ResetAnchor
         // (also used for load and handover). Reject an unexpected new direct caller.

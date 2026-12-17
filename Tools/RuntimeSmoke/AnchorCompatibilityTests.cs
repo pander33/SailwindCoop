@@ -1,6 +1,9 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Reflection;
+using C = HarmonyLib.CodeInstruction;
+using R = System.Reflection.Emit;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
 using SailwindCoop.Sync;
@@ -11,6 +14,8 @@ internal static partial class Program
     {
         Test("Shipyard permits only the edited, locally simulated co-op anchor; pier preview preserves all anchors",
             VerifyAnchorShipyardPolicy);
+        Test("The shipyard branch suppresses only the rejected anchor's native diagnostic and reset",
+            VerifyAnchorShipyardBranch);
         Test("Both dynamic clone paths retain a body-owned anchor attachment through wake-up",
             VerifyClonedAnchorSupport);
         Test("Native Anchor reset shape and exclusive caller match the shipped game snapshot",
@@ -39,6 +44,121 @@ internal static partial class Program
         Expect("held or attached, ordinary yard, owner", skip, true, true, false, true, true, true);
         Expect("unresolved hull at pier", unknown, true, true, true, null, true);
         Expect("unresolved hull at ordinary yard", unknown, true, true, false, null, true);
+    }
+
+    private sealed class AnchorBranchFixture
+    {
+        internal static bool Yard;
+        internal static int ResetLogs, OtherLogs;
+        internal bool Allowed;
+        internal float Limit = 1;
+        internal int Gates, Resets, Physics;
+        internal static bool IsPresent(bool value) => value;
+        internal static void Log(object value)
+        {
+            if (Equals(value, AnchorShipyardBranch.ResetLog)) ResetLogs++;
+            else OtherLogs++;
+        }
+        internal static bool Allow(AnchorBranchFixture anchor)
+        {
+            anchor.Gates++;
+            return anchor.Allowed;
+        }
+        internal float ReadLimit() => Limit;
+        internal static float ReadLimitAgain(ref float value) => value;
+        internal void Reset() => Resets++;
+        internal void ContinuePhysics() => Physics++;
+    }
+
+    private static void VerifyAnchorShipyardBranch()
+    {
+        const BindingFlags members = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic;
+        var fixture = typeof(AnchorBranchFixture);
+        MethodInfo Method(string name) => fixture.GetMethod(name, members);
+        var yard = fixture.GetField(nameof(AnchorBranchFixture.Yard), members);
+        var log = Method(nameof(AnchorBranchFixture.Log));
+        var reset = Method(nameof(AnchorBranchFixture.Reset));
+        var allow = Method(nameof(AnchorBranchFixture.Allow));
+        var run = new R.DynamicMethod("AnchorBranchRun", typeof(void), new[] { fixture }, typeof(Program), true);
+        var emitter = run.GetILGenerator();
+        var continuation = emitter.DefineLabel();
+        var local = emitter.DeclareLocal(typeof(float));
+        var branch = new[]
+        {
+            new C(R.OpCodes.Ldsfld, yard),
+            new C(R.OpCodes.Call, Method(nameof(AnchorBranchFixture.IsPresent))),
+            new C(R.OpCodes.Brfalse_S, continuation),
+            new C(R.OpCodes.Ldarg_0),
+            new C(R.OpCodes.Ldfld, fixture.GetField(nameof(AnchorBranchFixture.Limit), members)),
+            new C(R.OpCodes.Callvirt, Method(nameof(AnchorBranchFixture.ReadLimit))),
+            new C(R.OpCodes.Stloc_0),
+            new C(R.OpCodes.Ldloca_S, local),
+            new C(R.OpCodes.Call, Method(nameof(AnchorBranchFixture.ReadLimitAgain))),
+            new C(R.OpCodes.Ldc_R4, 0.01f),
+            new C(R.OpCodes.Ble_Un_S, continuation),
+            new C(R.OpCodes.Ldstr, AnchorShipyardBranch.ResetLog),
+            new C(R.OpCodes.Call, log),
+            new C(R.OpCodes.Ldarg_0),
+            new C(R.OpCodes.Call, reset),
+            new C(R.OpCodes.Ldarg_0),
+            new C(R.OpCodes.Call, Method(nameof(AnchorBranchFixture.ContinuePhysics))),
+            new C(R.OpCodes.Ldstr, "unrelated physics diagnostic"),
+            new C(R.OpCodes.Call, log),
+            new C(R.OpCodes.Ret)
+        };
+        branch[15].labels.Add(continuation);
+        var changed = AnchorShipyardBranch.AddGate(branch, yard, log, reset, allow);
+        Assert(changed.Count == branch.Length + 3 &&
+               changed.Where((instruction, index) => index < 11 || index > 13).SequenceEqual(branch),
+            "exactly one branch is inserted; every native instruction and label is preserved");
+        foreach (var instruction in changed)
+        {
+            foreach (var label in instruction.labels) emitter.MarkLabel(label);
+            var code = instruction.opcode;
+            switch (instruction.operand)
+            {
+                case FieldInfo field: emitter.Emit(code, field); break;
+                case MethodInfo method: emitter.Emit(code, method); break;
+                case string label: emitter.Emit(code, label); break;
+                case float length: emitter.Emit(code, length); break;
+                case R.Label label: emitter.Emit(code, label); break;
+                case R.LocalBuilder slot: emitter.Emit(code, slot); break;
+                case null: emitter.Emit(code); break;
+                default: throw new InvalidOperationException("Unexpected fixture operand.");
+            }
+        }
+
+        var fixedUpdate = (Action<AnchorBranchFixture>)run.CreateDelegate(typeof(Action<AnchorBranchFixture>));
+        AnchorBranchFixture.ResetLogs = AnchorBranchFixture.OtherLogs = 0;
+        var anchor = new AnchorBranchFixture();
+        AnchorBranchFixture.Yard = true;
+        for (int i = 0; i < 10; i++) fixedUpdate(anchor);
+        Assert(anchor.Resets == 0 && AnchorBranchFixture.ResetLogs == 0 && anchor.Gates == 10 &&
+               anchor.Physics == 10 && AnchorBranchFixture.OtherLogs == 10, "a foreign deployed anchor remains silent without skipping physics");
+        anchor.Allowed = true;
+        fixedUpdate(anchor);
+        Assert(anchor.Resets == 1 && AnchorBranchFixture.ResetLogs == 1 && anchor.Gates == 11 &&
+               anchor.Physics == 11 && AnchorBranchFixture.OtherLogs == 11, "permitted reset keeps the native log and physics");
+        anchor.Limit = 0;
+        fixedUpdate(anchor);
+        AnchorBranchFixture.Yard = false;
+        anchor.Limit = 1;
+        fixedUpdate(anchor);
+        Assert(anchor.Resets == 1 && AnchorBranchFixture.ResetLogs == 1 && anchor.Gates == 11 &&
+               anchor.Physics == 13 && AnchorBranchFixture.OtherLogs == 13, "no yard or no rope skips the gate and keeps the rest of the step");
+
+        void ExpectRejected(C[] unknown)
+        {
+            try { AnchorShipyardBranch.AddGate(unknown, yard, log, reset, allow); }
+            catch (InvalidOperationException) { return; }
+            throw new InvalidOperationException("Changed native instructions must not be partially patched.");
+        }
+        ExpectRejected(branch.Take(13).Concat(new[] { new C(R.OpCodes.Nop) }).Concat(branch.Skip(13)).ToArray());
+        var wrongTarget = (C[])branch.Clone();
+        wrongTarget[10] = new C(R.OpCodes.Ble_Un_S, emitter.DefineLabel());
+        ExpectRejected(wrongTarget);
+        var extraReset = branch.Concat(new[] { new C(R.OpCodes.Call, reset) }).ToArray();
+        ExpectRejected(extraReset);
     }
 
     private static void VerifyClonedAnchorSupport()
@@ -93,8 +213,9 @@ internal static partial class Program
                    guard.Body.Instructions.All(i => !(i.Operand is FieldReference f && f.Name == "currentShipyard") ||
                        (i.OpCode == OpCodes.Ldsfld || i.OpCode == OpCodes.Ldsflda)),
                 "guard observes the native yard, attached body, and authority without modifying global simulation state");
-            Assert(Calls(patches.Methods.Single(m => m.Name == "PrePhysics"), "SuppressPhysics"),
-                "the existing remote/carried physics path remains separate");
+            Assert(Calls(patches.Methods.Single(m => m.Name == "PrePhysics"), "SuppressPhysics") &&
+                   Calls(patches.Methods.Single(m => m.Name == "GuardShipyardResetBranch"), "AddGate"),
+                "the exact branch matcher is used; existing remote/carried physics remains separate");
         }
     }
 
@@ -133,6 +254,21 @@ internal static partial class Program
                    fixedStep.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "currentShipyard") &&
                    fixedStep.Body.Instructions.Any(i => i.Operand is MethodReference c && c.Name == "set_connectedMassScale"),
                 "the private reset is only invoked by the yard branch of ExtraFixedUpdate");
+            var native = fixedStep.Body.Instructions.ToList();
+            int start = native.FindIndex(i => i.OpCode == OpCodes.Ldstr && Equals(i.Operand, AnchorShipyardBranch.ResetLog));
+            Assert(start >= 11 && start + 4 < native.Count &&
+                   native[start - 11].OpCode == OpCodes.Ldsfld &&
+                   native[start - 11].Operand is FieldReference yard && yard.FullName == "Shipyard GameState::currentShipyard" &&
+                   (native[start - 9].OpCode == OpCodes.Brfalse || native[start - 9].OpCode == OpCodes.Brfalse_S) &&
+                   Equals(native[start - 9].Operand, native[start + 4]) &&
+                   native[start - 2].OpCode == OpCodes.Ldc_R4 && Equals(native[start - 2].Operand, 0.01f) &&
+                   (native[start - 1].OpCode == OpCodes.Ble_Un || native[start - 1].OpCode == OpCodes.Ble_Un_S) &&
+                   Equals(native[start - 1].Operand, native[start + 4]) &&
+                   native[start + 1].OpCode == OpCodes.Call && native[start + 1].Operand is MethodReference log &&
+                   log.FullName == "System.Void UnityEngine.Debug::Log(System.Object)" &&
+                   native[start + 2].OpCode == OpCodes.Ldarg_0 && native[start + 3].OpCode == OpCodes.Call &&
+                   native[start + 3].Operand is MethodReference resetCall && resetCall.FullName == reset.FullName,
+                "the installed native yard/log/reset branch and its continuation match the exact runtime matcher");
             var wakeIl = wake.Body.Instructions.ToList();
             int parentField = wakeIl.FindIndex(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "initialParent");
             int localField = wakeIl.FindIndex(i => i.OpCode == OpCodes.Stfld && i.Operand is FieldReference f && f.Name == "initialBoatLocalPos");
