@@ -76,14 +76,16 @@ namespace SailwindCoop.Sync
                     local.Length,
                     i => local[i] != null ? Identify(local[i], hash) : (JoinWorldManifest.PrefabIdentity?)null,
                     i => local[i] != null ? local[i].name : null,
-                    requireExactCatalog);
+                    requireExactCatalog,
+                    (i, remote, here) => MatchesKnownAlias(i, local[i], remote, here));
             }
         }
 
         internal static string LiveItemProblem(JoinWorldManifest host, int index, GameObject local)
         {
             if (local == null || !host.Prefabs.ContainsKey(index)) return host.ItemProblem(index, null);
-            using (var hash = SHA256.Create()) return host.ItemProblem(index, Identify(local, hash));
+            using (var hash = SHA256.Create())
+                return host.ItemProblem(index, Identify(local, hash), (i, remote, here) => MatchesKnownAlias(i, local, remote, here));
         }
 
         internal static string PersonalItemProblem(GameObject[] local, SaveContainer world)
@@ -100,32 +102,36 @@ namespace SailwindCoop.Sync
         }
 
         private static JoinWorldManifest.PrefabIdentity Identify(GameObject prefab, HashAlgorithm hash)
+            => Describe(prefab).Identify(MeshNames(prefab), hash);
+
+        private static bool MatchesKnownAlias(int index, GameObject prefab, JoinWorldManifest.PrefabIdentity remote,
+            JoinWorldManifest.PrefabIdentity here)
         {
-            string display = prefab.name;
+            if (prefab == null || !BetterFishingPrefabAliases.TryGet(index, out var alias) ||
+                !alias.TryMatchRawPair(here, remote, out string rootMeshName))
+                return false;
+
+            // The renamed mesh must be on the root, never on a swapped child filter. The
+            // four two-mesh prefabs use the other mesh on their direct label child.
+            var filter = prefab.GetComponent<MeshFilter>();
+            Mesh rootMesh = filter != null ? filter.sharedMesh : null;
+            if (rootMesh == null) return false;
+            var label = prefab.transform.Find("label");
+            var labelFilter = label != null ? label.GetComponent<MeshFilter>() : null;
+            Mesh labelMesh = labelFilter != null ? labelFilter.sharedMesh : null;
+            return alias.MatchesTopology(rootMeshName, rootMesh.name, rootMesh.vertexCount, rootMesh.subMeshCount,
+                    labelMesh != null ? labelMesh.name : null) &&
+                BetterFishingCompat.OwnsPinnedPrefabAlias(alias.ItemsProperty, prefab);
+        }
+
+        private static PrefabRegistryFingerprint Describe(GameObject prefab)
+        {
+            // Other mods may fix colliders, add cosmetic components or change descriptions.
             var item = prefab.GetComponent<ShipItem>();
             var saveable = prefab.GetComponent<SaveablePrefab>();
-            // Use stable asset names and the item, save and cargo types. Other mods may fix
-            // colliders, add cosmetic components or change descriptions on these same prefabs.
-            using (var stream = new MemoryStream())
-            using (var writer = new BinaryWriter(stream))
-            {
-                writer.Write(display);
-                writer.Write(TypeName(item));
-                writer.Write(TypeName(saveable));
-                writer.Write(TypeName(prefab.GetComponent<Good>()));
-                writer.Write(saveable != null ? saveable.prefabIndex : -1);
-                if (item != null)
-                {
-                    writer.Write((int)item.category);
-                    writer.Write(item.firewoodAmount);
-                }
-                WriteMeshNames(writer, prefab);
-                writer.Flush();
-                stream.Position = 0;
-                var fingerprint = hash.ComputeHash(stream);
-                Array.Resize(ref fingerprint, JoinWorldManifest.PrefabHashBytes);
-                return new JoinWorldManifest.PrefabIdentity(display, fingerprint);
-            }
+            return new PrefabRegistryFingerprint(prefab.name, TypeName(item), TypeName(saveable),
+                TypeName(prefab.GetComponent<Good>()), saveable != null ? saveable.prefabIndex : -1, item != null,
+                item != null ? (int)item.category : 0, item != null ? item.firewoodAmount : 0);
         }
 
         private static string TypeName(Component component)
@@ -135,14 +141,13 @@ namespace SailwindCoop.Sync
             return type.Assembly.GetName().Name + ":" + type.FullName;
         }
 
-        private static void WriteMeshNames(BinaryWriter writer, GameObject prefab)
+        private static List<string> MeshNames(GameObject prefab)
         {
             var names = new List<string>();
             foreach (var filter in prefab.GetComponentsInChildren<MeshFilter>(true))
                 if (filter != null && filter.sharedMesh != null) names.Add(filter.sharedMesh.name);
             names.Sort(StringComparer.Ordinal);
-            writer.Write(names.Count);
-            foreach (string name in names) writer.Write(name);
+            return names;
         }
 
         private static readonly Dictionary<string, List<string>> CustomPrefabNamesByMod =

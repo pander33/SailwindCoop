@@ -123,7 +123,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        internal string CatalogProblem(int localLength, Func<int, PrefabIdentity?> identifyLocal, Func<int, string> localSlotName, bool requireExactCatalog)
+        internal string CatalogProblem(int localLength, Func<int, PrefabIdentity?> identifyLocal, Func<int, string> localSlotName,
+            bool requireExactCatalog, Func<int, PrefabIdentity, PrefabIdentity, bool> matchesKnownAlias = null)
         {
             foreach (var prefab in Prefabs)
             {
@@ -138,7 +139,7 @@ namespace SailwindCoop.Sync
                     if (requireExactCatalog) return ItemProblem(prefab.Key, null);
                     continue;
                 }
-                string problem = ItemProblem(prefab.Key, local.Value);
+                string problem = ItemProblem(prefab.Key, local.Value, matchesKnownAlias);
                 if (problem != null) return problem;
             }
             if (requireExactCatalog)
@@ -153,14 +154,15 @@ namespace SailwindCoop.Sync
             return null;
         }
 
-        internal string ItemProblem(int index, PrefabIdentity? local)
+        internal string ItemProblem(int index, PrefabIdentity? local,
+            Func<int, PrefabIdentity, PrefabIdentity, bool> matchesKnownAlias = null)
         {
             if (!Prefabs.TryGetValue(index, out var host))
                 return "the host's save uses item slot " + index + ", which is missing on the host";
             if (!local.HasValue)
                 return "item slot " + index + " is '" + host.Name + "' on the host and is missing here";
             var guest = local.Value;
-            if (!ModCatalog.Equal(host.Hash, guest.Hash))
+            if (!ModCatalog.Equal(host.Hash, guest.Hash) && matchesKnownAlias?.Invoke(index, host, guest) != true)
                 return "item slot " + index + " differs: host '" + host.Name + "' (" + ShortHash(host.Hash) +
                     "), local '" + guest.Name + "' (" + ShortHash(guest.Hash) + ")";
             return null;

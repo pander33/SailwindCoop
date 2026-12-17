@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
 using System.Reflection;
 using BepInEx.Bootstrap;
 using HarmonyLib;
@@ -13,6 +15,59 @@ namespace SailwindCoop.Sync
     {
         internal const string Guid = "com.raddude.betterfishing";
         internal static bool Ready { get; private set; }
+
+        private static readonly Version AliasModVersion = new Version(1, 7, 2);
+        private static readonly System.Guid AliasAssemblyMvid = new System.Guid("1158c116-ff6f-4aeb-9ac4-af57afcecc8f");
+        private const long AliasBundleSize = 23089847;
+        private const string AliasDllHash = "21D1A5909D9483E978FE1CB40A09DD042A44A057973EBBEFCBF7D7E6E00FACA3";
+        private const string AliasBundleHash = "456D5DD1EA7365A547E9C63EEF35F599C5658EB523D68F10B64CAD5A53E5985E";
+        private static Assembly _verifiedAliasAssembly;
+        private static string _verifiedAliasLocation;
+        private static bool _aliasPackageMatches;
+
+        internal static bool OwnsPinnedPrefabAlias(string itemsProperty, GameObject prefab)
+        {
+            if (prefab == null || !Chainloader.PluginInfos.TryGetValue(Guid, out var plugin) ||
+                plugin?.Instance == null || !plugin.Instance.enabled || plugin.Metadata?.Version != AliasModVersion)
+                return false;
+            try
+            {
+                var assembly = plugin.Instance.GetType().Assembly;
+                if (assembly.ManifestModule.ModuleVersionId != AliasAssemblyMvid) return false;
+                var items = assembly.GetType("BetterFishing.Items");
+                var owned = items?.GetField("<" + itemsProperty + ">k__BackingField",
+                    BindingFlags.DeclaredOnly | BindingFlags.Static | BindingFlags.NonPublic);
+                if (owned?.FieldType != typeof(GameObject) || !ReferenceEquals(owned.GetValue(null), prefab))
+                    return false;
+                var location = plugin.Location;
+                // Both peers already compare their simulation DLL builds. Pin our actual tools
+                // bundle too, once for this loaded package, only after an exact alternate hash.
+                if (!ReferenceEquals(_verifiedAliasAssembly, assembly) || _verifiedAliasLocation != location)
+                {
+                    _verifiedAliasAssembly = assembly;
+                    _verifiedAliasLocation = location;
+                    _aliasPackageMatches = false;
+                    var folder = Path.GetDirectoryName(location);
+                    string bundle = Path.Combine(folder, "Assets", "tools_bundle");
+                    if (!File.Exists(bundle)) bundle = Path.Combine(folder, "tools_bundle");
+                    _aliasPackageMatches = HasHash(location, 62976, AliasDllHash) &&
+                        HasHash(bundle, AliasBundleSize, AliasBundleHash);
+                }
+                return _aliasPackageMatches;
+            }
+            catch (Exception)
+            {
+                // An unavailable or different package never broadens the registry check.
+                return false;
+            }
+        }
+
+        private static bool HasHash(string path, long length, string expected)
+        {
+            using (var stream = File.OpenRead(path))
+            using (var hash = SHA256.Create())
+                return stream.Length == length && BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "") == expected;
+        }
 
         private static FieldInfo _sealingNails;
         private static FieldInfo _hammer;

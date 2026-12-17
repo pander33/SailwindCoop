@@ -1206,7 +1206,8 @@ namespace SailwindCoop.Sync
             _hostPrefabCatalog = manifest;
             _verifiedPrefabs.Clear();
             foreach (int index in manifest.Prefabs.Keys)
-                if (index < entries.Length && entries[index] != null) _verifiedPrefabs.Add(index, entries[index]);
+                if (index < entries.Length && entries[index] != null && !BetterFishingPrefabAliases.IsKnownSlot(index))
+                    _verifiedPrefabs.Add(index, entries[index]);
         }
 
         private bool IsGuestOnlyPrefab(int index) => _hostPrefabCatalog != null && !_hostPrefabCatalog.Prefabs.ContainsKey(index);
@@ -1218,11 +1219,14 @@ namespace SailwindCoop.Sync
             if (_hostPrefabCatalog == null) return true;
             var entries = PrefabsDirectory.instance?.directory;
             var local = entries != null && index >= 0 && index < entries.Length ? entries[index] : null;
-            if (local != null && _verifiedPrefabs.TryGetValue(index, out var verified) && verified == local) return true;
+            // Alias-eligible templates can be renamed in place. Recheck these eight on introduction
+            // rather than treating an old validation of the same Unity object as permanent proof.
+            bool recheck = BetterFishingPrefabAliases.IsKnownSlot(index);
+            if (!recheck && local != null && _verifiedPrefabs.TryGetValue(index, out var verified) && verified == local) return true;
             string problem = SharedPrefabRegistry.LiveItemProblem(_hostPrefabCatalog, index, local);
             if (problem == null)
             {
-                _verifiedPrefabs[index] = local;
+                if (!recheck) _verifiedPrefabs[index] = local;
                 return true;
             }
             SharedPrefabSessionProblem ??= "A new shared item could not be loaded: " + problem + ".";

@@ -198,6 +198,12 @@ internal static partial class Program
             Console.WriteLine("Runtime native title menu: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
+        if (args.Contains("--better-fishing-prefab-only"))
+        {
+            RunBetterFishingPrefabAliasTests();
+            Console.WriteLine("Runtime Better Fishing aliases: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--classic-mission-reward-only"))
         {
             Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
@@ -1773,6 +1779,7 @@ internal static partial class Program
             Test("installed game contains all hot-path reflected fields and methods", VerifyGameReflectionTargets);
             Test("native settings swap uses the verified legacy or instant signature without reopening the pause session", VerifyNativeSettingsPageToggle);
             RunNativeTitleMenuTests();
+            RunBetterFishingPrefabAliasTests();
             Test("startup notice distinguishes 1.0.2/1.0.3 faults from later game versions", VerifyStartupTextForTarget103);
             Test("WorldOwned parity covers StoveHeat and MugHeat across all 4 comparison/copy paths", () => {
                 var host = new ItemDetails

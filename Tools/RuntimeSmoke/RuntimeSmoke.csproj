@@ -28,6 +28,7 @@
     <Compile Include="..\..\Sync\Mods\ModCatalog.cs" Link="ModCatalog.cs" />
     <Compile Include="..\..\Sync\Mods\DedicatedLocalModNotice.cs" Link="DedicatedLocalModNotice.cs" />
     <Compile Include="..\..\Sync\Save\JoinWorldManifest.cs" Link="JoinWorldManifest.cs" />
+    <Compile Include="..\..\Sync\Items\PrefabRegistryFingerprint.cs" Link="PrefabRegistryFingerprint.cs" />
     <Compile Include="..\..\Sync\Mods\ModTransfer.cs" Link="ModTransfer.cs" />
     <Compile Include="..\..\Sync\Save\SaveCompression.cs" Link="SaveCompression.cs" />
     <Compile Include="..\..\Sync\Economy\WalletShare.cs" Link="WalletShare.cs" />
