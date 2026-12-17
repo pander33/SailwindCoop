@@ -691,12 +691,18 @@ namespace SailwindCoop.Runtime
             _confirmQuitUI = Field(menu, "confirmQuitUI");
             GameObject recovery = _recoveryUI;
             Transform settingsButton = Child(_startUI, "button settings");
-            Transform quitButton = Child(_settingsUI, "button quit");
-            if (settingsButton == null || quitButton == null || recovery == null ||
-                Child(recovery, "button recover") == null || Child(recovery, "button back") == null ||
-                Child(recovery, "text") == null || Child(recovery, "bg (1)") == null)
+            GameObject quitButton = ResolveSettingsQuitTemplate(menu);
+            string missing = settingsButton == null ? "startUI/button settings" :
+                quitButton == null ? "settingsUI Quit Game button template" :
+                recovery == null ? "recoveryUI" :
+                Child(recovery, "button recover") == null ? "recoveryUI/button recover" :
+                Child(recovery, "button back") == null ? "recoveryUI/button back" :
+                Child(recovery, "text") == null ? "recoveryUI/text" :
+                Child(recovery, "bg (1)") == null ? "recoveryUI/bg (1)" : null;
+            if (missing != null)
             {
-                if (!_layoutWarned) Plugin.Logger.LogWarning("[GameMenu] The game's menu is not built as expected; host and join from the co-op window (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
+                if (!_layoutWarned) Plugin.Logger.LogWarning("[GameMenu] The game's menu is not built as expected (missing " +
+                    missing + "); host and join from the co-op window (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ")");
                 _layoutWarned = true;
                 return false;
             }
@@ -711,9 +717,9 @@ namespace SailwindCoop.Runtime
             SetLabel(_titleEntry, "Co-op");
             PlaceTitleEntry(_titleEntry.transform, settingsButton);
 
-            BuildPausePage(menu, recovery, quitButton.gameObject);
-            BuildPage(menu, recovery, quitButton.gameObject);
-            _settings?.Bind(menu, _kit, _settingsUI, recovery, quitButton.gameObject);
+            BuildPausePage(menu, recovery, quitButton);
+            BuildPage(menu, recovery, quitButton);
+            _settings?.Bind(menu, _kit, _settingsUI, recovery, quitButton);
             return true;
         }
 
@@ -818,6 +824,23 @@ namespace SailwindCoop.Runtime
         }
 
         internal static string FormatVersionLabel() => "v" + Plugin.Version;
+
+        private GameObject ResolveSettingsQuitTemplate(StartMenu menu)
+        {
+            if (_settingsUI == null) return null;
+            Transform settingsRoot = _settingsUI.transform;
+            // Bind the same serialized Quit Game root as StartMenu, not a similarly named
+            // control in the title or confirmation page. The panel parent itself is never copied.
+            return NativeMenuTemplate.ResolveSettingsQuit(Field(menu, "quitButtonInSettings"),
+                path =>
+                {
+                    Transform child = settingsRoot.Find(path);
+                    return child != null ? child.gameObject : null;
+                },
+                button => button != null && button != _settingsUI && button.transform.IsChildOf(settingsRoot) &&
+                    button.GetComponentsInChildren<StartMenuButton>(true).Length == 1 &&
+                    button.GetComponentInChildren<TextMesh>(true) != null);
+        }
 
         private static GameObject Field(StartMenu menu, string name)
             => AccessTools.Field(typeof(StartMenu), name)?.GetValue(menu) as GameObject;
