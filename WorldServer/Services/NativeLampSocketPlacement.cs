@@ -82,7 +82,9 @@ namespace SailwindCoop.WorldServer
 
         private static bool IsMountedDeckHook(ItemRecord hook) =>
             hook.IsSold && hook.MissionIndex < 0 && hook.Nailed && hook.NativeSocket == NativeSocketKind.None &&
-            hook.Placement == ItemPlacementKind.VesselDeck && hook.HolderPlayerId == Guid.Empty &&
+            (hook.Placement == ItemPlacementKind.VesselDeck ||
+             hook.Placement == ItemPlacementKind.Fixture && hook.NativeWall.HasValue) &&
+            hook.HolderPlayerId == Guid.Empty &&
             hook.ParentItemId == 0 && hook.SlotKey == 0 && string.IsNullOrEmpty(hook.SceneKey) &&
             WorldServerHost.IsFinite(hook.LocalPos) && WorldServerHost.IsFinite(hook.LocalRot);
 

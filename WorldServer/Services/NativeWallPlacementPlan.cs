@@ -12,13 +12,14 @@ namespace SailwindCoop.WorldServer
         internal readonly NativeWallFrame Frame;
         internal readonly Guid Vessel;
         internal readonly uint Generation, Item, MountedLifecycle;
-        internal readonly int Prefab;
+        internal readonly int Prefab, HullPrefab;
+        internal readonly ushort Boat;
 
         internal NativeWallMountMark(NativeWallFrame frame, Guid vessel, uint generation, uint item, int prefab,
-            uint mountedLifecycle)
+            uint mountedLifecycle, ushort boat, int hullPrefab)
         {
             Frame = frame; Vessel = vessel; Generation = generation; Item = item; Prefab = prefab;
-            MountedLifecycle = mountedLifecycle;
+            MountedLifecycle = mountedLifecycle; Boat = boat; HullPrefab = hullPrefab;
         }
     }
 
@@ -63,10 +64,8 @@ namespace SailwindCoop.WorldServer
         internal NativeWallPlan(ItemRecord next, NativeWallMountMark? nextMark) { Next = next; NextMark = nextMark; }
     }
 
-    // Pure planner, not registered by the server. An eventual ingress must
-    // independently verify current session, source lease, pinned native
-    // witness and durable feature before making this plan under the item lock.
-    // Neither a caller-supplied pose nor WST8 alone authorizes a durable write.
+    // The ingress verifies the lease and the native witness. Only validated
+    // WAL replay may omit ephemeral peer presence after process restart.
     internal static class NativeWallPlacementPlanner
     {
         private const int MaxPlanningItems = 32768;
@@ -74,7 +73,15 @@ namespace SailwindCoop.WorldServer
         // Supply currentMark from the validated canonical attachment section,
         // never from the actor's request or an untyped saved item pose.
         internal static bool TryPlan(WorldDatabase db, Guid verifiedActor, NativeWallBasis verifiedBasis,
-            NativeWallChange change, NativeWallMountMark? currentMark, out NativeWallPlan plan)
+            NativeWallChange change, NativeWallMountMark? currentMark, out NativeWallPlan plan) =>
+            TryPlanCore(db, verifiedActor, verifiedBasis, change, currentMark, false, out plan);
+
+        internal static bool TryReplay(WorldDatabase db, Guid actor, NativeWallChange change,
+            NativeWallMountMark? currentMark, out NativeWallPlan plan) =>
+            TryPlanCore(db, actor, change.Basis, change, currentMark, true, out plan);
+
+        private static bool TryPlanCore(WorldDatabase db, Guid verifiedActor, NativeWallBasis verifiedBasis,
+            NativeWallChange change, NativeWallMountMark? currentMark, bool replay, out NativeWallPlan plan)
         {
             plan = default;
             var basis = change.Basis;
@@ -83,13 +90,13 @@ namespace SailwindCoop.WorldServer
                 change.Frame != NativeWallFrame.VesselWalkColV1 || !change.Pose.IsValid ||
                 (change.Action != NativeWallAction.Place && change.Action != NativeWallAction.Detach) ||
                 !TryCurrentVessel(db, basis.Vessel, basis.Generation, out var vessel) ||
-                vessel.BoatIndex != basis.Boat || vessel.AssignedBubbleId != basis.Bubble ||
-                vessel.SimState != VesselSimState.Simulated ||
+                vessel.BoatIndex != basis.Boat || (!replay && (vessel.AssignedBubbleId != basis.Bubble ||
+                vessel.SimState != VesselSimState.Simulated)) ||
                 verifiedActor == Guid.Empty || !db.Players.TryGetValue(verifiedActor, out var actor) || actor == null ||
-                actor.PlayerId != verifiedActor || !actor.IsOnline || actor.CurrentNetId == 0 ||
+                actor.PlayerId != verifiedActor || (!replay && (!actor.IsOnline || actor.CurrentNetId == 0 ||
                 actor.CurrentBubbleId != basis.Bubble ||
                 actor.SupportKind != SupportAnchorKind.Vessel || actor.SupportVesselId != basis.Vessel ||
-                actor.SupportBoatIndex != basis.Boat ||
+                actor.SupportBoatIndex != basis.Boat)) ||
                 !db.Items.TryGetValue((uint)basis.Item, out var item) || item == null ||
                 item.ItemId != (uint)basis.Item || item.PrefabIndex != basis.Prefab || item.VesselId != basis.Vessel ||
                 item.ItemRevision != basis.Revision || item.LifecycleRevision != basis.Lifecycle ||
@@ -111,7 +118,8 @@ namespace SailwindCoop.WorldServer
             bool placing = change.Action == NativeWallAction.Place;
             if (placing)
             {
-                if (currentMark.HasValue || item.Placement != ItemPlacementKind.PlayerHand ||
+                if (currentMark.HasValue || db.NativeLampSocketOwnership.WallCount >= NativeWallSnapshot.MaxActive ||
+                    item.Placement != ItemPlacementKind.PlayerHand ||
                     item.HolderPlayerId != verifiedActor ||
                     !WorldPortCatalog.ConvertHullLocalToBodyLocal(vessel.PrefabIndex, change.Pose.Position,
                         change.Pose.Rotation, out bodyPos, out bodyRot) ||
@@ -141,7 +149,10 @@ namespace SailwindCoop.WorldServer
             next.LifecycleRevision++;
             next.LastLoosePose = default;
             NativeWallMountMark? mark = placing ? new NativeWallMountMark(change.Frame, vessel.VesselId,
-                vessel.Generation, next.ItemId, next.PrefabIndex, next.LifecycleRevision) : (NativeWallMountMark?)null;
+                vessel.Generation, next.ItemId, next.PrefabIndex, next.LifecycleRevision, vessel.BoatIndex,
+                vessel.PrefabIndex) : (NativeWallMountMark?)null;
+            next.NativeWall = mark;
+            next.NativeSocketReleaseRevision = placing ? 0u : next.ItemRevision;
             plan = new NativeWallPlan(next, mark);
             return true;
         }
@@ -157,6 +168,7 @@ namespace SailwindCoop.WorldServer
             var anchor = mark.Value;
             if (anchor.Frame != NativeWallFrame.VesselWalkColV1 || anchor.Item != itemId || anchor.MountedLifecycle == 0 ||
                 !TryCurrentVessel(db, anchor.Vessel, anchor.Generation, out var vessel) ||
+                anchor.Boat != vessel.BoatIndex || anchor.HullPrefab != vessel.PrefabIndex ||
                 !db.Items.TryGetValue(itemId, out var item) || item == null || item.ItemId != itemId || item.PrefabIndex != anchor.Prefab ||
                 item.ItemRevision == 0 || item.LifecycleRevision != anchor.MountedLifecycle ||
                 item.Placement != ItemPlacementKind.Fixture || item.VesselId != anchor.Vessel ||

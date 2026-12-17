@@ -7,7 +7,8 @@ namespace SailwindCoop.WorldServer
     {
         private readonly Dictionary<uint, uint> _occupants = new Dictionary<uint, uint>();
         private readonly Dictionary<System.Guid, int> _perVessel = new Dictionary<System.Guid, int>();
-        internal bool Any => _occupants.Count != 0;
+        internal int WallCount { get; private set; }
+        internal bool Any => _perVessel.Count != 0;
         internal bool HasVessel(System.Guid vessel) => vessel != System.Guid.Empty && _perVessel.ContainsKey(vessel);
 
         private void AdjustVessel(System.Guid vessel, int delta)
@@ -25,8 +26,16 @@ namespace SailwindCoop.WorldServer
         {
             _occupants.Clear();
             _perVessel.Clear();
+            WallCount = 0;
             foreach (var row in items)
             {
+                if (row?.NativeWall != null)
+                {
+                    if (row.NativeSocket != NativeSocketKind.None)
+                        throw new InvalidDataException("A wall fitting cannot also be a lamp occupant.");
+                    AdjustVessel(row.VesselId, 1);
+                    WallCount++;
+                }
                 if (row == null || row.NativeSocket == NativeSocketKind.None) continue;
                 if (row.NativeSocket != NativeSocketKind.VanillaLamp || row.ParentItemId == 0 ||
                     _occupants.ContainsKey(row.ParentItemId))
@@ -34,6 +43,18 @@ namespace SailwindCoop.WorldServer
                 _occupants.Add(row.ParentItemId, row.ItemId);
                 AdjustVessel(row.VesselId, 1);
             }
+        }
+
+        internal void ApplyWall(WorldDatabase db, ItemRecord next)
+        {
+            var current = db.Items[next.ItemId];
+            if (current.NativeWall.HasValue == next.NativeWall.HasValue || current.VesselId != next.VesselId ||
+                HasMountedChild(next.ItemId) || next.NativeSocket != NativeSocketKind.None)
+                throw new InvalidDataException("Invalid applied wall transition.");
+            int delta = next.NativeWall.HasValue ? 1 : -1;
+            AdjustVessel(next.VesselId, delta);
+            WallCount += delta;
+            db.Items[next.ItemId] = next;
         }
 
         // Called only during applied WAL or its replay. Derive and update the
