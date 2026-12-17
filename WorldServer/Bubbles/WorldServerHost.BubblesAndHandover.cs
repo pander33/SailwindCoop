@@ -54,7 +54,11 @@ namespace SailwindCoop.WorldServer
                     charState.ReputationGeneration == session.RequiredReputationGeneration)
                 {
                     session.LastRepSyncLogicMs = logicNowMs;
-                    Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
+                    if (RequiresScopedAuthorityV1 && session.ScopedGrantSent &&
+                        _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint bound) && bound == session.SessionId)
+                        Economy.SyncAuthenticatedPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
+                    else
+                        Economy.SyncPlayerReputation(session.PlayerId, charState.Reputation, wallNowMs);
                 }
                 else if (wallNowMs >= session.NextReputationProjectionWallMs)
                 {

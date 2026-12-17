@@ -1034,7 +1034,13 @@ namespace SailwindCoop.WorldServer
         }
 
 
-        public bool SyncPlayerReputation(Guid playerId, int[] reputation, long nowUtcMs)
+        public bool SyncPlayerReputation(Guid playerId, int[] reputation, long nowUtcMs) =>
+            SyncPlayerReputationCore(playerId, reputation, nowUtcMs, authenticatedPrivate: false);
+
+        internal bool SyncAuthenticatedPlayerReputation(Guid playerId, int[] reputation, long nowUtcMs) =>
+            SyncPlayerReputationCore(playerId, reputation, nowUtcMs, authenticatedPrivate: true);
+
+        private bool SyncPlayerReputationCore(Guid playerId, int[] reputation, long nowUtcMs, bool authenticatedPrivate)
         {
             if (playerId == Guid.Empty || reputation == null) return false;
             lock (_txLock)
@@ -1059,11 +1065,16 @@ namespace SailwindCoop.WorldServer
                 }
                 if (!changed) return false;
 
-                CommitCrewMutation(playerId, CrewMutationSubOp.SyncPlayerReputation, nowUtcMs, bw =>
+                ulong op = CommitCrewMutation(playerId, CrewMutationSubOp.SyncPlayerReputation, nowUtcMs, bw =>
                 {
                     bw.Write(playerId.ToByteArray());
                     for (int i = 0; i < 8; i++) bw.Write(normalized[i]);
                 }, () => ApplySyncPlayerReputation(playerId, normalized));
+                // No wallet, mission, plugin callback or visibility change is part
+                // of this operation. Record only the exact, already-applied WAL cut.
+                if (authenticatedPrivate && _scopedPrivateReputation != null && !_replayingWal &&
+                    string.IsNullOrEmpty(AmbientPluginGuid) && _db.LastOperationId == op)
+                    _scopedPrivateReputation.Record(op, _db.DomainRevision, playerId);
                 return true;
             }
         }

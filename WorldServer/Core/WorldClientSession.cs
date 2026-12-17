@@ -39,6 +39,8 @@ namespace SailwindCoop.WorldServer
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
         internal ScopedJoinKey ScopedJoin;
+        internal ulong ScopedCoveredOperation;
+        internal uint ScopedCoveredRevision;
         internal ScopedJoinFence? ScopedFence;
         internal bool ScopedGrantSent, ScopedResnapshotSent;
         internal int ScopedQueueBytes;

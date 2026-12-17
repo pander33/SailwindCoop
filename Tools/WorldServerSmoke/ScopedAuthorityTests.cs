@@ -18,7 +18,8 @@ internal static partial class Program
             () => TestScopedNegotiation(tempRoot));
         Test("Scoped admission and vessel lease are separate authenticated grants; previous scope samples stay stale",
             () => TestScopedJoinAndLease(tempRoot));
-        Test("Scoped experimental join resnapshots concurrent durable writes before and after the barrier",
+        Test("Scoped private-reputation journal checks startup, bounded continuity, revision and viewer", TestScopedPrivateReputationWindow);
+        Test("Scoped joins absorb real steady private reputation traffic but resnapshot related or unknown durable writes",
             () => TestScopedSlowCut(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
     }
@@ -260,31 +261,120 @@ internal static partial class Program
         Assert(ship.RealPos.x == 25, "only new transfer owns the same vessel");
     }
 
+    private static void TestScopedPrivateReputationWindow()
+    {
+        var recent = new ScopedPrivateReputationJournal();
+        var viewer = Guid.NewGuid();
+        var other = Guid.NewGuid();
+        Assert(recent.CanAdvance(viewer, 0, 1, 0, 1) &&
+            !recent.CanAdvance(Guid.Empty, 0, 1, 0, 1), "unchanged startup is tied to a known recipient");
+        Assert(!recent.CanAdvance(viewer, 0, 1, 0, 2) &&
+            !recent.CanAdvance(viewer, 1, 2, 0, 1), "generation drift and a reversed WAL head fail closed");
+        Assert(!recent.CanAdvance(viewer, ulong.MaxValue - 1, uint.MaxValue, ulong.MaxValue, 0),
+            "revision wrap is not a continuous generation proof");
+
+        ulong baseOp = 5000;
+        uint baseRev = 400;
+        var cap = ScopedPrivateReputationJournal.Capacity;
+        for (int i = 1; i <= cap; i++)
+            recent.Record(baseOp + (ulong)i, baseRev + (uint)i, other);
+        Assert(recent.CanAdvance(viewer, baseOp, baseRev, baseOp + (ulong)cap, baseRev + (uint)cap),
+            "the whole bounded window is allowed when every link is proven");
+        recent.Record(baseOp + (ulong)cap + 1, baseRev + (uint)cap + 1, other);
+        Assert(!recent.CanAdvance(viewer, baseOp, baseRev, baseOp + (ulong)cap + 1, baseRev + (uint)cap + 1),
+            "an overwritten origin is no longer provable");
+        Assert(recent.CanAdvance(viewer, baseOp + 1, baseRev + 1, baseOp + (ulong)cap + 1, baseRev + (uint)cap + 1),
+            "already-covered cursors may move through a ring wrap");
+        Assert(!recent.CanAdvance(viewer, baseOp + 1, baseRev + 2, baseOp + 2, baseRev + 3),
+            "matching operation alone cannot stand in for matching domain revision");
+
+        var mixed = new ScopedPrivateReputationJournal();
+        mixed.Record(11, 11, other);
+        mixed.Record(13, 13, other);
+        Assert(!mixed.CanAdvance(viewer, 10, 10, 13, 13), "an unknown gap is never skipped");
+        mixed.Record(12, 12, viewer);
+        Assert(!mixed.CanAdvance(viewer, 10, 10, 13, 13), "a related recognized write still requires projection");
+        Assert(mixed.CanAdvance(Guid.NewGuid(), 10, 10, 13, 13), "coverage is per recipient, not per global epoch");
+    }
+
     private static void TestScopedSlowCut(string root)
     {
         var wire = new CapturingTransport();
-        var cfg = new ServerConfig { WorldId = "scoped-slow-cut", Port = 0, RequireScopedAuthorityV1 = true };
-        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
-        var producer = host.Database.GetOrCreatePlayer(Guid.NewGuid(), "Other crew", "");
-        for (int attempt = 0; attempt < 3; attempt++)
+        var cfg = new ServerConfig
         {
-            uint sid = (uint)(60 + attempt);
-            var key = ScopedBegin(host, cfg, wire, sid, new Vector3(25 + 5000 * attempt, 0, 25));
-            if (attempt == 1) ScopedSceneReady(host, key);
-            Assert(host.Sessions.TryGetBySessionId(sid, out var joining), "scope has a joined actor");
-            // Mutate both an unrelated profile and the exact joining profile
-            // across attempts: neither is silently treated as a covered delta.
-            Guid changed = attempt == 1 ? joining.PlayerId : producer.PlayerId;
-            Assert(host.Economy.SyncPlayerReputation(changed, new[] { 3 + attempt, 1, 0, 0 },
-                10000 + attempt * 10000), "durable write while scene/catch-up is pending");
-            if (attempt == 1)
-                ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));
-            else ScopedSceneReady(host, key);
-            Assert(ScopedSent(wire, sid, ScopedAuthorityOp.Resnapshot).Length == 1 &&
-                ScopedSent(wire, sid, ScopedAuthorityOp.LiveGranted).Length == 0,
-                "no false grant for an unproven durable cut (including sustained writes)");
-            host.OnPeerDisconnected(sid, "smoke-fresh-snapshot");
+            WorldId = "scoped-slow-cut", Port = 0, RequireScopedAuthorityV1 = true,
+            CrewMode = ServerConfig.CrewModeSingleCrew,
+        };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        uint producerSid = 58;
+        var producerKey = ScopedBegin(host, cfg, wire, producerSid, new Vector3(9000, 0, 9000));
+        ScopedSceneReady(host, producerKey);
+        ScopedSend(host, producerSid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, producerKey)));
+        Assert(host.Sessions.TryGetBySessionId(producerSid, out var producer) &&
+            producer.Stage == PeerJoinStage.Playing, "writer is a real authenticated playing peer");
+
+        long logic = 0;
+        int reputation = 0;
+        void WriteOtherProfile()
+        {
+            logic += 2200;
+            host.Tick(logic);
+            ulong previous = host.Database.LastOperationId;
+            var state = new PlayerCharacterStateMsg();
+            state.Reputation[0] = ++reputation;
+            ScopedSend(host, producerSid, state);
+            Assert(host.Database.Players[producer.PlayerId].Reputation[0] == reputation &&
+                host.Database.LastOperationId == previous + 1,
+                "accepted character packet must commit exactly one durable private operation");
         }
+
+        // Even a teammate's profile reputation isn't in this player's JBOT,
+        // roster, wallet, port market or mission projection.
+        var key = ScopedBegin(host, cfg, wire, 60, new Vector3(25, 0, 25));
+        Assert(host.Sessions.TryGetBySessionId(60, out var joining) &&
+            host.Database.Players[joining.PlayerId].CrewId == host.Database.Players[producer.PlayerId].CrewId,
+            "fixture must exercise same-crew private state");
+        for (int i = 0; i < 6; i++) WriteOtherProfile();
+        Assert(!joining.ScopedGrantSent && joining.Stage == PeerJoinStage.LoadingBootstrap,
+            "irrelevant writes do not bypass the Unity scene gate");
+        ScopedSceneReady(host, key);
+        var fence = ScopedFence(wire, key);
+        for (int i = 0; i < 5; i++) WriteOtherProfile();
+        Assert(!joining.ScopedGrantSent && joining.Stage == PeerJoinStage.WaitingCatchUpAck,
+            "irrelevant writes do not bypass exact applied-barrier proof");
+        ScopedSend(host, 60, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+        Assert(ScopedSent(wire, 60, ScopedAuthorityOp.Resnapshot).Length == 0 &&
+            ScopedSent(wire, 60, ScopedAuthorityOp.LiveGranted).Length == 1 &&
+            joining.ScopedCoveredOperation == host.Database.LastOperationId &&
+            joining.ScopedCoveredRevision == host.Database.DomainRevision &&
+            joining.ScopedJoin.Equals(key),
+            "invisible prefix can advance the server proof without changing the advertised scope cut");
+
+        // A genuine wallet operation has not been proven invisible, even from
+        // the same producer. Replaying a known private record after it cannot
+        // hide the revision gap in front of it.
+        var mixed = ScopedBegin(host, cfg, wire, 61, new Vector3(18000, 0, 18000));
+        WriteOtherProfile();
+        ulong beforeWallet = host.Database.LastOperationId;
+        ScopedSend(host, producerSid, new WalletDeltaMsg { Seq = 0x80000001u, Delta = new[] { 10, 0, 0, 0 } });
+        Assert(host.Database.LastOperationId == beforeWallet + 1, "wallet traffic must perform a genuine committed operation");
+        WriteOtherProfile();
+        ScopedSceneReady(host, mixed);
+        Assert(ScopedSent(wire, 61, ScopedAuthorityOp.Resnapshot).Length == 1 &&
+            ScopedSent(wire, 61, ScopedAuthorityOp.LiveGranted).Length == 0, "an unknown mixed cut is still closed");
+        host.OnPeerDisconnected(61, "smoke-fresh-snapshot");
+
+        var own = ScopedBegin(host, cfg, wire, 62, new Vector3(23000, 0, 23000));
+        ScopedSceneReady(host, own);
+        var ownFence = ScopedFence(wire, own);
+        Assert(host.Sessions.TryGetBySessionId(62, out var ownJoiner), "joiner has a verified profile");
+        Assert(host.Economy.SyncPlayerReputation(ownJoiner.PlayerId, new[] { 50, 0, 0, 0 }, 40000),
+            "durable write to the joining profile after the fence");
+        WriteOtherProfile();
+        ScopedSend(host, 62, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ownFence));
+        Assert(ScopedSent(wire, 62, ScopedAuthorityOp.Resnapshot).Length == 1 &&
+            ScopedSent(wire, 62, ScopedAuthorityOp.LiveGranted).Length == 0,
+            "visible own profile does not have post-cut native projection proof");
     }
 
     private static void TestScopedPrepareTimeout()

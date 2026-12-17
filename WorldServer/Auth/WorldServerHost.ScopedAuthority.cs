@@ -13,8 +13,11 @@ namespace SailwindCoop.WorldServer
 
         private void BeginScopedJoin(WorldClientSession s, long baselineTick)
         {
+            Economy.ObserveScopedPrivateReputation();
             s.ScopedJoin = new ScopedJoinKey(_scopedRunId, s.SessionId, s.SubscriptionId,
                 Database.WorldEpoch, baselineTick, Database.LastOperationId, Database.DomainRevision);
+            s.ScopedCoveredOperation = s.ScopedJoin.OpId;
+            s.ScopedCoveredRevision = s.ScopedJoin.DomainRevision;
             s.ScopedFence = null;
             s.ScopedGrantSent = false;
             s.ScopedResnapshotSent = false;
@@ -23,16 +26,19 @@ namespace SailwindCoop.WorldServer
                 ScopedAuthorityWire.Key(ScopedAuthorityOp.JoinBegin, s.ScopedJoin));
         }
 
-        private bool ScopedJoinCutUnchanged(WorldClientSession s) =>
-            s.ScopedJoin.IsValid && s.ScopedJoin.WorldEpoch == Database.WorldEpoch &&
-            s.ScopedJoin.OpId == Database.LastOperationId && s.ScopedJoin.DomainRevision == Database.DomainRevision;
+        // Keep the advertised cut immutable. Advance a separate server proof
+        // cursor across contiguous writes proven invisible to this recipient.
+        private bool VerifyScopedJoinCut(WorldClientSession s) => RequiresScopedAuthorityV1 &&
+            s.ScopedJoin.IsValid && s.ScopedJoin.Run == _scopedRunId && s.ScopedJoin.Session == s.SessionId &&
+            s.ScopedJoin.Subscription == s.SubscriptionId && s.ScopedJoin.WorldEpoch == Database.WorldEpoch &&
+            Economy.TryAdvanceScopedReputationCut(s.PlayerId, ref s.ScopedCoveredOperation, ref s.ScopedCoveredRevision);
 
         private bool VerifyScopedBootstrapReady(WorldClientSession s, ClientBootstrapReadyMsg ready)
         {
             if (!RequiresScopedAuthorityV1) return true;
             if (s.ScopedResnapshotSent || ready.SessionId != s.ScopedJoin.Session ||
                 ready.AppliedBaselineTick != s.ScopedJoin.Tick) return false;
-            if (ScopedJoinCutUnchanged(s)) return true;
+            if (VerifyScopedJoinCut(s)) return true;
             RequestScopedResnapshot(s);
             return false;
         }
@@ -40,7 +46,7 @@ namespace SailwindCoop.WorldServer
         private bool PublishScopedJoinFence(WorldClientSession s, uint interactive, uint market, uint bulk)
         {
             if (!RequiresScopedAuthorityV1) return true;
-            if (s.ScopedResnapshotSent || !ScopedJoinCutUnchanged(s))
+            if (s.ScopedResnapshotSent || !VerifyScopedJoinCut(s))
             {
                 RequestScopedResnapshot(s);
                 return false;
@@ -134,7 +140,7 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
-            if (!ScopedJoinCutUnchanged(s) || s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
+            if (!VerifyScopedJoinCut(s) || s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
             {
                 RequestScopedResnapshot(s);
                 return;
