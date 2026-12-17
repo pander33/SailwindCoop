@@ -280,8 +280,9 @@ does not use a client-supplied price. Custom prices in the world's
 `vessels-catalog.override.json` still apply after a server update and restart;
 they can differ from the native sign. Use `priceGold` for an exact custom price,
 or keep `minPriceGold` as a house price floor. Previous purchase records are not
-repriced. Historical Economy Overhaul rental v1 records still use their original
-pinned validation rules. The legacy Cutter key #252 is reserved but has no stock seller;
+repriced. A hull that has no recorded purchase price uses the current catalog
+as its estimate for resale. Historical Economy Overhaul rental v1 records still
+use their original pinned validation rules. The legacy Cutter key #252 is reserved but has no stock seller;
 only enable `allowNewPurchases` for that key when your mod supplies that hull.
 
 For maintainers, `Tools/verify-vanilla-vessel-catalog103.py <Sailwind_Data>`

@@ -242,6 +242,7 @@ internal static partial class Program
             {
                 Test("Pinned vessel and house prices, operator overrides and legacy #252 reservation", () => TestNativeVesselPrices(tempRoot));
                 Test("Dedicated purchase and resale use server-authored prices", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
+                Test("Server-priced house and hull charges survive crew-mode change and WAL replay", () => TestCycle1DedicatedGameplayHardening(tempRoot));
                 Console.WriteLine("WorldServer vessel prices: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
@@ -8456,7 +8457,8 @@ internal static partial class Program
         Assert(!stock.CanBuyShipSceneIndex(252) && stock.IsPurchasableShipSceneIndex(252) &&
                stock.DescribeHull(252) == "Cutter" && stock.GetSellRefundGold(252, 6000) == 3000,
             "#252 must retain legacy identity and recorded refunds but reject new stock purchases");
-        Assert(stock.GetSellRefundGold(20, 16000) == 8000, "Existing recorded costs must drive resale refunds");
+        Assert(stock.GetSellRefundGold(20, 16000) == 8000 && stock.GetSellRefundGold(20, 0) == 37,
+            "Existing recorded costs must drive resale refunds; only unpriced records fall back to the current catalogue");
         Assert(stock.GetShipGoldPrice(65000, int.MaxValue) == 2500 &&
                stock.GetHouseGoldPrice(65000, int.MaxValue) == 5000, "A client quote became a fallback price");
 
@@ -9189,7 +9191,7 @@ internal static partial class Program
                     bobPid = cB.Identity.PlayerId;
                     expectedPhaseBGold3 = host.Database.Players[alicePid].Currencies[3] +
                                           host.Database.Players[bobPid].Currencies[3] +
-                                          25000 - 300 - 42 + 21;
+                                          25000 - 444 - 42 + 21; // house #202, Dhow, then its truncated half-refund
                     Guid aliceCrewId = host.Database.Players[alicePid].CrewId;
                     bobCrewId = host.Database.Players[bobPid].CrewId;
                     ushort aliceBoat = host.Database.Vessels[host.Database.Crews[aliceCrewId].OwnedVesselIds[0]].BoatIndex;
