@@ -939,7 +939,7 @@ namespace SailwindCoop.WorldServer
                     for (int i = 0; i < count; i++)
                         WorldDatabase.WriteSavedMission(bw, cleaned[i]);
                 });
-                _wal.Append(new WalRecord
+                _wal.AppendAndApply(new WalRecord
                 {
                     OperationId = nextOpId,
                     OpKind = (ushort)WalOpKind.CrewMissionMutation,
@@ -947,10 +947,12 @@ namespace SailwindCoop.WorldServer
                     ClientRequestGuid = Guid.Empty,
                     UtcMs = nowUtcMs,
                     Facts = facts,
+                }, op =>
+                {
+                    crew.SavedMissions.Clear();
+                    for (int i = 0; i < count; i++) crew.SavedMissions.Add(cleaned[i]);
+                    AdvanceOp(op);
                 });
-                crew.SavedMissions.Clear();
-                for (int i = 0; i < count; i++) crew.SavedMissions.Add(cleaned[i]);
-                AdvanceOp(nextOpId);
             }
         }
 
@@ -968,7 +970,7 @@ namespace SailwindCoop.WorldServer
                 bw.Write((byte)subOp);
                 writeSubFacts(bw);
             });
-            _wal.Append(new WalRecord
+            _wal.AppendAndApply(new WalRecord
             {
                 OperationId = nextOpId,
                 OpKind = (ushort)WalOpKind.CrewMutation,
@@ -976,9 +978,11 @@ namespace SailwindCoop.WorldServer
                 ClientRequestGuid = Guid.Empty,
                 UtcMs = nowUtcMs,
                 Facts = facts,
+            }, op =>
+            {
+                applyAction();
+                AdvanceOp(op);
             });
-            applyAction();
-            AdvanceOp(nextOpId);
             return nextOpId;
         }
 

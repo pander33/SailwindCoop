@@ -146,12 +146,14 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (record.OperationId <= _db.LastOperationId) return;
-                if (record.Facts == null || record.Facts.Length == 0)
-                {
-                    _db.LastOperationId = record.OperationId;
-                    _db.DomainRevision++;
-                    return;
-                }
+                var kind = (WalOpKind)record.OpKind;
+                if (!Enum.IsDefined(typeof(WalOpKind), kind) || kind == WalOpKind.None ||
+                    record.Facts == null || record.Facts.Length == 0)
+                    throw new InvalidDataException("Unsupported or missing required WAL facts for operation kind " + record.OpKind + ".");
+                if (kind == WalOpKind.VanillaExchange || kind == WalOpKind.EconomyOfficeWages ||
+                    kind == WalOpKind.EconomyRental || kind == WalOpKind.PairedEconomyMarket ||
+                    kind == WalOpKind.ModStateTransaction)
+                    throw new InvalidDataException("Required typed WAL replay handler is missing for " + kind + ".");
 
                 _replayingWal = true;
                 try
@@ -339,9 +341,7 @@ namespace SailwindCoop.WorldServer
                             break;
                         }
                         default:
-                            if (strictTransferReplay)
-                                throw new InvalidDataException("A world operation uses an unsupported facts format.");
-                            break;
+                            throw new InvalidDataException("A world operation uses an unsupported facts format.");
                     }
                     if (strictTransferReplay && ms.Position != ms.Length)
                         throw new InvalidDataException("A world operation contains unconsumed facts.");

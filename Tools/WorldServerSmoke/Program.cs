@@ -132,6 +132,8 @@ internal static partial class Program
         Test("Embedded manual checkpoint preserves sidecar state", () => TestEmbeddedManualCheckpointSidecar(tempRoot));
         Test("Final drain retries the checkpoint only and verifies persisted state", () => TestFinalDrainCheckpointRetry(tempRoot));
         Test("Persistent final checkpoint failure retains the previous recovery point", () => TestFinalDrainCheckpointFailure(tempRoot));
+        Test("Ambiguous WAL append and failed apply fence later writes and replay one effect", () => TestWalWriteFaultFence(tempRoot));
+        Test("Live replay rejects unknown required WAL facts without publishing a checkpoint", () => TestRequiredWalFacts(tempRoot));
         Test("Dice escrow survives WAL replays and backup restore", () => TestDiceEscrowCrashRecovery(tempRoot));
         Test("Dice wallet destinations and safe Embedded export", () => TestDiceWalletDestinationsAndVanillaExport(tempRoot));
         Test("Dedicated trade routing checks world epoch", () => TestDedicatedTradeEpochRouting(tempRoot));

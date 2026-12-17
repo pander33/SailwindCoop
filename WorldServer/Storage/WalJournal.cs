@@ -87,6 +87,17 @@ namespace SailwindCoop.WorldServer
     /// Durable binary Write-Ahead Log using Magic 0x53574F50 ("SWOP"), CRC-32 checksums,
     /// FileOptions.WriteThrough + Flush(true), segment rotation, and startup tail truncation.
     /// </summary>
+    internal enum WalRecoveryFailure { None, AppendUncertain, ApplyFailed }
+
+    internal sealed class WalRecoveryRequiredException : IOException
+    {
+        internal WalRecoveryRequiredException(WalRecoveryFailure failure, ulong operationId, Exception cause = null)
+            : base("World storage requires recovery after WAL operation " + operationId + ": " +
+                (failure == WalRecoveryFailure.AppendUncertain ? "append result is uncertain" : "durable apply failed") +
+                ". The last verified checkpoint and journal are needed for restart.", cause)
+        { }
+    }
+
     public sealed class WalJournal : IDisposable
     {
         public const uint Magic = 0x53574F50u;
@@ -137,8 +148,8 @@ namespace SailwindCoop.WorldServer
                 if (previous <= checkpointLastOpId) return;
                 if (through == ulong.MaxValue || previous != through + 1)
                     throw new InvalidDataException("An operation is missing after the current checkpoint.");
-                // Plugin transactions may have custom operation kinds and empty facts.
-                // The replay router owns semantics; only transfer requires a built-in kind.
+                // The replay router, not the frame scanner, knows supported operation kinds
+                // and whether the corresponding facts are required.
                 through = previous;
             }
 
@@ -182,20 +193,56 @@ namespace SailwindCoop.WorldServer
             return allValid;
         }
 
-        private bool _appendFaulted;
+        private WalRecoveryFailure _recoveryFailure;
+        private ulong _failedOperationId;
+        private bool _applyingOperation;
+        internal WalRecoveryFailure RecoveryFailure => _recoveryFailure;
+        internal Action AfterFrameFlushForTest { get; set; }
+
+        internal void ThrowIfRecoveryRequired()
+        {
+            if (_recoveryFailure != WalRecoveryFailure.None)
+                throw new WalRecoveryRequiredException(_recoveryFailure, _failedOperationId);
+        }
+
+        internal void EnsureCheckpointable()
+        {
+            ThrowIfRecoveryRequired();
+            if (_applyingOperation)
+                throw new InvalidOperationException("Cannot checkpoint during a WAL apply.");
+        }
 
         public ulong Append(WalRecord record)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
-            if (_appendFaulted) throw new IOException("WAL write state is uncertain. Stop the server and recover the world before writing again.");
+            ThrowIfRecoveryRequired();
+            if (_applyingOperation)
+                throw new InvalidOperationException("Cannot append another operation during a WAL apply.");
             try { return AppendCore(record); }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
             {
-                // A failed flush can have written any prefix, including the
-                // entire frame. Never reuse that operation ID in this process.
-                _appendFaulted = true;
-                throw;
+                // A failed flush can have written any prefix, including the entire frame.
+                _recoveryFailure = WalRecoveryFailure.AppendUncertain;
+                _failedOperationId = record.OperationId;
+                throw new WalRecoveryRequiredException(_recoveryFailure, _failedOperationId, ex);
             }
+        }
+
+        internal void AppendAndApply(WalRecord record, Action<ulong> apply)
+        {
+            if (apply == null) throw new ArgumentNullException(nameof(apply));
+            ulong operationId = Append(record);
+            _applyingOperation = true;
+            try { apply(operationId); }
+            catch (Exception ex)
+            {
+                // The record is durable, but live state may be partially applied. Never checkpoint
+                // it or let a subsequent operation consume the possibly inconsistent state.
+                _recoveryFailure = WalRecoveryFailure.ApplyFailed;
+                _failedOperationId = operationId;
+                throw new WalRecoveryRequiredException(_recoveryFailure, operationId, ex);
+            }
+            finally { _applyingOperation = false; }
         }
 
         private ulong AppendCore(WalRecord record)
@@ -225,6 +272,7 @@ namespace SailwindCoop.WorldServer
 
             _stream.Write(frame, 0, frame.Length);
             _stream.Flush(true);
+            AfterFrameFlushForTest?.Invoke();
             if (!_segmentMaxOpId.TryGetValue(_currentSegmentIndex, out ulong segMaxOp) || record.OperationId > segMaxOp)
                 _segmentMaxOpId[_currentSegmentIndex] = record.OperationId;
             LastOperationId = Math.Max(LastOperationId, record.OperationId);

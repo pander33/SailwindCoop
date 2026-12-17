@@ -64,6 +64,9 @@ internal static partial class Program
             };
             Assert(!host.TryFinalizeShutdown(out string error) && error.Contains("injected persistent checkpoint failure"),
                 "do not report successful shutdown after both writes fail: " + error);
+            Assert(host.ExecuteAdminCommand("save").StartsWith("Final shutdown", StringComparison.Ordinal) &&
+                   host.ExecuteAdminCommand("status").StartsWith("World=", StringComparison.Ordinal),
+                "failed final drain must still allow status but must not accept a later admin save");
         }
 
         Assert(writes == 2, "Dispose must not silently retry after the terminal shutdown report");

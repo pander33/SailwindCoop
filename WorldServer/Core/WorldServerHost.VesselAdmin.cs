@@ -111,7 +111,8 @@ namespace SailwindCoop.WorldServer
 
         internal Row RunPanelRpc(Row request)
         {
-            if (_draining) return AdminError("busy");
+            if (RequiresStorageRecovery) return AdminError("storageRecoveryRequired");
+            if (IsDraining) return AdminError("busy");
             string mode = Field(request, "mode").Trim().ToLowerInvariant();
             string entity = Field(request, "entity").Trim().ToLowerInvariant();
             string action = Field(request, "action").Trim();
@@ -139,7 +140,8 @@ namespace SailwindCoop.WorldServer
         }
 
         internal Row RunVesselAdmin(Row request)
-            => _draining ? AdminError("busy") : DispatchBuiltInAdminRpc(Database, this, Config, request);
+            => RequiresStorageRecovery ? AdminError("storageRecoveryRequired") :
+                IsDraining ? AdminError("busy") : DispatchBuiltInAdminRpc(Database, this, Config, request);
 
         internal static Row DispatchBuiltInAdminRpc(
             WorldDatabase db,

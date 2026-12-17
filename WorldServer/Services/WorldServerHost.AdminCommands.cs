@@ -292,6 +292,10 @@ namespace SailwindCoop.WorldServer
             string[] parts = commandLine.Trim().Split(new[] { ' ' }, 2, StringSplitOptions.RemoveEmptyEntries);
             string cmd = parts[0].ToLowerInvariant();
             string arg = parts.Length > 1 ? parts[1].Trim() : "";
+            if ((RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) &&
+                cmd != "status" && cmd != "players" && cmd != "list" && cmd != "help" && cmd != "?")
+                return RequiresStorageRecovery ? "World storage recovery required; no changes were made." :
+                    "Final shutdown is already in progress.";
 
             switch (cmd)
             {
@@ -428,7 +432,11 @@ namespace SailwindCoop.WorldServer
 
                 case "status":
                     if (string.Equals(arg, "--json", StringComparison.OrdinalIgnoreCase))
-                        return SimpleJson.SerializeObject(BuildPanelStatusObject(_draining ? "draining" : "running", 0, _clock.ElapsedMilliseconds / 1000L, ""));
+                        return SimpleJson.SerializeObject(BuildPanelStatusObject(
+                            RequiresStorageRecovery ? "save_failed" : IsDraining ? "draining" : "running",
+                            0, _clock.ElapsedMilliseconds / 1000L, ""));
+                    if (RequiresStorageRecovery)
+                        return "World storage recovery required: " + Wal.RecoveryFailure;
                     return "World=" + Database.WorldId +
                            " Tick=" + Database.ServerTick +
                            " Day=" + Database.GameDay +
@@ -852,8 +860,6 @@ namespace SailwindCoop.WorldServer
                 }
 
                 case "drain":
-                    if (_finalDrainPhase != FinalDrainPhase.NotStarted)
-                        return "Final shutdown is already in progress.";
                     if (string.IsNullOrEmpty(arg) ||
                         string.Equals(arg, "on", StringComparison.OrdinalIgnoreCase) ||
                         string.Equals(arg, "true", StringComparison.OrdinalIgnoreCase))
@@ -895,7 +901,7 @@ namespace SailwindCoop.WorldServer
 
         public void PollNetwork()
         {
-            if (_disposed || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
+            if (_disposed || RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
             if (_transport is LiteNetLibWorldTransport liteNet)
                 liteNet.PollEvents();
         }

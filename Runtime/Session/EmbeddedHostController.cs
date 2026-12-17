@@ -301,14 +301,15 @@ namespace SailwindCoop.Runtime
 
             long nowClockMs = _host.ClockMs;
             int steps = _realtimeCadence.TakeEmbeddedTicks(Stopwatch.GetTimestamp());
-            if (steps == 0)
+            try
             {
-                _host.PollNetwork();
-                return;
+                if (steps == 0) _host.PollNetwork();
+                else
+                    for (int i = 0; i < steps && _host != null && !_host.RequiresStorageRecovery; i++)
+                        Tick(nowClockMs);
             }
-
-            for (int i = 0; i < steps; i++)
-                Tick(nowClockMs);
+            catch (WalRecoveryRequiredException) { } // Stop reports and preserves the recovery point.
+            if (_host != null && _host.RequiresStorageRecovery) Stop();
         }
 
         internal bool ConnectLocalOwner(DedicatedClientSession localClient, string playerName,
@@ -340,6 +341,7 @@ namespace SailwindCoop.Runtime
 
         private void FlushNetworkForCheckpoint(DedicatedClientSession localClient)
         {
+            _host.Wal?.EnsureCheckpointable();
 
             _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpBefore, out long csBefore);
             BubbleCheckpointMsg cp = null;
@@ -362,6 +364,7 @@ namespace SailwindCoop.Runtime
                         System.Threading.Thread.Sleep(3);
                 }
 
+                _host.Wal?.EnsureCheckpointable();
                 _host.GetEmbeddedClientFlushCounters(_ownerPlayerId, out long cpFinal, out _);
                 BubbleCheckpointMsg fallbackCp = (cp != null && cpFinal == cpBefore) ? cp : null;
                 if (fallbackCp != null || cs != null)

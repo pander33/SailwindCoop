@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
     {
         public void OnPacketReceived(uint sessionId, byte channel, DeliveryMethod method, MsgType type, ArraySegment<byte> payload)
         {
+            if (RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 

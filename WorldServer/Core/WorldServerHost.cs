@@ -119,7 +119,8 @@ namespace SailwindCoop.WorldServer
         public int PlayingCount => Sessions.PlayingCount;
         public int ActiveBubbleCount => Clusterer.CurrentBubbles.Count;
         public bool IsPaused => _paused;
-        public bool IsDraining => _draining;
+        internal bool RequiresStorageRecovery => Wal != null && Wal.RecoveryFailure != WalRecoveryFailure.None;
+        public bool IsDraining => _draining || RequiresStorageRecovery;
         public bool IsSessionLocked { get; private set; }
         public void SetSessionLocked(bool locked)
         {
@@ -408,15 +409,17 @@ namespace SailwindCoop.WorldServer
 
         public void Tick(long nowMs)
         {
-            if (_disposed || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
+            if (_disposed || RequiresStorageRecovery || _finalDrainPhase != FinalDrainPhase.NotStarted) return;
             long clockNow = ClockMs;
             if (nowMs > clockNow + _logicOffsetMs)
                 _logicOffsetMs = nowMs - clockNow;
             long logicNowMs = Math.Max(1L, clockNow + _logicOffsetMs);
 
             PollNetwork();
+            if (RequiresStorageRecovery) return;
             FlushScheduledDisconnects(logicNowMs);
             Scheduler?.Pump(logicNowMs);
+            if (RequiresStorageRecovery) return;
 
             float timeScaleMult = UpdateServerSleepState(
                 logicNowMs,
@@ -524,6 +527,7 @@ namespace SailwindCoop.WorldServer
         public void DrainAndSave()
         {
             if (_finalDrainPhase == FinalDrainPhase.Saved) return;
+            Wal?.EnsureCheckpointable();
             if (_finalDrainPhase == FinalDrainPhase.CleanupFailed)
                 throw new InvalidOperationException("Final drain cleanup failed; restart from the checkpoint and journal.", _finalDrainCleanupError);
             if (_finalDrainPhase == FinalDrainPhase.Cleaning || _finalDrainPhase == FinalDrainPhase.Writing)
@@ -573,7 +577,7 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
             catch (Exception e) when (_finalDrainPhase == FinalDrainPhase.NeedsCheckpoint &&
-                (e is IOException || e is UnauthorizedAccessException))
+                !RequiresStorageRecovery && (e is IOException || e is UnauthorizedAccessException))
             {
                 EmitLog("[Save] Final checkpoint write failed; retrying the checkpoint only: " + e.Message);
                 try
@@ -675,6 +679,7 @@ namespace SailwindCoop.WorldServer
             if (shuttingDown) DrainAndSave();
             lock (WalTx.SyncRoot)
             {
+                Wal?.EnsureCheckpointable();
                 if (Economy.HasUnsettledDiceEscrow())
                     throw new InvalidOperationException(shuttingDown
                         ? "Dice funds still await settlement. The hosted checkpoint kept the pending funds; the vanilla save was not replaced."

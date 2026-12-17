@@ -581,7 +581,7 @@ namespace SailwindCoop.WorldServer
                     else
                     {
                         ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
-                        _wal.Append(new WalRecord
+                        _wal.AppendAndApply(new WalRecord
                         {
                             OperationId = nextOpId,
                             OpKind = (ushort)WalOpKind.ModStateTransaction,
@@ -590,20 +590,22 @@ namespace SailwindCoop.WorldServer
                             UtcMs = nowUtcMs,
                             Facts = facts,
                             Receipt = resultPayload,
-                        });
-                        ApplyPreparedOpsLocked(prepared, nowUtcMs, fromPlugin: false, deltasOut);
-                        _db.LastOperationId = nextOpId;
-                        _db.DomainRevision++;
-                        _receipts?.Add(new OperationReceiptRecord
+                        }, op =>
                         {
-                            OperationId = nextOpId,
-                            PlayerId = playerId,
-                            ClientRequestGuid = msg.ClientRequestGuid,
-                            OpKind = (ushort)WalOpKind.ModStateTransaction,
-                            Status = (byte)OperationReceiptStatus.Applied,
-                            DomainRevision = _db.DomainRevision,
-                            UtcMs = nowUtcMs,
-                            ResultPayload = resultPayload,
+                            ApplyPreparedOpsLocked(prepared, nowUtcMs, fromPlugin: false, deltasOut);
+                            _db.LastOperationId = op;
+                            _db.DomainRevision++;
+                            _receipts?.Add(new OperationReceiptRecord
+                            {
+                                OperationId = op,
+                                PlayerId = playerId,
+                                ClientRequestGuid = msg.ClientRequestGuid,
+                                OpKind = (ushort)WalOpKind.ModStateTransaction,
+                                Status = (byte)OperationReceiptStatus.Applied,
+                                DomainRevision = _db.DomainRevision,
+                                UtcMs = nowUtcMs,
+                                ResultPayload = resultPayload,
+                            });
                         });
                         receipt = new OperationReceiptMsg
                         {

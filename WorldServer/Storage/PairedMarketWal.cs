@@ -27,15 +27,17 @@ namespace SailwindCoop.WorldServer
                 writer.Write(Version); writer.Write(Db.WorldEpoch); writer.Write(Db.GameDay); writer.Write(Db.TimeOfDay);
                 writer.Write(snapshot);
                 writer.Flush();
-                ulong op = _tx.Wal.Append(new WalRecord
+                _tx.Wal.AppendAndApply(new WalRecord
                 {
                     OperationId = checked(Math.Max(Db.LastOperationId, _tx.Wal.LastOperationId) + 1),
                     OpKind = (ushort)OpKind,
                     UtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
                     Facts = buffer.ToArray(),
+                }, op =>
+                {
+                    Db.Sidecars[ServerModCompatCoordinator.SidecarMarket] = snapshot;
+                    _tx.AdvanceOpLocked(op);
                 });
-                Db.Sidecars[ServerModCompatCoordinator.SidecarMarket] = snapshot;
-                _tx.AdvanceOpLocked(op);
             }
         }
 

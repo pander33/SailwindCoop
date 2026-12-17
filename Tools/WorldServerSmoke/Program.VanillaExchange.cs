@@ -89,12 +89,16 @@ internal static partial class Program
             var oldWallet = olderReplay.Crews[accepted.Treasury].Treasury;
             byte[] oldMarket = olderReplay.Sidecars[ServerModCompatCoordinator.SidecarMarket];
             var fallback = new EconomyEngine(olderReplay, new ReceiptCache(), isSingleCrewMode: true, readOnlyMode: true);
-            // Old routing has no registered custom handler. Its fallback must never
-            // mistake these bytes for another operation, even though its replay skips them.
-            fallback.ApplyWalReplayCore(frame);
-            Assert(oldWallet[0] == 50 && oldWallet[1] == 7 &&
+            // The generic replay route cannot apply a typed operation without its handler.
+            // It must refuse it without mutating state or silently advancing the watermark.
+            bool rejectedWithoutHandler = false;
+            ulong oldWatermark = olderReplay.LastOperationId;
+            try { fallback.ApplyWalReplayCore(frame); }
+            catch (InvalidDataException) { rejectedWithoutHandler = true; }
+            Assert(rejectedWithoutHandler && olderReplay.LastOperationId == oldWatermark &&
+                oldWallet[0] == 50 && oldWallet[1] == 7 &&
                 oldMarket.SequenceEqual(olderReplay.Sidecars[ServerModCompatCoordinator.SidecarMarket]),
-                "legacy facts fallback does not mutate the wallet or the market");
+                "legacy facts fallback refuses a typed exchange without its replay handler");
             frame.Facts[0] = 1;
             bool rejectedDraft = false;
             try { new ExchangeWal(olderReplay).ApplyReplay(frame); }

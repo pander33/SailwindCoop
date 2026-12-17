@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using SailwindCoop.Net;
 
 namespace SailwindCoop.WorldServer
@@ -168,6 +169,12 @@ namespace SailwindCoop.WorldServer
                         AdvanceOpLocked(rec.OperationId);
                 }
             }
+            else if (!StrictTransferReplay && !Enum.IsDefined(typeof(WalOpKind), (WalOpKind)rec.OpKind))
+            {
+                // Older plugin extensions were optional at host startup and had no required
+                // marker in the frame. Preserve that legacy policy until a versioned opt-in.
+                lock (_txLock) AdvanceOpLocked(rec.OperationId);
+            }
             else if (_fallbackReplayHandler != null)
             {
                 _fallbackReplayHandler(rec);
@@ -178,13 +185,7 @@ namespace SailwindCoop.WorldServer
                 }
             }
             else
-            {
-                lock (_txLock)
-                {
-                    if (rec.OperationId > _db.LastOperationId)
-                        AdvanceOpLocked(rec.OperationId);
-                }
-            }
+                throw new InvalidDataException("No WAL replay handler for operation kind " + rec.OpKind + ".");
             InvokePostReplayHooks(rec);
             return true;
         }
@@ -249,7 +250,6 @@ namespace SailwindCoop.WorldServer
         {
             if (IsReadOnly || _wal == null)
                 throw new InvalidOperationException("Cannot commit WAL transaction in read-only mode.");
-
             ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
             uint nextRev = _db.DomainRevision + 1;
 
@@ -263,10 +263,6 @@ namespace SailwindCoop.WorldServer
                 Facts = facts,
                 Receipt = resultPayload ?? Array.Empty<byte>(),
             };
-            _wal.Append(walRec);
-
-            applyAction?.Invoke(nextOpId);
-
             var receiptRec = new OperationReceiptRecord
             {
                 OperationId = nextOpId,
@@ -278,7 +274,16 @@ namespace SailwindCoop.WorldServer
                 UtcMs = nowUtcMs,
                 ResultPayload = resultPayload ?? Array.Empty<byte>(),
             };
-            _receipts.Add(receiptRec);
+            _wal.AppendAndApply(walRec, operation =>
+            {
+                applyAction?.Invoke(operation);
+                if (_db.LastOperationId < operation)
+                    AdvanceOpLocked(operation); // Legacy external handlers can leave the watermark to the coordinator.
+                else if (_db.LastOperationId != operation)
+                    throw new InvalidDataException("WAL apply advanced beyond its operation id.");
+                receiptRec.DomainRevision = _db.DomainRevision;
+                _receipts.Add(receiptRec);
+            });
 
             return new OperationReceiptMsg
             {

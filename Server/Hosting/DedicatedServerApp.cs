@@ -216,16 +216,24 @@ namespace SailwindCoop.Server
                                 if (opt.SmokeBoot)
                                 {
                                     long baseMs = host.ClockMs;
-                                    for (int t = 0; t < 5; t++)
-                                        host.Tick(baseMs + t * 50L);
+                                    try
+                                    {
+                                        for (int t = 0; t < 5 && !host.RequiresStorageRecovery; t++)
+                                            host.Tick(baseMs + t * 50L);
+                                    }
+                                    catch (WalRecoveryRequiredException) { } // FinishShutdown reports the fault.
                                     logger.Info("Smoke status: " + host.ExecuteAdminCommand("status"));
                                     StatusSnapshotWriter.WriteSafe(statusFilePath, host, "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion);
                                     return FinishShutdown(host, opt, logger, statusFilePath, actualPort, serverUptime, serverModVersion);
                                 }
 
                                 using var backups = new WorldBackupService(host, logger.Info, logger.Error);
-                                RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
-                                    StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
+                                try
+                                {
+                                    RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
+                                        StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
+                                }
+                                catch (WalRecoveryRequiredException) { } // FinishShutdown reports the fault.
                                 return FinishShutdown(host, opt, logger, statusFilePath, actualPort, serverUptime, serverModVersion);
                             }
                             finally
@@ -324,7 +332,7 @@ namespace SailwindCoop.Server
                 var cadence = new FixedTickCadence(Stopwatch.Frequency, ticksPerSecond, sw.ElapsedTicks, immediate: true);
                 long lastPollAt = 0;
                 var performance = host.Storage.Performance;
-                while (!stopSignal.IsSet)
+                while (!stopSignal.IsSet && !host.RequiresStorageRecovery)
                 {
                     bool ranCommand = false;
                     if (rpc.TryDequeue(out var pending))

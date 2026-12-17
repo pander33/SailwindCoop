@@ -22,7 +22,7 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerConnected(uint sessionId, string endpoint)
         {
-            if (_draining)
+            if (IsDraining)
             {
                 _transport.DisconnectPeer(sessionId, RejectReason.SessionLocked, "Server is shutting down.");
                 return;
@@ -93,6 +93,7 @@ namespace SailwindCoop.WorldServer
 
         public void OnPeerDisconnected(uint sessionId, string reason)
         {
+            if (RequiresStorageRecovery) return; // Cleanup needs a healthy authoritative state.
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 

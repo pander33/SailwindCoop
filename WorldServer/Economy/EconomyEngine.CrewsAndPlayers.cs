@@ -55,7 +55,8 @@ namespace SailwindCoop.WorldServer
                     bw.Write(deferStarterGrant);
                     bw.Write(deterministicCrewId.ToByteArray());
                 });
-                _wal.Append(new WalRecord
+                created = null;
+                _wal.AppendAndApply(new WalRecord
                 {
                     OperationId = nextOpId,
                     OpKind = (ushort)WalOpKind.PlayerCreate,
@@ -63,10 +64,11 @@ namespace SailwindCoop.WorldServer
                     ClientRequestGuid = Guid.Empty,
                     UtcMs = nowUtcMs,
                     Facts = facts,
+                }, op =>
+                {
+                    created = _db.GetOrCreatePlayerWithOptions(playerId, name, avatar, sharedTreasuryDefault, deferStarterGrant, deterministicCrewId);
+                    AdvanceOp(op);
                 });
-
-                created = _db.GetOrCreatePlayerWithOptions(playerId, name, avatar, sharedTreasuryDefault, deferStarterGrant, deterministicCrewId);
-                AdvanceOp(nextOpId);
                 if (created != null && created.CrewId != Guid.Empty)
                 {
                     crewChange = BuildCrewChangedContext(playerId, created.Name ?? name, Guid.Empty, "", created.CrewId, "player_created");
@@ -951,7 +953,7 @@ namespace SailwindCoop.WorldServer
         private void ReplayCrewMutation(BinaryReader br, Stream stream, ulong opId)
         {
             var subOp = (CrewMutationSubOp)br.ReadByte();
-            if (WalTx?.StrictTransferReplay == true && !Enum.IsDefined(typeof(CrewMutationSubOp), subOp))
+            if (!Enum.IsDefined(typeof(CrewMutationSubOp), subOp))
                 throw new InvalidDataException("A crew operation uses an unsupported facts format.");
             switch (subOp)
             {

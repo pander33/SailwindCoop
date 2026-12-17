@@ -67,10 +67,14 @@ namespace SailwindCoop.WorldServer
             bool verifyBeforePublication)
         {
             if (Database == null || Checkpoints == null || _disposed) return null;
+            Wal?.EnsureCheckpointable();
             long start = Stopwatch.GetTimestamp();
             beforeWriteCallback?.Invoke();
             modApi?.PruneOrphanedState(Database);
             modApi?.SaveToSidecar(Database);
+            Wal?.EnsureCheckpointable();
+            if (Wal != null && Wal.LastOperationId != Database.LastOperationId)
+                throw new InvalidOperationException("Cannot checkpoint an unapplied WAL operation.");
             var snapshot = Database.CloneSnapshot();
             var receipts = Receipts.Snapshot();
             long snapshotDone = Stopwatch.GetTimestamp();
