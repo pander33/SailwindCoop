@@ -2264,6 +2264,14 @@ namespace SailwindCoop.Runtime
             SceneManager.sceneLoaded -= ResetNativeBootSceneState;
             // Do this after old scene behaviours have stopped, before LoadingScene.Start
             // creates the next ocean. Vanilla only updates these during interactions.
+            // New Game skips LoadGame. Detach the old dictionary without mutating
+            // any references held by the completed save or the departed session.
+            GameState.day = 0;
+            GameState.playerKnownPrices = null;
+            GameState.modData = new System.Collections.Generic.Dictionary<string, string>();
+            GameState.hasReadManual = GameState.droppedManual = false;
+            PlayerNeeds.alcohol = 0f;
+            WeatherStorms.totemAttraction = 0f;
             PlayerEmbarkDisembarkTrigger.embarked = false;
             PlayerEmbarkDisembarkTrigger.timeSinceEmbark = 0f;
             CargoStorageUI.loadingCargoMode = false;

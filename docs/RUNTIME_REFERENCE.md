@@ -248,6 +248,7 @@ Domain notes:
   mooring get unscaled time (`CoopBehaviour.SendDt`) — only ticks that use time for nothing but
   their send timers may. `ReloadGameScenes`
   must leave `GameState.loadingScenes` at zero: the recovery waits for it.
+- **Return to title.** After the old ocean unloads, `ResetNativeBootSceneState` resets the day, known prices, manual hints, alcohol and storm totem effect. It gives the new world a fresh `GameState.modData` dictionary before the native menu starts. This also covers solo play with the optional SailwindReturnToMainMenu add-on.
 - **Missions:** `Sync/Economy/MissionSync.cs` enforces the vanilla 5-slot array (`MissionSync.Slots = 5`
   via `NormalizePlayerMissionArray()` after loads and port UI resets); the journal is sent on change
   and to a client that finished loading, quietly refreshing an open personal journal

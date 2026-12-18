@@ -453,6 +453,19 @@ internal static partial class Program
         Assert(boot.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference field &&
             field.Name == "rigidbodySafetyMonitors") && Calls(boot, "RemoveAll") && !Calls(boot, "Clear"),
             "drop destroyed native monitors without removing live objects");
+        void CheckBootReset(string owner, string name, OpCode value)
+        {
+            var store = boot.Body.Instructions.Single(i => i.OpCode == OpCodes.Stsfld &&
+                i.Operand is FieldReference field && field.DeclaringType.Name == owner && field.Name == name);
+            Assert(store.Previous.OpCode == value &&
+                (value != OpCodes.Ldc_R4 || Equals(store.Previous.Operand, 0f)),
+                "clear the previous voyage before New Game: " + name);
+        }
+        CheckBootReset("GameState", "day", OpCodes.Ldc_I4_0);
+        CheckBootReset("GameState", "playerKnownPrices", OpCodes.Ldnull);
+        CheckBootReset("GameState", "modData", OpCodes.Newobj);
+        CheckBootReset("PlayerNeeds", "alcohol", OpCodes.Ldc_R4);
+        CheckBootReset("WeatherStorms", "totemAttraction", OpCodes.Ldc_R4);
         foreach (string fieldName in new[] { "embarked", "timeSinceEmbark", "loadingCargoMode", "islands" })
             Assert(boot.Body.Instructions.Any(i => i.OpCode == OpCodes.Stsfld &&
                 i.Operand is FieldReference field && field.Name == fieldName), "reset stale native " + fieldName);
