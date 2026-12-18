@@ -327,27 +327,24 @@ namespace SailwindCoop.WorldServer
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, 0L);
                 InitializeCoreServices();
 
+                // Apply the validated WAL to memory with the writer gate closed.
+                // This covers every genesis of private profile state, without
+                // guessing from record kinds (or staging for unrelated records).
                 var walStartup = Wal.ScanForStartup(checkpointOpId);
-                bool pendingPrivateProfile = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
+                if (Receipts.Count == 0)
+                    WalTx.RestoreCoveredLegacyReceipts(walStartup.AllRecords, checkpointOpId);
+                ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
+                if (ReplayedWalRecords != walStartup.Replay.Count || Database.LastOperationId != Wal.LastOperationId)
+                    throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
+                bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
                     System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
-                // Offline apply/reset are writers too. Read-only inspection has its
-                // own path. Any unapplied WAL can introduce the first PRO6 state.
+                // Offline apply/reset use the same path. Preserve the unchanged
+                // on-disk input, including a torn tail, before opening it for repair.
                 using (var backup = profileBaseline == null ? null : Checkpoints.PreparePrivateProfileBackup(profileBaseline,
-                    Database.WorldEpoch, accessPath, pendingPrivateProfile || walStartup.Replay.Count != 0))
-                {
-                    if (Receipts.Count == 0)
-                        WalTx.RestoreCoveredLegacyReceipts(walStartup.AllRecords, checkpointOpId);
-                    ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
-                    if (ReplayedWalRecords != walStartup.Replay.Count || Database.LastOperationId != Wal.LastOperationId)
-                        throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
-                    bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
-                        System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
-                    // Prove replay before calling a backup COMPLETE, and keep the
-                    // unaltered journal in it before any repair of a torn tail.
+                    Database.WorldEpoch, accessPath, requiresExact: fence))
                     Checkpoints.PublishPrivateProfileBackup(backup, Wal.LastOperationId, fence);
-                    Wal.OpenAfterStartupScan(walStartup);
-                    if (fence) Checkpoints.FencePrivateProfileCheckpoint();
-                }
+                Wal.OpenAfterStartupScan(walStartup);
+                if (fence) Checkpoints.FencePrivateProfileCheckpoint();
                 // Do not change the stored identity before validating the checkpoint and WAL.
                 if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
                     SaveConfigSafe();

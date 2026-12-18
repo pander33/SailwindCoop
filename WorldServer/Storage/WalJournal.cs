@@ -114,7 +114,9 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<int, ulong> _segmentMaxOpId = new Dictionary<int, ulong>();
         private int _currentSegmentIndex = 1;
         private FileStream _stream;
+        private StartupRead _pendingStartup;
         private bool _disposed;
+        internal bool IsStartupReadOnly => _pendingStartup != null;
 
         public ulong LastOperationId { get; private set; }
         public long TruncatedTailBytes { get; private set; }
@@ -132,7 +134,6 @@ namespace SailwindCoop.WorldServer
         {
             internal readonly List<WalRecord> AllRecords = new List<WalRecord>();
             internal readonly List<WalRecord> Replay = new List<WalRecord>();
-            internal WalJournal Journal;
             internal int LastSegment = 1;
             internal string LastPath;
             internal long FileLength, ValidLength;
@@ -150,9 +151,9 @@ namespace SailwindCoop.WorldServer
         // caller can copy the original bytes and validate replay before we touch it.
         internal StartupRead ScanForStartup(ulong checkpointLastOpId)
         {
-            if (_disposed || _stream != null)
-                throw new InvalidOperationException("Startup scan requires a closed WAL.");
-            var scanned = new StartupRead { Journal = this };
+            if (_disposed || _stream != null || IsStartupReadOnly)
+                throw new InvalidOperationException("Startup scan requires a closed WAL with no pending scan.");
+            var scanned = new StartupRead();
 
             ulong previous = 0, through = checkpointLastOpId;
             void Validate(WalRecord record)
@@ -198,12 +199,13 @@ namespace SailwindCoop.WorldServer
                 if (record.OperationId > checkpointLastOpId) scanned.Replay.Add(record);
             LastOperationId = through;
             TruncatedTailBytes = 0;
+            _pendingStartup = scanned;
             return scanned;
         }
 
         internal void OpenAfterStartupScan(StartupRead scanned)
         {
-            if (scanned?.Journal != this || _disposed || _stream != null)
+            if (scanned == null || !ReferenceEquals(scanned, _pendingStartup) || _disposed || _stream != null)
                 throw new InvalidOperationException("A fresh scan is required to open the WAL.");
             if (scanned.LastPath != null)
             {
@@ -228,6 +230,13 @@ namespace SailwindCoop.WorldServer
                 _currentSegmentIndex++;
                 OpenSegment(_currentSegmentIndex);
             }
+            _pendingStartup = null;
+        }
+
+        private void RequireStartupOpen()
+        {
+            if (IsStartupReadOnly)
+                throw new InvalidOperationException("Cannot write during read-only WAL startup recovery.");
         }
 
         private WalRecoveryFailure _recoveryFailure;
@@ -235,7 +244,7 @@ namespace SailwindCoop.WorldServer
         private bool _applyingOperation;
         private Func<bool> _durableCommandsEnabled;
         private Func<DurableWorldFeatures> _requiredDurableFeatures;
-        internal bool CanWriteDurableCommands => _durableCommandsEnabled?.Invoke() == true;
+        internal bool CanWriteDurableCommands => !IsStartupReadOnly && _durableCommandsEnabled?.Invoke() == true;
         internal bool CanWriteDurableFeature(DurableWorldFeatures feature)
             => CanWriteDurableCommands && ((_requiredDurableFeatures?.Invoke() ?? DurableWorldFeatures.None) & feature) == feature;
         internal void BindDurableCommandGate(Func<bool> gate, Func<DurableWorldFeatures> features)
@@ -266,6 +275,7 @@ namespace SailwindCoop.WorldServer
 
         internal void EnsureCheckpointable()
         {
+            RequireStartupOpen();
             ThrowIfRecoveryRequired();
             if (_applyingOperation)
                 throw new InvalidOperationException("Cannot checkpoint during a WAL apply.");
@@ -274,6 +284,7 @@ namespace SailwindCoop.WorldServer
         public ulong Append(WalRecord record)
         {
             if (_disposed) throw new ObjectDisposedException(nameof(WalJournal));
+            RequireStartupOpen();
             ThrowIfRecoveryRequired();
             var required = RequiredFeatureFor((WalOpKind)record.OpKind);
             if (required != DurableWorldFeatures.None && !CanWriteDurableFeature(required))
@@ -350,6 +361,7 @@ namespace SailwindCoop.WorldServer
 
         public int PruneCoveredSegments(ulong minRetainedOpId)
         {
+            RequireStartupOpen();
             if (_disposed || minRetainedOpId == 0UL || !Directory.Exists(_operationsDir))
                 return 0;
 

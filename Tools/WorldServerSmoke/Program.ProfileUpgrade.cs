@@ -45,6 +45,29 @@ internal static partial class Program
         }
 
         string P(string leaf) => Path.Combine(world, leaf);
+        string logs = P("logs");
+        string[] volatileLogs = { Path.Combine(logs, "server.log"), Path.Combine(logs, "server.prev.log"),
+            Path.Combine(logs, "server.status.json") };
+        Directory.CreateDirectory(logs);
+        foreach (var file in volatileLogs) File.WriteAllText(file, "runtime file");
+        File.WriteAllText(Path.Combine(logs, "server.log.notes"), "operator notes");
+        string nested = P(Path.Combine("plugin_data", "herald", "backups"));
+        Directory.CreateDirectory(nested);
+        File.WriteAllText(Path.Combine(nested, "records.json"), "plugin retention data");
+        string pluginLogs = P(Path.Combine("plugin_data", "herald", "logs"));
+        Directory.CreateDirectory(pluginLogs);
+        File.WriteAllText(Path.Combine(pluginLogs, "server.log"), "plugin's own record");
+        string archiveStorage = P("backups");
+        if (OperatingSystem.IsLinux())
+        {
+            archiveStorage = Path.Combine(root, "profile-fence-external-archives");
+            Directory.CreateDirectory(archiveStorage);
+            Directory.CreateSymbolicLink(P("backups"), archiveStorage);
+        }
+        else Directory.CreateDirectory(archiveStorage);
+        string operatorArchive = Path.Combine(archiveStorage, "world.zip.tmp");
+        File.WriteAllText(operatorArchive, "an older operational ZIP being written");
+
         string[] Completed() => Directory.GetDirectories(root, "profile-fence-live.before-pro6-*")
             .Where(s => File.Exists(Path.Combine(s, "COMPLETE.txt")) && !s.Contains(".partial")).ToArray();
         // Simulate denied/exclusively locked plugin storage: do not skip it.
@@ -58,8 +81,13 @@ internal static partial class Program
             Completed().Length == 0 && Directory.GetDirectories(root, "profile-fence-live.before-pro6-*.partial").Length == 0,
             "a copy error must leave neither a completed image nor accumulated staging data");
         for (int i = 0; i < 2; i++)
-            using (var clean = new WorldServerHost(world, new NullTransport(), cfg))
-                clean.SimulateCrashDispose();
+        {
+            using var logHandle = File.Open(volatileLogs[0], FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var zipHandle = File.Open(operatorArchive, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var clean = new WorldServerHost(world, new NullTransport(), cfg);
+            clean.SimulateCrashDispose();
+        }
+        Assert(File.Exists(operatorArchive) && volatileLogs.All(File.Exists), "never remove the original archives or logs");
         Assert(Completed().Length == 1 && File.Exists(P("template.save")) && !File.Exists(P(CheckpointWriter.Pro6TemplateName)),
             "clean PRO5 restarts leave both the old reader and one cold adoption point intact");
         // Seed an actual old sidecar generation; importing private values now needs a fresh recovery point.
@@ -73,12 +101,15 @@ internal static partial class Program
         var previous = File.ReadAllBytes(P("previous.manifest"));
         var current = File.ReadAllBytes(P("current.manifest"));
         File.WriteAllText(P(plugin), "before-cutover");
-        Directory.CreateDirectory(P("logs"));
         foreach (bool cutover in new[] { false, false, false, true })
         {
-            // The Dedicated CLI rotates this on every retry. A failed
-            // cutover must not create another copy for log-only changes.
-            File.WriteAllText(P(Path.Combine("logs", "server.prev.log")), Guid.NewGuid().ToString());
+            // Both the Dedicated logger and the live backup worker can hold
+            // these paths, rotate them, and add new ZIPs between attempts.
+            foreach (var file in volatileLogs) File.WriteAllText(file, Guid.NewGuid().ToString());
+            File.WriteAllText(operatorArchive, Guid.NewGuid().ToString());
+            using var statusHandle = File.Open(volatileLogs[2], FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var zipHandle = File.Open(operatorArchive, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using var stablePlugin = File.Open(P(plugin), FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
             var cp = new CheckpointWriter(world);
             cp.AcquireWorldLock();
             if (cutover) cp.AfterProfileFenceForTest = () => throw new IOException("injected post-fence crash");
@@ -100,8 +131,17 @@ internal static partial class Program
             File.ReadAllText(Path.Combine(s, "world", "custom-map.dat")) == "unknown operator file" &&
             File.ReadAllBytes(Path.Combine(s, "external-server.config.json")).SequenceEqual(File.ReadAllBytes(config)) &&
             Directory.Exists(Path.Combine(s, "world", "operations"))), "identical retries reuse the exact stopped-world rollback image");
-        Assert(Completed().Length == 2 && Directory.GetDirectories(root, "profile-fence-live.before-pro6-*.partial").Length == 0,
-            "there is one adoption and one cutover image, with no dangling staging");
+        Assert(Completed().Length == 2 && Directory.GetDirectories(root, "profile-fence-live.before-pro6-*.partial").Length == 0 &&
+            Completed().All(path =>
+            {
+                string saved = Path.Combine(path, "world");
+                return !Directory.Exists(Path.Combine(saved, "backups")) &&
+                    !volatileLogs.Any(file => File.Exists(Path.Combine(saved, "logs", Path.GetFileName(file)))) &&
+                    File.ReadAllText(Path.Combine(saved, "logs", "server.log.notes")) == "operator notes" &&
+                    File.ReadAllText(Path.Combine(saved, "plugin_data", "herald", "backups", "records.json")) == "plugin retention data" &&
+                    File.ReadAllText(Path.Combine(saved, "plugin_data", "herald", "logs", "server.log")) == "plugin's own record";
+            }),
+            "exact artifacts are skipped for both copies and retry; similar durable files survive");
         if (OperatingSystem.IsLinux())
         {
             string image = recoverable.Single();
@@ -115,6 +155,12 @@ internal static partial class Program
                 "whole-world, executable and both external config modes survive the backup");
         }
         int backups = Completed().Length;
+        if (OperatingSystem.IsLinux())
+        {
+            // The ZIP writer has its own policy and must not write through links.
+            // Move this disposable test link aside, not its archive target.
+            Directory.Move(P("backups"), Path.Combine(root, "profile-fence-verified-archive-link"));
+        }
         using (var upgraded = new WorldServerHost(world, new NullTransport(), cfg))
         {
             Assert(upgraded.Database.Players[actor].CanonicalAcceptRevision == 18u, "old state resumes through the new template name");
@@ -136,6 +182,150 @@ internal static partial class Program
             Assert(!File.Exists(P("template.save")) && Completed().Length == backups, "fence is sticky after the last private row disappears");
             resumed.SimulateCrashDispose();
         }
+    }
+
+    private static void TestPro6PreservesExplicitSkippedConfig(string root)
+    {
+        string world = Path.Combine(root, "profile-explicit-config");
+        string config = Path.Combine(world, "backups", "server.custom.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(config));
+        var cfg = new ServerConfig { WorldId = "profile-explicit-config", ShareMods = false, ConfigFilePath = config };
+        cfg.Save(config);
+        File.Copy(config, config + ".bak");
+        File.WriteAllText(Path.Combine(world, "backups", "archive.dat"), "not a restore dependency");
+        using var host = new WorldServerHost(world, new NullTransport(), cfg);
+        string backup = host.Checkpoints.StoppedProfileBackup;
+        Assert(!Directory.Exists(Path.Combine(backup, "world", "backups")) &&
+            File.ReadAllBytes(Path.Combine(backup, "external-server.config.json")).SequenceEqual(File.ReadAllBytes(config)) &&
+            File.ReadAllBytes(Path.Combine(backup, "external-server.config.json.bak")).SequenceEqual(File.ReadAllBytes(config + ".bak")),
+            "capture the actual selected configuration even inside an excluded runtime directory");
+    }
+
+    private static void TestPro6UnrelatedWalDoesNotRestage(string root)
+    {
+        string world = Path.Combine(root, "profile-wal-unrelated");
+        var cfg = new ServerConfig { WorldId = "profile-wal-unrelated", ShareMods = false, CrewMode = ServerConfig.CrewModeSoloTeams };
+        Guid actor = Guid.NewGuid();
+        ulong before, committed;
+        int balance;
+        using (var running = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var profile = running.Database.GetOrCreatePlayer(actor, "Owner", "");
+            running.WriteEmbeddedCheckpoint();
+            before = running.Database.LastOperationId;
+            var receipt = running.Economy.ApplyWalletDeltaExplicit(actor, Guid.NewGuid(), 0, 25, false,
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            Assert(receipt.Status == (byte)OperationReceiptStatus.Applied, "wallet-only WAL fixture");
+            committed = receipt.OperationId;
+            balance = profile.Currencies[0];
+            running.SimulateCrashDispose();
+        }
+
+        string segment = WalJournal.SegmentPath(world, 1);
+        byte[] raw = File.ReadAllBytes(segment);
+        using (var journal = new WalJournal(world))
+        {
+            var pending = journal.ScanForStartup(before);
+            var tx = new WalTransactionService(WorldDatabase.CreateDefault(cfg.WorldId), journal, new ReceiptCache(16, 1));
+            void RequireRejected(Action action)
+            {
+                bool refused = false;
+                try { action(); }
+                catch (InvalidOperationException) { refused = true; }
+                Assert(refused, "startup replay is read-only");
+            }
+            Assert(tx.IsReadOnly && pending.Replay.Single().OperationId == committed, "verified scan holds the replay gate");
+            RequireRejected(() => journal.Append(new WalRecord()));
+            RequireRejected(() => journal.EnsureCheckpointable());
+            RequireRejected(() => journal.PruneCoveredSegments(committed));
+            Assert(File.ReadAllBytes(segment).SequenceEqual(raw), "read-only replay gate left the source WAL intact");
+        }
+
+        // If startup even attempted to stage a second copy, this new, locked
+        // live operator file would block it. Exercise the Embedded lock handoff.
+        string live = Path.Combine(world, "plugin-data-during-embedded-restart.txt");
+        File.WriteAllText(live, "new operator data");
+        using var stream = File.Open(live, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+        using var prelocked = new CheckpointWriter(world);
+        prelocked.AcquireWorldLock();
+        using var resumed = new WorldServerHost(world, new NullTransport(), cfg, prelocked, deferModSharingScan: true)
+        {
+            EmbeddedOwnerPlayerId = actor,
+        };
+        Assert(resumed.ReplayedWalRecords == 1 && resumed.Database.LastOperationId == committed &&
+            resumed.Database.Players[actor].Currencies[0] == balance && !resumed.WalTx.IsReadOnly &&
+            File.Exists(Path.Combine(world, "template.save")) && !File.Exists(Path.Combine(world, CheckpointWriter.Pro6TemplateName)) &&
+            Directory.GetDirectories(root, "profile-wal-unrelated.before-pro6-*").Length == 1 &&
+            !File.Exists(Path.Combine(resumed.Checkpoints.StoppedProfileBackup, "world", Path.GetFileName(live))),
+            "ordinary WAL recovery never recopies the world and resumes writable in PRO5");
+        resumed.SimulateCrashDispose();
+    }
+
+    private static void TestPro6PreparedHistoryWalOnly(string root)
+    {
+        string world = Path.Combine(root, "profile-delivery-wal-only");
+        var cfg = new ServerConfig { WorldId = "profile-delivery-wal-only", ShareMods = false, CrewMode = ServerConfig.CrewModeSoloTeams };
+        Guid actor = Guid.NewGuid();
+        uint itemId;
+        ulong handInOp;
+        using (var running = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var profile = running.Database.GetOrCreatePlayer(actor, "Pilot", "");
+            var crew = running.Database.Crews[profile.CrewId];
+            var mission = new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 0,
+                GoodPrefabIndex = 6, GoodCount = 1, TotalPrice = 80, DueDay = 60 };
+            crew.SavedMissions.Add(mission); // Legacy journal cargo, no canonical accept floor.
+            itemId = running.Database.AllocateItemId();
+            var item = new ItemRecord { ItemId = itemId, PrefabIndex = 6, MissionIndex = 0,
+                Placement = ItemPlacementKind.WorldShore, AccessMode = ItemAccessMode.Personal, OwnerPlayerId = actor };
+            running.Database.Items.Add(itemId, item);
+            running.WriteEmbeddedCheckpoint();
+            var delivery = new EconomyEngine.PreparedDelivery { Crew = crew.CrewId, Item = itemId,
+                Lifecycle = item.LifecycleRevision, Before = mission, Journal = Array.Empty<MissionEntry>(),
+                Origin = 0, Destination = 0, HistoryDay = 4, HistoryDestination = "Gold Rock City" };
+            Assert(running.Economy.CreditCrewMissionReward(actor, 0, 80, Array.Empty<Guid>(),
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _, out _, out _, delivery) &&
+                profile.PreparedFreightHistory != null && !profile.CanonicalAcceptRevision.HasValue,
+                "delivery alone creates the first private history");
+            handInOp = running.Database.LastOperationId;
+            running.SimulateCrashDispose();
+        }
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var saved, out _, out var before) &&
+            !saved.Players[actor].HasPrivateMissionState && before.LastOperationId < handInOp,
+            "first prepared history exists only in the unapplied WAL");
+        byte[] raw = File.ReadAllBytes(WalJournal.SegmentPath(world, 1));
+        using var resumed = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(File.Exists(Path.Combine(world, CheckpointWriter.Pro6TemplateName)) &&
+            resumed.Database.Items[itemId].Placement == ItemPlacementKind.Tombstone &&
+            resumed.Database.Players[actor].PreparedFreightHistory != null &&
+            !resumed.Database.Players[actor].CanonicalAcceptRevision.HasValue &&
+            File.ReadAllBytes(WalJournal.SegmentPath(Path.Combine(resumed.Checkpoints.StoppedProfileBackup, "world"), 1)).SequenceEqual(raw),
+            "private delivery history independently triggers a cold cutover with the untouched WAL");
+    }
+
+    private static void TestPro6UnguardedCheckpoint(string root)
+    {
+        string world = Path.Combine(root, "profile-interim-unguarded");
+        var cfg = new ServerConfig { WorldId = "profile-interim-unguarded", ShareMods = false };
+        Guid actor = Guid.NewGuid();
+        using (var running = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            running.Database.GetOrCreatePlayer(actor, "Pilot", "").CanonicalAcceptRevision = 17u;
+            running.WriteEmbeddedCheckpoint();
+            running.SimulateCrashDispose();
+        }
+        // Model the short-lived PRO6 writer which did not fence older binaries.
+        string guarded = Path.Combine(world, CheckpointWriter.Pro6TemplateName);
+        File.Move(guarded, Path.Combine(world, "template.save"));
+        string pointer = Path.Combine(world, "current.manifest");
+        byte[] raw = File.ReadAllBytes(pointer);
+        Assert(CheckpointWriter.TryLoadCurrentValidReadOnly(world, out _, out _, out var initial) && initial.VerifiedPro6,
+            "fixture already uses PRO6 before guarded startup");
+        using var repaired = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(File.Exists(guarded) && File.ReadAllBytes(pointer).SequenceEqual(raw) &&
+            repaired.Database.Players[actor].CanonicalAcceptRevision == 17u &&
+            File.ReadAllText(Path.Combine(repaired.Checkpoints.StoppedProfileBackup, "COMPLETE.txt")).Contains("NOT a PRO5 downgrade"),
+            "already-written PRO6 gets fenced without relabeling its image as usable by older binaries");
     }
 
     private static void TestPro6OfflineWalOnly(string root)

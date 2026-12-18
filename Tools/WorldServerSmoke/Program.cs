@@ -230,8 +230,16 @@ internal static partial class Program
 
     private static void RunPro6ProfileUpgradeTests(string tempRoot)
     {
-        Test("PRO6 cold backups preserve modes, retry bounds, plugins and the legacy reader fence",
+        Test("PRO6 cold backups exclude only runtime artifacts and retain modes, retry bounds and the reader fence",
             () => TestPro6ColdRollbackAndReaderFence(tempRoot));
+        Test("PRO6 saves explicitly configured server JSON inside an otherwise excluded path",
+            () => TestPro6PreservesExplicitSkippedConfig(tempRoot));
+        Test("PRO6 startup leaves ordinary WAL recovery in PRO5 without staging a copy",
+            () => TestPro6UnrelatedWalDoesNotRestage(tempRoot));
+        Test("PRO6 cuts over from a WAL-only prepared delivery with no canonical accept",
+            () => TestPro6PreparedHistoryWalOnly(tempRoot));
+        Test("PRO6 fences an interim checkpoint that was already written without a reader fence",
+            () => TestPro6UnguardedCheckpoint(tempRoot));
         Test("PRO6 offline reset checkpoints private state restored from a raw WAL-only mission",
             () => TestPro6OfflineWalOnly(tempRoot));
         Test("PRO6 never completes an image or fences before semantically valid journal replay",

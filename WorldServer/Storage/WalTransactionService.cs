@@ -27,6 +27,7 @@ namespace SailwindCoop.WorldServer
         private readonly WorldDatabase _db;
         private readonly WalJournal _wal;
         private readonly ReceiptCache _receipts;
+        private readonly bool _readOnlyMode;
         private Action<WalRecord> _fallbackReplayHandler;
 
         public WalTransactionService(WorldDatabase db, WalJournal wal, ReceiptCache receipts, bool readOnlyMode = false)
@@ -37,7 +38,7 @@ namespace SailwindCoop.WorldServer
             _wal = wal;
             _receipts = receipts ?? throw new ArgumentNullException(nameof(receipts));
             _txLock = new object();
-            IsReadOnly = readOnlyMode;
+            _readOnlyMode = readOnlyMode;
         }
 
         /// <summary>
@@ -84,7 +85,7 @@ namespace SailwindCoop.WorldServer
             return walTx;
         }
 
-        public bool IsReadOnly { get; }
+        public bool IsReadOnly => _readOnlyMode || _wal?.IsStartupReadOnly == true;
         internal bool StrictTransferReplay { get; set; }
         public WorldDatabase Database => _db;
         public WalJournal Wal => _wal;
