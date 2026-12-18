@@ -336,12 +336,12 @@ namespace SailwindCoop
                 new ConfigDescription("Master volume multiplier for incoming crew voice chat (0.0 to 2.0).",
                     new AcceptableValueRange<float>(0.0f, 2.0f)));
             VoiceOpenMic = c.Bind("Voice", "VoiceOpenMic", false, "When true, speak hands-free using voice activity detection; when false, use push-to-talk.");
-            VoiceNoiseSuppression = c.Bind("Voice", "VoiceNoiseSuppression", true, "Use RNNoise neural noise suppression when available.");
+            VoiceNoiseSuppression = c.Bind("Voice", "VoiceNoiseSuppression", false, "Use RNNoise neural noise suppression when available.");
             VoiceInputDevice = c.Bind("Voice", "VoiceInputDevice", "", "Preferred microphone device name, or empty for the system default input.");
-            VoiceMicGain = c.Bind("Voice", "VoiceMicGain", 1.0f,
+            VoiceMicGain = c.Bind("Voice", "VoiceMicGain", 1.5f,
                 new ConfigDescription("Microphone input gain before noise suppression and encoding (0.2 to 3.0).",
                     new AcceptableValueRange<float>(0.2f, 3.0f)));
-            VoiceVadThreshold = c.Bind("Voice", "VoiceVadThreshold", 0.35f,
+            VoiceVadThreshold = c.Bind("Voice", "VoiceVadThreshold", 0.10f,
                 new ConfigDescription("Speech detection sensitivity in open-mic mode (0.05 to 0.90; lower = picks up quieter speech).",
                     new AcceptableValueRange<float>(0.05f, 0.90f)));
             VoiceVisualMode = c.Bind("Voice", "VoiceVisualMode", 2,

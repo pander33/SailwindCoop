@@ -155,9 +155,9 @@ namespace SailwindCoop.Voice
         public volatile bool PushToTalkHeld;
         public volatile bool ShoutActive;
         public volatile bool SpeakerUnderwater;
-        public volatile bool NoiseSuppressionEnabled = true;
+        public volatile bool NoiseSuppressionEnabled = false;
         public volatile float MicGain = 1.0f;
-        public volatile float VadThreshold = 0.35f;
+        public volatile float VadThreshold = 0.10f;
 
         // Live read-only telemetry.
         public volatile float LastInputLevel;
@@ -847,7 +847,7 @@ namespace SailwindCoop.Voice
             LastVadProb = vadProb;
 
             float vadThresh = VadThreshold;
-            if (float.IsNaN(vadThresh) || float.IsInfinity(vadThresh)) vadThresh = 0.35f;
+            if (float.IsNaN(vadThresh) || float.IsInfinity(vadThresh)) vadThresh = 0.10f;
             else if (vadThresh < 0.05f) vadThresh = 0.05f;
             else if (vadThresh > 0.95f) vadThresh = 0.95f;
 
