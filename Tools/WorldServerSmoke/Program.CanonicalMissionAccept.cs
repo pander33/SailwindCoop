@@ -131,9 +131,10 @@ internal static partial class Program
                 firstIds.Concat(secondIds).All(id => host.Database.Items[id].OwnerPlayerId == actorId),
                 "crash replays both complete batches, exact identities and the pre-existing mission");
             ulong op = host.Database.LastOperationId;
-            var savedDuplicate = host.Economy.AcceptCanonicalMission(actorId, first, originalNow + 1000, out var noNew);
+            var savedDuplicate = host.Economy.AcceptCanonicalMission(actorId, first, originalNow + 1000, out var noNew,
+                routeAvailable: false);
             Assert(savedDuplicate.Status == (byte)OperationReceiptStatus.DuplicateCached && noNew.Length == 0,
-                "WAL replay restores idempotent accept receipt");
+                "WAL replay restores the original receipt even if the route is now unavailable");
             var expiredDuplicate = host.Economy.AcceptCanonicalMission(actorId, first,
                 originalNow + 2 * 3600000, out noNew);
             Assert(expiredDuplicate.Status == (byte)OperationReceiptStatus.Conflict && noNew.Length == 0 &&

@@ -26,23 +26,13 @@ namespace SailwindCoop.WorldServer
                 !CanonicalMissionAcceptRequest.TryRead(envelope, out var request)) return;
 
             var offer = request.Offer;
-            OperationReceiptMsg receipt;
-            uint[] ids = Array.Empty<uint>();
-            if (HasCanonicalCargoCredit || !EconomyEngine.ValidCanonicalOffer(offer) ||
-                !PreparedMissionPorts.TryResolve(Ports, offer.OriginPort, session.SurveyedVanillaMissionScene, out var origin) ||
-                !PreparedMissionPorts.TryResolve(Ports, offer.DestinationPort, session.SurveyedVanillaMissionScene, out _) ||
-                !ItemCatalogService.Default.TryGetItem(offer.GoodPrefabIndex, out _) ||
-                !IsReasonablePos(request.DockPosition) || !IsFinite(request.DockRotation) ||
-                !MatchesCanonicalMissionDock(request, origin))
-            {
-                receipt = new OperationReceiptMsg
-                {
-                    ClientRequestGuid = request.RequestId, Status = (byte)OperationReceiptStatus.Rejected,
-                    DomainRevision = Database.DomainRevision,
-                    ResultPayload = System.Text.Encoding.UTF8.GetBytes("This native cargo route is not available."),
-                };
-            }
-            else receipt = Economy.AcceptCanonicalMission(session.PlayerId, request, now, out ids);
+            bool available = !HasCanonicalCargoCredit && EconomyEngine.ValidCanonicalOffer(offer) &&
+                PreparedMissionPorts.TryResolve(Ports, offer.OriginPort, session.SurveyedVanillaMissionScene, out var origin) &&
+                PreparedMissionPorts.TryResolve(Ports, offer.DestinationPort, session.SurveyedVanillaMissionScene, out _) &&
+                ItemCatalogService.Default.TryGetItem(offer.GoodPrefabIndex, out _) &&
+                IsReasonablePos(request.DockPosition) && IsFinite(request.DockRotation) &&
+                MatchesCanonicalMissionDock(request, origin);
+            var receipt = Economy.AcceptCanonicalMission(session.PlayerId, request, now, out var ids, available);
 
             // Project the server journal before the authoritative items. No Unity coroutine publishes any
             // part of the list and bubble authority does not participate in the transaction.

@@ -17,11 +17,13 @@ namespace SailwindCoop.WorldServer
             unchecked((int)(left - right)) < 0;
 
         internal OperationReceiptMsg AcceptCanonicalMission(Guid playerId, CanonicalMissionAcceptRequest request,
-            long now, out uint[] newIds)
+            long now, out uint[] newIds, bool routeAvailable = true)
         {
             newIds = Array.Empty<uint>();
             lock (_txLock)
             {
+                if (request.WorldEpoch != _db.WorldEpoch)
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Your world changed. Reopen the mission board.");
                 if (TryGetCachedReceipt(playerId, request.RequestId, now, out var cached))
                 {
                     if (CanonicalMissionAcceptRequest.TryReadAccepted(cached.ResultPayload,
@@ -30,8 +32,12 @@ namespace SailwindCoop.WorldServer
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Mission request is no longer current.");
                 }
 
-                if (WalTx.IsReadOnly || request.WorldEpoch != _db.WorldEpoch ||
-                    !_db.Players.TryGetValue(playerId, out var actor) || actor.CrewId != request.CrewId ||
+                // Retry a committed operation independently of the current route's availability.
+                // For a new operation, re-check the live policy before allocating any item.
+                if (!routeAvailable)
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "This native cargo route is not available.");
+
+                if (WalTx.IsReadOnly || !_db.Players.TryGetValue(playerId, out var actor) || actor.CrewId != request.CrewId ||
                     !_db.Crews.TryGetValue(actor.CrewId, out var crew))
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Your crew or world changed. Reopen the mission board.");
                 if (EarlierJournalRevision(_db.DomainRevision, request.JournalRevision) ||
