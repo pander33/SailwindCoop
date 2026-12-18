@@ -374,6 +374,9 @@ namespace SailwindCoop.WorldServer
                                     OnReleasedCargoWitness(session, reqBubble, witness);
                                 return;
                             }
+                            // An exact replay belongs to the original observer check even after
+                            // the proof is retired or a new leader has taken over.
+                            if (witness.PrepareOnly && HasReleasedMissionObserverReceipt(session, witness.RequestId)) return;
                             // The physical simulator is only an observer of a member's
                             // Drop. Check that recorded actor before the ordinary
                             // sender/owner gate (the crate may be privately owned).

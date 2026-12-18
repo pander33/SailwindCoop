@@ -13,7 +13,8 @@ namespace SailwindCoop.WorldServer
         {
             public DeliveryRoute Route;
             public Guid Player;
-            public uint Leader, Request, Revision, EarlyLeaderRequest;
+            public uint Leader, Request, Revision;
+            public ReleasedMissionObserverReceipt EarlyObserver;
             public bool AwaitingTransition, Witnessed;
         }
 
@@ -78,8 +79,10 @@ namespace SailwindCoop.WorldServer
             _missionReleases.Remove(id);
             if (!release.AwaitingTransition) return; // a later pose wait owns its own receipt
             release.AwaitingTransition = false;
-            if (TryResolveMissionDeliveryRoute(release.Route, out var source, out var observer, out _, out _, out _))
-                SendObservedMissionResult(source, 0, observer, release.EarlyLeaderRequest, false, reason);
+            var observer = release.EarlyObserver;
+            release.EarlyObserver = null;
+            bool routed = TryResolveMissionDeliveryRoute(release.Route, out var source, out _, out _, out _, out _);
+            SendObservedMissionResult(routed ? source : null, 0, observer, false, reason);
         }
 
         private static bool LooseMissionCargo(ItemRecord item) =>
@@ -147,67 +150,104 @@ namespace SailwindCoop.WorldServer
             var route = release.Route;
             if (explicitWitness && (witness.PrepareOnly || witness.RequestId != release.Request) ||
                 !explicitWitness && (route.ForeignCrew || !witness.PrepareOnly)) return false;
-            uint leaderRequest = explicitWitness ? 0u : witness.RequestId;
-            if (!TryResolveMissionDeliveryRoute(route, out var source, out var current, out var actor, out var crew, out var area) ||
-                current != leader || area != bubble || actor.PlayerId != release.Player ||
-                (explicitWitness && source.NetId != witness.ReleaseActor) ||
-                !Database.Items.TryGetValue(id, out var item) || item.LifecycleRevision != route.Lifecycle ||
-                !route.BoundJournal.HasValue || item.MissionIndex != route.BoundJournal.Value.MissionIndex ||
-                item.AccessMode == ItemAccessMode.Public ||
-                !Economy.CanDeliverCargo(actor, item, witness.PrefabIndex, witness.PortIndex)) return true;
+            ReleasedMissionObserverReceipt observer = null;
+            if (!explicitWitness && witness.RequestId != 0 &&
+                !TryBeginReleasedMissionObserverReceipt(leader, witness.RequestId, out observer)) return true;
 
-            if (release.Witnessed) return true;
-            if (release.AwaitingTransition)
+            if (release.Witnessed || release.AwaitingTransition)
             {
-                if (leaderRequest != 0 && leaderRequest != release.EarlyLeaderRequest)
-                    SendMissionDeliveryResult(leader, leaderRequest, false, "An earlier delivery request is already being checked.");
-                return true; // only the first observation owns the scheduled retry
+                SendReleasedMissionObserverResult(observer, false, "An earlier delivery request already covers this drop.");
+                return true; // one check per Drop; a distinct UI request still gets a terminal result
             }
-            if (release.Revision == 0)
+            if (!TryResolveMissionDeliveryRoute(route, out var source, out var current, out var actor, out var crew, out var area) ||
+                current != leader || area != bubble ||
+                !MatchesReleasedCargoWitness(release, source, actor, witness, explicitWitness, out var item))
+            {
+                SendReleasedMissionObserverResult(observer, false, ReleaseNotConfirmed);
+                return true;
+            }
+
+            if (release.Revision != 0)
+                FinishReleasedCargoWitness(release, source, actor, crew, bubble, item, witness, explicitWitness, observer, false);
+            else if (Scheduler == null)
+                SendObservedMissionResult(source, 0, observer, false, ReleaseNotConfirmed);
+            else
             {
                 // A reliable PortDude observation may even beat the first
                 // accepted hand->loose transition. Retain one bounded retry for
                 // this exact Drop. Do not mutate/consume an item inside ItemState dispatch.
-                const string unconfirmed = "Release not confirmed. Move the cargo out and try again.";
-                if (Scheduler == null)
-                {
-                    SendObservedMissionResult(source, 0, leader, leaderRequest, false, unconfirmed);
-                    return true;
-                }
-                release.EarlyLeaderRequest = leaderRequest;
+                release.EarlyObserver = observer;
                 release.AwaitingTransition = true;
-                Scheduler.RunAfter(650L, () =>
-                {
-                    if (!release.AwaitingTransition) return; // already retired, including a superseding Drop
-                    release.AwaitingTransition = false;
-                    if (!TryResolveMissionDeliveryRoute(route, out var original, out var simulator, out _, out _, out var currentArea)) return;
-                    if (_missionReleases.TryGetValue(id, out var live) && live == release &&
-                        release.Revision != 0 && route.Expires > CurrentLogicMs())
-                        OnReleasedCargoWitness(simulator, currentArea, witness, explicitWitness);
-                    // Even an accepted pose need not match this witness's revision, life or journal.
-                    if (!release.Witnessed)
-                        SendObservedMissionResult(original, 0, simulator, leaderRequest, false, unconfirmed);
-                });
-                return true;
+                Scheduler.RunAfter(650L, () => CheckEarlyReleasedCargoWitness(release, witness, explicitWitness));
             }
-            if (explicitWitness && release.Revision != witness.ReleaseRevision ||
-                !LooseMissionCargo(item) || item.ItemRevision != release.Revision) return true;
+            return true;
+        }
+
+        private const string ReleaseNotConfirmed = "Release not confirmed. Move the cargo out and try again.";
+        private const string ReleaseInterrupted = "Delivery interrupted. Move the cargo out and try again.";
+
+        private bool MatchesReleasedCargoWitness(MissionRelease release, WorldClientSession source, PlayerRecord actor,
+            MissionDeliverMsg witness, bool explicitWitness, out ItemRecord item)
+        {
+            item = null;
+            var route = release.Route;
+            return actor.PlayerId == release.Player && (!explicitWitness || source.NetId == witness.ReleaseActor) &&
+                Database.Items.TryGetValue((uint)witness.InstanceId, out item) && item.LifecycleRevision == route.Lifecycle &&
+                route.BoundJournal.HasValue && item.MissionIndex == route.BoundJournal.Value.MissionIndex &&
+                item.AccessMode != ItemAccessMode.Public &&
+                Economy.CanDeliverCargo(actor, item, witness.PrefabIndex, witness.PortIndex);
+        }
+
+        private void CheckEarlyReleasedCargoWitness(MissionRelease release, MissionDeliverMsg witness, bool explicitWitness)
+        {
+            if (!release.AwaitingTransition) return; // already retired, including a superseding Drop
+            release.AwaitingTransition = false;
+            var observer = release.EarlyObserver;
+            release.EarlyObserver = null;
+            var route = release.Route;
+            if (!TryResolveMissionDeliveryRoute(route, out var source, out var leader, out var actor, out var crew, out var bubble) ||
+                leader.NetId != release.Leader)
+            {
+                // No live settlement route. Only the original UI subscription can receive a negative result.
+                SendReleasedMissionObserverResult(observer, false, ReleaseInterrupted);
+                return;
+            }
+            if (!_missionReleases.TryGetValue((uint)witness.InstanceId, out var live) || live != release ||
+                release.Revision == 0 || route.Expires <= CurrentLogicMs() ||
+                !MatchesReleasedCargoWitness(release, source, actor, witness, explicitWitness, out var item))
+            {
+                SendObservedMissionResult(source, 0, observer, false, ReleaseNotConfirmed);
+                return;
+            }
+            FinishReleasedCargoWitness(release, source, actor, crew, bubble, item, witness, explicitWitness, observer, true);
+        }
+
+        private void FinishReleasedCargoWitness(MissionRelease release, WorldClientSession source, PlayerRecord actor,
+            CrewRecord crew, ActiveBubble bubble, ItemRecord item, MissionDeliverMsg witness, bool explicitWitness,
+            ReleasedMissionObserverReceipt observer, bool deferred)
+        {
+            if (release.Witnessed || (explicitWitness && release.Revision != witness.ReleaseRevision) ||
+                !LooseMissionCargo(item) || item.ItemRevision != release.Revision)
+            {
+                SendObservedMissionResult(deferred ? source : null, 0, observer, false, ReleaseNotConfirmed);
+                return;
+            }
 
             // Keep the proof through the position wait, so a pickup, new Drop,
             // crew change or topology change cannot consume this old observation.
             release.Witnessed = true;
+            var route = release.Route;
             if (!TryMatchDeliveryMission(crew, route, out _))
             {
-                SendObservedMissionResult(source, 0, leader, leaderRequest, false,
+                SendObservedMissionResult(source, 0, observer, false,
                     "Cargo mission changed. Move the cargo out and try again.");
-                return true;
+                return;
             }
             // The common preparation gate must see the actual submitter and their
             // mod/port policy, not the physical simulator twice. The ReleaseActor
             // sequence is never a request in the delivery/receipt namespace.
             ForwardMissionDelivery(source, actor, bubble, new MissionDeliverMsg { InstanceId = witness.InstanceId,
-                PrefabIndex = witness.PrefabIndex, PortIndex = witness.PortIndex }, route.ForRelease(release, leaderRequest));
-            return true;
+                PrefabIndex = witness.PrefabIndex, PortIndex = witness.PortIndex }, route.ForRelease(release, observer));
         }
 
         private bool IsCurrentMissionRelease(DeliveryRoute route, ItemRecord item) =>

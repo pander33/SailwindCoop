@@ -21,16 +21,17 @@ namespace SailwindCoop.WorldServer
             public MissionEntry? BoundJournal;
             public bool ForeignCrew;
             public bool PrepareOnly, CheckGoldRock, SurveyedAtRequest, AwaitingServerPose, SurveyedVanillaPorts;
-            public uint Lifecycle, LeaderRequest;
+            public uint Lifecycle;
             public MissionRelease Release;
+            public ReleasedMissionObserverReceipt ObserverReceipt;
 
             // The physical Drop has its own lifetime. Its observation may own a
             // shorter deferred reply, but cannot extend, replace or erase the Drop.
-            public DeliveryRoute ForRelease(MissionRelease proof, uint observerRequest)
+            public DeliveryRoute ForRelease(MissionRelease proof, ReleasedMissionObserverReceipt observer)
             {
                 var route = (DeliveryRoute)MemberwiseClone();
                 route.Release = proof;
-                route.LeaderRequest = observerRequest;
+                route.ObserverReceipt = observer;
                 return route;
             }
         }
@@ -50,7 +51,7 @@ namespace SailwindCoop.WorldServer
 
             bool witnessedRelease = released != null;
             void Reply(uint requestId, bool delivered, string message) =>
-                SendObservedMissionResult(source, requestId, leader, released?.LeaderRequest ?? 0, delivered, message);
+                SendObservedMissionResult(source, requestId, released?.ObserverReceipt, delivered, message);
 
             // For a policy-aware sender the existing PrepareOnly bit is also a
             // no-downgrade intent. The server still decides whether it fits.
@@ -143,7 +144,7 @@ namespace SailwindCoop.WorldServer
             foreach (var pair in _deliveries)
             {
                 var old = pair.Value;
-                bool stillRoutable = TryResolveMissionDeliveryRoute(old, out var oldSource, out var oldLeader, out _, out var oldCrew, out _) &&
+                bool stillRoutable = TryResolveMissionDeliveryRoute(old, out var oldSource, out _, out _, out var oldCrew, out _) &&
                     (!old.BoundJournal.HasValue || TryMatchDeliveryMission(oldCrew, old, out _));
                 if (stillRoutable && old.Release != null &&
                     (!Database.Items.TryGetValue((uint)old.Item, out var priorItem) || !IsCurrentMissionRelease(old, priorItem)))
@@ -151,9 +152,11 @@ namespace SailwindCoop.WorldServer
                     // A newer accepted Drop may hit PortDude before the old grace period expires.
                     // Give its old request a terminal result, but never block the fresh observation.
                     stillRoutable = false;
-                    SendObservedMissionResult(oldSource, old.ClientRequest, oldLeader, old.LeaderRequest, false,
+                    SendObservedMissionResult(oldSource, old.ClientRequest, old.ObserverReceipt, false,
                         "Cargo changed before delivery. The earlier drop was not handed in.");
                 }
+                else if (!stillRoutable)
+                    SendReleasedMissionObserverResult(old.ObserverReceipt, false, ReleaseInterrupted);
                 if (!stillRoutable || old.Expires <= now)
                 {
                     // A still-current scheduled position check owns its final timeout notice.
@@ -254,8 +257,7 @@ namespace SailwindCoop.WorldServer
         {
             MissionEntry settled = default;
             bool delivered = positionConfirmed && TryCommitPreparedDelivery(source, actor, crew, bubble, route, out settled);
-            _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var observer);
-            SendObservedMissionResult(source, route.ClientRequest, observer, route.LeaderRequest, delivered,
+            SendObservedMissionResult(source, route.ClientRequest, route.ObserverReceipt, delivered,
                 delivered ? PreparedMissionSuccess(settled) : "Delivery not confirmed. Move the cargo out and try again.");
         }
 
@@ -285,7 +287,10 @@ namespace SailwindCoop.WorldServer
             if (!_deliveries.TryGetValue(token, out var route) || !route.AwaitingServerPose) return;
             _deliveries.Remove(token);
             if (!TryResolveMissionDeliveryRoute(route, out var source, out _, out var actor, out var crew, out var bubble))
+            {
+                SendReleasedMissionObserverResult(route.ObserverReceipt, false, ReleaseInterrupted);
                 return;
+            }
             bool positionConfirmed = CurrentLogicMs() < route.Expires && MeetsPreparedMissionPosition(route);
             FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed);
         }
@@ -334,14 +339,13 @@ namespace SailwindCoop.WorldServer
                 (delivered == journal.GoodCount ? " Mission complete." : "");
         }
 
-        private void SendObservedMissionResult(WorldClientSession source, uint requestId, WorldClientSession observer,
-            uint leaderRequest, bool delivered, string text)
+        private void SendObservedMissionResult(WorldClientSession source, uint requestId,
+            ReleasedMissionObserverReceipt observer, bool delivered, string text)
         {
-            SendMissionDeliveryResult(source, requestId, delivered, text);
+            if (source != null) SendMissionDeliveryResult(source, requestId, delivered, text);
             // The simulator may have armed its own PortDude UI. Acknowledge it
             // separately without making it the WAL/reward submitter.
-            if (leaderRequest != 0 && observer != null && observer != source)
-                SendMissionDeliveryResult(observer, leaderRequest, delivered, text);
+            SendReleasedMissionObserverResult(observer, delivered, text);
         }
 
         private void SendMissionDeliveryResult(WorldClientSession session, uint requestId, bool delivered, string text)
@@ -508,7 +512,10 @@ namespace SailwindCoop.WorldServer
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             if (!CreditAndNotifyMissionReward(session, actor, crew, reward, now, delivery)) return false;
             settled = prior;
-            _missionReleases.Remove(cargo.ItemId);
+            // An observed release is already one-shot. Keep its witnessed marker
+            // for the original short lifetime to answer a late distinct PortDude entry.
+            // A tombstoned item can never satisfy the current-release settlement check.
+            if (route.Release == null) _missionReleases.Remove(cargo.ItemId);
             _liveMissionCargoItemIds.Remove(cargo.ItemId);
             PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = route.Item });
             BroadcastPreparedMissionCommit(crew, delivery.Journal, now, (byte)end.Region, amount, origin, rep, complete);

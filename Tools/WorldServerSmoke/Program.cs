@@ -119,6 +119,8 @@ internal static partial class Program
         Test("Mission port policy permits ordinary fallback but not stale prepared settlement", () => TestMissionPortPolicyRouting(tempRoot));
         Test("Dedicated mission retry drops stale leader and requester routes", () => TestStaleMissionRouteRetry(tempRoot));
         Test("Dedicated released cargo requires a current holder drop and leader trigger", () => TestReleasedMissionDelivery(tempRoot));
+        Test("Released mission receipts survive topology, releaser exit and reused connections",
+            () => TestReleasedMissionObserverRouteChanges(tempRoot));
         Test("Prepared mission logs only the treasury submitter and retains legitimate zero payouts", () =>
         {
             TestPreparedMissionLog(tempRoot, shared: true, zero: false);

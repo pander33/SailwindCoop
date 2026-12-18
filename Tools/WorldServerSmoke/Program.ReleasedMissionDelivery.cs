@@ -300,23 +300,45 @@ internal static partial class Program
         tx.Sent.Clear();
         var ownJournal = new MissionDeliverMsg { InstanceId = 26008, PrefabIndex = prefab, PortIndex = 0,
             PrepareOnly = true, RequestId = 0x80000083u };
+        uint firstObserverRequest = ownJournal.RequestId;
+        int ObserverReplies(uint request, bool delivered) => tx.Sent.Count(p => p.SessionId == active &&
+            p.Msg is MissionDeliverResultMsg m && m.RequestId == request && m.Delivered == delivered);
         SendModWireMsg(host, active, ownJournal);
         SendModWireMsg(host, active, ownJournal);
         Assert(host.Database.Items[26008].Placement == ItemPlacementKind.WorldShore &&
             !tx.Sent.Any(p => p.Msg is MissionDeliverResultMsg), "a same crew release reserves its actor while waiting for the pose");
+        uint secondObserverRequest = ++ownJournal.RequestId;
+        SendModWireMsg(host, active, ownJournal);
+        SendModWireMsg(host, active, ownJournal);
+        Assert(ObserverReplies(secondObserverRequest, false) == 1 && ObserverReplies(firstObserverRequest, false) == 0,
+            "a distinct PortDude entry gets one refusal and does not complete the first request");
         LatePose(26008, 46);
         before = host.Database.LastOperationId;
         host.Tick(sim += 800L);
         WalJournal.ScanReadOnly(Path.Combine(root, cfg.WorldId), before, out var paid);
         Assert(paid.Count(r => r.PlayerId == actor.PlayerId && r.OpKind == (ushort)WalOpKind.CrewMutation) == 1 &&
             tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == 0) == 1 &&
-            tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == ownJournal.RequestId) == 1,
-            "deferred result fences the leader receipt separately from the durable submitter");
+            ObserverReplies(firstObserverRequest, true) == 1 && ObserverReplies(secondObserverRequest, true) == 0,
+            "deferred result fences the original leader receipt separately from the durable submitter");
         Assert(host.Database.Items[26008].Placement == ItemPlacementKind.Tombstone && crew.SavedMissions.Count == 0 &&
             actor.Currencies[0] == cash + 41 && leaderPlayer.Currencies[0] == leaderCash + 40 &&
             tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionRewardMsg m && m.IsPreparedActorLog) == 1 &&
             !tx.Sent.Any(p => p.SessionId == active && p.Msg is MissionRewardMsg m && m.IsPreparedActorLog),
             "same crew shakeout: the remainder and actor history belong to the crew member who actually released the crate");
+
+        // A reliable repeat must not fall through to ordinary mission handling
+        // after the successful hand-in has retired the physical cargo.
+        ownJournal.RequestId = firstObserverRequest;
+        SendModWireMsg(host, active, ownJournal);
+        ownJournal.RequestId = secondObserverRequest;
+        SendModWireMsg(host, active, ownJournal);
+        uint lateObserverRequest = ++ownJournal.RequestId;
+        SendModWireMsg(host, active, ownJournal);
+        SendModWireMsg(host, active, ownJournal);
+        Assert(ObserverReplies(firstObserverRequest, true) == 1 && ObserverReplies(firstObserverRequest, false) == 0 &&
+            ObserverReplies(secondObserverRequest, false) == 1 && ObserverReplies(lateObserverRequest, false) == 1 &&
+            ObserverReplies(lateObserverRequest, true) == 0 && host.Database.LastOperationId == before + 1,
+            "a consumed release sends no second result for known IDs and no second reward for a new ID");
 
         Bind(odd, 26012);
         Release(62, offset: 22, cargoId: 26012);
@@ -375,6 +397,11 @@ internal static partial class Program
         DropEarly(70, 26014); // same authenticated request is not a replacement
         SendModWireMsg(host, active, ownJournal);
         Assert(!tx.Sent.Any(p => p.Msg is MissionDeliverResultMsg), "duplicates keep the original early witness");
+        uint earlyDuplicate = ++ownJournal.RequestId;
+        SendModWireMsg(host, active, ownJournal);
+        SendModWireMsg(host, active, ownJournal);
+        Assert(ObserverReplies(earlyDuplicate, false) == 1 && ObserverReplies(earlyUi, false) == 0,
+            "a second UI request while waiting for the hand ACK does not replace the first or generate duplicate results");
         Pose(false, 70, cargoId: 26014);
         Pose(true, 71, cargoId: 26014);
         DropEarly(72, 26014);
@@ -485,5 +512,130 @@ internal static partial class Program
         Assert(!ReferenceEquals(capableNotice, oldNotice) && capableNotice.FreightIds[odd.MissionIndex] != Guid.Empty &&
             oldNotice.FreightIds == null && capableNotice.Revision == oldNotice.Revision && oldNotice.RewardAmount == 80,
             "buffered sends independently retain the recipient's negotiated projection and the same journal revision");
+    }
+
+    private static void TestReleasedMissionObserverRouteChanges(string root)
+    {
+        foreach (bool early in new[] { true, false })
+        for (int scenario = 0; scenario < 3; scenario++)
+        {
+            const uint observerSid = 80, actorSid = 81, companionSid = 82;
+            const int itemId = 599, prefab = 55;
+            var cfg = new ServerConfig
+            {
+                WorldId = "release-observer-" + (early ? "early" : "pose") + "-" + scenario,
+                Port = 0, UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSoloTeams,
+                ShareMods = false, PinFirstClientMods = false,
+            };
+            var tx = new ModApiSmokeTransport();
+            using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg);
+            Vector3 center = WorldServerHost.GoldRockHandInCenter;
+            host.Database.AddStarterVessel(10, center);
+            const HelloExtClientFeatures flags = HelloExtClientFeatures.MissionPortPolicy |
+                HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
+                HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo |
+                HelloExtClientFeatures.ReleasedMissionDelivery;
+            var observer = IdentityCrypto.GenerateIdentity();
+            var releaser = IdentityCrypto.GenerateIdentity();
+            var companion = IdentityCrypto.GenerateIdentity();
+            uint Join(uint sid, ClientIdentity identity, string name)
+            {
+                var player = host.Database.GetOrCreatePlayer(identity.PlayerId, name, "");
+                player.SupportKind = SupportAnchorKind.Shore;
+                player.SupportPos = center;
+                uint netId = AuthenticateModClient(host, tx, sid, identity, name, null,
+                    out bool rejected, gameVersion: "1.0.3", coreFeatures: flags);
+                Assert(!rejected && netId != 0, "observer route fixture joins");
+                SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                    Pos = center, Rot = Quaternion.identity });
+                return netId;
+            }
+
+            uint observerNet = Join(observerSid, observer, "Observer");
+            uint actorNet = Join(actorSid, releaser, "Releaser");
+            Join(companionSid, companion, "Companion");
+            long sim = host.ClockMs + 2000L;
+            host.Tick(sim);
+            var group = host.Clusterer.CurrentBubbles.Values.Single();
+            Assert(group.LeaderNetId == observerNet && group.MemberNetIds.Count == 3, "observer route fixture has three nearby sailors");
+            uint initialEpoch = group.BubbleEpoch;
+            uint initialSubscription = host.SessionsByIdInternal[observerSid].SubscriptionId;
+
+            var actor = host.Database.Players[releaser.PlayerId];
+            var simulator = host.Database.Players[observer.PlayerId];
+            long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Assert(host.Economy.CreateOrRenameCrew(actor.PlayerId, "Observer receipts", false, wall, out string err), err);
+            Assert(host.Economy.JoinCrew(simulator.PlayerId, actor.CrewId, wall, out err), err);
+            var crew = host.Database.Crews[actor.CrewId];
+            var mission = new MissionEntry { MissionIndex = 1, OriginPort = 9, DestinationPort = 0,
+                GoodPrefabIndex = prefab, GoodCount = 1, TotalPrice = 80, Distance = 2f, DueDay = host.Database.GameDay };
+            Guid freight = Guid.NewGuid();
+            Assert(host.Economy.AcceptFreight(actor, crew, mission, freight, host.ClockMs), "fixture accepts freight");
+            Assert(host.Economy.RegisterFreight(actor, new ItemRecord { ItemId = itemId, PrefabIndex = prefab,
+                MissionIndex = mission.MissionIndex, AccessMode = ItemAccessMode.Crew, OwnerCrewId = crew.CrewId,
+                LocalPos = center, Placement = ItemPlacementKind.WorldShore }, freight, host.ClockMs, out _),
+                "fixture registers an attributed crate");
+
+            void Pose(bool held, float offset, long tick)
+            {
+                SendModWireMsg(host, observerSid, new ItemStateMsg
+                {
+                    InstanceId = itemId, PrefabIndex = prefab, Frame = CoordFrame.World, Sold = true,
+                    Pos = center + new Vector3(offset, 0, 0), Rot = Quaternion.identity,
+                    Tick = tick, Revision = held ? 2u : 3u, HolderNetId = held ? actorNet : 0u,
+                    Requester = actorNet, RequestId = held ? 10u : 11u,
+                });
+            }
+
+            Pose(true, 0, 100);
+            SendModWireMsg(host, actorSid, new ItemRequestMsg { Action = ItemAction.Drop, RequestId = 11,
+                InstanceId = itemId, PrefabIndex = prefab, Frame = CoordFrame.World, Pos = center,
+                Rot = Quaternion.identity, Sold = true });
+            if (!early) Pose(false, 22, 200);
+            var witness = new MissionDeliverMsg { InstanceId = itemId, PrefabIndex = prefab, PortIndex = 0,
+                PrepareOnly = true, RequestId = 0x8000008au };
+            tx.Sent.Clear();
+            SendModWireMsg(host, observerSid, witness);
+            Assert(!tx.Sent.Any(p => p.Msg is MissionDeliverResultMsg), early
+                ? "the observer waits for the hand ACK" : "the observer waits for the port pose");
+            if (early) Pose(false, 0, 200);
+
+            if (scenario == 0)
+                host.OnPeerDisconnected(actorSid, "releaser left before validation ended");
+            else if (scenario == 1)
+            {
+                // Both parties remain, but the original topology is gone.
+                host.OnPeerDisconnected(companionSid, "crew companion left");
+                if (!early) Pose(false, 0, 300);
+                Assert(host.Clusterer.CurrentBubbles.Values.Single().BubbleEpoch != initialEpoch &&
+                    host.SessionsByIdInternal[observerSid].Routing.IsBubbleLeader &&
+                    (host.Database.Items[itemId].LocalPos - center).sqrMagnitude < 0.1f,
+                    "both players and a valid loose pose persist through the unrelated member departure");
+            }
+            else
+            {
+                // Transport session IDs can be reused after a normal reconnect.
+                host.OnPeerDisconnected(observerSid, "observer reconnected");
+                Join(observerSid, observer, "Observer");
+                Assert(host.SessionsByIdInternal[observerSid].SubscriptionId != initialSubscription,
+                    "a rejoined observer has a new subscription");
+            }
+
+            ulong before = host.Database.LastOperationId;
+            int actorCash = actor.Currencies[0], observerCash = simulator.Currencies[0];
+            host.Tick(sim += 800L);
+            if (scenario != 2) SendModWireMsg(host, observerSid, witness);
+            host.Tick(sim += 800L);
+            var results = tx.Sent.Where(p => p.Msg is MissionDeliverResultMsg).ToList();
+            Assert(results.Count == (scenario == 2 ? 0 : 1) &&
+                results.All(p => p.SessionId == observerSid && p.Msg is MissionDeliverResultMsg m &&
+                    m.RequestId == witness.RequestId && !m.Delivered && m.Text.Contains("interrupted")),
+                "route loss closes only the original live observer's request, never a new subscription");
+            Assert(host.Database.LastOperationId == before && crew.SavedMissions.Single().Equals(mission) &&
+                host.Database.Items[itemId].Placement == ItemPlacementKind.WorldShore &&
+                actor.Currencies[0] == actorCash && simulator.Currencies[0] == observerCash &&
+                !tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg m && m.InnerMsgType == MsgType.MissionDeliver),
+                "route-loss receipt does not authorize removal, reward, or a vanilla delivery fallback");
+        }
     }
 }
