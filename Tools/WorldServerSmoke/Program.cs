@@ -6991,7 +6991,8 @@ internal static partial class Program
                 cA1.Send(new CrewMissionRequestMsg
                 {
                     SourceCrewId = crewAId,
-                    Op = CrewMissionOp.AcceptOrUpdateSlot,
+                    // Legacy native leaders mirror the accepted journal with SyncSnapshot.
+                    Op = CrewMissionOp.SyncSnapshot,
                     Slot = 0,
                     Missions = new[]
                     {
@@ -7051,7 +7052,7 @@ internal static partial class Program
                 cA1.Send(new CrewMissionRequestMsg
                 {
                     SourceCrewId = crewAId,
-                    Op = CrewMissionOp.AcceptOrUpdateSlot,
+                    Op = CrewMissionOp.SyncSnapshot,
                     Slot = 1,
                     Missions = new[]
                     {
@@ -7397,7 +7398,7 @@ internal static partial class Program
                     c1.Send(new CrewMissionRequestMsg
                     {
                         SourceCrewId = host.Database.Players[pid1].CrewId,
-                        Op = CrewMissionOp.AcceptOrUpdateSlot,
+                        Op = CrewMissionOp.SyncSnapshot,
                         Slot = 0,
                         Missions = new[] { new MissionEntry { MissionIndex = 0, OriginPort = 1, DestinationPort = 2, GoodPrefabIndex = 77, GoodCount = 2, TotalPrice = 320 } },
                     });
