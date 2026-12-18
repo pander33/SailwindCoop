@@ -800,6 +800,7 @@ namespace SailwindCoop.WorldServer
             // A port override may have changed while this client loaded.
             SendMissionPortPolicyAtJoin(session);
             SendCrewMissionsToSession(session, projectReputation: true);
+            SendPreparedMissionHistory(session);
             ReplayBubbleWorldState(session, logicNowMs);
             if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble))
                 ReplayPublicHands(session, bubble);

@@ -474,6 +474,7 @@ namespace SailwindCoop.WorldServer
             {
                 Item = cargo.ItemId, Lifecycle = route.Lifecycle, Crew = crew.CrewId, Before = prior,
                 Journal = merged.ToArray(), Origin = origin, Destination = end.Region, Reputation = rep,
+                HistoryDay = Database.GameDay, HistoryDestination = end.Name,
             };
             var reward = new MissionRewardMsg
             {

@@ -94,7 +94,7 @@ internal static partial class Program
     }
 
     private static void ScopedHello(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
-        uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope)
+        uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null)
     {
         host.OnPeerConnected(sid, "127.0.0.1:" + (8000 + sid));
         ScopedSend(host, sid, new HelloExtMsg
@@ -110,7 +110,7 @@ internal static partial class Program
             ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = cfg.WorldId,
             PlayerName = "Scoped test skipper", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
             CoreFeatures = features,
-            GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : "",
+            GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
             NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
             NativeRescueSceneDigest = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameSceneDigest : "",
             AuthSignature = IdentityCrypto.Sign(identity.PrivateKey,

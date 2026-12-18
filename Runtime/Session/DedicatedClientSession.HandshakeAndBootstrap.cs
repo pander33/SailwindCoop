@@ -520,6 +520,9 @@ namespace SailwindCoop.Runtime
                         nativeMissionScene && !WorldContentCompat.HasBetterPorts)
                     {
                         coreFeatures |= HelloExtClientFeatures.CrewPreparedMissionDelivery;
+                        // The embedded owner retains a local native save; its
+                        // pre-existing history does not have a dedicated cursor.
+                        if (!IsLocalEmbeddedOwner) coreFeatures |= HelloExtClientFeatures.PreparedMissionHistory;
                         if ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0)
                             coreFeatures |= HelloExtClientFeatures.ReleasedMissionDelivery;
                     }
@@ -616,6 +619,8 @@ namespace SailwindCoop.Runtime
                 (ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0;
+            _supportsPreparedMissionHistory = SupportsCrewPreparedMissionDelivery && ack.PreparedMissionHistory &&
+                !IsLocalEmbeddedOwner;
             NoMissionDeadline = (ack.ServerFlags & (uint)HelloExtServerFlags.NoMissionDeadline) != 0;
             SupportsPreparedMissionReputationFence = verifiedMissionScene &&
                 (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;

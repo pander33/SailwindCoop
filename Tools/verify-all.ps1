@@ -82,6 +82,10 @@ try {
         dotnet run --project Tools\RuntimeSmoke\RuntimeSmoke.csproj -c Release --nologo
     }
 
+    Invoke-Step 'PreparedMissionProjectionSmoke' {
+        dotnet run --project Tools/PreparedMissionProjectionSmoke/PreparedMissionProjectionSmoke.csproj -c Release --nologo
+    }
+
     Invoke-Step 'WorldServerSmoke' {
         dotnet run --project Tools\WorldServerSmoke\WorldServerSmoke.csproj -c Release --nologo
     }

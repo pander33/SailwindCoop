@@ -408,6 +408,7 @@ namespace SailwindCoop.Runtime
             _preparedMissionPortMask = null;
             NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = SupportsCanonicalMissionAcceptV1 = false;
             _appliedMissionReputationGeneration = 0;
+            ResetPreparedMissionBook();
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
@@ -508,6 +509,7 @@ namespace SailwindCoop.Runtime
             TickNativeRescue();
             TickHandTransfer();
             if (!IsActive) return;
+            TickPreparedMissionBook();
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
             if (dt > 0f)
@@ -742,6 +744,7 @@ namespace SailwindCoop.Runtime
                 _preparedMissionPortMask = null;
                 NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = SupportsCanonicalMissionAcceptV1 = false;
                 _appliedMissionReputationGeneration = 0;
+                ResetPreparedMissionBook();
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
@@ -968,6 +971,12 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                if (msg is WorldAdminEnvelopeMsg history && history.SubType == (ushort)WorldAdminSubType.PreparedMissionHistory)
+                {
+                    if (channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                        ReceivePreparedMissionBook(history.Payload);
+                    return;
+                }
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
                 if (!HandleHandTransferPacket(msg, peer, channelNumber, deliveryMethod) &&

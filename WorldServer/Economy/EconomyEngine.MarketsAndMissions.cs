@@ -1089,7 +1089,10 @@ namespace SailwindCoop.WorldServer
             CrewMutationSubOp subOp,
             long nowUtcMs,
             Action<BinaryWriter> writeSubFacts,
-            Action applyAction)
+            Action applyAction) => CommitCrewMutationWithId(playerId, subOp, nowUtcMs, writeSubFacts, _ => applyAction());
+
+        private ulong CommitCrewMutationWithId(Guid playerId, CrewMutationSubOp subOp, long nowUtcMs,
+            Action<BinaryWriter> writeSubFacts, Action<ulong> applyAction)
         {
             ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
             byte[] facts = EncodeFacts(bw =>
@@ -1108,7 +1111,7 @@ namespace SailwindCoop.WorldServer
                 Facts = facts,
             }, op =>
             {
-                applyAction();
+                applyAction(op);
                 AdvanceOp(op);
             });
             return nextOpId;
@@ -1185,6 +1188,8 @@ namespace SailwindCoop.WorldServer
             public MissionEntry Before;
             public MissionEntry[] Journal;
             public int Origin, Destination, Reputation;
+            public int HistoryDay;
+            public string HistoryDestination;
 
             public void Write(BinaryWriter w)
             {
@@ -1272,7 +1277,7 @@ namespace SailwindCoop.WorldServer
                 // Store each wallet's recipient and split in one WAL record so replay uses
                 // the membership and wallet mode decided at delivery time.
                 var kind = delivery == null ? CrewMutationSubOp.CreditMissionReward : CrewMutationSubOp.PreparedMissionDelivery;
-                CommitCrewMutation(actorId, kind, nowUtcMs, writer =>
+                CommitCrewMutationWithId(actorId, kind, nowUtcMs, writer =>
                 {
                     delivery?.Write(writer);
                     writer.Write(actorId.ToByteArray());
@@ -1282,9 +1287,14 @@ namespace SailwindCoop.WorldServer
                     writer.Write(perRecipient);
                     writer.Write(recipients.Count);
                     foreach (Guid recipient in recipients) writer.Write(recipient.ToByteArray());
-                }, () =>
+                    if (delivery != null) WritePreparedHistoryFacts(writer, delivery);
+                }, op =>
                 {
-                    if (delivery != null) ApplyPreparedDelivery(delivery);
+                    if (delivery != null)
+                    {
+                        ApplyPreparedDelivery(delivery);
+                        AppendPreparedHistory(op, delivery, actorId, currency, actorShare, perRecipient, recipients);
+                    }
                     ApplyMissionReward(actorId, treasuryId, currency, actorShare, perRecipient, recipients);
                 });
                 return true;

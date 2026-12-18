@@ -114,6 +114,8 @@ internal static partial class Program
             TestPreparedMissionLog(tempRoot, shared: true, zero: false);
             TestPreparedMissionLog(tempRoot, shared: false, zero: true);
         });
+        Test("Prepared mission history is private and survives a crash without replaying payment", () =>
+            TestPrivatePreparedMissionHistory(tempRoot));
         Test("Prepared freight logs split the late fee separately across three personal wallets", () =>
         {
             TestPreparedMissionLog(tempRoot, shared: false, zero: false, threeWayPrice: 3);

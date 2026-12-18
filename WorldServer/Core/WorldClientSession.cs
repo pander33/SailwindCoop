@@ -85,6 +85,7 @@ namespace SailwindCoop.WorldServer
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;
         internal bool SupportsReleasedMissionDelivery;
+        internal bool SupportsPreparedMissionHistory;
         internal bool SurveyedVanillaMissionScene;
         internal bool SupportsMissionPortPolicy;
         internal bool UnderstandsBoundMissionCargo;

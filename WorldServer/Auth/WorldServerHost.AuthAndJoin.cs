@@ -904,6 +904,8 @@ namespace SailwindCoop.WorldServer
             session.SupportsReleasedMissionDelivery = session.SupportsCrewPreparedMissionDelivery &&
                 (hello.CoreFeatures & HelloExtClientFeatures.ReleasedMissionDelivery) != 0;
             if (session.SupportsReleasedMissionDelivery) flags |= (uint)HelloExtServerFlags.ReleasedMissionDelivery;
+            session.SupportsPreparedMissionHistory = session.SupportsCrewPreparedMissionDelivery && !HasCanonicalCargoCredit &&
+                (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionHistory) != 0;
             session.SupportsPreparedMissionReputationFence = knownNativeMissionBuild && session.SupportsMissionPortPolicy &&
                 (hello.CoreFeatures & HelloExtClientFeatures.PreparedMissionReputationFence) != 0;
             if (session.SupportsPreparedMissionReputationFence) flags |= (uint)HelloExtServerFlags.PreparedMissionReputationFence;
@@ -946,6 +948,7 @@ namespace SailwindCoop.WorldServer
                 NativeRescueV2 = session.NativeRescue != null,
                 HandTransfersV1 = session.SupportsHandTransfers,
                 CanonicalMissionAcceptV1 = session.SupportsCanonicalMissionAcceptV1,
+                PreparedMissionHistory = session.SupportsPreparedMissionHistory,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

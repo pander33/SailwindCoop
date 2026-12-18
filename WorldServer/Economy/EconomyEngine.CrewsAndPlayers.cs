@@ -1379,7 +1379,12 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("Invalid CreditMissionReward WAL record.");
                     var recipients = new Guid[count];
                     for (int i = 0; i < count; i++) recipients[i] = new Guid(br.ReadBytes(16));
-                    if (handIn != null) ApplyPreparedDelivery(handIn);
+                    if (handIn != null)
+                    {
+                        ReadPreparedHistoryFacts(br, handIn);
+                        ApplyPreparedDelivery(handIn);
+                        AppendPreparedHistory(opId, handIn, actorId, currency, actorAmount, each, recipients);
+                    }
                     ApplyMissionReward(actorId, treasuryId, currency, actorAmount, each, recipients);
                     break;
                 }
@@ -2252,6 +2257,7 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 _db.Players.Remove(playerId);
+                _db.Sidecars.Remove(PreparedHistoryKey(playerId));
             }
 
             if (_db.Contracts.Count > 0)

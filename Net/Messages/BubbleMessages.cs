@@ -176,6 +176,7 @@ namespace SailwindCoop.Net
         MissionPortPolicy = 1u << 19,
         NativeRescueV2 = 1u << 15,
         CanonicalMissionAcceptV1 = 1u << 23,
+        PreparedMissionHistory = 1u << 27,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -383,7 +384,8 @@ namespace SailwindCoop.Net
         private const ushort NativeRescueCapability = 1;
         private const ushort HandTransfersCapability = 2;
         private const ushort CanonicalMissionAcceptCapability = 3;
-        internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1;
+        private const ushort PreparedMissionHistoryCapability = 7;
+        internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1, PreparedMissionHistory;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -416,13 +418,16 @@ namespace SailwindCoop.Net
                     w.Put(PreparedMissionPortMask.Value);
                 }
             }
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1)
+            bool history = Mode == 1 && PreparedMissionHistory;
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history)
             {
                 w.Put(ServerCapabilitiesTag);
-                w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) + (CanonicalMissionAcceptV1 ? 1 : 0)));
+                w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
+                if (history) w.Put(PreparedMissionHistoryCapability);
             }
         }
 
@@ -454,7 +459,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = false;
+            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
                 r.GetUInt();
@@ -472,6 +477,7 @@ namespace SailwindCoop.Net
                     if (id == NativeRescueCapability) NativeRescueV2 = true;
                     if (id == HandTransfersCapability) HandTransfersV1 = true;
                     if (id == CanonicalMissionAcceptCapability && Mode == 1) CanonicalMissionAcceptV1 = true;
+                    if (id == PreparedMissionHistoryCapability && Mode == 1) PreparedMissionHistory = true;
                 }
             }
         }
@@ -1921,6 +1927,7 @@ namespace SailwindCoop.Net
         VanillaExchangeResult = 163,
         CanonicalMissionAcceptV1 = 164,
         CanonicalMissionAcceptResultV1 = 165,
+        PreparedMissionHistory = 168,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage

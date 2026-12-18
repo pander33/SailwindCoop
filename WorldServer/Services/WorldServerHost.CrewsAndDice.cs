@@ -944,13 +944,19 @@ namespace SailwindCoop.WorldServer
             SendPersonalWalletSnapshot(session);
             if (delivery != null)
             {
-                // Commit succeeded. Project the actor's native mission/day log
-                // even for a shared treasury or a valid zero payout. This is
-                // not a wallet or reputation mutation; those were committed above.
-                _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
-                    new MissionRewardMsg { Region = reward.Region, Amount = actorAmount, RepAmount = reward.RepAmount,
-                        GoodPrefabIndex = reward.GoodPrefabIndex, DestinationName = reward.DestinationName,
-                        ExpectedReward = actorAmount + actorWithholding });
+                // New recipients see an idempotent private history snapshot.
+                // Keep the original one-shot projection for old peers only.
+                if (SendPreparedMissionHistory(session))
+                {
+                    SendNativeMissionMoneyNotice(session, reward.Region, actorAmount);
+                }
+                else
+                {
+                    _transport.SendToPeer(session.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                        new MissionRewardMsg { Region = reward.Region, Amount = actorAmount, RepAmount = reward.RepAmount,
+                            GoodPrefabIndex = reward.GoodPrefabIndex, DestinationName = reward.DestinationName,
+                            ExpectedReward = actorAmount + actorWithholding });
+                }
             }
             if (shared)
             {
@@ -971,7 +977,13 @@ namespace SailwindCoop.WorldServer
             foreach (var teammate in recipients)
             {
                 SendPersonalWalletSnapshot(teammate);
-                _transport.SendToPeer(teammate.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reward);
+                if (delivery != null && teammate.SupportsPreparedMissionHistory)
+                {
+                    if (each > 0) SendPreparedMissionHistory(teammate);
+                    SendNativeMissionMoneyNotice(teammate, reward.Region, each);
+                }
+                else
+                    _transport.SendToPeer(teammate.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, reward);
             }
             return true;
         }
