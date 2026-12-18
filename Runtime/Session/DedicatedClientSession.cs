@@ -177,6 +177,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsPreparedMissionReputationFence { get; private set; }
         internal bool NoMissionDeadline { get; private set; }
         internal bool SupportsBoundMissionCargo { get; private set; }
+        internal bool SupportsCanonicalMissionAcceptV1 { get; private set; }
         private ulong? _preparedMissionPortMask;
         internal bool HasMissionPortPolicy => _preparedMissionPortMask.HasValue;
         internal bool CanPrepareMissionPorts(int origin, int destination) =>
@@ -405,7 +406,7 @@ namespace SailwindCoop.Runtime
             SupportsTradeBookQuotes = false;
             SupportsAuthoritativeCargoTrade = false;
             _preparedMissionPortMask = null;
-            NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
+            NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = SupportsCanonicalMissionAcceptV1 = false;
             _appliedMissionReputationGeneration = 0;
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
@@ -739,7 +740,7 @@ namespace SailwindCoop.Runtime
                 SupportsCrestAtomicFollowerClock = false;
                 SupportsAuthoritativeCargoTrade = false;
                 _preparedMissionPortMask = null;
-                NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = false;
+                NoMissionDeadline = SupportsBoundMissionCargo = SupportsPreparedMissionReputationFence = SupportsCanonicalMissionAcceptV1 = false;
                 _appliedMissionReputationGeneration = 0;
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;

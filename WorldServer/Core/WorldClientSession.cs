@@ -106,6 +106,7 @@ namespace SailwindCoop.WorldServer
         public long SkipRepOverwriteUntilWallMs;
         internal bool SupportsPreparedMissionReputationFence;
         internal bool SupportsBoundMissionCargo;
+        internal bool UnderstandsExactMissionCargo, SupportsCanonicalMissionAcceptV1;
         internal struct FreightSpawnLease
         {
             internal Guid Id;

@@ -174,6 +174,7 @@ namespace SailwindCoop.Net
         ScopedAuthorityV1 = 1u << 14,
         MissionPortPolicy = 1u << 19,
         NativeRescueV2 = 1u << 15,
+        CanonicalMissionAcceptV1 = 1u << 23,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -380,7 +381,8 @@ namespace SailwindCoop.Net
         private const ushort MaxServerCapabilities = 16;
         private const ushort NativeRescueCapability = 1;
         private const ushort HandTransfersCapability = 2;
-        internal bool NativeRescueV2, HandTransfersV1;
+        private const ushort CanonicalMissionAcceptCapability = 3;
+        internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -413,12 +415,13 @@ namespace SailwindCoop.Net
                     w.Put(PreparedMissionPortMask.Value);
                 }
             }
-            if (NativeRescueV2 || HandTransfersV1)
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1)
             {
                 w.Put(ServerCapabilitiesTag);
-                w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0)));
+                w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) + (CanonicalMissionAcceptV1 ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
+                if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
             }
         }
 
@@ -450,7 +453,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            NativeRescueV2 = HandTransfersV1 = false;
+            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
                 r.GetUInt();
@@ -467,6 +470,7 @@ namespace SailwindCoop.Net
                     prior = id;
                     if (id == NativeRescueCapability) NativeRescueV2 = true;
                     if (id == HandTransfersCapability) HandTransfersV1 = true;
+                    if (id == CanonicalMissionAcceptCapability && Mode == 1) CanonicalMissionAcceptV1 = true;
                 }
             }
         }
@@ -1914,6 +1918,8 @@ namespace SailwindCoop.Net
         ClassicLanCarrier = 161,
         VanillaExchange = 162,
         VanillaExchangeResult = 163,
+        CanonicalMissionAcceptV1 = 164,
+        CanonicalMissionAcceptResultV1 = 165,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage

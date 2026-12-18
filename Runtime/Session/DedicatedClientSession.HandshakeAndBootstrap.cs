@@ -484,7 +484,7 @@ namespace SailwindCoop.Runtime
                 // Older protocol-143 challenges without the SCF1 extension
                 // still receive their original featureless response.
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0)
-                    coreFeatures |= HelloExtClientFeatures.MissionPortPolicy;
+                    coreFeatures |= HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.CanonicalMissionAcceptV1;
                 bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
                 string nativeRescueGame = "", nativeRescueScene = "";
                 // A server advertises the independent adapter only after opt-in.
@@ -621,6 +621,7 @@ namespace SailwindCoop.Runtime
                 (ack.ServerFlags & (uint)HelloExtServerFlags.PreparedMissionReputationFence) != 0;
             SupportsBoundMissionCargo = MissionPatches.BoundFreightReady && SupportsCrewPreparedMissionDelivery &&
                 SupportsPreparedMissionReputationFence && (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
+            SupportsCanonicalMissionAcceptV1 = SupportsBoundMissionCargo && ack.CanonicalMissionAcceptV1;
             SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;
             SupportsVanillaWarehouseStockFence = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseStockFence) != 0;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;

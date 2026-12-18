@@ -911,6 +911,8 @@ namespace SailwindCoop.WorldServer
                 !HasCanonicalCargoCredit && (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework | ModFeatures.BetterPorts | ModFeatures.PostalExpansion)) == 0 &&
                 (hello.CoreFeatures & HelloExtClientFeatures.BoundMissionCargo) != 0;
             if (session.SupportsBoundMissionCargo) flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
+            session.UnderstandsExactMissionCargo = (hello.CoreFeatures & HelloExtClientFeatures.CanonicalMissionAcceptV1) != 0;
+            session.SupportsCanonicalMissionAcceptV1 = session.UnderstandsExactMissionCargo && session.SupportsBoundMissionCargo;
             session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
@@ -943,6 +945,7 @@ namespace SailwindCoop.WorldServer
                 Mode = 1,
                 NativeRescueV2 = session.NativeRescue != null,
                 HandTransfersV1 = session.SupportsHandTransfers,
+                CanonicalMissionAcceptV1 = session.SupportsCanonicalMissionAcceptV1,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,
