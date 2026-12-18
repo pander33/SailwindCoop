@@ -225,6 +225,9 @@ internal static partial class Program
         Assert(crew.SavedMissions.Count == 0, "legacy journal actually abandoned");
         SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = mission.MissionIndex,
             Op = CrewMissionOp.AcceptOrUpdateSlot, Missions = new[] { mission } });
+        Assert(crew.SavedMissions.Count == 0, "an old two-step cross-crew setup cannot save a phantom mission");
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId,
+            Op = CrewMissionOp.SyncSnapshot, Missions = new[] { mission } });
         cash = actor.Currencies[0];
         before = host.Database.LastOperationId;
         SendModWireMsg(host, active, replacedLegacy);

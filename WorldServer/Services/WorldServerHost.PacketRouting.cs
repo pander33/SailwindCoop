@@ -227,6 +227,15 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            // The old accept shape has neither an explicit foreign slot nor a request identity.
+            // Never route it into another crew's journal, even from a legacy client.
+            if (handshaked && type == MsgType.MissionAccept && session.Stage == PeerJoinStage.Playing &&
+                !HasSameMissionLeaderCrew(session))
+            {
+                RefuseLegacyForeignMissionAccept(session);
+                return;
+            }
+
             // BubbleLeader physical requests stamped via RelayStampedEnvelope
             if (handshaked && MessageDirection.IsBubbleLeaderRequest(type))
             {

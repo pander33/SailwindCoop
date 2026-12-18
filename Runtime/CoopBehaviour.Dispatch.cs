@@ -377,6 +377,7 @@ namespace SailwindCoop.Runtime
                     Missions.OnMissionReward((MissionRewardMsg)msg, fromPeer);
                     break;
                 case MsgType.CrewMissionState:
+                    Missions.ObserveCanonicalMissionJournal((CrewMissionStateMsg)msg, fromPeer);
                     Missions.OnCrewMissionState((CrewMissionStateMsg)msg);
                     break;
                 case MsgType.MoneyTransfer:

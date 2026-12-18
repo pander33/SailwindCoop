@@ -67,6 +67,7 @@ namespace SailwindCoop.Sync
 
         public void Tick(float dt)
         {
+            TickCanonicalMissionAccept();
             if (!SessionGateway.IsConnected(_net)) return;
             bool isDed = SessionGateway.IsDedicatedPlaying;
             bool isLeader = SessionGateway.IsBubbleLeader(_net);
@@ -300,7 +301,9 @@ namespace SailwindCoop.Sync
         /// <summary>Client: forward an accept to the host instead of running it locally. Returns true if forwarded.</summary>
         public bool RequestAccept(Mission mission)
         {
-            if (mission != null && SessionGateway.IsBubbleLeader(_net))
+            if (mission == null) return false;
+            if (!_suppressLocalPatch && TryRequestCanonicalMissionAccept(mission)) return true;
+            if (SessionGateway.IsBubbleLeader(_net))
             {
                 if (FreightProjectionPending)
                 {
@@ -309,34 +312,18 @@ namespace SailwindCoop.Sync
                 }
                 if (BoundFreightAvailable) BeginFreight(mission);
             }
-            if (_suppressLocalPatch || !IsConnectedClient || mission == null) return false;
+            if (_suppressLocalPatch || !IsConnectedClient) return false;
+            if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader())
+            {
+                ShowHandInSyncHint("This route needs a compatible server mission request or a leader in your own crew.");
+                return true;
+            }
             SaveMissionData d;
             try { d = mission.PrepareSaveData(); }
             catch (Exception e) { Plugin.Logger.LogWarning("[MissionSync] PrepareSaveData: " + e.Message); return false; }
 
-            bool crossCrew = SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader();
-            int assignedSlot = -1;
-            if (crossCrew)
-            {
-                if (FreightProjectionPending)
-                {
-                    ShowHandInSyncHint("Wait for your mission journal to sync.");
-                    return true;
-                }
-                if (PlayerMissions.missions == null)
-                    PlayerMissions.missions = new Mission[Slots];
-                assignedSlot = PlayerMissions.GetEmptySlot();
-                if (assignedSlot == -1)
-                {
-                    NotificationUi nuiFull = NotificationUi.instance;
-                    if (nuiFull != null) nuiFull.ShowNotification("Mission log full!");
-                    return true;
-                }
-            }
-
             var entry = new MissionEntry
             {
-                MissionIndex = assignedSlot >= 0 ? (byte)assignedSlot : (byte)0,
                 OriginPort = d.originPort,
                 DestinationPort = d.destinationPort,
                 GoodPrefabIndex = d.goodPrefabIndex,
@@ -373,42 +360,8 @@ namespace SailwindCoop.Sync
                 entry.ModOffered = offered;
             }
 
-            if (crossCrew)
-            {
-                if ((entry.ModFlags & 1) != 0 && !EconomyOverhaulCompat.CanAcceptCrewMission(mission))
-                {
-                    if (NotificationUi.instance != null)
-                        NotificationUi.instance.ShowNotification("Economy Overhaul did not allow this mission.");
-                    return true;
-                }
-                mission.missionIndex = assignedSlot;
-                PlayerMissions.missions[assignedSlot] = mission;
-                try
-                {
-                    if (mission.originPort != null)
-                    {
-                        IslandMissionOffice office = mission.originPort.GetComponent<IslandMissionOffice>();
-                        if (office != null) office.AcceptMission(mission);
-                    }
-                }
-                catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] local office: " + ex.Message); }
-                if ((entry.ModFlags & 1) != 0) EconomyOverhaulCompat.CompleteCrewMissionAccept(mission);
-                try
-                {
-                    if (NotificationUi.instance != null)
-                        NotificationUi.instance.ShowNotification("Accepted mission:\n" + mission.missionName);
-                    if (UISoundPlayer.instance != null)
-                        UISoundPlayer.instance.PlayWritingSound();
-                    MissionPatches.RefreshOpenPersonalJournal();
-                }
-                catch { }
-                RegisterExpectedForeignCargoSpawn(d.goodPrefabIndex, assignedSlot, d.goodCount);
-                SendCrewMissionSnapshot(CrewMissionOp.AcceptOrUpdateSlot, slot: (byte)assignedSlot);
-            }
-
             SessionGateway.Send(_net, new MissionAcceptMsg { Mission = entry }, LiteNetLib.DeliveryMethod.ReliableOrdered);
-            Plugin.Logger.LogInfo("[MissionSync] out accept dest=" + d.destinationPort + " good=" + d.goodPrefabIndex +
-                (crossCrew ? " (cross-crew slot=" + assignedSlot + ")" : ""));
+            Plugin.Logger.LogInfo("[MissionSync] out accept dest=" + d.destinationPort + " good=" + d.goodPrefabIndex);
             return true;
         }
 
@@ -450,11 +403,11 @@ namespace SailwindCoop.Sync
             try
             {
                 var e = msg.Mission;
-                bool crossCrew = SessionGateway.IsDedicatedPlaying && !IsPeerInLeaderCrew(fromPeer);
+                if (SessionGateway.IsDedicatedPlaying && !IsPeerInLeaderCrew(fromPeer)) return;
                 bool postal = e.PostalKind != PostalExpansionCompat.KindNone || e.PostalTab == 2;
                 if (postal && (!PostalExpansionCompat.SyncEnabled ||
                     (!SessionGateway.IsDedicatedPlaying && (_net.FeaturesOf(fromPeer) & ModFeatures.PostalExpansion) == 0))) return;
-                var data = new SaveMissionData(crossCrew ? (int)e.MissionIndex : -1, e.OriginPort, e.DestinationPort, e.GoodPrefabIndex,
+                var data = new SaveMissionData(-1, e.OriginPort, e.DestinationPort, e.GoodPrefabIndex,
                     e.GoodCount, e.TotalPrice, e.InsuranceLevel, e.Distance, 0, e.DueDay);
                 var mission = postal
                     ? PostalExpansionCompat.FindOffer(PostalExpansionCompat.PortAt(e.OriginPort), e.PostalTab, e)
@@ -465,32 +418,14 @@ namespace SailwindCoop.Sync
                     mission.goodCount = e.GoodCount;
                     mission.totalPrice = e.TotalPrice;
                 }
-                // Cross-crew spawns do not own this contract. Do not retain foreign
-                // Mission objects in EO's local offer dictionaries.
-                if (!crossCrew && (e.ModFlags & 1) != 0 &&
+                if ((e.ModFlags & 1) != 0 &&
                     SessionGateway.HasPeerModFeature(_net, fromPeer, ModFeatures.EconomyOverhaul))
                     EconomyOverhaulCompat.WriteOffer(mission, e.ModModifiers, (e.ModFlags & 2) != 0, e.ModOffered);
 
-                if (crossCrew)
-                {
-                    mission.missionIndex = e.MissionIndex;
-                    uint requesterNetId = SessionGateway.SenderNetId(_net, fromPeer);
-                    var entry = new CrossCrewCargoEntry
-                    {
-                        RequesterNetId = requesterNetId,
-                        Slot = e.MissionIndex,
-                        DestinationPort = e.DestinationPort,
-                    };
-                    _crossCrewMissions.Remove(mission);
-                    _crossCrewMissions.Add(mission, entry);
-                    if (mission.originPort != null) mission.originPort.SpawnGoods(mission);
-                    if (mission.destinationPort != null) mission.destinationPort.ReduceDemand(mission);
-                    Plugin.Logger.LogInfo("[MissionSync] in cross-crew crate spawn dest=" + e.DestinationPort +
-                        " slot=" + e.MissionIndex + " count=" + e.GoodCount);
-                    return;
-                }
-
-                PlayerMissions.AcceptMission(mission);   // host vanilla: assigns slot, spawns goods, reduces demand
+                bool wasSuppressing = _suppressLocalPatch;
+                _suppressLocalPatch = true;
+                try { PlayerMissions.AcceptMission(mission); } // Classic/legacy same crew: host chooses the slot.
+                finally { _suppressLocalPatch = wasSuppressing; }
                 if (postal && GameState.inPortMissionList) PostalExpansionCompat.RefreshHostBoard(MissionListUI.instance);
                 Plugin.Logger.LogInfo("[MissionSync] in accept dest=" + e.DestinationPort + " good=" + e.GoodPrefabIndex);
             }

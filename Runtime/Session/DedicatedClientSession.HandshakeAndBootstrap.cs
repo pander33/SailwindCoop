@@ -783,6 +783,11 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if (adminReply.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1)
+            {
+                MissionSync.Instance?.ReceiveCanonicalMissionAcceptReceipt(adminReply);
+                return;
+            }
             if ((WorldAdminSubType)adminReply.SubType == WorldAdminSubType.VanillaExchangeResult)
             {
                 ReceiveExchangeResult(adminReply.Payload);

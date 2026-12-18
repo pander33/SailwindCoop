@@ -170,7 +170,17 @@ namespace SailwindCoop.WorldServer
         {
             if (dispatcher == null) return;
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
-                _host.HandleAdminEnvelopeExternal(ctx.Session, (WorldAdminEnvelopeMsg)ctx.Message));
+            {
+                var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if (message.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptV1)
+                {
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.InteractiveChannel)
+                        _host.HandleCanonicalMissionAccept(ctx.Session, message, ctx.WallNowMs);
+                    return;
+                }
+                if (message.SubType != (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1)
+                    _host.HandleAdminEnvelopeExternal(ctx.Session, message);
+            });
         }
 
         public void KickPeer(uint netId, string reason)

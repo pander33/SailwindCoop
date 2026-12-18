@@ -1068,6 +1068,14 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
+            // The legacy cross-crew client optimistically sends this edit ahead of a
+            // separate, uncorrelated crate request. Decline both halves without saving a phantom entry.
+            if (req.Op == CrewMissionOp.AcceptOrUpdateSlot && req.FreightId == Guid.Empty)
+            {
+                RefuseLegacyForeignMissionAccept(session);
+                return;
+            }
+
             if (req.Op > CrewMissionOp.DeliverCargo || req.SourceCrewId != crew.CrewId || req.Slot >= CrewMissionRequestMsg.MaxMissions ||
                 !TryMergeJournal(crew.SavedMissions, req, out var merged, out bool refresh))
             {

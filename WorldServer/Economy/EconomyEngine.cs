@@ -341,6 +341,14 @@ namespace SailwindCoop.WorldServer
                             ReplayCrewMissionMutation(br, record.OperationId);
                             break;
                         }
+                        case CanonicalAcceptFactsV1:
+                        {
+                            if (kind != WalOpKind.MissionAccept)
+                                throw new InvalidDataException("Invalid canonical mission WAL kind.");
+                            ReadCanonicalMissionAcceptance(br, record.PlayerId);
+                            AdvanceOp(record.OperationId);
+                            break;
+                        }
                         default:
                             throw new InvalidDataException("A world operation uses an unsupported facts format.");
                     }

@@ -1,0 +1,149 @@
+using System;
+using System.IO;
+using System.Linq;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class EconomyEngine
+    {
+        // A new facts format under the existing required MissionAccept kind. Old servers
+        // reject the unfamiliar tag on replay instead of skipping an acknowledged transaction.
+        private const byte CanonicalAcceptFactsV1 = 13;
+        private static string CanonicalAcceptFenceKey(Guid actor) => "mission-accept-fence:v1:" + actor.ToString("N");
+
+        private static bool EarlierJournalRevision(uint left, uint right) =>
+            unchecked((int)(left - right)) < 0;
+
+        internal OperationReceiptMsg AcceptCanonicalMission(Guid playerId, CanonicalMissionAcceptRequest request,
+            long now, out uint[] newIds)
+        {
+            newIds = Array.Empty<uint>();
+            lock (_txLock)
+            {
+                if (TryGetCachedReceipt(playerId, request.RequestId, now, out var cached))
+                {
+                    if (CanonicalMissionAcceptRequest.TryReadAccepted(cached.ResultPayload,
+                        out Guid cachedCrew, out _, out _, out _) && cachedCrew == request.CrewId)
+                        return cached;
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Mission request is no longer current.");
+                }
+
+                if (WalTx.IsReadOnly || request.WorldEpoch != _db.WorldEpoch ||
+                    !_db.Players.TryGetValue(playerId, out var actor) || actor.CrewId != request.CrewId ||
+                    !_db.Crews.TryGetValue(actor.CrewId, out var crew))
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Your crew or world changed. Reopen the mission board.");
+                if (EarlierJournalRevision(_db.DomainRevision, request.JournalRevision) ||
+                    _db.Sidecars.TryGetValue(CanonicalAcceptFenceKey(playerId), out var oldFence) &&
+                    (oldFence.Length != sizeof(uint) ||
+                     EarlierJournalRevision(request.JournalRevision, BitConverter.ToUInt32(oldFence, 0))))
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Refresh the mission journal before accepting another mission.");
+
+                var offer = request.Offer;
+                if (!ValidCanonicalOffer(offer) || !WorldServerHost.IsReasonablePos(request.DockPosition) ||
+                    !WorldServerHost.IsFinite(request.DockRotation))
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "Invalid native mission offer.");
+                int slot;
+                for (slot = 0; slot < CrewMissionStateMsg.MaxMissions; slot++)
+                    if (!crew.SavedMissions.Any(m => m.MissionIndex == slot) && FreightId(crew.CrewId, slot) == Guid.Empty)
+                        break;
+                if (slot == CrewMissionStateMsg.MaxMissions)
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Mission log full!");
+
+                offer.MissionIndex = (byte)slot;
+                var freight = new Freight { Id = Guid.NewGuid(), Accepted = offer };
+                uint[] ids = PeekNextItemIds(offer.GoodCount);
+                var rows = new ItemRecord[ids.Length];
+                Quaternion rot = WorldPortCatalog.NormalizeOrIdentity(request.DockRotation);
+                Vector3 forward = rot * new Vector3(0f, 0f, 1f);
+                for (int i = 0; i < ids.Length; i++)
+                {
+                    Vector3 pos = request.DockPosition + CanonicalMissionAcceptRequest.NativeOffset(forward, i);
+                    if (ids[i] == 0 || ids[i] > int.MaxValue || !WorldServerHost.IsReasonablePos(pos))
+                        return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "Mission cargo could not be placed safely.");
+                    var row = rows[i] = new ItemRecord
+                    {
+                        ItemId = ids[i], PrefabIndex = offer.GoodPrefabIndex, MissionIndex = slot,
+                        Placement = ItemPlacementKind.WorldShore, LocalPos = pos, LocalRot = rot,
+                        LastConfirmedKind = SupportAnchorKind.Shore, LastConfirmedPos = pos,
+                        LastConfirmedRot = rot, LastTickUtcMs = now,
+                    };
+                    AssignPurchase(row, playerId, mission: true);
+                    if (row.AccessMode == ItemAccessMode.Public)
+                        return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Mission ownership is not available.");
+                    freight.Items.Add(row.ItemId);
+                }
+
+                // Persist the actor's accepted journal floor even after receipts are pruned and missions are cancelled.
+                // A stale intent cannot be accepted again; a new request must observe the newer journal first.
+                uint acceptedRevision = unchecked(_db.DomainRevision + 1u);
+                byte[] facts = EncodeFacts(w =>
+                {
+                    w.Write(CanonicalAcceptFactsV1);
+                    w.Write(crew.CrewId.ToByteArray());
+                    w.Write(acceptedRevision);
+                    freight.Write(w);
+                    foreach (var row in rows) WorldDatabase.WriteItem(w, row, 7);
+                });
+                byte[] result = CanonicalMissionAcceptRequest.EncodeAccepted(crew.CrewId, freight.Id, offer.MissionIndex, ids);
+                var receipt = CommitAndReceipt(WalOpKind.MissionAccept, playerId, request.RequestId, now,
+                    facts, result, _ =>
+                    {
+                        using var reader = new BinaryReader(new MemoryStream(facts, false));
+                        reader.ReadByte(); // Own V1 tag; replay checked the kind and tag before entering.
+                        ReadCanonicalMissionAcceptance(reader, playerId);
+                    });
+                newIds = ids;
+                return receipt;
+            }
+        }
+
+        internal static bool ValidCanonicalOffer(MissionEntry mission) =>
+            mission.GoodCount > 0 && mission.GoodCount <= CanonicalMissionAcceptRequest.MaxCargo &&
+            mission.GoodPrefabIndex > 0 && mission.DeliveredGoods == 0 &&
+            mission.PostalKind == 0 && mission.PostalTab == 0 && string.IsNullOrEmpty(mission.PostalLetterId) &&
+            mission.ModFlags == 0 && mission.ModModifiers == 0 && mission.ModOffered == 0 &&
+            IsFiniteFloat(mission.InsuranceLevel) && IsFiniteFloat(mission.Distance);
+
+        private void ReadCanonicalMissionAcceptance(BinaryReader reader, Guid actorId)
+        {
+            Guid crewId = new Guid(reader.ReadBytes(16));
+            uint acceptedRevision = reader.ReadUInt32();
+            var freight = Freight.Read(reader);
+            var offer = freight.Accepted;
+            if (!_db.Crews.TryGetValue(crewId, out var crew) ||
+                !_db.Players.TryGetValue(actorId, out var actor) || actor.CrewId != crewId ||
+                !ValidCanonicalOffer(offer) || freight.Items.Count != offer.GoodCount ||
+                crew.SavedMissions.Any(m => m.MissionIndex == offer.MissionIndex) ||
+                FreightId(crewId, offer.MissionIndex) != Guid.Empty)
+                throw new InvalidDataException("Canonical mission cannot occupy this journal slot.");
+
+            var rows = new ItemRecord[freight.Items.Count];
+            for (int i = 0; i < rows.Length; i++)
+            {
+                var row = rows[i] = WorldDatabase.ReadItem(reader, 7);
+                if (row.ItemId != freight.Items[i] || row.ItemId > int.MaxValue || _db.Items.ContainsKey(row.ItemId) ||
+                    row.PrefabIndex != offer.GoodPrefabIndex || row.MissionIndex != offer.MissionIndex ||
+                    row.Placement != ItemPlacementKind.WorldShore || row.ParentItemId != 0 ||
+                    row.VesselId != Guid.Empty || row.HolderPlayerId != Guid.Empty ||
+                    !WorldServerHost.IsReasonablePos(row.LocalPos) || !WorldServerHost.IsFinite(row.LocalRot) ||
+                    !((row.AccessMode == ItemAccessMode.Personal && row.OwnerPlayerId == actorId && row.OwnerCrewId == Guid.Empty) ||
+                      (row.AccessMode == ItemAccessMode.Crew && row.OwnerCrewId == crewId && row.OwnerPlayerId == Guid.Empty)))
+                    throw new InvalidDataException("Invalid canonical freight item.");
+            }
+            if (reader.BaseStream.Position != reader.BaseStream.Length)
+                throw new InvalidDataException("Unexpected canonical mission facts trailer.");
+
+            crew.SavedMissions.Add(offer);
+            crew.SavedMissions.Sort((a, b) => a.MissionIndex.CompareTo(b.MissionIndex));
+            _db.Sidecars[FreightKey(crewId, offer.MissionIndex)] = EncodeFacts(freight.Write);
+            _db.Sidecars[CanonicalAcceptFenceKey(actorId)] = EncodeFacts(w => w.Write(acceptedRevision));
+            foreach (var row in rows)
+            {
+                _db.Items.Add(row.ItemId, row);
+                if (_db.NextItemId <= row.ItemId) _db.NextItemId = row.ItemId + 1u;
+            }
+        }
+    }
+}
