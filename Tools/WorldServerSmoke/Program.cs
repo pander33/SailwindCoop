@@ -131,6 +131,8 @@ internal static partial class Program
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
+        Test("Dedicated public hand identity survives rejoin, merge and belt withdrawal", () => TestDedicatedPublicHands(tempRoot));
+        Test("Scoped public hand baseline is sent after the matching live grant", () => TestScopedPublicHandAfterGrant(tempRoot));
         Test("Item structural ancestry follows the exact container root and rejects broken edges", TestStructuralItemAncestry);
         Test("Native socket plans use exact custody, occupancy and versioned checkpoint facts", TestNativeLampSocketPlans);
         Test("Native wall plans keep exact hull/body placement, custody and lifecycle without writing", TestNativeWallPlacementPlan);

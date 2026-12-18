@@ -603,11 +603,12 @@ namespace SailwindCoop.WorldServer
                                 !HandleBubbleLeaderSpawnObject(stateBubble, session, spMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
                             if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
-                                spMsg.IsSnapshot && spMsg.IsBaselineItem)
+                                (spMsg.IsSnapshot && spMsg.IsBaselineItem || PublicHandSnapshot.IsSnapshot(spMsg)))
                             {
                                 // Raw relays and direct restores arrive from the same server peer.
                                 // Reserve the flag pair on egress for direct, body-local restores;
                                 // keep the baseline identity and hull-local pose of this peer manifest.
+                                // The public-hand snapshot shape is also reserved for server projection.
                                 spMsg.IsSnapshot = false;
                                 spMsg.FreightId = Guid.Empty;
                                 var relayWriter = new NetDataWriter();
@@ -791,6 +792,8 @@ namespace SailwindCoop.WorldServer
             SendMissionPortPolicyAtJoin(session);
             SendCrewMissionsToSession(session, projectReputation: true);
             ReplayBubbleWorldState(session, logicNowMs);
+            if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble))
+                ReplayPublicHands(session, bubble);
             ReplayUnlockedOnsenToSession(session);
             UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out _);
             BroadcastWorldClockState(logicNowMs);

@@ -1688,7 +1688,7 @@ namespace SailwindCoop.Sync
             RetryItemProjectionLosses();
             FlushRestoredItems();
             if (isMember || isLeader) RetryDeferredBootstrapSpawns();
-            if (isMember && _baselineReady && _pendingSpawns.Count != 0)
+            if ((isMember || isLeader && SessionGateway.IsDedicatedPlaying) && _baselineReady && _pendingSpawns.Count != 0)
             {
                 float now = Time.unscaledTime;
                 if (now >= _nextPendingSpawnCheck)

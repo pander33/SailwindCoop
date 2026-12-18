@@ -214,7 +214,33 @@ namespace SailwindCoop.Sync
                 if (!ApplyDedicatedConsumableSnapshot(msg)) QueueRestoredItem(msg);
                 return;
             }
-            if (!SessionGateway.IsBubbleMember(_net) || msg.Kind != (byte)NetObjKind.Item) return;
+            bool publicHand = PublicHandSnapshot.IsSnapshot(msg) && SessionGateway.IsDedicatedPlaying &&
+                SessionGateway.IsServerPushInDedicated(_net, fromPeer) &&
+                (fromPeer != null || _pendingSpawns.TryGetValue(msg.InstanceId, out var savedHand) && ReferenceEquals(savedHand, msg));
+            if ((!SessionGateway.IsBubbleMember(_net) && !publicHand) || msg.Kind != (byte)NetObjKind.Item) return;
+            if (publicHand)
+            {
+                var dedicated = Runtime.CoopBehaviour.Instance.Dedicated;
+                if (msg.HolderNetId == dedicated.AssignedNetId || !dedicated.Bubbles.HasMember(msg.HolderNetId) ||
+                    (msg.Frame == CoordFrame.Boat && !SessionGateway.IsDedicatedBubbleBoat(_net, msg.BoatIndex)))
+                {
+                    _pendingSpawns.Remove(msg.InstanceId);
+                    return;
+                }
+                if (!CoordSpace.Ready)
+                {
+                    QueuePendingSpawn(msg);
+                    return;
+                }
+                // A reliable identity is not a reply to this client's in-flight pickup/drop.
+                if (_byInstanceId.TryGetValue(msg.InstanceId, out var live) && live.Item != null &&
+                    (LocalHand(live.Item) || InPersonalInventory(live.Item)))
+                {
+                    _pendingSpawns.Remove(msg.InstanceId);
+                    return;
+                }
+            }
+            bool handForLeader = publicHand && SessionGateway.IsBubbleLeader(_net);
             if (ItemDedicatedBridge.ShouldSuppressTombstonedSpawn(msg)) return;
             if (TryDeferCargoTradeSpawn(msg)) return;
             if (_tombstones.Contains(msg.InstanceId) || _localClaimed.Contains(msg.InstanceId)) return;
@@ -238,7 +264,12 @@ namespace SailwindCoop.Sync
                 !MatchesDeferredBootstrapPlacement(stored, msg.PrefabIndex, msg.Revision, msg.CrateId,
                     msg.CargoPort, msg.Frame, msg.BoatIndex, out ancestryIssue)) return;
             ObserveProjectionSpawn(msg, fromPeer);
-            if (!_baselineReady) { _pendingSpawns[msg.InstanceId] = msg; return; }
+            if (!_baselineReady)
+            {
+                if (publicHand) QueuePendingSpawn(msg);
+                else _pendingSpawns[msg.InstanceId] = msg;
+                return;
+            }
             CoordFrame spawnFrame = msg.Frame;
             ushort spawnBoat = msg.BoatIndex;
             Vector3 spawnPos = msg.Pos;
@@ -253,12 +284,7 @@ namespace SailwindCoop.Sync
             {
                 if (sceneWasDeferred && msg.Revision <= stored.Record.ItemRevision)
                     return; // the original durable record already waits for its scene
-                if (!_pendingSpawns.TryGetValue(msg.InstanceId, out var queued) ||
-                    msg.Revision > queued.Revision || (msg.Revision == queued.Revision && msg.Tick >= queued.Tick))
-                {
-                    if (queued != null || _pendingSpawns.Count < DeferredBootstrapSpawns<SpawnObjectMsg>.Capacity)
-                        _pendingSpawns[msg.InstanceId] = msg;
-                }
+                QueuePendingSpawn(msg);
                 return;
             }
             using (InteractionContext.Begin(InteractionSource.Baseline))
@@ -266,7 +292,8 @@ namespace SailwindCoop.Sync
                 var e = ResolveClient(msg.InstanceId, msg.PrefabIndex, spawnFrame, spawnBoat, spawnPos,
                     msg.Amount, msg.Health, msg.Sold, msg.Nailed, allowSpawn: true,
                     authorRequestId: msg.AuthorRequester == myNetId ? msg.AuthorRequestId : 0,
-                    baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0, projectionSpawn: msg);
+                    baseline: msg.IsBaselineItem && msg.AuthorRequestId == 0, projectionSpawn: msg,
+                    confirmedGrant: handForLeader);
                 if (_localClaimed.Contains(msg.InstanceId))
                 {
                     _pendingSpawns.Remove(msg.InstanceId);
@@ -274,7 +301,12 @@ namespace SailwindCoop.Sync
                     _spawnWait.Remove(msg.InstanceId);
                     return;
                 }
-                if (e == null || e.Item == null) { _pendingSpawns[msg.InstanceId] = msg; return; }
+                if (e == null || e.Item == null)
+                {
+                    if (publicHand) QueuePendingSpawn(msg);
+                    else _pendingSpawns[msg.InstanceId] = msg;
+                    return;
+                }
                 if (sceneWasDeferred)
                 {
                     if (cargoPort >= 0)
@@ -288,14 +320,23 @@ namespace SailwindCoop.Sync
                 if (msg.FarLod) ApplyFarLod(e.Item);
                 // Before the state: applying it rebuilds the look text, which reads the mission.
                 ApplyMissionIndex(e.Item, msg.InstanceId, msg.MissionIndex);
-                OnItemState(new ItemStateMsg {
+                var state = new ItemStateMsg {
                     InstanceId = msg.InstanceId, PrefabIndex = msg.PrefabIndex,
                     Revision = msg.Revision, Tick = msg.Tick, Requester = msg.Requester, RequestId = msg.RequestId,
                     Frame = spawnFrame, BoatIndex = spawnBoat, Pos = spawnPos, Rot = spawnRot, Vel = storedCrate ? Vector3.zero : msg.Vel,
                     HolderNetId = msg.HolderNetId, Amount = msg.Amount, Health = msg.Health, Sold = msg.Sold,
                     Nailed = msg.Nailed, CrateId = msg.CrateId, CargoPort = cargoPort,
                     InventorySlot = msg.InventorySlot, Attached = msg.Attached, LightOn = msg.LightOn, Extras = msg.Extras, Details = msg.Details
-                }, fromPeer);
+                };
+                if (handForLeader)
+                {
+                    if (TryApplyItemState(state, acceptLeaderHandSnapshot: true) != ItemApplyStatus.Applied)
+                    {
+                        QueuePendingSpawn(msg);
+                        return;
+                    }
+                }
+                else OnItemState(state, fromPeer);
                 ItemStateMsg waiting;
                 if (_pendingStates.TryGetValue(msg.InstanceId, out waiting))
                     if (TryApplyItemState(waiting) == ItemApplyStatus.Applied) _pendingStates.Remove(msg.InstanceId);
@@ -305,6 +346,16 @@ namespace SailwindCoop.Sync
                     ItemOwnership.Refresh();
             }
             // Lifecycle notices are emitted by the originating domain, never by manifests/echoes.
+        }
+
+        private void QueuePendingSpawn(SpawnObjectMsg msg)
+        {
+            if (_pendingSpawns.TryGetValue(msg.InstanceId, out var queued))
+            {
+                if (msg.Revision < queued.Revision || (msg.Revision == queued.Revision && msg.Tick < queued.Tick)) return;
+            }
+            else if (_pendingSpawns.Count >= DeferredBootstrapSpawns<SpawnObjectMsg>.Capacity) return;
+            _pendingSpawns[msg.InstanceId] = msg;
         }
 
         private static void ApplyFarLod(ShipItem item)
@@ -1098,7 +1149,7 @@ namespace SailwindCoop.Sync
         private ItemEntry ResolveClient(int instanceId, int prefabIndex, CoordFrame frame, ushort boatIndex,
                                          Vector3 wirePos, float amount, float health, bool sold, bool nailed,
                                          bool allowSpawn, uint authorRequestId = 0, bool baseline = false,
-                                         SpawnObjectMsg projectionSpawn = null)
+                                         SpawnObjectMsg projectionSpawn = null, bool confirmedGrant = false)
         {
             if (instanceId <= 0 || prefabIndex <= 0 || _tombstones.Contains(instanceId)) return null;
             if (allowSpawn && !CanReceiveSharedPrefab(prefabIndex)) return null;
@@ -1234,11 +1285,12 @@ namespace SailwindCoop.Sync
             // The host's copy is the one we create now; a copy of the same id waiting in a far boat's
             // or house's cache would otherwise load beside it later.
             RemoveCachedLocalItem(instanceId);
+            var rotation = PublicHandSnapshot.IsSnapshot(projectionSpawn) ? projectionSpawn.Rot : Quaternion.identity;
             var spawned = SpawnClientItem(instanceId, prefabIndex, frame, boatIndex, wirePos,
-                                          Quaternion.identity, amount, health, sold, nailed);
+                                          rotation, amount, health, sold, nailed);
             if (spawned == null) return null;
             RecordHostSharedId(instanceId);
-            var bound = BindClientSpawn(spawned, instanceId, prefabIndex);
+            var bound = BindClientSpawn(spawned, instanceId, prefabIndex, confirmedGrant: confirmedGrant);
             return bound != null && bound.PrefabIndex == prefabIndex ? bound : null;
         }
 

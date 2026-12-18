@@ -565,6 +565,7 @@ namespace SailwindCoop.WorldServer
             bool isNew = rec == null;
             if (isNew)
                 rec = new ItemRecord { ItemId = iid, MissionIndex = sp.MissionIndex, Placement = ItemPlacementKind.WorldShore };
+            Guid previousHand = rec.Placement == ItemPlacementKind.PlayerHand ? rec.HolderPlayerId : Guid.Empty;
             int previousCarrier = CargoCarrierIndex(rec);
             Vector3 previousCarrierPos = previousCarrier >= 0 ? rec.LocalPos : Vector3.zero;
 
@@ -673,6 +674,17 @@ namespace SailwindCoop.WorldServer
             }
             SaveItemDetails(rec, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
+            if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
+                ForgetPublicHandSample(previousHand, iid);
+            if (rec.Placement == ItemPlacementKind.PlayerHand && sp.Sold)
+                ObservePublicHand(stateBubble, leaderSess, holderSess, rec, new ItemStateMsg
+                {
+                    InstanceId = sp.InstanceId, PrefabIndex = sp.PrefabIndex, Revision = sp.Revision, Tick = sp.Tick,
+                    HolderNetId = sp.HolderNetId, Frame = sp.Frame, BoatIndex = sp.BoatIndex, Pos = sp.Pos, Rot = sp.Rot,
+                    Vel = sp.Vel, Sold = sp.Sold, Amount = sp.Amount, Health = sp.Health, Nailed = sp.Nailed,
+                    CrateId = sp.CrateId, InventorySlot = sp.InventorySlot, CargoPort = sp.CargoPort, Attached = sp.Attached,
+                    LightOn = sp.LightOn, Details = sp.Details, Extras = sp.Extras,
+                }, alreadyAnnounced: true);
 
             if (rec.MissionIndex >= 0)
                 _liveMissionCargoItemIds.Add(iid);
@@ -963,6 +975,13 @@ namespace SailwindCoop.WorldServer
                 rec.LastConfirmedRot = st.Rot;
             }
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);
+            if (rec.Placement != ItemPlacementKind.PlayerHand || rec.HolderPlayerId != previousHand)
+            {
+                ForgetPublicHandSample(previousHand, iid);
+                if (rec.Placement == ItemPlacementKind.PlayerHand)
+                    ForgetPublicHandSample(rec.HolderPlayerId, iid);
+            }
+            ObservePublicHand(stateBubble, leaderSess, holderSess, rec, st);
             if (rec.MissionIndex >= 0 && _missionReleases.Count != 0)
                 ConfirmMissionRelease(stateBubble, leaderSess, rec, st, previousHand);
             if (loosePose && (!sameLooseStream || sample > rec.LastLoosePose.SampleTick))

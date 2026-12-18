@@ -1,0 +1,141 @@
+using System;
+using System.Collections.Generic;
+using SailwindCoop.Net;
+using UnityEngine;
+
+namespace SailwindCoop.WorldServer
+{
+    // Last observed wire pose, not a save placement; discarded with the holder's connection.
+    internal struct PublicHandSample
+    {
+        internal ItemStateMsg State;
+        internal uint Producer, VesselGeneration;
+        internal Guid VesselId;
+    }
+
+    public sealed partial class WorldServerHost
+    {
+        // The native player has at most two pointer hands (VR). Allow a small
+        // overlap of accepted transitions without an unbounded item history.
+        private const int MaxPublicHandSamplesPerSession = 4;
+        private const float PublicHandShoreRadius = 32f;
+
+        private void ForgetPublicHandSample(Guid holder, uint itemId)
+        {
+            if (holder != Guid.Empty && _onlineSessionByPlayerId.TryGetValue(holder, out uint sid) &&
+                _sessionsById.TryGetValue(sid, out var session) && session.PublicHands != null)
+                for (int i = session.PublicHands.Count - 1; i >= 0; i--)
+                    if (session.PublicHands[i].State.InstanceId == itemId)
+                        session.PublicHands.RemoveAt(i);
+        }
+
+        private void ObservePublicHand(ActiveBubble bubble, WorldClientSession producer, WorldClientSession holder,
+            ItemRecord item, ItemStateMsg state, bool alreadyAnnounced = false)
+        {
+            if (holder == null || item.Placement != ItemPlacementKind.PlayerHand ||
+                item.HolderPlayerId != holder.PlayerId || state.HolderNetId != holder.NetId ||
+                !state.Sold || state.InventorySlot >= 0 || state.CrateId != 0 || state.CargoPort >= 0 ||
+                state.Attached || !IsFinite(state.Pos) || !IsFinite(state.Rot) || !IsFinite(state.Vel)) return;
+
+            var sample = new PublicHandSample { State = state, Producer = producer.NetId };
+            if (state.Frame == CoordFrame.Boat)
+            {
+                if (!Database.TryGetVesselByBoatIndex(state.BoatIndex, out var v) || v.IsStored ||
+                    !bubble.SimulatedBoatIndices.Contains(state.BoatIndex) || item.VesselId != v.VesselId) return;
+                sample.VesselId = v.VesselId;
+                sample.VesselGeneration = v.Generation;
+            }
+            else if (state.Frame != CoordFrame.World || item.VesselId != Guid.Empty ||
+                     (state.BoatIndex != 0 && state.BoatIndex != ushort.MaxValue)) return;
+
+            var hands = holder.PublicHands ?? (holder.PublicHands = new List<PublicHandSample>(2));
+            int index = -1;
+            for (int i = 0; i < hands.Count; i++)
+                if (hands[i].State.InstanceId == state.InstanceId) { index = i; break; }
+            if (index >= 0)
+            {
+                var old = hands[index];
+                // A reordered unreliable pose is not a newer hand at the same
+                // revision. A different producer can start a new pose stream.
+                if (old.Producer == producer.NetId && old.State.Revision == state.Revision &&
+                    (old.State.SampleTick > state.SampleTick ||
+                     old.State.SampleTick == state.SampleTick && old.State.Tick > state.Tick)) return;
+                hands.RemoveAt(index);
+            }
+            else if (hands.Count >= MaxPublicHandSamplesPerSession)
+                hands.RemoveAt(0);
+            hands.Add(sample);
+
+            // A previously private belt row, for example, was not in other
+            // players' bootstrap. Name a new hand identity on the lifecycle
+            // channel before forwarding poses. An ordinary spawn already names it.
+            if (index >= 0 || alreadyAnnounced || !TryBuildPublicHandSnapshot(bubble, holder, sample, out var spawn, out var ownership))
+                return;
+            foreach (uint netId in bubble.MemberNetIds)
+                if (netId != holder.NetId && netId != producer.NetId &&
+                    _sessionsByNetId.TryGetValue(netId, out var viewer) && IsPlayingHandScope(viewer, bubble))
+                    SendItemMessageToPeer(viewer, spawn, ownership);
+        }
+
+        private static bool IsPlayingHandScope(WorldClientSession session, ActiveBubble bubble) =>
+            session != null && session.Stage == PeerJoinStage.Playing && session.Routing.BubbleId == bubble.BubbleId &&
+            session.Routing.BubbleEpoch == bubble.BubbleEpoch;
+
+        private bool TryBuildPublicHandSnapshot(ActiveBubble bubble, WorldClientSession holder, PublicHandSample sample,
+            out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership)
+        {
+            snapshot = null;
+            ownership = null;
+            var state = sample.State;
+            if (!IsPlayingHandScope(holder, bubble) || holder.PendingTeleportVesselId != Guid.Empty ||
+                !Database.Items.TryGetValue((uint)state.InstanceId, out var item) ||
+                item.Placement != ItemPlacementKind.PlayerHand || item.HolderPlayerId != holder.PlayerId ||
+                item.PrefabIndex != state.PrefabIndex || item.ItemRevision != Math.Max(1u, state.Revision) ||
+                item.NativeSocket != NativeSocketKind.None || item.VesselId != sample.VesselId ||
+                BlocksNativeLampPlacement(item.ItemId) || IsManagedCarrierItem(state.InstanceId))
+                return false;
+            if (sample.VesselId != Guid.Empty)
+            {
+                if (!Database.TryGetVesselByBoatIndex(state.BoatIndex, out var vessel) ||
+                    vessel.IsStored || vessel.VesselId != sample.VesselId ||
+                    vessel.Generation != sample.VesselGeneration ||
+                    !bubble.SimulatedBoatIndices.Contains(state.BoatIndex))
+                    return false;
+            }
+            else if ((holder.Routing.RealPos - state.Pos).sqrMagnitude > PublicHandShoreRadius * PublicHandShoreRadius)
+                return false; // holder moved away from a cached world-frame hand (e.g. recovery/teleport)
+
+            snapshot = new SpawnObjectMsg
+            {
+                Kind = (byte)NetObjKind.Item, IsSnapshot = true,
+                InstanceId = state.InstanceId, PrefabIndex = item.PrefabIndex,
+                HolderNetId = holder.NetId, Tick = state.SampleTick, Revision = item.ItemRevision,
+                Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = state.Pos, Rot = state.Rot, Vel = state.Vel,
+                Sold = true, Amount = item.Amount, Health = item.Health, Nailed = item.Nailed,
+                MissionIndex = item.MissionIndex, LightOn = state.LightOn, Details = state.Details, Extras = state.Extras,
+            };
+            ownership = BuildOwnershipMessage(item);
+            return true;
+        }
+
+        private void ReplayPublicHands(WorldClientSession viewer, ActiveBubble bubble,
+            IReadOnlyDictionary<uint, uint> previousBubbles = null)
+        {
+            if (!IsPlayingHandScope(viewer, bubble) || !bubble.MemberNetIds.Contains(viewer.NetId)) return;
+            uint viewerPrevious = 0;
+            if (previousBubbles != null &&
+                (!previousBubbles.TryGetValue(viewer.NetId, out viewerPrevious) || viewerPrevious == 0)) return;
+            foreach (uint netId in bubble.MemberNetIds)
+            {
+                if (netId == viewer.NetId || !_sessionsByNetId.TryGetValue(netId, out var holder) ||
+                    holder.PublicHands == null) continue;
+                if (previousBubbles != null &&
+                    (!previousBubbles.TryGetValue(netId, out uint holderPrevious) ||
+                    holderPrevious == 0 || holderPrevious == viewerPrevious)) continue;
+                foreach (var sample in holder.PublicHands)
+                    if (TryBuildPublicHandSnapshot(bubble, holder, sample, out var spawn, out var ownership))
+                        SendItemMessageToPeer(viewer, spawn, ownership);
+            }
+        }
+    }
+}

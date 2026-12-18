@@ -445,8 +445,10 @@ namespace SailwindCoop.WorldServer
             var prevLeaders = new Dictionary<ushort, uint>();
             var prevScoped = RequiresScopedAuthorityV1 ? new Dictionary<ushort, ScopedLease>() : null;
             var prevBubblesByNetId = new Dictionary<uint, uint>(_sessionsByNetId.Count);
+            var prevBubbleLeaders = new Dictionary<uint, uint>(Clusterer.CurrentBubbles.Count);
             foreach (var bubble in Clusterer.CurrentBubbles.Values)
             {
+                prevBubbleLeaders[bubble.BubbleId] = bubble.LeaderNetId;
                 for (int i = 0; i < bubble.SimulatedBoatIndices.Count; i++)
                 {
                     ushort boat = bubble.SimulatedBoatIndices[i];
@@ -766,10 +768,17 @@ namespace SailwindCoop.WorldServer
                 // Include the members whose bubble ID survived the merge.
                 bool changedBubble = Array.Exists(tr.MemberNetIds, netId =>
                     prevBubblesByNetId.TryGetValue(netId, out uint previous) && previous != 0u && previous != tr.BubbleId);
-                if (!changedBubble) continue;
+                if (!Clusterer.CurrentBubbles.TryGetValue(tr.BubbleId, out var bubble)) continue;
+                bool newLeader = prevBubbleLeaders.TryGetValue(tr.BubbleId, out uint priorLeader) && priorLeader != tr.LeaderNetId;
                 foreach (uint netId in tr.MemberNetIds)
                     if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess) && sess.Stage == PeerJoinStage.Playing)
-                        ReplayBubbleWorldState(sess, nowMs);
+                    {
+                        if (changedBubble) ReplayBubbleWorldState(sess, nowMs);
+                        if (newLeader && netId == tr.LeaderNetId)
+                            ReplayPublicHands(sess, bubble); // now needs the authoritative remote-hand playback
+                        else if (changedBubble)
+                            ReplayPublicHands(sess, bubble, prevBubblesByNetId);
+                    }
             }
 
             if (ModCompat != null)

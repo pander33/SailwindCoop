@@ -787,11 +787,13 @@ namespace SailwindCoop.Sync
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision)) return;
             if (TryApplyItemState(msg) != ItemApplyStatus.Applied) QueueState(msg);
         }
-        private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false)
+        private ItemApplyStatus TryApplyItemState(ItemStateMsg msg, bool operationResult = false,
+            bool acceptLeaderHandSnapshot = false)
         {
             if (OlderThanManagedCarrier(msg.InstanceId, msg.Revision) || BlocksNativeLampLegacyItem(msg.InstanceId) ||
                 BlocksNativeLampLegacyItem(msg.CrateId)) return ItemApplyStatus.Applied;
-            if (!SessionGateway.IsBubbleMember(_net) || _tombstones.Contains(msg.InstanceId)) return ItemApplyStatus.Applied;
+            if ((!SessionGateway.IsBubbleMember(_net) && !acceptLeaderHandSnapshot) || _tombstones.Contains(msg.InstanceId))
+                return ItemApplyStatus.Applied;
             // Direct crate membership wins over inherited cart metadata. The
             // root crate may be in a cart; its children are not separate cart rows.
             if (SessionGateway.IsDedicatedActive && msg.CrateId > 0)
@@ -810,6 +812,8 @@ namespace SailwindCoop.Sync
                 e = TryMaterializeDeferredState(msg);
             if (e == null || e.Item == null) return WaitForItemState(msg, "item identity");
             if (e.PrefabIndex != msg.PrefabIndex) return WaitForItemState(msg, "prefab mismatch");
+            if (acceptLeaderHandSnapshot && (e.Revision > msg.Revision || LocalHand(e.Item) || InPersonalInventory(e.Item)))
+                return ItemApplyStatus.Applied;
             if (PlacementPending(e))
             {
                 if (msg.Revision < e.Revision) return ItemApplyStatus.Applied;
@@ -827,12 +831,18 @@ namespace SailwindCoop.Sync
                 if (!e.Gate.Pending && msg.Revision == e.Gate.Version && e.RemotePose != null &&
                     msg.SampleTick < e.RemotePose.SampleTick && SameHeldAttachment(e.RemotePose, msg) && !LocalHand(e.Item))
                     e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
+                // A just-promoted leader already received this pose as a member,
+                // but hasn't started its own playback of the remote hand yet.
+                if (acceptLeaderHandSnapshot && !e.Gate.Pending && e.HeldSample == null &&
+                    e.RemotePose != null && e.RemotePose.Revision == e.Gate.Version &&
+                    e.RemotePose.HolderNetId == msg.HolderNetId)
+                    StartLeaderHandPlayback(e, e.RemotePose);
                 return ItemApplyStatus.Applied;
             }
             int localBeltSlot = PersonalInventorySlotOf(e.Item);
             bool locallyBelted = localBeltSlot >= 0;
             bool locallyHeld = locallyBelted || (msg.HolderNetId == myNetId && HeldItem() == e.Item);
-            if (!operationResult && !semantic && !locallyHeld && msg.HolderNetId != myNetId &&
+            if (!operationResult && !acceptLeaderHandSnapshot && !semantic && !locallyHeld && msg.HolderNetId != myNetId &&
                 !_pendingBootstrapMemberships.TryGet(msg.InstanceId, out _) &&
                 e.AppliedLocalRequest == e.LastLocalRequest && !ItemComponents.HasPendingBinding(e.Item) &&
                 ItemSemanticState.Equal(e.AppliedRemoteState, msg))
@@ -930,8 +940,25 @@ namespace SailwindCoop.Sync
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
             e.Gate.Commit(accepted);
+            if (acceptLeaderHandSnapshot && !locallyHeld)
+                StartLeaderHandPlayback(e, msg);
             CompleteCargoWithdrawal(e, msg, myNetId);
             return ItemApplyStatus.Applied;
+        }
+
+        private void StartLeaderHandPlayback(ItemEntry entry, ItemStateMsg state)
+        {
+            if (entry.HolderNetId != state.HolderNetId || entry.InventorySlot >= 0 ||
+                (entry.HeldSample != null && entry.HeldSample.Tick >= state.SampleTick)) return;
+            entry.Revision = Math.Max(entry.Revision, state.Revision);
+            _localHeld[entry.Item] = state.HolderNetId;
+            CancelPendingDynamic(entry.Item);
+            EnterRemoteHeldVisual(entry.Item, "server hand snapshot #" + entry.InstanceId);
+            BufferClientHeldPose(entry, new ItemRequestMsg
+            {
+                Frame = state.Frame, BoatIndex = state.BoatIndex, Tick = state.SampleTick,
+                Pos = state.Pos, Rot = state.Rot, Vel = state.Vel,
+            });
         }
 
         private void PushRemoteItemPose(ItemEntry e, ItemStateMsg msg)
