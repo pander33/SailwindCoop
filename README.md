@@ -11,7 +11,7 @@ local network, a VPN, or Steam.
 
 **Current version:** 0.14.0
 
-**Game:** Sailwind 1.0.3 (Steam build 27456040), Windows x64, with BepInEx 5.x.
+**Game:** Sailwind 1.0.3/1.0.4 (Steam build 27456040), Windows x64, with BepInEx 5.x.
 
 **Wire protocol:** 132. Use 0.14.0 on the host and all guests to get these fixes.
 
