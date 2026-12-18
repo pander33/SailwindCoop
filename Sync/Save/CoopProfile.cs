@@ -109,11 +109,9 @@ namespace SailwindCoop.Sync
                         return true;
                     }
 
-                    // Hold our actual OS-backed lease through the confirmed transition write.
-                    // An unlocked fallback to numeric slot 0 is not ownership.
-                    return requireComplete
-                        ? SailwindCoop.Runtime.LocalInstanceSlot.WithActiveLease(Persist)
-                        : Persist(SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot);
+                    // Serialize both forms of profile save against a reset or slot switch.
+                    // An unlocked fallback to numeric slot 0 is never a writable profile.
+                    return SailwindCoop.Runtime.LocalInstanceSlot.WithActiveLease(Persist);
                 }
                 catch (Exception e)
                 {
