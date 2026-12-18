@@ -557,18 +557,25 @@ namespace SailwindCoop.Sync
             bool preserveBackup = false,
             LiveSceneExportOverlay liveOverlay = null)
         {
+            using (var staged = StageDatabaseToSave(db, targetSavePath, templateBytes, playerId, preserveBackup, liveOverlay))
+            {
+                staged.Publish();
+                return staged.TargetPath;
+            }
+        }
+
+        internal static AtomicSaveFile.PreparedSlot StageDatabaseToSave(WorldDatabase db, string targetSavePath,
+            byte[] templateBytes, Guid playerId, bool preserveBackup, LiveSceneExportOverlay liveOverlay)
+        {
             if (db == null)
                 throw new ArgumentNullException(nameof(db));
 
             string resolvedPath = ResolveTargetSavePath(targetSavePath);
             byte[] preservePersonalBytes = null;
             if (playerId != Guid.Empty && File.Exists(resolvedPath))
-            {
-                try { preservePersonalBytes = File.ReadAllBytes(resolvedPath); } catch { preservePersonalBytes = null; }
-            }
+                preservePersonalBytes = File.ReadAllBytes(resolvedPath);
             byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes, liveOverlay);
-            WriteSaveBytes(resolvedPath, saveBytes, preserveBackup);
-            return resolvedPath;
+            return new AtomicSaveFile.PreparedSlot(resolvedPath, saveBytes, preserveBackup);
         }
 
         private static byte[] SynthesizeSaveBytesFromDatabase(
@@ -640,21 +647,6 @@ namespace SailwindCoop.Sync
                 return null;
 
             return SaveSlots.GetSlotSavePath(slot);
-        }
-
-        private static void WriteSaveBytes(string outputSavePath, byte[] saveBytes, bool preserveBackup)
-        {
-            if (string.IsNullOrWhiteSpace(outputSavePath))
-                throw new ArgumentException("Output save path must not be empty.", nameof(outputSavePath));
-            if (saveBytes == null || saveBytes.Length == 0)
-                throw new InvalidDataException("Synthesized save bytes must not be empty.");
-
-            string dir = Path.GetDirectoryName(outputSavePath);
-            if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
-
-            AtomicSaveFile.Write(outputSavePath, s => s.Write(saveBytes, 0, saveBytes.Length),
-                preserveBackup: preserveBackup || AtomicSaveFile.PreserveSlotBackup(outputSavePath));
         }
 
         private static byte[] BuildNeutralTemplateBytes(byte[] rawSourceBytes, SaveContainer source)

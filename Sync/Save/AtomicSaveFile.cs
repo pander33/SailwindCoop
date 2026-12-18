@@ -39,6 +39,61 @@ namespace SailwindCoop.Sync
         public static void Write(string path, Action<Stream> serialize, bool preserveBackup = false)
             => WriteStaged(path, serialize, temp => Commit(temp, path, preserveBackup));
 
+        // A menu exit has two durability boundaries: the hosted checkpoint and the
+        // owner's vanilla slot. The latter must not be renamed until the former succeeds.
+        internal sealed class PreparedSlot : IDisposable
+        {
+            private string _temp;
+            private readonly bool _preserveBackup;
+            internal string TargetPath { get; }
+
+            internal PreparedSlot(string target, byte[] bytes, bool preserveBackup)
+            {
+                if (string.IsNullOrWhiteSpace(target))
+                    throw new ArgumentException("Output save path must not be empty.", nameof(target));
+                if (bytes == null || bytes.Length == 0)
+                    throw new InvalidDataException("Synthesized save bytes must not be empty.");
+
+                TargetPath = target;
+                _preserveBackup = preserveBackup;
+                string dir = Path.GetDirectoryName(target);
+                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                _temp = StageFile(target, stream => stream.Write(bytes, 0, bytes.Length));
+                try
+                {
+                    // Verify the exact serialized projection without deserializing user data.
+                    using (var staged = File.OpenRead(_temp))
+                    {
+                        if (staged.Length != bytes.Length) throw new IOException("Incomplete staged vanilla save.");
+                        var buffer = new byte[8192];
+                        for (int offset = 0; offset < bytes.Length;)
+                        {
+                            int n = staged.Read(buffer, 0, Math.Min(buffer.Length, bytes.Length - offset));
+                            if (n == 0) throw new EndOfStreamException("Incomplete staged vanilla save.");
+                            for (int i = 0; i < n; i++)
+                                if (buffer[i] != bytes[offset + i]) throw new IOException("Staged vanilla save did not verify.");
+                            offset += n;
+                        }
+                    }
+                }
+                catch { Dispose(); throw; }
+            }
+
+            internal void Publish()
+            {
+                if (_temp == null) throw new InvalidOperationException("The prepared slot is no longer available.");
+                Commit(_temp, TargetPath, _preserveBackup || PreserveSlotBackup(TargetPath));
+                _temp = null;
+            }
+
+            public void Dispose()
+            {
+                if (_temp == null) return;
+                DeleteTemporary(_temp);
+                _temp = null;
+            }
+        }
+
         // Pending operation journals cannot replace an earlier unresolved request,
         // even when two local processes observe the target before either commits.
         internal static void WriteNew(string path, Action<Stream> serialize)
@@ -181,21 +236,36 @@ namespace SailwindCoop.Sync
 
         private static void WriteStaged(string path, Action<Stream> serialize, Action<string> commit)
         {
+            string temp = StageFile(path, serialize);
+            try { commit(temp); }
+            finally { DeleteTemporary(temp); }
+        }
+
+        private static string StageFile(string path, Action<Stream> serialize)
+        {
             string temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            bool created = false;
             try
             {
                 using (var stream = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                 {
+                    created = true;
                     serialize(stream);
                     stream.Flush(true);
                     FlushHardwareBuffers(stream);
                 }
-                commit(temp);
+                return temp;
             }
-            finally
+            catch
             {
-                try { if (File.Exists(temp)) File.Delete(temp); } catch { }
+                if (created) DeleteTemporary(temp);
+                throw;
             }
+        }
+
+        private static void DeleteTemporary(string temp)
+        {
+            try { File.Delete(temp); } catch { }
         }
 
         public static T Read<T>(string path, Func<Stream, T> deserialize, out bool recovered)

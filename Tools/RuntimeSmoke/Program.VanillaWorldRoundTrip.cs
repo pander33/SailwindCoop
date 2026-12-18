@@ -8,6 +8,76 @@ using System.Runtime.Serialization.Formatters.Binary;
 
 internal static partial class Program
 {
+    // Call the same controller entry point as the 3D pause menu, with an unbound
+    // transport and temporary owner slot. No Steam session, Unity scene or user save.
+    private static void VerifyEmbeddedMenuSlotPublication(Assembly plugin, Type save, string root, byte[] original)
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        Type Core(string name) => plugin.GetType("SailwindCoop.WorldServer." + name, true);
+        var controllerType = plugin.GetType("SailwindCoop.Runtime.EmbeddedHostController", true);
+        string world = Path.Combine(root, "embedded-menu-world");
+        string path = Path.Combine(root, "embedded-menu-slot.save");
+        byte[] backup = new byte[] { 70, 65, 75, 69 };
+        File.WriteAllBytes(path, original);
+        File.WriteAllBytes(path + ".bak", backup);
+        object transport = Activator.CreateInstance(Core("LiteNetLibWorldTransport"), 15, 45000, 0);
+        object config = Activator.CreateInstance(Core("ServerConfig"));
+        config.GetType().GetField("WorldId").SetValue(config, "embedded-menu-publication");
+        var hostType = Core("WorldServerHost");
+        using (var host = (IDisposable)Activator.CreateInstance(hostType, world, transport, config))
+        {
+            object controller = Activator.CreateInstance(controllerType);
+            void Set(string field, object value) => controllerType.GetField(field, instance).SetValue(controller, value);
+            Guid owner = Guid.NewGuid();
+            Set("_host", host);
+            Set("_transport", transport);
+            Set("_running", true);
+            Set("_ownerPlayerId", owner);
+            controllerType.GetProperty("SourceSavePath", instance).SetValue(controller, path);
+            hostType.GetProperty("EmbeddedOwnerPlayerId", instance).SetValue(host, owner);
+            // Do not schedule an unrelated empty-bubble recluster in the synthetic world.
+            hostType.GetField("_lastClusterTickMs", instance).SetValue(host, 1000000000L);
+            object db = hostType.GetProperty("Database").GetValue(host);
+            var add = db.GetType().GetMethod("AddStarterVessel");
+            object vessel = add.Invoke(db, new object[] { 101, Activator.CreateInstance(add.GetParameters()[1].ParameterType) });
+            FieldInfo sim = vessel.GetType().GetField("SimState");
+            sim.SetValue(vessel, Enum.Parse(sim.FieldType, "Simulated"));
+            object cp = hostType.GetProperty("Checkpoints").GetValue(host);
+            var hook = cp.GetType().GetProperty("BeforeCurrentManifestPublishForTest", instance);
+            int writes = 0;
+            hook.SetValue(cp, (Action)(() =>
+            {
+                if (++writes == 2) throw new IOException("injected menu parked checkpoint failure");
+            }));
+            MethodInfo exit = controllerType.GetMethod("TrySaveAndStopForMainMenu", instance);
+            object[] args = { null, true, false, null };
+            Assert(!(bool)exit.Invoke(controller, args) && ((string)args[3]).Contains("injected menu parked checkpoint failure") &&
+                writes == 2 && (bool)controllerType.GetProperty("IsRunning").GetValue(controller) &&
+                sim.GetValue(vessel).ToString() == "Simulated" && File.ReadAllBytes(path).SequenceEqual(original) &&
+                File.ReadAllBytes(path + ".bak").SequenceEqual(backup) &&
+                Directory.GetFiles(root, "embedded-menu-slot.save.*.tmp").Length == 0,
+                "menu failure must preserve the real vanilla slot, backup, live vessel and host: " + args[3]);
+            hook.SetValue(cp, null);
+            if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+            {
+                using (File.Open(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    Assert(!(bool)exit.Invoke(controller, args) && ((string)args[3]).Contains(path) &&
+                        (bool)controllerType.GetProperty("IsRunning").GetValue(controller) &&
+                        sim.GetValue(vessel).ToString() == "Simulated" && File.ReadAllBytes(path).SequenceEqual(original) &&
+                        File.ReadAllBytes(path + ".bak").SequenceEqual(backup) &&
+                        Directory.GetFiles(root, "embedded-menu-slot.save.*.tmp").Length == 0,
+                        "a locked real slot must keep the menu retryable without publishing or disconnecting: " + args[3]);
+                }
+            }
+            Assert((bool)exit.Invoke(controller, args) && !(bool)controllerType.GetProperty("IsRunning").GetValue(controller) &&
+                File.ReadAllBytes(path + ".bak").SequenceEqual(original) &&
+                !File.ReadAllBytes(path).SequenceEqual(original), "menu retry did not publish the real slot: " + args[3]);
+            using (var stream = File.OpenRead(path))
+                Assert(save.IsInstanceOfType(new BinaryFormatter().Deserialize(stream)), "menu published an unreadable vanilla save");
+        }
+    }
+
     private static void VerifyVanillaWorldExportRoundTrip(string tempRoot)
     {
         string pluginPath = ItemReliabilityTests.PluginPath();
@@ -114,6 +184,7 @@ internal static partial class Program
             nativeBelt.Add(item);
             prefabs.SetValue(source, nativeBelt);
             byte[] bytes = Bytes(source);
+            VerifyEmbeddedMenuSlotPublication(plugin, save, tempRoot, bytes);
             var importer = plugin.GetType("SailwindCoop.WorldServer.VanillaSaveImporter", true)
                 .GetMethod("TryImportToDatabase");
             var import = new object[] { bytes, "roundtrip", null, null, null };

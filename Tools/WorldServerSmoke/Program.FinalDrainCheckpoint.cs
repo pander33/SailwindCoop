@@ -1,5 +1,8 @@
 using System;
 using System.IO;
+using System.Linq;
+using System.Text;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using SailwindCoop.Net;
 using LiteNetLib;
@@ -80,6 +83,17 @@ internal static partial class Program
     {
         string world = Path.Combine(tempRoot, "embedded-menu-exit");
         var cfg = new ServerConfig { WorldId = "embedded-menu-exit", UseRealStarterWorld = false, PauseWhenEmpty = false };
+        string slots = Directory.CreateDirectory(Path.Combine(tempRoot, "embedded-menu-test-slots")).FullName;
+        string slotPath = Path.Combine(slots, "slot7.save");
+        byte[] originalSlot = Encoding.ASCII.GetBytes("existing owner slot");
+        byte[] projectedSlot = Encoding.ASCII.GetBytes("new exported slot");
+        byte[] originalBackup = Encoding.ASCII.GetBytes("independent owner backup");
+        File.WriteAllBytes(slotPath, originalSlot);
+        File.WriteAllBytes(slotPath + ".bak", originalBackup);
+        AtomicSaveFile.PreparedSlot StageSlot() => new AtomicSaveFile.PreparedSlot(slotPath, projectedSlot, false);
+        bool UnchangedFiles() => File.ReadAllBytes(slotPath).SequenceEqual(originalSlot) &&
+            File.ReadAllBytes(slotPath + ".bak").SequenceEqual(originalBackup) &&
+            Directory.GetFiles(slots, "slot7.save.*.tmp").Length == 0;
         var plugin = new FinalDrainProbePlugin();
         var transport = new MainMenuExitTransport();
         Guid vesselId;
@@ -132,10 +146,15 @@ internal static partial class Program
             host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
             {
                 writes++;
-                if (++finalWrites == 2) throw new IOException("injected final parked checkpoint failure");
+                if (++finalWrites == 2)
+                {
+                    Assert(Directory.GetFiles(slots, "slot7.save.*.tmp").Length == 1 &&
+                        File.ReadAllBytes(slotPath).SequenceEqual(originalSlot), "the projected slot must be staged, not published");
+                    throw new IOException("injected final parked checkpoint failure");
+                }
             };
-            Assert(!host.TrySaveAndDrainEmbeddedForMenu(() => host.CaptureVanillaExportSnapshot(false), out string parkedError)
-                && parkedError.Contains("injected final parked checkpoint failure") && finalWrites == 2 &&
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(StageSlot, out string parkedError)
+                && parkedError.Contains("injected final parked checkpoint failure") && finalWrites == 2 && UnchangedFiles() &&
                 !host.IsDraining && host.ConnectedPeerCount == 2 && transport.Disconnects == 0 &&
                 vessel.SimState == VesselSimState.Simulated && vessel.AssignedBubbleId == 3 && vessel.ParkedAtUtcMs == 0 &&
                 !host.ModApi.HasParkedVessel(vesselId), "failed stop generation must not park a live ship or disconnect its crew");
@@ -143,11 +162,42 @@ internal static partial class Program
                 continuing.Vessels[vesselId].ParkedAtUtcMs == 0 && !new ModStateStore(continuing).HasParkedVessel(vesselId),
                 "failed stop keeps the last unparked checkpoint, without a premature offline clock");
 
+            // Windows denies Replace on an open slot without delete sharing. Platforms
+            // without mandatory locks exercise the same failure by removing only our candidate.
+            void FailSlotRename(bool failRestore)
+            {
+                int count = 0;
+                using var lockSlot = Environment.OSVersion.Platform == PlatformID.Win32NT
+                    ? new FileStream(slotPath, FileMode.Open, FileAccess.Read, FileShare.Read) : null;
+                host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
+                {
+                    writes++;
+                    if (++count == 2 && lockSlot == null) File.Delete(Directory.GetFiles(slots, "slot7.save.*.tmp").Single());
+                    if (failRestore && count == 3) throw new IOException("injected continuing checkpoint failure");
+                };
+                Assert(!host.TrySaveAndDrainEmbeddedForMenu(StageSlot, out string reason) &&
+                    count == 3 && reason.Contains(slotPath) && UnchangedFiles() && !host.IsDraining &&
+                    host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0 &&
+                    vessel.SimState == VesselSimState.Simulated && vessel.AssignedBubbleId == 3 &&
+                    vessel.ParkedAtUtcMs == 0 && !host.ModApi.HasParkedVessel(vesselId),
+                    "a real rename failure must leave the slot and backup unchanged and the host fully live: " + reason);
+                Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var saved, out _, out var current) &&
+                    (saved.Vessels[vesselId].ParkedAtUtcMs != 0) == failRestore &&
+                    new ModStateStore(saved).HasParkedVessel(vesselId) == failRestore &&
+                    (!failRestore || (reason.Contains("generation " + current.Generation) &&
+                        reason.Contains("injected continuing checkpoint failure"))),
+                    "restore a continuing checkpoint or identify the exact durable stop generation: " + reason);
+            }
+            FailSlotRename(false);
+            FailSlotRename(true);
+
             host.Checkpoints.BeforeCurrentManifestPublishForTest = () => writes++;
             bool projected = false;
             transport.OnDisconnect = () =>
             {
-                Assert(projected, "a peer was disconnected before configured export was done");
+                Assert(projected && File.ReadAllBytes(slotPath).SequenceEqual(projectedSlot) &&
+                    File.ReadAllBytes(slotPath + ".bak").SequenceEqual(originalBackup),
+                    "a peer was disconnected before configured export and backup preservation");
                 Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var final, out _, out _) &&
                        final.Vessels[vesselId].SimState == VesselSimState.Parked &&
                        final.Vessels[vesselId].AssignedBubbleId == 0 && final.Vessels[vesselId].ParkedAtUtcMs > 0 &&
@@ -163,14 +213,15 @@ internal static partial class Program
                     Assert(host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0,
                         "checkpoint and export must complete while clients and plugins are still live");
                     projected = true;
+                    return StageSlot();
                 }, out string exitError) && exitError == "" && projected &&
                 host.IsDraining && host.ConnectedPeerCount == 0 && transport.Disconnects == 2 &&
                 plugin.ShutdownCount == 1 && vessel.ParkedAtUtcMs == parkedAt,
                 "successful close must disconnect everyone after saving");
-            Assert(host.TryFinalizeShutdown(out _) && writes == 6, "normal stop must not re-open final writes after commit");
+            Assert(host.TryFinalizeShutdown(out _) && writes == 12, "normal stop must not re-open final writes after commit");
         }
 
-        Assert(writes == 6 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
+        Assert(writes == 12 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
         using var reopened = new WorldServerHost(world, new NullTransport(), cfg);
         Assert(reopened.Database.Vessels[vesselId].RealPos.x == 21f &&
             reopened.Database.Items[99900].Placement == ItemPlacementKind.VesselDeck &&

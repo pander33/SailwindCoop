@@ -399,6 +399,17 @@ namespace SailwindCoop.Runtime
 
         private string ExportWorldToSave(string targetSavePath, DedicatedClientSession localClient, bool shuttingDown)
         {
+            using (var staged = StageWorldToSave(targetSavePath, localClient, shuttingDown))
+            {
+                staged.Publish();
+                Plugin.Logger?.LogInfo("[EmbeddedHost] Synced embedded world state to save: " + staged.TargetPath +
+                    " (cloned=" + LastSyncClonedVesselCount + ", stored=" + LastSyncStoredVesselCount + " remain in hosted world)");
+                return staged.TargetPath;
+            }
+        }
+
+        private AtomicSaveFile.PreparedSlot StageWorldToSave(string targetSavePath, DedicatedClientSession localClient, bool shuttingDown)
+        {
             string resolvedTarget = !string.IsNullOrWhiteSpace(targetSavePath)
                 ? targetSavePath
                 : (!string.IsNullOrWhiteSpace(SourceSavePath) ? SourceSavePath : null);
@@ -411,19 +422,13 @@ namespace SailwindCoop.Runtime
             LastSyncClonedVesselCount = clonedVessels;
             LastSyncStoredVesselCount = storedVessels;
 
-            string writtenPath = WorldPackExporter.ExportDatabaseToSave(
+            return WorldPackExporter.StageDatabaseToSave(
                 dbSnapshot,
                 resolvedTarget,
                 _host.Checkpoints?.TemplateBytes,
                 _ownerPlayerId,
                 preserveBackup: false, // Apply the exporter's slot policy at the resolved path.
                 liveOverlay: liveOverlay);
-
-            string extraNote = (clonedVessels > 0 || storedVessels > 0)
-                ? " (cloned=" + clonedVessels + ", stored=" + storedVessels + " remain in hosted world)"
-                : "";
-            Plugin.Logger?.LogInfo("[EmbeddedHost] Synced embedded world state to save: " + writtenPath + extraNote);
-            return writtenPath;
         }
 
         public void SetAcceptingClients(bool accepting)
@@ -509,14 +514,14 @@ namespace SailwindCoop.Runtime
                     return false;
                 }
 
-                Action projectToVanilla = null;
+                Func<AtomicSaveFile.PreparedSlot> stageVanilla = null;
                 if (syncVanilla && HasSourceSave && !IsStandaloneNewWorld)
                 {
-                    projectToVanilla = () => ExportWorldToSave(null, useLiveVanillaScene ? localClient : null,
+                    stageVanilla = () => StageWorldToSave(null, useLiveVanillaScene ? localClient : null,
                         shuttingDown: false);
                 }
 
-                if (!host.TrySaveAndDrainEmbeddedForMenu(projectToVanilla, out error))
+                if (!host.TrySaveAndDrainEmbeddedForMenu(stageVanilla, out error))
                     return false;
             }
             catch (Exception e)

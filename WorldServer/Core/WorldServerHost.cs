@@ -602,7 +602,7 @@ namespace SailwindCoop.WorldServer
 
         // Used only by the in-process host's Return to Main Menu action. Unlike an
         // irrevocable process shutdown, a failed write here must leave the session live.
-        internal bool TrySaveAndDrainEmbeddedForMenu(Action afterCheckpoint, out string error)
+        internal bool TrySaveAndDrainEmbeddedForMenu(Func<AtomicSaveFile.PreparedSlot> stageVanilla, out string error)
         {
             if (EmbeddedOwnerPlayerId == Guid.Empty || _disposed || _finalDrainPhase != FinalDrainPhase.NotStarted)
             {
@@ -613,7 +613,7 @@ namespace SailwindCoop.WorldServer
             long stopUtcMs;
             try
             {
-                if (afterCheckpoint != null)
+                if (stageVanilla != null)
                 {
                     if (Economy.HasUnsettledDiceEscrow())
                     {
@@ -623,14 +623,41 @@ namespace SailwindCoop.WorldServer
                     // Keep the continuing session's checkpoint usable even if vanilla export fails.
                     if (WriteAndPruneCheckpoint() == null)
                         throw new IOException("The hosted world checkpoint was not written.");
-                    afterCheckpoint();
                 }
 
-                stopUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                if (afterCheckpoint == null || HasVesselsToPark())
+                using (var slot = stageVanilla == null ? null : stageVanilla() ??
+                    throw new IOException("The vanilla save was not prepared."))
                 {
-                    if (WriteAndPruneCheckpoint(prepareSnapshot: db => PrepareMenuParkedSnapshot(db, stopUtcMs)) == null)
-                        throw new IOException("The hosted world stop checkpoint was not written.");
+                    stopUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                    GenerationManifest parked = null;
+                    if (slot == null || HasVesselsToPark())
+                    {
+                        parked = WriteAndPruneCheckpoint(prepareSnapshot: db => PrepareMenuParkedSnapshot(db, stopUtcMs)) ??
+                            throw new IOException("The hosted world stop checkpoint was not written.");
+                    }
+
+                    // All prerequisite writes have finished. Only now may the real slot or its backup change.
+                    try { slot?.Publish(); }
+                    catch (Exception publishError)
+                    {
+                        error = "Vanilla save '" + slot.TargetPath + "' was not replaced: " + publishError.Message;
+                        if (parked != null)
+                        {
+                            // The stop generation contains only a projection. Restore the still-live database
+                            // to disk if the final rename fails; never park or disconnect the live crew here.
+                            try
+                            {
+                                if (WriteAndPruneCheckpoint() == null) throw new IOException("No continuing checkpoint.");
+                            }
+                            catch (Exception restoreError)
+                            {
+                                error += " The session is still running, but hosted stop checkpoint generation " +
+                                    parked.Generation + " was already published and the continuing checkpoint could not be written: " +
+                                    restoreError.Message;
+                            }
+                        }
+                        return false;
+                    }
                 }
             }
             catch (Exception e)
