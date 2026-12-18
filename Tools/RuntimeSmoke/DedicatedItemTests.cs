@@ -298,6 +298,13 @@ internal static class DedicatedItemTests
                     i => i.Operand is FieldReference f && f.Name == "HeldSample") &&
                 Calls("StartLeaderHandPlayback").Contains("MaySeedRemoteHand"),
                 "both new and already-observed server hand snapshots must reach the same tick guard on promotion");
+            var receive = Calls("OnSpawnObject");
+            int apply = Array.IndexOf(receive, "TryApplyItemState");
+            int committed = Array.IndexOf(receive, "CommittedObserverPose");
+            int playback = Array.IndexOf(receive, "PushRemoteItemPose");
+            Check(apply >= 0 && committed > apply && playback > committed &&
+                Array.IndexOf(receive, "StartLeaderHandPlayback") < 0,
+                "demoted observers rehydrate only presentation after normal item state admission");
         });
 
         test("Dedicated promotion keeps hidden and stored replicas out of loose physics", () =>

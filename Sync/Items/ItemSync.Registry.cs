@@ -327,12 +327,26 @@ namespace SailwindCoop.Sync
                     Nailed = msg.Nailed, CrateId = msg.CrateId, CargoPort = cargoPort,
                     InventorySlot = msg.InventorySlot, Attached = msg.Attached, LightOn = msg.LightOn, Extras = msg.Extras, Details = msg.Details
                 };
-                if (handForLeader)
+                if (publicHand)
                 {
-                    if (TryApplyItemState(state, acceptLeaderHandSnapshot: true) != ItemApplyStatus.Applied)
+                    if (TryApplyItemState(state, acceptLeaderHandSnapshot: handForLeader) != ItemApplyStatus.Applied)
                     {
                         QueuePendingSpawn(msg);
                         return;
+                    }
+                    // Demotion deliberately discards the old leader's publisher sample.
+                    // An unchanged hand may already have passed the revision/tick gate
+                    // while this client was a member. Rebuild only its missing visual.
+                    if (!handForLeader && !e.Net.HasData && !e.Gate.Pending && e.Revision <= state.Revision)
+                    {
+                        var gate = e.Gate.CaptureSnapshot();
+                        var pose = gate.HaveState ? PublicHandSnapshot.CommittedObserverPose(state, e.RemotePose,
+                            e.HolderNetId, e.InventorySlot, gate.Revision, gate.PoseTick) : null;
+                        if (pose != null)
+                        {
+                            e.RemotePose = null; // rebind the coordinate frame of the empty playback buffer
+                            PushRemoteItemPose(e, pose);
+                        }
                     }
                 }
                 else OnItemState(state, fromPeer);

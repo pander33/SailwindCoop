@@ -268,6 +268,49 @@ internal static partial class Program
         Assert(assignment >= 0 && seed > assignment &&
             wire.Sent.Count(p => p.Msg is SpawnObjectMsg s && PublicHandSnapshot.IsSnapshot(s)) == 1,
             "role assignment precedes the one stationary companion hand on the same ordered channel; no out-of-scope replay");
+
+        // Move only the larger group. Neither the holder nor the previous leader
+        // of the pair sends another item or player pose during this merge.
+        wire.Sent.Clear();
+        foreach (var p in peers.Where(p => !pair.Contains(p)))
+            SendModWireMsg(host, p.Sid, new PlayerStateMsg { NetId = p.Net, Frame = CoordFrame.World,
+                Pos = destination, Rot = Quaternion.identity });
+        long mergeTime = now + 2000 + BubbleClusterer.SplitHoldMs;
+        host.StepClustering(mergeTime, forceRun: true);
+        var merged = host.Clusterer.CurrentBubbles.Values.Single(b => peers.All(p => b.MemberNetIds.Contains(p.Net)));
+        Assert(merged.LeaderNetId != promoted.Net, "the previous leader of the pair is now a member");
+        int demotion = wire.Sent.FindIndex(p => p.SessionId == promoted.Sid && p.Msg is BubbleAssignMsg a &&
+            a.BubbleId == merged.BubbleId && a.LeaderNetId == merged.LeaderNetId &&
+            p.Channel == PeerExt.InteractiveChannel && p.Method == DeliveryMethod.ReliableOrdered);
+        var reseeds = wire.Sent.Where(p => p.SessionId == promoted.Sid && p.Msg is SpawnObjectMsg s &&
+            PublicHandSnapshot.IsSnapshot(s)).ToList();
+        Assert(reseeds.Count == 1 && reseeds[0].Msg is SpawnObjectMsg held &&
+            held.HolderNetId == other.Net && held.InstanceId == hands[other.Net] && held.Revision == 2 &&
+            held.Tick == 123 && held.Pos == destination + new Vector3(0, 1, 0) &&
+            reseeds[0].Channel == PeerExt.InteractiveChannel && reseeds[0].Method == DeliveryMethod.ReliableOrdered &&
+            demotion >= 0 && wire.Sent.IndexOf(reseeds[0]) > demotion,
+            "demotion clears the source; the same companion's stationary hand is reseeded after assignment");
+        var projection = (SpawnObjectMsg)reseeds[0].Msg;
+        var seen = new ItemStateMsg { InstanceId = projection.InstanceId, PrefabIndex = projection.PrefabIndex,
+            HolderNetId = projection.HolderNetId, Revision = projection.Revision, Tick = projection.Tick,
+            Frame = projection.Frame, BoatIndex = projection.BoatIndex, Pos = projection.Pos, Sold = true };
+        var newer = new ItemStateMsg { InstanceId = seen.InstanceId, PrefabIndex = seen.PrefabIndex, HolderNetId = other.Net,
+            Revision = 2, Tick = 124, Frame = seen.Frame, BoatIndex = seen.BoatIndex,
+            Pos = destination + new Vector3(1, 1, 0), Sold = true };
+        Assert(ReferenceEquals(PublicHandSnapshot.CommittedObserverPose(seen, null, other.Net, -1, 2, 123), seen) &&
+            ReferenceEquals(PublicHandSnapshot.CommittedObserverPose(seen, newer, other.Net, -1, 2, 124), newer),
+            "an exact stationary duplicate can rebuild an empty visual; an accepted later pose is not rewound");
+        Assert(PublicHandSnapshot.CommittedObserverPose(seen, null, other.Net, -1, 2, 124) == null &&
+            PublicHandSnapshot.CommittedObserverPose(seen, newer, other.Net, 0, 2, 124) == null &&
+            PublicHandSnapshot.CommittedObserverPose(seen, newer, 0, -1, 2, 124) == null &&
+            PublicHandSnapshot.CommittedObserverPose(seen, newer, other.Net, -1, 3, 124) == null,
+            "a stale replay cannot resurrect a missing later sample, belted, released or superseded item");
+        Assert(!wire.Sent.Any(p => p.SessionId == other.Sid && p.Msg is SpawnObjectMsg s &&
+            PublicHandSnapshot.IsSnapshot(s)), "an unchanged member of the pair keeps its playback without a duplicate");
+        wire.Sent.Clear();
+        host.StepClustering(mergeTime + 250, forceRun: true);
+        Assert(!wire.Sent.Any(p => p.Msg is SpawnObjectMsg s && PublicHandSnapshot.IsSnapshot(s)),
+            "no stationary hand traffic on the next unchanged clustering step");
     }
 
     private static void TestScopedPublicHandAfterGrant(string tempRoot)

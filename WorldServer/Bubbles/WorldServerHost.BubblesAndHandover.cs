@@ -780,8 +780,14 @@ namespace SailwindCoop.WorldServer
                     if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess) && sess.Stage == PeerJoinStage.Playing)
                     {
                         if (changedBubble) ReplayBubbleWorldState(sess, nowMs);
-                        if (newLeader && netId == tr.LeaderNetId)
-                            ReplayPublicHands(sess, bubble); // now needs the authoritative remote-hand playback
+                        // Both role changes start with an empty hand playback buffer. In
+                        // particular, a demoted leader can still see the same stationary
+                        // holder: the normal cross-bubble replay deliberately skips that pair.
+                        bool demoted = netId != tr.LeaderNetId &&
+                            prevBubblesByNetId.TryGetValue(netId, out uint oldBubble) &&
+                            prevBubbleLeaders.TryGetValue(oldBubble, out uint previousLeader) && previousLeader == netId;
+                        if (demoted || newLeader && netId == tr.LeaderNetId)
+                            ReplayPublicHands(sess, bubble);
                         else if (changedBubble)
                             ReplayPublicHands(sess, bubble, prevBubblesByNetId);
                     }
