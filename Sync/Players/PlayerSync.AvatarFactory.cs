@@ -12,6 +12,7 @@ namespace SailwindCoop.Sync
         private static Material _primBodyMat;
         private static Material _primHeadMat;
         private static Material _primLookMat;
+        private static Material _primitiveShadowMaterial;
 
         /// <summary>Host-side: remember which NPC avatar appearance a freshly accepted client chose.
         /// Used when their first PlayerState arrives so we instantiate the right model.</summary>
@@ -291,7 +292,11 @@ namespace SailwindCoop.Sync
             body.layer = go.layer;
             var bodyCol = body.GetComponent<Collider>();
             if (bodyCol != null) Object.Destroy(bodyCol);
-            SetSharedUnlit(body.GetComponent<Renderer>(), ref _primBodyMat, sh, new Color(0.15f, 0.6f, 1f));
+            var bodyRenderer = body.GetComponent<Renderer>();
+            // The unlit fallback is deliberately visible in third person but lacks a shadow pass.
+            // Keep Unity's shared default primitive material for its shadow-only body and head.
+            if (isLocal && _primitiveShadowMaterial == null) _primitiveShadowMaterial = bodyRenderer.sharedMaterial;
+            SetSharedUnlit(bodyRenderer, ref _primBodyMat, sh, new Color(0.15f, 0.6f, 1f));
 
             var head = GameObject.CreatePrimitive(PrimitiveType.Sphere);
             head.name = "Head";

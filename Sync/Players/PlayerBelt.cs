@@ -109,8 +109,11 @@ namespace SailwindCoop.Sync
             if (avatar == null)
             {
                 _localWasVisible = false;
-                if (_localView.Avatar == null && _localView.Root != null)
-                    Destroy(_localView);
+                if (_localView.Root != null)
+                {
+                    if (_localView.Avatar == null) Destroy(_localView);
+                    else if (_localView.Root.activeSelf) _localView.Root.SetActive(false);
+                }
                 return;
             }
 
@@ -138,6 +141,7 @@ namespace SailwindCoop.Sync
             }
 
             PlaceViewForAvatar(avatar, _localView, "local", enableLights: false);
+            if (_localView.Root != null && !_localView.Root.activeSelf) _localView.Root.SetActive(true);
             PositionRootForAvatar(avatar, _players.LocalAvatarBody(), _localView);
         }
 

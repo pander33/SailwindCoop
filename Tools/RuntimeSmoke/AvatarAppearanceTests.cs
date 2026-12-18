@@ -307,6 +307,22 @@ namespace SailwindCoop.RuntimeSmoke
                     "missing playerObserver body must hide local avatar");
             });
 
+            test("Local avatar first-person shadows follow camera, quality, loading and player lifetime", () =>
+            {
+                CoopSettingsLogic.LocalAvatarView View(bool playing = true, bool loading = false, bool body = true,
+                    bool boat = false, bool photo = false, bool far = false, bool shadows = true) =>
+                    CoopSettingsLogic.ResolveLocalAvatarView(playing, loading, body, boat, photo, far, shadows);
+                var shadow = CoopSettingsLogic.LocalAvatarView.ShadowOnly;
+                var visible = CoopSettingsLogic.LocalAvatarView.Visible;
+                var hidden = CoopSettingsLogic.LocalAvatarView.Hidden;
+                assert(View() == shadow && View(photo: true) == shadow, "first person and near photo camera cast only");
+                assert(View(photo: true, far: true) == visible && View(boat: true, shadows: false) == visible,
+                    "detached views draw the sailor regardless of the shadow setting");
+                assert(View(shadows: false) == hidden && View(playing: false, boat: true) == hidden &&
+                    View(loading: true, boat: true) == hidden && View(body: false) == hidden,
+                    "no shadow rig when disabled, loading, in menus or missing the body");
+            });
+
             test("NpcAppearance.NormalizeNpcSelection migrates legacy bundle/malformed selections to npc:auto and OutfitStore enforces valid outfit keys", () =>
             {
                 assert(NpcAppearance.NormalizeNpcSelection(null) == NpcAppearance.AutoKey, "null should normalize to npc:auto");

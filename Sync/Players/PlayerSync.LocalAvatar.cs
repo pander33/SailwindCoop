@@ -7,15 +7,17 @@ namespace SailwindCoop.Sync
 {
     public sealed partial class PlayerSync
     {
-        // Local player's own avatar shown only in third-person / detached camera views; kept strictly
-        // outside _remotes so crew counts, distances, targeting, and voice origins never include self.
+        // One local rig supplies both the visible sailor and first-person shadow. Never put it in
+        // _remotes: crew counts, targeting and voice origins must not include self.
         private RemoteAvatar _localAvatar;
         private string _localAvatarKey;
         private float _localNpcRetryAt;
         private float _localAvatarLastYaw;
         private double _localAvatarLastYawTimeMs;
         private bool _localAvatarHaveYaw;
-        private bool _localAvatarVisible;
+        private CoopSettingsLogic.LocalAvatarView _localView;
+        private LocalAvatarRenderers _localRenderers;
+        private bool LocalAvatarVisible => _localView == CoopSettingsLogic.LocalAvatarView.Visible;
         private Quaternion _localFirstPersonHeadLocalRot = Quaternion.identity;
         private bool _hasLocalFirstPersonHeadRot;
         private readonly AvatarActionOverlays _localActionOverlays = new AvatarActionOverlays();
@@ -23,11 +25,11 @@ namespace SailwindCoop.Sync
         private const float LocalAvatarFreeCamHideDist = 0.45f;
 
         internal GameObject LocalAvatarObject()
-            => _localAvatar != null && _localAvatar.Go != null && _localAvatar.Go.activeInHierarchy
+            => LocalAvatarVisible && _localAvatar != null && _localAvatar.Go != null && _localAvatar.Go.activeInHierarchy
                 ? _localAvatar.Go
                 : null;
         internal Transform LocalAvatarBody()
-            => _localAvatar != null && _localAvatar.Go != null && _localAvatar.Go.activeInHierarchy
+            => LocalAvatarVisible && _localAvatar != null && _localAvatar.Go != null && _localAvatar.Go.activeInHierarchy
                 ? (_localAvatar.Body != null ? _localAvatar.Body : _localAvatar.Go.transform)
                 : null;
 
@@ -42,7 +44,7 @@ namespace SailwindCoop.Sync
 
         public void NotifyLocalActionVisual(PlayerSoundKind kind, byte flags = 0, byte param = 0)
         {
-            if (kind == PlayerSoundKind.PipeExhale && _localAvatar != null && _localAvatar.Go != null)
+            if (LocalAvatarVisible && kind == PlayerSoundKind.PipeExhale && _localAvatar != null && _localAvatar.Go != null)
                 _localAvatar.BodyEffects.TriggerPipeExhale(_localAvatar.Go.transform, Mathf.Clamp(param / 25f, 0.25f, 5.5f));
             ShipItem held = ItemSync.Instance?.LocalHeldItem;
             ObserveLocalHeldProp(_localActionOverlays, _localAvatar, held);
@@ -50,7 +52,7 @@ namespace SailwindCoop.Sync
             if (!AvatarActionOverlays.MatchesHeldAction((byte)kind, role))
                 return;
             _localActionOverlays.Notify((byte)kind, flags, param, Time.unscaledTime);
-            if (_localAvatar != null)
+            if (LocalAvatarVisible && _localAvatar != null)
             {
                 if (kind == PlayerSoundKind.PipeInhale)
                     _localAvatar.BodyEffects.SetPipeInhale((flags & 1) != 0);
@@ -65,6 +67,8 @@ namespace SailwindCoop.Sync
             if (_localAvatar.Go == null)
             {
                 _localAvatar = null;
+                _localRenderers = null;
+                _localView = CoopSettingsLogic.LocalAvatarView.Hidden;
                 _localAvatarKey = null;
                 return;
             }
@@ -101,7 +105,8 @@ namespace SailwindCoop.Sync
             _localAvatar = null;
             _localAvatarKey = null;
             _localNpcRetryAt = 0f;
-            _localAvatarVisible = false;
+            _localRenderers = null;
+            _localView = CoopSettingsLogic.LocalAvatarView.Hidden;
             _localAvatarHaveYaw = false;
             _localFirstPersonHeadLocalRot = Quaternion.identity;
             _hasLocalFirstPersonHeadRot = false;
@@ -175,11 +180,11 @@ namespace SailwindCoop.Sync
         }
 
         /// <summary>
-        /// Renders the local player's own avatar while a third-person or detached camera is active
-        /// (Sailwind's BoatCamera or FreeCameraAndWaterCollision), in both co-op and solo play.
+        /// Poses the local sailor for first-person shadows and third-person/detached views.
+        /// Native first-person props and cameras remain under the game's control.
         /// Runs at LateUpdate order 50: after PlayerControllerMirror (0) and before AvatarRigDriver (100).
         /// </summary>
-        internal void UpdateLocalThirdPersonAvatar()
+        internal void UpdateLocalAvatar()
         {
             bool playing = false;
             bool loading = false;
@@ -219,17 +224,26 @@ namespace SailwindCoop.Sync
                 if (cam != null)
                 {
                     Vector3 headPos = body.position + body.up * LocalHeadOffset();
-                    float distThresh = _localAvatarVisible ? LocalAvatarFreeCamHideDist : LocalAvatarFreeCamShowDist;
+                    float distThresh = LocalAvatarVisible ? LocalAvatarFreeCamHideDist : LocalAvatarFreeCamShowDist;
                     cameraFarFromHead = (cam.transform.position - headPos).sqrMagnitude >= distThresh * distThresh;
                 }
             }
 
-            bool show = CoopSettingsLogic.ShouldShowLocalThirdPersonAvatar(playing, loading, body != null, boatCamOn, freeCamOrPhotoOn, cameraFarFromHead);
-            if (!show)
+            var view = CoopSettingsLogic.ResolveLocalAvatarView(playing, loading, body != null,
+                boatCamOn, freeCamOrPhotoOn, cameraFarFromHead,
+                QualitySettings.shadows != ShadowQuality.Disable && QualitySettings.shadowDistance > 0f);
+            if (LocalAvatarVisible && view != CoopSettingsLogic.LocalAvatarView.Visible)
+            {
+                // Relinquish third-person instrument presentation and clear smoke/embers explicitly:
+                // the rig no longer disappears when returning to the native first-person camera.
+                _localAvatar?.Rig?.CancelHeldItemShift();
+                _localAvatar?.BodyEffects.Clear();
+            }
+            if (view == CoopSettingsLogic.LocalAvatarView.Hidden)
             {
                 if (_localAvatar != null && _localAvatar.Go != null && _localAvatar.Go.activeSelf)
                     _localAvatar.Go.SetActive(false);
-                _localAvatarVisible = false;
+                _localView = view;
                 _localAvatarHaveYaw = false;
                 return;
             }
@@ -254,6 +268,8 @@ namespace SailwindCoop.Sync
                 string key = ResolveAvatarKey(AvatarCatalog.CurrentSelection);
                 _localAvatar = CreateLocalAvatar(key);
                 if (_localAvatar == null || _localAvatar.Go == null) return;
+                // Capture only factory-owned renderers, before belts, coins or effects are attached.
+                _localRenderers = new LocalAvatarRenderers(_localAvatar, _primitiveShadowMaterial);
                 newlyCreated = true;
             }
 
@@ -272,8 +288,9 @@ namespace SailwindCoop.Sync
             root.rotation = bodyWorldRot;
 
             bool justActivated = newlyCreated || !a.Go.activeSelf;
-            if (justActivated)
+            if (justActivated || _localView != view)
             {
+                _localRenderers.SetShadowOnly(view == CoopSettingsLogic.LocalAvatarView.ShadowOnly);
                 int visibleLayer = PickVisibleLayer();
                 if (a.Go.layer != visibleLayer)
                     SetLayerRecursive(root, visibleLayer);
@@ -282,7 +299,7 @@ namespace SailwindCoop.Sync
                 if (a.NpcFitPending)
                     a.NpcFitReadyFrame = Mathf.Max(a.NpcFitReadyFrame, Time.frameCount + 1);
             }
-            _localAvatarVisible = true;
+            _localView = view;
 
             bool hasLocalAnim = false;
             float moveSpeed = 0f, fwdMps = 0f, strafeMps = 0f, vertMps = 0f;
@@ -432,20 +449,10 @@ namespace SailwindCoop.Sync
                 effectiveHeadRot = root.rotation * Quaternion.Euler(-clampedPitch, clampedYaw, 0f);
             }
 
-            a.BodyEffects.Tick(
-                0u,
-                root,
-                a.Body,
-                a.Head,
-                effectiveHeadRot,
-                a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null,
-                boat,
-                a.NpcTargetSpeedMps,
-                lying,
-                0f,
-                false,
-                false,
-                Voice.VoiceAvatarVisuals.WavesOff);
+            if (LocalAvatarVisible)
+                a.BodyEffects.Tick(0u, root, a.Body, a.Head, effectiveHeadRot,
+                    a.Rig != null && a.Rig.Ik != null ? a.Rig.Ik.RightHand : null,
+                    boat, a.NpcTargetSpeedMps, lying, 0f, false, false, Voice.VoiceAvatarVisuals.WavesOff);
 
             bool suppressHandsForLie = lying || (offset != null && offset.LieBlend > 0.25f);
             bool emoteTookHand = false;
@@ -496,12 +503,12 @@ namespace SailwindCoop.Sync
             {
                 a.Rig.OwnerAvatar = a;
                 a.Rig.NetId = 0u;
-                a.Rig.BodyEffects = a.BodyEffects;
+                a.Rig.BodyEffects = LocalAvatarVisible ? a.BodyEffects : null;
                 a.Rig.HeadTransform = a.Head;
                 a.Rig.HeadWorldRot = effectiveHeadRot;
                 a.Rig.Lying = lying;
                 a.Rig.EmoteActive = emoteTookHand;
-                a.Rig.ShowOfferCoin = showOfferCoin;
+                a.Rig.ShowOfferCoin = LocalAvatarVisible && showOfferCoin;
             }
             else if (a.Coin != null)
             {

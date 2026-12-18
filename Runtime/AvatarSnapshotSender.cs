@@ -15,10 +15,10 @@ namespace SailwindCoop.Runtime
         private void LateUpdate()
         {
             if (Owner == null || !Owner.isActiveAndEnabled) return;
-            try { Owner.Players?.UpdateLocalThirdPersonAvatar(); }
+            try { Owner.Players?.UpdateLocalAvatar(); }
             catch (System.Exception e)
             {
-                Plugin.Logger.ReportError("[Coop] Updating local third-person avatar failed", e, ref _failures);
+                Plugin.Logger.ReportError("[Coop] Updating local avatar failed", e, ref _failures);
             }
         }
     }

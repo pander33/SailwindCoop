@@ -345,6 +345,16 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public static class CoopSettingsLogic
     {
+        internal enum LocalAvatarView { Hidden, ShadowOnly, Visible }
+
+        internal static LocalAvatarView ResolveLocalAvatarView(bool playing, bool loading, bool hasBody,
+            bool boatCamOn, bool freeCamOrPhotoOn, bool cameraFarFromHead, bool shadowsEnabled)
+        {
+            if (!playing || loading || !hasBody) return LocalAvatarView.Hidden;
+            if (boatCamOn || (freeCamOrPhotoOn && cameraFarFromHead)) return LocalAvatarView.Visible;
+            return shadowsEnabled ? LocalAvatarView.ShadowOnly : LocalAvatarView.Hidden;
+        }
+
         public static float StepVolume(float current, int deltaSteps, float maxVolume = 1f)
         {
             if (float.IsNaN(maxVolume) || float.IsInfinity(maxVolume) || maxVolume < 0.1f) maxVolume = 1f;
@@ -450,9 +460,8 @@ namespace SailwindCoop.Runtime
             bool freeCamOrPhotoOn,
             bool cameraFarFromHead)
         {
-            if (!playing || loading || !hasBody) return false;
-            if (boatCamOn) return true;
-            return freeCamOrPhotoOn && cameraFarFromHead;
+            return ResolveLocalAvatarView(playing, loading, hasBody, boatCamOn, freeCamOrPhotoOn,
+                cameraFarFromHead, shadowsEnabled: false) == LocalAvatarView.Visible;
         }
     }
 }
