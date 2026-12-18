@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
@@ -80,6 +81,50 @@ namespace SailwindCoop.Sync
         internal static string VanillaCargoCheckpointPath(string primary, byte[] primaryFingerprint)
             => primary + ".coopsave-" + BitConverter.ToString(primaryFingerprint).Replace("-", "");
 
+        private static IEnumerable<string> VanillaCargoCheckpoints(string primary)
+        {
+            string path = Path.GetFullPath(primary);
+            string prefix = Path.GetFileName(path) + ".coopsave-";
+            var comparison = Environment.OSVersion.Platform == PlatformID.Win32NT
+                ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            foreach (string candidate in Directory.EnumerateFiles(Path.GetDirectoryName(path), prefix + "*"))
+            {
+                string name = Path.GetFileName(candidate);
+                if (name.Length == prefix.Length + 64 && name.StartsWith(prefix, comparison) &&
+                    name.Skip(prefix.Length).All(Uri.IsHexDigit))
+                    yield return candidate;
+            }
+        }
+
+        internal static string ResolveVanillaSlotReadPath(string primary)
+        {
+            if (!File.Exists(primary) || !VanillaCargoCheckpoints(primary).Any()) return primary;
+            // Another process can publish equal-length bytes with the same timestamp.
+            byte[] fingerprint = ReadSlotFingerprint(primary, keepBytes: false, out _);
+            string checkpoint = fingerprint == null ? null : VanillaCargoCheckpointPath(primary, fingerprint);
+            return File.Exists(checkpoint) ? checkpoint : primary;
+        }
+
+        // Call after committing, under the writer lease. The exact overlay of the
+        // published bytes must already be inactive; a busy historical file is only debris.
+        internal static void PruneVanillaCargoCheckpoints(string primary)
+        {
+            try { foreach (string checkpoint in VanillaCargoCheckpoints(primary)) DeleteTemporary(checkpoint); }
+            catch { } // Cleanup is not another commit condition.
+        }
+
+        private static string RetireMatchingCargoCheckpoint(string primary, string checkpoint)
+        {
+            try
+            {
+                if ((File.GetAttributes(checkpoint) & FileAttributes.Directory) != 0) return null;
+            }
+            catch (FileNotFoundException) { return null; }
+            string inactive = primary + ".coop-retired-" + Guid.NewGuid().ToString("N");
+            File.Move(checkpoint, inactive);
+            return inactive;
+        }
+
         private static byte[] ReadCargoFingerprint(string primary, byte[] primaryFingerprint) => primaryFingerprint == null
             ? null : ReadSlotFingerprint(VanillaCargoCheckpointPath(primary, primaryFingerprint), keepBytes: false, out _);
 
@@ -94,6 +139,7 @@ namespace SailwindCoop.Sync
             private readonly bool _preserveBackup;
             private readonly byte[] _predecessor;
             private readonly byte[] _cargoPredecessor;
+            private readonly byte[] _projection;
             internal string TargetPath { get; }
             internal const string StaleSlotMessage = "The vanilla save slot changed while preparing the export; it was not overwritten.";
 
@@ -129,6 +175,7 @@ namespace SailwindCoop.Sync
                 _preserveBackup = preserveBackup;
                 _predecessor = predecessor;
                 _cargoPredecessor = cargoPredecessor;
+                using (var sha = SHA256.Create()) _projection = sha.ComputeHash(bytes);
                 _temp = StageFile(target, stream => stream.Write(bytes, 0, bytes.Length));
                 try
                 {
@@ -155,22 +202,69 @@ namespace SailwindCoop.Sync
                 if (_temp == null) throw new InvalidOperationException("The prepared slot is no longer available.");
                 using (AcquireVanillaSlotWriter(TargetPath))
                 {
+                    string checkpoint = VanillaCargoCheckpointPath(TargetPath, _projection);
+                    string retired = null;
                     bool changed = false;
-                    RetryIo(() =>
+                    bool attemptedPrimaryCommit = false;
+                    try
                     {
-                        byte[] current = ReadSlotFingerprint(TargetPath, keepBytes: false, out _);
-                        changed = !SameFingerprint(_predecessor, current) ||
-                            !SameFingerprint(_cargoPredecessor, ReadCargoFingerprint(TargetPath, current));
-                        if (changed) return;
+                        RetryIo(() =>
+                        {
+                            byte[] current = ReadSlotFingerprint(TargetPath, keepBytes: false, out _);
+                            changed = !SameFingerprint(_predecessor, current) ||
+                                !SameFingerprint(_cargoPredecessor, ReadCargoFingerprint(TargetPath, current));
+                            if (changed) return;
 
-                        // Compare on each retry. A missing predecessor must use Move (never
-                        // overwrite a newly created file). An external writer ignoring the
-                        // lease can still race comparison and Replace of an existing slot.
-                        CommitOnce(_temp, TargetPath, _preserveBackup || PreserveSlotBackup(TargetPath),
-                            replaceExisting: current != null);
-                    });
-                    if (changed) throw new IOException(StaleSlotMessage);
+                            // Block the exact overlay that would shadow these bytes. A
+                            // distinct hash's overlay is inactive before the base commit,
+                            // and can be put back if that commit fails.
+                            if (retired == null) retired = RetireMatchingCargoCheckpoint(TargetPath, checkpoint);
+                            // For identical bytes, retiring the active overlay is the only
+                            // state change needed. This is the commit, not a pre-delete
+                            // followed by a fallible rewrite or rotation of the same base.
+                            if (retired != null && SameFingerprint(current, _projection)) return;
+
+                            // Compare on each retry. A missing predecessor must use Move (never
+                            // overwrite a newly created file). An external writer ignoring the
+                            // lease can still race comparison and Replace of an existing slot.
+                            attemptedPrimaryCommit = true;
+                            CommitOnce(_temp, TargetPath, _preserveBackup || PreserveSlotBackup(TargetPath),
+                                replaceExisting: current != null);
+                        });
+                        if (changed) throw new IOException(StaleSlotMessage);
+                    }
+                    catch (Exception publishError)
+                    {
+                        if (retired == null || !RestoreCargoOrConfirmPublication(checkpoint, retired,
+                            attemptedPrimaryCommit, publishError)) throw;
+                    }
+                    // Best effort only from here on. No subsequent cleanup failure can
+                    // report that the already-committed slot was not replaced.
+                    string temp = _temp;
                     _temp = null;
+                    DeleteTemporary(temp);
+                    if (retired != null) DeleteTemporary(retired);
+                    PruneVanillaCargoCheckpoints(TargetPath);
+                }
+            }
+
+            private bool RestoreCargoOrConfirmPublication(string checkpoint, string retired,
+                bool attemptedPrimaryCommit, Exception publishError)
+            {
+                try
+                {
+                    // If the filesystem reported an ambiguous replace error, never put
+                    // the retired overlay over bytes that were actually published.
+                    if (attemptedPrimaryCommit && SameFingerprint(_projection,
+                        ReadSlotFingerprint(TargetPath, keepBytes: false, out _))) return true;
+                    RetryIo(() => File.Move(retired, checkpoint));
+                    return false;
+                }
+                catch (Exception restoreError)
+                {
+                    throw new IOException(publishError.Message + " The previous overlay was retained at '" + retired +
+                        "' but could not be restored to '" + checkpoint + "': " + restoreError.Message,
+                        new AggregateException(publishError, restoreError));
                 }
             }
 

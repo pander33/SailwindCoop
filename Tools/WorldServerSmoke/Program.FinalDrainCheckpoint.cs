@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Security.Cryptography;
 using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using SailwindCoop.Net;
@@ -102,6 +103,19 @@ internal static partial class Program
         byte[] expectedSlot = originalSlot;
         File.WriteAllBytes(slotPath, originalSlot);
         File.WriteAllBytes(slotPath + ".bak", originalBackup);
+        using var sha = SHA256.Create();
+        string currentOverlay = AtomicSaveFile.VanillaCargoCheckpointPath(slotPath, sha.ComputeHash(originalSlot));
+        string shadow = AtomicSaveFile.VanillaCargoCheckpointPath(slotPath, sha.ComputeHash(projectedSlot));
+        string otherSlotOverlay = AtomicSaveFile.VanillaCargoCheckpointPath(Path.Combine(slots, "slot70.save"), sha.ComputeHash(projectedSlot));
+        string overlayBackup = shadow + ".bak";
+        string customFile = slotPath + ".coopsave-not-a-digest";
+        byte[] overlay = CompressedSlot(5);
+        foreach (string file in new[] { currentOverlay, shadow, otherSlotOverlay, overlayBackup, customFile })
+            File.WriteAllBytes(file, overlay);
+        Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slotPath) == currentOverlay,
+            "fixture must have a current cargo save and a stale overlay that matches the future export");
+        bool UnrelatedFilesPreserved() => new[] { otherSlotOverlay, overlayBackup, customFile }
+            .All(file => File.ReadAllBytes(file).SequenceEqual(overlay));
         AtomicSaveFile.PreparedSlot StageSlot() => AtomicSaveFile.PreparedSlot.Stage(slotPath,
             keepPersonalBytes: true, source =>
             {
@@ -110,6 +124,9 @@ internal static partial class Program
             }, preserveBackup: false);
         bool UnchangedFiles() => File.ReadAllBytes(slotPath).SequenceEqual(expectedSlot) &&
             File.ReadAllBytes(slotPath + ".bak").SequenceEqual(originalBackup) &&
+            File.ReadAllBytes(currentOverlay).SequenceEqual(overlay) && File.ReadAllBytes(shadow).SequenceEqual(overlay) &&
+            UnrelatedFilesPreserved() &&
+            Directory.GetFiles(slots, "slot7.save.coop-retired-*").Length == 0 &&
             Directory.GetFiles(slots, "slot7.save.*.tmp").Length == 0;
         var plugin = new FinalDrainProbePlugin();
         var transport = new MainMenuExitTransport();
@@ -242,6 +259,11 @@ internal static partial class Program
                 Assert(projected && File.ReadAllBytes(slotPath).SequenceEqual(projectedSlot) &&
                     File.ReadAllBytes(slotPath + ".bak").SequenceEqual(originalBackup),
                     "a peer was disconnected before configured export and backup preservation");
+                Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slotPath) == slotPath &&
+                    !File.Exists(shadow) && !File.Exists(currentOverlay) &&
+                    Directory.GetFiles(slots, "slot7.save.coop-retired-*").Length == 0 &&
+                    UnrelatedFilesPreserved(), "the successful saved slot must be the one the game can reload");
+
                 Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var final, out _, out _) &&
                        final.Vessels[vesselId].SimState == VesselSimState.Parked &&
                        final.Vessels[vesselId].AssignedBubbleId == 0 && final.Vessels[vesselId].ParkedAtUtcMs > 0 &&

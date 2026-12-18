@@ -79,6 +79,58 @@ internal static partial class Program
         }
     }
 
+    private static void VerifyPreparedCargoOverlayRetirement(string dir)
+    {
+        string slot = Path.Combine(dir, "retire-overlay.save");
+        byte[] basis = { 7, 8, 9 }, overlay = { 12, 13, 14 }, next = { 17, 18, 19 };
+        File.WriteAllBytes(slot, basis);
+        File.WriteAllBytes(slot + ".bak", basis);
+        using (var sha = SHA256.Create())
+        {
+            string active = AtomicSaveFile.VanillaCargoCheckpointPath(slot, sha.ComputeHash(basis));
+            string future = AtomicSaveFile.VanillaCargoCheckpointPath(slot, sha.ComputeHash(next));
+            File.WriteAllBytes(active, overlay);
+            Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slot) == active, "the current overlay must be selected");
+
+            using (var sameBytes = AtomicSaveFile.PreparedSlot.Stage(slot, false, _ => basis, preserveBackup: true))
+            {
+                if (Environment.OSVersion.Platform == PlatformID.Win32NT)
+                {
+                    // A native reader permits reading the effective save but denies its
+                    // rename. The old base/overlay must still be loadable after refusal.
+                    using (new FileStream(active, FileMode.Open, FileAccess.Read, FileShare.Read))
+                    {
+                        ExpectFailure(sameBytes.Publish);
+                        Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slot) == active &&
+                            File.ReadAllBytes(active).SequenceEqual(overlay) && File.ReadAllBytes(slot).SequenceEqual(basis),
+                            "locked exact overlay must abort before making the old effective save disappear");
+                    }
+                }
+                sameBytes.Publish();
+            }
+            Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slot) == slot && !File.Exists(active) &&
+                File.ReadAllBytes(slot).SequenceEqual(basis) && File.ReadAllBytes(slot + ".bak").SequenceEqual(basis),
+                "retirement of an active overlay must also commit when the exported base is byte-identical");
+
+            // An unremovable old overlay is not a commit failure once a different
+            // base is published, nor may a metadata-cache hit make it active again.
+            File.WriteAllBytes(active, overlay);
+            File.WriteAllBytes(future, overlay);
+            Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slot) == active, "test the exact read-path decision before publication");
+            DateTime stamp = File.GetLastWriteTimeUtc(slot);
+            using (Environment.OSVersion.Platform == PlatformID.Win32NT
+                ? new FileStream(active, FileMode.Open, FileAccess.Read, FileShare.Read) : null)
+            using (var different = AtomicSaveFile.PreparedSlot.Stage(slot, true, _ => next, preserveBackup: true))
+            {
+                different.Publish();
+                File.SetLastWriteTimeUtc(slot, stamp);
+                Assert(AtomicSaveFile.ResolveVanillaSlotReadPath(slot) == slot && !File.Exists(future) &&
+                    File.ReadAllBytes(slot).SequenceEqual(next) && File.ReadAllBytes(slot + ".bak").SequenceEqual(basis),
+                    "the successful export takes precedence even if an old checkpoint cannot be deleted");
+            }
+        }
+    }
+
     private static void VerifySlotAudit(string dir)
     {
         string slot = Path.Combine(dir, "slot-audit.save");
