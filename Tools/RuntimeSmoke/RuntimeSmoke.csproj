@@ -48,6 +48,7 @@
     <Compile Include="..\..\Sync\Items\ClassicCarrierAccess.cs" Link="ClassicCarrierAccess.cs" />
     <Compile Include="..\..\Sync\Items\ItemStateGate.cs" Link="ItemStateGate.cs" />
     <Compile Include="..\..\Sync\Items\DedicatedItemPolicy.cs" Link="DedicatedItemPolicy.cs" />
+    <Compile Include="..\..\Sync\Items\LegacyBoatCargoCache.cs" Link="LegacyBoatCargoCache.cs" />
     <Compile Include="..\..\Net\Messages\NativeWallBasis.cs" Link="NativeWallBasis.cs" />
     <Compile Include="..\..\Sync\Items\NativeWallWitnessPolicy.cs" Link="NativeWallWitnessPolicy.cs" />
     <Compile Include="..\..\Sync\Items\ItemAgeing.cs" Link="ItemAgeing.cs" />

@@ -622,7 +622,7 @@ namespace SailwindCoop.Sync
             _appliedCargoTrades.Remove(receipt.Sale);
             if (receipt.CargoStatus == CargoTradeReceipt.Rejected)
             {
-                foreach (int id in receipt.RestoredCargo) _tombstones.Remove(id);
+                foreach (int id in receipt.RestoredCargo) ReviveTombstone(id);
                 foreach (var sale in trade.Sales) _pendingClientItems.CancelSold(sale.Author);
                 bool dedicated = SessionGateway.IsDedicatedActive;
                 if (DedicatedItemPolicy.CanReverseRejectedCargoWallet(dedicated, !trade.PersonalWalletUnknown))

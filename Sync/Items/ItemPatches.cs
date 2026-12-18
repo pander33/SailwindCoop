@@ -61,6 +61,11 @@ namespace SailwindCoop.Sync
                 prefixName: nameof(PreLampHookItemClick), postfixName: nameof(PostLampHookItemClick));
             NativeLampHooksInstalled = pickupFence && dropFence && lampFence && nailFence && unNailFence;
             InstallNativeWallInputs(harmony, hooks);
+            // Install the consumer first. Only mark rows if the corresponding native restore is bound.
+            if (TryPatch(harmony, hooks, typeof(BoatLocalItems), "SpawnCachedItems", Type.EmptyTypes,
+                transpilerName: nameof(BindLegacyBoatUnpack)))
+                TryPatch(harmony, hooks, typeof(BoatLocalItems), "CacheCurrentItems", new[] { typeof(int) },
+                    transpilerName: nameof(BindLegacyBoatPack));
             // Crates: mirror inventory membership (Insert/Withdraw) and relay unseal (item creation) to host.
             TryPatch(harmony, hooks, typeof(CrateInventory), "InsertItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateInsert));
             TryPatch(harmony, hooks, typeof(CrateInventory), "WithdrawItem", new[] { typeof(ShipItem) }, postfixName: nameof(PostCrateWithdraw));
@@ -122,6 +127,11 @@ namespace SailwindCoop.Sync
                 " missing/failed; " + hooks.Detail);
             return ok;
         }
+
+        private static IEnumerable<CodeInstruction> BindLegacyBoatPack(IEnumerable<CodeInstruction> instructions)
+            => LegacyBoatCargoHooks.BindPack(instructions);
+        private static IEnumerable<CodeInstruction> BindLegacyBoatUnpack(IEnumerable<CodeInstruction> instructions)
+            => LegacyBoatCargoHooks.BindUnpack(instructions);
 
         private static HarmonyMethod Callback(string name)
         {

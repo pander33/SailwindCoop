@@ -126,6 +126,7 @@ internal static partial class Program
     {
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
         Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
+        RunLegacyBoatCargoTests();
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();
@@ -226,6 +227,12 @@ internal static partial class Program
             Test("Classic guests project legitimate zero-coin freight rewards", VerifyClassicZeroPayoutReward);
             Test("Money hand confirmation uses the repainted terms and matching generation", VerifyExactMoneyOfferUi);
             Console.WriteLine("Runtime Classic mission rewards and hand offers: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--legacy-boat-cargo-only"))
+        {
+            RunLegacyBoatCargoTests();
+            Console.WriteLine("Legacy boat cargo: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--classic-rental-only"))

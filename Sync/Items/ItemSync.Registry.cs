@@ -78,6 +78,7 @@ namespace SailwindCoop.Sync
         private void BroadcastDespawn(ItemEntry e)
         {
             if (e == null || PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return;
+            _legacyDeck.Forget(e.InstanceId);
             _tombstones.Add(e.InstanceId);
             ForgetRetiredCargoAge(e.InstanceId);
             if (e.InstanceId > 0)
@@ -209,7 +210,7 @@ namespace SailwindCoop.Sync
             {
                 if (!ItemDedicatedBridge.TryAcceptServerRestore(msg))
                     return;
-                _tombstones.Remove(msg.InstanceId);
+                ReviveTombstone(msg.InstanceId);
                 if (!ApplyDedicatedConsumableSnapshot(msg)) QueueRestoredItem(msg);
                 return;
             }
@@ -262,6 +263,7 @@ namespace SailwindCoop.Sync
             if (sceneWasDeferred &&
                 !MatchesDeferredBootstrapPlacement(stored, msg.PrefabIndex, msg.Revision, msg.CrateId,
                     msg.CargoPort, msg.Frame, msg.BoatIndex, out ancestryIssue)) return;
+            _legacyDeck.Forget(msg.InstanceId); // a new authority advertisement supersedes an old cache row
             ObserveProjectionSpawn(msg, fromPeer);
             if (!_baselineReady)
             {
@@ -395,6 +397,7 @@ namespace SailwindCoop.Sync
             if (msg.InstanceId > 0)
             {
                 _restoringItems.Remove(msg.InstanceId);
+                _legacyDeck.Forget(msg.InstanceId);
                 _projectionLosses.Remove(msg.InstanceId);
                 _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
                 ItemOwnership.Forget((uint)msg.InstanceId);
@@ -970,6 +973,7 @@ namespace SailwindCoop.Sync
                 e.Index = (ushort)i;
                 e.InstanceId = instanceId;
                 e.PrefabIndex = prefabIndex;
+                if (materialized) BindMaterializedLegacy(e, item);
                 if (e.Item != item)
                 {
                     e.ReleasedCargoRevision = 0;
@@ -1325,6 +1329,7 @@ namespace SailwindCoop.Sync
                 {
                     var entry = NewItemEntry(item, id, prefab);
                     entry.Item = item;
+                    BindMaterializedLegacy(entry, item);
                     entry.Index = (ushort)_items.Count;
                     entry.Net.InterpDelayMs = InterpDelayMs;
                     _items.Add(entry);
@@ -1602,12 +1607,15 @@ namespace SailwindCoop.Sync
                 {
                     _byInstanceId.TryGetValue(instanceId, out var entry);
                     if (entry != null && !ReferenceEquals(entry.Item, item)) entry = null;
-                    var hint = entry?.LegacyMission;
+                    if (advertised && _legacyDeck.Count != 0) _legacyDeck.Forget(instanceId);
+                    var scope = LegacyScope();
+                    var hint = entry != null && scope.Matches(entry.LegacyScope) ? entry.LegacyMission : null;
                     var sync = MissionSync.Instance;
                     missionIndex = sync == null ? -1 : sync.ResolveDedicatedMissionSlot(instanceId,
                         advertised ? (int?)missionIndex : null, entry?.PrefabIndex ?? PrefabIndexOf(item), ref hint);
                     if (entry != null)
                     {
+                        entry.LegacyScope = scope;
                         entry.LegacyMission = hint;
                         if (hint != null) _hasLegacyMissionHints = true;
                     }
@@ -1653,12 +1661,14 @@ namespace SailwindCoop.Sync
 
         internal void RefreshMissionBinding(int id)
         {
+            if (_legacyDeck.Count != 0 && ItemOwnership.HasMissionAttribution(id)) _legacyDeck.Forget(id);
             if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null) return;
             ApplyMissionIndex(entry.Item, id, -1, advertised: false);
         }
 
         internal void RefreshLegacyMissionBindings()
         {
+            if (_legacyDeck.Count != 0) _legacyDeck.Refresh(LegacyScope(), LegacyCargoStillBound);
             if (!_hasLegacyMissionHints) return;
             _hasLegacyMissionHints = false; // re-armed by each still-valid legacy hint
             for (int i = 0; i < _items.Count; i++)
@@ -1800,6 +1810,7 @@ namespace SailwindCoop.Sync
                             (prefabIndex < 0 || list[i].prefabIndex == prefabIndex))
                         {
                             list.RemoveAt(i);
+                            _legacyDeck.Forget(instanceId);
                             removed = true;
                         }
                     }

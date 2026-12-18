@@ -85,6 +85,7 @@ namespace SailwindCoop.Sync
         private sealed class ItemEntry
         {
             internal LegacyMissionAdvertisement LegacyMission;
+            internal LegacyCargoScope LegacyScope;
             public ushort Index;
             public int InstanceId;
             public int PrefabIndex;
@@ -964,6 +965,7 @@ namespace SailwindCoop.Sync
 
             PreserveHostIdsForOfflineRejoin();
             ClearItemProjectionLosses();
+            ClearLegacyMissionContinuations();
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();
@@ -1023,7 +1025,7 @@ namespace SailwindCoop.Sync
 
         private void QueueRestoredItem(SpawnObjectMsg msg)
         {
-            _tombstones.Remove(msg.InstanceId);
+            ReviveTombstone(msg.InstanceId);
             _restoringItems[msg.InstanceId] = msg;
             if (!_seededServerRevisions.TryGetValue(msg.InstanceId, out uint rev) || rev < msg.Revision)
                 _seededServerRevisions[msg.InstanceId] = msg.Revision;
@@ -2961,6 +2963,7 @@ namespace SailwindCoop.Sync
             ClearOperations();
             PreserveHostIdsForOfflineRejoin();
             ClearItemProjectionLosses();
+            ClearLegacyMissionContinuations();
             _hostIds.Clear();
             _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;
