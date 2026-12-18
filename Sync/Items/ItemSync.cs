@@ -84,6 +84,7 @@ namespace SailwindCoop.Sync
 
         private sealed class ItemEntry
         {
+            internal LegacyMissionAdvertisement LegacyMission;
             public ushort Index;
             public int InstanceId;
             public int PrefabIndex;
@@ -308,6 +309,7 @@ namespace SailwindCoop.Sync
         private readonly SpawnWait _spawnWait = new SpawnWait();
         // Client: mission goods whose mission slot is not in our journal yet (item id -> slot).
         private readonly Dictionary<int, int> _pendingMissionGoods = new Dictionary<int, int>();
+        private bool _hasLegacyMissionHints;
         private readonly CoopNet _net;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
         private readonly List<ItemEntry> _heldEntries = new List<ItemEntry>(16);
@@ -2999,6 +3001,7 @@ namespace SailwindCoop.Sync
             _extraScratch = null;
             _spawnWait.Clear();
             _pendingMissionGoods.Clear();
+            _hasLegacyMissionHints = false;
             _nextRequest = 0;
             ClearTradeSaleSession();
             _puppetAwaitingStart.Clear();

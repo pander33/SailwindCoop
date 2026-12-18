@@ -951,6 +951,7 @@ namespace SailwindCoop.Sync
                 int prefabIndex = ordered[i].PrefabIndex;
                 prev.TryGetValue(instanceId, out var e);
                 bool isNew = e == null;
+                bool materialized = isNew || !ReferenceEquals(e.Item, item);
                 if (isNew) e = NewItemEntry(item, instanceId, prefabIndex);
                 e.Index = (ushort)i;
                 e.InstanceId = instanceId;
@@ -996,6 +997,11 @@ namespace SailwindCoop.Sync
                 _items.Add(e);
                 _byItem[item] = e;
                 _byInstanceId[instanceId] = e;
+                // Ownership/journal may have arrived while this object was still a cached boat item.
+                // Don't erase a newly authored vanilla good before its native spawn is published.
+                if (materialized && SessionGateway.IsDedicatedActive &&
+                    (e.LegacyMission != null || ItemOwnership.HasMissionAttribution(instanceId)))
+                    RefreshMissionBinding(instanceId);
                 _net.Registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                 if (isNew)
                 {
@@ -1571,7 +1577,7 @@ namespace SailwindCoop.Sync
 
         /// <summary>Client: give a good the mission slot the host's copy has. A Good prefab carries slot 0,
         /// so without this every good created during the session reads as cargo of mission 0.</summary>
-        private void ApplyMissionIndex(ShipItem item, int instanceId, int missionIndex)
+        private void ApplyMissionIndex(ShipItem item, int instanceId, int missionIndex, bool advertised = true)
         {
             var good = item != null ? item.GetComponent<Good>() : null;
             if (good == null) return;
@@ -1579,7 +1585,19 @@ namespace SailwindCoop.Sync
             {
                 _pendingMissionGoods.Remove(instanceId);
                 if (SessionGateway.IsDedicatedActive)
-                    missionIndex = MissionSync.Instance?.ResolveDedicatedMissionSlot(instanceId, missionIndex) ?? -1;
+                {
+                    _byInstanceId.TryGetValue(instanceId, out var entry);
+                    if (entry != null && !ReferenceEquals(entry.Item, item)) entry = null;
+                    var hint = entry?.LegacyMission;
+                    var sync = MissionSync.Instance;
+                    missionIndex = sync == null ? -1 : sync.ResolveDedicatedMissionSlot(instanceId,
+                        advertised ? (int?)missionIndex : null, entry?.PrefabIndex ?? PrefabIndexOf(item), ref hint);
+                    if (entry != null)
+                    {
+                        entry.LegacyMission = hint;
+                        if (hint != null) _hasLegacyMissionHints = true;
+                    }
+                }
                 if (missionIndex < 0)
                 {
                     ClearMissionLabel(item, good);
@@ -1622,7 +1640,15 @@ namespace SailwindCoop.Sync
         internal void RefreshMissionBinding(int id)
         {
             if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null) return;
-            ApplyMissionIndex(entry.Item, id, -1);
+            ApplyMissionIndex(entry.Item, id, -1, advertised: false);
+        }
+
+        internal void RefreshLegacyMissionBindings()
+        {
+            if (!_hasLegacyMissionHints) return;
+            _hasLegacyMissionHints = false; // re-armed by each still-valid legacy hint
+            for (int i = 0; i < _items.Count; i++)
+                if (_items[i].LegacyMission != null) RefreshMissionBinding(_items[i].InstanceId);
         }
 
         private void RetryMissionGoods()
@@ -1641,7 +1667,7 @@ namespace SailwindCoop.Sync
             {
                 int slot = _pendingMissionGoods[id];
                 _pendingMissionGoods.Remove(id);
-                if (_byInstanceId.TryGetValue(id, out var e) && e.Item != null) ApplyMissionIndex(e.Item, id, slot);
+                if (_byInstanceId.TryGetValue(id, out var e) && e.Item != null) ApplyMissionIndex(e.Item, id, slot, advertised: false);
             }
         }
 

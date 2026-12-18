@@ -107,6 +107,8 @@ internal static partial class Program
         Test("Private freight profiles migrate real legacy checkpoint files and remain bounded after restart",
             () => TestPrivateFreightProfileMigration(tempRoot));
         Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);
+        Test("Mission board retries use the original request after timeout and accept late receipts", TestMissionBoardRetries);
+        Test("Legacy mission advertisements never migrate to another item, crew or mission", TestLegacyMissionAdvertisement);
         Test("Closed legacy mission cargo remains physically unchanged and cannot join a recycled slot", () => TestClosedLegacyMissionCargo(tempRoot));
         Test("Vanilla freight uses native Lagoon currency and reputation regions", () => TestPreparedMissionNativeRegions(tempRoot));
         Test("Mission scenes require an exact claimed cohort and each dependency", () => TestMissionSceneProfileNegotiation(tempRoot));

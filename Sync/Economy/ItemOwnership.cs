@@ -248,6 +248,7 @@ namespace SailwindCoop.Sync
         {
             foreach (var record in Records.Values)
                 if (record.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)record.ItemId);
+            ItemSync.Instance?.RefreshLegacyMissionBindings();
         }
 
         internal static void Forget(uint id)
@@ -255,6 +256,9 @@ namespace SailwindCoop.Sync
             Records.Remove(id);
             PublicOrdinary.Remove(id);
         }
+
+        internal static bool HasMissionAttribution(int id) =>
+            id > 0 && (Records.ContainsKey((uint)id) || PublicOrdinary.Contains((uint)id));
 
         internal static bool HasRecord(int id) => id > 0 && Records.ContainsKey((uint)id);
 

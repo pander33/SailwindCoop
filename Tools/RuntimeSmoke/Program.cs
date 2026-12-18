@@ -125,6 +125,7 @@ internal static partial class Program
     private static void RunDedicatedParityTests(string dir)
     {
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
+        Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();

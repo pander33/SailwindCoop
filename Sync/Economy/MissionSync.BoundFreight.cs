@@ -43,16 +43,32 @@ namespace SailwindCoop.Sync
 
         private readonly MissionCargoProjection _cargoProjection = new MissionCargoProjection();
 
-        internal int ResolveDedicatedMissionSlot(int instanceId, int advertisedSlot)
+        internal int ResolveDedicatedMissionSlot(int instanceId, int? advertisedSlot, int prefab, ref LegacyMissionAdvertisement hint)
         {
-            // In-place reconnect and a roster change can temporarily leave the
-            // native journal loaded for another crew. References are projected
-            // again from the known item and current journal when both arrive.
-            if (_journalCrew == Guid.Empty ||
-                Runtime.CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.CrewId != _journalCrew) return -1;
+            var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
+            Guid crew = ded?.LatestCrewRoster?.CrewId ?? Guid.Empty;
+            bool ready = crew != Guid.Empty && crew == _journalCrew;
             bool known = ItemOwnership.TryMissionAttribution(instanceId, out int slot, out bool local);
-            return _cargoProjection.ResolveSlot(instanceId, advertisedSlot, known, slot, local,
-                IsDedicatedSameCrewAsLeader(), _freightIds);
+            if (known || crew == Guid.Empty || ded.SupportsCanonicalMissionAcceptV1 ||
+                _cargoProjection.HasExactItems || !IsDedicatedSameCrewAsLeader())
+            {
+                hint = null; // known ordinary/fenced/foreign is evidence too
+                if (ready && ded.SupportsCanonicalMissionAcceptV1 && known && slot >= 0 && slot < Slots &&
+                    _freightIds[slot] != Guid.Empty && !_cargoProjection.HasExactItems) return -1;
+                return ready ? _cargoProjection.ResolveSlot(instanceId, -1, known, slot, local, false, _freightIds) : -1;
+            }
+
+            // Only a legacy spawn's explicit network slot is retained, never the serialized 0 from a prefab.
+            if (advertisedSlot.HasValue)
+            {
+                if (advertisedSlot < 0 || advertisedSlot >= Slots) hint = null;
+                else if (hint == null || hint.Crew != crew || hint.Slot != advertisedSlot || hint.Prefab != prefab)
+                    hint = new LegacyMissionAdvertisement(crew, advertisedSlot.Value, prefab);
+            }
+            if (hint == null) return -1;
+            int resolved = hint.Resolve(crew, prefab, ready, _serverBase, _freightIds, out bool expired);
+            if (expired) hint = null;
+            return resolved;
         }
 
         private bool TryClassifyFreightGood(Good good, out bool bound)

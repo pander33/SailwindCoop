@@ -22,6 +22,7 @@ namespace SailwindCoop.Sync
         private readonly CoopNet _net;
         private Guid _journalCrew;
         private uint _journalRevision;
+        private ulong _journalSession, _journalWorldEpoch;
         private MissionEntry[] _serverBase = Array.Empty<MissionEntry>();
         private MissionEntry[] _localBase = Array.Empty<MissionEntry>();
         private string _lastSig = null;     // host: last broadcast journal signature
@@ -164,9 +165,9 @@ namespace SailwindCoop.Sync
             MissionText = msg.Missions.Length + " missions (mirror)";
         }
 
-        public void OnCrewMissionState(CrewMissionStateMsg msg)
+        public void OnCrewMissionState(CrewMissionStateMsg msg, LiteNetLib.NetPeer fromPeer = null)
         {
-            if (msg == null || !SessionGateway.IsDedicatedPlaying) return;
+            if (msg == null || !SessionGateway.IsDedicatedPlaying || !SessionGateway.IsServerPushInDedicated(_net, fromPeer)) return;
             var coop = Runtime.CoopBehaviour.Instance;
             var ded = coop != null ? coop.Dedicated : null;
             var roster = ded != null ? ded.LatestCrewRoster : null;
@@ -175,7 +176,11 @@ namespace SailwindCoop.Sync
 
             // The Dedicated channel is ordered, but a reconnect may also
             // apply buffered state. Never replace a newer crew generation.
-            if (_journalCrew == msg.CrewId && unchecked((int)(msg.Revision - _journalRevision)) < 0) return;
+            if (ded == null) return;
+            bool sameSession = _journalSession == ded.SessionId && _journalWorldEpoch == ded.WorldEpoch;
+            if (sameSession && _journalCrew == msg.CrewId && unchecked((int)(msg.Revision - _journalRevision)) < 0) return;
+            if (!sameSession || _journalCrew != msg.CrewId) ClearCanonicalMissionState();
+            if (!sameSession) _journalCrew = Guid.Empty; // even the same crew ID in a replaced world is not the old projection
 
             bool absoluteRep = msg.ReputationGeneration != 0;
             bool appliedAbsoluteRep = absoluteRep && ded != null &&
@@ -188,7 +193,10 @@ namespace SailwindCoop.Sync
             bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul);
             _journalCrew = msg.CrewId;
             _journalRevision = msg.Revision;
+            _journalSession = ded.SessionId;
+            _journalWorldEpoch = ded.WorldEpoch;
             _serverBase = msg.Missions ?? Array.Empty<MissionEntry>();
+            ObserveCanonicalMissionJournal();
             ItemOwnership.RefreshMissionBindings();
             _lastSig = BuildSignature(includeMod, out _localBase);
             MissionText = (msg.Missions != null ? msg.Missions.Length : 0) + " missions (crew)";
@@ -531,7 +539,8 @@ namespace SailwindCoop.Sync
             float now = SafeRealtimeSinceStartup();
             if (now < _nextHandInSyncHintAt) return;
             _nextHandInSyncHintAt = now + 4f;
-            NotificationUi.instance?.ShowNotification(message);
+            var notification = NotificationUi.instance;
+            if (notification != null) notification.ShowNotification(message);
         }
 
         // Foreign cargo has no native mission on this leader. Only the actual
@@ -938,15 +947,18 @@ namespace SailwindCoop.Sync
 
         public void Clear()
         {
+            ClearCanonicalMissionState();
             ClearFreight();
             _journalCrew = Guid.Empty;
             _journalRevision = 0;
+            _journalSession = _journalWorldEpoch = 0;
             _serverBase = _localBase = Array.Empty<MissionEntry>();
             _lastSig = null;
             _checkTimer = 0f;
             _lastDeliverId = 0;
             _suppressLocalPatch = false;
             _pendingDeliveries.Clear();
+            _nextHandInSyncHintAt = 0f;
             _forwardedSlot = -1;
             _forwardedReward = false;
             MissionText = "—";
@@ -1181,12 +1193,11 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[MissionPatches] PrePortDudeTrigger credit: " + e.Message);
                 return false;
             }
-            if (s != null && SessionGateway.IsDedicatedPlaying && !s.IsConnectedClient &&
-                other != null && other.CompareTag("Good"))
+            if (s != null && SessionGateway.IsDedicatedPlaying && !s.IsConnectedClient && other != null)
             {
                 try
                 {
-                    if (s.WitnessReleasedCargo(_fPortDudePort?.GetValue(__instance) as Port, other.GetComponent<ShipItem>()))
+                    if (other.CompareTag("Good") && s.WitnessReleasedCargo(_fPortDudePort?.GetValue(__instance) as Port, other.GetComponent<ShipItem>()))
                         return false;
                 }
                 catch (Exception e)
@@ -1207,9 +1218,10 @@ namespace SailwindCoop.Sync
             if (s == null) return true;
             if (!s.IsConnectedClient)
             {
-                if (!SessionGateway.IsDedicatedPlaying || other == null || !other.CompareTag("Good")) return true;
+                if (!SessionGateway.IsDedicatedPlaying || other == null) return true;
                 try
                 {
+                    if (!other.CompareTag("Good")) return true;
                     var port = _fPortDudePort?.GetValue(__instance) as Port;
                     return !s.RequestLeaderDelivery(port, other.GetComponent<Good>());
                 }
@@ -1465,7 +1477,8 @@ namespace SailwindCoop.Sync
         }
 
         private static FieldInfo _fMissionUiActive, _fMissionBook, _fMissionList, _fMissionDetails, _fMissionButtons;
-        private static FieldInfo _fDetailsUi, _fDetailsCurrentMission;
+        private static FieldInfo _fDetailsUi, _fDetailsCurrentMission, _fPortBoardDude, _fPortBoardPage;
+        private static MethodInfo _mPortPageCount, _mPortPageText;
         private static MethodInfo _mDetailsUpdateTexts;
 
         private static bool TryPatchJournalUi(Harmony harmony)
@@ -1474,6 +1487,10 @@ namespace SailwindCoop.Sync
             {
                 var ml = typeof(MissionListUI);
                 _fMissionUiActive = AccessTools.Field(ml, "UIActive");
+                _fPortBoardDude = AccessTools.Field(ml, "currentPortDude");
+                _fPortBoardPage = AccessTools.Field(ml, "currentPage");
+                _mPortPageCount = AccessTools.Method(ml, "UpdatePageCount");
+                _mPortPageText = AccessTools.Method(ml, "UpdatePageCountText");
                 _fMissionBook = AccessTools.Field(ml, "book");
                 _fMissionList = AccessTools.Field(ml, "list");
                 _fMissionDetails = AccessTools.Field(ml, "details");
@@ -1564,6 +1581,48 @@ namespace SailwindCoop.Sync
             }
             PlayerMissions.missions = fixedArr;
         }
+
+        // A receipt can arrive after switching pages/tabs, closing the book or visiting
+        // another port. Redraw only the same port's open board, without reopening it.
+        internal static void RefreshOpenPortBoard(MissionEntry accepted)
+        {
+            try
+            {
+                if (!GameState.inPortMissionList) return;
+                var ui = MissionListUI.instance;
+                if (ui == null || !(_fPortBoardDude?.GetValue(ui) is PortDude dude) || dude == null) return;
+                var port = dude.GetPort();
+                if (port == null || port.portIndex != accepted.OriginPort) return;
+                // The player may have reopened a regenerated copy of the old offer before the receipt.
+                var details = MissionDetailsUI.instance;
+                if (details != null && _fDetailsUi?.GetValue(details) is GameObject panel && panel != null && panel.activeSelf &&
+                    _fDetailsCurrentMission?.GetValue(details) is Mission shown && shown.missionIndex < 0 && shown.originPort == port &&
+                    shown.destinationPort != null && shown.destinationPort.portIndex == accepted.DestinationPort && shown.goodPrefab != null)
+                {
+                    var save = shown.goodPrefab.GetComponent<SaveablePrefab>();
+                    if (save != null && save.prefabIndex == accepted.GoodPrefabIndex) panel.SetActive(false);
+                }
+                if (_fPortBoardPage == null || _mPortPageCount == null || _mPortPageText == null)
+                {
+                    ui.ResetPage();
+                    return;
+                }
+                int page = Math.Max(0, (int)_fPortBoardPage.GetValue(ui));
+                var offers = port.GetMissions(page, ui.worldMissions); // also updates GetMissionCount()
+                int lastPage = Math.Max(0, (port.GetMissionCount() - 1) / SlotsPerBoardPage);
+                if (page > lastPage)
+                {
+                    _fPortBoardPage.SetValue(ui, lastPage);
+                    offers = port.GetMissions(lastPage, ui.worldMissions);
+                }
+                _mPortPageCount.Invoke(ui, null);
+                _mPortPageText.Invoke(ui, null);
+                ui.DisplayMissions(offers);
+            }
+            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] Could not redraw open port board: " + e.Message); }
+        }
+
+        private const int SlotsPerBoardPage = 5;
 
         internal static bool IsPersonalJournalOpen()
         {

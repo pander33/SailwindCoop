@@ -3,49 +3,45 @@ using System.Text;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
-using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
     public sealed partial class MissionSync
     {
-        private CanonicalMissionAcceptRequest _canonicalAccept;
-        private Mission _canonicalNativeOffer;
-        private ulong _canonicalSession, _canonicalJournalSession;
-        private uint _canonicalJournalRevision;
-        private Guid _canonicalJournalCrew;
-        private float _nextCanonicalAcceptRetry;
+        private readonly CanonicalMissionAccepts<Mission> _canonical = new CanonicalMissionAccepts<Mission>();
+        private bool _hasCanonicalJournal;
 
-        internal void ObserveCanonicalMissionJournal(CrewMissionStateMsg state, NetPeer fromPeer)
+        private void ClearCanonicalMissionState()
+        {
+            _canonical.Clear();
+            _hasCanonicalJournal = false;
+        }
+
+        // Called only after OnCrewMissionState has accepted the sender, crew and revision.
+        private void ObserveCanonicalMissionJournal()
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
-            if (state == null || ded?.SupportsCanonicalMissionAcceptV1 != true ||
-                !SessionGateway.IsServerPushInDedicated(_net, fromPeer) ||
-                state.CrewId == Guid.Empty || state.CrewId != ded.LatestCrewRoster?.CrewId) return;
-            _canonicalJournalSession = ded.SessionId;
-            _canonicalJournalCrew = state.CrewId;
-            _canonicalJournalRevision = state.Revision;
+            if (ded?.SupportsCanonicalMissionAcceptV1 != true || _journalCrew == Guid.Empty ||
+                _journalCrew != ded.LatestCrewRoster?.CrewId) return;
+            _hasCanonicalJournal = true;
+            _canonical.ObserveJournal(_journalRevision, MissionPatches.RefreshOpenPortBoard);
         }
 
         private bool TryRequestCanonicalMissionAccept(Mission mission)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
-            if (!SessionGateway.IsDedicatedPlaying || ded?.SupportsCanonicalMissionAcceptV1 != true ||
-                !BoundFreightAvailable || PostalExpansionCompat.SyncEnabled || !CanPrepareFreightRoute(mission))
-                return false;
+            if (!SessionGateway.IsDedicatedPlaying || ded?.SupportsCanonicalMissionAcceptV1 != true) return false;
+            bool eligible = BoundFreightAvailable && !PostalExpansionCompat.SyncEnabled && CanPrepareFreightRoute(mission);
+            // An uncertain canonical request must never be resubmitted through the old native path
+            // merely because a route was disabled while its acknowledgement was in flight.
+            if (!eligible && !_canonical.HasOpen) return false;
 
             var source = ded.LatestCrewRoster;
             if (source == null || source.CrewId == Guid.Empty || _journalCrew != source.CrewId ||
-                _canonicalJournalCrew != source.CrewId || _canonicalJournalSession != ded.SessionId ||
+                !_hasCanonicalJournal || _journalSession != ded.SessionId || _journalWorldEpoch != ded.WorldEpoch ||
                 FreightProjectionPending || !CoordSpace.Ready)
             {
                 ShowHandInSyncHint("Wait for your mission journal to sync.");
-                return true;
-            }
-
-            if (_canonicalAccept != null)
-            {
-                ShowHandInSyncHint("Waiting for the server to accept your mission.");
                 return true;
             }
 
@@ -57,95 +53,118 @@ namespace SailwindCoop.Sync
                 ShowHandInSyncHint("This mission offer is no longer available.");
                 return true;
             }
-            if (ItemSync.Instance?.CanAuthorSharedPrefab(d.goodPrefabIndex) == false)
+            var offer = new MissionEntry
+            {
+                OriginPort = d.originPort, DestinationPort = d.destinationPort, GoodPrefabIndex = d.goodPrefabIndex,
+                GoodCount = d.goodCount, TotalPrice = d.totalPrice, InsuranceLevel = d.insuranceLevel,
+                Distance = d.distance, DueDay = d.dueDay,
+            };
+            bool retry = _canonical.Tracks(offer);
+            if (!eligible && !retry) return false;
+            if (!retry && ItemSync.Instance?.CanAuthorSharedPrefab(d.goodPrefabIndex) == false)
             {
                 ShowHandInSyncHint("This mission cargo is not installed on the server.");
                 return true;
             }
             var dock = mission.originPort.transform;
-            _canonicalAccept = new CanonicalMissionAcceptRequest
+            var request = new CanonicalMissionAcceptRequest
             {
                 RequestId = Guid.NewGuid(), CrewId = source.CrewId, WorldEpoch = ded.WorldEpoch,
-                JournalRevision = _canonicalJournalRevision,
+                JournalRevision = _journalRevision,
                 DockPosition = CoordSpace.LocalToReal(dock.position), DockRotation = dock.rotation,
-                Offer = new MissionEntry
-                {
-                    OriginPort = d.originPort, DestinationPort = d.destinationPort, GoodPrefabIndex = d.goodPrefabIndex,
-                    GoodCount = d.goodCount, TotalPrice = d.totalPrice, InsuranceLevel = d.insuranceLevel,
-                    Distance = d.distance, DueDay = d.dueDay,
-                },
+                Offer = offer,
             };
-            _canonicalNativeOffer = mission;
-            _canonicalSession = ded.SessionId;
-            _nextCanonicalAcceptRetry = 0f;
-            TickCanonicalMissionAccept();
+            switch (_canonical.StartOrRetry(request, mission, _serverBase, SafeRealtimeSinceStartup()))
+            {
+                case CanonicalMissionAccepts<Mission>.Start.Ready: TickCanonicalMissionAccept(); break;
+                case CanonicalMissionAccepts<Mission>.Start.InJournal:
+                    ShowHandInSyncHint("This mission was already accepted. Check your journal."); break;
+                case CanonicalMissionAccepts<Mission>.Start.Full:
+                    ShowHandInSyncHint("Too many unconfirmed missions. Reconnect to sync your journal."); break;
+                default: ShowHandInSyncHint("Waiting for the server to accept your mission."); break;
+            }
             return true;
         }
 
         private void TickCanonicalMissionAccept()
         {
-            if (_canonicalAccept == null) return;
+            if (!_hasCanonicalJournal) return;
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (!SessionGateway.IsDedicatedPlaying || ded?.SupportsCanonicalMissionAcceptV1 != true ||
-                ded.SessionId != _canonicalSession || ded.WorldEpoch != _canonicalAccept.WorldEpoch ||
-                ded.LatestCrewRoster?.CrewId != _canonicalAccept.CrewId)
+                ded.SessionId != _journalSession || ded.WorldEpoch != _journalWorldEpoch ||
+                ded.LatestCrewRoster?.CrewId != _journalCrew)
             {
-                // A reconnect starts with the durable journal, not a second click or a new operation.
-                _canonicalAccept = null;
-                _canonicalNativeOffer = null;
+                ClearCanonicalMissionState();
                 return;
             }
-            float now = Time.realtimeSinceStartup;
-            if (now < _nextCanonicalAcceptRetry) return;
-            _nextCanonicalAcceptRetry = now + 3f;
-            ded.Send(_canonicalAccept.Pack(), DeliveryMethod.ReliableOrdered);
+            if (!_canonical.HasActive) return;
+            switch (_canonical.Tick(SafeRealtimeSinceStartup(), out var send))
+            {
+                case CanonicalMissionAccepts<Mission>.Poll.Send:
+                    ded.Send(send.Pack(), DeliveryMethod.ReliableOrdered); break;
+                case CanonicalMissionAccepts<Mission>.Poll.Timeout:
+                    var notification = NotificationUi.instance;
+                    if (notification != null) notification.ShowNotification("No mission confirmation. Check your journal. Selecting the offer again retries the same request.");
+                    break;
+            }
         }
 
         internal void ReceiveCanonicalMissionAcceptReceipt(WorldAdminEnvelopeMsg envelope)
         {
-            var pending = _canonicalAccept;
             var ded = CoopBehaviour.Instance?.Dedicated;
-            if (pending == null || ded?.SupportsCanonicalMissionAcceptV1 != true ||
-                ded.SessionId != _canonicalSession || ded.WorldEpoch != pending.WorldEpoch ||
-                ded.LatestCrewRoster?.CrewId != pending.CrewId ||
-                !CanonicalMissionAcceptRequest.TryReadReceipt(envelope, out var receipt) ||
-                receipt.ClientRequestGuid != pending.RequestId) return;
-
-            var mission = _canonicalNativeOffer;
-            _canonicalAccept = null;
-            _canonicalNativeOffer = null;
+            if (!SessionGateway.IsDedicatedPlaying || ded?.SupportsCanonicalMissionAcceptV1 != true ||
+                ded.SessionId != _journalSession || ded.WorldEpoch != _journalWorldEpoch ||
+                ded.LatestCrewRoster?.CrewId != _journalCrew ||
+                !CanonicalMissionAcceptRequest.TryReadReceipt(envelope, out var receipt)) return;
+            var pending = _canonical.FindPending(receipt.ClientRequestGuid);
+            if (pending == null) return;
 
             if (receipt.Status != (byte)OperationReceiptStatus.Applied &&
                 receipt.Status != (byte)OperationReceiptStatus.DuplicateCached)
             {
+                _canonical.Finish(pending, null);
                 string detail = Encoding.UTF8.GetString(receipt.ResultPayload ?? Array.Empty<byte>());
-                NotificationUi.instance?.ShowNotification(detail.Length > 0 ? detail : "Mission could not be accepted.");
+                var notification = NotificationUi.instance;
+                if (notification != null) notification.ShowNotification(detail.Length > 0 ? detail : "Mission could not be accepted.");
                 return;
             }
             if (!CanonicalMissionAcceptRequest.TryReadAccepted(receipt.ResultPayload, out var crew, out _, out _, out var ids) ||
-                crew != pending.CrewId || ids.Length != pending.Offer.GoodCount)
+                crew != pending.Request.CrewId || ids.Length != pending.Request.Offer.GoodCount)
             {
-                ShowHandInSyncHint("Mission journal changed. Reopen the mission board.");
+                // Incomplete confirmation is not a definitive rejection. Keep the same request GUID.
+                ShowHandInSyncHint("Mission confirmation was incomplete. Check your journal.");
                 return;
             }
 
-            // Only mirror the board's local vanilla side effects. Calling PlayerMissions.AcceptMission
-            // would create a second batch, change the slot, and bypass the committed server identity.
+            var mission = pending.Native;
+            _canonical.Finish(pending, receipt.DomainRevision); // consume once, before invoking any Unity callbacks
+            _canonical.ObserveJournal(_journalRevision);
+            // Do not call PlayerMissions.AcceptMission: the server already created the cargo and journal slot.
             try
             {
                 if (mission != null)
                 {
-                    mission.originPort?.GetComponent<IslandMissionOffice>()?.AcceptMission(mission);
-                    mission.destinationPort?.ReduceDemand(mission);
-                    NotificationUi.instance?.ShowNotification("Accepted mission:\n" + mission.missionName);
+                    var origin = mission.originPort;
+                    if (origin != null)
+                    {
+                        var office = origin.GetComponent<IslandMissionOffice>();
+                        if (office != null) office.AcceptMission(mission);
+                    }
+                    var destination = mission.destinationPort;
+                    if (destination != null) destination.ReduceDemand(mission);
+                    var notification = NotificationUi.instance;
+                    if (notification != null) notification.ShowNotification("Accepted mission:\n" + mission.missionName);
                 }
-                UISoundPlayer.instance?.PlayWritingSound();
+            }
+            catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] Canonical mission offer projection: " + ex.Message); }
+            try
+            {
+                MissionPatches.RefreshOpenPortBoard(pending.Request.Offer);
+                var sounds = UISoundPlayer.instance;
+                if (sounds != null) sounds.PlayWritingSound();
                 MissionPatches.RefreshOpenPersonalJournal();
             }
-            catch (Exception ex)
-            {
-                Plugin.Logger.LogWarning("[MissionSync] Canonical mission board projection: " + ex.Message);
-            }
+            catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] Canonical mission board projection: " + ex.Message); }
         }
     }
 }
