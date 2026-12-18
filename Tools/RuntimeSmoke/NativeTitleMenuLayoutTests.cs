@@ -103,8 +103,16 @@ internal static partial class Program
                 i.Operand is FieldReference field && field.Name == fieldName);
             Assert(index >= 0 && index < loadScene, fieldName + " must be reset before initializing the new title scene");
         }
-        Assert(reset.Any(i => i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference field &&
-            field.Name == "rigidbodySafetyMonitors"), "reset the native list that otherwise retains old rigidbodies");
+        var boot = coop.Methods.Single(m => m.Name == "ResetNativeBootSceneState");
+        Assert(CallIndex(reload, "add_sceneLoaded") >= 0 && CallIndex(reload, "add_sceneLoaded") < loadScene &&
+            Calls(boot, "get_buildIndex") && Calls(boot, "remove_sceneLoaded"),
+            "wait until the old ocean is unloaded, then reset only on the native boot scene");
+        Assert(boot.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference field &&
+            field.Name == "rigidbodySafetyMonitors") && Calls(boot, "RemoveAll") && !Calls(boot, "Clear"),
+            "drop destroyed native monitors without removing live objects");
+        foreach (string fieldName in new[] { "embarked", "timeSinceEmbark", "loadingCargoMode", "islands" })
+            Assert(boot.Body.Instructions.Any(i => i.OpCode == OpCodes.Stsfld &&
+                i.Operand is FieldReference field && field.Name == fieldName), "reset stale native " + fieldName);
         var exit = Iterator(coop, "LeaveWorld");
         int reloadCall = CallIndex(exit, "ReloadGameScenes");
         int readyCall = CallIndex(exit, "IsNativeTitleReady");

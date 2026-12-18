@@ -4,6 +4,7 @@ using SailwindCoop.Avatar;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace SailwindCoop.Runtime
 {
@@ -2212,7 +2213,6 @@ namespace SailwindCoop.Runtime
             SaveSlots.activeSlotsCount = 0;
             // Lists the game only ever adds to; the entries of the old scene are destroyed objects.
             TraderBoat.traderBoats?.Clear();
-            FloatingOriginManager.rigidbodySafetyMonitors?.Clear();
             try
             {
                 var ports = AccessTools.Field(typeof(Recovery), "ports")?.GetValue(null) as System.Collections.IList;
@@ -2252,7 +2252,49 @@ namespace SailwindCoop.Runtime
             // Recover button) waits for it to reach zero and would wait for ever.
             foreach (var island in UnityEngine.Object.FindObjectsOfType<IslandHorizon>()) island.enabled = false;
             // Scene 0 is the game's own first scene; it loads the sea, the title screen comes with it.
-            UnityEngine.SceneManagement.SceneManager.LoadScene(0);
+            SceneManager.sceneLoaded -= ResetNativeBootSceneState;
+            SceneManager.sceneLoaded += ResetNativeBootSceneState;
+            try { SceneManager.LoadScene(0); }
+            catch
+            {
+                SceneManager.sceneLoaded -= ResetNativeBootSceneState;
+                throw;
+            }
+        }
+
+        private static void ResetNativeBootSceneState(Scene scene, LoadSceneMode mode)
+        {
+            if (scene.buildIndex != 0 || mode != LoadSceneMode.Single) return;
+            SceneManager.sceneLoaded -= ResetNativeBootSceneState;
+            // Do this after old scene behaviours have stopped, before LoadingScene.Start
+            // creates the next ocean. Vanilla only updates these during interactions.
+            PlayerEmbarkDisembarkTrigger.embarked = false;
+            PlayerEmbarkDisembarkTrigger.timeSinceEmbark = 0f;
+            CargoStorageUI.loadingCargoMode = false;
+            FloatingOriginManager.rigidbodySafetyMonitors?.RemoveAll(monitor => monitor == null);
+
+            // IslandHorizon lazily allocates this native table. Drop destroyed
+            // transforms, not any live islands that a mod carries across scenes.
+            var islands = Refs.islands;
+            if (islands != null)
+            {
+                bool hasLiveIsland = false;
+                for (int i = 0; i < islands.Length; i++)
+                {
+                    if (islands[i] != null) hasLiveIsland = true;
+                    else islands[i] = null;
+                }
+                if (!hasLiveIsland) Refs.islands = null;
+            }
+
+            try
+            {
+                var currency = typeof(CurrencySwitchButton);
+                AccessTools.Field(currency, "switching")?.SetValue(null, false);
+                AccessTools.Field(currency, "currentAnimTime")?.SetValue(null, 0f);
+                AccessTools.Field(currency, "zoomed")?.SetValue(null, false);
+            }
+            catch (System.Exception e) { Plugin.Logger.LogWarning("[Coop] Currency animation state not reset: " + e.Message); }
         }
 
         // CargoCarrier subscribes to the day change and never unsubscribes; the game never needed to.
