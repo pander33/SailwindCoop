@@ -1387,10 +1387,11 @@ namespace SailwindCoop.Runtime
         private bool TryPreserveClassicGuestProfile()
         {
             if (CurrentMainMenuExitMode != MainMenuExitMode.ClassicGuest) return true;
+            if (LocalInstanceSlot.ActiveResetRequiresRecovery) return false;
             try
             {
                 return ClassicGuestExit.TryPreserveProfile(CanSaveActiveClientProfile, Net?.Role == Role.Client,
-                    () => GameState.playing && !GameState.currentlyLoading && CoopProfile.SaveFromGame());
+                    () => GameState.playing && !GameState.currentlyLoading && CoopProfile.SaveCompleteFromGame());
             }
             catch (System.Exception e)
             {
@@ -1408,7 +1409,7 @@ namespace SailwindCoop.Runtime
                 if (!_inHostWorldCopy || _clientCoopWorldLoaded || IsDedicatedWorldContext || Net.Role == Role.Host) return;
                 if (_loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
                 if (!GameState.playing || GameState.currentlyLoading) return;
-                if (CoopProfile.SaveFromGame())
+                if (CoopProfile.SaveCompleteFromGame())
                     Plugin.Logger.LogInfo("[Coop] Client profile saved after the session: " + reason);
             }
             catch (System.Exception e) { Plugin.Logger.LogError("[Coop] Profile not saved (" + reason + "): " + e); }
@@ -1420,7 +1421,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 if (!_clientCoopWorldLoaded || !CanSaveActiveClientProfile) return;
-                if (CoopProfile.SaveFromGame())
+                if (CoopProfile.SaveCompleteFromGame())
                 {
                     _clientProfileSavedOnShutdown = true;
                     Plugin.Logger.LogInfo("[Coop] Client profile saved before session stop: " + reason);

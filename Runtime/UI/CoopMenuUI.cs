@@ -1067,8 +1067,7 @@ namespace SailwindCoop.Runtime
                 {
                     _resetClientConfirmUntil = 0f;
                     CommitEditedPlayerNameIfDirty();
-                    if (_coop.TryResetCurrentClientProfile(out string msg))
-                        _status = msg;
+                    _coop.TryResetCurrentClientProfile(out _status);
                 }
                 else
                 {

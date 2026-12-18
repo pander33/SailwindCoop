@@ -385,6 +385,12 @@ on the part of the table you are looking at.
 - The guest's personal co-op profile is saved locally on disconnect or shutdown.
 - Disconnect from the F8 menu when possible so the guest profile is saved cleanly.
 
+While disconnected, use F8 to select another client. If the Classic character cannot be saved, the current client and world stay open. **New Client** selects an empty slot; it never replaces an existing character.
+
+**Reset Start** requires a second confirmation. It archives the selected slot's local character and co-op identity in matching `.coop-reset-…` folders alongside the original profile directories. It doesn't reset single-player slots or delete data on the server.
+
+If the log reports an interrupted reset, close all game windows and back up the affected files before recovery. The log names the slot's `.reset.pending` marker, whose contents identify its archive folders. Restore missing files from those folders to their original locations without overwriting newer files. Remove the marker only after verifying the original files are back. If files conflict, keep both copies and ask for help before reopening that slot.
+
 Before a long session, make a normal backup of important Sailwind saves.
 
 ## Recommended Play Flow

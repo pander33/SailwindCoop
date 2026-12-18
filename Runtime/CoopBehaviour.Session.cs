@@ -303,6 +303,11 @@ namespace SailwindCoop.Runtime
 
         private static bool SessionBlocked()
         {
+            if (LocalInstanceSlot.ActiveResetRequiresRecovery)
+            {
+                Notice("This client profile needs reset recovery. See BepInEx/LogOutput.log.");
+                return true;
+            }
             if (PatchHealth.Blocker == null) return false;
             Plugin.Logger.LogError("[Coop] role=None session refused: required patch set absent: " + PatchHealth.Blocker);
             Notice("Co-op is unavailable with this game version: " + PatchHealth.Blocker + ". See BepInEx/LogOutput.log.");
@@ -375,7 +380,7 @@ namespace SailwindCoop.Runtime
 
         public bool CanManageClientProfile =>
             Net != null && Net.Role == Role.None &&
-            !IsDedicatedActive && !IsBubbleHosting &&
+            !IsDedicatedActive && !IsBubbleHosting && !LocalInstanceSlot.ActiveResetRequiresRecovery &&
             !_leavingWorld && !_waitingForOwnSave &&
             !GameState.currentlyLoading && !HasPendingWorldJoin &&
             !_fastReconnectFallbackPending;
@@ -468,15 +473,19 @@ namespace SailwindCoop.Runtime
 
             int slot = LocalInstanceSlot.CurrentSlot;
             AvatarCatalog.FlushPending();
-            _loadedHostWorldProfileSlot = -1;
-            InvalidateLoadedHostWorld();
-            int removed = LocalInstanceSlot.ResetSlotCharacterFiles(
-                CoopConfigSubDir,
-                Application.persistentDataPath,
-                slot);
+            if (!LocalInstanceSlot.TryResetActiveSlotCharacterFiles(
+                CoopConfigSubDir, Application.persistentDataPath, out int archived, out string resetError))
+            {
+                Plugin.Logger?.LogError("[Coop] Client #" + (slot + 1) + " reset failed: " + resetError);
+                message = LocalInstanceSlot.ActiveResetRequiresRecovery
+                    ? "Reset did not complete. This client is blocked until recovery; check the game log."
+                    : "Could not reset this client. Its character was not reset; check the game log and retry.";
+                Notice(message);
+                return false;
+            }
             ApplyActiveClientSlotChanged();
             ClearNotice();
-            message = "Reset Client #" + (slot + 1) + " start data (" + removed + " file(s) cleared)";
+            message = "Reset Client #" + (slot + 1) + " start data (" + archived + " file(s) archived)";
             Plugin.Logger?.LogInfo("[Coop] " + message);
             return true;
         }

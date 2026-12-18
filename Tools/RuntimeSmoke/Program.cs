@@ -2736,8 +2736,14 @@ internal static partial class Program
                 File.WriteAllText(Path.Combine(switchSaveDir, "slot6.10.save"), "keep10");
                 File.WriteAllText(Path.Combine(switchSaveDir, "slot6_backup1.save"), "keep-b0");
 
-                int cleared = LocalInstanceSlot.ResetSlotCharacterFiles(switchCfgDir, switchSaveDir, 1);
-                Assert(cleared >= 12, "Expected at least 12 slot-1 character files deleted, got " + cleared);
+                Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(switchLockDir, 1, out var resetLease, out _),
+                    "Expected the slot-1 reset lease");
+                using (resetLease)
+                {
+                    Assert(SlotCharacterReset.TryArchive(resetLease, switchCfgDir, switchSaveDir,
+                        out int archived, out bool needsRecovery, out string resetError) && archived >= 12 && !needsRecovery,
+                        "Expected at least 12 slot-1 character files archived: " + resetError);
+                }
                 Assert(!File.Exists(Path.Combine(switchCfgDir, "coop_identity.1.key")) &&
                        !File.Exists(Path.Combine(switchCfgDir, "coop_identity.1.key.bak")) &&
                        !File.Exists(Path.Combine(switchCfgDir, "coop_identity.1.key.deadbeef01.tmp")) &&
@@ -2757,7 +2763,7 @@ internal static partial class Program
                        File.Exists(Path.Combine(switchSaveDir, "slot0.save")) &&
                        File.Exists(Path.Combine(switchSaveDir, "slot6_backup1.save")) &&
                        File.Exists(Path.Combine(switchSaveDir, "slot6.10.save")),
-                    "ResetSlotCharacterFiles deleted unrelated slot/name/avatar/backup/vanilla files");
+                    "Reset moved unrelated slot/name/avatar/backup/vanilla files");
             });
             Test("LocalInstanceSlot.InitializeFromCommandLine protects fallback slots and unbacked locks on -coop-fresh", () => {
                 string cliRoot = Path.Combine(dir, "cli-init");
@@ -2799,6 +2805,13 @@ internal static partial class Program
                        File.Exists(Path.Combine(cfgd, "coop_identity.1.key")) &&
                        LocalInstanceSlot.ReadSlotPlayerName(cfgd, 1) == "OriginalOne",
                     "Busy -coop-slot 0 fallback to slot 1 must NOT wipe slot 1 or overwrite slot 1 name");
+
+                string pending = Path.Combine(lck, "slot-1.lock.reset.pending");
+                File.WriteAllText(pending, ".coop-reset-fixture");
+                Child("coop-init-incomplete-reset", cliRoot);
+                Assert(File.Exists(pending) && File.ReadAllText(Path.Combine(cfgd, "coop_identity.1.key")) == "keep-slot1" &&
+                    File.ReadAllText(Path.Combine(cfgd, "coop_identity.key")) == "keep-slot0-again",
+                    "CLI must not load a partial reset or reset any fallback identity");
             });
             Test("ClientBootstrapSynthesizer.CleanupOrphanStagedJoinFiles isolates per-slot .join staging",
                 VerifyMultiSlotBootstrapJoinIsolation);
@@ -5284,6 +5297,17 @@ internal static partial class Program
                 new[] { "Sailwind.exe", "-coop-slot", "0", "-coop-fresh" },
                 lck, cfgd, savd);
             Assert(assigned == 0, "Expected requested slot 0, got " + assigned);
+        }
+        else if (stage == "coop-init-incomplete-reset")
+        {
+            bool refused = false;
+            try
+            {
+                LocalInstanceSlot.InitializeFromCommandLine(
+                    new[] { "Sailwind.exe", "-coop-slot", "1", "-coop-fresh" }, lck, cfgd, savd);
+            }
+            catch (InvalidOperationException e) { refused = e.Message.Contains("unfinished"); }
+            Assert(refused, "A requested slot with an unfinished reset must stop before identity initialization");
         }
         else if (stage == "coop-init-slot0-busy")
         {

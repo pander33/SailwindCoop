@@ -50,6 +50,14 @@ namespace SailwindCoop.Runtime
 
         private static readonly object Gate = new object();
         private static Lease _processLease;
+        private static volatile bool _activeResetRequiresRecovery;
+        internal static bool ActiveResetRequiresRecovery => _activeResetRequiresRecovery;
+
+        internal static bool WithActiveLease(Func<int, bool> action)
+        {
+            lock (Gate)
+                return _processLease?.HasLock == true && !_activeResetRequiresRecovery && action(_processLease.Slot);
+        }
 
         /// <summary>Optional display name override supplied on the process command line (<c>-coop-name</c>).</summary>
         public static string StartupNameOverride { get; private set; }
@@ -163,15 +171,16 @@ namespace SailwindCoop.Runtime
 
                 if (opts.RequestedSlot.HasValue)
                 {
-                    if (TryAcquireSpecificInDirectory(resolvedLockDir, opts.RequestedSlot.Value, out Lease requestedLease, out _))
+                    if (TryAcquireSpecificInDirectory(resolvedLockDir, opts.RequestedSlot.Value, out Lease requestedLease, out string acquireError))
                     {
                         _processLease = requestedLease;
                     }
                     else
                     {
+                        if (SlotCharacterReset.HasPendingMarker(Path.Combine(resolvedLockDir, "slot-" + opts.RequestedSlot.Value + ".lock")))
+                            throw new InvalidOperationException(acquireError + " Recover it before opening this profile.");
                         _processLease = AcquireInDirectory(resolvedLockDir);
-                        log?.Invoke("[LocalInstanceSlot] Requested slot #" + (opts.RequestedSlot.Value + 1) +
-                                    " is in use; assigned slot #" + (_processLease.Slot + 1) + ".");
+                        log?.Invoke("[LocalInstanceSlot] " + acquireError + " Assigned slot #" + (_processLease.Slot + 1) + ".");
                     }
                 }
                 else
@@ -185,6 +194,11 @@ namespace SailwindCoop.Runtime
                 StartupNameOverride = !string.IsNullOrWhiteSpace(opts.PlayerNameOverride)
                     ? opts.PlayerNameOverride
                     : null;
+
+                string assignedLock = Path.Combine(resolvedLockDir, "slot-" + slot + ".lock");
+                if (!hasLock && SlotCharacterReset.HasPendingMarker(assignedLock))
+                    throw new InvalidOperationException("The selected co-op profile has an unfinished reset; not loading a replacement identity: " +
+                        SlotCharacterReset.MarkerPath(assignedLock));
 
                 if (!hasLock)
                 {
@@ -206,9 +220,15 @@ namespace SailwindCoop.Runtime
                 bool requestedZeroMatched = opts.RequestedSlot.HasValue && opts.RequestedSlot.Value == 0 && slot == 0;
                 if (opts.FreshReset && hasLock && (slot > 0 || requestedZeroMatched))
                 {
-                    int removed = ResetSlotCharacterFiles(configSubDir, persistentDataDir, slot);
-                    log?.Invoke("[LocalInstanceSlot] Fresh client reset on slot #" + (slot + 1) +
-                                ": removed " + removed + " character file(s).");
+                    if (TryResetActiveSlotCharacterFiles(configSubDir, persistentDataDir, out int archived, out string resetError))
+                        log?.Invoke("[LocalInstanceSlot] Fresh client reset on slot #" + (slot + 1) +
+                                    ": archived " + archived + " character file(s).");
+                    else
+                    {
+                        _processLease.Dispose();
+                        _processLease = null;
+                        throw new InvalidOperationException("-coop-fresh did not complete; the selected profile was not loaded. " + resetError);
+                    }
                 }
 
                 return slot;
@@ -256,6 +276,13 @@ namespace SailwindCoop.Runtime
             {
                 Directory.CreateDirectory(directory);
                 var fs = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                if (SlotCharacterReset.HasPendingMarker(lockPath))
+                {
+                    fs.Dispose();
+                    error = "Client #" + (targetSlot + 1) + " has an unfinished profile reset: " +
+                        SlotCharacterReset.MarkerPath(lockPath);
+                    return false;
+                }
                 lease = new Lease(targetSlot, fs, lockPath);
                 error = "";
                 return true;
@@ -305,6 +332,11 @@ namespace SailwindCoop.Runtime
             lock (Gate)
             {
                 string dir = DefaultLockDirectory();
+                if (_activeResetRequiresRecovery)
+                {
+                    error = "Finish recovering the interrupted profile reset before selecting another client.";
+                    return false;
+                }
                 if (_processLease == null)
                     _processLease = AcquireInDirectory(dir);
                 return TrySwitchSlotInDirectory(dir, targetSlot, ref _processLease, out error);
@@ -348,6 +380,12 @@ namespace SailwindCoop.Runtime
                 string dir = DefaultLockDirectory();
                 if (_processLease == null)
                     _processLease = AcquireInDirectory(dir);
+                if (_activeResetRequiresRecovery)
+                {
+                    newSlot = _processLease.Slot;
+                    error = "Finish recovering the interrupted profile reset before selecting another client.";
+                    return false;
+                }
                 return TryCycleSlotInDirectory(dir, delta, MaxUiSlots, ref _processLease, out newSlot, out error);
             }
         }
@@ -407,6 +445,13 @@ namespace SailwindCoop.Runtime
                 string dir = DefaultLockDirectory();
                 if (_processLease == null)
                     _processLease = AcquireInDirectory(dir);
+                if (_activeResetRequiresRecovery)
+                {
+                    freshSlot = _processLease.Slot;
+                    resetReusedSlot = false;
+                    error = "Finish recovering the interrupted profile reset before selecting another client.";
+                    return false;
+                }
                 return TrySwitchToFreshSlotInDirectory(
                     dir,
                     configSubDir,
@@ -494,103 +539,35 @@ namespace SailwindCoop.Runtime
             return false;
         }
 
+        internal static bool TryResetActiveSlotCharacterFiles(string configSubDir, string persistentDataDir, out int archived, out string error)
+        {
+            lock (Gate)
+            {
+                if (_activeResetRequiresRecovery)
+                {
+                    archived = 0;
+                    error = "An interrupted profile reset must be recovered first.";
+                    return false;
+                }
+                bool success = SlotCharacterReset.TryArchive(_processLease, configSubDir, persistentDataDir,
+                    out archived, out bool needsRecovery, out error);
+                _activeResetRequiresRecovery = needsRecovery;
+                return success;
+            }
+        }
+
+        // Compatibility entry point; no longer claims success for a partial reset and never erases an unowned slot.
         public static int ResetSlotCharacterFiles(string configSubDir, string persistentDataDir, int slot)
         {
-            if (slot < 0 || slot >= MaxSlots)
-                return 0;
-
-            int removed = 0;
-
-            if (!string.IsNullOrWhiteSpace(configSubDir) && Directory.Exists(configSubDir))
+            lock (Gate)
             {
-                string identityKey = Path.Combine(configSubDir, FormatSlotFileName("coop_identity.key", slot));
-                removed += DeleteWithBackups(identityKey);
-
-                string legacyIdentity = Path.Combine(configSubDir, FormatSlotFileName("player-identity.txt", slot));
-                removed += DeleteWithBackups(legacyIdentity);
-            }
-
-            if (!string.IsNullOrWhiteSpace(persistentDataDir) && Directory.Exists(persistentDataDir))
-            {
-                string profilePath = Path.Combine(persistentDataDir, FormatSlotFileName("coop_profile.dat", slot));
-                removed += DeleteWithBackups(profilePath);
-
-                string slotSaveName = FormatSlotFileName("slot6.save", slot);
-                string slotSavePath = Path.Combine(persistentDataDir, slotSaveName);
-                removed += DeleteWithBackups(slotSavePath);
-
-                for (int backupIndex = 1; backupIndex <= 5; backupIndex++)
-                {
-                    string backupName = FormatSlotFileName("slot6_backup" + backupIndex + ".save", slot);
-                    removed += DeleteWithBackups(Path.Combine(persistentDataDir, backupName));
-                }
-
-                try
-                {
-                    string prefixCoopsave = slotSaveName + ".coopsave-";
-                    string prefixJoin = slotSaveName + ".";
-                    foreach (string candidate in Directory.EnumerateFiles(persistentDataDir, slotSaveName + ".*"))
-                    {
-                        string fileName = Path.GetFileName(candidate);
-                        if (string.IsNullOrEmpty(fileName))
-                            continue;
-                        if (fileName.StartsWith(prefixCoopsave, StringComparison.OrdinalIgnoreCase) ||
-                            (fileName.StartsWith(prefixJoin, StringComparison.OrdinalIgnoreCase) &&
-                             fileName.EndsWith(".join", StringComparison.OrdinalIgnoreCase)))
-                        {
-                            removed += DeleteIfExists(candidate);
-                        }
-                    }
-                }
-                catch
-                {
-                }
-            }
-
-            return removed;
-        }
-
-        private static int DeleteWithBackups(string basePath)
-        {
-            int count = 0;
-            count += DeleteIfExists(basePath);
-            count += DeleteIfExists(basePath + ".bak");
-            count += DeleteIfExists(basePath + ".tmp");
-
-            try
-            {
-                string dir = Path.GetDirectoryName(basePath);
-                string fileName = Path.GetFileName(basePath);
-                if (!string.IsNullOrEmpty(dir) && !string.IsNullOrEmpty(fileName) && Directory.Exists(dir))
-                {
-                    foreach (string tempFile in Directory.EnumerateFiles(dir, fileName + ".*.tmp"))
-                        count += DeleteIfExists(tempFile);
-                }
-            }
-            catch
-            {
-            }
-
-            return count;
-        }
-
-        private static int DeleteIfExists(string path)
-        {
-            if (string.IsNullOrEmpty(path))
-                return 0;
-            try
-            {
-                if (!File.Exists(path))
-                    return 0;
-                File.Delete(path);
-                return 1;
-            }
-            catch
-            {
-                return 0;
+                if (_processLease == null || _processLease.Slot != slot)
+                    throw new InvalidOperationException("Reset requires the selected client slot's lease.");
+                if (!TryResetActiveSlotCharacterFiles(configSubDir, persistentDataDir, out int archived, out string error))
+                    throw new IOException(error);
+                return archived;
             }
         }
-
         private static string SanitizeSlotName(string raw, string fallback)
         {
             if (string.IsNullOrWhiteSpace(raw))

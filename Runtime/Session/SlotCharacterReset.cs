@@ -1,0 +1,169 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+
+namespace SailwindCoop.Runtime
+{
+    // Reset archives only files with an exact slot-specific owner, under that slot's exclusive
+    // process lease. Keep the old bytes: neither reset nor its rollback may destroy them.
+    internal static class SlotCharacterReset
+    {
+        private const string ArchiveTag = ".coop-reset-";
+
+        internal static string MarkerPath(string lockPath) => lockPath + ".reset.pending";
+
+        internal static bool HasPendingMarker(string lockPath)
+        {
+            if (string.IsNullOrEmpty(lockPath)) return false;
+            try { return Exists(MarkerPath(lockPath), out _); }
+            catch { return true; } // Cannot prove this slot is safe to open.
+        }
+
+        internal static bool TryArchive(LocalInstanceSlot.Lease lease, string configDirectory, string saveDirectory,
+            out int archived, out bool needsRecovery, out string error, Action<string, string> moveFile = null)
+        {
+            archived = 0;
+            needsRecovery = false;
+            error = "";
+            if (lease?.HasLock != true)
+            {
+                error = "The client profile is not locked by this window; reset was not started.";
+                return false;
+            }
+            if (HasPendingMarker(lease.LockPath))
+            {
+                needsRecovery = true;
+                error = "An interrupted reset must be recovered before this profile can be used: " + MarkerPath(lease.LockPath);
+                return false;
+            }
+
+            moveFile ??= File.Move;
+            string marker = MarkerPath(lease.LockPath);
+            string archiveName = ArchiveTag + Guid.NewGuid().ToString("N");
+            string ArchivedPath(string original) => Path.Combine(Path.GetDirectoryName(original), archiveName, Path.GetFileName(original));
+            var moved = new List<string>();
+            bool markerCreated = false;
+            try
+            {
+                // Snapshot the exact file list before making any change. An inaccessible directory
+                // is not evidence that no character files exist.
+                var files = BuildPlan(configDirectory, saveDirectory, lease.Slot);
+                if (files.Count == 0) return true;
+                moved.Capacity = files.Count;
+                using (var pending = new FileStream(marker, FileMode.CreateNew, FileAccess.Write, FileShare.Read))
+                {
+                    markerCreated = true;
+                    byte[] note = Encoding.UTF8.GetBytes(archiveName + Environment.NewLine);
+                    pending.Write(note, 0, note.Length);
+                    pending.Flush(true);
+                }
+
+                foreach (string file in files)
+                {
+                    string destination = ArchivedPath(file);
+                    var archive = Directory.CreateDirectory(Path.GetDirectoryName(destination));
+                    if ((archive.Attributes & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Unexpected linked reset archive directory: " + archive.FullName);
+                    moveFile(file, destination);
+                    moved.Add(file);
+                }
+                // Clearing this marker is the only commit point. If it fails, do not install
+                // a fresh identity over any subset of the previous profile.
+                File.Delete(marker);
+                archived = moved.Count;
+                return true;
+            }
+            catch (Exception failure)
+            {
+                try
+                {
+                    // Reverse progress in the opposite order, restoring identities before data.
+                    // If any rollback move fails, leave the marker so a later copy cannot load it.
+                    for (int i = moved.Count - 1; i >= 0; i--)
+                        moveFile(ArchivedPath(moved[i]), moved[i]);
+                    if (markerCreated) File.Delete(marker);
+                    needsRecovery = HasPendingMarker(lease.LockPath);
+                    error = needsRecovery
+                        ? "Reset not completed; recovery marker remains: " + marker
+                        : "Reset not completed; original files kept. " + failure.Message;
+                }
+                catch (Exception rollbackFailure)
+                {
+                    needsRecovery = true;
+                    error = "Reset and rollback did not complete. The slot is blocked; archives are in " + archiveName +
+                        ". See " + marker + ". Reset: " + failure.Message + " Rollback: " + rollbackFailure.Message;
+                }
+                return false;
+            }
+        }
+
+        private static List<string> BuildPlan(string configDirectory, string saveDirectory, int slot)
+        {
+            var files = new List<string>();
+            var known = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            void Add(string path)
+            {
+                if (!Exists(path, out FileAttributes flags)) return;
+                if ((flags & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != 0)
+                    throw new IOException("Unexpected file type at " + path);
+                if (known.Add(path)) files.Add(path);
+            }
+
+            void AddFamily(string directory, string name)
+            {
+                string basename = Path.Combine(directory, name);
+                Add(basename);
+                Add(basename + ".bak");
+                Add(basename + ".tmp");
+                foreach (string temp in Directory.EnumerateFiles(directory, name + ".*.tmp"))
+                    if (Path.GetFileName(temp).StartsWith(name + ".", StringComparison.OrdinalIgnoreCase) &&
+                        temp.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
+                        Add(temp);
+            }
+
+            if (DirectoryPresent(saveDirectory))
+            {
+                string profile = LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", slot);
+                AddFamily(saveDirectory, profile);
+                string guest = LocalInstanceSlot.FormatSlotFileName("slot6.save", slot);
+                AddFamily(saveDirectory, guest);
+                for (int n = 1; n <= 5; n++)
+                    AddFamily(saveDirectory, LocalInstanceSlot.FormatSlotFileName("slot6_backup" + n + ".save", slot));
+                foreach (string candidate in Directory.EnumerateFiles(saveDirectory, guest + ".*"))
+                {
+                    string name = Path.GetFileName(candidate);
+                    if (name.StartsWith(guest + ".coopsave-", StringComparison.OrdinalIgnoreCase) ||
+                        (name.StartsWith(guest + ".", StringComparison.OrdinalIgnoreCase) &&
+                         name.EndsWith(".join", StringComparison.OrdinalIgnoreCase)))
+                        Add(candidate);
+                }
+                // This pairing key otherwise continues to identify a supposedly fresh Classic client.
+                AddFamily(saveDirectory, profile + ".lan-cart.key");
+            }
+            // No display preferences, regular single-player saves, or server-world journals
+            // belong to this transaction. Move identity files only after old start data.
+            if (DirectoryPresent(configDirectory))
+            {
+                AddFamily(configDirectory, LocalInstanceSlot.FormatSlotFileName("coop_identity.key", slot));
+                AddFamily(configDirectory, LocalInstanceSlot.FormatSlotFileName("player-identity.txt", slot));
+            }
+            return files;
+        }
+
+        private static bool DirectoryPresent(string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) throw new IOException("A character directory is unavailable.");
+            if (!Exists(path, out FileAttributes flags)) return false;
+            if ((flags & FileAttributes.Directory) == 0) throw new IOException("Not a character directory: " + path);
+            return true;
+        }
+
+        private static bool Exists(string path, out FileAttributes flags)
+        {
+            try { flags = File.GetAttributes(path); return true; }
+            catch (FileNotFoundException) { flags = 0; return false; }
+            catch (DirectoryNotFoundException) { flags = 0; return false; }
+        }
+    }
+}

@@ -16,6 +16,8 @@ internal static partial class Program
         Test("Main menu exit waits for confirmed saves and protects borrowed slots", VerifySafeReturnToMenuRouting);
         Test("Leaving a disconnected host copy never writes the newly selected character", VerifyClassicGuestExit);
         Test("F8 cycle/new keeps the owning Classic profile and lease on write failure, then permits retry", VerifyClassicSlotChange);
+        Test("Incomplete native Classic capture cannot replace a nonempty profile or authorize exit", VerifyIncompleteClassicProfileCapture);
+        Test("Confirmed Reset Start archives owned files, or rolls back and never rotates identity", VerifyClassicSlotReset);
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
     }
@@ -198,7 +200,7 @@ internal static partial class Program
             CallIndex(change, "TryChangeSelection") < CallIndex(change, "ApplyActiveClientSlotChanged") &&
             Calls(change, "TryChangeSelection"), "save before resetting the scene's character binding");
         Assert(!ClearsOwner(Find("InvalidateLoadedHostWorld")) &&
-            ClearsOwner(Find("ApplyActiveClientSlotChanged")) && ClearsOwner(Find("TryResetCurrentClientProfile")) &&
+            ClearsOwner(Find("ApplyActiveClientSlotChanged")) && Calls(Find("TryResetCurrentClientProfile"), "ApplyActiveClientSlotChanged") &&
             ClearsOwner(Find("ReloadGameScenes")) && ClearsOwner(Find("HandleDedicatedInPlaceReconnectCompleted")),
             "invalidating only a resume token must not discard an owned Classic guest character");
         var begin = Find("BeginJoinAttempt");
@@ -209,6 +211,205 @@ internal static partial class Program
             Calls(leave, "TryPreserveClassicGuestProfile") &&
             CallIndex(leave, "TryPreserveClassicGuestProfile") < CallIndex(leave, "PrepareToLeaveWorld"),
             "both fast resume and full reload must fence the owned profile before destructive transition");
+    }
+
+    private static void VerifyIncompleteClassicProfileCapture()
+    {
+        WithRuntimeAssembly(assembly =>
+        {
+            const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
+            var profile = assembly.GetType("SailwindCoop.Sync.CoopProfile", throwOnError: true);
+            var captureBelt = profile.GetMethod("CapturePersonalBelt", Hidden);
+            var validateBelt = profile.GetMethod("ValidateBeltRecord", Hidden);
+            var persist = profile.GetMethod("WriteCapturedProfile", Hidden);
+            var inject = profile.GetMethod("InjectPersonalBelt", Hidden);
+            var captureType = persist.GetParameters()[2].ParameterType;
+            var containerType = captureType.GetGenericArguments()[0];
+            var itemType = validateBelt.GetParameters()[0].ParameterType;
+            var itemListType = typeof(List<>).MakeGenericType(itemType);
+            object Item(int id, int slot)
+            {
+                object p = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(itemType);
+                itemType.GetField("prefabIndex").SetValue(p, 162);
+                itemType.GetField("inventorySlot").SetValue(p, slot);
+                itemType.GetField("instanceId").SetValue(p, id);
+                return p;
+            }
+            object Container(int gold, params object[] belt)
+            {
+                object c = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(containerType);
+                containerType.GetField("playerCurrency").SetValue(c, new[] { gold, 0, 0, 0 });
+                if (belt != null)
+                {
+                    var items = (System.Collections.IList)Activator.CreateInstance(itemListType);
+                    foreach (var p in belt) items.Add(p);
+                    containerType.GetField("savedPrefabs").SetValue(c, items);
+                }
+                return c;
+            }
+            string path = Path.Combine(Path.GetTempPath(), "coop-strict-capture-" + Guid.NewGuid().ToString("N") + ".dat");
+            try
+            {
+                void Save(Func<object> capture)
+                {
+                    var body = System.Linq.Expressions.Expression.Convert(
+                        System.Linq.Expressions.Expression.Invoke(System.Linq.Expressions.Expression.Constant(capture)), containerType);
+                    var callback = System.Linq.Expressions.Expression.Lambda(captureType, body).Compile();
+                    persist.Invoke(null, new object[] { path, false, callback });
+                }
+
+                Save(() => Container(10, Item(7, 0)));
+                Save(() => Container(75, Item(42, 2)));
+                byte[] original = File.ReadAllBytes(path);
+                byte[] backup = File.ReadAllBytes(path + ".bak");
+                bool TryStrictSave(Action capture)
+                {
+                    try { Save(() => { capture(); return Container(0); }); return true; }
+                    catch (System.Reflection.TargetInvocationException e) when (IsCaptureError(e)) { return false; }
+                }
+
+                foreach (Action failure in new Action[]
+                {
+                    () => captureBelt.Invoke(null, new object[] { null }),  // no native belt loaded
+                    () => captureBelt.Invoke(null, new object[] { Array.CreateInstance(captureBelt.GetParameters()[0].ParameterType.GetElementType(), 4) }),
+                    () => validateBelt.Invoke(null, new object[] { null, 2, 162, new HashSet<int>() }),  // occupied slot without prepared data
+                    () => validateBelt.Invoke(null, new[] { Item(42, 1), (object)2, 162, new HashSet<int>() }), // bad slot
+                    () => validateBelt.Invoke(null, new[] { Item(42, 2), (object)2, 162, new HashSet<int> { 42 } }) // duplicate
+                })
+                {
+                    Assert(!ClassicGuestExit.TryPreserveProfile(true, false, () => TryStrictSave(failure)),
+                        "incomplete capture must keep the original scene");
+                    Assert(File.ReadAllBytes(path).SequenceEqual(original) && File.ReadAllBytes(path + ".bak").SequenceEqual(backup),
+                        "primary with an equipped item and independent backup must not rotate on capture failure");
+                }
+
+                // A legacy auto-save callback can still update the wallet when belt data is unavailable.
+                Save(() => Container(76, null));
+                object persisted;
+                using (var stream = File.OpenRead(path))
+                    persisted = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(stream);
+                var beltRows = (System.Collections.IList)containerType.GetField("savedPrefabs").GetValue(persisted);
+                Assert(beltRows.Count == 1 && (int)itemType.GetField("inventorySlot").GetValue(beltRows[0]) == 2 &&
+                    ((int[])containerType.GetField("playerCurrency").GetValue(persisted))[0] == 76,
+                    "best effort may save the wallet but must retain the previously confirmed equipped item");
+
+                Assert(ClassicGuestExit.TryPreserveProfile(true, false, () => { Save(() => Container(76)); return true; }),
+                    "a complete, genuinely empty belt is a valid save");
+                using (var stream = File.OpenRead(path))
+                    persisted = new System.Runtime.Serialization.Formatters.Binary.BinaryFormatter().Deserialize(stream);
+                Assert(((System.Collections.IList)containerType.GetField("savedPrefabs").GetValue(persisted)).Count == 0,
+                    "an intentionally emptied belt must not resurrect old items");
+
+                object transferred = Item(17, 2);
+                // The old max+1000 allocation would overflow here and turn a restored item into an invalid belt row.
+                Assert((int)inject.Invoke(null, new[] { Container(0, transferred), Container(0, Item(int.MaxValue, -1), Item(1, -1)) }) == 1 &&
+                    (int)itemType.GetField("instanceId").GetValue(transferred) == 2, "belt import must allocate a free positive id");
+
+                using var cecil = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+                var coop = cecil.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+                var profileType = cecil.MainModule.Types.Single(t => t.Name == "CoopProfile");
+            var strictCore = profileType.Methods.Single(m => m.Name == "SaveFromGameCore");
+            Assert(Calls(strictCore, "WithActiveLease"), "a numeric slot without the acquired lease must not save");
+            var strict = coop.NestedTypes.SelectMany(t => t.Methods).Concat(coop.Methods)
+                    .Any(m => m.HasBody && Calls(m, "SaveCompleteFromGame") &&
+                        m.Name.IndexOf("TryPreserveClassicGuestProfile", StringComparison.Ordinal) >= 0);
+                Assert(strict && Calls(coop.Methods.Single(m => m.Name == "SaveClientProfileBeforeStop"), "SaveCompleteFromGame"),
+                    "the F8 and return/reconnect gates must reach the complete native writer");
+            }
+            finally
+            {
+                File.Delete(path);
+                File.Delete(path + ".bak");
+            }
+        });
+
+        bool IsCaptureError(Exception error)
+        {
+            while (error is System.Reflection.TargetInvocationException) error = error.InnerException;
+            return error is InvalidDataException;
+        }
+    }
+
+    private static void VerifyClassicSlotReset()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), "sailwind-profile-reset-" + Guid.NewGuid().ToString("N"));
+        string cfg = Path.Combine(dir, "cfg"), save = Path.Combine(dir, "save"), locks = Path.Combine(dir, "leases");
+        Directory.CreateDirectory(cfg);
+        Directory.CreateDirectory(save);
+        LocalInstanceSlot.Lease lease = null;
+        try
+        {
+            const int slot = 2;
+            Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(locks, slot, out lease, out _), "lease the selected profile");
+            string profile = Path.Combine(save, "coop_profile.2.dat");
+            string backup = profile + ".bak";
+            string cart = profile + ".lan-cart.key";
+            string classic = Path.Combine(cfg, "player-identity.2.txt");
+            string ded = Path.Combine(cfg, "coop_identity.2.key");
+            string solo = Path.Combine(save, "slot2.save");
+            string otherProfile = Path.Combine(save, "coop_profile.12.dat");
+            var owned = new[] { profile, backup, cart, classic, ded };
+            foreach (string file in owned.Concat(new[] { solo, otherProfile })) File.WriteAllText(file, Path.GetFileName(file));
+            int moved = 0;
+            void FailAtIdentity(string from, string to)
+            {
+                if (from == classic) throw new IOException("injected final identity lock");
+                File.Move(from, to);
+                moved++;
+            }
+            Assert(!SlotCharacterReset.TryArchive(lease, cfg, save, out int archived, out bool blocked, out string error, FailAtIdentity) &&
+                archived == 0 && !blocked && moved >= 2 && error.Contains("injected final identity lock") &&
+                owned.All(p => File.ReadAllText(p) == Path.GetFileName(p)) && !SlotCharacterReset.HasPendingMarker(lease.LockPath),
+                "late failure must restore both identities, progress and independent backups, without claiming reset");
+
+            Assert(SlotCharacterReset.TryArchive(lease, cfg, save, out archived, out blocked, out error) &&
+                archived == owned.Length && !blocked && owned.All(p => !File.Exists(p)),
+                "confirmed reset must remove exactly the owned artifacts from active lookup: " + error);
+            foreach (string file in owned)
+            {
+                string archivedPath = Directory.EnumerateDirectories(Path.GetDirectoryName(file), ".coop-reset-*")
+                    .Select(root => Path.Combine(root, Path.GetFileName(file))).Single(File.Exists);
+                Assert(File.ReadAllText(archivedPath) == Path.GetFileName(file), "archived original bytes must be recoverable");
+            }
+            Assert(File.Exists(solo) && File.Exists(otherProfile), "never touch the vanilla world or a neighboring slot");
+
+            foreach (string file in owned) File.WriteAllText(file, "second");
+            void FailAndStallRollback(string from, string to)
+            {
+                if (from == classic || from.IndexOf(".coop-reset-", StringComparison.Ordinal) >= 0)
+                    throw new IOException("injected unrecoverable move");
+                File.Move(from, to);
+            }
+            Assert(!SlotCharacterReset.TryArchive(lease, cfg, save, out archived, out blocked, out error, FailAndStallRollback) &&
+                archived == 0 && blocked && SlotCharacterReset.HasPendingMarker(lease.LockPath),
+                "an uncompleted rollback must leave a durable slot fence");
+            lease.Dispose();
+            Assert(!LocalInstanceSlot.TryAcquireSpecificInDirectory(locks, slot, out var reopened, out string conflict) &&
+                reopened == null && conflict.Contains("unfinished"), "a second process cannot create a new identity in a partly reset slot");
+            Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(locks, slot + 1, out var unrelated, out _),
+                "interrupted reset must not block other slots");
+            unrelated.Dispose();
+
+            using var cecil = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var coop = cecil.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+            var ui = cecil.MainModule.Types.Single(t => t.Name == "CoopMenuUI");
+            var reset = coop.Methods.Single(m => m.Name == "TryResetCurrentClientProfile");
+            var instructions = reset.Body.Instructions.ToList();
+            int attempt = CallIndex(reset, "TryResetActiveSlotCharacterFiles");
+            int apply = CallIndex(reset, "ApplyActiveClientSlotChanged");
+            Assert(attempt >= 0 && apply > attempt && instructions.Skip(attempt + 1).Take(apply - attempt - 1)
+                .Any(i => i.OpCode == OpCodes.Ret) && ui.Methods.Any(m => m.HasBody && Calls(m, "TryResetCurrentClientProfile")),
+                "failed Confirm Reset UI may never reach the identity/profile reload");
+        }
+        finally
+        {
+            lease?.Dispose();
+            // The test owns this unique temp directory; never point cleanup at game saves.
+            string resolved = Path.GetFullPath(dir);
+            if (string.Equals(Directory.GetParent(resolved).FullName, Path.GetFullPath(Path.GetTempPath()).TrimEnd(Path.DirectorySeparatorChar),
+                    StringComparison.OrdinalIgnoreCase) && (File.GetAttributes(resolved) & FileAttributes.ReparsePoint) == 0)
+                Directory.Delete(resolved, recursive: true);
+        }
     }
 
     private static void VerifyVoiceMenuDefaults()

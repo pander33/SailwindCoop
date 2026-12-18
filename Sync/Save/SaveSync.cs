@@ -461,8 +461,10 @@ namespace SailwindCoop.Sync
                     if (GameState.playing && !GameState.currentlyLoading &&
                         (coop == null || coop.CanSaveActiveClientProfile))
                     {
-                        CoopProfile.SaveFromGame();
-                        Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");
+                        if (CoopProfile.SaveFromGame())
+                            Plugin.Logger.LogInfo("[SavePatches] Host world not saved; guest character profile was written");
+                        else
+                            Plugin.Logger.LogWarning("[SavePatches] Host world not saved; guest character profile was not written");
                     }
                     return false;
                 }

@@ -36,9 +36,11 @@ namespace SailwindCoop.Sync
         internal static readonly DogPurchaseJournal DogPurchases = new DogPurchaseJournal();
         internal static readonly TradeSaleJournal TradeSales = new TradeSaleJournal();
         internal static readonly CargoTradeJournal CargoTrades = new CargoTradeJournal();
-        public static string ProfilePath => Path.Combine(
+        public static string ProfilePath => ProfilePathForSlot(SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot);
+
+        private static string ProfilePathForSlot(int slot) => Path.Combine(
             Application.persistentDataPath,
-            SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot));
+            SailwindCoop.Runtime.LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", slot));
 
         internal static string LanCartKeyPath => ProfilePath + ".lan-cart.key";
 
@@ -67,38 +69,51 @@ namespace SailwindCoop.Sync
         /// <summary>Reads the local player's character state into a profile <see cref="SaveContainer"/>
         /// and writes it to disk. Each field is guarded so a single missing engine member degrades
         /// gracefully instead of losing the whole profile.</summary>
-        public static bool SaveFromGame()
+        public static bool SaveFromGame() => SaveFromGameCore(requireComplete: false);
+
+        // A successful explicit transition promises to preserve the owning character, not just
+        // to write a file. Keep the existing best-effort API for ordinary saves and mod callbacks.
+        internal static bool SaveCompleteFromGame() => SaveFromGameCore(requireComplete: true);
+
+        private static bool SaveFromGameCore(bool requireComplete)
         {
             // Legacy mod callbacks may also request saves while a Dedicated world is active.
             // That character belongs to WorldServer, not to the Classic guest profile.
-            if (SailwindCoop.Runtime.CoopBehaviour.Instance?.IsDedicatedWorldContext == true) return false;
+            if (SailwindCoop.Runtime.CoopBehaviour.Instance?.IsDedicatedWorldContext == true ||
+                SailwindCoop.Runtime.LocalInstanceSlot.ActiveResetRequiresRecovery) return false;
             lock (SaveGate)
             {
                 if (_saving) return false;
                 _saving = true;
                 try
                 {
-                    var c = new SaveContainer();
-                    FillCharacterFromGame(c);
-                    DogPurchases.SaveProfile(c.modData);
-                    ConsumablePayments.SaveProfile(c.modData);
-                    CarrierPayments.SaveProfile(c.modData);
-                    TradeSales.SaveProfile(c.modData);
-                    CargoTrades.SaveProfile(c.modData);
-                    VirtualCrewCompat.SaveProfile(c.modData);
-
-                    // Validate the primary before replacing it: a corrupt primary must never
-                    // overwrite the only readable backup, including after a fresh process start.
-                    bool preserve = _preserveBackup;
-                    if (File.Exists(ProfilePath))
+                    bool Persist(int slot)
                     {
-                        try { using (var fs = File.OpenRead(ProfilePath)) ReadProfile(fs); }
-                        catch { preserve = true; }
+                        if (requireComplete && SailwindCoop.Runtime.CoopBehaviour.Instance?.CanSaveActiveClientProfile != true)
+                            return false;
+                        string path = ProfilePathForSlot(slot);
+                        WriteCapturedProfile(path, _preserveBackup, () =>
+                        {
+                            var c = new SaveContainer();
+                            FillCharacterFromGame(c, requireComplete);
+                            DogPurchases.SaveProfile(c.modData);
+                            ConsumablePayments.SaveProfile(c.modData);
+                            CarrierPayments.SaveProfile(c.modData);
+                            TradeSales.SaveProfile(c.modData);
+                            CargoTrades.SaveProfile(c.modData);
+                            VirtualCrewCompat.SaveProfile(c.modData);
+                            return c;
+                        });
+                        _preserveBackup = false;
+                        Plugin.Logger.LogInfo("[CoopProfile] Character profile saved: " + path);
+                        return true;
                     }
-                    AtomicSaveFile.Write(ProfilePath, fs => new BinaryFormatter().Serialize(fs, c), preserve);
-                    _preserveBackup = false;
-                    Plugin.Logger.LogInfo("[CoopProfile] Character profile saved: " + ProfilePath);
-                    return true;
+
+                    // Hold our actual OS-backed lease through the confirmed transition write.
+                    // An unlocked fallback to numeric slot 0 is not ownership.
+                    return requireComplete
+                        ? SailwindCoop.Runtime.LocalInstanceSlot.WithActiveLease(Persist)
+                        : Persist(SailwindCoop.Runtime.LocalInstanceSlot.CurrentSlot);
                 }
                 catch (Exception e)
                 {
@@ -107,6 +122,34 @@ namespace SailwindCoop.Sync
                 }
                 finally { _saving = false; }
             }
+        }
+
+        private static void WriteCapturedProfile(string path, bool preserveBackup, Func<SaveContainer> capture)
+        {
+            // Capture first: an incomplete snapshot must not rotate either of the existing files.
+            SaveContainer captured = capture();
+            SaveContainer previous = null;
+            bool hadPrimary = File.Exists(path);
+            if (hadPrimary)
+            {
+                try { using (var fs = File.OpenRead(path)) previous = ReadProfile(fs); }
+                catch { preserveBackup = true; }
+            }
+
+            // The best-effort API still saves other available fields. An unavailable belt is not
+            // an empty one: keep the previous belt when this path doesn't require a complete capture.
+            if (captured.savedPrefabs == null)
+            {
+                if (previous == null && File.Exists(path + ".bak"))
+                {
+                    using (var fs = File.OpenRead(path + ".bak")) previous = ReadProfile(fs);
+                    preserveBackup = true;
+                }
+                if (previous == null && hadPrimary)
+                    throw new InvalidDataException("Previous belt cannot be recovered while the live belt is unavailable.");
+                captured.savedPrefabs = previous?.savedPrefabs ?? new List<SavePrefabData>();
+            }
+            AtomicSaveFile.Write(path, fs => new BinaryFormatter().Serialize(fs, captured), preserveBackup);
         }
 
         internal static Dictionary<string, string> ReadLegacyTradeProfile(string directory, int slot)
@@ -128,69 +171,179 @@ namespace SailwindCoop.Sync
             return profile;
         }
 
-        private static void FillCharacterFromGame(SaveContainer c)
+        private static void FillCharacterFromGame(SaveContainer c, bool requireComplete)
         {
+            void Require(bool usable, string reason) { if (requireComplete) RequireCapture(usable, reason); }
+
+            void Capture(string field, Action read)
+            {
+                try { read(); }
+                catch (Exception e)
+                {
+                    if (requireComplete) throw new InvalidDataException("Character field '" + field + "' could not be captured.", e);
+                    Plugin.Logger.LogWarning("[CoopProfile] field '" + field + "' skipped: " + e.Message);
+                }
+            }
+
             // Use the currency-array path (playerGold==0 makes LoadGame read playerCurrency).
             c.playerGold = 0;
-            Try("currency", () => { c.playerCurrency = WalletSync.WalletForProfile; c.currentCurrency = GameState.currentCurrency; });
-            Try("reputation", () => c.playerReputation = PlayerReputation.GetSaveData());
-            Try("knownPrices", () => c.playerKnownPrices = GameState.playerKnownPrices);
-            Try("tradeReceipts", () => c.tradeReceipts = TradeReceiptsUI.instance.GetData());
-            Try("quests", () => c.quests = Quests.instance.currentQuests);
+            Capture("currency", () =>
+            {
+                c.playerCurrency = WalletSync.WalletForProfile;
+                c.currentCurrency = GameState.currentCurrency;
+                Require(c.playerCurrency != null &&
+                    c.playerCurrency.Length == PlayerGold.currency?.Length &&
+                    (uint)c.currentCurrency < (uint)c.playerCurrency.Length, "Wallet not loaded.");
+            });
+            Capture("reputation", () =>
+            {
+                c.playerReputation = PlayerReputation.GetSaveData();
+                Require(c.playerReputation?.Length > 0, "Reputation not loaded.");
+            });
+            // Vanilla LoadGame explicitly permits null known prices and quest data.
+            Capture("knownPrices", () => c.playerKnownPrices = GameState.playerKnownPrices);
+            Capture("tradeReceipts", () =>
+            {
+                var receipts = TradeReceiptsUI.instance;
+                if (requireComplete) RequireCapture(receipts != null, "Receipt journal not loaded.");
+                c.tradeReceipts = receipts.GetData();
+                Require(c.tradeReceipts != null, "Receipt journal unavailable.");
+            });
+            Capture("quests", () =>
+            {
+                var quests = Quests.instance;
+                if (requireComplete) RequireCapture(quests != null, "Quest registry not loaded.");
+                c.quests = quests.currentQuests;
+            });
 
-            Try("needs", () =>
+            Capture("needs", () =>
             {
                 c.food = PlayerNeeds.food; c.foodDebt = PlayerNeeds.foodDebt;
                 c.water = PlayerNeeds.water;
                 c.sleep = PlayerNeeds.sleep; c.sleepDebt = PlayerNeeds.sleepDebt;
                 c.vitamins = PlayerNeeds.vitamins; c.protein = PlayerNeeds.protein;
                 c.alcohol = PlayerNeeds.alcohol;
+                if (requireComplete)
+                    RequireCapture(AllFinite(c.food, c.foodDebt, c.water, c.sleep, c.sleepDebt, c.vitamins, c.protein, c.alcohol),
+                        "Character needs are unreadable.");
             });
 
-            Try("tobacco", () =>
+            Capture("tobacco", () =>
             {
                 var t = PlayerTobacco.instance;
+                if (requireComplete) RequireCapture(t != null, "Tobacco state not loaded.");
                 c.tobaccoWhite = t.white; c.tobaccoGreen = t.green;
                 c.tobaccoBlack = t.black; c.tobaccoBrown = t.brown;
+                if (requireComplete)
+                    RequireCapture(AllFinite(c.tobaccoWhite, c.tobaccoGreen, c.tobaccoBlack, c.tobaccoBrown),
+                        "Tobacco state is unreadable.");
             });
 
-            Try("missions", () =>
+            Capture("missions", () =>
             {
                 var src = PlayerMissions.missions;
                 c.savedMissions = new SaveMissionData[src.Length];
                 for (int i = 0; i < src.Length; i++)
-                    if (src[i] != null) c.savedMissions[i] = src[i].PrepareSaveData();
+                {
+                    if (src[i] == null) continue;
+                    c.savedMissions[i] = src[i].PrepareSaveData();
+                    if (requireComplete) RequireCapture(c.savedMissions[i] != null, "Mission " + i + " unavailable.");
+                }
             });
-            Try("loggedMissions", () => c.loggedMissions = MissionLog.instance.GetLogSaveData());
+            Capture("loggedMissions", () =>
+            {
+                var log = MissionLog.instance;
+                if (requireComplete) RequireCapture(log != null, "Mission journal not loaded.");
+                c.loggedMissions = log.GetLogSaveData();
+                Require(c.loggedMissions != null, "Mission journal unavailable.");
+            });
 
-            Try("dayLogs", () =>
+            Capture("dayLogs", () =>
             {
                 int n = PlayerGold.currency != null ? PlayerGold.currency.Length : 0;
+                var days = DayLogs.instance;
+                if (requireComplete) RequireCapture(days != null && days.dayLogs?.Length >= n, "Daily journal not loaded.");
                 c.currencyDayLogs = new DaySheet[n][];
                 for (int i = 0; i < n; i++)
-                    c.currencyDayLogs[i] = DayLogs.instance.dayLogs[i].GetSaveData();
+                {
+                    c.currencyDayLogs[i] = days.dayLogs[i].GetSaveData();
+                    Require(c.currencyDayLogs[i] != null, "Day journal unavailable.");
+                }
             });
 
-            // Personal belt inventory (slots 0..4): capture each carried item as SavePrefabData so it can be
-            // re-injected into the guest's belt on the next join. PrepareSaveData() stamps inventorySlot 0..4
-            // and itemParentObject==0 for belt items.
-            Try("belt", () =>
+            c.savedPrefabs = null;
+            Capture("belt", () => c.savedPrefabs = CapturePersonalBelt(GPButtonInventorySlot.inventorySlots));
+        }
+
+        private static List<SavePrefabData> CapturePersonalBelt(GPButtonInventorySlot[] slots)
+        {
+            RequireCapture(slots != null &&
+                slots.Length >= SailwindCoop.Net.BeltStateMsg.Slots && slots.Length <= 100, "Belt not loaded.");
+            return CaptureLoadedBelt(slots);
+        }
+
+        // Separate native access from the managed readiness check. The latter is also tested
+        // without Unity to ensure unavailable slots fail before a profile can be staged.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private static List<SavePrefabData> CaptureLoadedBelt(GPButtonInventorySlot[] slots)
+        {
+            var list = new List<SavePrefabData>();
+            var seen = new HashSet<int>();
+
+            for (int i = 0; i < slots.Length; i++)
             {
-                var list = new List<SavePrefabData>();
-                var slots = GPButtonInventorySlot.inventorySlots;
-                if (slots != null)
+                var slot = slots[i];
+                RequireCapture(slot != null && slot.slotIndex == i, "Belt slot " + i + " not loaded.");
+                var item = slot.currentItem;
+                if (item == null)
                 {
-                    foreach (var slot in slots)
-                    {
-                        if (slot == null || slot.currentItem == null) continue;
-                        var sp = slot.currentItem.GetComponent<SaveablePrefab>();
-                        if (sp == null) continue;
-                        var data = sp.PrepareSaveData();
-                        if (data != null) list.Add(data);
-                    }
+                    RequireCapture(ReferenceEquals(item, null), "Belt slot " + i + " points to a destroyed item.");
+                    continue;
                 }
-                c.savedPrefabs = list;
-            });
+                var saveable = item.GetComponent<SaveablePrefab>();
+                RequireCapture(saveable != null, "Equipped item in slot " + i + " is not saveable.");
+                // Trust the actual native belt attachment, not the held item, buy/sale owner or
+                // a stale UI pointer. This never relocates or claims any object in the world.
+                var body = item.GetItemRigidbody();
+                RequireCapture(body != null && body.GetCurrentInventorySlot() == slot.transform,
+                    "Belt slot " + i + " attachment is not settled.");
+
+                var data = saveable.PrepareSaveData();
+                ValidateBeltRecord(data, i, saveable.prefabIndex, seen);
+                if (data.itemParentObject > 0)
+                {
+                    // An item equipped inside a house can keep a native save parent for that house.
+                    // It really is on the belt: detach only the snapshot, in stable world space.
+                    var origin = FloatingOriginManager.instance;
+                    RequireCapture(origin != null, "Floating origin not ready for belt capture.");
+                    Vector3 real = origin.ShiftingPosToRealPos(saveable.transform.position);
+                    RequireCapture(AllFinite(real.x, real.y, real.z), "Belt position is unreadable.");
+                    data.position = new SerializableVector3(real.x, real.y, real.z);
+                    data.itemParentObject = 0;
+                }
+                list.Add(data);
+            }
+            return list;
+        }
+
+        private static void ValidateBeltRecord(SavePrefabData data, int slot, int prefab, HashSet<int> seen)
+        {
+            RequireCapture(data != null && data.inventorySlot == slot && data.crateId == 0 &&
+                data.prefabIndex == prefab && prefab > 0 && data.instanceId != 0 &&
+                AllFinite(data.itemHealth, data.itemAmount, data.extraValue0, data.extraValue1, data.extraValue2, data.extraValue3, data.extraValue4) &&
+                seen.Add(data.instanceId), "Equipped item in slot " + slot + " has incomplete or conflicting save data.");
+        }
+
+        private static bool AllFinite(params float[] values)
+        {
+            foreach (float value in values)
+                if (float.IsNaN(value) || float.IsInfinity(value)) return false;
+            return true;
+        }
+
+        private static void RequireCapture(bool usable, string reason)
+        {
+            if (!usable) throw new InvalidDataException(reason);
         }
 
         /// <summary>True for a SavePrefabData that represents a personal belt item (slot 0..4, not contained
@@ -270,25 +423,25 @@ namespace SailwindCoop.Sync
             if (profile == null || profile.savedPrefabs == null || host == null) return 0;
             if (host.savedPrefabs == null) host.savedPrefabs = new List<SavePrefabData>();
 
-            int nextId = MaxInstanceId(host) + 1000;   // wide buffer above any host-world id
+            var reserved = new HashSet<int>();
+            int max = 0;
+            foreach (var item in host.savedPrefabs)
+            {
+                if (item == null || item.instanceId <= 0) continue;
+                reserved.Add(item.instanceId);
+                if (item.instanceId > max) max = item.instanceId;
+            }
+            int nextId = max <= int.MaxValue - 1000 ? max + 1000 : 1;
             int n = 0;
             foreach (var p in profile.savedPrefabs)
             {
                 if (!IsPersonalBelt(p)) continue;
-                p.instanceId = nextId++;   // belt items have no internal references (crateId/parent == 0)
+                while (!reserved.Add(nextId)) nextId = nextId == int.MaxValue ? 1 : nextId + 1;
+                p.instanceId = nextId;  // belt items have no internal references (crateId/parent == 0)
                 host.savedPrefabs.Add(p);
                 n++;
             }
             return n;
-        }
-
-        private static int MaxInstanceId(SaveContainer host)
-        {
-            int max = 0;
-            if (host != null && host.savedPrefabs != null)
-                foreach (var p in host.savedPrefabs)
-                    if (p != null && p.instanceId > max) max = p.instanceId;
-            return max;
         }
 
         /// <summary>Copies the CHARACTER subset of a <see cref="SaveContainer"/> from src to dst,
@@ -318,10 +471,5 @@ namespace SailwindCoop.Sync
             if (src.currencyDayLogs != null) dst.currencyDayLogs = src.currencyDayLogs;
         }
 
-        private static void Try(string what, Action a)
-        {
-            try { a(); }
-            catch (Exception e) { Plugin.Logger.LogWarning("[CoopProfile] field '" + what + "' skipped: " + e.Message); }
-        }
     }
 }
