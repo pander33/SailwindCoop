@@ -1143,6 +1143,8 @@ namespace SailwindCoop.RuntimeSmoke
                     worker.PushToTalkMode = false;
                     worker.NoiseSuppressionEnabled = true;
                     worker.VadThreshold = 0.05f;
+                    assert(worker.MicGain == VoiceWorker.DefaultMicGain && worker.MicGain == 1.5f,
+                        "the worker starts with the same gain as newly created and reset audio profiles");
                     worker.MicGain = 1.0f;
 
                     VoicePeerAudio peer = worker.GetOrCreatePeerAudio(2);

@@ -1103,8 +1103,6 @@ namespace SailwindCoop.Voice
                 rms = 0f;
                 return 0f;
             }
-            if (!(_noiseFloor >= 0.0004f && _noiseFloor <= 0.06f)) _noiseFloor = 0.004f;
-
             double sumSq = 0.0;
             for (int i = 0; i < count; i++)
             {
@@ -1115,7 +1113,12 @@ namespace SailwindCoop.Voice
             }
             rms = (float)Math.Sqrt(sumSq / count);
             if (!(rms >= 0f) || float.IsInfinity(rms)) rms = 0f;
+            return EvaluateRms(rms);
+        }
 
+        internal float EvaluateRms(float rms)
+        {
+            if (!(_noiseFloor >= 0.0004f && _noiseFloor <= 0.06f)) _noiseFloor = 0.004f;
             if (rms < 0.00005f)
             {
                 if (_noiseFloor < 0.004f)

@@ -83,6 +83,8 @@ internal static partial class Program
         var plugin = new FinalDrainProbePlugin();
         var transport = new MainMenuExitTransport();
         Guid vesselId;
+        long parkedAt = 0;
+        double parkedHours = 0;
         int writes = 0;
         using (var host = new WorldServerHost(world, transport, cfg))
         {
@@ -93,6 +95,9 @@ internal static partial class Program
             vesselId = vessel.VesselId;
             var old = host.WriteEmbeddedCheckpoint();
             vessel.RealPos = new Vector3(21f, 0f, 34f);
+            vessel.SimState = VesselSimState.Simulated;
+            vessel.AssignedBubbleId = 3;
+            parkedHours = ModStateStore.TotalGameHours(host.Database.GameDay, host.Database.TimeOfDay);
             host.Database.Items[99900] = new ItemRecord
             {
                 ItemId = 99900, PrefabIndex = 5, Placement = ItemPlacementKind.PlayerHand,
@@ -123,8 +128,33 @@ internal static partial class Program
                 !host.IsDraining && host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0,
                 "optional vanilla projection failure must leave the session live too");
 
+            int finalWrites = 0;
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
+            {
+                writes++;
+                if (++finalWrites == 2) throw new IOException("injected final parked checkpoint failure");
+            };
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(() => host.CaptureVanillaExportSnapshot(false), out string parkedError)
+                && parkedError.Contains("injected final parked checkpoint failure") && finalWrites == 2 &&
+                !host.IsDraining && host.ConnectedPeerCount == 2 && transport.Disconnects == 0 &&
+                vessel.SimState == VesselSimState.Simulated && vessel.AssignedBubbleId == 3 && vessel.ParkedAtUtcMs == 0 &&
+                !host.ModApi.HasParkedVessel(vesselId), "failed stop generation must not park a live ship or disconnect its crew");
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var continuing, out _, out _) &&
+                continuing.Vessels[vesselId].ParkedAtUtcMs == 0 && !new ModStateStore(continuing).HasParkedVessel(vesselId),
+                "failed stop keeps the last unparked checkpoint, without a premature offline clock");
+
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () => writes++;
             bool projected = false;
-            transport.OnDisconnect = () => Assert(projected, "a peer was disconnected before configured export was done");
+            transport.OnDisconnect = () =>
+            {
+                Assert(projected, "a peer was disconnected before configured export was done");
+                Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var final, out _, out _) &&
+                       final.Vessels[vesselId].SimState == VesselSimState.Parked &&
+                       final.Vessels[vesselId].AssignedBubbleId == 0 && final.Vessels[vesselId].ParkedAtUtcMs > 0 &&
+                       new ModStateStore(final).HasParkedVessel(vesselId),
+                       "both park clocks must be durable before any disconnect");
+                parkedAt = final.Vessels[vesselId].ParkedAtUtcMs;
+            };
             Assert(host.TrySaveAndDrainEmbeddedForMenu(() =>
                 {
                     Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var saved, out _, out var manifest) &&
@@ -134,17 +164,58 @@ internal static partial class Program
                         "checkpoint and export must complete while clients and plugins are still live");
                     projected = true;
                 }, out string exitError) && exitError == "" && projected &&
-                host.IsDraining && host.ConnectedPeerCount == 0 && transport.Disconnects == 2 && plugin.ShutdownCount == 1,
+                host.IsDraining && host.ConnectedPeerCount == 0 && transport.Disconnects == 2 &&
+                plugin.ShutdownCount == 1 && vessel.ParkedAtUtcMs == parkedAt,
                 "successful close must disconnect everyone after saving");
-            Assert(host.TryFinalizeShutdown(out _) && writes == 3, "normal stop must not re-open final writes after commit");
+            Assert(host.TryFinalizeShutdown(out _) && writes == 6, "normal stop must not re-open final writes after commit");
         }
 
-        Assert(writes == 3 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
+        Assert(writes == 6 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
         using var reopened = new WorldServerHost(world, new NullTransport(), cfg);
         Assert(reopened.Database.Vessels[vesselId].RealPos.x == 21f &&
             reopened.Database.Items[99900].Placement == ItemPlacementKind.VesselDeck &&
             reopened.Database.Items[99900].VesselId == vesselId,
             "restart must retain the saved world and release old hands onto their last confirmed support");
+        reopened.ModApi.ClearVesselParked(vesselId, parkedHours + 2.0, parkedAt + 9000L,
+            out double gameElapsed, out double realElapsed);
+        Assert(gameElapsed == 2.0 && realElapsed == 9.0, "wake after restarting must recover game and wall clocks");
+        TestEmbeddedMenuWithOpenDice(tempRoot);
+    }
+
+    private static void TestEmbeddedMenuWithOpenDice(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "embedded-menu-open-dice");
+        var cfg = new ServerConfig { WorldId = "embedded-menu-open-dice", UseRealStarterWorld = false };
+        Guid a = Guid.NewGuid(), b = Guid.NewGuid(), crewId = Guid.NewGuid();
+        var tx = new MainMenuExitTransport();
+        using (var host = new WorldServerHost(world, tx, cfg))
+        {
+            host.EmbeddedOwnerPlayerId = a;
+            host.OnPeerConnected(1, "owner");
+            var crew = new CrewRecord { CrewId = crewId, LeaderPlayerId = a, IsExplicitTeam = true, UseSharedTreasury = true };
+            crew.MemberPlayerIds.AddRange(new[] { a, b });
+            host.Database.Crews[crewId] = crew;
+            host.Database.GetOrCreatePlayer(a, "A", "").CrewId = crewId;
+            host.Database.GetOrCreatePlayer(b, "B", "").CrewId = crewId;
+            crew.Treasury[0] = 50;
+            Assert(host.Economy.TryFundDiceEscrow(Guid.NewGuid(), 0, 10, new[] { a, b },
+                DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()), "seed an ordinary funded round");
+            ulong cut = host.Database.LastOperationId;
+            int writes = 0;
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () => writes++;
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(() => throw new Exception("export must not run"), out string reason) &&
+                reason == WorldServerHost.PendingDiceExportMessage && writes == 0 && host.Database.LastOperationId == cut &&
+                crew.Treasury[0] == 30 && host.Economy.HasUnsettledDiceEscrow() && tx.Disconnects == 0 &&
+                !host.IsDraining && host.ConnectedPeerCount == 1,
+                "a configured vanilla export explains active stakes without refunding or leaving the session");
+
+            Assert(host.TrySaveAndDrainEmbeddedForMenu(null, out _) && writes == 1 && tx.Disconnects == 1 &&
+                !host.Economy.HasUnsettledDiceEscrow() && crew.Treasury[0] == 50,
+                "a world without vanilla export can stop after its checkpoint and refund normally");
+        }
+        using var restarted = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(restarted.Database.Crews[crewId].Treasury[0] == 50 && !restarted.Economy.HasUnsettledDiceEscrow(),
+            "a restart never refunds the already resolved round twice");
     }
 
     private sealed class MainMenuExitTransport : IWorldServerTransport

@@ -100,6 +100,7 @@ namespace SailwindCoop.Voice
         private readonly OnePoleHighShelf _txPresenceShelf = new OnePoleHighShelf(2200f, 0.45f, VoiceNative.SampleRate);
         private readonly VoiceAgcLimiter _txAgc = new VoiceAgcLimiter();
         private readonly FallbackRmsVad _fallbackVad = new FallbackRmsVad();
+        private readonly FallbackRmsVad _unboostedVad = new FallbackRmsVad();
         private readonly float[] _capScratch = new float[8192];
         private readonly float[] _resampScratch = new float[8192];
         private readonly float[] _txAccum = new float[16384];
@@ -156,7 +157,11 @@ namespace SailwindCoop.Voice
         public volatile bool ShoutActive;
         public volatile bool SpeakerUnderwater;
         public volatile bool NoiseSuppressionEnabled = false;
-        public volatile float MicGain = 1.0f;
+        internal const float DefaultMicGain = 1.5f;
+        public volatile float MicGain = DefaultMicGain;
+
+        internal static float EffectiveMicGain(float gain) => float.IsNaN(gain) || float.IsInfinity(gain)
+            ? DefaultMicGain : Math.Max(0.1f, Math.Min(4.0f, gain));
         public volatile float VadThreshold = 0.10f;
 
         // Live read-only telemetry.
@@ -678,6 +683,7 @@ namespace SailwindCoop.Voice
             _txPresenceShelf.Reset();
             _txAgc.Reset();
             _fallbackVad.Reset();
+            _unboostedVad.Reset();
             VoiceNative.ResetDenoise(_rnnoise);
             _rnPreGain = 1.6f;
             _prevRnVad = 0f;
@@ -747,19 +753,18 @@ namespace SailwindCoop.Voice
             }
 
             _txHighPass.ProcessInPlace(_txFrame960, VoiceNative.FrameSamples);
-            float micGain = MicGain;
-            if (float.IsNaN(micGain) || float.IsInfinity(micGain)) micGain = 1.0f;
-            else if (micGain < 0.1f) micGain = 0.1f;
-            else if (micGain > 4.0f) micGain = 4.0f;
+            float micGain = EffectiveMicGain(MicGain);
             for (int i = 0; i < VoiceNative.FrameSamples; i++)
                 _txFrame960[i] *= micGain;
 
+            // Keep the open-mic detector and gate in post-gain units as before. For PTT,
+            // do not interpret a gain boost of steady room noise as permission to amplify it
+            // a second time with speech AGC. Both detectors share the same RMS measurement.
+            float fallbackProb = _fallbackVad.Evaluate(_txFrame960, VoiceNative.FrameSamples, out float inputRms);
+            float unboostedProb = _unboostedVad.EvaluateRms(inputRms / micGain);
             float vadProb;
             if (useRnnoise)
             {
-                // Keep ambient floor estimator updated without mutating the TX signal.
-                _fallbackVad.Evaluate(_txFrame960, VoiceNative.FrameSamples, out _);
-
                 float rawPeak = 0f;
                 for (int i = 0; i < VoiceNative.FrameSamples; i++)
                 {
@@ -824,7 +829,7 @@ namespace SailwindCoop.Voice
             }
             else
             {
-                vadProb = _fallbackVad.Evaluate(_txFrame960, VoiceNative.FrameSamples, out _);
+                vadProb = fallbackProb;
                 if (nsEnabled)
                 {
                     if (!(_fallbackGateGain >= 0.05f && _fallbackGateGain <= 1.0f)) _fallbackGateGain = 0.12f;
@@ -909,7 +914,8 @@ namespace SailwindCoop.Voice
                 else
                 {
                     ClearPreRoll();
-                    bool agcSpeech = PushToTalkMode ? (vadProb >= (useRnnoise ? 0.22f : 0.42f)) : true;
+                    bool agcSpeech = !PushToTalkMode ||
+                        (useRnnoise ? vadProb >= 0.22f : Math.Min(vadProb, unboostedProb) >= 0.42f);
                     _txAgc.Process(_txFrame960, VoiceNative.FrameSamples, agcSpeech, holdGain: false,
                         denoiseActive: useRnnoise, ambientNoiseFloor: _fallbackVad.NoiseFloor);
                 }

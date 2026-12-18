@@ -838,7 +838,7 @@ namespace SailwindCoop.Runtime
                 Plugin.Cfg.VoiceOpenMic.Value = false;
                 Plugin.Cfg.VoiceNoiseSuppression.Value = false;
                 Plugin.Cfg.VoiceInputDevice.Value = "";
-                Plugin.Cfg.VoiceMicGain.Value = 1.5f;
+                Plugin.Cfg.VoiceMicGain.Value = Voice.VoiceWorker.DefaultMicGain;
                 Plugin.Cfg.VoiceVadThreshold.Value = 0.10f;
                 Plugin.Cfg.VoiceVisualMode.Value = CoopSettingsLogic.VoiceWavesAlways;
                 _coop.Voice?.SetMicTest(false);
@@ -1022,9 +1022,8 @@ namespace SailwindCoop.Runtime
                 : Plugin.Cfg.VoiceOpenMic.Value ? "Open mic"
                 : "Push-to-Talk";
             SetButton(_voiceModeBtn, _voiceModeText, voiceModeLabel, _baseButtonColor, true);
-            bool nativeRn = _coop.Voice == null || _coop.Voice.NativeRnnoiseReady;
-            string noiseLabel = !Plugin.Cfg.VoiceNoiseSuppression.Value ? "OFF"
-                : nativeRn ? "ON (RNNoise)" : "ON (Gate)";
+            string noiseLabel = CoopSettingsLogic.FormatNoiseFilter(Plugin.Cfg.VoiceNoiseSuppression.Value,
+                _coop.Voice != null && _coop.Voice.NativeRnnoiseReady);
             SetButton(_voiceNoiseBtn, _voiceNoiseText, noiseLabel, _baseButtonColor, true);
             SetButton(_voiceWavesBtn, _voiceWavesText, CoopSettingsLogic.FormatVoiceWavesMode(Plugin.Cfg.VoiceVisualMode.Value), _baseButtonColor, true);
 
@@ -1268,6 +1267,8 @@ namespace SailwindCoop.Runtime
             _soundOcclusionText = null;
             _voiceModeBtn = null;
             _voiceModeText = null;
+            _voiceNoiseBtn = null;
+            _voiceNoiseText = null;
             _voiceWavesBtn = null;
             _voiceWavesText = null;
             _controlsRows = null;

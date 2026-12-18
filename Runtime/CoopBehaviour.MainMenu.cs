@@ -87,13 +87,18 @@ namespace SailwindCoop.Runtime
                         Dedicated, syncVanilla, useLiveVanillaScene: IsInOwnHostedBubbleWorld, out string saveError))
                 {
                     Plugin.Logger.LogError("[Coop] Return to main menu could not save the embedded world: " + saveError);
-                    AbortLeaveWorld("Could not save the hosted world. Check the game log and try again.", returningToMenu: true);
+                    string message = saveError == WorldServer.WorldServerHost.PendingDiceExportMessage
+                        ? "Finish or cancel the staked dice game and wait for any refunds, then return to the main menu. You have not left."
+                        : "Could not save the hosted world. Check the game log and try again.";
+                    AbortLeaveWorld(message, returningToMenu: true);
                     yield break;
                 }
             }
             else if (mode == MainMenuExitMode.ClassicGuest)
             {
-                if (!CanSaveActiveClientProfile || !CoopProfile.SaveFromGame())
+                // After a disconnected guest changes slots, this borrowed scene no longer owns
+                // the selected profile. Leave without writing it; a connected guest still fails closed.
+                if (!ClassicGuestExit.TryPreserveProfile(CanSaveActiveClientProfile, Net?.Role == Role.Client, CoopProfile.SaveFromGame))
                 {
                     AbortLeaveWorld("Could not save your character profile. You have not left.", returningToMenu: true);
                     yield break;

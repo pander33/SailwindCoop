@@ -915,7 +915,9 @@ namespace SailwindCoop.WorldServer
             return removed;
         }
 
-        public void SaveToSidecar(WorldDatabase db)
+        public void SaveToSidecar(WorldDatabase db) => SaveToSidecar(db, null);
+
+        internal void SaveToSidecar(WorldDatabase db, Dictionary<Guid, double> additionalParked)
         {
             if (db == null) return;
             lock (SyncRoot)
@@ -934,8 +936,14 @@ namespace SailwindCoop.WorldServer
                     }
 
                     // 2. Parked vessel game-hours table
-                    bw.Write(_parkedGameHoursByVessel.Count);
-                    foreach (var kv in _parkedGameHoursByVessel)
+                    var parked = _parkedGameHoursByVessel;
+                    if (additionalParked != null && additionalParked.Count > 0)
+                    {
+                        parked = new Dictionary<Guid, double>(parked);
+                        foreach (var kv in additionalParked) parked[kv.Key] = kv.Value;
+                    }
+                    bw.Write(parked.Count);
+                    foreach (var kv in parked)
                     {
                         bw.Write(kv.Key.ToByteArray());
                         bw.Write(kv.Value);

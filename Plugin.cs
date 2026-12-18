@@ -338,7 +338,7 @@ namespace SailwindCoop
             VoiceOpenMic = c.Bind("Voice", "VoiceOpenMic", false, "When true, speak hands-free using voice activity detection; when false, use push-to-talk.");
             VoiceNoiseSuppression = c.Bind("Voice", "VoiceNoiseSuppression", false, "Use RNNoise neural noise suppression when available.");
             VoiceInputDevice = c.Bind("Voice", "VoiceInputDevice", "", "Preferred microphone device name, or empty for the system default input.");
-            VoiceMicGain = c.Bind("Voice", "VoiceMicGain", 1.5f,
+            VoiceMicGain = c.Bind("Voice", "VoiceMicGain", Voice.VoiceWorker.DefaultMicGain,
                 new ConfigDescription("Microphone input gain before noise suppression and encoding (0.2 to 3.0).",
                     new AcceptableValueRange<float>(0.2f, 3.0f)));
             VoiceVadThreshold = c.Bind("Voice", "VoiceVadThreshold", 0.10f,

@@ -597,6 +597,9 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        internal const string PendingDiceExportMessage =
+            "Finish or cancel staked dice games and clear outstanding refunds before exporting to a vanilla save.";
+
         // Used only by the in-process host's Return to Main Menu action. Unlike an
         // irrevocable process shutdown, a failed write here must leave the session live.
         internal bool TrySaveAndDrainEmbeddedForMenu(Action afterCheckpoint, out string error)
@@ -607,11 +610,28 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
+            long stopUtcMs;
             try
             {
-                if (WriteAndPruneCheckpoint() == null)
-                    throw new IOException("The hosted world checkpoint was not written.");
-                afterCheckpoint?.Invoke();
+                if (afterCheckpoint != null)
+                {
+                    if (Economy.HasUnsettledDiceEscrow())
+                    {
+                        error = PendingDiceExportMessage;
+                        return false;
+                    }
+                    // Keep the continuing session's checkpoint usable even if vanilla export fails.
+                    if (WriteAndPruneCheckpoint() == null)
+                        throw new IOException("The hosted world checkpoint was not written.");
+                    afterCheckpoint();
+                }
+
+                stopUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                if (afterCheckpoint == null || HasVesselsToPark())
+                {
+                    if (WriteAndPruneCheckpoint(prepareSnapshot: db => PrepareMenuParkedSnapshot(db, stopUtcMs)) == null)
+                        throw new IOException("The hosted world stop checkpoint was not written.");
+                }
             }
             catch (Exception e)
             {
@@ -619,14 +639,12 @@ namespace SailwindCoop.WorldServer
                 return false;
             }
 
-            // The latest world was committed while nobody had been disconnected.
-            // Any durable cleanup ops are journaled normally. On next startup the
-            // server also recovers offline holders, parked vessels and open stakes.
-            // Do not attempt a second mandatory checkpoint after dropping peers.
+            // The stop snapshot has already recorded vessel parking. No mandatory write
+            // follows a disconnect. Offline hands and outstanding funds retain their restart paths.
             _shutdownResultHandled = true;
             _draining = true;
             _finalDrainPhase = FinalDrainPhase.Cleaning;
-            try { CompleteFinalDrainCleanup(); }
+            try { CompleteFinalDrainCleanup(stopUtcMs); }
             catch (Exception e) { EmitLog("[Save] Post-checkpoint embedded shutdown cleanup: " + e.Message); }
             _finalDrainPhase = FinalDrainPhase.Saved;
             error = "";
@@ -667,10 +685,10 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private void CompleteFinalDrainCleanup()
+        private void CompleteFinalDrainCleanup(long? atUtcMs = null)
         {
             StopModSharingOnce();
-            long nowUtcMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            long nowUtcMs = atUtcMs ?? DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             var ids = new List<uint>(_sessionsById.Keys);
             for (int i = 0; i < ids.Count; i++)
                 _transport.DisconnectPeer(ids[i], RejectReason.None, "Server draining");
@@ -703,8 +721,33 @@ namespace SailwindCoop.WorldServer
             _pendingJoinWakeElapsedByNetId.Clear();
             _bubbleWaveStateByBubbleId.Clear();
 
-            double drainGameHours = ModStateStore.TotalGameHours(Database.GameDay, Database.TimeOfDay);
-            foreach (VesselRecord vr in Database.Vessels.Values)
+            ParkVesselsForDrain(Database, nowUtcMs, (id, hours) => ModApi?.RecordVesselParked(id, hours));
+
+            // The final checkpoint must include refunds even for an open game whose seats
+            // were already disconnected. Held stakes without capacity remain pending in WAL.
+            if (!_offlineMaintenanceMode)
+                Economy.RecoverDiceEscrows(refundOpen: true, nowUtcMs);
+            StopPluginsOnce();
+        }
+
+        private bool HasVesselsToPark()
+        {
+            foreach (var vr in Database.Vessels.Values)
+                if (vr != null && vr.SimState != VesselSimState.Parked) return true;
+            return false;
+        }
+
+        private void PrepareMenuParkedSnapshot(WorldDatabase copy, long nowUtcMs)
+        {
+            var newParks = new Dictionary<Guid, double>();
+            ParkVesselsForDrain(copy, nowUtcMs, (id, hours) => newParks[id] = hours);
+            if (newParks.Count > 0) ModApi?.SaveToSidecar(copy, newParks);
+        }
+
+        private void ParkVesselsForDrain(WorldDatabase target, long nowUtcMs, Action<Guid, double> recordPark)
+        {
+            double drainGameHours = ModStateStore.TotalGameHours(target.GameDay, target.TimeOfDay);
+            foreach (VesselRecord vr in target.Vessels.Values)
             {
                 if (vr != null && vr.SimState != VesselSimState.Parked)
                 {
@@ -713,16 +756,10 @@ namespace SailwindCoop.WorldServer
                     if (vr.ParkedAtUtcMs == 0L && (ModApi == null || !ModApi.HasParkedVessel(vr.VesselId)))
                     {
                         vr.ParkedAtUtcMs = nowUtcMs;
-                        ModApi?.RecordVesselParked(vr.VesselId, drainGameHours);
+                        recordPark(vr.VesselId, drainGameHours);
                     }
                 }
             }
-
-            // The final checkpoint must include refunds even for an open game whose seats
-            // were already disconnected. Held stakes without capacity remain pending in WAL.
-            if (!_offlineMaintenanceMode)
-                Economy.RecoverDiceEscrows(refundOpen: true, nowUtcMs);
-            StopPluginsOnce();
         }
 
         private void StopPluginsOnce()
@@ -751,7 +788,7 @@ namespace SailwindCoop.WorldServer
                 if (Economy.HasUnsettledDiceEscrow())
                     throw new InvalidOperationException(shuttingDown
                         ? "Dice funds still await settlement. The hosted checkpoint kept the pending funds; the vanilla save was not replaced."
-                        : "Finish or cancel staked dice games and clear outstanding refunds before exporting to a vanilla save.");
+                        : PendingDiceExportMessage);
                 return Database.CloneSnapshot();
             }
         }
@@ -762,10 +799,10 @@ namespace SailwindCoop.WorldServer
         internal GenerationManifest WriteEmbeddedCheckpoint()
             => WriteAndPruneCheckpoint();
 
-        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false)
+        private GenerationManifest WriteAndPruneCheckpoint(bool adminBaseline = false, Action<WorldDatabase> prepareSnapshot = null)
         {
             GenerationManifest manifest = Storage.WriteAndPruneCheckpoint(Config, ModApi, SaveEphemeralWorldSidecar,
-                adminBaseline: adminBaseline);
+                adminBaseline, prepareSnapshot);
             if (manifest != null && Events != null && Events.HasSubscribers<SailwindCoop.Server.Contracts.CheckpointWrittenEvent>())
             {
                 Events.Publish(new SailwindCoop.Server.Contracts.CheckpointWrittenEvent

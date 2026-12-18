@@ -13,6 +13,8 @@ internal static partial class Program
         Test("title click opens the native Co-op page and keeps F8 independent", VerifyNativeTitleEntryWiring);
         Test("Return to Main Menu is opt-in and directly above native Quit", VerifyOptionalReturnToMenuRow);
         Test("Main menu exit waits for confirmed saves and protects borrowed slots", VerifySafeReturnToMenuRouting);
+        Test("Leaving a disconnected host copy never writes the newly selected character", VerifyClassicGuestExit);
+        Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
     }
 
@@ -88,6 +90,50 @@ internal static partial class Program
             Assert(committed.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldfld &&
                 i.Operand is FieldReference field && field.Name == check && field.DeclaringType.Name == "MenuWorldSave"),
                 "native save completion must check " + check);
+    }
+
+    private static void VerifyClassicGuestExit()
+    {
+        int writes = 0;
+        bool Save() { writes++; return true; }
+        Assert(ClassicGuestExit.TryPreserveProfile(false, false, Save) && writes == 0,
+            "disconnected guest can leave an invalidated host copy without touching a new/reset slot");
+        Assert(!ClassicGuestExit.TryPreserveProfile(false, true, Save) && writes == 0,
+            "connected guest must not leave without an eligible profile");
+        foreach (bool connected in new[] { true, false })
+        {
+            int before = writes;
+            Assert(ClassicGuestExit.TryPreserveProfile(true, connected, Save) && writes == before + 1,
+                "same-slot profile must commit once before leaving");
+            Assert(!ClassicGuestExit.TryPreserveProfile(true, connected, () => false),
+                "failed eligible save keeps the guest in the world");
+        }
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        Assert(Calls(Iterator(coop, "ReturnToMainMenu"), "TryPreserveProfile") &&
+               Calls(coop.Methods.Single(m => m.Name == "ReturnToTitleFromHostCopy"), "TryReturnToMainMenu"),
+               "both pause and F8 exits use the same Classic guest save policy");
+    }
+
+    private static void VerifyVoiceMenuDefaults()
+    {
+        Assert(CoopSettingsLogic.FormatNoiseFilter(true, false) == "ON (Gate)" &&
+               CoopSettingsLogic.FormatNoiseFilter(true, true) == "ON (RNNoise)" &&
+               CoopSettingsLogic.FormatNoiseFilter(false, true) == "OFF", "report the available filter, not an assumed native one");
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var settings = assembly.MainModule.Types.Single(t => t.Name == "GameCoopSettingsUI");
+        var destroy = settings.Methods.Single(m => m.Name == "Destroy").Body.Instructions;
+        foreach (var name in new[] { "_voiceNoiseBtn", "_voiceNoiseText" })
+            Assert(destroy.Any(i => i.OpCode == OpCodes.Stfld && i.Previous.OpCode == OpCodes.Ldnull &&
+                i.Operand is FieldReference field && field.Name == name), "release native noise row on teardown: " + name);
+        var overlay = assembly.MainModule.Types.Single(t => t.Name == "CoopMenuUI");
+        Assert(settings.Methods.Any(m => m.HasBody && Calls(m, "FormatNoiseFilter")) &&
+               overlay.Methods.Any(m => m.HasBody && Calls(m, "FormatNoiseFilter")), "both menus must share the filter label");
+        foreach (float invalid in new[] { float.NaN, float.NegativeInfinity, float.PositiveInfinity })
+            Assert(SailwindCoop.Voice.VoiceWorker.EffectiveMicGain(invalid) == 1.5f, "invalid mic gains use the same default");
+        Assert(SailwindCoop.Voice.VoiceWorker.EffectiveMicGain(1.0f) == 1.0f &&
+            SailwindCoop.Voice.VoiceWorker.EffectiveMicGain(0f) == 0.1f &&
+            SailwindCoop.Voice.VoiceWorker.EffectiveMicGain(5.0f) == 4f, "retain valid custom gain and existing limits");
     }
 
     private static void VerifyTitleReloadReadiness()

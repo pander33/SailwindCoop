@@ -345,6 +345,9 @@ namespace SailwindCoop.Runtime
     /// </summary>
     public static class CoopSettingsLogic
     {
+        internal static string FormatNoiseFilter(bool enabled, bool nativeReady) =>
+            !enabled ? "OFF" : nativeReady ? "ON (RNNoise)" : "ON (Gate)";
+
         internal enum LocalAvatarView { Hidden, ShadowOnly, Visible }
 
         internal static LocalAvatarView ResolveLocalAvatarView(bool playing, bool loading, bool hasBody,

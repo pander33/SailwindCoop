@@ -66,14 +66,20 @@ namespace SailwindCoop.WorldServer
             Action beforeWriteCallback = null,
             bool adminBaseline = false)
         {
+            return WriteAndPruneCheckpoint(config, modApi, beforeWriteCallback, adminBaseline, null);
+        }
+
+        internal GenerationManifest WriteAndPruneCheckpoint(ServerConfig config, ModStateStore modApi,
+            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot)
+        {
             // Snapshot, receipt cut, publication and WAL retention must observe one writer order.
             // Avoid a second lock around publish: some validated callers already hold the writer lock.
             lock (_snapshotSync)
-                return CaptureAndPublish(config, modApi, beforeWriteCallback, adminBaseline);
+                return CaptureAndPublish(config, modApi, beforeWriteCallback, adminBaseline, prepareSnapshot);
         }
 
-        private GenerationManifest CaptureAndPublish(
-            ServerConfig config, ModStateStore modApi, Action beforeWriteCallback, bool adminBaseline)
+        private GenerationManifest CaptureAndPublish(ServerConfig config, ModStateStore modApi,
+            Action beforeWriteCallback, bool adminBaseline, Action<WorldDatabase> prepareSnapshot)
         {
             if (Database == null || Checkpoints == null || _disposed) return null;
             Wal?.EnsureCheckpointable();
@@ -85,6 +91,7 @@ namespace SailwindCoop.WorldServer
             if (Wal != null && Wal.LastOperationId != Database.LastOperationId)
                 throw new InvalidOperationException("Cannot checkpoint an unapplied WAL operation.");
             var snapshot = Database.CloneSnapshot();
+            prepareSnapshot?.Invoke(snapshot);
             var receipts = Receipts.Snapshot();
             long snapshotDone = Stopwatch.GetTimestamp();
             long previousVerifyTicks = Checkpoints.VerificationTicks;

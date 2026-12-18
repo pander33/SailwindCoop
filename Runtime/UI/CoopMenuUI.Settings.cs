@@ -500,7 +500,7 @@ namespace SailwindCoop.Runtime
             GUILayout.Space(2f);
             GUILayout.BeginHorizontal();
             GUILayout.Label("Noise filter", _text, GUILayout.Width(104f));
-            string rnLabel = !_viewVoiceRnnoise ? "off" : _viewVoiceNativeRnnoise ? "ON (RNNoise)" : "ON (Gate)";
+            string rnLabel = CoopSettingsLogic.FormatNoiseFilter(_viewVoiceRnnoise, _viewVoiceNativeRnnoise);
             if (GUILayout.Button(rnLabel, _viewVoiceRnnoise ? _tabOn : _tab, GUILayout.Width(118f), GUILayout.Height(22f)))
             {
                 GUIUtility.keyboardControl = 0;
