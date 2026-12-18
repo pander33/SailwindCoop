@@ -50,7 +50,8 @@ internal static partial class Program
         Assert(host.Economy.CreateOrRenameCrew(owner.PlayerId, "Freighters", false, now, out string err), err);
         Assert(host.Economy.JoinCrew(a.PlayerId, owner.CrewId, now, out err), err);
         Assert(host.Economy.JoinCrew(b.PlayerId, owner.CrewId, now, out err), err);
-        host.Tick(host.ClockMs + 2000L);
+        long serverSim = host.ClockMs + 2000L;
+        host.Tick(serverSim);
         Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == host.SessionsByIdInternal[leader].NetId,
             "fixture has a separate current leader");
         var crew = host.Database.Crews[owner.CrewId];
@@ -110,6 +111,40 @@ internal static partial class Program
             snapshot.Items[secondCrate].Placement == ItemPlacementKind.Tombstone &&
             snapshot.Players[b.PlayerId].Currencies[0] == cashB + 17,
             "cold replay does not need the confirmation queue or pre-settlement journal");
+
+        // A follower's native observation and periodic world pose have
+        // independent arrival times. Do not lose a real arrival or credit a
+        // crate which never reaches the surveyed hand-in after the round trip.
+        journal.GoodCount = 1;
+        journal.TotalPrice = 25;
+        freight = Guid.NewGuid();
+        Assert(host.Economy.AcceptFreight(owner, crew, journal, freight, now), "next delivery generation");
+        AddCrate(602, a);
+        void MoveA(Vector3 pos) => SendModWireMsg(host, first, new PlayerStateMsg
+        {
+            NetId = host.SessionsByIdInternal[first].NetId, Frame = CoordFrame.World,
+            Pos = pos, Rot = Quaternion.identity,
+        });
+        MoveA(position + new Vector3(22f, 0f, 0f));
+        ulong before = host.Database.LastOperationId;
+        var pending = Prepare(first, 602, 0x80000083u);
+        SendModWireMsg(host, leader, new MissionDeliverResultMsg { RequestId = pending.RequestId,
+            Delivered = true, Text = "PREPARED_DELIVER:1:0" });
+        Assert(host.Database.LastOperationId == before, "leader's reply alone is not an authoritative arrival sample");
+        host.Tick(serverSim += 800L);
+        Assert(host.Database.LastOperationId == before && tx.Sent.Any(p => p.SessionId == first &&
+            p.Msg is MissionDeliverResultMsg m && m.RequestId == 0x80000083u && !m.Delivered),
+            "a stale pose without a newer arrival reports a clean retry and retains the crate");
+        pending = Prepare(first, 602, 0x80000084u);
+        SendModWireMsg(host, leader, new MissionDeliverResultMsg { RequestId = pending.RequestId,
+            Delivered = true, Text = "PREPARED_DELIVER:1:0" });
+        MoveA(position);
+        host.Tick(serverSim += 800L);
+        Assert(host.Database.LastOperationId == before + 1 &&
+            host.Database.Items[602].Placement == ItemPlacementKind.Tombstone &&
+            tx.Sent.Any(p => p.SessionId == first && p.Msg is MissionDeliverResultMsg m &&
+                m.RequestId == 0x80000084u && m.Delivered),
+            "a late arrival sample settles automatically without a second trip through the trigger");
     }
 
     private static void CheckStaleMissionRouteRetry(string root, bool disconnectLeader, string nextLeaderVersion = "1.0.2",

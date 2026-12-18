@@ -92,8 +92,9 @@ namespace SailwindCoop.WorldServer
 
         private void FenceLegacyReleasedMissions(CrewRecord crew, MissionEntry[] next)
         {
-            // Remember a removal or edit, even if a later accept writes identical
-            // values back into this legacy slot. Only an observed Drop can rearm it.
+            // Remember a removal or edit even if a later accept writes identical
+            // values back into this legacy slot. Only fresh physical evidence
+            // can rearm a delivery against the new journal.
             foreach (var release in _missionReleases.Values) Fence(release.Route);
             foreach (var route in _deliveries.Values) Fence(route);
 

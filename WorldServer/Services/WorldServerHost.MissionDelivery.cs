@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
             public long Expires;
             public MissionEntry? BoundJournal;
             public bool ForeignCrew;
-            public bool PrepareOnly, SurveyedAtRequest, DeferredLeaderPose, SurveyedVanillaPorts;
+            public bool PrepareOnly, CheckGoldRock, SurveyedAtRequest, AwaitingServerPose, SurveyedVanillaPorts;
             public uint Lifecycle;
         }
 
@@ -128,9 +128,9 @@ namespace SailwindCoop.WorldServer
                     (!old.BoundJournal.HasValue || TryMatchDeliveryMission(oldCrew, old, out _));
                 if (!stillRoutable || old.Expires <= now)
                 {
-                    // A still-current scheduled self hand-in owns its final timeout notice.
+                    // A still-current scheduled position check owns its final timeout notice.
                     // An invalidated authority route can never commit or keep a slot reserved.
-                    if (!stillRoutable || !old.DeferredLeaderPose)
+                    if (!stillRoutable || !old.AwaitingServerPose)
                     {
                         if (retired == null) retired = new List<uint>();
                         retired.Add(pair.Key);
@@ -170,6 +170,7 @@ namespace SailwindCoop.WorldServer
                 LeaderSubscription = leader.SubscriptionId, Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
                 PrepareOnly = request.PrepareOnly, ForeignCrew = foreignCrew, SurveyedVanillaPorts = surveyedVanillaPorts,
                 Lifecycle = request.PrepareOnly ? cargo.LifecycleRevision : 0,
+                CheckGoldRock = surveyed,
                 SurveyedAtRequest = surveyed && TryMissionCargoWorldPos(cargo, out var requestPos) &&
                     (requestPos - GoldRockHandInCenter).sqrMagnitude <= 6.5f * 6.5f,
                 ClientRequest = request.RequestId, Item = request.InstanceId, Expires = now + 30000L, BoundJournal = journal,
@@ -198,24 +199,7 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
 
-                // A leader observing its PortDude trigger is already the physical
-                // authority. If its last periodic sample is far from the surveyed
-                // trigger, give it one bounded opportunity to arrive (the intent
-                // travels on a different stream). Never invoke native destruction.
-                if (surveyed && TryMissionCargoWorldPos(cargo, out var pos) && !NearGoldRockHandIn(pos))
-                {
-                    if (Scheduler == null)
-                    {
-                        FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed: false);
-                        return;
-                    }
-                    route.DeferredLeaderPose = true;
-                    route.Expires = now + 2000L;
-                    uint waiting = QueueDeliveryRoute(route);
-                    Scheduler.RunAfter(650L, () => CheckDeferredLeaderHandIn(waiting));
-                    return;
-                }
-                FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed: true);
+                SettlePreparedMissionAfterObservation(source, actor, crew, bubble, route);
                 return;
             }
             uint token = QueueDeliveryRoute(route);
@@ -233,6 +217,25 @@ namespace SailwindCoop.WorldServer
             do { token = unchecked(++_deliveryToken); } while (token == 0 || _deliveries.ContainsKey(token));
             _deliveries.Add(token, route);
             return token;
+        }
+
+        private void SettlePreparedMissionAfterObservation(WorldClientSession source, PlayerRecord actor,
+            CrewRecord crew, ActiveBubble bubble, DeliveryRoute route)
+        {
+            // A native trigger and the holder/world pose travel on different
+            // streams. Both the local leader and a relayed hand-in get a short
+            // opportunity to receive the arriving pose. A known departure
+            // after a near request is rejected without waiting for a return.
+            bool confirmed = MeetsPreparedMissionPosition(route);
+            if (!confirmed && !route.SurveyedAtRequest && Scheduler != null)
+            {
+                route.AwaitingServerPose = true;
+                route.Expires = CurrentLogicMs() + 2000L;
+                uint waiting = QueueDeliveryRoute(route);
+                Scheduler.RunAfter(650L, () => CheckDeferredMissionHandIn(waiting));
+                return;
+            }
+            FinishOwnMissionDelivery(source, actor, crew, bubble, route, confirmed);
         }
 
         private void FinishOwnMissionDelivery(WorldClientSession source, PlayerRecord actor, CrewRecord crew,
@@ -259,28 +262,25 @@ namespace SailwindCoop.WorldServer
                 bubble.MemberNetIds.Contains(target.NetId) &&
                 _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out leader) && leader.Stage == PeerJoinStage.Playing &&
                 leader.SubscriptionId == route.LeaderSubscription && leader.Routing.BubbleId == route.Bubble &&
-                (!route.DeferredLeaderPose || leader.SessionId == target.SessionId) &&
                 Database.Players.TryGetValue(target.PlayerId, out actor) && actor.CrewId == route.Crew &&
                 Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) &&
                 route.ForeignCrew == (hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode) &&
                 Database.Crews.TryGetValue(route.Crew, out crew);
         }
 
-        private void CheckDeferredLeaderHandIn(uint token)
+        private void CheckDeferredMissionHandIn(uint token)
         {
-            if (!_deliveries.TryGetValue(token, out var route) || !route.DeferredLeaderPose) return;
+            if (!_deliveries.TryGetValue(token, out var route) || !route.AwaitingServerPose) return;
             _deliveries.Remove(token);
             if (!TryResolveMissionDeliveryRoute(route, out var source, out _, out var actor, out var crew, out var bubble))
                 return;
-            bool positionConfirmed = CurrentLogicMs() < route.Expires &&
-                Database.Items.TryGetValue((uint)route.Item, out var cargo) && TryMissionCargoWorldPos(cargo, out var pos) &&
-                NearGoldRockHandIn(pos);
+            bool positionConfirmed = CurrentLogicMs() < route.Expires && MeetsPreparedMissionPosition(route);
             FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed);
         }
 
         private void ReturnMissionDelivery(WorldClientSession leader, ActiveBubble bubble, MissionDeliverResultMsg result)
         {
-            if (!_deliveries.TryGetValue(result.RequestId, out var pending) || pending.DeferredLeaderPose) return;
+            if (!_deliveries.TryGetValue(result.RequestId, out var pending) || pending.AwaitingServerPose) return;
             if (CurrentLogicMs() >= pending.Expires ||
                 !TryResolveMissionDeliveryRoute(pending, out var target, out var currentLeader, out var actor, out var crew, out var currentBubble))
             {
@@ -295,11 +295,11 @@ namespace SailwindCoop.WorldServer
                 var journal = pending.BoundJournal.Value;
                 string prefix = pending.ForeignCrew ? "SOLO_DELIVER:" : "PREPARED_DELIVER:";
                 string expected = prefix + journal.MissionIndex + ":" + journal.DestinationPort;
-                MissionEntry settled = default;
-                bool committed = result.Text == expected &&
-                    TryCommitPreparedDelivery(target, actor, crew, bubble, pending, out settled);
-                SendMissionDeliveryResult(target, pending.ClientRequest, committed,
-                    committed ? PreparedMissionSuccess(settled) : "Delivery not confirmed. Move the cargo out and try again.");
+                if (result.Text == expected)
+                    SettlePreparedMissionAfterObservation(target, actor, crew, bubble, pending);
+                else
+                    SendMissionDeliveryResult(target, pending.ClientRequest, false,
+                        "Delivery not confirmed. Move the cargo out and try again.");
                 return;
             }
             if (result.Delivered && pending.ForeignCrew && pending.BoundJournal.HasValue)
@@ -335,6 +335,10 @@ namespace SailwindCoop.WorldServer
 
         private static bool NearGoldRockHandIn(Vector3 position) =>
             (position - GoldRockHandInCenter).sqrMagnitude <= 9.5f * 9.5f;
+
+        private bool MeetsPreparedMissionPosition(DeliveryRoute route) =>
+            !route.CheckGoldRock || Database.Items.TryGetValue((uint)route.Item, out var cargo) &&
+            TryMissionCargoWorldPos(cargo, out var pos) && NearGoldRockHandIn(pos);
 
         private bool TryMissionCargoWorldPos(ItemRecord cargo, out Vector3 realPos)
         {
@@ -442,12 +446,10 @@ namespace SailwindCoop.WorldServer
                 !(cargo.Placement == ItemPlacementKind.PlayerHand && cargo.HolderPlayerId == actor.PlayerId))
                 return false;
 
-            // Veto a definite departure after a known-near request. The 1.5m
-            // trigger radius plus an 8m outer margin accounts for holder pivot,
-            // crate extent, movement and the server's different sampling time.
-            // Missing/unsupported positions deliberately do not infer overlap.
-            if (route.SurveyedAtRequest &&
-                (!TryMissionCargoWorldPos(cargo, out var replyPos) || !NearGoldRockHandIn(replyPos))) return false;
+            // Complement the native trigger near Gold Rock with a broad server
+            // check (1.5m trigger + 8m pivot, crate and sampling tolerance).
+            // A missing/far authoritative pose is never treated as overlapping.
+            if (!MeetsPreparedMissionPosition(route)) return false;
 
             // Vanilla Mission.DeliverGood: integer division before the fee, single-
             // precision arithmetic and Mathf.RoundToInt (ties to even). No Unity
