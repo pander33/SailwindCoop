@@ -769,7 +769,13 @@ namespace SailwindCoop.WorldServer
                 bool changedBubble = Array.Exists(tr.MemberNetIds, netId =>
                     prevBubblesByNetId.TryGetValue(netId, out uint previous) && previous != 0u && previous != tr.BubbleId);
                 if (!Clusterer.CurrentBubbles.TryGetValue(tr.BubbleId, out var bubble)) continue;
-                bool newLeader = prevBubbleLeaders.TryGetValue(tr.BubbleId, out uint priorLeader) && priorLeader != tr.LeaderNetId;
+                // A split can allocate a fresh ID for the secondary group. Its new
+                // leader was a follower in the previous bubble, even though no one
+                // owned the new ID. Seed playback for its existing peers as well.
+                bool ledPreviousGroup = prevBubblesByNetId.TryGetValue(tr.LeaderNetId, out uint fromBubble) &&
+                    prevBubbleLeaders.TryGetValue(fromBubble, out uint fromLeader) && fromLeader == tr.LeaderNetId;
+                bool newLeader = !ledPreviousGroup ||
+                    (prevBubbleLeaders.TryGetValue(tr.BubbleId, out uint priorLeader) && priorLeader != tr.LeaderNetId);
                 foreach (uint netId in tr.MemberNetIds)
                     if (_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess) && sess.Stage == PeerJoinStage.Playing)
                     {

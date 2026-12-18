@@ -71,6 +71,10 @@ internal static partial class Program
             return SimpleJson.GetString(preview, "fingerprint", "");
         }
 
+        // A retired legacy cargo ID keeps its old slot in storage; direct same-ID
+        // admin restores and ownership metadata must both project it as detached.
+        host.Database.Items[liveId].MissionIndex = 2;
+        LegacyMissionCargoFence.Record(host.Database, new[] { liveId });
         string fingerprint = Fingerprint();
         tx.Sent.Clear();
         var applied = host.RunPanelRpc(MoveRequest("apply", fingerprint, Guid.NewGuid().ToString("N")));
@@ -82,6 +86,11 @@ internal static partial class Program
         int restored = tx.Sent.FindIndex(s => s.SessionId == observer &&
             s.Msg is SpawnObjectMsg m && m.InstanceId == liveId && m.IsBaselineItem && m.IsSnapshot);
         Assert(evicted >= 0 && restored > evicted, "authorized server restores the same ID after clearing the old replica");
+
+        Assert(((SpawnObjectMsg)tx.Sent[restored].Msg).MissionIndex == LegacyMissionCargoFence.DetachedProjection &&
+            tx.Sent.Any(p => p.SessionId == observer && p.Msg is ItemOwnershipMsg o && o.ItemId == liveId &&
+                o.MissionIndex == LegacyMissionCargoFence.DetachedProjection) &&
+            host.Database.Items[liveId].MissionIndex == 2, "server direct spawn agrees with ownership without rewriting legacy records");
 
         ulong beforeOpId = host.Database.LastOperationId;
         uint beforeRevision = host.Database.Items[liveId].ItemRevision;

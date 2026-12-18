@@ -470,9 +470,13 @@ namespace SailwindCoop.Sync
                 _pendingDedicatedManifest = false;
                 _pendingDynamic.Clear();
                 _hostHeldFromBelt.Clear();
+                // Only local pointer/belt tracking survives demotion. Remote
+                // hand mappings and source poses belong to the old authority.
+                DedicatedItemPolicy.RetainOwnHandTracking(_localHeld, SessionGateway.LocalNetId(_net), _poseScratch);
                 for (int i = 0; i < _items.Count; i++)
                 {
                     var e = _items[i];
+                    if (e.HeldSample != null) ClearClientHeldPose(e);
                     if (e.InstanceId > 0) _hostIds.Add(e.InstanceId);
                 }
                 if (_baselineReady && SessionGateway.IsConnected(_net))

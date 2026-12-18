@@ -809,7 +809,7 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private static SpawnObjectMsg BuildDirectItemSpawnMsg(ItemRecord item, VesselRecord vessel)
+        private SpawnObjectMsg BuildDirectItemSpawnMsg(ItemRecord item, VesselRecord vessel)
         {
             bool onBoat = vessel != null;
             return new SpawnObjectMsg
@@ -827,7 +827,7 @@ namespace SailwindCoop.WorldServer
                 CrateId = unchecked((int)item.ParentItemId),
                 Attached = item.Placement == ItemPlacementKind.Fixture,
                 CargoPort = TryExtractCargoInventorySlot(item.SceneKey, out int slot) && slot >= 100 ? slot - 100 : -1,
-                MissionIndex = item.MissionIndex,
+                MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item),
                 Sold = true,
                 Nailed = item.Nailed,
                 Health = item.Health,

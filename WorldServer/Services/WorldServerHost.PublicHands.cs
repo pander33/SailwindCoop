@@ -63,7 +63,15 @@ namespace SailwindCoop.WorldServer
                 hands.RemoveAt(index);
             }
             else if (hands.Count >= MaxPublicHandSamplesPerSession)
-                hands.RemoveAt(0);
+            {
+                // Typed consumes, storage, transfers and admin operations can
+                // retire this pose without another sample from the previous holder.
+                // Recheck the bounded cache before displacing a still-held item.
+                for (int i = hands.Count - 1; i >= 0; i--)
+                    if (!TryResolvePublicHandCustody(holder, hands[i], out _))
+                        hands.RemoveAt(i);
+                if (hands.Count >= MaxPublicHandSamplesPerSession) hands.RemoveAt(0);
+            }
             hands.Add(sample);
 
             // A previously private belt row, for example, was not in other
@@ -81,6 +89,12 @@ namespace SailwindCoop.WorldServer
             session != null && session.Stage == PeerJoinStage.Playing && session.Routing.BubbleId == bubble.BubbleId &&
             session.Routing.BubbleEpoch == bubble.BubbleEpoch;
 
+        private bool TryResolvePublicHandCustody(WorldClientSession holder, PublicHandSample sample, out ItemRecord item) =>
+            Database.Items.TryGetValue((uint)sample.State.InstanceId, out item) && item != null &&
+            item.Placement == ItemPlacementKind.PlayerHand && item.HolderPlayerId == holder.PlayerId &&
+            item.PrefabIndex == sample.State.PrefabIndex && item.ItemRevision == Math.Max(1u, sample.State.Revision) &&
+            item.NativeSocket == NativeSocketKind.None && item.VesselId == sample.VesselId;
+
         private bool TryBuildPublicHandSnapshot(ActiveBubble bubble, WorldClientSession holder, PublicHandSample sample,
             out SpawnObjectMsg snapshot, out ItemOwnershipMsg ownership)
         {
@@ -88,10 +102,7 @@ namespace SailwindCoop.WorldServer
             ownership = null;
             var state = sample.State;
             if (!IsPlayingHandScope(holder, bubble) || holder.PendingTeleportVesselId != Guid.Empty ||
-                !Database.Items.TryGetValue((uint)state.InstanceId, out var item) ||
-                item.Placement != ItemPlacementKind.PlayerHand || item.HolderPlayerId != holder.PlayerId ||
-                item.PrefabIndex != state.PrefabIndex || item.ItemRevision != Math.Max(1u, state.Revision) ||
-                item.NativeSocket != NativeSocketKind.None || item.VesselId != sample.VesselId ||
+                !TryResolvePublicHandCustody(holder, sample, out var item) ||
                 BlocksNativeLampPlacement(item.ItemId) || IsManagedCarrierItem(state.InstanceId))
                 return false;
             if (sample.VesselId != Guid.Empty)
@@ -112,7 +123,7 @@ namespace SailwindCoop.WorldServer
                 HolderNetId = holder.NetId, Tick = state.SampleTick, Revision = item.ItemRevision,
                 Frame = state.Frame, BoatIndex = state.BoatIndex, Pos = state.Pos, Rot = state.Rot, Vel = state.Vel,
                 Sold = true, Amount = item.Amount, Health = item.Health, Nailed = item.Nailed,
-                MissionIndex = item.MissionIndex, LightOn = state.LightOn, Details = state.Details, Extras = state.Extras,
+                MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item), LightOn = state.LightOn, Details = state.Details, Extras = state.Extras,
             };
             ownership = BuildOwnershipMessage(item);
             return true;

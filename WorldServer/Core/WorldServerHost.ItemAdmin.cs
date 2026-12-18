@@ -760,7 +760,7 @@ namespace SailwindCoop.WorldServer
                                 {
                                     if (!db.Items.TryGetValue(subtreeCopy[i], out ItemRecord it) || it == null || it.Placement == ItemPlacementKind.Tombstone)
                                         continue;
-                                    host.SendItemMessageToPeer(peer, BuildDirectItemSpawnMsg(it, liveDst), host.BuildOwnershipMessage(it));
+                                    host.SendItemMessageToPeer(peer, host.BuildDirectItemSpawnMsg(it, liveDst), host.BuildOwnershipMessage(it));
                                 }
                             },
                             parkedVesselId => host.QueueTargetedRestoredVesselItems(parkedVesselId, subtreeCopy),
@@ -786,7 +786,7 @@ namespace SailwindCoop.WorldServer
                                 {
                                     if (!db.Items.TryGetValue(subtree[i], out ItemRecord it) || it == null || it.Placement == ItemPlacementKind.Tombstone)
                                         continue;
-                                    host.SendItemMessageToPeer(peer, BuildDirectItemSpawnMsg(it, null), host.BuildOwnershipMessage(it));
+                                    host.SendItemMessageToPeer(peer, host.BuildDirectItemSpawnMsg(it, null), host.BuildOwnershipMessage(it));
                                 }
                             },
                             includeJoiningPeers: true);

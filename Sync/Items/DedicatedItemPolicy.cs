@@ -6,6 +6,20 @@ namespace SailwindCoop.Sync
 
     internal static class DedicatedItemPolicy
     {
+        internal static void RetainOwnHandTracking<T>(Dictionary<T, uint> hands, uint local, List<T> scratch)
+        {
+            scratch.Clear();
+            foreach (var hand in hands)
+                if (hand.Value != local) scratch.Add(hand.Key);
+            foreach (var other in scratch) hands.Remove(other);
+            scratch.Clear();
+        }
+
+        // A replay starts or advances remote hand playback, but it does not
+        // change who holds the item or rewind a stream already ahead of it.
+        internal static bool MaySeedRemoteHand(uint holder, int slot, long? bufferedTick, uint source, long sourceTick) =>
+            holder != 0 && holder == source && slot < 0 && (!bufferedTick.HasValue || bufferedTick.Value < sourceTick);
+
         internal static BeltRepairAction BeltRepair(object item, object occupant, object target,
             object physical, bool nativeComplete)
         {

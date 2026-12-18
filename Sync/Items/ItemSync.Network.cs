@@ -833,7 +833,7 @@ namespace SailwindCoop.Sync
                     e.HeldPose.Push(msg.SampleTick, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel);
                 // A just-promoted leader already received this pose as a member,
                 // but hasn't started its own playback of the remote hand yet.
-                if (acceptLeaderHandSnapshot && !e.Gate.Pending && e.HeldSample == null &&
+                if (acceptLeaderHandSnapshot && !e.Gate.Pending && msg.Revision == e.Gate.Version &&
                     e.RemotePose != null && e.RemotePose.Revision == e.Gate.Version &&
                     e.RemotePose.HolderNetId == msg.HolderNetId)
                     StartLeaderHandPlayback(e, e.RemotePose);
@@ -948,8 +948,8 @@ namespace SailwindCoop.Sync
 
         private void StartLeaderHandPlayback(ItemEntry entry, ItemStateMsg state)
         {
-            if (entry.HolderNetId != state.HolderNetId || entry.InventorySlot >= 0 ||
-                (entry.HeldSample != null && entry.HeldSample.Tick >= state.SampleTick)) return;
+            if (!DedicatedItemPolicy.MaySeedRemoteHand(entry.HolderNetId, entry.InventorySlot,
+                entry.HeldSample?.Tick, state.HolderNetId, state.SampleTick)) return;
             entry.Revision = Math.Max(entry.Revision, state.Revision);
             _localHeld[entry.Item] = state.HolderNetId;
             CancelPendingDynamic(entry.Item);

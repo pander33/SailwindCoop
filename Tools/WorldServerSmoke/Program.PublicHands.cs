@@ -180,6 +180,28 @@ internal static partial class Program
         Assert(HandPushes().Any(p => ((SpawnObjectMsg)p.Msg).HolderNetId == newHolderNet),
             "fresh public hand pose is published under the authenticated new holder net ID");
 
+        // Three subsequent items moved into real belt slots via the typed custody
+        // path, without streaming a leader drop. Do not lose the original hand.
+        for (int i = 0; i < 4; i++)
+        {
+            uint other = host.Database.AllocateItemId();
+            var otherRow = host.Database.Items[other] = ShoreItem(other, 70);
+            Send(leaderSid, Held(other, 70, 2, 1350 + i, currentHand), DeliveryMethod.ReliableOrdered);
+            if (i < 3)
+                Assert(WorldServerHost.TrySetBeltPlacement(host.Database, otherRow, holder.PlayerId, i + 2, allowLooseLeader: false),
+                    "typed storage accepted the other item without a held-state relay");
+        }
+        mugRow.MissionIndex = 2;
+        LegacyMissionCargoFence.Record(host.Database, new[] { mug });
+        wire.Sent.Clear();
+        Join(77, IdentityCrypto.GenerateIdentity(), shore);
+        var retained = HandPushes().Where(p => p.SessionId == 77).Select(p => (SpawnObjectMsg)p.Msg).ToArray();
+        Assert(retained.Length == 2 && retained.Count(p => p.InstanceId == mug && p.MissionIndex ==
+            LegacyMissionCargoFence.DetachedProjection) == 1 && mugRow.MissionIndex == 2,
+            "live oldest hand survives belt churn; no private item or old cargo slot is projected");
+        Assert(wire.Sent.Any(p => p.SessionId == 77 && p.Msg is ItemOwnershipMsg o && o.ItemId == mug &&
+            o.MissionIndex == LegacyMissionCargoFence.DetachedProjection), "the hand snapshot and ownership agree on the retired mission");
+
         for (int i = 0; i < 6; i++)
         {
             uint id = host.Database.AllocateItemId();
@@ -190,6 +212,62 @@ internal static partial class Program
         Join(76, IdentityCrypto.GenerateIdentity(), shore);
         Assert(HandPushes().Count(p => p.SessionId == 76 && ((SpawnObjectMsg)p.Msg).HolderNetId == holderNet) == 4,
             "even excess accepted game-state rows cannot grow the live hand bootstrap beyond the per-holder cap");
+    }
+
+    private static void TestSplitPublicHands(string tempRoot)
+    {
+        var config = new ServerConfig { WorldId = "split-public-hand", Port = 0, ShareMods = false, UseRealStarterWorld = true };
+        var wire = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, config.WorldId), wire, config);
+        Vector3 shore = host.Database.DefaultSpawnPos;
+        var peers = Enumerable.Range(80, 5).Select(id =>
+        {
+            var key = IdentityCrypto.GenerateIdentity();
+            uint net = AuthenticateModClient(host, wire, (uint)id, key, "Split " + id, null, out bool rejected);
+            Assert(!rejected, "split participant admitted");
+            SendModWireMsg(host, (uint)id, new PlayerStateMsg { NetId = net, Frame = CoordFrame.World,
+                Pos = shore, Rot = Quaternion.identity });
+            return (Sid: (uint)id, Net: net);
+        }).ToArray();
+        long now = host.ClockMs + 500;
+        host.StepClustering(now, forceRun: true);
+        var old = host.Clusterer.CurrentBubbles.Values.Single(b => peers.All(p => b.MemberNetIds.Contains(p.Net)));
+        var producer = peers.Single(p => p.Net == old.LeaderNetId);
+        var pair = peers.Where(p => p.Net != producer.Net).Take(2).ToArray();
+        Vector3 destination = shore + new Vector3(15000, 0, 0);
+        foreach (var p in pair)
+            SendModWireMsg(host, p.Sid, new PlayerStateMsg { NetId = p.Net, Frame = CoordFrame.World,
+                Pos = destination, Rot = Quaternion.identity });
+
+        var hands = pair.ToDictionary(p => p.Net, p =>
+        {
+            uint id = host.Database.AllocateItemId();
+            var row = host.Database.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = 71, ItemRevision = 1,
+                Placement = ItemPlacementKind.WorldShore, LocalPos = shore, LocalRot = Quaternion.identity };
+            SendModWireMsg(host, producer.Sid, new ItemStateMsg { InstanceId = (int)id, PrefabIndex = 71,
+                Revision = 2, Tick = 123, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, HolderNetId = p.Net,
+                Pos = destination + new Vector3(0, 1, 0), Rot = Quaternion.identity, Sold = true });
+            Assert(row.Placement == ItemPlacementKind.PlayerHand, "held position accepted before the split");
+            return id;
+        });
+
+        wire.Sent.Clear();
+        host.StepClustering(now + 1000, forceRun: true);
+        host.StepClustering(now + 1000 + BubbleClusterer.SplitHoldMs + 1, forceRun: true);
+        var secondary = host.Clusterer.CurrentBubbles.Values.Single(b => b.MemberNetIds.Contains(pair[0].Net));
+        Assert(secondary.BubbleId != old.BubbleId && secondary.MemberNetIds.Count == 2 &&
+            pair.All(p => secondary.MemberNetIds.Contains(p.Net)), "two former members occupy a newly allocated bubble");
+        var promoted = pair.Single(p => p.Net == secondary.LeaderNetId);
+        var other = pair.Single(p => p.Net != promoted.Net);
+        int assignment = wire.Sent.FindIndex(p => p.SessionId == promoted.Sid && p.Msg is BubbleAssignMsg a &&
+            a.BubbleId == secondary.BubbleId && a.LeaderNetId == promoted.Net &&
+            p.Channel == PeerExt.InteractiveChannel && p.Method == DeliveryMethod.ReliableOrdered);
+        int seed = wire.Sent.FindIndex(p => p.SessionId == promoted.Sid && p.Msg is SpawnObjectMsg s &&
+            PublicHandSnapshot.IsSnapshot(s) && s.HolderNetId == other.Net && s.InstanceId == hands[other.Net] &&
+            p.Channel == PeerExt.InteractiveChannel && p.Method == DeliveryMethod.ReliableOrdered);
+        Assert(assignment >= 0 && seed > assignment &&
+            wire.Sent.Count(p => p.Msg is SpawnObjectMsg s && PublicHandSnapshot.IsSnapshot(s)) == 1,
+            "role assignment precedes the one stationary companion hand on the same ordered channel; no out-of-scope replay");
     }
 
     private static void TestScopedPublicHandAfterGrant(string tempRoot)

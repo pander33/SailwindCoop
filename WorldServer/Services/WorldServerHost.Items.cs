@@ -763,6 +763,7 @@ namespace SailwindCoop.WorldServer
                 if ((rec.Amount > 0 || rec.Placement == ItemPlacementKind.Tombstone) &&
                     _sessionsByNetId.TryGetValue(stateBubble.LeaderNetId, out var leader) && IsManagedConsumablePrefab(leader, rec.PrefabIndex))
                     return false;
+                ForgetPublicHandSample(rec.HolderPlayerId, iid);
                 rec.Placement = ItemPlacementKind.Tombstone;
                 rec.TombstoneReason = "BubbleDespawn";
                 rec.LifecycleRevision++;

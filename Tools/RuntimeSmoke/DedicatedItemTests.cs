@@ -273,6 +273,33 @@ internal static class DedicatedItemTests
                 "Steam binding or moderation must follow successful identity and resolver checks");
         });
 
+        test("Dedicated demotion keeps local hands and repromotion advances remote playback without rewinding", () =>
+        {
+            var tracked = new Dictionary<string, uint> { ["right"] = 7, ["left"] = 7, ["belt"] = 7, ["visitor"] = 9 };
+            var scratch = new List<string> { "old" };
+            DedicatedItemPolicy.RetainOwnHandTracking(tracked, 7, scratch);
+            Check(tracked.Keys.OrderBy(x => x).SequenceEqual(new[] { "belt", "left", "right" }) && scratch.Count == 0,
+                "demotion lost local pointer or belt tracking or retained the previous remote holder");
+            Check(DedicatedItemPolicy.MaySeedRemoteHand(9, -1, null, 9, 20) &&
+                  DedicatedItemPolicy.MaySeedRemoteHand(9, -1, 10, 9, 20) &&
+                  !DedicatedItemPolicy.MaySeedRemoteHand(9, -1, 20, 9, 20) &&
+                  !DedicatedItemPolicy.MaySeedRemoteHand(9, -1, 30, 9, 20) &&
+                  !DedicatedItemPolicy.MaySeedRemoteHand(7, -1, null, 9, 20) &&
+                  !DedicatedItemPolicy.MaySeedRemoteHand(9, 0, null, 9, 20),
+                "the latest source sample seeds an empty/older remote stream only");
+            using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+            var items = plugin.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            string[] Calls(string method) => items.Methods.Single(m => m.Name == method).Body.Instructions
+                .Select(i => i.Operand as MethodReference).Where(m => m != null).Select(m => m.Name).ToArray();
+            Check(Calls("OnBubbleAuthorityChanged").Contains("RetainOwnHandTracking") &&
+                Calls("OnBubbleAuthorityChanged").Contains("ClearClientHeldPose") &&
+                Calls("TryApplyItemState").Count(s => s == "StartLeaderHandPlayback") == 2 &&
+                !items.Methods.Single(m => m.Name == "TryApplyItemState").Body.Instructions.Any(
+                    i => i.Operand is FieldReference f && f.Name == "HeldSample") &&
+                Calls("StartLeaderHandPlayback").Contains("MaySeedRemoteHand"),
+                "both new and already-observed server hand snapshots must reach the same tick guard on promotion");
+        });
+
         test("Dedicated promotion keeps hidden and stored replicas out of loose physics", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());

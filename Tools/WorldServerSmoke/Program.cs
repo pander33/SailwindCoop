@@ -143,6 +143,7 @@ internal static partial class Program
         Test("Dedicated stale loose-item poses cannot undo a newer anchor", () => TestLooseItemPoseOrder(tempRoot));
         Test("Dedicated public hand identity survives rejoin, merge and belt withdrawal", () => TestDedicatedPublicHands(tempRoot));
         Test("Scoped public hand baseline is sent after the matching live grant", () => TestScopedPublicHandAfterGrant(tempRoot));
+        Test("A newly elected split leader receives its companion's stationary hand after assignment", () => TestSplitPublicHands(tempRoot));
         Test("Item structural ancestry follows the exact container root and rejects broken edges", TestStructuralItemAncestry);
         Test("Native socket plans use exact custody, occupancy and versioned checkpoint facts", TestNativeLampSocketPlans);
         Test("Native wall plans keep exact hull/body placement, custody and lifecycle without writing", TestNativeWallPlacementPlan);
