@@ -29,6 +29,45 @@ internal static partial class Program
         CheckPreparedMissionNativeReward(root, originId: 24, destId: 9, originRegion: 1, currency: 1);
         CheckPreparedMissionNativeReward(root, originId: 25, destId: 0, originRegion: 1, currency: 0, gameVersion: "1.0.3");
         CheckPreparedMissionNativeReward(root, originId: 0, destId: 24, originRegion: 0, currency: 1, gameVersion: "1.0.3");
+        CheckNativeFallbackRegions(root, origin: 22, destination: 0, originRegion: 1, destinationRegion: 0);
+        CheckNativeFallbackRegions(root, origin: 0, destination: 22, originRegion: 0, destinationRegion: 1);
+    }
+
+    private static void CheckNativeFallbackRegions(string root, int origin, int destination, int originRegion, int destinationRegion)
+    {
+        string world = "mission-native-fallback-region-" + origin + "-" + destination;
+        var cfg = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, world), tx, cfg);
+        host.Database.AddStarterVessel(10, WorldServerHost.GoldRockHandInCenter);
+        var identity = IdentityCrypto.GenerateIdentity();
+        const uint sid = 86;
+        const HelloExtClientFeatures flags = HelloExtClientFeatures.MissionPortPolicy |
+            HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery;
+        uint net = AuthenticateModClient(host, tx, sid, identity, "Freighter", null, out bool rejected,
+            gameVersion: "1.0.3", coreFeatures: flags);
+        Assert(!rejected && net != 0, "fallback actor has a surveyed vanilla scene");
+        var actor = host.Database.Players[identity.PlayerId];
+        var crew = host.Database.Crews[actor.CrewId];
+        var legacy = new MissionEntry { MissionIndex = 2, OriginPort = origin, DestinationPort = destination,
+            GoodPrefabIndex = 55, GoodCount = 2, TotalPrice = 70, Distance = 4f, DueDay = host.Database.GameDay };
+        var bound = legacy;
+        bound.MissionIndex = 0;
+        Assert(host.Economy.AcceptFreight(actor, crew, bound, Guid.NewGuid(), host.ClockMs), "slot zero already has bound freight");
+        crew.SavedMissions.Add(legacy);
+        var after = legacy;
+        after.DeliveredGoods++;
+        var rep = actor.Reputation.ToArray();
+        SendModWireMsg(host, sid, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = legacy.MissionIndex,
+            Op = CrewMissionOp.DeliverCargo, DeliveredIncrement = 1, BaseMissions = new[] { bound, legacy },
+            Missions = new[] { bound, after }, CurrencyRegion = (byte)destinationRegion, RepRegion = (byte)destinationRegion,
+            RepAmount = 6, RewardAmount = 35 });
+        Assert(crew.SavedMissions.SequenceEqual(new[] { bound, after }),
+            "native backup path advances the actual slot despite a different bound mission in slot zero");
+        for (int i = 0; i < rep.Length; i++)
+            Assert(actor.Reputation[i] == rep[i] + (i == originRegion || i == destinationRegion ? 6 : 0),
+                "legacy hand-in uses native Lagoon source and destination reputation");
     }
 
     private static void CheckPreparedMissionNativeReward(string root, int originId, int destId, int originRegion, int currency,

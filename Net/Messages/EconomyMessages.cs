@@ -197,6 +197,9 @@ namespace SailwindCoop.Net
         public bool PostalLetter;
         public int PostalOriginRep, PostalDestinationRep;
         public bool LocalDelivery;
+        // Captured from the native Mission instance, not serialized. Older
+        // peers still receive the same reward record and Classic is unchanged.
+        internal int NativeMissionSlot = -1;
 
         // A prepared settlement includes only the display region in the
         // submitter's projection. Crew notices and legacy rewards retain

@@ -832,14 +832,16 @@ namespace SailwindCoop.Sync
             {
                 if (!SessionGateway.IsBubbleLeader(_net) && _forwardedSlot < 0) return;
                 if (_forwardedSlot >= 0) _forwardedReward = true;
-                SendCrewMissionSnapshot(
-                    CrewMissionOp.DeliverCargo,
-                    slot: (byte)Math.Max(0, _forwardedSlot),
-                    deliveredInc: _forwardedSlot >= 0 ? 1 : 0,
-                    rewardAmount: reward.Amount,
-                    currencyRegion: (byte)Math.Max(0, reward.Region),
-                    repRegion: (byte)Math.Max(0, reward.DestinationRegion >= 0 ? reward.DestinationRegion : reward.Region),
-                    repAmount: reward.RepAmount);
+                int slot = _forwardedSlot >= 0 ? _forwardedSlot : reward.NativeMissionSlot;
+                if (slot >= 0 && slot < Slots)
+                    SendCrewMissionSnapshot(
+                        CrewMissionOp.DeliverCargo,
+                        slot: (byte)slot,
+                        deliveredInc: 1,
+                        rewardAmount: reward.Amount,
+                        currencyRegion: (byte)Math.Max(0, reward.Region),
+                        repRegion: (byte)Math.Max(0, reward.DestinationRegion >= 0 ? reward.DestinationRegion : reward.Region),
+                        repAmount: reward.RepAmount);
                 var coopDed = Runtime.CoopBehaviour.Instance;
                 if (coopDed != null && coopDed.Dedicated != null)
                     coopDed.Dedicated.FlushCharacterState(force: true);
@@ -1198,7 +1200,7 @@ namespace SailwindCoop.Sync
             public int GoodPrefabIndex;
             public string DestinationName;
             public int ExpectedReward;
-            public int DeliveredBefore, GoodCount;
+            public int DeliveredBefore, GoodCount, MissionSlot;
             public bool PostalLetter;
         }
 
@@ -1548,7 +1550,7 @@ namespace SailwindCoop.Sync
                     GoodPrefabIndex = data.goodPrefabIndex,
                     DestinationName = __instance.destinationPort.GetPortName(),
                     ExpectedReward = data.goodCount > 0 ? data.totalPrice / data.goodCount : 0,
-                    DeliveredBefore = __instance.GetDeliveredCount(), GoodCount = data.goodCount,
+                    DeliveredBefore = __instance.GetDeliveredCount(), GoodCount = data.goodCount, MissionSlot = data.missionIndex,
                     PostalLetter = letter,
                 };
             }
@@ -1580,6 +1582,7 @@ namespace SailwindCoop.Sync
                     GoodPrefabIndex = __state.GoodPrefabIndex,
                     DestinationName = __state.DestinationName,
                     ExpectedReward = __state.ExpectedReward,
+                    NativeMissionSlot = __state.MissionSlot,
                     PostalLetter = __state.PostalLetter,
                     PostalOriginRep = __state.PostalLetter ? origin : 0,
                     PostalDestinationRep = __state.PostalLetter && __state.OriginRegion != __state.DestinationRegion ? destination : 0,

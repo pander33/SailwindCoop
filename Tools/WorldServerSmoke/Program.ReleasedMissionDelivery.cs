@@ -234,5 +234,30 @@ internal static partial class Program
         Assert(crew.SavedMissions.Single().Equals(mission) && actor.Currencies[0] == cash &&
             host.Database.LastOperationId == before && host.Database.Items[26007].Placement != ItemPlacementKind.Tombstone,
             "legacy journal disappearance invalidates a witness even if identical terms later reuse its slot");
+
+        // A leader of the same crew observes the trigger on its own journal.
+        // Match that observation to the verified Drop, not to the leader's wallet.
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = mission.MissionIndex,
+            Op = CrewMissionOp.AbandonSlot, BaseMissions = new[] { mission } });
+        var leaderPlayer = host.Database.Players[players[1].PlayerId];
+        long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Assert(host.Economy.CreateOrRenameCrew(actor.PlayerId, "Released freight", false, wall, out string err), err);
+        Assert(host.Economy.JoinCrew(leaderPlayer.PlayerId, actor.CrewId, wall, out err), err);
+        var odd = mission;
+        odd.TotalPrice = 81;
+        Bind(odd, 26008);
+        Release(46, cargoId: 26008);
+        int leaderCash = leaderPlayer.Currencies[0];
+        cash = actor.Currencies[0];
+        tx.Sent.Clear();
+        var ownJournal = new MissionDeliverMsg { InstanceId = 26008, PrefabIndex = prefab, PortIndex = 0,
+            PrepareOnly = true, RequestId = 0x80000083u };
+        SendModWireMsg(host, active, ownJournal);
+        SendModWireMsg(host, active, ownJournal);
+        Assert(host.Database.Items[26008].Placement == ItemPlacementKind.Tombstone && crew.SavedMissions.Count == 0 &&
+            actor.Currencies[0] == cash + 41 && leaderPlayer.Currencies[0] == leaderCash + 40 &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionRewardMsg m && m.IsPreparedActorLog) == 1 &&
+            !tx.Sent.Any(p => p.SessionId == active && p.Msg is MissionRewardMsg m && m.IsPreparedActorLog),
+            "same crew shakeout: the remainder and actor history belong to the crew member who actually released the crate");
     }
 }

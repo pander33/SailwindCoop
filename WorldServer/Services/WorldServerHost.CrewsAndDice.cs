@@ -1026,7 +1026,7 @@ namespace SailwindCoop.WorldServer
         // Legacy journal messages carry a single region. For regular freight
         // recover the second region from the accepted *prior* journal entry.
         // Never infer a route from a replacement slot or a postal/custom reward.
-        private int DeliveredOriginRegion(CrewRecord crew, MissionEntry[] merged, int destination)
+        private int DeliveredOriginRegion(WorldClientSession session, CrewRecord crew, MissionEntry[] merged, int destination)
         {
             int region = -1;
             foreach (var before in crew.SavedMissions)
@@ -1045,13 +1045,23 @@ namespace SailwindCoop.WorldServer
                         after.GoodPrefabIndex != before.GoodPrefabIndex || after.GoodCount != before.GoodCount ||
                         after.DueDay != before.DueDay || after.TotalPrice != before.TotalPrice) continue;
                 }
-                if (!Ports.TryGetPort(before.DestinationPort, out var end) || end.Region != destination ||
-                    !Ports.TryGetPort(before.OriginPort, out var start) || start.Region == destination ||
-                    start.Region < 0 || start.Region >= 3) continue;
+                if (!ResolveNativeOrLegacyMissionPort(session, before.DestinationPort, out var end) || end.Region != destination ||
+                    !ResolveNativeOrLegacyMissionPort(session, before.OriginPort, out var start) || start.Region == destination ||
+                    start.Region < 0 || start.Region >= 4) continue;
                 if (region != -1) return -1;
                 region = start.Region;
             }
             return region;
+        }
+
+        private bool ResolveNativeOrLegacyMissionPort(WorldClientSession session, int port, out PortCatalogEntry endpoint)
+        {
+            // The navigation catalog stores a separate Lagoon region, while
+            // vanilla 1.0.3 pays and applies reputation in Emerald. Do not
+            // overwrite operator overrides or infer native data for modded scenes.
+            return session.SurveyedVanillaMissionScene &&
+                PreparedMissionPorts.TryResolve(Ports, port, surveyedVanilla: true, out endpoint) ||
+                Ports.TryGetPort(port, out endpoint);
         }
 
         private void HandleCrewMissionRequest(WorldClientSession session, CrewMissionRequestMsg req, long wallNowMs)
@@ -1124,8 +1134,8 @@ namespace SailwindCoop.WorldServer
 
             if (req.Op == CrewMissionOp.DeliverCargo)
             {
-                int origin = !journalUnchanged && req.RepAmount > 0 && req.RepRegion < 3
-                    ? DeliveredOriginRegion(crew, merged, req.RepRegion) : -1;
+                int origin = !journalUnchanged && req.RepAmount > 0 && req.RepRegion < 4
+                    ? DeliveredOriginRegion(session, crew, merged, req.RepRegion) : -1;
                 if (!journalUnchanged)
                     Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
 

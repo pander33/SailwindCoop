@@ -21,6 +21,8 @@ internal static partial class Program
         {
             bool Calls(MethodDefinition m, string name) =>
                 m.Body.Instructions.Any(i => i.Operand is MethodReference call && call.Name == name);
+            bool Field(MethodDefinition m, Code op, string name) =>
+                m.Body.Instructions.Any(i => i.OpCode.Code == op && i.Operand is FieldReference field && field.Name == name);
             var native = game.MainModule.GetType("Mission").Methods.Single(m => m.Name == "DeliverGood");
             var read = game.MainModule.GetType("Mission").Methods.Single(m => m.Name == "GetDeliveredCount");
             var complete = game.MainModule.GetType("PlayerMissions").Methods.Single(m => m.Name == "CompleteMission");
@@ -44,6 +46,11 @@ internal static partial class Program
             Assert(Calls(receive, "get_IsClassicZeroDelivery") && Calls(receive, "get_IsPreparedActorLog") &&
                 Calls(receive, "ChangeReputation") && Calls(receive, "RecordDeliveryLogs") && Calls(receive, "SaveGuestProfileNow"),
                 "zero share uses existing Classic reputation, log and guest profile projection");
+            var reward = plugin.MainModule.GetType("SailwindCoop.Net.MissionRewardMsg");
+            Assert(Field(pre, Code.Ldfld, "missionIndex") && Field(post, Code.Stfld, "NativeMissionSlot") &&
+                Field(forward, Code.Ldfld, "NativeMissionSlot") &&
+                !Field(reward.Methods.Single(x => x.Name == "Serialize"), Code.Ldfld, "NativeMissionSlot"),
+                "the Dedicated native hand-in forwards the actual journal slot without changing Classic reward bytes");
         }
     }
 }

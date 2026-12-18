@@ -12,9 +12,8 @@ namespace SailwindCoop.WorldServer
         private sealed class MissionRelease
         {
             public DeliveryRoute Route;
-            public Guid Player, FreightId;
+            public Guid Player;
             public uint Leader, Request, Revision;
-            public bool LegacyJournalChanged;
         }
 
         private readonly Dictionary<uint, MissionRelease> _missionReleases = new Dictionary<uint, MissionRelease>();
@@ -44,10 +43,10 @@ namespace SailwindCoop.WorldServer
                 _missionReleases[item.ItemId] = new MissionRelease
                 {
                     Leader = leader.NetId, Request = drop.RequestId, Player = actor.PlayerId,
-                    FreightId = Economy.FreightId(crew.CrewId, mission.MissionIndex),
                     Route = new DeliveryRoute
                     {
                         Session = source.SessionId, Subscription = source.SubscriptionId, Crew = actor.CrewId,
+                        Freight = Economy.FreightId(crew.CrewId, mission.MissionIndex),
                         LeaderSubscription = leader.SubscriptionId, Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
                         Item = drop.InstanceId, BoundJournal = mission, Lifecycle = item.LifecycleRevision,
                         ForeignCrew = hostPlayer.CrewId != actor.CrewId && !Config.IsSingleCrewMode, Expires = now + 5000L,
@@ -95,47 +94,41 @@ namespace SailwindCoop.WorldServer
         {
             // Remember a removal or edit, even if a later accept writes identical
             // values back into this legacy slot. Only an observed Drop can rearm it.
-            foreach (var release in _missionReleases.Values)
+            foreach (var release in _missionReleases.Values) Fence(release.Route);
+            foreach (var route in _deliveries.Values) Fence(route);
+
+            void Fence(DeliveryRoute route)
             {
-                if (release.FreightId != Guid.Empty || release.LegacyJournalChanged ||
-                    release.Route.Crew != crew.CrewId || !release.Route.BoundJournal.HasValue) continue;
-                var entry = release.Route.BoundJournal.Value;
+                if (route.Freight != Guid.Empty || route.LegacyJournalChanged ||
+                    route.Crew != crew.CrewId || !route.BoundJournal.HasValue) return;
+                var entry = route.BoundJournal.Value;
                 if (!crew.SavedMissions.Contains(entry) || Array.IndexOf(next, entry) < 0)
-                    release.LegacyJournalChanged = true;
+                    route.LegacyJournalChanged = true;
             }
         }
 
-        private bool MatchesReleasedMission(CrewRecord crew, MissionRelease release)
+        private bool TryResolveReleasedCargo(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness,
+            bool explicitWitness, out WorldClientSession source, out PlayerRecord actor, out CrewRecord crew, out MissionRelease release)
         {
-            var expected = release.Route.BoundJournal.Value;
-            if (Economy.FreightId(crew.CrewId, expected.MissionIndex) != release.FreightId) return false;
-            if (release.FreightId == Guid.Empty)
-                return !release.LegacyJournalChanged && crew.SavedMissions.Contains(expected);
-
-            // Another crate may have settled since the Drop. Permit only forward
-            // progress of the same bound freight, not a change to any of its terms.
-            foreach (var current in crew.SavedMissions)
-            {
-                if (current.MissionIndex != expected.MissionIndex) continue;
-                if (current.DeliveredGoods < expected.DeliveredGoods || current.DeliveredGoods >= current.GoodCount)
-                    return false;
-                expected.DeliveredGoods = current.DeliveredGoods;
-                return current.Equals(expected);
-            }
-            return false;
-        }
-
-        private void OnReleasedCargoWitness(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness)
-        {
+            source = null;
+            actor = null;
+            crew = null;
+            release = null;
             uint id = (uint)witness.InstanceId;
             if (!leader.SupportsReleasedMissionDelivery || leader.NetId != bubble.LeaderNetId ||
-                witness.PostalDropOff || witness.StagedCargo || witness.PrepareOnly || witness.ReleaseRevision == 0 ||
-                !_missionReleases.TryGetValue(id, out var release) || release.Leader != leader.NetId ||
-                release.Request != witness.RequestId || release.Revision != witness.ReleaseRevision) return;
+                witness.PostalDropOff || witness.StagedCargo ||
+                !_missionReleases.TryGetValue(id, out release) || release.Leader != leader.NetId || release.Revision == 0)
+                return false;
+            if (explicitWitness && (witness.PrepareOnly || release.Request != witness.RequestId ||
+                release.Revision != witness.ReleaseRevision)) return false;
+
             var route = release.Route;
-            if (route.Expires <= CurrentLogicMs() ||
-                !TryResolveMissionDeliveryRoute(route, out var source, out var current, out var actor, out var crew, out var area) ||
-                source.NetId != witness.ReleaseActor || actor.PlayerId != release.Player || current != leader || area != bubble ||
+            // Implicit witnesses come only from the leader's own prepared
+            // PortDude callback, which cannot report another crew's journal.
+            if ((!explicitWitness && route.ForeignCrew) || route.Expires <= CurrentLogicMs() ||
+                !TryResolveMissionDeliveryRoute(route, out source, out var current, out actor, out crew, out var area) ||
+                (explicitWitness && source.NetId != witness.ReleaseActor) ||
+                actor.PlayerId != release.Player || current != leader || area != bubble ||
                 !source.SupportsReleasedMissionDelivery || !Database.Items.TryGetValue(id, out var item) ||
                 !LooseMissionCargo(item) || item.LifecycleRevision != route.Lifecycle || item.ItemRevision != release.Revision ||
                 !route.BoundJournal.HasValue || item.MissionIndex != route.BoundJournal.Value.MissionIndex ||
@@ -145,9 +138,16 @@ namespace SailwindCoop.WorldServer
                 !IsReasonablePos(source.Routing.RealPos) || (source.Routing.RealPos - pos).sqrMagnitude > 32f * 32f ||
                 (witness.PortIndex == 0 && !Ports.HasPortOverride(0) &&
                     source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene && !NearGoldRockHandIn(pos)))
-                return;
-            _missionReleases.Remove(id);
-            if (!MatchesReleasedMission(crew, release))
+                return false;
+            return true;
+        }
+
+        private void OnReleasedCargoWitness(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness)
+        {
+            if (!TryResolveReleasedCargo(leader, bubble, witness, explicitWitness: true, out var source,
+                out var actor, out var crew, out var release)) return;
+            _missionReleases.Remove((uint)witness.InstanceId);
+            if (!TryMatchDeliveryMission(crew, release.Route, out _))
             {
                 SendMissionDeliveryResult(source, 0, false, "Cargo mission changed. Move the cargo out and try again.");
                 return;

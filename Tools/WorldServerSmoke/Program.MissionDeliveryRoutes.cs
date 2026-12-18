@@ -1,3 +1,4 @@
+using System;
 using System.IO;
 using System.Linq;
 using LiteNetLib.Utils;
@@ -13,6 +14,102 @@ internal static partial class Program
         CheckStaleMissionRouteRetry(root, disconnectLeader: false);
         CheckStaleMissionRouteRetry(root, disconnectLeader: true, nextLeaderVersion: "1.0.3");
         CheckStaleMissionRouteRetry(root, disconnectLeader: false, requesterVersion: "1.0.3");
+        CheckParallelBoundMissionDeliveries(root);
+    }
+
+    private static void CheckParallelBoundMissionDeliveries(string root)
+    {
+        const uint leader = 91, first = 92, second = 93;
+        const int prefab = 55, firstCrate = 600, secondCrate = 601;
+        const string world = "simultaneous-bound-freight";
+        var config = new ServerConfig { WorldId = world, Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, world), tx, config);
+        var position = WorldServerHost.GoldRockHandInCenter;
+        host.Database.AddStarterVessel(10, position);
+        PlayerRecord Join(uint sid)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = host.Database.GetOrCreatePlayer(id.PlayerId, "Freighter " + sid, "");
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = position;
+            uint netId = AuthenticateModClient(host, tx, sid, id, player.Name, null, out bool rejected,
+                gameVersion: "1.0.3", coreFeatures: HelloExtClientFeatures.MissionPortPolicy |
+                    HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
+                    HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo);
+            Assert(!rejected && netId != 0, "bound hand-in fixture is eligible");
+            SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                Pos = position, Rot = Quaternion.identity });
+            return player;
+        }
+        var owner = Join(leader);
+        var a = Join(first);
+        var b = Join(second);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Assert(host.Economy.CreateOrRenameCrew(owner.PlayerId, "Freighters", false, now, out string err), err);
+        Assert(host.Economy.JoinCrew(a.PlayerId, owner.CrewId, now, out err), err);
+        Assert(host.Economy.JoinCrew(b.PlayerId, owner.CrewId, now, out err), err);
+        host.Tick(host.ClockMs + 2000L);
+        Assert(host.Clusterer.CurrentBubbles.Values.Single().LeaderNetId == host.SessionsByIdInternal[leader].NetId,
+            "fixture has a separate current leader");
+        var crew = host.Database.Crews[owner.CrewId];
+        var journal = new MissionEntry { MissionIndex = 1, OriginPort = 9, DestinationPort = 0,
+            GoodPrefabIndex = prefab, GoodCount = 2, TotalPrice = 50, Distance = 2f, DueDay = host.Database.GameDay };
+        Guid freight = Guid.NewGuid();
+        Assert(host.Economy.AcceptFreight(owner, crew, journal, freight, now), "register tested freight generation");
+        void AddCrate(uint item, PlayerRecord holder)
+        {
+            Assert(host.Economy.RegisterFreight(owner, new ItemRecord { ItemId = item, PrefabIndex = prefab,
+                MissionIndex = 1, AccessMode = ItemAccessMode.Crew, OwnerCrewId = crew.CrewId,
+                Placement = ItemPlacementKind.PlayerHand, HolderPlayerId = holder.PlayerId, LocalPos = position },
+                freight, now, out _), "register exact crate in follower's hand");
+        }
+        AddCrate(firstCrate, a);
+        AddCrate(secondCrate, b);
+        var snapshot = host.Database.CloneSnapshot();
+        int cashA = a.Currencies[0], cashB = b.Currencies[0], cashOwner = owner.Currencies[0];
+        int repA = a.Reputation[0], repB = b.Reputation[1];
+        MissionDeliverMsg Prepare(uint sid, int cargoId, uint requestId)
+        {
+            tx.Sent.Clear();
+            SendModWireMsg(host, sid, new MissionDeliverMsg { InstanceId = cargoId, PrefabIndex = prefab,
+                PortIndex = 0, RequestId = requestId, PrepareOnly = true });
+            var envelope = tx.Sent.Where(p => p.SessionId == leader).Select(p => p.Msg).OfType<RelayStampedEnvelopeMsg>()
+                .Single(x => x.InnerMsgType == MsgType.MissionDeliver);
+            var wire = new MissionDeliverMsg();
+            wire.Deserialize(new NetDataReader(envelope.InnerPayload));
+            Assert(wire.PrepareOnly && wire.InstanceId == cargoId, "confirm each physical crate without consuming it");
+            return wire;
+        }
+        var one = Prepare(first, firstCrate, 0x80000081u);
+        var two = Prepare(second, secondCrate, 0x80000082u);
+        Assert(one.RequestId != two.RequestId && crew.SavedMissions.Single().DeliveredGoods == 0,
+            "both actual crates await the leader concurrently");
+        tx.Sent.Clear();
+        foreach (var request in new[] { two, one, two, one })
+            SendModWireMsg(host, leader, new MissionDeliverResultMsg { RequestId = request.RequestId,
+                Delivered = true, Text = "PREPARED_DELIVER:1:0" });
+        var confirmations = tx.Sent.Where(x => x.Msg is MissionDeliverResultMsg result && result.Delivered)
+            .Select(x => (x.SessionId, (MissionDeliverResultMsg)x.Msg)).ToArray();
+        Assert(confirmations.Length == 2 && confirmations[0].SessionId == second &&
+            confirmations[0].Item2.Text.Contains("(1 / 2)") &&
+            confirmations[1].SessionId == first && confirmations[1].Item2.Text.Contains("(2 / 2). Mission complete."),
+            "both hand-ins succeed exactly once using the live progress and each gets a correct receipt");
+        Assert(crew.SavedMissions.Count == 0 && host.Database.Items[firstCrate].Placement == ItemPlacementKind.Tombstone &&
+            host.Database.Items[secondCrate].Placement == ItemPlacementKind.Tombstone && a.Currencies[0] == cashA + 17 &&
+            b.Currencies[0] == cashB + 17 && owner.Currencies[0] == cashOwner + 16 &&
+            a.Reputation[0] == repA + 6 && b.Reputation[1] == repB + 6,
+            "no lost crate, payout or source and destination reputation");
+        WalJournal.ScanReadOnly(Path.Combine(root, world), snapshot.LastOperationId, out var records);
+        var engine = new EconomyEngine(snapshot, host.Wal, new ReceiptCache());
+        Assert(records.Count == 2, "one durable commit per accepted crate");
+        foreach (var record in records) engine.ApplyWalReplay(record);
+        Assert(snapshot.Crews[crew.CrewId].SavedMissions.Count == 0 &&
+            snapshot.Items[firstCrate].Placement == ItemPlacementKind.Tombstone &&
+            snapshot.Items[secondCrate].Placement == ItemPlacementKind.Tombstone &&
+            snapshot.Players[b.PlayerId].Currencies[0] == cashB + 17,
+            "cold replay does not need the confirmation queue or pre-settlement journal");
     }
 
     private static void CheckStaleMissionRouteRetry(string root, bool disconnectLeader, string nextLeaderVersion = "1.0.2",
