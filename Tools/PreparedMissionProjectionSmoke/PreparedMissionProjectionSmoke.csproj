@@ -7,5 +7,6 @@
   <ItemGroup>
     <Compile Include="..\..\Net\Messages\PreparedMissionBook.cs" Link="PreparedMissionBook.cs" />
     <Compile Include="..\..\Sync\Economy\PreparedMissionLogProjection.cs" Link="PreparedMissionLogProjection.cs" />
+    <Compile Include="..\..\Sync\Economy\PreparedMissionDayRollups.cs" Link="PreparedMissionDayRollups.cs" />
   </ItemGroup>
 </Project>

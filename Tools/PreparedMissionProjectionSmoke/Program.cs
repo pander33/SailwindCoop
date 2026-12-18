@@ -41,7 +41,7 @@ internal static class Program
         DayLog gold = DayLogs.instance.dayLogs[0];
         gold.allTimeSheet.profits[1] = 45;
         gold.daySheets[0].profits[1] = 11;
-        Expect(PreparedMissionLogProjection.Apply(verified, "world", 9, player) == Status.Applied, "cold load");
+        Expect(PreparedMissionLogProjection.Apply(verified, "world", 9, player, GameState.day) == Status.Applied, "cold load");
         var mission = MissionLog.instance.loggedMissions;
         Expect(mission[0].day == 23 && mission[0].totalReward == 24 &&
             mission[1].day == 21 && mission[1].totalReward == 28 && mission[1].deliveredGoodCount == 2,
@@ -54,32 +54,32 @@ internal static class Program
             "cold book keeps unrelated transactions and restores historic and lifetime nominal/actual values");
 
         // A warm connection carries the same Unity log objects.
-        Expect(PreparedMissionLogProjection.Apply(verified, "world", 9, player) == Status.Applied &&
+        Expect(PreparedMissionLogProjection.Apply(verified, "world", 9, player, GameState.day) == Status.Applied &&
             ReferenceEquals(mission, MissionLog.instance.loggedMissions) && gold.allTimeSheet.profits[missionCategory] == 75,
             "duplicate snapshot is not added");
         book.Append(Receipt(19, 25, 7, 7));
         var later = PreparedMissionBook.Decode(book.Encode());
-        Expect(PreparedMissionLogProjection.Apply(later, "world", 9, player) == Status.Applied &&
+        Expect(PreparedMissionLogProjection.Apply(later, "world", 9, player, GameState.day) == Status.Applied &&
             gold.daySheets[0].profits[missionCategory] == 7 &&
             gold.allTimeSheet.profits[missionCategory] == 82 &&
             MissionLog.instance.loggedMissions[0].day == 25 &&
             MissionLog.instance.loggedMissions[0].deliveredGoodCount == 1,
             "warm join appends only the one unseen prepared receipt");
-        Expect(PreparedMissionLogProjection.Apply(verified, "world", 9, player) == Status.Applied &&
+        Expect(PreparedMissionLogProjection.Apply(verified, "world", 9, player, GameState.day) == Status.Applied &&
             gold.allTimeSheet.profits[missionCategory] == 82, "stale snapshot is ignored");
-        Expect(PreparedMissionLogProjection.Apply(later, "world", 9, Guid.NewGuid()) == Status.NeedsNewScene,
+        Expect(PreparedMissionLogProjection.Apply(later, "world", 9, Guid.NewGuid(), GameState.day) == Status.NeedsNewScene,
             "private histories cannot mix in the same live scene");
 
         for (ulong op = 20; op <= 56; op++) book.Append(Receipt(op, (int)op + 7, 1, 0));
         var gap = PreparedMissionBook.Decode(book.Encode());
         Expect(gap.Recent.Count == PreparedMissionBook.RecentLimit && gap.Days.Count == PreparedMissionBook.DayRows &&
             gap.Missions.Count == PreparedMissionBook.MissionRows &&
-            PreparedMissionLogProjection.Apply(gap, "world", 9, player) == Status.NeedsNewScene &&
+            PreparedMissionLogProjection.Apply(gap, "world", 9, player, GameState.day) == Status.NeedsNewScene &&
             gold.allTimeSheet.profits[missionCategory] == 82, "unretained warm gap never fabricates or doubles an entry");
         GameState.day = 66;
         NewScene();
         gold = DayLogs.instance.dayLogs[0];
-        Expect(PreparedMissionLogProjection.Apply(gap, "world", 9, player) == Status.Applied &&
+        Expect(PreparedMissionLogProjection.Apply(gap, "world", 9, player, GameState.day) == Status.Applied &&
             gold.allTimeSheet.profits[missionCategory] == 119 && gold.allTimeSheet.expenses[missionCategory] == -60 &&
             gold.daySheets.Count(x => x != null) == 18 && gold.daySheets[17].day == 47 &&
             MissionLog.instance.loggedMissions[0].day == 63,
