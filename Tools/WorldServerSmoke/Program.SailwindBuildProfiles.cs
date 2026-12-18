@@ -7,6 +7,13 @@ internal static partial class Program
     {
         var old = SailwindBuildProfile.FindCatalog("1.0.2", "27229928", SailwindBuildProfile.Assembly102.ToUpperInvariant());
         var next = SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
+        var live = SailwindBuildProfile.FindCatalog("1.0.4", "27491577", SailwindBuildProfile.Assembly104);
+        Assert(live != null && live.ModuleId == new Guid("29728ed1-14bb-4b0b-b0e3-692350a8edfd") &&
+            live.MissionSceneDigest.Length == 64 && live.MissionMetadataDigest.Length == 64,
+            "the installed Steam cohort has independent assembly, scene and metadata identities");
+        foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
+            Assert(live.Supports(feature) == (feature == SailwindBuildCapability.VanillaMissionScene),
+                "mission-only validation does not qualify " + feature);
         var data = SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaShelf |
             SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.CarrierFees | SailwindBuildCapability.EconomyNativeQuotes |
             SailwindBuildCapability.EconomyMarketContinuation | SailwindBuildCapability.EconomyTraderFleet;
@@ -23,6 +30,8 @@ internal static partial class Program
         Assert(SailwindBuildProfile.FindClient("1.0.3", SailwindBuildProfile.Assembly102) == null &&
             SailwindBuildProfile.FindClient("1.0.2", SailwindBuildProfile.Assembly103) == null &&
             SailwindBuildProfile.FindClient("1.0.4", SailwindBuildProfile.Assembly103) == null &&
+            SailwindBuildProfile.FindClient("1.0.3", SailwindBuildProfile.Assembly104) == null &&
+            SailwindBuildProfile.FindCatalog("1.0.4", "27456040", SailwindBuildProfile.Assembly104) == null &&
             SailwindBuildProfile.FindClient("1.0.3", null) == null && SailwindBuildProfile.FindClient("1.0.3", "") == null &&
             SailwindBuildProfile.FindCatalog("1.0.3", "27229928", SailwindBuildProfile.Assembly103) == null &&
             SailwindBuildProfile.FindCatalog("27456040", "27456040", SailwindBuildProfile.Assembly103) == null &&

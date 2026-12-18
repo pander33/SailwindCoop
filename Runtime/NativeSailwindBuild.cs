@@ -51,14 +51,10 @@ namespace SailwindCoop.Runtime
             {
                 // File identity is a separate proof from managed patch ABI.
                 // Keep this one read at initialization, never in gameplay.
-                string scene = profile.GameVersion == "1.0.3"
-                    ? NativeRecoveryCatalog.GameSceneDigest
-                    : "d99ee3a127a404d7e455806a1ebdbac9806ea47af3f497fff3e8c30185094508";
-                string metadata = profile.GameVersion == "1.0.3"
-                    ? "6e3db89d5266eee7ee6808ad2a9995df5706abfd762cb1294cfdabff85e4e6df"
-                    : "b47b489be66e056e1e9ac2f53cebd46cf5f6bc247b8119c83c89c80266652bb4";
-                _missionSceneVerified = (profile.GameVersion == "1.0.3" || profile.GameVersion == "1.0.2") &&
-                    MatchFile("level24", scene) && MatchFile("globalgamemanagers.assets", metadata);
+                _missionSceneVerified = !string.IsNullOrEmpty(profile.MissionSceneDigest) &&
+                    !string.IsNullOrEmpty(profile.MissionMetadataDigest) &&
+                    MatchFile("level24", profile.MissionSceneDigest) &&
+                    MatchFile("globalgamemanagers.assets", profile.MissionMetadataDigest);
                 if (!_missionSceneVerified)
                     Plugin.Logger?.LogWarning("[GameBuild] Native freight scene does not match; prepared freight is unavailable.");
             }

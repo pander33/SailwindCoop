@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
             if (ports.HasPortOverride(portIndex) || !WorldPortCatalog.TryGetPort(portIndex, out var port) ||
                 port.Region < 0 || port.Region >= 4) return false;
 
-            // Surveyed native level24 schemas (1.0.2 and 1.0.3): Kicia Bay,
+            // Surveyed native level24 schemas (1.0.2, 1.0.3 and 1.0.4): Kicia Bay,
             // Fire Fish Town, On'na and Sen'na use Emerald (1), not catalog region 3.
             if (portIndex >= 22 && portIndex <= 25)
             {

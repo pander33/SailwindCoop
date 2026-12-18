@@ -42,7 +42,8 @@ internal static partial class Program
         Assert(host.SessionsByIdInternal[betterPorts].UnderstandsBoundMissionCargo &&
             !host.SessionsByIdInternal[betterPorts].SurveyedVanillaMissionScene,
             "BetterPorts presence with a failed adapter denies native scene rights, not bound identity decoding");
-        Expect("1.0.4", all, HelloExtServerFlags.None);
+        Expect("1.0.4", all, optional);
+        Expect("1.0.5", all, HelloExtServerFlags.None);
         Expect("27456040", all, HelloExtServerFlags.None);
         Expect("", all, HelloExtServerFlags.None);
         Expect("1.0.3", HelloExtClientFeatures.None, HelloExtServerFlags.None);

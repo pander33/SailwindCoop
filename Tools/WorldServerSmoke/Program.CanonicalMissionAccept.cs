@@ -41,9 +41,9 @@ internal static partial class Program
                     Pos = dock, Rot = Quaternion.identity });
             }
             Prepare(91, a.PlayerId, "A", () => AuthenticateModClient(host, tx, 91, a, "A", null, out _,
-                gameVersion: "1.0.3", coreFeatures: native | HelloExtClientFeatures.CanonicalMissionAcceptV1));
+                gameVersion: "1.0.4", coreFeatures: native | HelloExtClientFeatures.CanonicalMissionAcceptV1));
             Prepare(92, b.PlayerId, "B", () => AuthenticateModClient(host, tx, 92, b, "B", null, out _,
-                gameVersion: "1.0.3", coreFeatures: native | HelloExtClientFeatures.CanonicalMissionAcceptV1));
+                gameVersion: "1.0.4", coreFeatures: native | HelloExtClientFeatures.CanonicalMissionAcceptV1));
             Prepare(93, legacy.PlayerId, "Legacy", () => AuthenticateModClient(host, tx, 93, legacy, "Legacy", null, out _,
                 gameVersion: "1.0.3", coreFeatures: native));
             host.Tick(host.ClockMs + 4000L);
