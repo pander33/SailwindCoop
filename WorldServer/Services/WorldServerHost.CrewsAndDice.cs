@@ -1257,18 +1257,8 @@ namespace SailwindCoop.WorldServer
         {
             if (!Database.Crews.TryGetValue(crewId, out CrewRecord crew))
                 return;
-            var msg = new CrewMissionStateMsg
-            {
-                CrewId = crew.CrewId,
-                Revision = (uint)(Database.DomainRevision & 0xFFFFFFFFUL),
-                Missions = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>(),
-                HasRewardNotice = hasRewardNotice,
-                RewardAmount = rewardAmount,
-                CurrencyRegion = currencyRegion,
-                RepRegion = repRegion,
-                RepAmount = repAmount,
-                MissionCompleted = missionCompleted,
-            };
+            var journal = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>();
+            uint revision = (uint)Database.DomainRevision;
             for (int i = 0; i < crew.MemberPlayerIds.Count; i++)
             {
                 if (_onlineSessionByPlayerId.TryGetValue(crew.MemberPlayerIds[i], out uint mSessId) &&
@@ -1279,6 +1269,18 @@ namespace SailwindCoop.WorldServer
                     if (mSess.SupportsBoundMissionCargo && !hasRewardNotice) SendCrewMissionsToSession(mSess);
                     else
                     {
+                        var msg = new CrewMissionStateMsg
+                        {
+                            CrewId = crew.CrewId,
+                            Revision = revision,
+                            Missions = journal,
+                            HasRewardNotice = hasRewardNotice,
+                            RewardAmount = rewardAmount,
+                            CurrencyRegion = currencyRegion,
+                            RepRegion = repRegion,
+                            RepAmount = repAmount,
+                            MissionCompleted = missionCompleted,
+                        };
                         StampFreightProjection(msg, mSess, crew);
                         _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }

@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
             public DeliveryRoute Route;
             public Guid Player;
             public uint Leader, Request, Revision;
+            public bool AwaitingTransition, Witnessed;
         }
 
         private readonly Dictionary<uint, MissionRelease> _missionReleases = new Dictionary<uint, MissionRelease>();
@@ -21,8 +22,12 @@ namespace SailwindCoop.WorldServer
 
         private void ObserveMissionRelease(WorldClientSession source, ActiveBubble bubble, ItemRecord item, ItemRequestMsg drop)
         {
-            if (!source.SupportsReleasedMissionDelivery || source.NetId == bubble.LeaderNetId ||
-                !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || !leader.SupportsReleasedMissionDelivery ||
+            // Retain attribution even for an incompatible economy. Otherwise a
+            // vanilla simulator could later consume the member's Drop as its own.
+            if (source.NetId == bubble.LeaderNetId ||
+                !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
+                (!(source.SupportsReleasedMissionDelivery && leader.SupportsReleasedMissionDelivery) &&
+                    !(leader.SupportsCrewPreparedMissionDelivery && !VanillaMissionPeers(source, leader))) ||
                 drop.RequestId == 0 || drop.Attached || item.AccessMode == ItemAccessMode.Public ||
                 !Database.Players.TryGetValue(source.PlayerId, out var actor) ||
                 !Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) ||
@@ -108,56 +113,83 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        private bool TryResolveReleasedCargo(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness,
-            bool explicitWitness, out WorldClientSession source, out PlayerRecord actor, out CrewRecord crew, out MissionRelease release)
+        // A leader observing its own PortDude can be witnessing a member's
+        // Drop. Once a current Drop is identified, never retry it as the leader.
+        private bool OnReleasedCargoWitness(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness,
+            bool explicitWitness = true)
         {
-            source = null;
-            actor = null;
-            crew = null;
-            release = null;
             uint id = (uint)witness.InstanceId;
-            if (!leader.SupportsReleasedMissionDelivery || leader.NetId != bubble.LeaderNetId ||
-                witness.PostalDropOff || witness.StagedCargo ||
-                !_missionReleases.TryGetValue(id, out release) || release.Leader != leader.NetId || release.Revision == 0)
-                return false;
-            if (explicitWitness && (witness.PrepareOnly || release.Request != witness.RequestId ||
-                release.Revision != witness.ReleaseRevision)) return false;
-
+            if (leader.NetId != bubble.LeaderNetId || witness.PostalDropOff || witness.StagedCargo ||
+                !_missionReleases.TryGetValue(id, out var release) || release.Leader != leader.NetId ||
+                release.Route.Bubble != bubble.BubbleId || release.Route.Epoch != bubble.BubbleEpoch ||
+                release.Route.Expires <= CurrentLogicMs()) return false;
             var route = release.Route;
-            // Implicit witnesses come only from the leader's own prepared
-            // PortDude callback, which cannot report another crew's journal.
-            if ((!explicitWitness && route.ForeignCrew) || route.Expires <= CurrentLogicMs() ||
-                !TryResolveMissionDeliveryRoute(route, out source, out var current, out actor, out crew, out var area) ||
+            if (explicitWitness && (witness.PrepareOnly || witness.RequestId != release.Request) ||
+                !explicitWitness && (route.ForeignCrew || !witness.PrepareOnly)) return false;
+            uint leaderRequest = explicitWitness ? 0u : witness.RequestId;
+            if (!TryResolveMissionDeliveryRoute(route, out var source, out var current, out var actor, out var crew, out var area) ||
+                current != leader || area != bubble || actor.PlayerId != release.Player ||
                 (explicitWitness && source.NetId != witness.ReleaseActor) ||
-                actor.PlayerId != release.Player || current != leader || area != bubble ||
-                !source.SupportsReleasedMissionDelivery || !Database.Items.TryGetValue(id, out var item) ||
-                !LooseMissionCargo(item) || item.LifecycleRevision != route.Lifecycle || item.ItemRevision != release.Revision ||
+                !Database.Items.TryGetValue(id, out var item) || item.LifecycleRevision != route.Lifecycle ||
                 !route.BoundJournal.HasValue || item.MissionIndex != route.BoundJournal.Value.MissionIndex ||
                 item.AccessMode == ItemAccessMode.Public ||
-                !Economy.CanDeliverCargo(actor, item, witness.PrefabIndex, witness.PortIndex) ||
-                !TryMissionCargoWorldPos(item, out var pos) || source.PendingTeleportVesselId != Guid.Empty ||
-                !IsReasonablePos(source.Routing.RealPos) || (source.Routing.RealPos - pos).sqrMagnitude > 32f * 32f ||
-                (witness.PortIndex == 0 && !Ports.HasPortOverride(0) &&
-                    source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene && !NearGoldRockHandIn(pos)))
-                return false;
+                !Economy.CanDeliverCargo(actor, item, witness.PrefabIndex, witness.PortIndex)) return true;
+
+            if (release.Witnessed) return true;
+            if (release.Revision == 0)
+            {
+                // A reliable PortDude observation may even beat the first
+                // accepted hand->loose transition. Retain one bounded retry for
+                // this exact Drop. Do not mutate/consume an item inside ItemState dispatch.
+                if (Scheduler == null || release.AwaitingTransition) return true;
+                release.AwaitingTransition = true;
+                Scheduler.RunAfter(650L, () =>
+                {
+                    if (!_missionReleases.TryGetValue(id, out var live) || live != release) return;
+                    release.AwaitingTransition = false;
+                    if (release.Witnessed ||
+                        !TryResolveMissionDeliveryRoute(route, out var original, out var simulator, out _, out _, out var currentArea)) return;
+                    if (release.Revision != 0 && route.Expires > CurrentLogicMs())
+                        OnReleasedCargoWitness(simulator, currentArea, witness, explicitWitness);
+                    else
+                        SendObservedMissionResult(original, 0, simulator, leaderRequest, false,
+                            "Release not confirmed. Move the cargo out and try again.");
+                });
+                return true;
+            }
+            if (explicitWitness && release.Revision != witness.ReleaseRevision ||
+                !LooseMissionCargo(item) || item.ItemRevision != release.Revision) return true;
+
+            // Keep the proof through the position wait, so a pickup, new Drop,
+            // crew change or topology change cannot consume this old observation.
+            release.Witnessed = true;
+            if (!TryMatchDeliveryMission(crew, route, out _))
+            {
+                SendObservedMissionResult(source, 0, leader, leaderRequest, false,
+                    "Cargo mission changed. Move the cargo out and try again.");
+                return true;
+            }
+            // The common preparation gate must see the actual submitter and their
+            // mod/port policy, not the physical simulator twice. The ReleaseActor
+            // sequence is never a request in the delivery/receipt namespace.
+            ForwardMissionDelivery(source, actor, bubble, new MissionDeliverMsg { InstanceId = witness.InstanceId,
+                PrefabIndex = witness.PrefabIndex, PortIndex = witness.PortIndex }, route.ForRelease(release, leaderRequest));
             return true;
         }
 
-        private void OnReleasedCargoWitness(WorldClientSession leader, ActiveBubble bubble, MissionDeliverMsg witness)
-        {
-            if (!TryResolveReleasedCargo(leader, bubble, witness, explicitWitness: true, out var source,
-                out var actor, out var crew, out var release)) return;
-            _missionReleases.Remove((uint)witness.InstanceId);
-            if (!TryMatchDeliveryMission(crew, release.Route, out _))
-            {
-                SendMissionDeliveryResult(source, 0, false, "Cargo mission changed. Move the cargo out and try again.");
-                return;
-            }
+        private bool IsCurrentMissionRelease(DeliveryRoute route, ItemRecord item) =>
+            _missionReleases.TryGetValue(item.ItemId, out var release) && release == route.Release &&
+            release.Route.Expires > CurrentLogicMs() && item.ItemRevision == release.Revision &&
+            item.LifecycleRevision == route.Lifecycle && LooseMissionCargo(item) && item.AccessMode != ItemAccessMode.Public;
 
-            // Rebuild the settlement from the current journal. Do not leak a Drop
-            // sequence into the postal/hand-in request namespace.
-            ForwardMissionDelivery(source, actor, bubble, new MissionDeliverMsg { InstanceId = witness.InstanceId,
-                PrefabIndex = witness.PrefabIndex, PortIndex = witness.PortIndex }, witnessedRelease: true);
+        private bool StillReleasedForSettlement(WorldClientSession source, PlayerRecord actor, ItemRecord item, DeliveryRoute route)
+        {
+            return IsCurrentMissionRelease(route, item) &&
+                source.PendingTeleportVesselId == Guid.Empty && IsReasonablePos(source.Routing.RealPos) &&
+                TryMissionCargoWorldPos(item, out var pos) && (source.Routing.RealPos - pos).sqrMagnitude <= 32f * 32f &&
+                route.BoundJournal.HasValue && item.MissionIndex == route.BoundJournal.Value.MissionIndex &&
+                Economy.CanDeliverCargo(actor, item, route.BoundJournal.Value.GoodPrefabIndex,
+                    route.BoundJournal.Value.DestinationPort);
         }
     }
 }

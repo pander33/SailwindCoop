@@ -366,11 +366,22 @@ namespace SailwindCoop.WorldServer
                         var accessReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         var request = Protocol.ReadBody(type, accessReader);
                         if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord sender)) return;
-                        if (request is MissionDeliverMsg witness && (witness.ReleaseActor != 0 || witness.ReleaseRevision != 0))
+                        if (request is MissionDeliverMsg witness)
                         {
-                            if (method == DeliveryMethod.ReliableOrdered)
-                                OnReleasedCargoWitness(session, reqBubble, witness);
-                            return;
+                            if (witness.ReleaseActor != 0 || witness.ReleaseRevision != 0)
+                            {
+                                if (method == DeliveryMethod.ReliableOrdered)
+                                    OnReleasedCargoWitness(session, reqBubble, witness);
+                                return;
+                            }
+                            // The physical simulator is only an observer of a member's
+                            // Drop. Check that recorded actor before the ordinary
+                            // sender/owner gate (the crate may be privately owned).
+                            if (witness.PrepareOnly && session.NetId == reqBubble.LeaderNetId)
+                            {
+                                if (method != DeliveryMethod.ReliableOrdered ||
+                                    OnReleasedCargoWitness(session, reqBubble, witness, explicitWitness: false)) return;
+                            }
                         }
                         if (request is MissionDeliverMsg delivery && !delivery.PostalDropOff && !delivery.StagedCargo)
                         {

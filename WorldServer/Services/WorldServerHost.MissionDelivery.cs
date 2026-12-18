@@ -21,18 +21,36 @@ namespace SailwindCoop.WorldServer
             public MissionEntry? BoundJournal;
             public bool ForeignCrew;
             public bool PrepareOnly, CheckGoldRock, SurveyedAtRequest, AwaitingServerPose, SurveyedVanillaPorts;
-            public uint Lifecycle;
+            public uint Lifecycle, LeaderRequest;
+            public MissionRelease Release;
+
+            // The physical Drop has its own lifetime. Its observation may own a
+            // shorter deferred reply, but cannot extend, replace or erase the Drop.
+            public DeliveryRoute ForRelease(MissionRelease proof, uint observerRequest)
+            {
+                var route = (DeliveryRoute)MemberwiseClone();
+                route.Release = proof;
+                route.LeaderRequest = observerRequest;
+                return route;
+            }
         }
 
         private readonly Dictionary<uint, DeliveryRoute> _deliveries = new Dictionary<uint, DeliveryRoute>();
         private uint _deliveryToken;
 
+        private static bool VanillaMissionPeers(WorldClientSession source, WorldClientSession leader) =>
+            ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0;
+
         private void ForwardMissionDelivery(WorldClientSession source, PlayerRecord actor, ActiveBubble bubble,
-            MissionDeliverMsg request, bool witnessedRelease = false)
+            MissionDeliverMsg request, DeliveryRoute released = null)
         {
             if (!_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
                 !Database.Players.TryGetValue(leader.PlayerId, out var hostPlayer) ||
                 !Database.Crews.TryGetValue(actor.CrewId, out var crew)) return;
+
+            bool witnessedRelease = released != null;
+            void Reply(uint requestId, bool delivered, string message) =>
+                SendObservedMissionResult(source, requestId, leader, released?.LeaderRequest ?? 0, delivered, message);
 
             // For a policy-aware sender the existing PrepareOnly bit is also a
             // no-downgrade intent. The server still decides whether it fits.
@@ -41,12 +59,12 @@ namespace SailwindCoop.WorldServer
             if (source.SupportsMissionPortPolicy && foreignCrew && !witnessedRelease &&
                 !request.PostalDropOff && request.RequestId == 0)
             {
-                SendMissionDeliveryResult(source, 0, false, "Your crew route changed. Move the cargo out and try again.");
+                Reply(0, false, "Your crew route changed. Move the cargo out and try again.");
                 return;
             }
             if (foreignCrew && request.PostalDropOff)
             {
-                SendMissionDeliveryResult(source, request.RequestId, false,
+                Reply(request.RequestId, false,
                     "A member of your own crew needs to lead this area for postal deliveries.");
                 return;
             }
@@ -63,7 +81,7 @@ namespace SailwindCoop.WorldServer
             if (foreignCrew && !journal.HasValue)
             {
                 if (requiresPreparation)
-                    SendMissionDeliveryResult(source, request.RequestId, false, "Cargo does not match your current mission.");
+                    Reply(request.RequestId, false, "Cargo does not match your current mission.");
                 return;
             }
             Guid freight = journal.HasValue ? Economy.FreightId(crew.CrewId, journal.Value.MissionIndex) : Guid.Empty;
@@ -76,21 +94,22 @@ namespace SailwindCoop.WorldServer
                 : source.SupportsCrewPreparedMissionDelivery && leader.SupportsCrewPreparedMissionDelivery;
             bool surveyedVanillaPorts = source.SurveyedVanillaMissionScene && leader.SurveyedVanillaMissionScene;
             request.PrepareOnly = surveyedVanillaPorts && journal.HasValue && journal.Value.PostalKind == 0 &&
-                !request.StagedCargo && peersReady && (request.RequestId != 0 || witnessedRelease) && !HasCanonicalCargoCredit &&
+                !request.StagedCargo && peersReady && (!witnessedRelease || source.SupportsReleasedMissionDelivery && leader.SupportsReleasedMissionDelivery) &&
+                (request.RequestId != 0 || witnessedRelease) && !HasCanonicalCargoCredit &&
                 journal.Value.ModFlags == 0 && (foreignCrew || cargo.AccessMode != ItemAccessMode.Public) &&
-                ((source.ModFeatures | leader.ModFeatures) & (ModFeatures.EconomyOverhaul | ModFeatures.MissionRework)) == 0 &&
+                VanillaMissionPeers(source, leader) &&
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.OriginPort, surveyedVanillaPorts, out _) &&
                 PreparedMissionPorts.TryResolve(Ports, journal.Value.DestinationPort, surveyedVanillaPorts, out _);
             // A release witness already came from the physical authority. It is
             // never a destructive legacy relay or an instruction to run vanilla.
             if (witnessedRelease && !request.PrepareOnly)
             {
-                SendMissionDeliveryResult(source, 0, false, "Server-checked delivery is unavailable for this route or crew leader.");
+                Reply(0, false, "Server-checked delivery is unavailable for this route or crew leader.");
                 return;
             }
             if (requiresPreparation && !request.PrepareOnly)
             {
-                SendMissionDeliveryResult(source, request.RequestId, false,
+                Reply(request.RequestId, false,
                     "Server-checked delivery is unavailable for this route or crew leader. No cargo was handed in.");
                 return;
             }
@@ -98,20 +117,20 @@ namespace SailwindCoop.WorldServer
                 (freight != Guid.Empty ||
                  Database.Items.TryGetValue((uint)request.InstanceId, out var persisted) && Economy.IsBoundFreightItem(persisted)))
             {
-                SendMissionDeliveryResult(source, request.RequestId, false, "Update the crew clients before delivering this cargo.");
+                Reply(request.RequestId, false, "Update the crew clients before delivering this cargo.");
                 return;
             }
             if (source.SupportsMissionPortPolicy && !request.PrepareOnly && !request.PostalDropOff && !request.StagedCargo &&
                 (!journal.HasValue || journal.Value.PostalKind != 0 || journal.Value.ModFlags != 0))
             {
-                SendMissionDeliveryResult(source, request.RequestId, false, "The server could not verify an ordinary unbound delivery.");
+                Reply(request.RequestId, false, "The server could not verify an ordinary unbound delivery.");
                 return;
             }
             bool self = source.SessionId == leader.SessionId;
             if (self && !request.PrepareOnly)
             {
                 if (source.SupportsCrewPreparedMissionDelivery && request.RequestId != 0)
-                    SendMissionDeliveryResult(source, request.RequestId, false, "Cargo delivery is not available here.");
+                    Reply(request.RequestId, false, "Cargo delivery is not available here.");
                 return; // A legacy leader runs the vanilla trigger locally, never a self relay.
             }
             bool surveyed = request.PrepareOnly && request.PortIndex == 0 &&
@@ -124,8 +143,17 @@ namespace SailwindCoop.WorldServer
             foreach (var pair in _deliveries)
             {
                 var old = pair.Value;
-                bool stillRoutable = TryResolveMissionDeliveryRoute(old, out _, out _, out _, out var oldCrew, out _) &&
+                bool stillRoutable = TryResolveMissionDeliveryRoute(old, out var oldSource, out var oldLeader, out _, out var oldCrew, out _) &&
                     (!old.BoundJournal.HasValue || TryMatchDeliveryMission(oldCrew, old, out _));
+                if (stillRoutable && old.Release != null &&
+                    (!Database.Items.TryGetValue((uint)old.Item, out var priorItem) || !IsCurrentMissionRelease(old, priorItem)))
+                {
+                    // A newer accepted Drop may hit PortDude before the old grace period expires.
+                    // Give its old request a terminal result, but never block the fresh observation.
+                    stillRoutable = false;
+                    SendObservedMissionResult(oldSource, old.ClientRequest, oldLeader, old.LeaderRequest, false,
+                        "Cargo changed before delivery. The earlier drop was not handed in.");
+                }
                 if (!stillRoutable || old.Expires <= now)
                 {
                     // A still-current scheduled position check owns its final timeout notice.
@@ -160,45 +188,28 @@ namespace SailwindCoop.WorldServer
             if (blocked)
             {
                 if (blockedText != null)
-                    SendMissionDeliveryResult(source, request.RequestId, false, blockedText);
+                    Reply(request.RequestId, false, blockedText);
                 return;
             }
-            if (queued >= 32 || _deliveries.Count >= 4096) return;
-            var route = new DeliveryRoute
+            if (queued >= 32 || _deliveries.Count >= 4096)
+            {
+                if (witnessedRelease) Reply(0, false, "Cargo delivery is busy. Move the cargo out and try again.");
+                return;
+            }
+            var route = released ?? new DeliveryRoute
             {
                 Session = source.SessionId, Subscription = source.SubscriptionId, Crew = actor.CrewId, Freight = freight,
                 LeaderSubscription = leader.SubscriptionId, Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch,
-                PrepareOnly = request.PrepareOnly, ForeignCrew = foreignCrew, SurveyedVanillaPorts = surveyedVanillaPorts,
-                Lifecycle = request.PrepareOnly ? cargo.LifecycleRevision : 0,
-                CheckGoldRock = surveyed,
-                SurveyedAtRequest = surveyed && TryMissionCargoWorldPos(cargo, out var requestPos) &&
-                    (requestPos - GoldRockHandInCenter).sqrMagnitude <= 6.5f * 6.5f,
+                ForeignCrew = foreignCrew, Lifecycle = request.PrepareOnly ? cargo.LifecycleRevision : 0,
                 ClientRequest = request.RequestId, Item = request.InstanceId, Expires = now + 30000L, BoundJournal = journal,
             };
-            if (witnessedRelease)
+            route.PrepareOnly = request.PrepareOnly;
+            route.SurveyedVanillaPorts = surveyedVanillaPorts;
+            route.CheckGoldRock = surveyed;
+            route.SurveyedAtRequest = surveyed && TryMissionCargoWorldPos(cargo, out var requestPos) &&
+                (requestPos - GoldRockHandInCenter).sqrMagnitude <= 6.5f * 6.5f;
+            if (witnessedRelease || self)
             {
-                FinishOwnMissionDelivery(source, actor, crew, bubble, route, positionConfirmed: true);
-                return;
-            }
-            if (self)
-            {
-                // The leader reports the physical trigger for a loose crate in
-                // its own journal. That does not make the leader the submitter
-                // when a crew member was independently seen releasing it.
-                if (TryResolveReleasedCargo(leader, bubble, request, explicitWitness: false, out var releaser,
-                    out var releasingPlayer, out var releasingCrew, out var release))
-                {
-                    _missionReleases.Remove((uint)request.InstanceId);
-                    MissionEntry settled = default;
-                    bool delivered = TryMatchDeliveryMission(releasingCrew, release.Route, out _) &&
-                        TryCommitPreparedDelivery(releaser, releasingPlayer, releasingCrew, bubble, route, out settled);
-                    string text = delivered ? PreparedMissionSuccess(settled) :
-                        "Delivery not confirmed. Move the cargo out and try again.";
-                    SendMissionDeliveryResult(releaser, 0, delivered, text);
-                    SendMissionDeliveryResult(source, route.ClientRequest, delivered, text);
-                    return;
-                }
-
                 SettlePreparedMissionAfterObservation(source, actor, crew, bubble, route);
                 return;
             }
@@ -230,7 +241,7 @@ namespace SailwindCoop.WorldServer
             if (!confirmed && !route.SurveyedAtRequest && Scheduler != null)
             {
                 route.AwaitingServerPose = true;
-                route.Expires = CurrentLogicMs() + 2000L;
+                route.Expires = Math.Min(route.Expires, CurrentLogicMs() + 2000L);
                 uint waiting = QueueDeliveryRoute(route);
                 Scheduler.RunAfter(650L, () => CheckDeferredMissionHandIn(waiting));
                 return;
@@ -243,7 +254,8 @@ namespace SailwindCoop.WorldServer
         {
             MissionEntry settled = default;
             bool delivered = positionConfirmed && TryCommitPreparedDelivery(source, actor, crew, bubble, route, out settled);
-            SendMissionDeliveryResult(source, route.ClientRequest, delivered,
+            _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var observer);
+            SendObservedMissionResult(source, route.ClientRequest, observer, route.LeaderRequest, delivered,
                 delivered ? PreparedMissionSuccess(settled) : "Delivery not confirmed. Move the cargo out and try again.");
         }
 
@@ -320,6 +332,16 @@ namespace SailwindCoop.WorldServer
             int delivered = journal.DeliveredGoods + 1;
             return "Cargo delivered (" + delivered + " / " + journal.GoodCount + ")." +
                 (delivered == journal.GoodCount ? " Mission complete." : "");
+        }
+
+        private void SendObservedMissionResult(WorldClientSession source, uint requestId, WorldClientSession observer,
+            uint leaderRequest, bool delivered, string text)
+        {
+            SendMissionDeliveryResult(source, requestId, delivered, text);
+            // The simulator may have armed its own PortDude UI. Acknowledge it
+            // separately without making it the WAL/reward submitter.
+            if (leaderRequest != 0 && observer != null && observer != source)
+                SendMissionDeliveryResult(observer, leaderRequest, delivered, text);
         }
 
         private void SendMissionDeliveryResult(WorldClientSession session, uint requestId, bool delivered, string text)
@@ -439,6 +461,10 @@ namespace SailwindCoop.WorldServer
                 !PreparedMissionPorts.TryResolve(Ports, prior.DestinationPort, route.SurveyedVanillaPorts, out var end) ||
                 !EconomyEngine.TryPreparedFreightRewardInputs(prior, out int price, out float baseRep) ||
                 prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
+
+            if (route.Release != null && (!StillReleasedForSettlement(session, actor, cargo, route) ||
+                !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || !VanillaMissionPeers(session, leader)))
+                return false;
 
             // Crew ownership is not physical custody. While the leader replies
             // another player may have picked up or stored the submitted crate.

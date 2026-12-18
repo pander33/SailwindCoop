@@ -14,14 +14,14 @@ internal static partial class Program
         const uint leader = 91, next = 92, member = 93;
         const int prefab = 55, id = 598;
         var cfg = new ServerConfig { WorldId = "mission-release", Port = 0, UseRealStarterWorld = false,
-            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false, PinFirstClientMods = false };
         var tx = new ModApiSmokeTransport();
         using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg);
         var center = WorldServerHost.GoldRockHandInCenter;
         host.Database.AddStarterVessel(10, center);
         var players = new[] { IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity(), IdentityCrypto.GenerateIdentity() };
         var nets = new uint[3];
-        void Join(uint sid, int index, bool enabled = true)
+        void Join(uint sid, int index, bool enabled = true, ModCapabilityEntry[] capabilities = null)
         {
             var key = players[index];
             var sailor = host.Database.GetOrCreatePlayer(key.PlayerId, "Sailor" + index, "");
@@ -31,7 +31,7 @@ internal static partial class Program
                 HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo;
             if (enabled) flags |= HelloExtClientFeatures.ReleasedMissionDelivery;
             nets[index] = AuthenticateModClient(host, tx, sid, key, sailor.Name, null, out bool rejected,
-                gameVersion: index == 1 ? "1.0.3" : "1.0.2", coreFeatures: flags);
+                capabilities: capabilities, gameVersion: index == 1 ? "1.0.3" : "1.0.4", coreFeatures: flags);
             var ack = tx.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<HelloExtAckMsg>().Last(x => x.Mode != 0);
             Assert(!rejected && nets[index] != 0 &&
                 ((ack.ServerFlags & (uint)HelloExtServerFlags.ReleasedMissionDelivery) != 0) == enabled,
@@ -235,10 +235,54 @@ internal static partial class Program
             host.Database.LastOperationId == before && host.Database.Items[26007].Placement != ItemPlacementKind.Tombstone,
             "legacy journal disappearance invalidates a witness even if identical terms later reuse its slot");
 
-        // A leader of the same crew observes the trigger on its own journal.
-        // Match that observation to the verified Drop, not to the leader's wallet.
+        // A foreign simulator can report the native trigger before the last
+        // motion sample without generating another OnTriggerEnter in Unity.
+        void LatePose(int cargoId, uint request)
+        {
+            SendModWireMsg(host, active, new ItemStateMsg { InstanceId = cargoId, PrefabIndex = prefab, Sold = true,
+                Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Tick = 300,
+                Revision = rev, Requester = nets[2], RequestId = request });
+            Assert((host.Database.Items[(uint)cargoId].LocalPos - center).sqrMagnitude < 0.1f, "late physical pose applied");
+        }
+        long sim = host.ClockMs + 16000L;
+        host.Tick(sim);
+        // Existing legacy cargo is unconfirmed after its old generation. Do not repair it.
         SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = mission.MissionIndex,
             Op = CrewMissionOp.AbandonSlot, BaseMissions = new[] { mission } });
+        Bind(mission, 26009);
+        var delayed = Release(50, offset: 22, cargoId: 26009);
+        before = host.Database.LastOperationId;
+        cash = actor.Currencies[0];
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, delayed);
+        SendModWireMsg(host, active, delayed);
+        Assert(host.Database.LastOperationId == before, "the native trigger alone cannot consume a distant crate");
+        LatePose(26009, 50);
+        host.Tick(sim += 800L);
+        Assert(actor.Currencies[0] == cash + 80 && host.Database.Items[26009].Placement == ItemPlacementKind.Tombstone &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == 0) == 1,
+            "a late foreign release pose credits the original actor once without another trigger");
+
+        // On independent channels the trigger may also beat the physical hand->loose ACK.
+        Bind(mission, 26010);
+        Pose(true, 51, cargoId: 26010);
+        SendModWireMsg(host, holder, new ItemRequestMsg { Action = ItemAction.Drop, RequestId = 52,
+            InstanceId = 26010, PrefabIndex = prefab, Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Sold = true });
+        var aheadOfDrop = new MissionDeliverMsg { InstanceId = 26010, PrefabIndex = prefab, PortIndex = 0,
+            RequestId = 52, ReleaseActor = nets[2], ReleaseRevision = rev + 1 };
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, aheadOfDrop);
+        SendModWireMsg(host, active, aheadOfDrop);
+        Assert(host.Database.Items[26010].Placement == ItemPlacementKind.PlayerHand, "wait for the actual loose transition");
+        Pose(false, 52, cargoId: 26010);
+        host.Tick(sim += 300L); // refresh the bubble object, but not its authority epoch
+        host.Tick(sim += 500L);
+        Assert(host.Database.Items[26010].Placement == ItemPlacementKind.Tombstone &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && m.Delivered) == 1,
+            "the early explicit witness is matched to exactly its later transition");
+
+        // A leader of the same crew observes the trigger on its own journal.
+        // Match that observation to the verified Drop, not to the leader's wallet.
         var leaderPlayer = host.Database.Players[players[1].PlayerId];
         long wall = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         Assert(host.Economy.CreateOrRenameCrew(actor.PlayerId, "Released freight", false, wall, out string err), err);
@@ -246,7 +290,11 @@ internal static partial class Program
         var odd = mission;
         odd.TotalPrice = 81;
         Bind(odd, 26008);
-        Release(46, cargoId: 26008);
+        // A shared journal can still have a privately owned crate. The observer
+        // does not acquire permission to settle it merely by simulating it.
+        ItemAccessPolicyEngine.SetAccess(host.Database.Items[26008], ItemAccessMode.Personal, actor.PlayerId);
+        Assert(!host.Economy.CanDeliverCargo(leaderPlayer, host.Database.Items[26008], prefab, 0), "the leader does not own this crate");
+        Release(46, offset: 22, cargoId: 26008);
         int leaderCash = leaderPlayer.Currencies[0];
         cash = actor.Currencies[0];
         tx.Sent.Clear();
@@ -254,10 +302,103 @@ internal static partial class Program
             PrepareOnly = true, RequestId = 0x80000083u };
         SendModWireMsg(host, active, ownJournal);
         SendModWireMsg(host, active, ownJournal);
+        Assert(host.Database.Items[26008].Placement == ItemPlacementKind.WorldShore &&
+            !tx.Sent.Any(p => p.Msg is MissionDeliverResultMsg), "a same crew release reserves its actor while waiting for the pose");
+        LatePose(26008, 46);
+        before = host.Database.LastOperationId;
+        host.Tick(sim += 800L);
+        WalJournal.ScanReadOnly(Path.Combine(root, cfg.WorldId), before, out var paid);
+        Assert(paid.Count(r => r.PlayerId == actor.PlayerId && r.OpKind == (ushort)WalOpKind.CrewMutation) == 1 &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == 0) == 1 &&
+            tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == ownJournal.RequestId) == 1,
+            "deferred result fences the leader receipt separately from the durable submitter");
         Assert(host.Database.Items[26008].Placement == ItemPlacementKind.Tombstone && crew.SavedMissions.Count == 0 &&
             actor.Currencies[0] == cash + 41 && leaderPlayer.Currencies[0] == leaderCash + 40 &&
             tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionRewardMsg m && m.IsPreparedActorLog) == 1 &&
             !tx.Sent.Any(p => p.SessionId == active && p.Msg is MissionRewardMsg m && m.IsPreparedActorLog),
             "same crew shakeout: the remainder and actor history belong to the crew member who actually released the crate");
+
+        Bind(odd, 26012);
+        Release(62, offset: 22, cargoId: 26012);
+        ownJournal.InstanceId = 26012;
+        uint oldRequest = ++ownJournal.RequestId;
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, ownJournal);
+        Release(64, cargoId: 26012);
+        ownJournal.RequestId++;
+        before = host.Database.LastOperationId;
+        SendModWireMsg(host, active, ownJournal);
+        host.Tick(sim += 800L);
+        Assert(host.Database.LastOperationId == before + 1 && crew.SavedMissions.Count == 0 &&
+            tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && !m.Delivered && m.RequestId == oldRequest) == 1 &&
+            tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == ownJournal.RequestId) == 1,
+            "a newly witnessed release of the same crate supersedes its stale pose wait without losing the new trigger");
+
+        Bind(odd, 26011);
+        Release(54, offset: 22, cargoId: 26011);
+        ownJournal.InstanceId = 26011;
+        ownJournal.RequestId++;
+        SendModWireMsg(host, active, ownJournal);
+        before = host.Database.LastOperationId;
+        Pose(true, 55, cargoId: 26011);
+        host.Tick(sim += 800L);
+        Assert(host.Database.LastOperationId == before && host.Database.Items[26011].Placement == ItemPlacementKind.PlayerHand &&
+            tx.Sent.Any(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && !m.Delivered && m.RequestId == ownJournal.RequestId),
+            "pickup during the grace period cancels the settled release instead of paying a different item revision");
+
+        // Two normal players can use different economic mods when the server does
+        // not pin mods. The vanilla leader's callback is not the vanilla actor.
+        int testIndex = 0;
+        foreach (var mod in new[] {
+            new ModCapabilityEntry { Guid = "com.nandbrew.missionrework", Version = "1.0.0", FeatureFlags = (ulong)ModFeatures.MissionRework },
+            new ModCapabilityEntry { Guid = "DogEggz.EconomyOverhaul", Version = "1.2.4", FeatureFlags = (ulong)ModFeatures.EconomyOverhaul },
+        })
+        {
+            host.OnPeerDisconnected(holder, "rejoin with a different supported gameplay configuration");
+            holder = (uint)(96 + testIndex);
+            Join(holder, 2, enabled: testIndex == 0, capabilities: new[] { mod });
+            host.Tick(sim += 1300L);
+            Assert((host.SessionsByIdInternal[holder].ModFeatures & (ModFeatures)mod.FeatureFlags) != 0,
+                "the member's advertised economy is active");
+            Release((uint)(56 + testIndex * 2), cargoId: 26011);
+            before = host.Database.LastOperationId;
+            cash = actor.Currencies[0]; leaderCash = leaderPlayer.Currencies[0];
+            tx.Sent.Clear();
+            ownJournal.RequestId++;
+            SendModWireMsg(host, active, ownJournal);
+            SendModWireMsg(host, active, ownJournal);
+            Assert(host.Database.LastOperationId == before && actor.Currencies[0] == cash &&
+                leaderPlayer.Currencies[0] == leaderCash && host.Database.Items[26011].Placement != ItemPlacementKind.Tombstone &&
+                tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && !m.Delivered &&
+                    m.RequestId == ownJournal.RequestId) == 1 &&
+                !tx.Sent.Any(p => p.Msg is RelayStampedEnvelopeMsg env && env.InnerMsgType == MsgType.MissionDeliver),
+                "incompatible economy does not fall back to settlement in the simulator's name");
+            testIndex++;
+        }
+
+        // Test a real reward broadcast using a transport that retains message
+        // references. An older recipient must not clear a capable peer's projection.
+        var observerId = IdentityCrypto.GenerateIdentity();
+        const uint observerSid = 99;
+        var observer = host.Database.GetOrCreatePlayer(observerId.PlayerId, "Observer", "");
+        observer.SupportKind = SupportAnchorKind.Shore; observer.SupportPos = center;
+        AuthenticateModClient(host, tx, observerSid, observerId, observer.Name, null, out bool observerRejected,
+            gameVersion: "1.0.3");
+        Assert(!observerRejected && host.Economy.JoinCrew(observer.PlayerId, actor.CrewId, wall, out err),
+            "join an observer without the optional mission projection");
+        var ordinary = multi;
+        ordinary.MissionIndex = 2;
+        crew.SavedMissions.Add(ordinary);
+        var advanced = ordinary; advanced.DeliveredGoods++;
+        tx.Sent.Clear();
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = ordinary.MissionIndex,
+            Op = CrewMissionOp.DeliverCargo, DeliveredIncrement = 1, BaseMissions = new[] { odd, ordinary },
+            Missions = new[] { odd, advanced }, CurrencyRegion = 0, RepRegion = 0, RewardAmount = 80 });
+        CrewMissionStateMsg Notice(uint sid) => tx.Sent.Where(p => p.SessionId == sid)
+            .Select(p => p.Msg).OfType<CrewMissionStateMsg>().Single(m => m.HasRewardNotice);
+        var capableNotice = Notice(active); var oldNotice = Notice(observerSid);
+        Assert(!ReferenceEquals(capableNotice, oldNotice) && capableNotice.FreightIds[odd.MissionIndex] != Guid.Empty &&
+            oldNotice.FreightIds == null && capableNotice.Revision == oldNotice.Revision && oldNotice.RewardAmount == 80,
+            "buffered sends independently retain the recipient's negotiated projection and the same journal revision");
     }
 }
