@@ -40,7 +40,7 @@ namespace SailwindCoop.Sync
             Vector3 pos = state.Pos, vel = state.Vel; Quaternion rot = state.Rot;
             var msg = new SpawnObjectMsg
             {
-                AuthorRequester = MissionSync.Instance?.CargoRequester(e.InstanceId) ?? e.AuthorRequester,
+                AuthorRequester = e.AuthorRequester,
                 AuthorRequestId = e.AuthorRequestId,
                 Purchased = ItemOwnership.Purchased(e.Item),
                 StarterItem = ItemOwnership.Starter(e.Item),
@@ -83,7 +83,6 @@ namespace SailwindCoop.Sync
             if (e.InstanceId > 0)
             {
                 ItemOwnership.Forget((uint)e.InstanceId);
-                MissionSync.Instance?.ForgetCrossCrewCargo(e.InstanceId);
             }
             _net.Registry.Remove(e.NetId);
             if (e.Item != null)
@@ -385,7 +384,6 @@ namespace SailwindCoop.Sync
                 _projectionLosses.Remove(msg.InstanceId);
                 _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
                 ItemOwnership.Forget((uint)msg.InstanceId);
-                MissionSync.Instance?.ForgetCrossCrewCargo(msg.InstanceId);
                 ItemDedicatedBridge.RecordDedicatedDespawn(msg.InstanceId);
             }
             // InstanceId == 0 is the end of the host's item manifest (see SendManifest), not an item.
@@ -1549,8 +1547,6 @@ namespace SailwindCoop.Sync
             {
                 int iid = InstanceIdOf(item);
                 if (ItemOwnership.TryMissionAttribution(iid, out int savedSlot, out _)) return Math.Max(-1, savedSlot);
-                if (iid > 0 && MissionSync.Instance.TryGetCrossCrewCargoSlot(iid, out int ccSlot))
-                    return ccSlot;
             }
             int index = good.GetMissionIndex();
             if (index < 0 || MissionNamesProduct(item, index)) return index;

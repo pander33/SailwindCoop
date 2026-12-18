@@ -39,15 +39,7 @@ namespace SailwindCoop.Sync
         private readonly List<PendingDelivery> _pendingDeliveries = new List<PendingDelivery>();
         private int _forwardedSlot = -1;
         private bool _forwardedReward;
-        private sealed class CrossCrewCargoEntry
-        {
-            internal uint RequesterNetId;
-            internal byte Slot;
-            internal int DestinationPort;
-        }
-        private readonly Dictionary<int, CrossCrewCargoEntry> _crossCrewCargo = new Dictionary<int, CrossCrewCargoEntry>();
-        private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mission, CrossCrewCargoEntry> _crossCrewMissions =
-            new System.Runtime.CompilerServices.ConditionalWeakTable<Mission, CrossCrewCargoEntry>();
+
         public string MissionText { get; private set; } = "—";
 
         public MissionSync(CoopNet net)
@@ -553,11 +545,8 @@ namespace SailwindCoop.Sync
                 PostalExpansionCompat.IsLetter(item.GetComponent<SaveablePrefab>()) ||
                 ItemSync.Instance == null || !ItemSync.Instance.TryReleasedCargoWitness(item, port.portIndex, out var witness))
                 return false;
-            if (ItemOwnership.TryMissionSlot(witness.InstanceId, out _, out bool local))
-            {
-                if (local) return false; // existing own-journal path, including legacy public cargo
-            }
-            else if (!_crossCrewCargo.ContainsKey(witness.InstanceId)) return false;
+            // Own-journal cargo uses its existing path; foreign cargo needs a persisted ownership record.
+            if (!ItemOwnership.TryMissionSlot(witness.InstanceId, out _, out bool local) || local) return false;
             SessionGateway.Send(_net, witness, LiteNetLib.DeliveryMethod.ReliableOrdered);
             return true;
         }
@@ -629,23 +618,9 @@ namespace SailwindCoop.Sync
                 {
                     if (port == null || good == null)
                         return;
-                    int goodSlot = -1;
-                    if (_crossCrewCargo.TryGetValue(msg.InstanceId, out CrossCrewCargoEntry cargoInfo))
-                    {
-                        if (cargoInfo.DestinationPort != msg.PortIndex)
-                        {
-                            ReplyDelivery(fromPeer, msg, false, "You are at the wrong port!");
-                            return;
-                        }
-                        goodSlot = cargoInfo.Slot;
-                        if (!msg.PrepareOnly) _crossCrewCargo.Remove(msg.InstanceId);
-                    }
-                    else if (ItemOwnership.TryMissionSlot(msg.InstanceId, out int savedSlot, out bool local) && !local)
-                    {
-                        // WorldServer already checked the persisted owner, slot, prefab and destination.
-                        goodSlot = savedSlot;
-                    }
-                    if (goodSlot < 0 || goodSlot >= Slots || msg.PostalDropOff)
+                    // The server already checked the persisted owner, slot, prefab and destination.
+                    if (!ItemOwnership.TryMissionSlot(msg.InstanceId, out int goodSlot, out bool local) ||
+                        local || goodSlot < 0 || goodSlot >= Slots || msg.PostalDropOff)
                     {
                         ReplyDelivery(fromPeer, msg, false, "This cargo has no matching delivery record.");
                         return;
@@ -974,7 +949,6 @@ namespace SailwindCoop.Sync
             _pendingDeliveries.Clear();
             _forwardedSlot = -1;
             _forwardedReward = false;
-            _crossCrewCargo.Clear();
             MissionText = "—";
         }
 
@@ -987,46 +961,10 @@ namespace SailwindCoop.Sync
         internal bool IsLeaderInSameCrew()
             => !SessionGateway.IsDedicatedPlaying || IsDedicatedSameCrewAsLeader();
 
-        internal uint? CargoRequester(int instanceId)
-            => _crossCrewCargo.TryGetValue(instanceId, out var entry) ? (uint?)entry.RequesterNetId : null;
-
         internal void OnMissionRegisterGood(Mission mission, GameObject goodObj)
         {
             if (mission == null || goodObj == null || !SessionGateway.IsBubbleLeader(_net)) return;
-            if (!_crossCrewMissions.TryGetValue(mission, out CrossCrewCargoEntry entry))
-            {
-                TrackFreight(mission, goodObj);
-                return;
-            }
-            SaveablePrefab sp = goodObj.GetComponent<SaveablePrefab>();
-            if (sp != null && sp.instanceId > 0)
-                _crossCrewCargo[sp.instanceId] = entry;
-            // This cargo belongs to another crew's journal slot. Clear the leader's local
-            // Good.missionIndex immediately so UpdateLookText/PortDude never read the leader's
-            // own (or empty) slot, while _crossCrewCargo supplies AuthorRequester & MissionIndex.
-            Good g = goodObj.GetComponent<Good>();
-            if (g != null) g.RegisterAsMissionless();
-            ShipItem item = goodObj.GetComponent<ShipItem>();
-            if (item != null)
-            {
-                try { item.UpdateLookText(); } catch { }
-            }
-        }
-
-        internal void ForgetCrossCrewCargo(int instanceId)
-        {
-            if (instanceId > 0) _crossCrewCargo.Remove(instanceId);
-        }
-
-        internal bool TryGetCrossCrewCargoSlot(int instanceId, out int slot)
-        {
-            if (instanceId > 0 && _crossCrewCargo.TryGetValue(instanceId, out CrossCrewCargoEntry entry))
-            {
-                slot = entry.Slot;
-                return true;
-            }
-            slot = -1;
-            return false;
+            TrackFreight(mission, goodObj);
         }
 
         private static bool IsDedicatedSameCrewAsLeader()

@@ -75,7 +75,6 @@ namespace SailwindCoop.Sync
             var shipItem = good.GetComponent<ShipItem>();
             if (items == null || shipItem == null ||
                 !items.TrySharedIdentity(shipItem, out int itemId, out _)) return false;
-            if (_crossCrewCargo.ContainsKey(itemId)) return true;
             if (!ItemOwnership.TryMissionSlot(itemId, out int slot, out bool local)) return false;
             if (!local) return true;
             if (slot != nativeSlot || !_cargoProjection.Permits(slot, itemId, _freightIds[slot])) return false;
