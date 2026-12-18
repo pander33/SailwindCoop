@@ -104,6 +104,8 @@ internal static partial class Program
             () => TestCanonicalMissionAccept(tempRoot));
         Test("Native freight grants share settlement limits and preserve historic WAL facts",
             () => TestCanonicalGrantDomain(tempRoot));
+        Test("Concurrent native board selections reserve one active route per crew",
+            () => TestCanonicalCrewBoardRace(tempRoot));
         Test("Private freight profiles migrate real legacy checkpoint files and remain bounded after restart",
             () => TestPrivateFreightProfileMigration(tempRoot));
         Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);

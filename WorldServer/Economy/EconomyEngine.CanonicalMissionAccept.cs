@@ -55,6 +55,12 @@ namespace SailwindCoop.WorldServer
                     !WorldServerHost.IsReasonablePos(request.DockPosition) ||
                     !WorldServerHost.IsFinite(request.DockRotation))
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "Invalid native mission offer.");
+                // IslandMissionOffice.PlayerAlreadyHasMission compares these three
+                // identities, not the changing quote, count or generated UI object.
+                // Two members can click the same active crew offer before either UI refreshes.
+                if (crew.SavedMissions.Any(m => m.OriginPort == offer.OriginPort && m.DestinationPort == offer.DestinationPort &&
+                    m.GoodPrefabIndex == offer.GoodPrefabIndex))
+                    return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Your crew already has this cargo route.");
                 int slot;
                 for (slot = 0; slot < CrewMissionStateMsg.MaxMissions; slot++)
                     if (!crew.SavedMissions.Any(m => m.MissionIndex == slot) && FreightId(crew.CrewId, slot) == Guid.Empty)

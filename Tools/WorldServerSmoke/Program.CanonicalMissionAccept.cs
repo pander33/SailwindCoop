@@ -61,7 +61,7 @@ internal static partial class Program
             Assert(!tx.Sent.Any(s => s.SessionId == 93 && s.Msg is HelloExtAckMsg ack && ack.CanonicalMissionAcceptV1),
                 "legacy clients keep the old acknowledgement shape");
 
-            var previous = new MissionEntry { OriginPort = 0, DestinationPort = 31, GoodPrefabIndex = 26,
+            var previous = new MissionEntry { OriginPort = 0, DestinationPort = 31, GoodPrefabIndex = 1,
                 GoodCount = 1, DueDay = 7 };
             crew.SavedMissions.Add(previous); // Slot 0 already belongs to an unrelated earlier mission.
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());

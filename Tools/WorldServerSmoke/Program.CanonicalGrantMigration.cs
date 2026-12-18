@@ -57,6 +57,61 @@ internal static partial class Program
             actor.CanonicalAcceptRevision == 123u, "old tag-19 cargo replays exactly, without repair or new issuance rules");
     }
 
+    private static void TestCanonicalCrewBoardRace(string root)
+    {
+        const HelloExtClientFeatures native = HelloExtClientFeatures.MissionPortPolicy |
+            HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
+            HelloExtClientFeatures.PreparedMissionReputationFence | HelloExtClientFeatures.BoundMissionCargo |
+            HelloExtClientFeatures.CanonicalMissionAcceptV1;
+        var cfg = new ServerConfig { WorldId = "canonical-crew-board", Port = 0, UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams, ShareMods = false };
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), tx, cfg);
+        Assert(WorldPortCatalog.TryGetPort(0, out var port), "native board at home port");
+        var dock = new Vector3(port.X, 2f, port.Z);
+        PlayerRecord OpenBoard(uint sid, string name)
+        {
+            var id = IdentityCrypto.GenerateIdentity();
+            var player = host.Database.GetOrCreatePlayer(id.PlayerId, name, "");
+            player.SupportKind = SupportAnchorKind.Shore; player.SupportPos = dock;
+            uint netId = AuthenticateModClient(host, tx, sid, id, name, null, out _, gameVersion: "1.0.4", coreFeatures: native);
+            SendModWireMsg(host, sid, new PlayerStateMsg { NetId = netId, Frame = CoordFrame.World,
+                Pos = dock, Rot = Quaternion.identity });
+            return player;
+        }
+        var first = OpenBoard(171, "First sailor");
+        var second = OpenBoard(172, "Second sailor");
+        var unrelated = OpenBoard(173, "Other crew");
+        host.Tick(host.ClockMs + 4000L);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        Assert(host.Economy.CreateOrRenameCrew(first.PlayerId, "Freighters", false, now, out string why), why);
+        Assert(host.Economy.JoinCrew(second.PlayerId, first.CrewId, now, out why), why);
+        uint boardRevision = host.Database.DomainRevision;
+        OperationReceiptMsg Click(uint sid, PlayerRecord actor, byte destination, int count)
+        {
+            var req = new CanonicalMissionAcceptRequest { RequestId = Guid.NewGuid(), WorldEpoch = host.Database.WorldEpoch,
+                CrewId = actor.CrewId, JournalRevision = boardRevision, DockPosition = dock, DockRotation = Quaternion.identity,
+                Offer = new MissionEntry { OriginPort = 0, DestinationPort = destination, GoodPrefabIndex = 6,
+                    GoodCount = count, TotalPrice = 10 * count, DueDay = 9, Distance = 40f, InsuranceLevel = 1f } };
+            SendModWireMsg(host, sid, req.Pack());
+            var envelope = tx.Sent.Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Last(x => x.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1);
+            Assert(CanonicalMissionAcceptRequest.TryReadReceipt(envelope, out var receipt) &&
+                receipt.ClientRequestGuid == req.RequestId, "the current board click received a typed reply");
+            return receipt;
+        }
+        Assert(Click(171, first, 31, 3).Status == (byte)OperationReceiptStatus.Applied, "first click wins its normal crew route");
+        ulong settled = host.Database.LastOperationId;
+        int settledItems = host.Database.Items.Count;
+        Assert(Click(172, second, 31, 2).Status == (byte)OperationReceiptStatus.Conflict &&
+            host.Database.LastOperationId == settled && host.Database.Items.Count == settledItems &&
+            host.Database.Crews[first.CrewId].SavedMissions.Count == 1, "two distinct requests from the same crew's open boards cannot duplicate a route");
+        Assert(Click(173, unrelated, 31, 2).Status == (byte)OperationReceiptStatus.Applied &&
+            host.Database.Items.Count == settledItems + 2, "another crew has its own independent route");
+        Assert(Click(172, second, 1, 1).Status == (byte)OperationReceiptStatus.Applied &&
+            host.Database.Items.Count == settledItems + 3, "same crew can still take the same cargo to another port");
+    }
+
     private static void TestPrivateFreightProfileMigration(string root)
     {
         string dir = Path.Combine(root, "legacy-mission-private-profile");
