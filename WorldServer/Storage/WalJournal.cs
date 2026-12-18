@@ -128,20 +128,31 @@ namespace SailwindCoop.WorldServer
             Directory.CreateDirectory(_operationsDir);
         }
 
+        internal sealed class StartupRead
+        {
+            internal readonly List<WalRecord> AllRecords = new List<WalRecord>();
+            internal readonly List<WalRecord> Replay = new List<WalRecord>();
+            internal WalJournal Journal;
+            internal int LastSegment = 1;
+            internal string LastPath;
+            internal long FileLength, ValidLength;
+        }
+
         public List<WalRecord> OpenAndScan(ulong checkpointLastOpId, out List<WalRecord> replayRecords)
         {
-            var allValid = new List<WalRecord>();
-            replayRecords = new List<WalRecord>();
-            LastOperationId = checkpointLastOpId;
-            TruncatedTailBytes = 0;
+            var scanned = ScanForStartup(checkpointLastOpId);
+            OpenAfterStartupScan(scanned);
+            replayRecords = scanned.Replay;
+            return scanned.AllRecords;
+        }
 
-            List<KeyValuePair<int, string>> segments = DiscoverSegments();
-            if (segments.Count == 0)
-            {
-                _currentSegmentIndex = 1;
-                OpenSegment(_currentSegmentIndex);
-                return allValid;
-            }
+        // Separate inspection from repair/open for the stopped-world migration. A
+        // caller can copy the original bytes and validate replay before we touch it.
+        internal StartupRead ScanForStartup(ulong checkpointLastOpId)
+        {
+            if (_disposed || _stream != null)
+                throw new InvalidOperationException("Startup scan requires a closed WAL.");
+            var scanned = new StartupRead { Journal = this };
 
             ulong previous = 0, through = checkpointLastOpId;
             void Validate(WalRecord record)
@@ -157,36 +168,59 @@ namespace SailwindCoop.WorldServer
                 through = previous;
             }
 
+            var segments = DiscoverSegments();
+            _segmentMaxOpId.Clear();
             for (int s = 0; s < segments.Count; s++)
             {
                 int segIdx = segments[s].Key;
                 string path = segments[s].Value;
                 bool isLast = s == segments.Count - 1;
-                int beforeCount = allValid.Count;
+                int beforeCount = scanned.AllRecords.Count;
                 // Older pruning could remove an empty segment between retained files.
                 // Validate replay continuity by operation ID, not consecutive file names.
                 if (s > 0 && segIdx == segments[s - 1].Key)
                     throw new InvalidDataException("Operation journal segment index is duplicated.");
-                if (!ScanSegmentCore(path, isLast, allValid, out long truncatedBytes, Validate) && !isLast)
+                bool complete = ScanSegmentCore(path, scanned.AllRecords, out long validLength, out long fileLength, Validate);
+                if (!complete && !isLast)
                     throw new InvalidDataException("Incomplete operation before the last journal segment.");
-                TruncatedTailBytes += truncatedBytes;
-                ulong segMax = 0UL;
-                for (int i = beforeCount; i < allValid.Count; i++)
+                _segmentMaxOpId[segIdx] = scanned.AllRecords.Count == beforeCount ? 0UL :
+                    scanned.AllRecords[scanned.AllRecords.Count - 1].OperationId;
+                if (isLast)
                 {
-                    if (allValid[i].OperationId > segMax)
-                        segMax = allValid[i].OperationId;
+                    scanned.LastSegment = segIdx;
+                    scanned.LastPath = path;
+                    scanned.FileLength = fileLength;
+                    scanned.ValidLength = validLength;
                 }
-                _segmentMaxOpId[segIdx] = segMax;
             }
 
-            for (int i = 0; i < allValid.Count; i++)
+            foreach (var record in scanned.AllRecords)
+                if (record.OperationId > checkpointLastOpId) scanned.Replay.Add(record);
+            LastOperationId = through;
+            TruncatedTailBytes = 0;
+            return scanned;
+        }
+
+        internal void OpenAfterStartupScan(StartupRead scanned)
+        {
+            if (scanned?.Journal != this || _disposed || _stream != null)
+                throw new InvalidOperationException("A fresh scan is required to open the WAL.");
+            if (scanned.LastPath != null)
             {
-                WalRecord rec = allValid[i];
-                if (rec.OperationId > LastOperationId) LastOperationId = rec.OperationId;
-                if (rec.OperationId > checkpointLastOpId) replayRecords.Add(rec);
+                // A normal world.lock owner has excluded every cooperating writer
+                // since the scan. Verify the length before any recovery truncation.
+                using var last = new FileStream(scanned.LastPath, FileMode.Open, FileAccess.ReadWrite, FileShare.Read);
+                if (last.Length != scanned.FileLength)
+                    throw new InvalidDataException("Operation journal length changed during startup.");
+                if (scanned.ValidLength != scanned.FileLength)
+                {
+                    last.SetLength(scanned.ValidLength);
+                    last.Flush(true);
+                    TruncatedTailBytes = scanned.FileLength - scanned.ValidLength;
+                }
             }
 
-            _currentSegmentIndex = segments[segments.Count - 1].Key;
+            _currentSegmentIndex = scanned.LastSegment;
             OpenSegment(_currentSegmentIndex);
             if (_stream.Length >= _rotateBytes)
             {
@@ -194,7 +228,6 @@ namespace SailwindCoop.WorldServer
                 _currentSegmentIndex++;
                 OpenSegment(_currentSegmentIndex);
             }
-            return allValid;
         }
 
         private WalRecoveryFailure _recoveryFailure;
@@ -361,7 +394,7 @@ namespace SailwindCoop.WorldServer
             List<KeyValuePair<int, string>> segments = DiscoverSegments(opsDir);
             for (int s = 0; s < segments.Count; s++)
             {
-                ScanSegmentCore(segments[s].Value, truncateOnBadTail: false, allValid, out _);
+                ScanSegmentCore(segments[s].Value, allValid, out _, out _);
             }
 
             for (int i = 0; i < allValid.Count; i++)
@@ -399,7 +432,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Operation journal exceeds the transfer limit. Checkpoint and stop the server normally first.");
                 // Fail closed on any damaged tail; only regular server recovery may classify/repair it.
                 var records = new List<WalRecord>();
-                if (!ScanSegmentCore(segment.Value, truncateOnBadTail: false, records, out _))
+                if (!ScanSegmentCore(segment.Value, records, out _, out _))
                     throw new InvalidDataException("Operation journal is incomplete or damaged. No source files were repaired.");
                 foreach (var record in records)
                 {
@@ -435,13 +468,10 @@ namespace SailwindCoop.WorldServer
             return list;
         }
 
-        private static bool ScanSegmentCore(string path, bool truncateOnBadTail, List<WalRecord> output,
-            out long truncatedBytes, Action<WalRecord> validate = null)
+        private static bool ScanSegmentCore(string path, List<WalRecord> output,
+            out long validLength, out long fileLength, Action<WalRecord> validate = null)
         {
-            truncatedBytes = 0L;
-            FileAccess access = truncateOnBadTail ? FileAccess.ReadWrite : FileAccess.Read;
-            FileShare share = truncateOnBadTail ? FileShare.Read : (FileShare.ReadWrite | FileShare.Delete);
-            using (var fs = new FileStream(path, FileMode.Open, access, share))
+            using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
             {
                 long validEnd = 0;
                 long fileLen = fs.Length;
@@ -486,14 +516,9 @@ namespace SailwindCoop.WorldServer
                     validEnd += HeaderBytes + payloadLen;
                 }
 
-                bool clean = validEnd == fileLen;
-                if (truncateOnBadTail && !clean)
-                {
-                    truncatedBytes = fileLen - validEnd;
-                    fs.SetLength(validEnd);
-                    fs.Flush(true);
-                }
-                return clean;
+                validLength = validEnd;
+                fileLength = fileLen;
+                return validEnd == fileLen;
             }
         }
 

@@ -201,6 +201,7 @@ namespace SailwindCoop.WorldServer
                 List<OperationReceiptRecord> checkpointReceipts;
                 ulong checkpointOpId = 0UL;
                 bool needsCheckpointUpgrade = false;
+                GenerationManifest profileBaseline = null;
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
                     Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
@@ -222,11 +223,7 @@ namespace SailwindCoop.WorldServer
                     if (needsCheckpointUpgrade)
                         WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
                     Checkpoints.LoadCheckpointTemplate(loadedManifest);
-                    // No WAL scan/truncation, player traffic or plugin initialization before the cold copy.
-                    bool profileUpgrade = loadedManifest.VerifiedPro6 ||
-                        System.Linq.Enumerable.Any(loadedDb.Players.Values, p => p.HasPrivateMissionState);
-                    if (!offlineMaintenanceMode || profileUpgrade)
-                        Checkpoints.PreparePrivateProfileUpgrade(loadedManifest, loadedDb.WorldEpoch, accessPath, profileUpgrade);
+                    profileBaseline = loadedManifest;
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
@@ -304,10 +301,6 @@ namespace SailwindCoop.WorldServer
                         Config.WorldId = Database.WorldId;
                 }
 
-                // Do not change the stored identity before rejecting an incompatible layout.
-                if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
-                    SaveConfigSafe();
-
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)
                 {
                     OwnershipPolicy = Config.ItemOwnershipPolicy,
@@ -334,13 +327,30 @@ namespace SailwindCoop.WorldServer
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, 0L);
                 InitializeCoreServices();
 
-                List<WalRecord> replayRecords;
-                List<WalRecord> allValid = Wal.OpenAndScan(checkpointOpId, out replayRecords);
-                if (Receipts.Count == 0)
-                    WalTx.RestoreCoveredLegacyReceipts(allValid, checkpointOpId);
-                ReplayedWalRecords = WalTx.ReplayAll(replayRecords);
-                if (ReplayedWalRecords != replayRecords.Count || Database.LastOperationId != Wal.LastOperationId)
-                    throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
+                var walStartup = Wal.ScanForStartup(checkpointOpId);
+                bool pendingPrivateProfile = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
+                    System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
+                // Offline apply/reset are writers too. Read-only inspection has its
+                // own path. Any unapplied WAL can introduce the first PRO6 state.
+                using (var backup = profileBaseline == null ? null : Checkpoints.PreparePrivateProfileBackup(profileBaseline,
+                    Database.WorldEpoch, accessPath, pendingPrivateProfile || walStartup.Replay.Count != 0))
+                {
+                    if (Receipts.Count == 0)
+                        WalTx.RestoreCoveredLegacyReceipts(walStartup.AllRecords, checkpointOpId);
+                    ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
+                    if (ReplayedWalRecords != walStartup.Replay.Count || Database.LastOperationId != Wal.LastOperationId)
+                        throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
+                    bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
+                        System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
+                    // Prove replay before calling a backup COMPLETE, and keep the
+                    // unaltered journal in it before any repair of a torn tail.
+                    Checkpoints.PublishPrivateProfileBackup(backup, Wal.LastOperationId, fence);
+                    Wal.OpenAfterStartupScan(walStartup);
+                    if (fence) Checkpoints.FencePrivateProfileCheckpoint();
+                }
+                // Do not change the stored identity before validating the checkpoint and WAL.
+                if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
+                    SaveConfigSafe();
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
                 foreach (var item in Database.Items.Values)
@@ -384,7 +394,10 @@ namespace SailwindCoop.WorldServer
                         var seed = WriteAndPruneCheckpoint();
                         // A newly created world now has its first complete baseline and has not accepted clients.
                         if (seed != null)
-                            Checkpoints.PreparePrivateProfileUpgrade(seed, Database.WorldEpoch, accessPath, false);
+                        {
+                            using var backup = Checkpoints.PreparePrivateProfileBackup(seed, Database.WorldEpoch, accessPath, requiresExact: false);
+                            Checkpoints.PublishPrivateProfileBackup(backup, Wal.LastOperationId, requiresExact: false);
+                        }
                     }
                 }
 

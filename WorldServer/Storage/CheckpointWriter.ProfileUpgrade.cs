@@ -54,20 +54,31 @@ namespace SailwindCoop.WorldServer
             return guarded;
         }
 
-        // Called only during host construction, under the exclusive world lock and before
-        // network callbacks or external plugins can run. For existing worlds this precedes
-        // even WAL tail repair. A brand new world's first closed checkpoint is the baseline.
-        internal void PreparePrivateProfileUpgrade(GenerationManifest baseline, ulong epoch,
-            string configuration, bool activate)
+        private const string CompleteImageName = "COMPLETE.txt";
+        private const string StagingOwnerName = ".sailwind-pro6-stage";
+        private const string ExternalConfigName = "external-server.config.json";
+        private const string InventoryLabel = "Inventory SHA256 v2: ";
+        private const int MaxCutoverCopies = 2;
+
+        // Only a writer under world.lock may prepare an image. Reading the WAL to
+        // identify its frames is already safe; do not replay, repair or open it yet.
+        internal PreparedProfileBackup PreparePrivateProfileBackup(GenerationManifest baseline, ulong epoch,
+            string configuration, bool requiresExact)
         {
-            if (_lockStream == null || baseline == null) throw new InvalidOperationException("A locked checkpoint is required for PRO6 preparation.");
-            if (Path.GetFileName(TemplatePath(_worldDir)) == Pro6TemplateName) return;
-            _stoppedProfileBackup = CreateStoppedProfileBackup(_worldDir, baseline, epoch, configuration, activate);
-            AfterProfileBackupForTest?.Invoke();
-            if (activate) FencePrivateProfileCheckpoint();
+            if (_lockStream == null || baseline == null)
+                throw new InvalidOperationException("A locked checkpoint is required for PRO6 preparation.");
+            if (Path.GetFileName(TemplatePath(_worldDir)) == Pro6TemplateName) return null;
+            return StageStoppedProfileBackup(_worldDir, baseline, epoch, configuration, requiresExact);
         }
 
-        private void FencePrivateProfileCheckpoint()
+        internal void PublishPrivateProfileBackup(PreparedProfileBackup backup, ulong replayedThrough, bool requiresExact)
+        {
+            if (backup == null) return;
+            _stoppedProfileBackup = backup.Publish(replayedThrough, requiresExact);
+            AfterProfileBackupForTest?.Invoke();
+        }
+
+        internal void FencePrivateProfileCheckpoint()
         {
             if (Path.GetFileName(TemplatePath(_worldDir)) == Pro6TemplateName)
             {
@@ -75,100 +86,281 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (_lockStream == null || _stoppedProfileBackup == null ||
-                !File.Exists(Path.Combine(_stoppedProfileBackup, "COMPLETE.txt")))
+                !File.Exists(Path.Combine(_stoppedProfileBackup, CompleteImageName)))
                 throw new InvalidDataException("Writing a PRO6 profile requires a verified stopped-world backup. Reopen this world normally to prepare the migration.");
-            // The deployed PRO5 host requires this exact root file *even after selecting
-            // previous.manifest*. Never modify the generations, their hashes or their two
-            // recovery pointers. This same-directory rename is the format cutover. It is
-            // sticky even after the last private profile is purged.
+            // The deployed PRO5 host requires this exact root file even after selecting
+            // previous.manifest. Do not rewrite the two pointers or any generation.
             File.Move(Path.Combine(_worldDir, "template.save"), Path.Combine(_worldDir, Pro6TemplateName));
             SyncProfileDirectory(_worldDir);
             _profileFenceFlushed = true;
             AfterProfileFenceForTest?.Invoke();
         }
 
-        // A digest over the published backup's own logical tree (not live paths).
-        // Length-prefixed, sorted names distinguish empty directories, unusual file names
-        // and added/removed files. The completion record is the only excluded root file.
-        private static string ImageDigest(string baseDir)
+        private static FileAttributes RegularProfileEntry(string path)
         {
-            void Walk(BinaryWriter writer, string dir, bool root)
+            var attributes = File.GetAttributes(path);
+            if ((attributes & FileAttributes.ReparsePoint) != 0)
+                throw new InvalidDataException("A linked file or directory cannot be verified in the stopped-world backup: " + path);
+            return attributes;
+        }
+
+        private static int ProfilePermissions(string path)
+        {
+#if NET8_0_OR_GREATER
+            if (OperatingSystem.IsLinux())
             {
-                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidDataException("A linked directory is not a stopped-world image.");
+                // Preserve ordinary permissions, not privileged execution bits. No ownership or ACL transfer.
+                return (int)(File.GetUnixFileMode(path) & (UnixFileMode)0x3ff);
+            }
+#endif
+            return 0;
+        }
+
+        private static void PreserveProfilePermissions(string from, string to)
+        {
+#if NET8_0_OR_GREATER
+            if (OperatingSystem.IsLinux())
+            {
+                int mode = ProfilePermissions(from);
+                File.SetUnixFileMode(to, (UnixFileMode)mode);
+                if (File.GetUnixFileMode(to) != (UnixFileMode)mode)
+                    throw new IOException("Stopped-world backup permissions could not be preserved: " + from);
+            }
+#endif
+        }
+
+        private static void CreatePrivateProfileDirectory(string path)
+        {
+#if NET8_0_OR_GREATER
+            if (OperatingSystem.IsLinux())
+            {
+                const UnixFileMode mode = UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute;
+                Directory.CreateDirectory(path, mode);
+                File.SetUnixFileMode(path, mode);
+                return;
+            }
+#endif
+            Directory.CreateDirectory(path);
+        }
+
+        // Hash names, ordinary Unix modes, tree structure and contents. A retry
+        // compares durable state too, not just the checkpoint number. The live
+        // process may rotate its three diagnostic files on each startup.
+        private static string ImageDigest(string baseDir, bool forRetry = false, string externalConfiguration = null)
+        {
+            void WriteFile(BinaryWriter writer, string entry)
+            {
+                writer.Write(ProfilePermissions(entry));
+                using (var input = File.OpenRead(entry))
+                using (var fileHash = SHA256.Create())
+                    writer.Write(fileHash.ComputeHash(input));
+            }
+
+            void Walk(BinaryWriter writer, string dir, int depth, string rootChild)
+            {
+                RegularProfileEntry(dir);
+                writer.Write(ProfilePermissions(dir));
                 var entries = Directory.GetFileSystemEntries(dir);
                 Array.Sort(entries, StringComparer.Ordinal);
                 foreach (string entry in entries)
                 {
                     string name = Path.GetFileName(entry);
-                    if (root && name == "COMPLETE.txt") continue;
-                    var attrs = File.GetAttributes(entry);
-                    if ((attrs & FileAttributes.ReparsePoint) != 0)
-                        throw new InvalidDataException("A linked file is not a stopped-world image.");
-                    bool isDir = (attrs & FileAttributes.Directory) != 0;
+                    if (!forRetry && depth == 0 && name == CompleteImageName) continue;
+                    if (forRetry && ((depth == 0 && (name == "world.lock" || name == PendingReplacementMarker)) ||
+                        (depth == 1 && rootChild == "logs" &&
+                         (name == "server.log" || name == "server.prev.log" || name == "server.status.json"))))
+                        continue;
+                    bool isDir = (RegularProfileEntry(entry) & FileAttributes.Directory) != 0;
                     writer.Write((byte)(isDir ? 1 : 2));
                     writer.Write(name);
-                    if (isDir) Walk(writer, entry, false);
-                    else
-                    {
-                        using (var input = File.OpenRead(entry))
-                        using (var fileHash = SHA256.Create())
-                            writer.Write(fileHash.ComputeHash(input));
-                    }
+                    if (isDir) Walk(writer, entry, depth + 1, depth == 0 ? name : rootChild);
+                    else WriteFile(writer, entry);
                 }
                 writer.Write((byte)0);
             }
+
             using (var hash = SHA256.Create())
             using (var stream = new CryptoStream(Stream.Null, hash, CryptoStreamMode.Write))
             {
-                using (var writer = new BinaryWriter(stream, Encoding.UTF8, true)) Walk(writer, baseDir, true);
+                using (var writer = new BinaryWriter(stream, Encoding.UTF8, true))
+                {
+                    Walk(writer, baseDir, 0, "");
+                    if (forRetry)
+                    {
+                        foreach (string suffix in new[] { "", ".bak" })
+                        {
+                            string path = externalConfiguration == null ? null : externalConfiguration + suffix;
+                            bool exists = File.Exists(path);
+                            writer.Write(exists);
+                            if (exists)
+                            {
+                                RegularProfileEntry(path);
+                                WriteFile(writer, path);
+                            }
+                        }
+                    }
+                }
                 stream.FlushFinalBlock();
                 return BitConverter.ToString(hash.Hash).Replace("-", "");
             }
         }
 
-        private static string CreateStoppedProfileBackup(string directory, GenerationManifest expected,
-            ulong epoch, string configuration, bool activate)
+        private static void RemoveProfileStaging(string staging, string owner)
+        {
+            if (!Directory.Exists(staging)) return;
+            RegularProfileEntry(staging);
+            string marker = Path.Combine(staging, StagingOwnerName);
+            if (!File.Exists(marker))
+            {
+                // An interruption before writing the marker can leave an empty
+                // directory. Never recurse into an unrecognized staging tree.
+                Directory.Delete(staging, recursive: false);
+                return;
+            }
+            RegularProfileEntry(marker);
+            if (!string.Equals(File.ReadAllText(marker), owner, StringComparison.Ordinal))
+                throw new IOException("The PRO6 staging directory belongs to another world: " + staging);
+
+            void Remove(string dir, bool root)
+            {
+                RegularProfileEntry(dir);
+                CreatePrivateProfileDirectory(dir); // A copied directory may have been read-only.
+                foreach (string entry in Directory.GetFileSystemEntries(dir))
+                {
+                    if (root && Path.GetFileName(entry) == StagingOwnerName) continue;
+                    if ((RegularProfileEntry(entry) & FileAttributes.Directory) != 0) Remove(entry, false);
+                    else File.Delete(entry);
+                }
+                if (root) File.Delete(marker); // Keep the ownership proof until every other file is gone.
+                Directory.Delete(dir);
+            }
+            Remove(staging, true);
+        }
+
+        internal sealed class PreparedProfileBackup : IDisposable
+        {
+            internal string Target, Adoption, Staging, Owner;
+            internal GenerationManifest Baseline;
+            internal ulong Epoch;
+
+            internal string Publish(ulong replayedThrough, bool requiresExact)
+            {
+                string retained = !requiresExact && Adoption != null ? Adoption : Target;
+                if (retained == null)
+                    throw new IOException("The PRO6 cutover backup retry limit was reached. Move an earlier verified cutover image to safe storage before retrying.");
+                if (Staging == null || retained == Adoption)
+                {
+                    // A previous attempt could have stopped just after its final rename.
+                    SyncProfileDirectory(Path.GetDirectoryName(retained));
+                    return retained;
+                }
+
+                string info = "Verified stopped-world image. Stop the server; restore world/ as a whole; never mix individual files.\n" +
+                    "World " + Baseline.WorldId + ", epoch " + Epoch + ", generation " + Baseline.Generation + ".\n" +
+                    (Baseline.VerifiedPro6 ? "The source already contained PRO6: this image is NOT a PRO5 downgrade.\n" :
+                    "Only use a binary compatible with this checkpoint, its WAL and its plugins. Changes after this backup are not included.\n") +
+                    "UTC: " + DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\n" +
+                    "Checkpoint OpId: " + Baseline.LastOperationId + "; startup WAL replay validated through OpId: " + replayedThrough + ".\n" +
+                    "The original WAL is copied in full, including any repairable torn tail.\n" +
+                    InventoryLabel + ImageDigest(Staging) + "\n";
+                WriteFileDurable(Path.Combine(Staging, CompleteImageName), Encoding.UTF8.GetBytes(info));
+                SyncProfileDirectory(Staging);
+                Directory.Move(Staging, retained);
+                Staging = null;
+                SyncProfileDirectory(Path.GetDirectoryName(retained));
+                return retained;
+            }
+
+            public void Dispose()
+            {
+                if (Staging == null) return;
+                // If cleanup itself fails, the same owned path is reused (or
+                // explicitly refused) on retry; it cannot multiply on disk.
+                try { RemoveProfileStaging(Staging, Owner); }
+                catch (Exception e) when (e is IOException || e is UnauthorizedAccessException || e is InvalidDataException) { }
+            }
+        }
+
+        private static PreparedProfileBackup StageStoppedProfileBackup(string directory, GenerationManifest expected,
+            ulong epoch, string configuration, bool requiresExact)
         {
             string source = Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
             string parent = Path.GetDirectoryName(source);
             if (string.IsNullOrEmpty(parent)) throw new IOException("Cannot create a stopped-world backup beside the world root.");
-            // One immutable adoption point per legacy world/epoch, not one full copy per
-            // empty restart. If a cold boot now finds private state, take a fresh point even
-            // when the initial adoption copy predates it. Never overwrite either backup.
             string identity = ComputeSha256Hex(Encoding.UTF8.GetBytes(expected.WorldId + ":" + epoch));
-            string primary = Path.Combine(parent, Path.GetFileName(source) + ".before-pro6-" + identity.Substring(0, 16));
-            if (!activate && Directory.Exists(primary))
-            {
-                string image = Path.Combine(primary, "world");
-                if (!File.Exists(Path.Combine(primary, "COMPLETE.txt")) ||
-                    !TryLoadLatestValidReadOnly(image, out var saved, out _, out var past) ||
-                    saved.WorldEpoch != epoch || saved.WorldId != expected.WorldId)
-                    throw new InvalidDataException("The existing stopped-world PRO6 adoption backup cannot be verified: " + primary);
-                ReadCheckpointTemplate(image, past, out _);
-                string record = File.ReadAllText(Path.Combine(primary, "COMPLETE.txt"));
-                if (!record.EndsWith("Inventory SHA256: " + ImageDigest(primary) + "\n", StringComparison.Ordinal))
-                    throw new InvalidDataException("The contents of the stopped-world backup changed: " + primary);
-                return primary;
-            }
-            string target = Directory.Exists(primary) ? primary + "-" + Guid.NewGuid().ToString("N") : primary;
-            string staging = target + ".partial-" + Guid.NewGuid().ToString("N");
-            string copy = Path.Combine(staging, "world");
+            // v1 images were byte-only and did not verify modes. Preserve them as
+            // earlier recovery points without trusting them as ready v2 images.
+            string primary = Path.Combine(parent, Path.GetFileName(source) + ".before-pro6-" + identity.Substring(0, 16) + "-v2");
+            string staging = primary + ".partial";
+            string owner = "SailwindCoop PRO6 staging v2\n" + source + "\n" + expected.WorldId + "\n" + epoch;
+            RemoveProfileStaging(staging, owner);
 
-            void Regular(string path)
+            string external = null;
+            if (!string.IsNullOrWhiteSpace(configuration))
             {
-                if ((File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0)
-                    throw new IOException("A linked file or directory cannot be verified in the stopped-world backup: " + path);
+                string path = Path.GetFullPath(configuration);
+                var comparison = Path.DirectorySeparatorChar == (char)92 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!path.StartsWith(source + Path.DirectorySeparatorChar, comparison)) external = path;
             }
+
+            void VerifyCompleted(string candidate)
+            {
+                string image = Path.Combine(candidate, "world");
+                string recordPath = Path.Combine(candidate, CompleteImageName);
+                RegularProfileEntry(candidate);
+                RegularProfileEntry(recordPath);
+                if (!TryLoadLatestValidReadOnly(image, out var saved, out _, out var past) ||
+                    saved.WorldEpoch != epoch || saved.WorldId != expected.WorldId ||
+                    !File.ReadAllText(recordPath).EndsWith(InventoryLabel + ImageDigest(candidate) + "\n", StringComparison.Ordinal))
+                    throw new InvalidDataException("The existing stopped-world PRO6 backup cannot be verified: " + candidate);
+                ReadCheckpointTemplate(image, past, out _);
+            }
+
+            string sourceRetryDigest = null;
+            bool IsExact(string candidate)
+            {
+                sourceRetryDigest ??= ImageDigest(source, forRetry: true, externalConfiguration: external);
+                return string.Equals(sourceRetryDigest, ImageDigest(Path.Combine(candidate, "world"), forRetry: true,
+                    externalConfiguration: Path.Combine(candidate, ExternalConfigName)), StringComparison.Ordinal);
+            }
+
+            var plan = new PreparedProfileBackup { Target = primary, Owner = owner, Baseline = expected, Epoch = epoch };
+            if (Directory.Exists(primary))
+            {
+                VerifyCompleted(primary);
+                plan.Adoption = primary;
+                if (!requiresExact || IsExact(primary)) return plan;
+                plan.Target = null;
+                for (int i = 1; i <= MaxCutoverCopies; i++)
+                {
+                    string cutover = primary + "-cutover-" + i;
+                    if (Directory.Exists(cutover))
+                    {
+                        VerifyCompleted(cutover);
+                        if (!IsExact(cutover)) continue;
+                        plan.Target = cutover;
+                        return plan;
+                    }
+                    if (plan.Target == null && !File.Exists(cutover)) plan.Target = cutover;
+                }
+                // With no new slot, ordinary startup can still continue from the
+                // verified adoption image if replay does not require the fence.
+                if (plan.Target == null) return plan;
+            }
+            if (File.Exists(plan.Target))
+                throw new IOException("The stopped-world backup destination is already occupied: " + plan.Target);
+
+            string copy = Path.Combine(staging, "world");
 
             void CopyFile(string from, string to)
             {
-                Regular(from);
+                RegularProfileEntry(from);
                 using (var original = new FileStream(from, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
                 using (var output = new FileStream(to, FileMode.CreateNew, FileAccess.ReadWrite, FileShare.None, 65536, FileOptions.WriteThrough))
                 using (var hash = SHA256.Create())
                 {
                     original.CopyTo(output);
+                    PreserveProfilePermissions(from, to);
                     output.Flush(true);
                     original.Position = output.Position = 0;
                     if (!hash.ComputeHash(original).SequenceEqual(hash.ComputeHash(output)))
@@ -178,14 +370,11 @@ namespace SailwindCoop.WorldServer
 
             void Tree(string from, string to, bool root)
             {
-                Regular(from);
-                Directory.CreateDirectory(to);
+                RegularProfileEntry(from);
+                CreatePrivateProfileDirectory(to);
                 foreach (string file in Directory.GetFiles(from))
                 {
                     string leaf = Path.GetFileName(file);
-                    // Both belong to the running lock owner, not to the restore image.
-                    // Preserve an active Embedded transaction token as evidence *outside*
-                    // the image; a half-installed world never reaches this method.
                     if (root && leaf == "world.lock") continue;
                     if (root && leaf == PendingReplacementMarker)
                         CopyFile(file, Path.Combine(staging, "embedded-transaction-token.txt"));
@@ -193,30 +382,22 @@ namespace SailwindCoop.WorldServer
                 }
                 foreach (string child in Directory.GetDirectories(from))
                     Tree(child, Path.Combine(to, Path.GetFileName(child)), false);
+                PreserveProfilePermissions(from, to);
                 SyncProfileDirectory(to);
             }
 
             try
             {
-                Directory.CreateDirectory(staging);
-#if NET8_0_OR_GREATER
-                if (!OperatingSystem.IsWindows())
-                    File.SetUnixFileMode(staging, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
-#endif
-                Tree(source, copy, true); // Includes all plugin_data, WAL, catalogs, operator files and both recovery pointers.
-                if (!string.IsNullOrWhiteSpace(configuration))
-                {
-                    string path = Path.GetFullPath(configuration);
-                    // External VPS configurations are common. Keep them out of the restore image so
-                    // a duplicate basename cannot overwrite a different world-local configuration.
-                    var comparison = Path.DirectorySeparatorChar == (char)92 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
-                    if (!path.StartsWith(source + Path.DirectorySeparatorChar, comparison))
-                    {
-                        foreach (string suffix in new[] { "", ".bak" })
-                            if (File.Exists(path + suffix))
-                                CopyFile(path + suffix, Path.Combine(staging, "external-server.config.json" + suffix));
-                    }
-                }
+                CreatePrivateProfileDirectory(staging);
+                plan.Staging = staging;
+                WriteFileDurable(Path.Combine(staging, StagingOwnerName), Encoding.UTF8.GetBytes(owner));
+                SyncProfileDirectory(staging);
+                Tree(source, copy, true);
+                if (external != null)
+                    foreach (string suffix in new[] { "", ".bak" })
+                        if (File.Exists(external + suffix))
+                            CopyFile(external + suffix, Path.Combine(staging, ExternalConfigName + suffix));
+
                 if (!TryLoadLatestValidReadOnly(copy, out var db, out _, out var verified) ||
                     verified.Generation != expected.Generation || verified.WorldId != expected.WorldId ||
                     verified.VerifiedWorldStateVersion != expected.VerifiedWorldStateVersion ||
@@ -225,22 +406,13 @@ namespace SailwindCoop.WorldServer
                     !string.Equals(verified.WorldStateSha256, expected.WorldStateSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("The stopped-world copy did not reopen the same checkpoint.");
                 ReadCheckpointTemplate(copy, verified, out _);
-                string info = "Verified stopped-world image. Stop the server; restore world/ as a whole; never mix individual files.\n" +
-                    "World " + expected.WorldId + ", epoch " + epoch + ", generation " + verified.Generation + ".\n" +
-                    (verified.VerifiedPro6 ? "The source already contained PRO6: this image is NOT a PRO5 downgrade.\n" :
-                    "Only use a binary compatible with this checkpoint, its WAL and its plugins. Changes after this backup are not included.\n");
-                info += "UTC: " + DateTime.UtcNow.ToString("O", System.Globalization.CultureInfo.InvariantCulture) + "\n" +
-                    "Checkpoint OpId: " + expected.LastOperationId + ". The original WAL is copied in full.\n" +
-                    "Inventory SHA256: " + ImageDigest(staging) + "\n";
-                WriteFileDurable(Path.Combine(staging, "COMPLETE.txt"), Encoding.UTF8.GetBytes(info));
-                SyncProfileDirectory(staging);
-                Directory.Move(staging, target);
-                SyncProfileDirectory(parent);
-                return target;
+                // No COMPLETE marker until the host validates WAL replay.
+                return plan;
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
             {
-                throw new IOException("Stopped-world PRO6 backup did not complete. No profile cutover was performed. Partial copy: " + staging, ex);
+                plan.Dispose();
+                throw new IOException("Stopped-world PRO6 backup did not complete. No profile cutover was performed: " + staging, ex);
             }
         }
     }

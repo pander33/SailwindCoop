@@ -106,8 +106,7 @@ internal static partial class Program
             () => TestCanonicalGrantDomain(tempRoot));
         Test("Concurrent native board selections reserve one active route per crew",
             () => TestCanonicalCrewBoardRace(tempRoot));
-        Test("PRO6 cold backups preserve plugin data and a stopped legacy reader cannot fall back after cutover",
-            () => TestPro6ColdRollbackAndReaderFence(tempRoot));
+        RunPro6ProfileUpgradeTests(tempRoot);
         Test("Private freight profiles migrate real legacy checkpoint files and remain bounded after restart",
             () => TestPrivateFreightProfileMigration(tempRoot));
         Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);
@@ -229,6 +228,16 @@ internal static partial class Program
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 
+    private static void RunPro6ProfileUpgradeTests(string tempRoot)
+    {
+        Test("PRO6 cold backups preserve modes, retry bounds, plugins and the legacy reader fence",
+            () => TestPro6ColdRollbackAndReaderFence(tempRoot));
+        Test("PRO6 offline reset checkpoints private state restored from a raw WAL-only mission",
+            () => TestPro6OfflineWalOnly(tempRoot));
+        Test("PRO6 never completes an image or fences before semantically valid journal replay",
+            () => TestPro6ReplayFailureHasNoCutover(tempRoot));
+    }
+
     private static void RunHandTransferTests(string tempRoot)
     {
         Test("Durable hand transfer capability and wire", TestHandTransferWire);
@@ -255,7 +264,7 @@ internal static partial class Program
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") &&
-            !args.Contains("--embedded-menu-exit-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+            !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -267,6 +276,12 @@ internal static partial class Program
                 Test("Dedicated purchase and resale use server-authored prices", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
                 Test("Server-priced house and hull charges survive crew-mode change and WAL replay", () => TestCycle1DedicatedGameplayHardening(tempRoot));
                 Console.WriteLine("WorldServer vessel prices: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--pro6-only"))
+            {
+                RunPro6ProfileUpgradeTests(tempRoot);
+                Console.WriteLine("PRO6 profile upgrade: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--mod-bonds-only"))
