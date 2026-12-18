@@ -11,7 +11,122 @@ internal static partial class Program
     {
         Test("Settings Quit Game template resolves the native root and only exact known paths", VerifySettingsQuitTemplate);
         Test("title click opens the native Co-op page and keeps F8 independent", VerifyNativeTitleEntryWiring);
+        Test("Return to Main Menu is opt-in and directly above native Quit", VerifyOptionalReturnToMenuRow);
+        Test("Main menu exit waits for confirmed saves and protects borrowed slots", VerifySafeReturnToMenuRouting);
+        Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
     }
+
+    private static void VerifyOptionalReturnToMenuRow()
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var bridge = assembly.MainModule.GetType("SailwindCoop.Api.ReturnToTitleIntegration");
+        var enable = bridge?.Methods.SingleOrDefault(m => m.Name == "Enable");
+        Assert(enable != null && bridge.IsPublic && enable.IsPublic && enable.IsStatic &&
+            enable.Parameters.Count == 0 && enable.ReturnType.MetadataType == MetadataType.Boolean,
+            "Standalone add-on must find the stable opt-in bridge");
+        Assert(!bridge.Methods.Any(m => m.Name == ".cctor"), "the bridge must start disabled");
+
+        var menu = assembly.MainModule.Types.Single(t => t.Name == "GameMenuUI");
+        var rows = menu.Methods.Single(m => m.Name == "RefreshPausePage").Body.Instructions.ToList();
+        string[] labels = rows.Where(i => i.OpCode == OpCodes.Ldstr).Select(i => (string)i.Operand)
+            .Where(s => s == "Resume" || s == "Co-op" || s == "Settings" ||
+                s == "Return to Main Menu" || s == "Quit Game").ToArray();
+        Assert(labels.SequenceEqual(new[] { "Resume", "Co-op", "Settings", "Return to Main Menu", "Quit Game" }) &&
+            (int)menu.Fields.Single(f => f.Name == "PauseRows").Constant >= 6,
+            "hosts must retain every action, with Return directly above Quit");
+        int gate = rows.FindIndex(i => i.Operand is MethodReference m && m.Name == "get_Enabled" &&
+            m.DeclaringType == bridge);
+        int row = rows.FindIndex(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Return to Main Menu");
+        int quit = rows.FindIndex(i => i.OpCode == OpCodes.Ldstr && (string)i.Operand == "Quit Game");
+        Assert(gate >= 0 && row > gate && quit > row &&
+            rows.Skip(gate + 1).Take(row - gate - 1).Any(i => i.OpCode.FlowControl == FlowControl.Cond_Branch &&
+                i.Operand is Instruction target && rows.IndexOf(target) > row && rows.IndexOf(target) <= quit),
+            "without the add-on only the new row is skipped");
+        Assert(Calls(menu.Methods.Single(m => m.Name == "RefreshMainMenuExitPrompt"), "get_ReturningToMainMenu") &&
+            Calls(menu.Methods.Single(m => m.Name == "ConfirmMainMenuExit"), "TryReturnToMainMenu"),
+            "the native prompt confirms the selected action and suppresses input while leaving");
+    }
+
+    private static void VerifySafeReturnToMenuRouting()
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var route = coop.Methods.Single(m => m.Name == "get_CurrentMainMenuExitMode");
+        Assert(Calls(route, "get_IsBubbleHosting") && Calls(route, "get_IsDedicatedWorldContext") &&
+            !Calls(route, "get_IsBubbleLeader") && !Calls(route, "get_ViewerIsAdmin"),
+            "remote admins / physics leaders are guests, not embedded hosts");
+
+        var exit = Iterator(coop, "ReturnToMainMenu");
+        int leave = CallIndex(exit, "LeaveWorld");
+        foreach (string save in new[] { "SaveLocalWorldForMainMenu", "TrySaveAndStopForMainMenu", "SaveFromGame" })
+            Assert(CallIndex(exit, save) >= 0 && CallIndex(exit, save) < leave, save + " must precede scene teardown");
+        Assert(Calls(coop.Methods.Single(m => m.Name == "MainMenuExitBlocked"), "HostSaveBusy") &&
+            !Calls(exit, "SaveGame"), "in-progress saves are refused and guests do not enter vanilla SaveGame");
+        var leaveWorld = Iterator(coop, "LeaveWorld");
+        Assert(CallIndex(leaveWorld, "HostSaveBusy") >= 0 &&
+            CallIndex(leaveWorld, "HostSaveBusy") < CallIndex(leaveWorld, "PrepareToLeaveWorld"),
+            "the save fence must be before session teardown");
+        var prep = coop.Methods.Single(m => m.Name == "PrepareToLeaveWorld");
+        Assert(Calls(prep, "RestoreDedicatedSlotState"), "Dedicated borrowed slots must be restored");
+
+        var patches = assembly.MainModule.Types.Single(t => t.Name == "SavePatches");
+        var saveWrite = patches.Methods.Single(m => m.Name == "WriteWorld");
+        int atomicWrite = CallIndex(saveWrite, "WriteWorld");
+        int marked = saveWrite.Body.Instructions.ToList().FindIndex(i => i.OpCode == OpCodes.Stfld &&
+            i.Operand is FieldReference field && field.Name == "Written");
+        Assert(atomicWrite >= 0 && marked > atomicWrite &&
+            Calls(patches.Methods.Single(m => m.Name == "BindSaveIterator"), "Add") &&
+            Calls(patches.Methods.Single(m => m.Name == "FinishSave"), "Remove") &&
+            Calls(patches.Methods.Single(m => m.Name == "PreSaveGame"), "get_ReturningToMainMenu"),
+            "only the exact atomic save iterator can authorize exit; no autosaves during exit");
+        var nativeSave = Iterator(coop, "SaveLocalWorldForMainMenu");
+        Assert(Calls(nativeSave, "get_MainMenuNativeSaveCommitted") &&
+            Calls(coop.Methods.Single(m => m.Name == "Update"), "get_MainMenuNativeSaveCommitted"),
+            "use the same save confirmation in the exit flow and to fence post-save Classic writes");
+        var committed = coop.Methods.Single(m => m.Name == "get_MainMenuNativeSaveCommitted");
+        foreach (string check in new[] { "Finished", "Written", "Failure", "Slot" })
+            Assert(committed.Body.Instructions.Any(i => i.OpCode == OpCodes.Ldfld &&
+                i.Operand is FieldReference field && field.Name == check && field.DeclaringType.Name == "MenuWorldSave"),
+                "native save completion must check " + check);
+    }
+
+    private static void VerifyTitleReloadReadiness()
+    {
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var reload = coop.Methods.Single(m => m.Name == "ReloadGameScenes");
+        var reset = reload.Body.Instructions.ToList();
+        int loadScene = CallIndex(reload, "LoadScene");
+        foreach (string fieldName in new[] { "readyToSave", "activeSlotsCount" })
+        {
+            int index = reset.FindIndex(i => i.OpCode == OpCodes.Stsfld &&
+                i.Operand is FieldReference field && field.Name == fieldName);
+            Assert(index >= 0 && index < loadScene, fieldName + " must be reset before initializing the new title scene");
+        }
+        Assert(reset.Any(i => i.OpCode == OpCodes.Ldsfld && i.Operand is FieldReference field &&
+            field.Name == "rigidbodySafetyMonitors"), "reset the native list that otherwise retains old rigidbodies");
+        var exit = Iterator(coop, "LeaveWorld");
+        int reloadCall = CallIndex(exit, "ReloadGameScenes");
+        int readyCall = CallIndex(exit, "IsNativeTitleReady");
+        Assert(reloadCall >= 0 && reloadCall < readyCall &&
+            exit.Body.Instructions.Skip(reloadCall + 1).Take(readyCall - reloadCall - 1).Any(i =>
+                i.Operand is FieldReference f && f.Name.StartsWith("<previousMenu>", StringComparison.Ordinal) &&
+                (i.Next.OpCode == OpCodes.Beq || i.Next.OpCode == OpCodes.Beq_S || i.Next.OpCode == OpCodes.Ceq ||
+                 i.Next.Operand is MethodReference comparison && comparison.Name == "ReferenceEquals")),
+            "wait for a different StartMenu after the reload");
+        var menu = assembly.MainModule.Types.Single(t => t.Name == "GameMenuUI");
+        var ready = menu.Methods.Single(m => m.Name == "IsNativeTitleReady");
+        Assert(Calls(ready, "get_activeInHierarchy") && Calls(ready, "IsMenuAnimating"), "mere object existence is not title readiness");
+    }
+
+    private static MethodDefinition Iterator(TypeDefinition owner, string name) =>
+        owner.NestedTypes.Single(t => t.Name.StartsWith("<" + name + ">d__", StringComparison.Ordinal))
+            .Methods.Single(m => m.Name == "MoveNext");
+
+    private static int CallIndex(MethodDefinition body, string name) =>
+        body.Body.Instructions.ToList().FindIndex(i => i.Operand is MethodReference call && call.Name == name);
+
+    private static bool Calls(MethodDefinition body, string name) => CallIndex(body, name) >= 0;
 
     private sealed class QuitTemplate
     {

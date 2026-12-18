@@ -1,6 +1,8 @@
 using System;
 using System.IO;
 using SailwindCoop.WorldServer;
+using SailwindCoop.Net;
+using LiteNetLib;
 using UnityEngine;
 
 internal static partial class Program
@@ -72,6 +74,91 @@ internal static partial class Program
         Assert(writes == 2, "Dispose must not silently retry after the terminal shutdown report");
         Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out _, out _, out var manifest) &&
                manifest.Generation == oldGeneration, "persistent failure must preserve the previous checkpoint");
+    }
+
+    private static void TestEmbeddedMainMenuExitSaveBeforeDrain(string tempRoot)
+    {
+        string world = Path.Combine(tempRoot, "embedded-menu-exit");
+        var cfg = new ServerConfig { WorldId = "embedded-menu-exit", UseRealStarterWorld = false, PauseWhenEmpty = false };
+        var plugin = new FinalDrainProbePlugin();
+        var transport = new MainMenuExitTransport();
+        Guid vesselId;
+        int writes = 0;
+        using (var host = new WorldServerHost(world, transport, cfg))
+        {
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(null, out _),
+                "a VPS / standalone server must never take this exit path");
+            host.EmbeddedOwnerPlayerId = Guid.NewGuid();
+            var vessel = host.Database.AddStarterVessel(101, new Vector3(10f, 0f, 10f));
+            vesselId = vessel.VesselId;
+            var old = host.WriteEmbeddedCheckpoint();
+            vessel.RealPos = new Vector3(21f, 0f, 34f);
+            host.Database.Items[99900] = new ItemRecord
+            {
+                ItemId = 99900, PrefabIndex = 5, Placement = ItemPlacementKind.PlayerHand,
+                HolderPlayerId = Guid.NewGuid(), LastConfirmedKind = SupportAnchorKind.Vessel,
+                LastConfirmedVesselId = vesselId, LastConfirmedPos = new Vector3(1f, 2f, 3f),
+                LastConfirmedRot = Quaternion.identity,
+            };
+            host.OnPeerConnected(1, "first");
+            host.OnPeerConnected(2, "second");
+            host.RegisterServerPlugin(plugin);
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
+            {
+                writes++;
+                throw new IOException("injected menu checkpoint failure");
+            };
+
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(() => throw new Exception("projection must not run"),
+                    out string diskError) && diskError.Contains("injected menu checkpoint failure") &&
+                !host.IsDraining && host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0,
+                "failed publication must not stop or disconnect the world");
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var previous, out _, out var prevManifest) &&
+                prevManifest.Generation == old.Generation && previous.Vessels[vesselId].RealPos.x == 10f,
+                "failed publication must retain the old readable checkpoint");
+
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () => writes++;
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(() => throw new IOException("injected vanilla projection failure"),
+                    out string projectionError) && projectionError.Contains("injected vanilla projection failure") &&
+                !host.IsDraining && host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0,
+                "optional vanilla projection failure must leave the session live too");
+
+            bool projected = false;
+            transport.OnDisconnect = () => Assert(projected, "a peer was disconnected before configured export was done");
+            Assert(host.TrySaveAndDrainEmbeddedForMenu(() =>
+                {
+                    Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var saved, out _, out var manifest) &&
+                        manifest.Generation > old.Generation && saved.Vessels[vesselId].RealPos.x == 21f,
+                        "the current world must be readable before disconnect");
+                    Assert(host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0,
+                        "checkpoint and export must complete while clients and plugins are still live");
+                    projected = true;
+                }, out string exitError) && exitError == "" && projected &&
+                host.IsDraining && host.ConnectedPeerCount == 0 && transport.Disconnects == 2 && plugin.ShutdownCount == 1,
+                "successful close must disconnect everyone after saving");
+            Assert(host.TryFinalizeShutdown(out _) && writes == 3, "normal stop must not re-open final writes after commit");
+        }
+
+        Assert(writes == 3 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
+        using var reopened = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(reopened.Database.Vessels[vesselId].RealPos.x == 21f &&
+            reopened.Database.Items[99900].Placement == ItemPlacementKind.VesselDeck &&
+            reopened.Database.Items[99900].VesselId == vesselId,
+            "restart must retain the saved world and release old hands onto their last confirmed support");
+    }
+
+    private sealed class MainMenuExitTransport : IWorldServerTransport
+    {
+        public int Disconnects;
+        public Action OnDisconnect;
+        public void SendToPeer(uint peerSessionId, byte channel, DeliveryMethod method, INetMessage msg) { }
+        public void SendRawEnvelope(uint peerSessionId, byte channel, DeliveryMethod method, uint bubbleId, uint bubbleEpoch, uint senderNetId, MsgType innerType, ArraySegment<byte> innerPayload) { }
+        public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload) { }
+        public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail)
+        {
+            OnDisconnect?.Invoke();
+            Disconnects++;
+        }
     }
 
     private sealed class FinalDrainProbePlugin : ISailwindServerPlugin

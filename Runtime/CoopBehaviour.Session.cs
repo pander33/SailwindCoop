@@ -519,9 +519,8 @@ namespace SailwindCoop.Runtime
         {
             if (!CanManageClientProfile || !GameState.playing || !_inHostWorldCopy)
                 return;
-            Reconnect.Cancel();
-            _leavingWorld = true;
-            StartCoroutine(LeaveWorld(null));
+            if (!TryReturnToMainMenu(CurrentMainMenuExitMode, out string error))
+                Notice(error);
         }
 
         private void ApplyActiveClientSlotChanged()
@@ -1041,6 +1040,7 @@ namespace SailwindCoop.Runtime
 
         private void TickSteamJoin()
         {
+            if (_returningToMainMenu) return;
             float now = Time.realtimeSinceStartup;
             if (!_steamStartChecked && now >= SteamStartDelay)
             {
@@ -2021,21 +2021,27 @@ namespace SailwindCoop.Runtime
 
         private IEnumerator LeaveWorld(System.Action join)
         {
-            if (!Guarded("Leaving the world", PrepareToLeaveWorld))
+            bool returningToMenu = join == null;
+            StartMenu previousMenu = UnityEngine.Object.FindObjectOfType<StartMenu>();
+            // No session has been torn down at this point. Never destroy the native
+            // save coroutine; abort before touching the world if it cannot finish.
+            for (float t = 0f; t < 10f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
+                yield return null;
+            if (SaveTransferSync.HostSaveBusy())
             {
-                Reconnect.Cancel();
-                _leavingWorld = false;
-                GameMenuPause.ReturnToSolo();
+                AbortLeaveWorld("A save is still running. Your world has not been closed.", returningToMenu);
                 yield break;
             }
-            yield return null;
-            for (float t = 0f; t < 10f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime) yield return null;
+
+            if (!Guarded("Leaving the world", PrepareToLeaveWorld))
+            {
+                AbortLeaveWorld("Could not safely close this world. Check the game log.", returningToMenu);
+                yield break;
+            }
 
             if (!Guarded("Returning to the title screen", ReloadGameScenes))
             {
-                Reconnect.Cancel();
-                _leavingWorld = false;
-                GameMenuPause.ReturnToSolo();
+                AbortLeaveWorld("Could not open the main menu. Restart the game.", returningToMenu);
                 yield break;
             }
 
@@ -2043,17 +2049,20 @@ namespace SailwindCoop.Runtime
             for (float t = 0f; t < 90f && !title; t += Time.unscaledDeltaTime)
             {
                 yield return null;
-                title = UnityEngine.Object.FindObjectOfType<StartMenu>() != null;
+                StartMenu current = UnityEngine.Object.FindObjectOfType<StartMenu>();
+                title = current != null && !ReferenceEquals(current, previousMenu) &&
+                    (!returningToMenu || GameMenuUI.IsNativeTitleReady(current));
             }
-            _leavingWorld = false;
+
             if (!title)
             {
-                Reconnect.Cancel();
-                Notice("Could not return to the title screen. Restart the game, then join.");
-                Plugin.Logger.LogError("[Coop] The title screen did not appear within 90 s after leaving the world");
+                AbortLeaveWorld("The main menu did not finish loading. Restart the game.", returningToMenu);
                 yield break;
             }
-            Plugin.Logger.LogInfo("[Coop] Back on the title screen, joining");
+            _leavingWorld = false;
+            _returningToMainMenu = _mainMenuExitCommitted = false;
+            _mainMenuNativeSave = null;
+            Plugin.Logger.LogInfo("[Coop] Back on the title screen");
             ClearNotice();
             if (join != null) Guarded("Join after leaving the world", join);
         }
@@ -2165,13 +2174,15 @@ namespace SailwindCoop.Runtime
 
         private void PrepareToLeaveWorld()
         {
-            Plugin.Logger.LogInfo("[Coop] Leaving the loaded world to join a session");
-            TeardownSession("leave-world", saveClientProfile: true);
-            SaveProfileAfterSession("leave-world");
+            Plugin.Logger.LogInfo("[Coop] Leaving the loaded world");
+            // Manual return has already confirmed the appropriate save, and an
+            // Embedded host has already stopped through its save-first close.
+            TeardownSession("leave-world", saveClientProfile: !_returningToMainMenu);
+            if (!_returningToMainMenu) SaveProfileAfterSession("leave-world");
             _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
             RestoreDedicatedSlotState();
-            Notice("Leaving this world to join...");
+            Notice(_returningToMainMenu ? "Returning to the main menu..." : "Leaving this world to join...");
         }
 
         // The game sets these while a world runs and never clears them, because it never leaves a world.
@@ -2197,8 +2208,11 @@ namespace SailwindCoop.Runtime
             // Left set, the autosave of the new scene would write the title screen over the current slot:
             // its timer starts at zero and only this flag holds it back when the game starts.
             SaveLoadManager.readyToSave = false;
+            // SaveSlots.Awake rebuilds its array but only increments this static counter.
+            SaveSlots.activeSlotsCount = 0;
             // Lists the game only ever adds to; the entries of the old scene are destroyed objects.
             TraderBoat.traderBoats?.Clear();
+            FloatingOriginManager.rigidbodySafetyMonitors?.Clear();
             try
             {
                 var ports = AccessTools.Field(typeof(Recovery), "ports")?.GetValue(null) as System.Collections.IList;
@@ -2210,6 +2224,7 @@ namespace SailwindCoop.Runtime
             _loadedDedicatedWorldCopy = false;
             _loadedHostWorldProfileSlot = -1;
             _loadingDedicatedStagedWorld = false;
+            _discardDedicatedWorldOnLoadEnd = false;
             Dedicated?.Bootstrap?.ClearStagedLoadFile();
             RestoreDedicatedSlotState();
             SaveTransfer?.RestoreGuestSlot();

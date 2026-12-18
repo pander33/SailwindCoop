@@ -40,10 +40,35 @@ namespace SailwindCoop.Sync
             }
         }
 
+        internal sealed class MenuWorldSave
+        {
+            internal readonly int Slot = SaveSlots.currentSlot;
+            internal bool Bound, Written, Finished;
+            internal string Failure = "";
+        }
+
+        private static readonly ConditionalWeakTable<object, MenuWorldSave> MenuWorldSaves =
+            new ConditionalWeakTable<object, MenuWorldSave>();
+        private static MenuWorldSave _nextMenuWorldSave, _activeMenuWorldSave;
+
+        // Bind this request to the exact native iterator. A prior save, an unrelated
+        // autosave and an aborted coroutine cannot authorize tearing down a host.
+        internal static MenuWorldSave StartMenuWorldSave()
+        {
+            if (!CargoSaveReady || WorldSaveBusy || SaveLoadManager.instance == null)
+                return null;
+            var ticket = new MenuWorldSave();
+            _nextMenuWorldSave = ticket;
+            try { SaveLoadManager.instance.SaveGame(compressed: true); }
+            finally { _nextMenuWorldSave = null; }
+            return ticket.Bound ? ticket : null;
+        }
+
         private struct SaveStepState
         {
             public bool CargoCheckpoint;
             public EmbeddedNativeSave Embedded;
+            public MenuWorldSave MenuSave;
         }
 
         private static readonly ConditionalWeakTable<object, EmbeddedNativeSave> EmbeddedNativeSaves =
@@ -193,6 +218,13 @@ namespace SailwindCoop.Sync
                 _nextEmbeddedNativeSave = null;
                 if (__result == null) return;
                 if (permission != null) EmbeddedNativeSaves.Add(__result, permission);
+                var menuSave = _nextMenuWorldSave;
+                _nextMenuWorldSave = null;
+                if (menuSave != null)
+                {
+                    MenuWorldSaves.Add(__result, menuSave);
+                    menuSave.Bound = true;
+                }
                 if (!_requestCargoCheckpoint) return;
                 _cargoCheckpointIterator = __result;
                 _cargoCheckpointSlot = SaveSlots.currentSlot;
@@ -202,9 +234,15 @@ namespace SailwindCoop.Sync
 
         private static void BeginSaveStep(object __instance, out SaveStepState __state)
         {
-            __state = new SaveStepState { CargoCheckpoint = _writingCargoCheckpoint, Embedded = _activeEmbeddedNativeSave };
+            __state = new SaveStepState
+            {
+                CargoCheckpoint = _writingCargoCheckpoint,
+                Embedded = _activeEmbeddedNativeSave,
+                MenuSave = _activeMenuWorldSave,
+            };
             _writingCargoCheckpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
             EmbeddedNativeSaves.TryGetValue(__instance, out _activeEmbeddedNativeSave);
+            MenuWorldSaves.TryGetValue(__instance, out _activeMenuWorldSave);
         }
 
         private static IEnumerable<CodeInstruction> StageWorldSave(IEnumerable<CodeInstruction> instructions)
@@ -260,6 +298,9 @@ namespace SailwindCoop.Sync
             ItemSync.Instance?.ValidateClassicCarrierSave(data as SaveContainer);
             ShipyardSync.Instance?.ValidateClassicRentalSave(data as SaveContainer);
             int slot = SaveSlots.currentSlot;
+            var menuSave = _activeMenuWorldSave;
+            if (menuSave != null && menuSave.Slot != slot)
+                throw new InvalidOperationException("The selected save slot changed before writing.");
             var formatter = new BinaryFormatter();
             string primary = ResolveSlotSavePath(slot);
             if (_writingCargoCheckpoint)
@@ -273,6 +314,7 @@ namespace SailwindCoop.Sync
             {
                 AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
                     stream => formatter.Serialize(stream, data));
+                if (menuSave != null) menuSave.Written = true;
                 PatchGuard.Run(() => {
                     if (string.Equals(_cachedHashPrimary, primary, StringComparison.Ordinal))
                         _cachedHashHex = null;
@@ -307,9 +349,19 @@ namespace SailwindCoop.Sync
         {
             bool checkpoint = ReferenceEquals(__instance, _cargoCheckpointIterator);
             _writingCargoCheckpoint = __state.CargoCheckpoint;
+            var menuSave = _activeMenuWorldSave;
             _activeEmbeddedNativeSave = __state.Embedded;
+            _activeMenuWorldSave = __state.MenuSave;
             if (__exception != null || !__result)
+            {
                 EmbeddedNativeSaves.Remove(__instance);
+                if (menuSave != null)
+                {
+                    menuSave.Failure = __exception?.Message ?? "";
+                    menuSave.Finished = true;
+                    MenuWorldSaves.Remove(__instance);
+                }
+            }
             if (checkpoint && (__exception != null || !__result)) _cargoCheckpointIterator = null;
             try
             {
@@ -388,6 +440,9 @@ namespace SailwindCoop.Sync
             try
             {
                 CoopBehaviour coop = CoopBehaviour.Instance;
+                // There must be no background vanilla write after the exit has been
+                // committed. Only the exact native save requested by the exit can run.
+                if (coop != null && coop.ReturningToMainMenu && _nextMenuWorldSave == null) return false;
                 if (coop != null && coop.SaveTransfer != null && coop.SaveTransfer.ProtectLocalSlot) return false;
                 if (coop != null && coop.IsInOwnHostedBubbleWorld)
                     return PrepareEmbeddedBubbleWorldForVanillaSave(coop);

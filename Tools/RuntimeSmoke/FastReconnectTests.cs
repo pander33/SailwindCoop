@@ -734,7 +734,9 @@ internal static class FastReconnectTests
                 CalledBefore(Method(embeddedHost, "FlushNetworkAndWriteCheckpoint"), "FlushNetworkForCheckpoint", "WriteEmbeddedCheckpoint") &&
                 Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "ApplyDirectEmbeddedClientFlush") &&
                 Calls(Method(embeddedHost, "FlushNetworkForCheckpoint"), "GetEmbeddedClientFlushCounters") &&
-                CalledBefore(Method(embeddedHost, "SyncWorldToSaveCore"), "FlushNetworkForCheckpoint", "CaptureVanillaExportSnapshot") &&
+                CalledBefore(Method(embeddedHost, "SyncWorldToSaveCore"), "FlushNetworkForCheckpoint", "ExportWorldToSave") &&
+                CalledBefore(Method(embeddedHost, "SyncWorldToSaveCore"), "FlushNetworkAndWriteCheckpoint", "ExportWorldToSave") &&
+                CalledBefore(Method(embeddedHost, "ExportWorldToSave"), "CaptureVanillaExportSnapshot", "ExportDatabaseToSave") &&
                 Calls(Method(boatContexts, "Refresh"), "get_SetEpoch") &&
                 Calls(Method(cloneMgr, "ReconcileAllMooringsAndAnchorsInPlace"), "ReconcileAllInPlace") &&
                 Calls(Method(mooringBinder, "ReconcileVesselInPlace"), "ApplyAuthoritativeAnchorState") &&

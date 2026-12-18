@@ -597,6 +597,42 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Used only by the in-process host's Return to Main Menu action. Unlike an
+        // irrevocable process shutdown, a failed write here must leave the session live.
+        internal bool TrySaveAndDrainEmbeddedForMenu(Action afterCheckpoint, out string error)
+        {
+            if (EmbeddedOwnerPlayerId == Guid.Empty || _disposed || _finalDrainPhase != FinalDrainPhase.NotStarted)
+            {
+                error = "The embedded world is not available for a fresh checkpoint.";
+                return false;
+            }
+
+            try
+            {
+                if (WriteAndPruneCheckpoint() == null)
+                    throw new IOException("The hosted world checkpoint was not written.");
+                afterCheckpoint?.Invoke();
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                return false;
+            }
+
+            // The latest world was committed while nobody had been disconnected.
+            // Any durable cleanup ops are journaled normally. On next startup the
+            // server also recovers offline holders, parked vessels and open stakes.
+            // Do not attempt a second mandatory checkpoint after dropping peers.
+            _shutdownResultHandled = true;
+            _draining = true;
+            _finalDrainPhase = FinalDrainPhase.Cleaning;
+            try { CompleteFinalDrainCleanup(); }
+            catch (Exception e) { EmitLog("[Save] Post-checkpoint embedded shutdown cleanup: " + e.Message); }
+            _finalDrainPhase = FinalDrainPhase.Saved;
+            error = "";
+            return true;
+        }
+
         internal bool TryFinalizeShutdown(out string error)
         {
             // Hosted and standalone callers report the outcome before disposing. Do not retry

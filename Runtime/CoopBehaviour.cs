@@ -976,7 +976,7 @@ namespace SailwindCoop.Runtime
             try
             {
                 CoopKeybinds.Tick();
-                bool allowMenuKey = !CoopKeybinds.IsCaptureSuppressing &&
+                bool allowMenuKey = !_returningToMainMenu && !CoopKeybinds.IsCaptureSuppressing &&
                     ((!CoopKeybinds.SuppressGameplayInput && !MenuTypingText) ||
                      IsFunctionKey(Plugin.Cfg.MenuKey.Value) ||
                      CoopMenuOpen);
@@ -1004,6 +1004,11 @@ namespace SailwindCoop.Runtime
             {
                 Plugin.Logger.ReportError("[Coop] Game menu failed", e, ref _gameMenuFailures);
             }
+
+            // Do not accept new Classic mutations between end-of-frame save commit
+            // and teardown, or process a loopback disconnect as connection loss
+            // after the Embedded close. Still poll normally if the save fails.
+            if (_mainMenuExitCommitted || MainMenuNativeSaveCommitted) return;
 
             if (!GameState.playing && !GameState.currentlyLoading && SaveLoadManager.instance != null)
             {

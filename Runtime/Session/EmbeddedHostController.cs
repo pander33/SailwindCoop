@@ -394,6 +394,11 @@ namespace SailwindCoop.Runtime
             if (shuttingDown) FlushNetworkForCheckpoint(localClient);
             else FlushNetworkAndWriteCheckpoint(localClient);
 
+            return ExportWorldToSave(targetSavePath, localClient, shuttingDown);
+        }
+
+        private string ExportWorldToSave(string targetSavePath, DedicatedClientSession localClient, bool shuttingDown)
+        {
             string resolvedTarget = !string.IsNullOrWhiteSpace(targetSavePath)
                 ? targetSavePath
                 : (!string.IsNullOrWhiteSpace(SourceSavePath) ? SourceSavePath : null);
@@ -483,6 +488,47 @@ namespace SailwindCoop.Runtime
                 Port = BoundPort,
                 IsDedicated = true,
             };
+        }
+
+        internal bool TrySaveAndStopForMainMenu(DedicatedClientSession localClient, bool syncVanilla,
+            bool useLiveVanillaScene, out string error)
+        {
+            if (!IsRunning)
+            {
+                error = "The embedded server is not running.";
+                return false;
+            }
+
+            var host = _host;
+            try
+            {
+                FlushNetworkForCheckpoint(localClient);
+                if (!ReferenceEquals(host, _host))
+                {
+                    error = "The embedded server stopped while preparing the checkpoint.";
+                    return false;
+                }
+
+                Action projectToVanilla = null;
+                if (syncVanilla && HasSourceSave && !IsStandaloneNewWorld)
+                {
+                    projectToVanilla = () => ExportWorldToSave(null, useLiveVanillaScene ? localClient : null,
+                        shuttingDown: false);
+                }
+
+                if (!host.TrySaveAndDrainEmbeddedForMenu(projectToVanilla, out error))
+                    return false;
+            }
+            catch (Exception e)
+            {
+                error = e.Message;
+                return false;
+            }
+
+            // Finalization was already confirmed by the save-first drain. Release the
+            // local server and its transports without another disk write.
+            Stop();
+            return true;
         }
 
         public void Stop()

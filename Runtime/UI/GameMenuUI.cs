@@ -17,7 +17,7 @@ namespace SailwindCoop.Runtime
         public override void OnActivate()
         {
             var coop = CoopBehaviour.Instance;
-            if (coop != null && coop.ModalOverlayOpen) return;
+            if (coop != null && (coop.ModalOverlayOpen || coop.ReturningToMainMenu)) return;
             Action pressed = Pressed;
             if (pressed != null) PatchGuard.Run(pressed, e => Plugin.Logger.LogWarning("[GameMenu] " + e));
         }
@@ -52,7 +52,7 @@ namespace SailwindCoop.Runtime
             internal Action Action;
         }
 
-        private const int Rows = 5, PauseRows = 5;
+        private const int Rows = 5, PauseRows = 6;
         private const int BodyLines = 4, BodyWidth = 48, RowWidth = 37, FieldLength = 64, AddressFieldLength = 128;
         private const int MaxFailures = 3;
         // The page is a copy of the game's recovery page; these places on it were tried in game 0.39.
@@ -82,7 +82,7 @@ namespace SailwindCoop.Runtime
         private GameCoopSettingsUI _settings;
 
         private StartMenu _menu;
-        private GameObject _kit, _startUI, _settingsUI, _recoveryUI, _confirmQuitUI, _page, _pausePage, _titleEntry;
+        private GameObject _kit, _startUI, _settingsUI, _recoveryUI, _confirmQuitUI, _page, _pausePage, _pauseBack, _titleEntry;
         private TextMesh _body, _pauseTitle, _pauseBody;
         private readonly Row[] _rows = new Row[Rows];
         private readonly Row[] _pauseRows = new Row[PauseRows];
@@ -91,6 +91,8 @@ namespace SailwindCoop.Runtime
 
         private Place _place = Place.Closed;
         private bool _pauseOpen;
+        private MainMenuExitMode? _confirmMainMenuExit;
+        private string _mainMenuPromptError = "";
         private bool _quitOpenedFromPause;
         private int _lastPauseRowCount = -1;
         private float _pauseRefreshAt;
@@ -188,6 +190,7 @@ namespace SailwindCoop.Runtime
                 bool modalOpen = coop != null && coop.ModalOverlayOpen;
                 bool gameMenuTyping = coop != null && coop.GameMenu != null && coop.GameMenu.Typing;
                 if (!CoopKeybinds.SuppressGameplayInput &&
+                    !(coop?.ReturningToMainMenu ?? false) &&
                     !modalOpen &&
                     !gameMenuTyping &&
                     !(IsMovementKey(__0) && GameMenuPause.HoldsMovement)) return true;
@@ -296,9 +299,15 @@ namespace SailwindCoop.Runtime
         private bool TakeMenuKey()
         {
             if (!Input.GetKeyDown("escape") && !Input.GetKeyDown("f10") && !Input.GetKeyDown(KeyCode.JoystickButton6)) return false;
-            if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame) return true;
+            if (CoopKeybinds.SuppressGameplayInput || _coop.ModalOverlayOpen || _coop.AvatarConsumedEscapeThisFrame ||
+                _coop.ReturningToMainMenu) return true;
             if (_pauseOpen && GameState.playing)
             {
+                if (_confirmMainMenuExit.HasValue)
+                {
+                    CancelMainMenuExit();
+                    return true;
+                }
                 ClosePausePage();
                 Invoke("SettingsToGame");
                 return true;
@@ -348,6 +357,7 @@ namespace SailwindCoop.Runtime
 
         private bool HandleMenuButtonClick(StartMenu menu, StartMenuButtonType button)
         {
+            if (_coop.ReturningToMainMenu) return false;
             if (_broken || _menu == null || menu != _menu || !GameState.playing || GameState.currentlyLoading || _pausePage == null)
                 return true;
             if (IsMenuAnimating(menu) || !_showNativeSettings.Available || !_hideNativeSettings.Available) return true;
@@ -411,6 +421,7 @@ namespace SailwindCoop.Runtime
                     MouseLook.ToggleMouseLook(newState: false);
                 }
                 // Not in the frame the title scene came: StartMenu.Start has to measure its logo first.
+                if (_coop.ReturningToMainMenu) _reopenTitle = false;
                 if (_reopenTitle && _place == Place.Closed && (_settings == null || !_settings.Open) &&
                     !GameState.playing && !GameState.currentlyLoading && Time.unscaledTime >= _boundAt + 1f)
                 {
@@ -456,6 +467,9 @@ namespace SailwindCoop.Runtime
         {
             ResetPageState();
             _pauseOpen = false;
+            _confirmMainMenuExit = null;
+            _mainMenuPromptError = "";
+            _pauseBack = null;
             _quitOpenedFromPause = false;
             _lastPauseRowCount = -1;
             _settings?.Destroy();
@@ -742,9 +756,9 @@ namespace SailwindCoop.Runtime
 
             page.Find("button recover").gameObject.SetActive(false);
 
-            GameObject backObj = page.Find("button back").gameObject;
-            Swap(backObj, ResumeFromPauseMenu);
-            backObj.transform.localPosition = new Vector3(0f, BackY, FrontZ);
+            _pauseBack = page.Find("button back").gameObject;
+            Swap(_pauseBack, BackFromPauseMenu);
+            _pauseBack.transform.localPosition = new Vector3(0f, BackY, FrontZ);
 
             for (int i = 0; i < PauseRows; i++)
             {
@@ -927,6 +941,14 @@ namespace SailwindCoop.Runtime
         internal static bool IsMenuAnimating(StartMenu menu)
             => menu != null && AnimsPlaying != null && (int)AnimsPlaying.GetValue(menu) > 0;
 
+        internal static bool IsNativeTitleReady(StartMenu menu)
+        {
+            if (menu == null || !StartMenu.menuEnabled || GameState.playing || GameState.currentlyLoading ||
+                GameState.changingStartRegion || IsMenuAnimating(menu)) return false;
+            GameObject title = Field(menu, "startUI");
+            return title != null && title.activeInHierarchy;
+        }
+
         private void OpenTitle()
         {
             // The game ignores its own buttons while its menus slide; so does this one.
@@ -941,6 +963,9 @@ namespace SailwindCoop.Runtime
             if (_pausePage == null) return;
             ClosePage();
             if (_settings != null && _settings.Open) _settings.ClosePage();
+            _confirmMainMenuExit = null;
+            _mainMenuPromptError = "";
+            _coop.ClearMainMenuExitError();
             _pauseOpen = true;
             _pausePage.SetActive(true);
             UpdateScrollLighting();
@@ -959,6 +984,12 @@ namespace SailwindCoop.Runtime
         {
             if (_pausePage == null) return;
             _pauseRefreshAt = Time.unscaledTime + 0.2f;
+            if (_coop.ReturningToMainMenu || _confirmMainMenuExit.HasValue)
+            {
+                RefreshMainMenuExitPrompt();
+                return;
+            }
+            if (_pauseBack != null && !_pauseBack.activeSelf) _pauseBack.SetActive(true);
 
             bool canWorldPause = _coop.CanUseWorldPause;
             bool worldPaused = !_coop.PlayingCoop || _coop.WorldGameplayPaused || Time.timeScale == 0f;
@@ -992,7 +1023,7 @@ namespace SailwindCoop.Runtime
                 if (admin.Length > 0) _pauseBody.text += "\n" + admin;
             }
 
-            var entries = new List<Entry>(5)
+            var entries = new List<Entry>(PauseRows)
             {
                 new Entry("Resume", ResumeFromPauseMenu),
             };
@@ -1000,20 +1031,29 @@ namespace SailwindCoop.Runtime
                 entries.Add(new Entry(_coop.WorldPauseLabel, ToggleWorldPauseFromMenu, !_coop.DedicatedAdminCommandPending));
             entries.Add(new Entry("Co-op", OpenWorldFromPauseMenu));
             entries.Add(new Entry("Settings", OpenVanillaSettingsFromPauseMenu));
+            if (SailwindCoop.Api.ReturnToTitleIntegration.Enabled)
+                entries.Add(new Entry("Return to Main Menu", OpenMainMenuExitPrompt));
             entries.Add(new Entry("Quit Game", OpenQuitConfirmFromPauseMenu));
+            FillPauseRows(entries, confirmingExit: false);
+        }
 
+        private void FillPauseRows(List<Entry> entries, bool confirmingExit)
+        {
+            bool six = entries.Count == PauseRows;
             bool five = entries.Count >= 5;
-            float topY = five ? 0.80f : 0.74f;
-            float step = five ? 0.29f : 0.33f;
-            float height = five ? 0.235f : 0.25f;
-            float textScale = five ? 0.0150f : 0.0155f;
+            float topY = confirmingExit ? 0.16f : five ? 0.80f : 0.74f;
+            float step = confirmingExit ? 0.33f : five ? 0.29f : 0.33f;
+            float height = six ? 0.205f : five ? 0.235f : 0.25f;
+            float textScale = six ? 0.014f : five ? 0.0150f : 0.0155f;
 
             for (int i = 0; i < PauseRows; i++)
             {
                 Row row = _pauseRows[i];
                 if (i < entries.Count)
                 {
-                    Arrange(row.Root.transform, topY - step * i, height, textScale);
+                    // Keep Resume and the world-pause toggle at their normal heights.
+                    float y = six && i >= 2 ? topY - step - 0.235f * (i - 1) : topY - step * i;
+                    Arrange(row.Root.transform, y, height, textScale);
                     Fill(row, entries[i]);
                 }
                 else
@@ -1031,9 +1071,93 @@ namespace SailwindCoop.Runtime
 
         private void PressPauseRow(int index)
         {
-            if (index < 0 || index >= PauseRows) return;
+            if (_coop.ReturningToMainMenu || index < 0 || index >= PauseRows) return;
             _pauseRows[index]?.Action?.Invoke();
             _pauseRefreshAt = 0f;
+        }
+
+        private void OpenMainMenuExitPrompt()
+        {
+            if (_coop.ReturningToMainMenu) return;
+            PlayUiSound(UISounds.buttonClick);
+            _coop.ClearMainMenuExitError();
+            _mainMenuPromptError = "";
+            _confirmMainMenuExit = _coop.CurrentMainMenuExitMode;
+            RefreshPausePage();
+        }
+
+        private void RefreshMainMenuExitPrompt()
+        {
+            if (_pauseTitle != null) _pauseTitle.text = "Main Menu";
+            bool busy = _coop.ReturningToMainMenu;
+            if (_pauseBack != null && _pauseBack.activeSelf == busy) _pauseBack.SetActive(!busy);
+            var entries = new List<Entry>(2);
+            if (busy)
+            {
+                if (_pauseBody != null) _pauseBody.text = _confirmMainMenuExit == MainMenuExitMode.DedicatedGuest
+                    ? "Leaving the server..." : "Saving and leaving this world...";
+            }
+            else
+            {
+                var mode = _confirmMainMenuExit.Value;
+                string detail, label;
+                switch (mode)
+                {
+                    case MainMenuExitMode.ClassicHost:
+                    case MainMenuExitMode.EmbeddedHost:
+                        detail = "Save this world and return to the main menu?\nThis will disconnect everyone.";
+                        label = "Save and End Session";
+                        break;
+                    case MainMenuExitMode.DedicatedGuest:
+                        detail = "Leave this server and return to the main menu?\nThe server stays online.";
+                        label = "Leave Server";
+                        break;
+                    case MainMenuExitMode.ClassicGuest:
+                        detail = "Save your character and leave this session?\nThe host and other players can keep playing.";
+                        label = "Leave Session";
+                        break;
+                    default:
+                        detail = "Save your game and return to the main menu?";
+                        label = "Save and Return";
+                        break;
+                }
+                string error = _mainMenuPromptError.Length != 0 ? _mainMenuPromptError : _coop.MainMenuExitError;
+                if (_pauseBody != null) _pauseBody.text = Wrap(error.Length == 0 ? detail : detail + "\n" + error, BodyWidth, 6);
+                entries.Add(new Entry(label, ConfirmMainMenuExit));
+                entries.Add(new Entry("Cancel", CancelMainMenuExit));
+            }
+            FillPauseRows(entries, confirmingExit: true);
+        }
+
+        private void ConfirmMainMenuExit()
+        {
+            if (!_confirmMainMenuExit.HasValue || _coop.ReturningToMainMenu) return;
+            PlayUiSound(UISounds.buttonClick);
+            _coop.ClearMainMenuExitError();
+            _mainMenuPromptError = "";
+            if (!_coop.TryReturnToMainMenu(_confirmMainMenuExit.Value, out string error))
+            {
+                _confirmMainMenuExit = _coop.CurrentMainMenuExitMode;
+                _mainMenuPromptError = error;
+            }
+            RefreshPausePage();
+        }
+
+        private void CancelMainMenuExit()
+        {
+            if (_coop.ReturningToMainMenu) return;
+            PlayUiSound(UISounds.buttonBack);
+            _confirmMainMenuExit = null;
+            _mainMenuPromptError = "";
+            _coop.ClearMainMenuExitError();
+            RefreshPausePage();
+        }
+
+        private void BackFromPauseMenu()
+        {
+            if (_coop.ReturningToMainMenu) return;
+            if (_confirmMainMenuExit.HasValue) CancelMainMenuExit();
+            else ResumeFromPauseMenu();
         }
 
         private void ResumeFromPauseMenu()

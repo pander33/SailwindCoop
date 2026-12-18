@@ -164,6 +164,7 @@ internal static partial class Program
         Test("Embedded manual checkpoint preserves sidecar state", () => TestEmbeddedManualCheckpointSidecar(tempRoot));
         Test("Final drain retries the checkpoint only and verifies persisted state", () => TestFinalDrainCheckpointRetry(tempRoot));
         Test("Persistent final checkpoint failure retains the previous recovery point", () => TestFinalDrainCheckpointFailure(tempRoot));
+        Test("Embedded main menu exit verifies persistence before disconnecting any peer", () => TestEmbeddedMainMenuExitSaveBeforeDrain(tempRoot));
         Test("Ordinary checkpoints reject an invalid staged generation before publication", () => TestInvalidStagedCheckpoint(tempRoot));
         Test("Independent manifest fallback survives either pointer update failing", () => TestManifestSwitchFaults(tempRoot));
         Test("Covered and replayed operation receipts keep their exact result and revision", () => TestExactCheckpointReceipts(tempRoot));
@@ -232,7 +233,8 @@ internal static partial class Program
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") &&
+            !args.Contains("--embedded-menu-exit-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -249,6 +251,12 @@ internal static partial class Program
             if (args.Contains("--mod-bonds-only"))
             {
                 RunModBondTests(tempRoot);
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--embedded-menu-exit-only"))
+            {
+                Test("Embedded main menu exit verifies persistence before disconnecting any peer", () => TestEmbeddedMainMenuExitSaveBeforeDrain(tempRoot));
+                Console.WriteLine("Embedded main menu exit: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--vessel-clock-only"))
