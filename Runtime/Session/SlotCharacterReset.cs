@@ -43,6 +43,7 @@ namespace SailwindCoop.Runtime
             string archiveName = ArchiveTag + Guid.NewGuid().ToString("N");
             string ArchivedPath(string original) => Path.Combine(Path.GetDirectoryName(original), archiveName, Path.GetFileName(original));
             var moved = new List<string>();
+            var createdArchives = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             bool markerCreated = false;
             try
             {
@@ -62,9 +63,19 @@ namespace SailwindCoop.Runtime
                 foreach (string file in files)
                 {
                     string destination = ArchivedPath(file);
-                    var archive = Directory.CreateDirectory(Path.GetDirectoryName(destination));
-                    if ((archive.Attributes & FileAttributes.ReparsePoint) != 0)
-                        throw new IOException("Unexpected linked reset archive directory: " + archive.FullName);
+                    string directory = Path.GetFullPath(Path.GetDirectoryName(destination));
+                    if (!createdArchives.Contains(directory))
+                    {
+                        if (Exists(directory, out _))
+                            throw new IOException("Unexpected existing reset archive directory: " + directory);
+                        var created = Directory.CreateDirectory(directory);
+                        if ((created.Attributes & FileAttributes.ReparsePoint) != 0)
+                            throw new IOException("Unexpected linked reset archive directory: " + directory);
+                        createdArchives.Add(directory);
+                    }
+                    if (!Exists(directory, out FileAttributes flags) ||
+                        (flags & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                        throw new IOException("Unsafe reset archive directory: " + directory);
                     moveFile(file, destination);
                     moved.Add(file);
                 }
@@ -84,6 +95,7 @@ namespace SailwindCoop.Runtime
                         moveFile(ArchivedPath(moved[i]), moved[i]);
                     if (markerCreated) File.Delete(marker);
                     needsRecovery = HasPendingMarker(lease.LockPath);
+                    if (!needsRecovery) RemoveEmptyArchives(createdArchives);
                     error = needsRecovery
                         ? "Reset not completed; recovery marker remains: " + marker
                         : "Reset not completed; original files kept. " + failure.Message;
@@ -95,6 +107,24 @@ namespace SailwindCoop.Runtime
                         ". See " + marker + ". Reset: " + failure.Message + " Rollback: " + rollbackFailure.Message;
                 }
                 return false;
+            }
+        }
+
+        private static void RemoveEmptyArchives(IEnumerable<string> createdArchives)
+        {
+            foreach (string directory in createdArchives)
+            {
+                try
+                {
+                    if (Exists(directory, out FileAttributes flags) &&
+                        (flags & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == FileAttributes.Directory)
+                        Directory.Delete(directory, recursive: false);
+                }
+                catch (Exception)
+                {
+                    // Cleanup is optional, including directories with unrelated files. The
+                    // completed rollback is authoritative; never walk or delete any contents.
+                }
             }
         }
 

@@ -2258,18 +2258,34 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        private static void ResetNativeBootTransients()
+        {
+            GameState.hasReadManual = GameState.droppedManual = false;
+            GameState.justStarted2 = false;
+            GameState.rainIntensity = 0f;
+            GameState.playerGroundedDuration = 0f;
+            // A cold boot starts at zero; Continue sets the native far-distance sentinel later.
+            GameState.distanceToLand = 0f;
+
+            // This flag first appears in Sailwind 1.0.4. No field reference on the 1.0.3 path.
+            var wakeFlag = typeof(GameState).GetField("justGotOutOfBed",
+                System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static);
+            if (wakeFlag?.FieldType == typeof(bool))
+                wakeFlag.SetValue(null, false);
+        }
+
         private static void ResetNativeBootSceneState(Scene scene, LoadSceneMode mode)
         {
             if (scene.buildIndex != 0 || mode != LoadSceneMode.Single) return;
             SceneManager.sceneLoaded -= ResetNativeBootSceneState;
             // Do this after old scene behaviours have stopped, before LoadingScene.Start
-            // creates the next ocean. Vanilla only updates these during interactions.
+            // creates the next ocean.
             // New Game skips LoadGame. Detach the old dictionary without mutating
             // any references held by the completed save or the departed session.
             GameState.day = 0;
             GameState.playerKnownPrices = null;
             GameState.modData = new System.Collections.Generic.Dictionary<string, string>();
-            GameState.hasReadManual = GameState.droppedManual = false;
+            ResetNativeBootTransients();
             PlayerNeeds.alcohol = 0f;
             WeatherStorms.totemAttraction = 0f;
             PlayerEmbarkDisembarkTrigger.embarked = false;

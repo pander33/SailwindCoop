@@ -20,6 +20,7 @@ internal static partial class Program
         Test("Confirmed Reset Start archives owned files, or rolls back and never rotates identity", VerifyClassicSlotReset);
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
+        Test("Native boot clears manual and transient flags without using a Continue distance sentinel", VerifyNativeBootTransients);
     }
 
     private static void VerifyOptionalReturnToMenuRow()
@@ -350,10 +351,14 @@ internal static partial class Program
             string otherProfile = Path.Combine(save, "coop_profile.12.dat");
             var owned = new[] { profile, backup, cart, classic, ded };
             foreach (string file in owned.Concat(new[] { solo, otherProfile })) File.WriteAllText(file, Path.GetFileName(file));
+            string otherEmpty = Path.Combine(cfg, ".coop-reset-unrelated-empty");
+            Directory.CreateDirectory(otherEmpty);
+            var attempted = new HashSet<string>();
             int moved = 0;
             void FailAtIdentity(string from, string to)
             {
                 if (from == classic) throw new IOException("injected final identity lock");
+                if (!from.Contains(".coop-reset-")) attempted.Add(Path.GetDirectoryName(to));
                 File.Move(from, to);
                 moved++;
             }
@@ -361,6 +366,24 @@ internal static partial class Program
                 archived == 0 && !blocked && moved >= 2 && error.Contains("injected final identity lock") &&
                 owned.All(p => File.ReadAllText(p) == Path.GetFileName(p)) && !SlotCharacterReset.HasPendingMarker(lease.LockPath),
                 "late failure must restore both identities, progress and independent backups, without claiming reset");
+            Assert(attempted.Count == 2 && attempted.All(p => !Directory.Exists(p)) && Directory.Exists(otherEmpty),
+                "complete rollback removes its own empty directories in both roots, not another empty archive");
+
+            string unrelatedNote = null;
+            void FailWithUnrelatedContents(string from, string to)
+            {
+                if (from == classic)
+                {
+                    unrelatedNote = Path.Combine(Path.GetDirectoryName(to), "unrelated.txt");
+                    File.WriteAllText(unrelatedNote, "leave me");
+                    throw new IOException("injected failure with unrelated contents");
+                }
+                File.Move(from, to);
+            }
+            Assert(!SlotCharacterReset.TryArchive(lease, cfg, save, out archived, out blocked, out error, FailWithUnrelatedContents) &&
+                !blocked && archived == 0 && unrelatedNote != null && File.ReadAllText(unrelatedNote) == "leave me" &&
+                owned.All(p => File.ReadAllText(p) == Path.GetFileName(p)),
+                "nonempty cleanup must leave unrelated bytes and must not turn a completed rollback into a failed one");
 
             Assert(SlotCharacterReset.TryArchive(lease, cfg, save, out archived, out blocked, out error) &&
                 archived == owned.Length && !blocked && owned.All(p => !File.Exists(p)),
@@ -374,15 +397,22 @@ internal static partial class Program
             Assert(File.Exists(solo) && File.Exists(otherProfile), "never touch the vanilla world or a neighboring slot");
 
             foreach (string file in owned) File.WriteAllText(file, "second");
+            var displaced = new Dictionary<string, string>();
             void FailAndStallRollback(string from, string to)
             {
-                if (from == classic || from.IndexOf(".coop-reset-", StringComparison.Ordinal) >= 0)
+                if (from == classic || to == cart)
                     throw new IOException("injected unrecoverable move");
+                if (!from.Contains(".coop-reset-")) displaced.Add(from, to);
                 File.Move(from, to);
             }
             Assert(!SlotCharacterReset.TryArchive(lease, cfg, save, out archived, out blocked, out error, FailAndStallRollback) &&
                 archived == 0 && blocked && SlotCharacterReset.HasPendingMarker(lease.LockPath),
                 "an uncompleted rollback must leave a durable slot fence");
+            Assert(File.ReadAllText(classic) == "second" && File.ReadAllText(ded) == "second" &&
+                Directory.Exists(Path.GetDirectoryName(displaced[ded])) &&
+                new[] { profile, backup, cart }.All(original =>
+                    !File.Exists(original) && File.ReadAllText(displaced[original]) == "second"),
+                "partial rollback must leave both its archived data and its empty archive directory for recovery");
             lease.Dispose();
             Assert(!LocalInstanceSlot.TryAcquireSpecificInDirectory(locks, slot, out var reopened, out string conflict) &&
                 reopened == null && conflict.Contains("unfinished"), "a second process cannot create a new identity in a partly reset slot");
@@ -481,6 +511,70 @@ internal static partial class Program
         var menu = assembly.MainModule.Types.Single(t => t.Name == "GameMenuUI");
         var ready = menu.Methods.Single(m => m.Name == "IsNativeTitleReady");
         Assert(Calls(ready, "get_activeInHierarchy") && Calls(ready, "IsMenuAnimating"), "mere object existence is not title readiness");
+    }
+
+    private static void VerifyNativeBootTransients()
+    {
+        using var native = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
+        var nativeState = native.MainModule.GetType("GameState");
+        string[] fields = { "hasReadManual", "droppedManual", "justStarted2", "rainIntensity", "playerGroundedDuration", "distanceToLand" };
+        var nativeCtor = nativeState.Methods.Single(m => m.Name == ".cctor");
+        Assert(fields.All(name => nativeState.Fields.Any(f => f.IsStatic && f.Name == name && f.RVA == 0)) &&
+            !nativeCtor.Body.Instructions.Any(i => i.OpCode == OpCodes.Stsfld && i.Operand is FieldReference f && fields.Contains(f.Name)),
+            "cold boot relies on CLR zero values, not the native Continue distance sentinel");
+        var load = native.MainModule.GetType("SaveLoadManager").Methods.Single(m => m.Name == "LoadGame" && m.Parameters.Count == 1);
+        Assert(load.Body.Instructions.Any(i => i.OpCode == OpCodes.Stsfld && i.Operand is FieldReference f && f.Name == "distanceToLand" &&
+            i.Previous.OpCode == OpCodes.Ldc_R4 && Equals(i.Previous.Operand, 999999f)),
+            "Continue sets a far-distance sentinel later; do not install it at initial boot");
+        var loader = native.MainModule.GetType("LoadingScene");
+        bool SwitchesScene(MethodDefinition m) => m.HasBody && m.Body.Instructions.Any(i => i.Operand is MethodReference call &&
+            call.DeclaringType.Name == "SceneManager" && call.Name.StartsWith("LoadScene", StringComparison.Ordinal));
+        Assert(SwitchesScene(loader.Methods.Single(m => m.Name == "Start")) &&
+            !loader.Methods.Any(m => (m.Name == "Awake" || m.Name == "OnEnable") && SwitchesScene(m)),
+            "native LoadingScene.Start, not pre-sceneLoaded callbacks, creates the ocean");
+
+        using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var coop = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var boot = coop.Methods.Single(m => m.Name == "ResetNativeBootSceneState");
+        var transients = coop.Methods.Single(m => m.Name == "ResetNativeBootTransients");
+        Assert(CallIndex(boot, "get_buildIndex") >= 0 &&
+            CallIndex(boot, "get_buildIndex") < CallIndex(boot, "remove_sceneLoaded") &&
+            CallIndex(boot, "remove_sceneLoaded") < CallIndex(boot, transients.Name) &&
+            Calls(boot, transients.Name), "the one-shot native boot callback must own the transient reset");
+        var prelude = boot.Body.Instructions.Take(CallIndex(boot, "remove_sceneLoaded"));
+        Assert(prelude.Any(i => i.OpCode == OpCodes.Ldarg_1) &&
+            prelude.Any(i => i.OpCode == OpCodes.Ret) &&
+            prelude.Count(i => i.OpCode.FlowControl == FlowControl.Cond_Branch) >= 2 &&
+            !transients.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "justGotOutOfBed"),
+            "only a single-mode boot may clear state; no hard link to 1.0.4-only justGotOutOfBed");
+
+        // Execute just the managed state writes using the real GameState for this fixture.
+        // SceneManager and the Unity menu itself cannot run in this .NET test process.
+        WithRuntimeAssembly(runtime =>
+        {
+            var game = System.Reflection.Assembly.Load("Assembly-CSharp").GetType("GameState", throwOnError: true);
+            var method = runtime.GetType("SailwindCoop.Runtime.CoopBehaviour", throwOnError: true).GetMethod(transients.Name,
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
+            var fieldsToSet = fields.Concat(new[] { "justGotOutOfBed" })
+                .Select(name => game.GetField(name))
+                .Where(field => field != null).ToArray();
+            Assert(fieldsToSet.Length == fields.Length + (nativeState.Fields.Any(f => f.Name == "justGotOutOfBed") ? 1 : 0),
+                "use the requested native assembly's optional wake flag");
+            object[] original = fieldsToSet.Select(field => field.GetValue(null)).ToArray();
+            try
+            {
+                foreach (var field in fieldsToSet)
+                    field.SetValue(null, field.FieldType == typeof(bool) ? (object)true : 4800f);
+                method.Invoke(null, new object[0]);
+                foreach (var field in fieldsToSet)
+                    Assert(Equals(field.GetValue(null), field.FieldType == typeof(bool) ? (object)false : 0f),
+                        "boot must not retain this previous-voyage field: " + field.Name);
+            }
+            finally
+            {
+                for (int i = 0; i < fieldsToSet.Length; i++) fieldsToSet[i].SetValue(null, original[i]);
+            }
+        });
     }
 
     private static MethodDefinition Iterator(TypeDefinition owner, string name) =>
