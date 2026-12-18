@@ -26,8 +26,18 @@ internal static partial class Program
                 "accept fence reflects only the guarded server journal");
             Assert(Calls(Find("MissionSync", "Clear"), "ClearCanonicalMissionState"), "clean old requests on in-process session reuse");
             var receipt = Find("MissionSync", "ReceiveCanonicalMissionAcceptReceipt");
-            Assert(Calls(receipt, "TryReadAccepted") && Calls(receipt, "RefreshOpenPortBoard") && !Calls(receipt, "SpawnGoods"),
-                "receipt updates the visible native board, never spawns another batch");
+            var projection = Find("MissionSync", "ProjectCanonicalMissionReceipt");
+            Assert(Calls(receipt, "TryReadAccepted") && Calls(receipt, "Confirm") && Calls(receipt, "ProjectConfirmed") &&
+                !Calls(receipt, "AcceptMission") && !Calls(receipt, "ReduceDemand") &&
+                Calls(projection, "RefreshOpenPortBoard") && !Calls(projection, "SpawnGoods") &&
+                Index(projection, "AcceptMission") < Index(projection, "ReduceDemand") &&
+                projection.Body.Instructions.Any(i => i.Operand is MethodReference ctor &&
+                    ctor.Name == ".ctor" && ctor.DeclaringType.Name == "SaveMissionData") &&
+                projection.Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                    f.Name == "GoodCount" && f.DeclaringType.Name == "MissionEntry") &&
+                !projection.Body.Instructions.Any(i => i.Operand is FieldReference f &&
+                    f.Name == "goodCount" && f.DeclaringType.Name == "Mission"),
+                "Only a journal-confirmed receipt debits native markets, using the immutable grant rather than the refreshed board quantity.");
             var board = Find("MissionPatches", "RefreshOpenPortBoard");
             Assert(Calls(board, "GetPort") && Calls(board, "DisplayMissions") && Calls(board, "GetMissions"),
                 "redraw uses the open port, page and tab, not the personal mission book");

@@ -196,7 +196,7 @@ namespace SailwindCoop.Sync
             _journalSession = ded.SessionId;
             _journalWorldEpoch = ded.WorldEpoch;
             _serverBase = msg.Missions ?? Array.Empty<MissionEntry>();
-            ObserveCanonicalMissionJournal();
+            ObserveCanonicalMissionJournal(msg);
             ItemOwnership.RefreshMissionBindings();
             _lastSig = BuildSignature(includeMod, out _localBase);
             MissionText = (msg.Missions != null ? msg.Missions.Length : 0) + " missions (crew)";

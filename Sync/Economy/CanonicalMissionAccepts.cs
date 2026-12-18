@@ -16,10 +16,15 @@ namespace SailwindCoop.Sync
             internal TOffer Native;
             internal bool Committed;
             internal uint CommittedAt;
+            internal byte Slot;
+            internal Guid Freight;
         }
 
         private readonly List<Attempt> _open = new List<Attempt>();
         private Attempt _active;
+        private MissionEntry[] _journal;
+        private Guid[] _generations;
+        private uint _journalRevision;
         private int _sends;
         private float _next, _deadline;
         private const int MaxOpen = 16, MaxSends = 6;
@@ -29,7 +34,14 @@ namespace SailwindCoop.Sync
         internal bool HasActive => _active != null;
         internal bool Tracks(MissionEntry offer) => _open.Exists(x => SameRoute(x.Request.Offer, offer));
 
-        internal void Clear() { _open.Clear(); _active = null; }
+        internal void Clear()
+        {
+            _open.Clear();
+            _active = null;
+            _journal = null;
+            _generations = null;
+            _journalRevision = 0;
+        }
 
         // Same selector as vanilla IslandMissionOffice.PlayerAlreadyHasMission. Reopening or
         // paging the board constructs different Mission objects for the very same offer.
@@ -38,8 +50,11 @@ namespace SailwindCoop.Sync
 
         internal Start StartOrRetry(CanonicalMissionAcceptRequest request, TOffer native, MissionEntry[] journal, float now)
         {
-            if (_active != null) return Start.Waiting;
             var attempt = _open.Find(x => SameRoute(x.Request.Offer, request.Offer));
+            // The refreshed native board owns the current port objects. Only
+            // rebind its projection; never replace the original wire offer or GUID.
+            if (attempt != null) attempt.Native = native;
+            if (_active != null) return Start.Waiting;
             if (attempt == null)
             {
                 if (Array.Exists(journal, x => SameRoute(x, request.Offer))) return Start.InJournal;
@@ -75,24 +90,49 @@ namespace SailwindCoop.Sync
         internal Attempt FindPending(Guid id) =>
             _open.Find(x => x.Request.RequestId == id && !x.Committed);
 
-        internal void Finish(Attempt attempt, uint? commitRevision)
+        internal void Reject(Attempt attempt)
         {
             if (attempt == _active) _active = null;
             attempt.Native = null;
-            if (!commitRevision.HasValue) _open.Remove(attempt);
-            else { attempt.Committed = true; attempt.CommittedAt = commitRevision.Value; }
+            _open.Remove(attempt);
         }
 
-        internal void ObserveJournal(uint revision, Action<MissionEntry> refreshBoard = null)
+        internal void Confirm(Attempt attempt, uint revision, byte slot, Guid generation)
         {
-            // Every accepted CrewMissionState contains the full crew journal at this domain revision.
-            // A sufficiently new journal therefore covers even a grant already handed in or cancelled.
+            if (attempt == _active) _active = null;
+            attempt.Committed = true; // further copies of this receipt cannot apply anything
+            attempt.CommittedAt = revision;
+            attempt.Slot = slot;
+            attempt.Freight = generation;
+        }
+
+        internal void ObserveJournal(uint revision, MissionEntry[] journal, Guid[] generations, Action<Attempt, bool> project)
+        {
+            if (_journal != null && unchecked((int)(revision - _journalRevision)) < 0) return;
+            _journalRevision = revision;
+            _journal = (MissionEntry[])journal.Clone();
+            // The previous trailer is not proof of the generation in this journal.
+            // Use an atomic snapshot, not the native freight projection that can lag.
+            _generations = generations?.Length == CrewMissionStateMsg.MaxMissions ? (Guid[])generations.Clone() : null;
+            ProjectConfirmed(project);
+        }
+
+        internal void ProjectConfirmed(Action<Attempt, bool> project)
+        {
+            if (_journal == null) return;
             for (int i = _open.Count - 1; i >= 0; i--)
             {
-                if (!_open[i].Committed || unchecked((int)(revision - _open[i].CommittedAt)) < 0) continue;
-                var offer = _open[i].Request.Offer;
-                _open.RemoveAt(i);
-                refreshBoard?.Invoke(offer);
+                var attempt = _open[i];
+                if (!attempt.Committed || unchecked((int)(_journalRevision - attempt.CommittedAt)) < 0) continue;
+                bool matchingSlot = Array.Exists(_journal, row => row.MissionIndex == attempt.Slot &&
+                    row.DeliveredGoods < row.GoodCount && SameRoute(row, attempt.Request.Offer));
+                // No active matching slot proves this generation is over, even on a
+                // packet without a trailer. A reused matching route does not prove life.
+                if (matchingSlot && _generations == null) continue;
+                bool active = matchingSlot && _generations[attempt.Slot] == attempt.Freight;
+                _open.RemoveAt(i); // consume before any native/Unity callback
+                try { project(attempt, active); }
+                finally { attempt.Native = null; }
             }
         }
     }

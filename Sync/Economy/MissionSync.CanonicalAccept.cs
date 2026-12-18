@@ -18,13 +18,13 @@ namespace SailwindCoop.Sync
         }
 
         // Called only after OnCrewMissionState has accepted the sender, crew and revision.
-        private void ObserveCanonicalMissionJournal()
+        private void ObserveCanonicalMissionJournal(CrewMissionStateMsg msg)
         {
             var ded = CoopBehaviour.Instance?.Dedicated;
             if (ded?.SupportsCanonicalMissionAcceptV1 != true || _journalCrew == Guid.Empty ||
                 _journalCrew != ded.LatestCrewRoster?.CrewId) return;
             _hasCanonicalJournal = true;
-            _canonical.ObserveJournal(_journalRevision, MissionPatches.RefreshOpenPortBoard);
+            _canonical.ObserveJournal(msg.Revision, _serverBase, msg.FreightIds, ProjectCanonicalMissionReceipt);
         }
 
         private bool TryRequestCanonicalMissionAccept(Mission mission)
@@ -122,13 +122,13 @@ namespace SailwindCoop.Sync
             if (receipt.Status != (byte)OperationReceiptStatus.Applied &&
                 receipt.Status != (byte)OperationReceiptStatus.DuplicateCached)
             {
-                _canonical.Finish(pending, null);
+                _canonical.Reject(pending);
                 string detail = Encoding.UTF8.GetString(receipt.ResultPayload ?? Array.Empty<byte>());
                 var notification = NotificationUi.instance;
                 if (notification != null) notification.ShowNotification(detail.Length > 0 ? detail : "Mission could not be accepted.");
                 return;
             }
-            if (!CanonicalMissionAcceptRequest.TryReadAccepted(receipt.ResultPayload, out var crew, out _, out _, out var ids) ||
+            if (!CanonicalMissionAcceptRequest.TryReadAccepted(receipt.ResultPayload, out var crew, out var generation, out byte slot, out var ids) ||
                 crew != pending.Request.CrewId || ids.Length != pending.Request.Offer.GoodCount)
             {
                 // Incomplete confirmation is not a definitive rejection. Keep the same request GUID.
@@ -136,32 +136,42 @@ namespace SailwindCoop.Sync
                 return;
             }
 
-            var mission = pending.Native;
-            _canonical.Finish(pending, receipt.DomainRevision); // consume once, before invoking any Unity callbacks
-            _canonical.ObserveJournal(_journalRevision);
+            _canonical.Confirm(pending, receipt.DomainRevision, slot, generation);
+            _canonical.ProjectConfirmed(ProjectCanonicalMissionReceipt);
+        }
+
+        private void ProjectCanonicalMissionReceipt(CanonicalMissionAccepts<Mission>.Attempt pending, bool active)
+        {
+            MissionEntry offer = pending.Request.Offer;
             // Do not call PlayerMissions.AcceptMission: the server already created the cargo and journal slot.
+            // A cached receipt for a closed/replaced generation only refreshes the UI.
             try
             {
-                if (mission != null)
+                if (active && pending.Native != null)
                 {
-                    var origin = mission.originPort;
-                    if (origin != null)
+                    // Vanilla 1.0.4 consumes this prefab and quantity, not the Mission object
+                    // identity. Never debit the regenerated board's possibly different terms.
+                    var accepted = new Mission(new SaveMissionData(-1, offer.OriginPort, offer.DestinationPort,
+                        offer.GoodPrefabIndex, offer.GoodCount, offer.TotalPrice, offer.InsuranceLevel,
+                        offer.Distance, 0, offer.DueDay));
+                    var origin = pending.Native.originPort;
+                    var destination = pending.Native.destinationPort;
+                    if (origin != null && destination != null && origin == accepted.originPort &&
+                        destination == accepted.destinationPort)
                     {
                         var office = origin.GetComponent<IslandMissionOffice>();
-                        if (office != null) office.AcceptMission(mission);
+                        if (office != null) office.AcceptMission(accepted);
+                        destination.ReduceDemand(accepted);
+                        NotificationUi.instance?.ShowNotification("Accepted mission:\n" + accepted.missionName);
                     }
-                    var destination = mission.destinationPort;
-                    if (destination != null) destination.ReduceDemand(mission);
-                    var notification = NotificationUi.instance;
-                    if (notification != null) notification.ShowNotification("Accepted mission:\n" + mission.missionName);
                 }
             }
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] Canonical mission offer projection: " + ex.Message); }
             try
             {
-                MissionPatches.RefreshOpenPortBoard(pending.Request.Offer);
+                MissionPatches.RefreshOpenPortBoard(offer);
                 var sounds = UISoundPlayer.instance;
-                if (sounds != null) sounds.PlayWritingSound();
+                if (active && sounds != null) sounds.PlayWritingSound();
                 MissionPatches.RefreshOpenPersonalJournal();
             }
             catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] Canonical mission board projection: " + ex.Message); }
