@@ -273,6 +273,11 @@ namespace SailwindCoop.WorldServer
         public bool StarterBoatGranted;
         public int[] PersonalReserve = new int[4];
 
+        // Private checkpoint fields, never part of WritePlayer (the join/import codec).
+        internal uint? CanonicalAcceptRevision;
+        internal byte[] PreparedFreightHistory;
+        internal bool HasPrivateMissionState => CanonicalAcceptRevision.HasValue || PreparedFreightHistory != null;
+
         public SupportAnchorKind SupportKind = SupportAnchorKind.Shore;
         public Guid SupportVesselId;
         public ushort SupportBoatIndex;
@@ -293,6 +298,7 @@ namespace SailwindCoop.WorldServer
             var copy = (PlayerRecord)MemberwiseClone();
             copy.Currencies = (int[])(Currencies ?? new int[4]).Clone();
             copy.PersonalReserve = (int[])(PersonalReserve ?? new int[4]).Clone();
+            copy.PreparedFreightHistory = (byte[])PreparedFreightHistory?.Clone();
             copy.Reputation = (int[])(Reputation ?? new int[8]).Clone();
             copy.BeltItemIds = (uint[])(BeltItemIds ?? new uint[5]).Clone();
             return copy;

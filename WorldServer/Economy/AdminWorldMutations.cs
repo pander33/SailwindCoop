@@ -612,7 +612,6 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 _db.Players.Remove(playerId);
-                _db.Sidecars.Remove(PreparedHistoryKey(playerId));
             }
 
             // Clean contracts belonging to the disbanded crew or solo player.

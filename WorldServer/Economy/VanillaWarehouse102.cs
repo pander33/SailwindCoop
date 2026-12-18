@@ -8,6 +8,103 @@ namespace SailwindCoop.WorldServer
     // and does not replace this survey or choose a new catalog on peer join.
     internal static class VanillaWarehouse102
     {
+        // All payable native goods have the same default scalar state at each port.
+        // Keep this lookup independent of warehouse activation, overrides and prices.
+        // The extra zero-value native Good (mail, #221) is not a warehouse listing.
+        internal static bool TryFreightScalars(int prefab, out float amount, out float health)
+        {
+            amount = health = 0f;
+            if (prefab == 221) return true;
+            if (!FreightDefaults.Native.TryGoodForPrefab(prefab, out var item)) return false;
+            amount = item.Amount;
+            health = item.Health;
+            return true;
+        }
+
+        private static class FreightDefaults
+        {
+            internal static readonly CargoTradeCatalog.Port Native = new CargoTradeCatalog.Port();
+            static FreightDefaults() => PopulateGoods(Native, 0, 0f);
+        }
+
+        private static void PopulateGoods(CargoTradeCatalog.Port row, int port, float threshold)
+        {
+            void Offer(int id, int prefab, float value, float variation, int origin,
+                float amount, float health, float minAmount, float minHealth)
+            {
+                var item = new CargoTradeCatalog.Good
+                {
+                    Id = id, Prefab = prefab, BasePrice = value, Variation = variation,
+                    CanBuy = origin < 0 || origin == port, PurchaseLimit = threshold,
+                    Amount = amount, Health = health, MinAmount = minAmount, MinHealth = minHealth
+                };
+                row.Goods.Add(id, item);
+                row.ByPrefab.Add(prefab, item);
+            }
+            Offer(1, 1, 472f, 1f, -1, 12f, 0f, 12f, 0f);
+            Offer(2, 2, 232f, 1f, -1, 16f, 0f, 16f, 0f);
+            Offer(3, 3, 808f, 1f, -1, 12f, 0f, 12f, 0f);
+            Offer(4, 4, 680f, 1f, -1, 8f, 0f, 8f, 0f);
+            Offer(5, 5, 1500f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(6, 6, 424f, 1f, -1, 16f, 0f, 16f, 0f);
+            Offer(7, 7, 540f, 1f, -1, 10f, 0f, 10f, 0f);
+            Offer(8, 8, 472f, 1f, -1, 12f, 0f, 12f, 0f);
+            Offer(9, 9, 360f, 1f, -1, 16f, 0f, 16f, 0f);
+            Offer(10, 10, 120f, 1f, -1, 1f, 60f, 0f, 60f);
+            Offer(11, 11, 220f, 1f, -1, 2f, 60f, 0f, 60f);
+            Offer(12, 12, 200f, 1f, -1, 6f, 60f, 0f, 60f);
+            Offer(13, 13, 300f, 1f, -1, 3f, 60f, 0f, 60f);
+            Offer(14, 14, 520f, 1f, -1, 16f, 0f, 16f, 0f);
+            Offer(15, 15, 616f, 1f, -1, 16f, 0f, 16f, 0f);
+            Offer(16, 16, 904f, 1f, -1, 12f, 0f, 12f, 0f);
+            Offer(17, 17, 520f, 1f, -1, 30f, 0f, 30f, 0f);
+            Offer(18, 18, 392f, 1f, -1, 16f, 0f, 16f, 0f);
+            Offer(19, 19, 670f, 1f, -1, 9f, 0f, 9f, 0f);
+            Offer(20, 20, 30000f, 3f, -1, 0f, 0f, 0f, 0f);
+            Offer(21, 21, 5500f, 0.800000012f, -1, 0f, 0f, 0f, 0f);
+            Offer(22, 22, 80000f, 1.79999995f, -1, 0f, 0f, 0f, 0f);
+            Offer(23, 23, 3000f, 0.800000012f, -1, 0f, 0f, 0f, 0f);
+            Offer(24, 24, 1000f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(25, 25, 900f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(26, 26, 2000f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(27, 27, 600f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(28, 28, 3300f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(29, 29, 1200f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(30, 30, 1600f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(31, 201, 1600f, 1.25f, 21, 16f, 0f, 0f, 0f);
+            Offer(32, 202, 12000f, 1.5f, 21, 0f, 0f, 0f, 0f);
+            Offer(33, 203, 2400f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(34, 204, 6600f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(35, 205, 9000f, 2.25f, -1, 0f, 0f, 0f, 0f);
+            Offer(36, 206, 400f, 1f, -1, 5f, 60f, 0f, 60f);
+            Offer(37, 207, 1150f, 1f, -1, 6f, 0f, 6f, 0f);
+            Offer(38, 208, 3080f, 1f, -1, 6f, 0f, 6f, 0f);
+            Offer(39, 209, 1350f, 1f, -1, 6f, 0f, 6f, 0f);
+            Offer(40, 210, 960f, 1f, -1, 6f, 0f, 6f, 0f);
+            Offer(41, 211, 3850f, 1.39999998f, 25, 6f, 0f, 6f, 0f);
+            Offer(42, 212, 750f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(43, 213, 1720f, 1.25f, -1, 24f, 0f, 24f, 0f);
+            Offer(44, 214, 904f, 1.25f, -1, 24f, 0f, 24f, 0f);
+            Offer(46, 216, 1120f, 1f, -1, 60f, 0f, 60f, 0f);
+            Offer(47, 217, 6000f, 1.85000002f, -1, 0f, 0f, 0f, 0f);
+            Offer(48, 218, 3500f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(49, 219, 2200f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(50, 220, 2600f, 1.25f, 22, 0f, 0f, 0f, 0f);
+            Offer(52, 222, 1300f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(53, 223, 2400f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(54, 224, 160f, 1f, -1, 12f, 0f, 12f, 0f);
+            Offer(55, 225, 6600f, 0.800000012f, -1, 0f, 0f, 0f, 0f);
+            Offer(56, 226, 12000f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(57, 227, 4000f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(58, 228, 400f, 1f, -1, 8f, 60f, 0f, 60f);
+            Offer(59, 229, 900f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(60, 230, 4000f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(61, 231, 1500f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(62, 232, 800f, 1f, -1, 0f, 0f, 0f, 0f);
+            Offer(63, 233, 6000f, 1.5f, -1, 400f, 0f, 400f, 0f);
+            Offer(64, 234, 8000f, 1f, 33, 0f, 0f, 0f, 0f);
+        }
+
         internal static CargoTradeCatalog Create()
         {
             var profile = new CargoTradeCatalog
@@ -29,80 +126,7 @@ namespace SailwindCoop.WorldServer
                     PriceCap = 100f, Positive = 0.38f, Negative = 1.68f
                 };
                 profile.Ports.Add(port, row);
-                void Offer(int id, int prefab, float value, float variation, int origin,
-                    float amount, float health, float minAmount, float minHealth)
-                {
-                    var item = new CargoTradeCatalog.Good
-                    {
-                        Id = id, Prefab = prefab, BasePrice = value, Variation = variation,
-                        CanBuy = origin < 0 || origin == port, PurchaseLimit = threshold,
-                        Amount = amount, Health = health, MinAmount = minAmount, MinHealth = minHealth
-                    };
-                    row.Goods.Add(id, item);
-                    row.ByPrefab.Add(prefab, item);
-                }
-                Offer(1, 1, 472f, 1f, -1, 12f, 0f, 12f, 0f);
-                Offer(2, 2, 232f, 1f, -1, 16f, 0f, 16f, 0f);
-                Offer(3, 3, 808f, 1f, -1, 12f, 0f, 12f, 0f);
-                Offer(4, 4, 680f, 1f, -1, 8f, 0f, 8f, 0f);
-                Offer(5, 5, 1500f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(6, 6, 424f, 1f, -1, 16f, 0f, 16f, 0f);
-                Offer(7, 7, 540f, 1f, -1, 10f, 0f, 10f, 0f);
-                Offer(8, 8, 472f, 1f, -1, 12f, 0f, 12f, 0f);
-                Offer(9, 9, 360f, 1f, -1, 16f, 0f, 16f, 0f);
-                Offer(10, 10, 120f, 1f, -1, 1f, 60f, 0f, 60f);
-                Offer(11, 11, 220f, 1f, -1, 2f, 60f, 0f, 60f);
-                Offer(12, 12, 200f, 1f, -1, 6f, 60f, 0f, 60f);
-                Offer(13, 13, 300f, 1f, -1, 3f, 60f, 0f, 60f);
-                Offer(14, 14, 520f, 1f, -1, 16f, 0f, 16f, 0f);
-                Offer(15, 15, 616f, 1f, -1, 16f, 0f, 16f, 0f);
-                Offer(16, 16, 904f, 1f, -1, 12f, 0f, 12f, 0f);
-                Offer(17, 17, 520f, 1f, -1, 30f, 0f, 30f, 0f);
-                Offer(18, 18, 392f, 1f, -1, 16f, 0f, 16f, 0f);
-                Offer(19, 19, 670f, 1f, -1, 9f, 0f, 9f, 0f);
-                Offer(20, 20, 30000f, 3f, -1, 0f, 0f, 0f, 0f);
-                Offer(21, 21, 5500f, 0.800000012f, -1, 0f, 0f, 0f, 0f);
-                Offer(22, 22, 80000f, 1.79999995f, -1, 0f, 0f, 0f, 0f);
-                Offer(23, 23, 3000f, 0.800000012f, -1, 0f, 0f, 0f, 0f);
-                Offer(24, 24, 1000f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(25, 25, 900f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(26, 26, 2000f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(27, 27, 600f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(28, 28, 3300f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(29, 29, 1200f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(30, 30, 1600f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(31, 201, 1600f, 1.25f, 21, 16f, 0f, 0f, 0f);
-                Offer(32, 202, 12000f, 1.5f, 21, 0f, 0f, 0f, 0f);
-                Offer(33, 203, 2400f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(34, 204, 6600f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(35, 205, 9000f, 2.25f, -1, 0f, 0f, 0f, 0f);
-                Offer(36, 206, 400f, 1f, -1, 5f, 60f, 0f, 60f);
-                Offer(37, 207, 1150f, 1f, -1, 6f, 0f, 6f, 0f);
-                Offer(38, 208, 3080f, 1f, -1, 6f, 0f, 6f, 0f);
-                Offer(39, 209, 1350f, 1f, -1, 6f, 0f, 6f, 0f);
-                Offer(40, 210, 960f, 1f, -1, 6f, 0f, 6f, 0f);
-                Offer(41, 211, 3850f, 1.39999998f, 25, 6f, 0f, 6f, 0f);
-                Offer(42, 212, 750f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(43, 213, 1720f, 1.25f, -1, 24f, 0f, 24f, 0f);
-                Offer(44, 214, 904f, 1.25f, -1, 24f, 0f, 24f, 0f);
-                Offer(46, 216, 1120f, 1f, -1, 60f, 0f, 60f, 0f);
-                Offer(47, 217, 6000f, 1.85000002f, -1, 0f, 0f, 0f, 0f);
-                Offer(48, 218, 3500f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(49, 219, 2200f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(50, 220, 2600f, 1.25f, 22, 0f, 0f, 0f, 0f);
-                Offer(52, 222, 1300f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(53, 223, 2400f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(54, 224, 160f, 1f, -1, 12f, 0f, 12f, 0f);
-                Offer(55, 225, 6600f, 0.800000012f, -1, 0f, 0f, 0f, 0f);
-                Offer(56, 226, 12000f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(57, 227, 4000f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(58, 228, 400f, 1f, -1, 8f, 60f, 0f, 60f);
-                Offer(59, 229, 900f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(60, 230, 4000f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(61, 231, 1500f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(62, 232, 800f, 1f, -1, 0f, 0f, 0f, 0f);
-                Offer(63, 233, 6000f, 1.5f, -1, 400f, 0f, 400f, 0f);
-                Offer(64, 234, 8000f, 1f, 33, 0f, 0f, 0f, 0f);
+                PopulateGoods(row, port, threshold);
             }
 
             Add(0, 0, true, -15f, new Vector3(-43634.7383f, 3.17000008f, -44085.918f),

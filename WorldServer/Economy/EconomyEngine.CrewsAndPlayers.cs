@@ -2257,7 +2257,6 @@ namespace SailwindCoop.WorldServer
                     }
                 }
                 _db.Players.Remove(playerId);
-                _db.Sidecars.Remove(PreparedHistoryKey(playerId));
             }
 
             if (_db.Contracts.Count > 0)

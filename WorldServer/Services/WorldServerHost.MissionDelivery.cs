@@ -437,7 +437,7 @@ namespace SailwindCoop.WorldServer
                 cargo.Placement == ItemPlacementKind.PlayerBelt || IsManagedCarrierItem(route.Item) ||
                 !PreparedMissionPorts.TryResolve(Ports, prior.OriginPort, route.SurveyedVanillaPorts, out var start) ||
                 !PreparedMissionPorts.TryResolve(Ports, prior.DestinationPort, route.SurveyedVanillaPorts, out var end) ||
-                prior.TotalPrice < 0 || !IsFinite(prior.Distance) || prior.Distance < 0 || prior.GoodCount <= 0 ||
+                !EconomyEngine.TryPreparedFreightRewardInputs(prior, out int price, out float baseRep) ||
                 prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
 
             // Crew ownership is not physical custody. While the leader replies
@@ -456,9 +456,6 @@ namespace SailwindCoop.WorldServer
             // preview: EndMission charges nothing when the final crate is delivered.
             int daysLate = Config.MissionTimerMode == ServerConfig.NoDeadline ? 0 :
                 (int)Math.Max(0L, Math.Min(10L, (long)Database.GameDay - prior.DueDay));
-            int price = prior.TotalPrice / prior.GoodCount;
-            float baseRep = prior.Distance / prior.GoodCount * 3f;
-            if (!IsFinite(baseRep) || baseRep >= int.MaxValue || (float)price >= int.MaxValue) return false;
             int amount = (int)Math.Round(price - price * Math.Min(0.5f, daysLate * 0.05f));
             int rep = (int)Math.Round(baseRep - baseRep * Math.Min(1f, daysLate * 0.2f));
             var next = prior;

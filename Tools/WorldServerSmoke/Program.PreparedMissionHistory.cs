@@ -118,7 +118,7 @@ internal static partial class Program
             new EconomyEngine(snapshot, host.Wal, new ReceiptCache()).ApplyWalReplay(old);
             Assert(snapshot.Crews[crewId].SavedMissions.Count == 0 &&
                 snapshot.Players[a.player.PlayerId].Currencies[0] == cashA + 38 &&
-                !snapshot.Sidecars.Keys.Any(x => x.StartsWith("mission-history:v1:", StringComparison.Ordinal)),
+                snapshot.Players.Values.All(p => p.PreparedFreightHistory == null),
                 "do not reconstruct an old receipt by looking at the current day or wallet");
         }
         finally { host.SimulateCrashDispose(); }
@@ -182,7 +182,7 @@ internal static partial class Program
         var book = new PreparedMissionBook();
         book.Append(new PreparedMissionBook.Receipt { Operation = 1, Day = 21, Region = 0, Prefab = 55,
             Expected = 33, Actual = 30, Count = 1, Destination = "Gold Rock City" });
-        host.Database.Sidecars["mission-history:v1:" + actor.PlayerId.ToString("N")] = book.Encode();
+        actor.PreparedFreightHistory = book.Encode();
         ScopedHello(host, cfg, wire, sid, id, ScopedTestFeatures | HelloExtClientFeatures.MissionPortPolicy |
             HelloExtClientFeatures.PreparedMissionDelivery | HelloExtClientFeatures.CrewPreparedMissionDelivery |
             HelloExtClientFeatures.PreparedMissionHistory, requiresScope: true, gameVersion: "1.0.3");

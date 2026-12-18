@@ -12,7 +12,7 @@ namespace SailwindCoop.WorldServer
     /// Authoritative in-memory world state with deterministic binary serialization
     /// and deep snapshotting for pause-free background checkpoints. Zero Unity dependencies.
     /// </summary>
-    public sealed class WorldDatabase
+    public sealed partial class WorldDatabase
     {
         // Legacy remains the default. WST8 is restricted to freshly created durable command worlds.
         public const int CurrentSchemaVersion = 7;
@@ -1095,11 +1095,16 @@ namespace SailwindCoop.WorldServer
             using (var ms = new MemoryStream(4096))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
             {
-                bw.Write(0x50524F35u); // "PRO5"
                 var players = new List<PlayerRecord>(Players.Values);
+                bool missionProfiles = players.Exists(p => p.HasPrivateMissionState);
+                bw.Write(missionProfiles ? 0x50524F36u : 0x50524F35u); // PRO6 only when required
                 players.Sort((a, b) => a.PlayerId.CompareTo(b.PlayerId));
                 bw.Write(players.Count);
-                for (int i = 0; i < players.Count; i++) WritePlayer(bw, players[i], version: 5);
+                for (int i = 0; i < players.Count; i++)
+                {
+                    WritePlayer(bw, players[i], version: 5);
+                    if (missionProfiles) WritePrivateMissionState(bw, players[i]);
+                }
 
                 var crews = new List<CrewRecord>(Crews.Values);
                 crews.Sort((a, b) => a.CrewId.CompareTo(b.CrewId));
@@ -1189,13 +1194,16 @@ namespace SailwindCoop.WorldServer
                 else if (magic == 0x50524F33u) formatVersion = 3;
                 else if (magic == 0x50524F34u) formatVersion = 4;
                 else if (magic == 0x50524F35u) formatVersion = 5;
+                else if (magic == 0x50524F36u) formatVersion = 6;
                 else throw new InvalidDataException("Invalid profiles.bin magic.");
 
                 Players.Clear();
                 int pCount = ReadCheckedCount(br, 100000, 64);
                 for (int i = 0; i < pCount; i++)
                 {
-                    var p = ReadPlayer(br, formatVersion);
+                    // PRO6 extends the private profile, not the shared PRO5 player row.
+                    var p = ReadPlayer(br, Math.Min(formatVersion, 5));
+                    if (formatVersion >= 6) ReadPrivateMissionState(br, p);
                     if (formatVersion == 1)
                         p.HasCompletedInitialSpawn = true;
                     p.IsOnline = false;

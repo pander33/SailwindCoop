@@ -689,6 +689,7 @@ namespace SailwindCoop.WorldServer
                     foreach (var kv in loadedSidecars)
                         loaded.Sidecars[kv.Key] = kv.Value;
                 }
+                loaded.ImportLegacyMissionProfiles();
                 loaded.RestoreSpawnSidecar();
                 loaded.RestoreHousesSidecar();
                 if (manifest.RequiredDurableFeatures != loaded.RequiredDurableFeatures) return false;

@@ -11,7 +11,6 @@ namespace SailwindCoop.WorldServer
         // A new facts format under the existing required MissionAccept kind. Old servers
         // reject the unfamiliar tag on replay instead of skipping an acknowledged transaction.
         private const byte CanonicalAcceptFactsV1 = 19;
-        private static string CanonicalAcceptFenceKey(Guid actor) => "mission-accept-fence:v1:" + actor.ToString("N");
 
         private static bool EarlierJournalRevision(uint left, uint right) =>
             unchecked((int)(left - right)) < 0;
@@ -24,11 +23,17 @@ namespace SailwindCoop.WorldServer
             {
                 if (request.WorldEpoch != _db.WorldEpoch)
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Your world changed. Reopen the mission board.");
-                if (TryGetCachedReceipt(playerId, request.RequestId, now, out var cached))
+                if (_receipts.TryGet(playerId, request.RequestId, now, out var prior))
                 {
-                    if (CanonicalMissionAcceptRequest.TryReadAccepted(cached.ResultPayload,
-                        out Guid cachedCrew, out _, out _, out _) && cachedCrew == request.CrewId)
-                        return cached;
+                    if (prior.OpKind == (ushort)WalOpKind.MissionAccept &&
+                        CanonicalMissionAcceptRequest.TryReadAccepted(prior.ResultPayload,
+                            out Guid cachedCrew, out _, out _, out _) && cachedCrew == request.CrewId)
+                        return new OperationReceiptMsg
+                        {
+                            OperationId = prior.OperationId, ClientRequestGuid = request.RequestId,
+                            DomainRevision = prior.DomainRevision, Status = (byte)OperationReceiptStatus.DuplicateCached,
+                            ResultPayload = prior.ResultPayload,
+                        };
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Mission request is no longer current.");
                 }
 
@@ -41,13 +46,13 @@ namespace SailwindCoop.WorldServer
                     !_db.Crews.TryGetValue(actor.CrewId, out var crew))
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Your crew or world changed. Reopen the mission board.");
                 if (EarlierJournalRevision(_db.DomainRevision, request.JournalRevision) ||
-                    _db.Sidecars.TryGetValue(CanonicalAcceptFenceKey(playerId), out var oldFence) &&
-                    (oldFence.Length != sizeof(uint) ||
-                     EarlierJournalRevision(request.JournalRevision, BitConverter.ToUInt32(oldFence, 0))))
+                    actor.CanonicalAcceptRevision.HasValue &&
+                    EarlierJournalRevision(request.JournalRevision, actor.CanonicalAcceptRevision.Value))
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Conflict, "Refresh the mission journal before accepting another mission.");
 
                 var offer = request.Offer;
-                if (!ValidCanonicalOffer(offer) || !WorldServerHost.IsReasonablePos(request.DockPosition) ||
+                if (!ValidCanonicalOffer(offer) || !VanillaWarehouse102.TryFreightScalars(offer.GoodPrefabIndex, out float amount, out float health) ||
+                    !WorldServerHost.IsReasonablePos(request.DockPosition) ||
                     !WorldServerHost.IsFinite(request.DockRotation))
                     return RejectedReceipt(request.RequestId, OperationReceiptStatus.Rejected, "Invalid native mission offer.");
                 int slot;
@@ -71,7 +76,7 @@ namespace SailwindCoop.WorldServer
                     var row = rows[i] = new ItemRecord
                     {
                         ItemId = ids[i], PrefabIndex = offer.GoodPrefabIndex, MissionIndex = slot,
-                        Placement = ItemPlacementKind.WorldShore, LocalPos = pos, LocalRot = rot,
+                        Placement = ItemPlacementKind.WorldShore, LocalPos = pos, LocalRot = rot, Amount = amount, Health = health,
                         LastConfirmedKind = SupportAnchorKind.Shore, LastConfirmedPos = pos,
                         LastConfirmedRot = rot, LastTickUtcMs = now,
                     };
@@ -106,6 +111,25 @@ namespace SailwindCoop.WorldServer
         }
 
         internal static bool ValidCanonicalOffer(MissionEntry mission) =>
+            ValidCanonicalFactsV1(mission) && mission.InsuranceLevel >= 0f &&
+            TryPreparedFreightRewardInputs(mission, out _, out _);
+
+        // Exactly the same float conversion as native delivery. Reject a newly issued
+        // offer if its unit pay or reputation cannot be represented at settlement.
+        internal static bool TryPreparedFreightRewardInputs(MissionEntry mission, out int unitPrice, out float baseRep)
+        {
+            unitPrice = 0;
+            baseRep = 0f;
+            if (mission.GoodCount <= 0 || mission.TotalPrice < 0 ||
+                !IsFiniteFloat(mission.Distance) || mission.Distance < 0f) return false;
+            unitPrice = mission.TotalPrice / mission.GoodCount;
+            baseRep = mission.Distance / mission.GoodCount * 3f;
+            return IsFiniteFloat(baseRep) && baseRep < int.MaxValue && (float)unitPrice < int.MaxValue;
+        }
+
+        // WAL tag 19 has already been written by releases which admitted a wider
+        // range. Replay the recorded grant, including its recorded scalar values.
+        private static bool ValidCanonicalFactsV1(MissionEntry mission) =>
             mission.GoodCount > 0 && mission.GoodCount <= CanonicalMissionAcceptRequest.MaxCargo &&
             mission.GoodPrefabIndex > 0 && mission.DeliveredGoods == 0 &&
             mission.PostalKind == 0 && mission.PostalTab == 0 && string.IsNullOrEmpty(mission.PostalLetterId) &&
@@ -120,7 +144,7 @@ namespace SailwindCoop.WorldServer
             var offer = freight.Accepted;
             if (!_db.Crews.TryGetValue(crewId, out var crew) ||
                 !_db.Players.TryGetValue(actorId, out var actor) || actor.CrewId != crewId ||
-                !ValidCanonicalOffer(offer) || freight.Items.Count != offer.GoodCount ||
+                !ValidCanonicalFactsV1(offer) || freight.Items.Count != offer.GoodCount ||
                 crew.SavedMissions.Any(m => m.MissionIndex == offer.MissionIndex) ||
                 FreightId(crewId, offer.MissionIndex) != Guid.Empty)
                 throw new InvalidDataException("Canonical mission cannot occupy this journal slot.");
@@ -144,7 +168,7 @@ namespace SailwindCoop.WorldServer
             crew.SavedMissions.Add(offer);
             crew.SavedMissions.Sort((a, b) => a.MissionIndex.CompareTo(b.MissionIndex));
             _db.Sidecars[FreightKey(crewId, offer.MissionIndex)] = EncodeFacts(freight.Write);
-            _db.Sidecars[CanonicalAcceptFenceKey(actorId)] = EncodeFacts(w => w.Write(acceptedRevision));
+            actor.CanonicalAcceptRevision = acceptedRevision;
             foreach (var row in rows)
             {
                 _db.Items.Add(row.ItemId, row);

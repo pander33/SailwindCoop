@@ -91,11 +91,15 @@ internal static partial class Program
                 host.Database.LastOperationId == op0 + 1 && crew.SavedMissions[0].Equals(previous),
                 "one WAL operation applies the whole batch and ignores occupied slot 0");
             Assert(firstIds.All(id => host.Database.Items[id].OwnerPlayerId == actorId &&
-                host.Database.Items[id].MissionIndex == 1 &&
+                host.Database.Items[id].MissionIndex == 1 && host.Database.Items[id].Amount == 0f &&
+                host.Database.Items[id].Health == 0f &&
                 host.Economy.CanDeliverCargo(host.Database.Players[actorId], host.Database.Items[id], 26, 31)),
                 "all items are personal to the requesting follower and bound to the exact server mission");
             Assert((host.Database.Items[firstIds[7]].LocalPos - (dock + new Vector3(0f, 1f, 0f))).sqrMagnitude < 0.0001f,
                 "server matches the native position after the seventh crate");
+            Assert(tx.Sent.Select(x => x.Msg).OfType<SpawnObjectMsg>()
+                .Where(x => firstIds.Contains((uint)x.InstanceId)).All(x => x.Amount == 0f && x.Health == 0f),
+                "ordinary single-piece cargo sends its native scalar state to the actual recipient");
             int published = tx.Sent.Count(x => x.Msg is SpawnObjectMsg spawn && firstIds.Contains((uint)spawn.InstanceId));
             Assert(published > 0, "commit projects server-owned item spawns to nearby clients");
             SendModWireMsg(host, actorSessionId, first.Pack());
@@ -115,10 +119,26 @@ internal static partial class Program
             SendModWireMsg(host, actorSessionId, second.Pack());
             var secondReceipt = Applied(out slot, out secondFreight, out secondIds);
             Assert(slot == 2 && secondFreight != firstFreight && secondIds.Length == 4 &&
-                !secondIds.Intersect(firstIds).Any() && secondReceipt.OperationId == op0 + 2,
+                !secondIds.Intersect(firstIds).Any() && secondReceipt.OperationId == op0 + 2 &&
+                secondIds.All(i => host.Database.Items[i].Amount == 16f && host.Database.Items[i].Health == 0f),
                 "a fresh accept in slot 2 gets a distinct exact generation and batch");
             Assert(!host.Economy.CanDeliverCargo(host.Database.Players[actorId], host.Database.Items[firstIds[0]], 6, 31),
                 "a different product cannot satisfy the second mission");
+            var barrel = new CanonicalMissionAcceptRequest
+            {
+                RequestId = Guid.NewGuid(), CrewId = crewId, WorldEpoch = first.WorldEpoch,
+                JournalRevision = host.Database.DomainRevision, DockPosition = dock, DockRotation = Quaternion.identity,
+                Offer = new MissionEntry { OriginPort = 0, DestinationPort = 31, GoodPrefabIndex = 11,
+                    GoodCount = 1, TotalPrice = 80, InsuranceLevel = .5f, Distance = 45f, DueDay = 10 },
+            };
+            SendModWireMsg(host, actorSessionId, barrel.Pack());
+            var barrelReceipt = Applied(out slot, out _, out var barrelIds);
+            var barrelRow = host.Database.Items[barrelIds.Single()];
+            Assert(barrelReceipt.Status == (byte)OperationReceiptStatus.Applied && slot == 3 &&
+                barrelRow.Amount == 2f && barrelRow.Health == 60f &&
+                tx.Sent.Select(x => x.Msg).OfType<SpawnObjectMsg>().Any(s =>
+                    s.InstanceId == (int)barrelRow.ItemId && s.Amount == 2f && s.Health == 60f),
+                "server accepts a full native rum barrel, publishes the correct liquid and volume");
         }
         finally { host.SimulateCrashDispose(); }
 
@@ -126,10 +146,13 @@ internal static partial class Program
         using (host = new WorldServerHost(dir, tx, cfg))
         {
             var crew = host.Database.Crews[crewId];
-            Assert(crew.SavedMissions.Count == 3 && host.Economy.FreightId(crewId, 1) == firstFreight &&
+            Assert(crew.SavedMissions.Count == 4 && host.Economy.FreightId(crewId, 1) == firstFreight &&
                 host.Economy.FreightId(crewId, 2) == secondFreight &&
-                firstIds.Concat(secondIds).All(id => host.Database.Items[id].OwnerPlayerId == actorId),
-                "crash replays both complete batches, exact identities and the pre-existing mission");
+                firstIds.Concat(secondIds).All(id => host.Database.Items[id].OwnerPlayerId == actorId) &&
+                firstIds.All(id => host.Database.Items[id].Amount == 0f) &&
+                secondIds.All(id => host.Database.Items[id].Amount == 16f) &&
+                host.Database.Items.Values.Any(i => i.PrefabIndex == 11 && i.Amount == 2f && i.Health == 60f),
+                "crash replays the complete batches, exact identities and the pre-existing mission");
             ulong op = host.Database.LastOperationId;
             var savedDuplicate = host.Economy.AcceptCanonicalMission(actorId, first, originalNow + 1000, out var noNew,
                 routeAvailable: false);
@@ -138,8 +161,19 @@ internal static partial class Program
             var expiredDuplicate = host.Economy.AcceptCanonicalMission(actorId, first,
                 originalNow + 2 * 3600000, out noNew);
             Assert(expiredDuplicate.Status == (byte)OperationReceiptStatus.Conflict && noNew.Length == 0 &&
-                host.Database.LastOperationId == op && crew.SavedMissions.Count == 3,
+                host.Database.LastOperationId == op && crew.SavedMissions.Count == 4,
                 "old accept remains fenced even after receipt retention expires");
+
+            // A different operation's stored result must never be labelled a mission confirmation.
+            var occupied = new CanonicalMissionAcceptRequest { RequestId = Guid.NewGuid(), CrewId = crewId,
+                WorldEpoch = first.WorldEpoch };
+            host.Receipts.Add(new OperationReceiptRecord { PlayerId = actorId, ClientRequestGuid = occupied.RequestId,
+                OpKind = (ushort)WalOpKind.WalletTransfer, ResultPayload = savedDuplicate.ResultPayload,
+                UtcMs = originalNow });
+            Assert(host.Economy.AcceptCanonicalMission(actorId, occupied, originalNow, out noNew).Status ==
+                (byte)OperationReceiptStatus.Conflict && noNew.Length == 0 && host.Database.LastOperationId == op,
+                "same request key of a different stored operation cannot reach the mission receipt path");
+
         }
     }
 }

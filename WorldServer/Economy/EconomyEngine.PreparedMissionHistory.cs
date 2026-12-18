@@ -9,11 +9,10 @@ namespace SailwindCoop.WorldServer
     public sealed partial class EconomyEngine
     {
         private const uint PreparedHistoryFactsV1 = 0x31464D50; // PMF1
-        private static string PreparedHistoryKey(Guid player) => "mission-history:v1:" + player.ToString("N");
 
         internal byte[] PreparedHistoryFor(Guid player)
         {
-            if (_db.Sidecars.TryGetValue(PreparedHistoryKey(player), out var encoded)) return encoded;
+            if (_db.Players.TryGetValue(player, out var p) && p.PreparedFreightHistory != null) return p.PreparedFreightHistory;
             return new PreparedMissionBook().Encode();
         }
 
@@ -52,10 +51,9 @@ namespace SailwindCoop.WorldServer
 
             void Add(Guid player, int actual, int expected)
             {
-                if (!_db.Players.ContainsKey(player)) return;
-                string key = PreparedHistoryKey(player);
-                var book = _db.Sidecars.TryGetValue(key, out var previous)
-                    ? PreparedMissionBook.Decode(previous)
+                if (!_db.Players.TryGetValue(player, out var profile)) return;
+                var book = profile.PreparedFreightHistory != null
+                    ? PreparedMissionBook.Decode(profile.PreparedFreightHistory)
                     : new PreparedMissionBook();
                 book.Append(new PreparedMissionBook.Receipt
                 {
@@ -63,7 +61,7 @@ namespace SailwindCoop.WorldServer
                     Region = currency, Expected = expected, Actual = actual, Reputation = delivery.Reputation,
                     Count = 1, Destination = delivery.HistoryDestination,
                 });
-                _db.Sidecars[key] = book.Encode();
+                profile.PreparedFreightHistory = book.Encode();
             }
         }
     }
