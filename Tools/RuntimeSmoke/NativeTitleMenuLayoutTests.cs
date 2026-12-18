@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using Mono.Cecil;
 using Mono.Cecil.Cil;
@@ -14,6 +15,7 @@ internal static partial class Program
         Test("Return to Main Menu is opt-in and directly above native Quit", VerifyOptionalReturnToMenuRow);
         Test("Main menu exit waits for confirmed saves and protects borrowed slots", VerifySafeReturnToMenuRouting);
         Test("Leaving a disconnected host copy never writes the newly selected character", VerifyClassicGuestExit);
+        Test("F8 cycle/new keeps the owning Classic profile and lease on write failure, then permits retry", VerifyClassicSlotChange);
         Test("Both audio menus report only a ready noise filter and use the worker mic defaults", VerifyVoiceMenuDefaults);
         Test("Main menu exit reloads a different initialized native menu", VerifyTitleReloadReadiness);
     }
@@ -60,7 +62,7 @@ internal static partial class Program
 
         var exit = Iterator(coop, "ReturnToMainMenu");
         int leave = CallIndex(exit, "LeaveWorld");
-        foreach (string save in new[] { "SaveLocalWorldForMainMenu", "TrySaveAndStopForMainMenu", "SaveFromGame" })
+        foreach (string save in new[] { "SaveLocalWorldForMainMenu", "TrySaveAndStopForMainMenu", "TryPreserveClassicGuestProfile" })
             Assert(CallIndex(exit, save) >= 0 && CallIndex(exit, save) < leave, save + " must precede scene teardown");
         Assert(Calls(coop.Methods.Single(m => m.Name == "MainMenuExitBlocked"), "HostSaveBusy") &&
             !Calls(exit, "SaveGame"), "in-progress saves are refused and guests do not enter vanilla SaveGame");
@@ -110,9 +112,103 @@ internal static partial class Program
         }
         using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
         var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
-        Assert(Calls(Iterator(coop, "ReturnToMainMenu"), "TryPreserveProfile") &&
+        Assert(Calls(Iterator(coop, "ReturnToMainMenu"), "TryPreserveClassicGuestProfile") &&
+               Calls(coop.Methods.Single(m => m.Name == "TryPreserveClassicGuestProfile"), "TryPreserveProfile") &&
                Calls(coop.Methods.Single(m => m.Name == "ReturnToTitleFromHostCopy"), "TryReturnToMainMenu"),
                "both pause and F8 exits use the same Classic guest save policy");
+    }
+
+    private static void VerifyClassicSlotChange()
+    {
+        foreach (int action in new[] { -1, 1, 0 }) // F8: previous, next, New Client
+        {
+            string dir = Path.Combine(Path.GetTempPath(), "sailwind-profile-switch-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(dir);
+            LocalInstanceSlot.Lease lease = null;
+            try
+            {
+                const int owner = 2;
+                Assert(LocalInstanceSlot.TryAcquireSpecificInDirectory(dir, owner, out lease, out _), "lease owning slot");
+                var original = lease;
+                string path = Path.Combine(dir, LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", owner));
+                File.WriteAllBytes(path, new byte[] { 10 });
+                bool writeFails = true;
+                int writes = 0, flushes = 0, selections = 0;
+                bool Save()
+                {
+                    writes++;
+                    Assert(lease.Slot == owner && ReferenceEquals(original, lease), "still hold original lease during save");
+                    try
+                    {
+                        SailwindCoop.Sync.AtomicSaveFile.Write(path, stream =>
+                        {
+                            stream.WriteByte(42);
+                            if (writeFails) throw new IOException("injected partial profile write");
+                        });
+                        return true;
+                    }
+                    catch (IOException) { return false; }
+                }
+                bool Preserve() => ClassicGuestExit.TryPreserveProfile(lease.Slot == owner, false, Save);
+                bool Select(out int slot, out string error)
+                {
+                    selections++;
+                    Assert(File.ReadAllBytes(path).SequenceEqual(new byte[] { 42 }),
+                        "must commit original character before looking up or claiming a different slot");
+                    if (action == 0)
+                        return LocalInstanceSlot.TrySwitchToFreshSlotInDirectory(dir, dir, dir, 5, ref lease,
+                            out slot, out _, out error);
+                    return LocalInstanceSlot.TryCycleSlotInDirectory(dir, action, 5, ref lease, out slot, out error);
+                }
+                bool Change(bool canManage) => ClassicGuestExit.TryChangeSelection(canManage, Preserve, () => flushes++,
+                    Select, out _, out _);
+                Assert(!Change(false) && writes == 0 && flushes == 0 && selections == 0, "busy UI must not write or switch");
+                Assert(!Change(true) && ReferenceEquals(lease, original) && lease.HasLock && writes == 1 &&
+                    flushes == 0 && selections == 0 && File.ReadAllBytes(path).SequenceEqual(new byte[] { 10 }),
+                    "failed partial write must keep the original file, lease and scene binding");
+                Assert(!Preserve() && writes == 2, "subsequent menu exit still requires the owning slot to save");
+                writeFails = false;
+                Assert(Change(true) && selections == 1 && flushes == 1 && lease.Slot != owner && writes == 3,
+                    "retry commits to owner and switches the lease once");
+                Assert(Preserve() && writes == 3 && !File.Exists(Path.Combine(dir,
+                    LocalInstanceSlot.FormatSlotFileName("coop_profile.dat", lease.Slot))),
+                    "exit after a successful switch must not write the new character");
+            }
+            finally
+            {
+                lease?.Dispose();
+                foreach (string file in Directory.GetFiles(dir)) File.Delete(file);
+                Directory.Delete(dir);
+            }
+        }
+
+        // Exercise the same coordinator used by both F8 handlers above. Check the Release UI bindings and
+        // all points where a network invalidation might otherwise be mistaken for an intentional discard.
+        using var assembly = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+        var coop = assembly.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+        var ui = assembly.MainModule.Types.Single(t => t.Name == "CoopMenuUI");
+        MethodDefinition Find(string name) => coop.Methods.Single(m => m.Name == name);
+        bool ClearsOwner(MethodDefinition m) => m.Body.Instructions.Any(i => i.OpCode == OpCodes.Stfld &&
+            i.Operand is FieldReference field && field.Name == "_loadedHostWorldProfileSlot" && i.Previous.OpCode == OpCodes.Ldc_I4_M1);
+        foreach (string handler in new[] { "TryCycleClientProfile", "TrySwitchToNewClientProfile" })
+            Assert(ui.Methods.Any(m => m.HasBody && Calls(m, handler)) && Calls(Find(handler), "TryChangeClientProfile"),
+                "F8 must not bypass the save-before-switch coordinator: " + handler);
+        var change = Find("TryChangeClientProfile");
+        Assert(Calls(change, "TryPreserveClassicGuestProfile") &&
+            CallIndex(change, "TryChangeSelection") < CallIndex(change, "ApplyActiveClientSlotChanged") &&
+            Calls(change, "TryChangeSelection"), "save before resetting the scene's character binding");
+        Assert(!ClearsOwner(Find("InvalidateLoadedHostWorld")) &&
+            ClearsOwner(Find("ApplyActiveClientSlotChanged")) && ClearsOwner(Find("TryResetCurrentClientProfile")) &&
+            ClearsOwner(Find("ReloadGameScenes")) && ClearsOwner(Find("HandleDedicatedInPlaceReconnectCompleted")),
+            "invalidating only a resume token must not discard an owned Classic guest character");
+        var begin = Find("BeginJoinAttempt");
+        var leave = Iterator(coop, "LeaveWorld");
+        Assert(Calls(begin, "TryPreserveClassicGuestProfile") &&
+            CallIndex(begin, "TryPreserveClassicGuestProfile") < CallIndex(begin, "TeardownSession") &&
+            Calls(Find("ExecuteFastReconnectFallback"), "BeginWorldJoin") &&
+            Calls(leave, "TryPreserveClassicGuestProfile") &&
+            CallIndex(leave, "TryPreserveClassicGuestProfile") < CallIndex(leave, "PrepareToLeaveWorld"),
+            "both fast resume and full reload must fence the owned profile before destructive transition");
     }
 
     private static void VerifyVoiceMenuDefaults()

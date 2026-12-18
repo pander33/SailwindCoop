@@ -365,51 +365,33 @@ namespace SailwindCoop.Runtime
             int count = Math.Min(MaxSlots, Math.Max(2, maxSlots));
             int currentSlot = currentLease != null ? currentLease.Slot : 0;
 
+            // "New Client" is not consent to erase another character (or this one).
+            // Verify emptiness while holding the candidate's lease, before giving up our own.
+            resetReusedSlot = false; // Retain the public signature used by existing callers.
             for (int candidate = 1; candidate < count; candidate++)
             {
-                if (SlotHasSavedCharacter(configSubDir, persistentDataDir, candidate))
+                bool alreadyHeld = currentLease != null && currentLease.Slot == candidate && currentLease.HasLock;
+                Lease next = null;
+                if (!alreadyHeld && !TryAcquireSpecificInDirectory(lockDirectory, candidate, out next, out _))
                     continue;
-
-                if (currentLease != null && currentLease.Slot == candidate && currentLease.HasLock)
+                if (SlotHasSavedCharacter(configSubDir, persistentDataDir, candidate))
                 {
-                    freshSlot = candidate;
-                    resetReusedSlot = false;
-                    error = "";
-                    return true;
+                    next?.Dispose();
+                    continue;
                 }
-
-                if (TrySwitchSlotInDirectory(lockDirectory, candidate, ref currentLease, out _))
+                if (!alreadyHeld)
                 {
-                    freshSlot = candidate;
-                    resetReusedSlot = false;
-                    error = "";
-                    return true;
+                    Lease previous = currentLease;
+                    currentLease = next;
+                    previous?.Dispose();
                 }
-            }
-
-            for (int pass = 0; pass < 2; pass++)
-            {
-                for (int candidate = 1; candidate < count; candidate++)
-                {
-                    if (pass == 0 && candidate == currentSlot)
-                        continue;
-
-                    bool switched = (currentLease != null && currentLease.Slot == candidate && currentLease.HasLock) ||
-                                    TrySwitchSlotInDirectory(lockDirectory, candidate, ref currentLease, out _);
-                    if (!switched)
-                        continue;
-
-                    ResetSlotCharacterFiles(configSubDir, persistentDataDir, candidate);
-                    freshSlot = candidate;
-                    resetReusedSlot = true;
-                    error = "";
-                    return true;
-                }
+                freshSlot = candidate;
+                error = "";
+                return true;
             }
 
             freshSlot = currentSlot;
-            resetReusedSlot = false;
-            error = "All client profile slots (2-" + count + ") are open in other windows.";
+            error = "No empty client profile slot is available. To erase a character, select it and confirm Reset Start.";
             return false;
         }
 
@@ -494,7 +476,9 @@ namespace SailwindCoop.Runtime
                 if (!string.IsNullOrWhiteSpace(configSubDir))
                 {
                     string keyPath = Path.Combine(configSubDir, FormatSlotFileName("coop_identity.key", slot));
-                    if (File.Exists(keyPath) || File.Exists(keyPath + ".bak"))
+                    string classicId = Path.Combine(configSubDir, FormatSlotFileName("player-identity.txt", slot));
+                    if (File.Exists(keyPath) || File.Exists(keyPath + ".bak") ||
+                        File.Exists(classicId) || File.Exists(classicId + ".bak"))
                         return true;
                 }
                 if (!string.IsNullOrWhiteSpace(persistentDataDir))

@@ -135,6 +135,8 @@ namespace SailwindCoop.Runtime
         // True while the loaded scene is a dedicated server's world (not this player's own world),
         // even after the server identity was cleared by a kick or rejection.
         private bool _loadedDedicatedWorldCopy;
+        // Ownership of the loaded Classic guest character survives transport/token invalidation.
+        // Clear it only on an explicit slot change/reset or when actually replacing the scene.
         private int _loadedHostWorldProfileSlot = -1;
         private int _clientProfileRevision;
         private int _cachedProfileRev = -1;
@@ -185,11 +187,8 @@ namespace SailwindCoop.Runtime
         {
             get
             {
-                if (IsDedicatedWorldContext)
-                    return false;
-                if (Net != null && Net.Role == Role.Client && Net.State != LinkState.Idle)
-                    return true;
-                return _inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot;
+                return !IsDedicatedWorldContext && !_loadedDedicatedWorldCopy && _inHostWorldCopy &&
+                    _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot;
             }
         }
 
@@ -1383,6 +1382,23 @@ namespace SailwindCoop.Runtime
 #endif
         }
 
+        // A stale disconnected scene may be discarded after an explicit reset or a successful
+        // switch. It must never be captured into another slot. Dedicated characters are server-owned.
+        private bool TryPreserveClassicGuestProfile()
+        {
+            if (CurrentMainMenuExitMode != MainMenuExitMode.ClassicGuest) return true;
+            try
+            {
+                return ClassicGuestExit.TryPreserveProfile(CanSaveActiveClientProfile, Net?.Role == Role.Client,
+                    () => GameState.playing && !GameState.currentlyLoading && CoopProfile.SaveFromGame());
+            }
+            catch (System.Exception e)
+            {
+                Plugin.Logger?.LogError("[Coop] Could not preserve the Classic guest profile: " + e);
+                return false;
+            }
+        }
+
         /// <summary>The profile was written when the session ended; what the guest did in the host's
         /// world after that is added here, before that world is left.</summary>
         private void SaveProfileAfterSession(string reason)
@@ -1401,10 +1417,9 @@ namespace SailwindCoop.Runtime
         private void SaveClientProfileBeforeStop(string reason)
         {
             if (_clientProfileSavedOnShutdown) return;
-            if (_loadedHostWorldProfileSlot != -1 && _loadedHostWorldProfileSlot != LocalInstanceSlot.CurrentSlot) return;
             try
             {
-                if (!_clientCoopWorldLoaded || IsDedicatedWorldContext) return;
+                if (!_clientCoopWorldLoaded || !CanSaveActiveClientProfile) return;
                 if (CoopProfile.SaveFromGame())
                 {
                     _clientProfileSavedOnShutdown = true;

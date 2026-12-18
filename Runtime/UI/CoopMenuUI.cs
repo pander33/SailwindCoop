@@ -1033,8 +1033,7 @@ namespace SailwindCoop.Runtime
                 GUIUtility.keyboardControl = 0;
                 CommitEditedPlayerNameIfDirty();
                 _resetClientConfirmUntil = 0f;
-                if (_coop.TryCycleClientProfile(-1, out string msg))
-                    _status = msg;
+                _coop.TryCycleClientProfile(-1, out _status);
             }
             GUILayout.Label(_viewClientProfileSummary, _cell, GUILayout.MinWidth(40f), GUILayout.ExpandWidth(true), GUILayout.Height(FieldHeight));
             if (GUILayout.Button(">", _smallButton, GUILayout.Width(26f), GUILayout.Height(FieldHeight)))
@@ -1042,16 +1041,14 @@ namespace SailwindCoop.Runtime
                 GUIUtility.keyboardControl = 0;
                 CommitEditedPlayerNameIfDirty();
                 _resetClientConfirmUntil = 0f;
-                if (_coop.TryCycleClientProfile(+1, out string msg))
-                    _status = msg;
+                _coop.TryCycleClientProfile(+1, out _status);
             }
             if (GUILayout.Button("New Client", _smallButton, GUILayout.Width(86f), GUILayout.Height(FieldHeight)))
             {
                 GUIUtility.keyboardControl = 0;
                 CommitEditedPlayerNameIfDirty();
                 _resetClientConfirmUntil = 0f;
-                if (_coop.TrySwitchToNewClientProfile(out string msg))
-                    _status = msg;
+                _coop.TrySwitchToNewClientProfile(out _status);
             }
             GUI.enabled = true;
             GUILayout.EndHorizontal();

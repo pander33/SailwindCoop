@@ -2682,14 +2682,22 @@ internal static partial class Program
                                 freshSlot == 3 && !resetReused,
                                 "Expected fresh slot 3 (skipping saved slot 1 and busy slot 2)");
 
-                            // Populate slots 3 and 4 too -> must reuse and reset an unlocked non-zero slot (never slot 0).
-                            File.WriteAllText(Path.Combine(switchCfgDir, "coop_identity.3.key"), "s3");
+                            // A full list must not turn New Client into an implicit destructive reset.
+                            File.WriteAllText(Path.Combine(switchCfgDir, "player-identity.3.txt"), "classic3");
+                            Assert(LocalInstanceSlot.SlotHasSavedCharacter(switchCfgDir, switchSaveDir, 3),
+                                "an existing Classic online identity is not a new character");
+                            File.Move(Path.Combine(switchCfgDir, "player-identity.3.txt"), Path.Combine(switchCfgDir, "player-identity.3.txt.bak"));
                             File.WriteAllText(Path.Combine(switchSaveDir, "coop_profile.4.dat"), "s4");
-                            Assert(LocalInstanceSlot.TrySwitchToFreshSlotInDirectory(
+                            var originalLease = cur;
+                            Assert(!LocalInstanceSlot.TrySwitchToFreshSlotInDirectory(
                                 switchLockDir, switchCfgDir, switchSaveDir, 5, ref cur,
-                                out int reusedSlot, out bool wasReset, out _) &&
-                                reusedSlot >= 1 && reusedSlot != 2 && wasReset && File.Exists(Path.Combine(switchCfgDir, "coop_identity.key")),
-                                "Expected reuse+reset of unlocked non-zero slot while leaving slot 0 intact");
+                                out int keptSlot, out bool wasReset, out string error) &&
+                                keptSlot == 3 && !wasReset && !string.IsNullOrEmpty(error) &&
+                                ReferenceEquals(cur, originalLease) && cur.HasLock &&
+                                File.ReadAllText(Path.Combine(switchCfgDir, "coop_identity.1.key")) == "s1" &&
+                                File.ReadAllText(Path.Combine(switchCfgDir, "player-identity.3.txt.bak")) == "classic3" &&
+                                File.ReadAllText(Path.Combine(switchSaveDir, "coop_profile.4.dat")) == "s4",
+                                "New Client must preserve the current lease and every existing character");
                         }
                     }
                     finally

@@ -367,7 +367,7 @@ namespace SailwindCoop.Runtime
             _loadedDedicatedTemplateSha256 = "";
             _loadedDedicatedPlayerId = System.Guid.Empty;
             _hasSessionLostRealtime = false;
-            _loadedHostWorldProfileSlot = -1;
+            // A rejected resume invalidates network identity, not ownership of the live character.
             SaveTransfer?.ClearLoadedWorldToken();
         }
 
@@ -431,66 +431,31 @@ namespace SailwindCoop.Runtime
             shortId = _cachedProfileShortId;
         }
 
-        public bool TryCycleClientProfile(int delta, out string message)
+        // The current lease selects CoopProfile's on-disk path. Do not release it or invalidate
+        // the scene binding until its owner's latest character has been durably written.
+        private bool TryChangeClientProfile(ClassicGuestExit.SelectSlot select, string label, out string message)
         {
-            if (!CanManageClientProfile)
+            if (!ClassicGuestExit.TryChangeSelection(CanManageClientProfile, TryPreserveClassicGuestProfile,
+                    AvatarCatalog.FlushPending, select, out int slot, out message))
             {
-                message = "Disconnect or finish loading before switching client profiles.";
                 Notice(message);
                 return false;
             }
-
-            AvatarCatalog.FlushPending();
-            if (_inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot)
-                SaveProfileAfterSession("switch-client-profile");
-
-            if (!LocalInstanceSlot.TryCycleSlot(delta, out int newSlot, out string err))
-            {
-                message = err;
-                Notice(message);
-                return false;
-            }
-
             ApplyActiveClientSlotChanged();
             ClearNotice();
-            message = "Switched to Client #" + (newSlot + 1) + " (" + Net.PlayerName + ")";
+            message = label + (slot + 1) + " (" + Net.PlayerName + ")";
             Plugin.Logger?.LogInfo("[Coop] " + message);
             return true;
         }
 
-        public bool TrySwitchToNewClientProfile(out string message)
-        {
-            if (!CanManageClientProfile)
-            {
-                message = "Disconnect or finish loading before switching client profiles.";
-                Notice(message);
-                return false;
-            }
+        public bool TryCycleClientProfile(int delta, out string message) =>
+            TryChangeClientProfile((out int slot, out string error) => LocalInstanceSlot.TryCycleSlot(delta, out slot, out error),
+                "Switched to Client #", out message);
 
-            AvatarCatalog.FlushPending();
-            if (_inHostWorldCopy && _loadedHostWorldProfileSlot == LocalInstanceSlot.CurrentSlot)
-                SaveProfileAfterSession("switch-client-profile");
-
-            if (!LocalInstanceSlot.TrySwitchToFreshSlot(
-                CoopConfigSubDir,
-                Application.persistentDataPath,
-                out int freshSlot,
-                out bool resetReusedSlot,
-                out string err))
-            {
-                message = err;
-                Notice(message);
-                return false;
-            }
-
-            ApplyActiveClientSlotChanged();
-            ClearNotice();
-            message = resetReusedSlot
-                ? ("Reset & switched to Client #" + (freshSlot + 1) + " (" + Net.PlayerName + ") - ready for a new start")
-                : ("Switched to fresh Client #" + (freshSlot + 1) + " (" + Net.PlayerName + ")");
-            Plugin.Logger?.LogInfo("[Coop] " + message);
-            return true;
-        }
+        public bool TrySwitchToNewClientProfile(out string message) =>
+            TryChangeClientProfile((out int slot, out string error) => LocalInstanceSlot.TrySwitchToFreshSlot(
+                CoopConfigSubDir, Application.persistentDataPath, out slot, out _, out error),
+                "Switched to fresh Client #", out message);
 
         public bool TryResetCurrentClientProfile(out string message)
         {
@@ -526,6 +491,7 @@ namespace SailwindCoop.Runtime
 
         private void ApplyActiveClientSlotChanged()
         {
+            _loadedHostWorldProfileSlot = -1;
             Reconnect.Cancel();
             InvalidateLoadedHostWorld();
             JoinFailure = "";
@@ -650,7 +616,7 @@ namespace SailwindCoop.Runtime
         {
             _inHostWorldCopy = true;
             _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
-            _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
+            _loadedHostWorldProfileSlot = -1;
             _clientCoopWorldLoaded = true;
             _fastReconnectInFlight = false;
             _hasSessionLostRealtime = false;
@@ -746,15 +712,21 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if (_leavingWorld || _waitingForOwnSave || _fastReconnectFallbackPending) return;
+            if (_inHostWorldCopy && !TryPreserveClassicGuestProfile())
+            {
+                Notice("Could not save your character. Hosting was not started.");
+                return;
+            }
             _fastReconnectFallbackPending = false;
             Reconnect.Cancel();
             _discardDedicatedWorldOnLoadEnd = false;
             Plugin.Logger.LogInfo("[Coop] Starting host via UI" + (steam ? " (Steam + LAN)" : ""));
             ForgetJoinAttempt();
             Voice?.SetMicTest(false);
-            TeardownSession("start-host", saveClientProfile: true);
+            TeardownSession("start-host", saveClientProfile: false);
             RestoreDedicatedSlotState();
             // Hosting a copy of a host's world makes it this player's own world.
+            _loadedHostWorldProfileSlot = -1;
             _inHostWorldCopy = false;
             _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
@@ -792,7 +764,7 @@ namespace SailwindCoop.Runtime
             Reconnect.Cancel();
             if (AlreadyJoining(target)) return;
             if (RequestWorldJoin(() => StartClientSession(ip, port), target)) return;
-            BeginJoinAttempt(target);
+            if (!BeginJoinAttempt(target)) return;
             AvatarCatalog.FlushPending();
             Plugin.Logger.LogInfo("[Coop] Joining via UI to " + target.Label);
             // A host name is resolved by the transport, and a name that does not resolve throws.
@@ -895,12 +867,12 @@ namespace SailwindCoop.Runtime
                     FailJoinAttempt("Cannot join through Steam: " + SteamLink.Error);
                     return;
                 }
-                BeginJoinAttempt(target);
+                if (!BeginJoinAttempt(target)) return;
                 Plugin.Logger.LogInfo("[Coop] Auto-reconnecting over Steam to " + hostId + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
                 Net.StartSteamClient(hostId);
                 return;
             }
-            BeginJoinAttempt(target);
+            if (!BeginJoinAttempt(target)) return;
             Plugin.Logger.LogInfo("[Coop] Auto-reconnecting to " + target.Label + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
             try { Net.StartClient(target.Address, target.Port); }
             catch (System.Exception e)
@@ -946,9 +918,18 @@ namespace SailwindCoop.Runtime
                 SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
         }
 
-        private void BeginJoinAttempt(JoinTarget target)
+        private bool BeginJoinAttempt(JoinTarget target)
         {
             bool fastReconnect = CanFastReconnectTo(target);
+            if (fastReconnect && !TryPreserveClassicGuestProfile())
+            {
+                Reconnect.Cancel();
+                _retryJoinTarget = target;
+                JoinFailure = "Could not save your character. You have not reconnected; your current world is still open.";
+                Notice(JoinFailure);
+                if (_menuUI != null) _menuUI.Visible = true;
+                return false;
+            }
             _discardDedicatedWorldOnLoadEnd = false;
             NeedsPasscodePrompt = false;
             PasscodePromptWrongAttempt = false;
@@ -957,9 +938,7 @@ namespace SailwindCoop.Runtime
             _sessionIsDedicated = false;
             _retryJoinIsDedicated = false;
             Voice?.SetMicTest(false);
-            TeardownSession("start-client", saveClientProfile: true);
-            if (fastReconnect)
-                SaveProfileAfterSession("fast-reconnect");
+            TeardownSession("start-client", saveClientProfile: !fastReconnect);
             if (SaveTransfer != null)
             {
                 SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
@@ -973,6 +952,7 @@ namespace SailwindCoop.Runtime
             _clientProfileSavedOnShutdown = false;
             _clientCoopWorldLoaded = false;
             Mods.BeginClient();
+            return true;
         }
 
         private bool ReportFailedReconnectAttempt()
@@ -1157,7 +1137,7 @@ namespace SailwindCoop.Runtime
             var target = new JoinTarget(JoinTransport.Steam, hostSteamId.ToString(), 0, Net.PlayerName, SteamLink.NameOf(hostSteamId));
             if (AlreadyJoining(target)) return;
             if (RequestWorldJoin(() => StartSteamClientSession(hostSteamId), target)) return;
-            BeginJoinAttempt(target);
+            if (!BeginJoinAttempt(target)) return;
             AvatarCatalog.FlushPending();
             Plugin.Logger.LogInfo("[Coop] Joining via UI over Steam to " + hostSteamId);
             Net.StartSteamClient(hostSteamId);
@@ -1233,7 +1213,7 @@ namespace SailwindCoop.Runtime
                 Dedicated.Bootstrap.CommitStagedLoadFile();
                 _inHostWorldCopy = true;
                 _loadedDedicatedWorldCopy = !IsInOwnHostedBubbleWorld;
-                _loadedHostWorldProfileSlot = LocalInstanceSlot.CurrentSlot;
+                _loadedHostWorldProfileSlot = -1;
             }
             else
                 Dedicated.Bootstrap.ClearStagedLoadFile();
@@ -2034,6 +2014,14 @@ namespace SailwindCoop.Runtime
                 yield break;
             }
 
+            // Returning to title already confirmed its save. A join that must unload this
+            // borrowed scene needs the same guarantee, before stopping the old session.
+            if (!returningToMenu && !TryPreserveClassicGuestProfile())
+            {
+                AbortLeaveWorld("Could not save your character. The join stopped; your current world is still open.", returningToMenu);
+                yield break;
+            }
+
             if (!Guarded("Leaving the world", PrepareToLeaveWorld))
             {
                 AbortLeaveWorld("Could not safely close this world. Check the game log.", returningToMenu);
@@ -2178,8 +2166,7 @@ namespace SailwindCoop.Runtime
             Plugin.Logger.LogInfo("[Coop] Leaving the loaded world");
             // Manual return has already confirmed the appropriate save, and an
             // Embedded host has already stopped through its save-first close.
-            TeardownSession("leave-world", saveClientProfile: !_returningToMainMenu);
-            if (!_returningToMainMenu) SaveProfileAfterSession("leave-world");
+            TeardownSession("leave-world", saveClientProfile: false);
             _loadedDedicatedWorldCopy = false;
             InvalidateLoadedHostWorld();
             RestoreDedicatedSlotState();

@@ -98,7 +98,7 @@ namespace SailwindCoop.Runtime
             {
                 // After a disconnected guest changes slots, this borrowed scene no longer owns
                 // the selected profile. Leave without writing it; a connected guest still fails closed.
-                if (!ClassicGuestExit.TryPreserveProfile(CanSaveActiveClientProfile, Net?.Role == Role.Client, CoopProfile.SaveFromGame))
+                if (!TryPreserveClassicGuestProfile())
                 {
                     AbortLeaveWorld("Could not save your character profile. You have not left.", returningToMenu: true);
                     yield break;
