@@ -4,14 +4,14 @@
 
 | Contract | Authoritative value |
 |---|---:|
-| SailwindCoop release version | 0.13.0 |
+| SailwindCoop release version | 0.20.0 |
 | Typed client API | 3 |
 | Source bridge runtime ABI | 3 |
 | Minimum ABI accepted by the source bridge | 1 |
 | Classic P2P wire protocol | 142 |
 | Dedicated / Embedded wire protocol | 143 |
 | Dedicated server plugin API | 4 |
-| Dedicated server Contracts release | 0.13.0 |
+| Dedicated server Contracts release | 0.20.0 |
 
 The minimum bridge ABI only covers basic binding, not support for optional features.
 Check each feature before use. The mod publisher owns its own version, message and state schemas, and fingerprints.

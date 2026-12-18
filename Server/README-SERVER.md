@@ -8,7 +8,7 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Clients running a matching wire protocol (`Protocol.Version`, currently **142**)
+- Clients running a matching wire protocol (`Protocol.Version`, currently **143**; Classic LAN / Steam P2P remains **142**) and compatible Sailwind version (`0.41.1` or `1.0.x`)
 
 ## Teams and ownership
 
@@ -312,12 +312,16 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `PauseWhenEmpty` | bool | `true` for new configs | Pause game time with no players in `Playing`. Older configs without this key keep `false`. |
 | `BackupIntervalMinutes` | int | `60` for new configs | Standalone server uptime between backups. `0` disables the timer (also the default for older configs without this key). |
 | `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |
-| `SharedCrewWalletDefault` | bool | `false` | Default shared-wallet setting for the dedicated world. |
+| `CrewMode` | string | `"solo_teams"` | Crew model: `"solo_teams"` (separate solo/team crews via the in-game **Teams** UI) or `"single_crew"` (all players share one crew). |
+| `SharedCrewWalletDefault` | bool | `false` | Default shared-wallet setting for the dedicated world (`true` implies `single_crew`). |
+| `SpawnPolicy` | string | `"player_choice"` | New player starting region: `"player_choice"` (player picks region/starter) or `"server_region"` (uses `StartRegion`). |
+| `AllowCrewVesselTeleport` | bool | `true` | Allows crew members to teleport to their crew's vessel. |
+| `LockVesselsToCrew` | bool | `false` | Restricts controls and mooring lines of assigned boats to their owning crew (owners can also toggle **Private controls** / **Share controls** in Teams). |
+| `ItemOwnershipPolicy` | string | `"CoopProtected"` | Sale/ownership rule for personal cargo: `"CoopProtected"` (default; others may carry/unload, only owner can sell), `"StrictPersonal"` (compat alias), or `"Open"`. |
 | `AllowSteamFriendJoin` | bool | `true` | Allows connected players to advertise the server's `PublicEndpoint:Port` to Steam friends for 1-click joining. |
 | `AdminIds` | string[] | `[]` | Operator `PlayerId` GUIDs (with or without hyphens) or 64-char hex public keys. Updated automatically by `op` / `deop`. |
 | `WhitelistIds` | string[] | `[]` | Optional allowlist of `PlayerId` GUIDs or public key hex strings (empty allows all valid clients). Updated by `whitelist add` / `remove`. |
 | `BlacklistIds` | string[] | `[]` | Banned `PlayerId` GUIDs or 64-char hex public keys. Updated by `ban` / `unban`. A decimal SteamID64 can be evaluated only by a trusted Steam admission path, not by UDP or a friends-list link. |
-| `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
 | `WorldId` | string | Auto-generated GUID (`N`) | Unique world identifier verified during handshake (`HelloExt`). Generated automatically on first launch or adopted from an existing world checkpoint. |
 
 ### Optional / Advanced Settings (Omitted Until Customized)
@@ -328,6 +332,9 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 |---|---|---|---|
 | `ImportSave` | string | `""` | Legacy import setting. Leave empty; raw vanilla import into a new world is refused. |
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
+| `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
+| `VanillaWarehouseCheckout` | bool | `false` | Enables server-authoritative single-crate vanilla warehouse book checkout (see [Optional Vanilla Trade Protection](#optional-vanilla-trade-protection)). |
+| `VanillaShelfReservations` | bool | `false` | Reserves surveyed physical shop slots before native purchase (Sailwind 1.0.2 survey only; see [Optional Vanilla Trade Protection](#optional-vanilla-trade-protection)). |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
 | `ShareMods` | bool | `true` | Offers automatic in-game mod downloading (`ModManifest` / `ModFileChunk` on `FileTransferChannel`) to joining **Full** edition clients for mods discovered in `ClientModsDirectory` (Thunderstore clients continue to use mod managers or the web panel's client modpack `.zip`). |

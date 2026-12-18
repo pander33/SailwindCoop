@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Update all clients and dedicated servers to wire protocol **143** (Classic P2P remains **142**). Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Target version **0.20.0** (jumped from 0.13.0 for the Multi-Ship Bubble Worlds & Dedicated Server generation). Update all clients and dedicated servers to wire protocol **143** (Classic P2P remains **142**). Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 
 - In first person, your sailor casts a shadow without drawing the character or belt over the camera. This uses the game's shadow settings in both solo and multiplayer.
 - Joining or reconnecting to a dedicated world restores nearby players' held items even if the holder keeps still. Private belt contents stay out of the shared item snapshot.

@@ -6,7 +6,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>SailwindWorldMap.ServerPlugin</AssemblyName>
     <RootNamespace>SailwindWorldMap.ServerPlugin</RootNamespace>
-    <Version>0.13.0</Version>
+    <Version>0.20.0</Version>
     <Deterministic>true</Deterministic>
     <ProduceReferenceAssembly>false</ProduceReferenceAssembly>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>

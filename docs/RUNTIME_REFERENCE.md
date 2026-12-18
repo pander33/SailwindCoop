@@ -1,6 +1,6 @@
 # Runtime reference
 
-Current implementation: plugin 0.13.0 (Dedicated / Embedded protocol 143; Classic LAN / Steam protocol 142), Sailwind 0.41.1 / 1.0.x. The Hello handshake compares
+Current implementation: plugin 0.20.0 (Dedicated / Embedded protocol 143; Classic LAN / Steam protocol 142), Sailwind 0.41.1 / 1.0.x. The Hello handshake compares
 the players' `Major.Minor` game release line before the host sends the world; hotfix patches within one line
 (such as `1.0` and `1.0.1`) pass `Hello` and are verified through `SaveLoadManager.gameVersion`, `ModSync`,
 and `JoinWorldManifest` (which rejects `PrefabsDirectory` drift when both peers run identical mod sets). Note

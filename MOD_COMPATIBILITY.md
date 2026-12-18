@@ -1,4 +1,4 @@
-# Mod Compatibility — Sailwind LAN Co-op
+# Mod Compatibility — SailwindCoop
 
 ## Development scope
 
@@ -41,7 +41,7 @@ Unless noted as **client-side / local only**, every player in a session should i
 | **HelmVR** (`com.skeptic043.sailwind.helmvr`, 0.11.0) | Bridges VR hand pointers and rotary grabs (`VrHandInteractor`, `VrRotaryController`) into `ControlsSync`, `ItemSync`, `PlayerHands` and `InputScopePatches`, guarding dual-hand held-item, crate (`CrateInventoryButton.OnActivate`), cargo hold (`CargoCarrier.WithdrawItem`) and belt slot (`GPButtonInventorySlot.OnActivate`) withdrawals against conflicts; excluded from `ModSync.BuiltInExcludes` so VR and non-VR players can join together. | Optional per player. |
 | **Mission Rework** | Relays guest deliveries from the port staging area (`MissionPatches.portLists`) through `MissionSync` (`StagedCargo`). | Requires matching loaded builds on host and guests when enabled (enforced at join). |
 
-### Added in 0.13.0–0.14.x (Protocol 133–134)
+### Added in 0.20.0 (develop)
 
 | Mod | What Sailwind Co-op syncs / handles | Notes |
 |---|---|---|

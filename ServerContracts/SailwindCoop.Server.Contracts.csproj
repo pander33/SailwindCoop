@@ -4,7 +4,7 @@
     <LangVersion>9.0</LangVersion>
     <RootNamespace>SailwindCoop.Server.Contracts</RootNamespace>
     <AssemblyName>SailwindCoop.Server.Contracts</AssemblyName>
-    <Version>0.13.0</Version>
+    <Version>0.20.0</Version>
     <Deterministic>true</Deterministic>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>

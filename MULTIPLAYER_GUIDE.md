@@ -4,14 +4,8 @@ This guide explains how co-op gameplay works for actions that behave differently
 
 The short rule is: the host owns the world, while each player keeps their own character progress where possible.
 
-Every machine needs a build with the same protocol number and compatible game version. This development build uses **protocol 143** for Dedicated/Bubble sessions (**protocol 142** for Classic P2P). Update the dedicated server and all clients together. This build supports Sailwind 0.41.1 / 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Every machine needs a build with the same protocol number and compatible game version. This development build (0.20.0) uses **protocol 143** for Dedicated/Bubble sessions (**protocol 142** for Classic P2P). Update the dedicated server and all clients together. This build supports Sailwind 0.41.1 / 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 Earlier releases use different protocols.
-
-## Teams and cargo on a dedicated server
-
-In `solo_teams`, open **Teams** in the 3D menu or F8 to browse teams. Join an open team, apply for approval or accept an invitation. The leader can change the join policy and review requests. **Joining cancels all current solo missions and removes their cargo**, including missions taken while an application was pending. Creating your own team keeps your journal. Leaving starts an empty solo journal.
-
-With the default rules you can carry another player's goods and help unload them. Only the owner can sell a personal purchase, even within a team. Purchases paid from the shared treasury belong to the team. Hold an item and open Teams to give it to another online player, share it with your team or make it public. Public goods can be sold by anyone. The last member leaving inherits the remaining team goods.
 
 <!--full-->
 ## Editions
@@ -20,20 +14,20 @@ The mod comes in two editions that use the same protocol and can play together. 
 edition** (<https://thunderstore.io/c/sailwind/p/pander33/SailwindCoop/>) plays over LAN, VPN or Steam and
 compares mods when joining. The **full edition** adds
 downloading missing mods from the host. The title of the status overlay shows the edition,
-for example `Sailwind Co-op 0.13.0 (Thunderstore)`. Sections below that apply to one edition say so.
+for example `Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to one edition say so.
 
 <!--/full-->
 
 ## Session Model
 
 - The host loads the real world save. Up to ten guests plus the host (`Server.MaxClients = 10` by default) can play together.
-- The game's own 3D menus integrate the session directly. On the title screen, **Co-op** (under **Settings**) opens a unified page showing live local games and `[Server]` dedicated worlds, active Steam friends (P2P and dedicated), recent/pinned bookmarks (`SailwindCoop.hosts.txt`), **Join again**, **Join by address / ID** (click it, type an address, `srv:<host>`, `steam:<SteamID>`, or 17-digit Steam ID, and press Enter; Ctrl+V pastes; dedicated servers prompt inline for **Passcode** if required), and **Settings**. In a loaded world, **Escape** opens a native 3D pause menu with **Resume**, **Pause world** / **Resume world** (during an active session), **Co-op** (which also includes **Host this world** and **Network: LAN/Steam**, which appear only inside a loaded world and not on the title screen), **Settings** (vanilla game settings), and **Quit Game**. Inside **Co-op**, **Settings** opens a three-tab 3D settings screen (**General** for player name, Avatar Character Studio, host money mode, guest save slot, auto-reconnect, link warnings and teleport to boat; **Audio** for **Crew steps & work**, **Emote shouts**, **Crew instruments**, and **Crew voice** volumes plus **Sound occlusion**, **Mic mode**, and **Avatar waves**; **Controls** for remapping all co-op keybinds with conflict checking). Questions of a join (mods, leaving a loaded world, a failed attempt) are answered on the **Co-op** page, and **More (F8)** opens the full co-op overlay window.
+- The game's own 3D menus integrate the session directly. On the title screen, **Co-op** (under **Settings**) opens a unified page showing live local games and `[Server]` dedicated worlds, active Steam friends (P2P and dedicated), recent/pinned bookmarks (`SailwindCoop.hosts.txt`), **Join again**, **Join by address / ID** (click it, type an address, `srv:<host>`, `steam:<SteamID>`, or 17-digit Steam ID, and press Enter; Ctrl+V pastes; dedicated servers prompt inline for **Passcode** if required), and **Settings**. In a loaded world, **Escape** opens a native 3D pause menu with **Resume**, **Pause world** / **Resume world** (during an active session), **Co-op** (which also includes **Host this world** and **Network: LAN/Steam**, which appear only inside a loaded world and not on the title screen), **Settings** (vanilla game settings), and **Quit Game**. Inside **Co-op**, **Settings** opens a three-tab 3D settings screen (**General** for player name, Avatar Character Studio, host money mode, guest save slot, auto-reconnect, link warnings and teleport to boat; **Audio** for **Crew steps & work**, **Emote shouts**, **Crew instruments**, and **Crew voice** volumes plus **Sound occlusion**, **Mic mode**, **Noise filter**, and **Avatar waves**; **Controls** for remapping all co-op keybinds with conflict checking). Questions of a join (mods, leaving a loaded world, a failed attempt) are answered on the **Co-op** page, and **More (F8)** opens the full co-op overlay window.
 - Open F8 in a loaded world and press **Host a game** for classic single-bubble P2P hosting, or **Host Bubble World (Multi-Ship)** to run an in-process `WorldServer` session that lets multiple ships sail in separate archipelagos without the 1 km range limit (configure **Bubble port** and **Steam relay: ON / off** right below the button). At the title screen the button says that a save must be loaded first. Both session cards have address/Steam ID copy actions and **End session** / **Stop Bubble Host**.
 - In a co-op world, opening or closing the Escape menu leaves the simulation running at its
   current rate. Use **Pause world** / **Resume world** in the Escape pause menu or in the F8
   window. Any player can resume a pause set by another player. The world can still briefly stop
   while a guest loads or after the host teleports.
-- If a live session drops unexpectedly, **Auto-reconnect** (`Network.AutoReconnect`, on by default) retries automatically across both P2P and Dedicated sessions (`Network.AutoReconnectAttempts`, `Network.AutoReconnectDelaySec`); a deliberate host shutdown or kick does not trigger auto-reconnect. For P2P sessions, **fast in-place P2P reconnect** lets a guest rejoin the same host within **5 minutes (`<= 5 min`)** while still inside that host's world copy without returning to the title screen, pausing the host world, or re-streaming the world save (verified by live session token and save version); when ineligible (expired window, mismatched token, or on Dedicated / Embedded Bubble sessions), it falls back automatically to a full world join. When latency, packet loss or silence spikes, a compact warning banner appears (`Network.ConnectionIndicator`).
+- If a live session drops unexpectedly, **Auto-reconnect** (`Network.AutoReconnect`, on by default) retries automatically across both P2P and Dedicated sessions (`Network.AutoReconnectAttempts`, `Network.AutoReconnectDelaySec`); a deliberate host or server shutdown or kick does not trigger auto-reconnect. **Fast in-place reconnect** lets a guest resume a matching P2P or Dedicated world within **5 minutes (`<= 5 min` / 300 s)** while still inside that world copy without returning to the title screen or re-streaming the world save (P2P verifies live session token and save version without pausing the host; Dedicated verifies world identity, template SHA-256, world epoch and player slot, and keeps disconnected character needs frozen while waiting). When ineligible (expired window, mismatched world/token, or incompatible scene), it falls back automatically to a full world join. When latency, packet loss or silence spikes, a compact warning banner appears (`Network.ConnectionIndicator`).
 - On the LAN tab, **Games on this network** lists the games hosted on the same local network, each with its own **Join**; the list fills and empties by itself while the menu is open. A host that is not listed (another network, a VPN that does not pass broadcasts, a firewall, a host on 0.4.3 or older) is joined by address. A host turns the listing off with `AnnounceOnLan = false` under `[Server]`.
 - To join, the same screen has the **Join** field for a LAN address (on the Steam tab: the friends list and **Host ID**), optionally including a port (`192.168.1.4:7777` or `[::1]:7777`), then **Join** or Enter. Steam friends advertising a session have an enabled Join button; merely playing Sailwind is not a hosted session.
 - From a loaded world, every join source asks for confirmation. Personal worlds are saved and checked before leaving (**Save and join**); failure stops the transition. A host's world copy is not saved as your personal world (**Leave and join**; only your guest profile is written). By default (`Save/CoopSaveSlot = 6`), the host's world goes into a dedicated hidden 7th slot (`slot6.save`) so your single-player slots 1–6 are never overwritten; if you pointed `CoopSaveSlot` at a vanilla slot (`0..5`) that holds your own world, it is saved and then replaced by the host's world, with one `.bak` copy left next to it, and the confirmation warns about it. A repeated request to join the host you are already with changes nothing. Cancel before leaving changes no world; after leaving, your old scene cannot be restored automatically.
@@ -273,8 +267,10 @@ Best current practice: in classic single-bubble P2P co-op, sail one main boat to
   live 3D Character Studio (`Customize`, `Outfits`, and `World NPCs`).
 - By default (`npc:auto`), Sailwind Co-op builds modular NPC sailors strictly from the game's own native Synty
   character parts without external `avatar.bundle` assets, so every player sees the exact same crew
-  appearances. Your own sailor avatar is also rendered locally in third-person and detached/free-camera
-  views. Players with colliding default looks are automatically differentiated, while custom outfits
+  appearances. Your own sailor casts an animated shadow in first person (using the game's shadow
+  settings, without drawing the character or belt over the camera) and is rendered locally in
+  third-person and detached/free-camera views. Players with colliding default looks are automatically
+  differentiated, while custom outfits
   (`npc:custom|...`) stay exact so a crew can wear matching uniforms.
 - Avatars (both remote crewmates and your local third-person sailor) animate with a calibrated procedural
   directional gait (360-degree walking, strafing, backing, swimming, airborne/landing, crouched, seated,
@@ -312,8 +308,9 @@ Spatial 3D voice chat works over LAN, VPN and Steam in every build without exter
 
 - **Talk modes:** **Push-to-Talk** (default, hold `V` / `Voice.PushToTalkKey`) or **Open Mic**
   with voice activity detection (`Voice.VoiceOpenMic`). Switch modes, pick a microphone, toggle
-  **RNNoise** neural noise suppression, adjust **Mic gain** and **Open-mic gate**, or verify your
-  input locally with **Test Mic** under **F8 -> Settings -> VOICE CHAT** (key sliders are also in
+  the optional **Noise filter** (RNNoise neural noise suppression, `Voice.VoiceNoiseSuppression`,
+  off by default), adjust **Mic gain** and **Open-mic gate**, or verify your input locally with
+  **Test Mic** under **F8 -> Settings -> VOICE CHAT** (key sliders and toggles are also in
   **Co-op -> Settings -> Audio** and **Controls**).
 - **3D range & acoustics:** normal voice carries up to ~55 m; holding the optional **Shout** key
   (`Voice.VoiceShoutKey`) extends range up to ~120 m with a focused shout tone and a free-hand
@@ -468,6 +465,12 @@ Choose **Replace from current slot** only to start over from the loaded single-p
 - **Exporting an existing world:** In a loaded save, open **F8 -> Settings -> Export World Pack** to write a server-ready directory (`server.config.json`, `template.save`, and initial checkpoint) under `BepInEx/WorldServerPack` (or drop any vanilla `slot*.save` next to `server.config.json` on first boot).
 - **`ModApi` & `.NET 10` server plugins (Protocol 134+, currently 143 Dedicated / 142 Classic P2P):** Dedicated servers negotiate third-party `SailwindCoop.ModApi` capabilities (`SMC3` world-critical pinning alongside `RequiredModGuids` and `PinFirstClientMods` in `server.config.json`) and optionally load isolated `.NET 10` `ISailwindServerPlugin` DLLs from `server_plugins/` (`EnableServerPlugins = true`). See the [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md).
 
+### Teams And Item Ownership (Dedicated)
+
+In `solo_teams` mode (the default on new Dedicated servers), open **Teams** in the 3D menu or F8 to browse teams. Join an open team, apply for approval or accept an invitation. The leader can change the join policy (`InviteOnly`, `Open`, or `ByRequest`) and review requests. **Joining cancels all current solo missions and removes their cargo**, including missions taken while an application was pending. Creating your own team keeps your journal. Leaving starts an empty solo journal.
+
+With the default `CoopProtected` ownership policy, you can carry another player's goods and help unload them, but only the owner can sell a personal purchase (even within a team). Purchases paid from the shared treasury belong to the team. Hold an item and open **Teams** to give it to another online player, share it with your team, or make it public. Public goods can be sold by anyone. The last member leaving inherits the remaining team goods.
+
 ### Server Admin Commands
 
 Server operators can manage a live `SailwindCoop.Server` instance from the server console, remotely via `WorldAdminEnvelope`, or in-game using the **F8 -> SERVER ADMIN** card (available when bubble-hosting or connected as an authorized operator):
@@ -612,7 +615,7 @@ Economy Overhaul (1.1.5–1.2.2) keeps one economy, one set of loans, and one se
 - Ping and the last known boat are shown beside each player.
 - The host may close the session to new joins without removing anyone already connected.
 - Removing a guest uses a two-step confirmation and sends that guest a readable reason.
-- **Fast in-place P2P reconnect** resumes a guest who stays in the host's world copy and reconnects to the same P2P host within 5 minutes (`<= 5 min`) without returning to the title screen, pausing the host world, or re-streaming the save. If the reconnect window has expired, the world token/version no longer matches, or the session is Dedicated/Bubble, reconnect falls back automatically to a full fresh join (returning to the title screen first from a loaded world; Dedicated `AutoReconnect` retries automatically after unexpected drops).
+- **Fast in-place reconnect** resumes a guest who stays in a matching P2P or Dedicated world copy and reconnects within 5 minutes (`<= 5 min` / 300 s) without returning to the title screen or re-streaming the save (P2P verifies the live session token and save version without pausing the host; Dedicated verifies world identity, template SHA-256, world epoch and player slot, and freezes disconnected character needs while waiting). If the reconnect window has expired or the world state/token no longer matches, reconnect falls back automatically to a full fresh join (returning to the title screen first from a loaded world; `AutoReconnect` retries automatically after unexpected drops, except on deliberate host/server shutdown or kick).
 - **Export report** (under **Settings**) creates a single diagnostic text file that can be attached to a bug report.
   It holds the session state, your character's needs, the installed plugins and the last few
   hundred lines the mod would have logged, even if logging was off. Press it on every machine
