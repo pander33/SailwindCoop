@@ -10,7 +10,7 @@ namespace SailwindCoop.WorldServer
     {
         // A new facts format under the existing required MissionAccept kind. Old servers
         // reject the unfamiliar tag on replay instead of skipping an acknowledged transaction.
-        private const byte CanonicalAcceptFactsV1 = 13;
+        private const byte CanonicalAcceptFactsV1 = 19;
         private static string CanonicalAcceptFenceKey(Guid actor) => "mission-accept-fence:v1:" + actor.ToString("N");
 
         private static bool EarlierJournalRevision(uint left, uint right) =>
