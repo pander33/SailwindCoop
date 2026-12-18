@@ -56,7 +56,8 @@ namespace SailwindCoop.Sync
         {
             var coop = Runtime.CoopBehaviour.Instance;
             var ded = coop?.Dedicated;
-            return !SessionGateway.IsDedicatedPlaying || ded == null || ded.SupportsCanonicalMissionAcceptV1 ? default :
+            return !SessionGateway.IsDedicatedPlaying || ded == null || ded.SupportsCanonicalMissionAcceptV1 ||
+                MissionSync.Instance?.HasExactCargoProjection == true ? default :
                 new LegacyCargoScope(ded.SessionId, ded.WorldEpoch, ded.LatestCrewRoster?.CrewId ?? Guid.Empty,
                     coop.Authority?.ActiveBubbleId ?? 0, coop.Authority?.ActiveBubbleEpoch ?? 0);
         }
@@ -65,7 +66,8 @@ namespace SailwindCoop.Sync
         {
             var missions = MissionSync.Instance;
             var hint = proof;
-            return missions != null && hint != null && !_tombstones.Contains(id) && !_localClaimed.Contains(id) &&
+            return hint != null && missions?.HasLegacyCargoJournal(Runtime.CoopBehaviour.Instance?.Dedicated) == true &&
+                !_tombstones.Contains(id) && !_localClaimed.Contains(id) &&
                 !ItemOwnership.HasMissionAttribution(id) &&
                 missions.ResolveDedicatedMissionSlot(id, null, prefab, ref hint) == proof.Slot && ReferenceEquals(hint, proof);
         }
@@ -83,29 +85,32 @@ namespace SailwindCoop.Sync
         internal bool TryRestorePackedMission(SaveablePrefab save, SavePrefabData row, out int slot)
         {
             slot = -1;
+            if (row == null) return false;
             bool marked = _legacyDeck.IsMarked(row);
+            var missionsSync = MissionSync.Instance;
             var ded = Runtime.CoopBehaviour.Instance?.Dedicated;
-            // Do not change vanilla-authoritative goods or modern exact projections. A copied or
-            // deserialized row for a known remote legacy replica, however, cannot authenticate its own slot.
-            if (!marked && (row.itemMissionIndex < 0 || ded == null || ded.SupportsCanonicalMissionAcceptV1 ||
+            // Only a current journal with no exact membership establishes the legacy fallback.
+            // In particular, do not sanitize native rows on exact servers with canonical acceptance off.
+            if (!marked && (row.itemMissionIndex < 0 || missionsSync?.HasLegacyCargoJournal(ded) != true ||
                 !SessionGateway.IsBubbleMember(_net) || !_hostIds.Contains(row.instanceId))) return false;
             try
             {
                 if (save == null || row.prefabIndex != save.prefabIndex)
                 { _legacyDeck.Forget(row.instanceId); return true; }
-                int candidate = -1;
+                int candidate;
                 if (marked)
                 {
                     _legacyDeck.Unpack(row, row.instanceId, save.prefabIndex, LegacyScope(), save.GetComponent<ShipItem>(),
                         LegacyCargoStillBound, out var proof);
                     candidate = proof?.Slot ?? -1;
                 }
-                if (candidate < 0)
+                else
                 {
-                    // A newer exact projection may supersede this row; never use its saved numeric slot.
                     LegacyMissionAdvertisement none = null;
-                    candidate = MissionSync.Instance?.ResolveDedicatedMissionSlot(row.instanceId, null, save.prefabIndex, ref none) ?? -1;
+                    candidate = missionsSync.ResolveDedicatedMissionSlot(row.instanceId, null, save.prefabIndex, ref none);
                 }
+                // A marked but expired row cannot authenticate a newly reused ID, even if a
+                // current authority advertises that ID. Let the normal replica projection handle it.
                 var missions = PlayerMissions.missions;
                 if (candidate >= 0 && missions != null && candidate < missions.Length && missions[candidate] != null)
                     slot = candidate;
@@ -118,14 +123,16 @@ namespace SailwindCoop.Sync
             return true; // on uncertainty the item still loads, but not as a mission good
         }
 
-        private void BindMaterializedLegacy(ItemEntry entry, ShipItem item)
+        private bool BindMaterializedLegacy(ItemEntry entry, ShipItem item)
         {
-            entry.LegacyMission = null; // never inherit a hint by instanceId, even for an identical prefab
-            if (_legacyDeck.Count == 0) return;
-            var scope = LegacyScope();
-            entry.LegacyMission = _legacyDeck.Materialize(item, entry.InstanceId, entry.PrefabIndex, scope, LegacyCargoStillBound);
+            // No inheritance by instanceId. A previously marked native replica needs a refresh
+            // even if its proof was revoked after native Load but before this registry scan.
+            var scope = _legacyDeck.Count == 0 ? default : LegacyScope();
+            entry.LegacyMission = _legacyDeck.Materialize(item, entry.InstanceId, entry.PrefabIndex, scope,
+                LegacyCargoStillBound, out bool restored);
             entry.LegacyScope = scope;
             if (entry.LegacyMission != null) _hasLegacyMissionHints = true;
+            return restored;
         }
 
         private void ClearLegacyMissionContinuations()

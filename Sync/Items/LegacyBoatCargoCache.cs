@@ -65,13 +65,15 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        internal T Materialize(object item, int id, int prefab, LegacyCargoScope scope, Func<int, int, T, bool> current)
+        internal T Materialize(object item, int id, int prefab, LegacyCargoScope scope,
+            Func<int, int, T, bool> current, out bool restored)
         {
+            Ticket t = null;
+            restored = item != null && _items.TryGetValue(item, out t);
+            if (restored) _items.Remove(item);
             if (!_active.TryGetValue(id, out var active)) return null;
             Forget(id); // a new replica with coincident ids is not a cache restore
-            if (item == null || !_items.TryGetValue(item, out var t)) return null;
-            _items.Remove(item);
-            return ReferenceEquals(active, t) && t.Loaded && t.Prefab == prefab &&
+            return restored && ReferenceEquals(active, t) && t.Loaded && t.Prefab == prefab &&
                 scope.Matches(t.Scope) && current(id, prefab, t.Proof) ? t.Proof : null;
         }
 

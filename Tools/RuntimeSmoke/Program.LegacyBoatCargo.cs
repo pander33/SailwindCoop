@@ -14,6 +14,7 @@ internal static partial class Program
         Test("Cached goods cannot revive a retired mission, crew, epoch or network identity", VerifyLegacyBoatCargoRevocations);
         Test("Native out-of-range and return-to-range wire the mission fence before RegisterGood", VerifyLegacyBoatCargoWiring);
         Test("Both legacy cache transpilers bind real native IL and reject unknown shapes", VerifyLegacyBoatCargoTranspilers);
+        Test("Exact journal membership bypasses legacy streaming even without canonical acceptance", VerifyExactCargoBypassesLegacyStreaming);
     }
 
     private static void VerifyLegacyBoatCargoRoundTrip()
@@ -31,13 +32,13 @@ internal static partial class Program
             "the exact native row restores its original, independently verified slot before SaveablePrefab.Load");
         Assert(cache.Unpack(row, 10, 450, scope, new object(), Bound, out var duplicate) && duplicate == null,
             "a second physical instance does not inherit the same native registration");
-        Assert(ReferenceEquals(cache.Materialize(item, 10, 450, scope, Bound), proof) &&
-            cache.Materialize(item, 10, 450, scope, Bound) == null && cache.Count == 0,
+        Assert(ReferenceEquals(cache.Materialize(item, 10, 450, scope, Bound, out bool restored), proof) && restored &&
+            cache.Materialize(item, 10, 450, scope, Bound, out restored) == null && !restored && cache.Count == 0,
             "the registry can consume the restored identity only once");
         cache.Pack(row, 10, 450, scope, proof);
         cache.Unpack(row, 10, 450, scope, item, Bound, out _);
-        Assert(cache.Materialize(new object(), 10, 450, scope, Bound) == null &&
-            cache.Materialize(item, 10, 450, scope, Bound) == null, "coincident live replica retires the handoff");
+        Assert(cache.Materialize(new object(), 10, 450, scope, Bound, out restored) == null && !restored &&
+            cache.Materialize(item, 10, 450, scope, Bound, out restored) == null && restored, "coincident live replica retires the handoff");
     }
 
     private static void VerifyLegacyBoatCargoRevocations()
@@ -52,7 +53,8 @@ internal static partial class Program
             cache.Pack(row, 10, 450, scope, proof);
             revoke(cache);
             Assert(cache.Unpack(row, id, prefab, target, item, Bound, out var hint) && hint == null &&
-                cache.Materialize(item, id, prefab, target, Bound) == null, "expired native row must load as ordinary");
+                cache.Materialize(item, id, prefab, target, Bound, out bool restored) == null &&
+                !restored, "expired native row must load as ordinary");
         }
         Revoked(c => c.Clear(), scope);                                 // disconnect / in-place reconnect
         Revoked(c => c.Forget(10), scope);                              // tombstone, known ordinary/ownership, new spawn
@@ -69,7 +71,12 @@ internal static partial class Program
         var bridge = new LegacyBoatCargoCache<object>(); var r = new object(); var instance = new object();
         bridge.Pack(r, 10, 450, scope, proof);
         bridge.Unpack(r, 10, 450, scope, instance, Bound, out _);
-        Assert(bridge.Materialize(instance, 10, 450, scope, (i,p,a) => false) == null,
+        bridge.Refresh(default, Bound); // exact projection arrived between native Load and registry scan
+        Assert(bridge.Count == 0 && bridge.Materialize(instance, 10, 450, default, Bound, out bool restored) == null && restored,
+            "the specific loaded object still needs to clear its now-unproven native label");
+        bridge.Pack(r, 10, 450, scope, proof);
+        bridge.Unpack(r, 10, 450, scope, instance, Bound, out _);
+        Assert(bridge.Materialize(instance, 10, 450, scope, (i, p, a) => false, out restored) == null && restored,
             "proof is checked a second time when the new item enters the gameplay registry");
     }
 
@@ -106,6 +113,52 @@ internal static partial class Program
         Check("SpawnCachedItems", "Load", "BindUnpack", "Load");
     });
 
+    private static void VerifyExactCargoBypassesLegacyStreaming() => WithRuntimeAssembly(plugin =>
+    {
+        const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        var mission = plugin.GetType("SailwindCoop.Sync.MissionSync", true);
+        var session = plugin.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+        var roster = plugin.GetType("SailwindCoop.Net.CrewRosterStateMsg", true);
+        var sync = Activator.CreateInstance(mission, new object[] { null });
+        var ded = System.Runtime.Serialization.FormatterServices.GetUninitializedObject(session);
+        var crew = Guid.NewGuid();
+        var crewRoster = Activator.CreateInstance(roster);
+        var crewField = roster.GetField("CrewId");
+        crewField.SetValue(crewRoster, crew);
+        void Set(string name, object value) => session.GetProperty(name, instance).GetSetMethod(true).Invoke(ded, new[] { value });
+        Set("LatestCrewRoster", crewRoster);
+        Set("SessionId", 50ul);
+        Set("WorldEpoch", 37ul);
+        bool Legacy() => (bool)mission.GetMethod("HasLegacyCargoJournal", instance).Invoke(sync, new[] { ded });
+        Assert(!Legacy(), "absence of an ACK flag or the first journal cannot prove a legacy server");
+        mission.GetField("_journalCrew", instance).SetValue(sync, crew);
+        mission.GetField("_journalSession", instance).SetValue(sync, 50ul);
+        mission.GetField("_journalWorldEpoch", instance).SetValue(sync, 37ul);
+        Assert(Legacy(), "an authenticated legacy journal in the current crew and world permits the fallback");
+
+        var projection = mission.GetField("_cargoProjection", instance).GetValue(sync);
+        var update = projection.GetType().GetMethod("Update", instance);
+        var generations = new Guid[5];
+        var exactItems = Enumerable.Range(0, 5).Select(_ => Array.Empty<uint>()).ToArray();
+        update.Invoke(projection, new object[] { generations, generations, exactItems });
+        Assert(!(bool)session.GetProperty("SupportsCanonicalMissionAcceptV1", instance).GetValue(ded) && !Legacy(),
+            "a received exact table (even all empty) is still exact when canonical acceptance is disabled");
+        update.Invoke(projection, new object[] { generations, generations, null });
+        Assert(!Legacy(), "a legacy-style notice cannot downgrade the negotiated projection");
+        projection.GetType().GetMethod("Clear", instance).Invoke(projection, null);
+        Set("SupportsCanonicalMissionAcceptV1", true);
+        Assert(!Legacy(), "canonical capability still blocks fallback before its exact trailer is delivered");
+        Set("SupportsCanonicalMissionAcceptV1", false);
+        Set("WorldEpoch", 38ul);
+        Assert(!Legacy(), "a replaced world needs a new legacy journal");
+        Set("WorldEpoch", 37ul);
+        Set("SessionId", 51ul);
+        Assert(!Legacy(), "a reconnect cannot inherit a legacy journal");
+        Set("SessionId", 50ul);
+        crewField.SetValue(crewRoster, Guid.NewGuid());
+        Assert(!Legacy(), "a crew switch cannot inherit a legacy journal");
+    });
+
     private static void VerifyLegacyBoatCargoWiring()
     {
         using var native = AssemblyDefinition.ReadAssembly(GameAssemblyPath());
@@ -140,7 +193,10 @@ internal static partial class Program
             Count(Find(plugin, "ItemSync", "Clear"), "ClearLegacyMissionContinuations") != 0 &&
             Count(Find(plugin, "ItemSync", "PrepareInPlaceRejoin"), "ClearLegacyMissionContinuations") != 0 &&
             Count(Find(plugin, "ItemSync", "RefreshLegacyMissionBindings"), "Refresh") != 0 &&
-            Count(Find(plugin, "ItemSync", "TryRestorePackedMission"), "ResolveDedicatedMissionSlot") != 0,
+            Count(Find(plugin, "ItemSync", "LegacyScope"), "get_HasExactCargoProjection") == 1 &&
+            At(Find(plugin, "ItemSync", "TryRestorePackedMission"), "HasLegacyCargoJournal") >= 0 &&
+            At(Find(plugin, "ItemSync", "TryRestorePackedMission"), "HasLegacyCargoJournal") <
+                At(Find(plugin, "ItemSync", "TryRestorePackedMission"), "ResolveDedicatedMissionSlot"),
             "both network registries use the exact restored item; resets/journals and unmarked remote rows cannot elevate a serialized slot");
     }
 }

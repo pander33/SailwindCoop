@@ -973,7 +973,7 @@ namespace SailwindCoop.Sync
                 e.Index = (ushort)i;
                 e.InstanceId = instanceId;
                 e.PrefabIndex = prefabIndex;
-                if (materialized) BindMaterializedLegacy(e, item);
+                bool restoredLegacyCargo = materialized && BindMaterializedLegacy(e, item);
                 if (e.Item != item)
                 {
                     e.ReleasedCargoRevision = 0;
@@ -1018,7 +1018,7 @@ namespace SailwindCoop.Sync
                 // Ownership/journal may have arrived while this object was still a cached boat item.
                 // Don't erase a newly authored vanilla good before its native spawn is published.
                 if (materialized && SessionGateway.IsDedicatedActive &&
-                    (e.LegacyMission != null || ItemOwnership.HasMissionAttribution(instanceId)))
+                    (restoredLegacyCargo || ItemOwnership.HasMissionAttribution(instanceId)))
                     RefreshMissionBinding(instanceId);
                 _net.Registry.RegisterFixed(e.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                 if (isNew)
@@ -1329,7 +1329,7 @@ namespace SailwindCoop.Sync
                 {
                     var entry = NewItemEntry(item, id, prefab);
                     entry.Item = item;
-                    BindMaterializedLegacy(entry, item);
+                    bool restoredLegacyCargo = BindMaterializedLegacy(entry, item);
                     entry.Index = (ushort)_items.Count;
                     entry.Net.InterpDelayMs = InterpDelayMs;
                     _items.Add(entry);
@@ -1339,6 +1339,7 @@ namespace SailwindCoop.Sync
                     InvalidateLooseCache();
                     _byItem.Add(item, entry);
                     _byInstanceId.Add(id, entry);
+                    if (restoredLegacyCargo && SessionGateway.IsDedicatedActive) RefreshMissionBinding(id);
                     _net.Registry.RegisterFixed(entry.NetId, NetObjKind.Item, NetRegistry.HostAuthority, item);
                     _nextPendingStateRetry = 0f;
                     _clientIndexDirty = true;
