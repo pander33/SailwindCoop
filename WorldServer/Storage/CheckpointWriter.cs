@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
         public int SchemaVersion = WorldDatabase.CurrentSchemaVersion;
         // Set only from the verified world-state.bin header, never from manifest JSON.
         internal int VerifiedWorldStateVersion { get; set; }
+        internal bool VerifiedPro6 { get; set; }
         public long Generation;
         public long ServerTick;
         public ulong LastOperationId;
@@ -66,7 +67,7 @@ namespace SailwindCoop.WorldServer
         }
     }
 
-    public sealed class CheckpointWriter : IDisposable
+    public sealed partial class CheckpointWriter : IDisposable
     {
         private readonly string _worldDir;
         private readonly string _generationsDir;
@@ -131,7 +132,7 @@ namespace SailwindCoop.WorldServer
         internal void CreateFreshDurableCommandLayout(DurableWorldFeatures features)
         {
             if (_lockStream == null || WorldServerHost.HasExistingCheckpointArtifacts(_worldDir) ||
-                File.Exists(Path.Combine(_worldDir, "template.save")) ||
+                File.Exists(TemplatePath(_worldDir)) ||
                 Directory.Exists(Path.Combine(_worldDir, "plugin_data")))
                 throw new InvalidDataException("Create durable command worlds in a fresh, isolated world directory.");
             // Legacy readers already refuse to initialize when generations contains any file.
@@ -211,7 +212,7 @@ namespace SailwindCoop.WorldServer
 
         public void EnsureTemplate(byte[] initialBytes = null, bool overwrite = false)
         {
-            string templatePath = Path.Combine(_worldDir, "template.save");
+            string templatePath = TemplatePath(_worldDir);
             if (overwrite || !File.Exists(templatePath))
             {
                 byte[] seed = initialBytes ?? Encoding.UTF8.GetBytes("SW_NEUTRAL_TEMPLATE_V1\n");
@@ -230,7 +231,7 @@ namespace SailwindCoop.WorldServer
         {
             // Validate and serve the same bytes. In particular, never turn a missing scene
             // baseline into a neutral save during a restart, a rollback, or a migration.
-            string path = Path.Combine(worldDir, "template.save");
+            string path = TemplatePath(worldDir);
             if (!File.Exists(path))
                 throw new InvalidDataException("Checkpoint template.save is missing. Restore the matching world backup.");
             byte[] template = ReadAllBytesShared(path, 128 * 1024 * 1024);
@@ -272,6 +273,10 @@ namespace SailwindCoop.WorldServer
                 DurableWorldLayout.Decode(ReadVerifiedDurableCommandMarker(_worldDir)) != snapshot.RequiredDurableFeatures)
                 throw new InvalidDataException("Cannot publish a checkpoint with different required durable world features.");
             if (string.IsNullOrEmpty(_templateSha256)) EnsureTemplate();
+
+            // Advance the persisted reader floor before writing any incompatible generation files.
+            if (System.Linq.Enumerable.Any(snapshot.Players.Values, p => p.HasPrivateMissionState))
+                FencePrivateProfileCheckpoint();
 
             long gen = Math.Max(1, _nextGeneration);
             string genFolderName = gen.ToString("D6", CultureInfo.InvariantCulture);
@@ -328,6 +333,8 @@ namespace SailwindCoop.WorldServer
                 candidate.Generation != gen || verifiedWorld.LastOperationId != manifest.LastOperationId ||
                 verifiedWorld.WorldId != manifest.WorldId)
                 throw new IOException("Could not verify the staged checkpoint before publication.");
+            manifest.VerifiedWorldStateVersion = candidate.VerifiedWorldStateVersion;
+            manifest.VerifiedPro6 = candidate.VerifiedPro6;
             ReadCheckpointTemplate(_worldDir, candidate, out string verifiedTemplateHash);
             if (snapshot.IsDurableCommandWorld) VerifyCommandLayout(_worldDir, verifiedWorld, candidate);
 
@@ -437,7 +444,7 @@ namespace SailwindCoop.WorldServer
             long verifyStart = System.Diagnostics.Stopwatch.GetTimestamp();
             try
             {
-                string templatePath = Path.Combine(_worldDir, "template.save");
+                string templatePath = TemplatePath(_worldDir);
                 if (!File.Exists(templatePath)) return deleted;
                 byte[] template = ReadAllBytesShared(templatePath, 128 * 1024 * 1024);
                 if (template.Length == 0) return deleted;
@@ -683,6 +690,7 @@ namespace SailwindCoop.WorldServer
                         return false;
                 }
                 receipts = loaded.LoadProfiles(profilesBytes);
+                manifest.VerifiedPro6 = profilesBytes.Length >= 4 && profilesBytes[0] == 0x36 && profilesBytes[1] == 0x4f && profilesBytes[2] == 0x52 && profilesBytes[3] == 0x50;
                 loaded.LoadMarkets(marketsBytes);
                 if (loadedSidecars != null)
                 {

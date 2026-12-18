@@ -429,7 +429,7 @@ By default (or when `--config <file>` is passed), `server.config.json`, `logs/` 
 Inside `WorldDirectory`:
 
 - `world.lock` — single-process lock (`FileShare.Read`, writing `pid=<pid>;utc=<timestamp>`) preventing two server instances from corrupting the same world while remaining readable for diagnostics.
-- `template.save` — neutral or imported world save template streamed only on client cache miss.
+- `template.save` (or `template.pro6.save` after the profile-format upgrade): neutral or imported world template sent on client cache miss. Never rename or copy one over the other.
 - `operations/*.journal` — binary write-ahead log for durable economy/world operations.
 - `current.manifest` / `previous.manifest` — atomic checkpoint manifest pointers.
 - `generations/<NNNNNN>/` — full checkpoint generation directories containing:
@@ -438,3 +438,7 @@ Inside `WorldDirectory`:
   - `profiles.bin`
   - `markets.bin`
   - `sidecars/sidecars.pack` and individual `<key>.bin` sidecar files (`world_spawn`, `modapi:v1`, mod compat sidecars)
+
+**Mission-profile upgrades and rollback.** Before preparing PRO6, the server holds the world lock and verifies a full stopped-world copy in a sibling named `<world>.before-pro6-*`. It copies the complete world tree (including the WAL, both checkpoint pointers, `plugin_data`, existing backups and custom files) and the configured external server JSON and its backup, when present. Allow comparable free space beside the world. The initial adoption image is preserved rather than copied again at every clean PRO5 restart. When private mission data is already present on a cold start, a fresh image is taken before switching. A clean world keeps its ordinary template until it actually needs the new profile format.
+
+The server log names the rollback folder. `COMPLETE.txt` records the snapshot UTC time, generation, checkpoint OpId and inventory checksum. It is not necessarily a snapshot of the moment you first accept a mission. A `.partial-*` directory is not a recovery image. If preparation fails, check the log, permissions and free space before retrying. To roll back, **stop all hosts**, keep the current world separately, restore the complete `world/` from the chosen verified backup into a clean directory, restore any matching external configuration, and use the matching server binary and plugins. Progress after that backup is not included. An image taken from a world that already used PRO6 is not a PRO5 downgrade. Never mix a previous manifest, template or WAL from different images.

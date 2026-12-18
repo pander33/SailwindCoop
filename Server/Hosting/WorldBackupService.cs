@@ -90,7 +90,7 @@ namespace SailwindCoop.Server
                     inputs.Add((CheckpointWriter.DurableCommandArchiveMarker, new MemoryStream(marker, false),
                         Convert.ToHexString(SHA256.HashData(marker))));
                 }
-                Capture("template.save", manifest.TemplateSha256);
+                Capture(Path.GetFileName(CheckpointWriter.TemplatePath(world)), manifest.TemplateSha256);
                 Capture(prefix + "world-state.bin", manifest.WorldStateSha256);
                 Capture(prefix + "profiles.bin", manifest.ProfilesSha256);
                 Capture(prefix + "markets.bin", manifest.MarketsSha256);

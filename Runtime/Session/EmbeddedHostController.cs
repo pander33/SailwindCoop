@@ -899,7 +899,7 @@ namespace SailwindCoop.Runtime
 
         private static bool HasValidWorldCheckpoint(string worldDir)
         {
-            return File.Exists(Path.Combine(worldDir, "template.save")) &&
+            return File.Exists(CheckpointWriter.TemplatePath(worldDir)) &&
                    (File.Exists(Path.Combine(worldDir, "current.manifest")) ||
                     File.Exists(Path.Combine(worldDir, "previous.manifest")));
         }

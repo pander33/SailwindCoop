@@ -129,7 +129,7 @@ namespace SailwindCoop.WorldServer
                 Guid.NewGuid().ToString("N");
             string target = Path.Combine(parent, name);
             string staging = target + ".partial";
-            string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save" };
+            string[] rootFiles = { "current.manifest", "current.manifest.bak", "previous.manifest", "previous.manifest.bak", "template.save", CheckpointWriter.Pro6TemplateName };
             Directory.CreateDirectory(staging);
 
             void Copy(string dir, string dest)
@@ -173,7 +173,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Pre-upgrade copy must load the same checkpoint.");
                 if (!string.IsNullOrEmpty(verified.TemplateSha256))
                 {
-                    using var file = File.OpenRead(Path.Combine(staging, "template.save"));
+                    using var file = File.OpenRead(CheckpointWriter.TemplatePath(staging));
                     using var hash = SHA256.Create();
                     if (!string.Equals(IdentityCrypto.ToHex(hash.ComputeHash(file)), verified.TemplateSha256, StringComparison.OrdinalIgnoreCase))
                         throw new InvalidDataException("Pre-upgrade template checksum mismatch.");

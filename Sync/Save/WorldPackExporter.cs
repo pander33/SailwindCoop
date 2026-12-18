@@ -46,7 +46,7 @@ namespace SailwindCoop.Sync
                 read.Generation != 1 || read.Generation != written.Generation || state.WorldEpoch != 1UL ||
                 !ServerConfig.TryLoadReadOnlyFromFile(configPath, out ServerConfig cfg, out _) ||
                 !string.Equals(cfg.WorldId, state.WorldId, StringComparison.Ordinal) ||
-                !string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(Path.Combine(stage, "template.save"))),
+                !string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(CheckpointWriter.TemplatePath(stage))),
                     read.TemplateSha256, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("Staged world pack could not be verified and was not published.");
 
@@ -70,7 +70,7 @@ namespace SailwindCoop.Sync
         {
             CheckpointWriter.RequireNoPendingReplacement(directory);
             foreach (string name in new[] { "current.manifest", "current.manifest.bak", "previous.manifest",
-                "previous.manifest.bak", "template.save", "template.save.bak" })
+                "previous.manifest.bak", "template.save", "template.save.bak", CheckpointWriter.Pro6TemplateName })
                 if (PathExists(Path.Combine(directory, name)))
                     throw new IOException("Destination already contains a world; select a fresh export directory.");
             foreach (string name in new[] { "generations", "operations" })

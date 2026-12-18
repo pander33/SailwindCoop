@@ -222,6 +222,11 @@ namespace SailwindCoop.WorldServer
                     if (needsCheckpointUpgrade)
                         WorldStorageService.BackupBeforeUpgrade(_worldDir, loadedManifest);
                     Checkpoints.LoadCheckpointTemplate(loadedManifest);
+                    // No WAL scan/truncation, player traffic or plugin initialization before the cold copy.
+                    bool profileUpgrade = loadedManifest.VerifiedPro6 ||
+                        System.Linq.Enumerable.Any(loadedDb.Players.Values, p => p.HasPrivateMissionState);
+                    if (!offlineMaintenanceMode || profileUpgrade)
+                        Checkpoints.PreparePrivateProfileUpgrade(loadedManifest, loadedDb.WorldEpoch, accessPath, profileUpgrade);
                     Database = loadedDb;
                     Database.RestoreSpawnSidecar();
                     Database.RestoreHousesSidecar();
@@ -375,7 +380,12 @@ namespace SailwindCoop.WorldServer
                     if (recoveredVessels > 0) EmitLog("[Crew] Restored ownership of " + recoveredVessels + " vessel(s) from deleted crews.");
                     ModApi.PruneOrphanedState(Database);
                     if (Checkpoints.CurrentGeneration <= 0)
-                        WriteAndPruneCheckpoint();
+                    {
+                        var seed = WriteAndPruneCheckpoint();
+                        // A newly created world now has its first complete baseline and has not accepted clients.
+                        if (seed != null)
+                            Checkpoints.PreparePrivateProfileUpgrade(seed, Database.WorldEpoch, accessPath, false);
+                    }
                 }
 
                 ModCompat = new ServerModCompatCoordinator(Database, Config)

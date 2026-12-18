@@ -12,7 +12,7 @@ namespace SailwindCoop.Runtime
     {
         private static readonly string[] Artifacts =
         {
-            "generations", "operations", "template.save", "template.save.bak",
+            "generations", "operations", "template.save", "template.save.bak", CheckpointWriter.Pro6TemplateName,
             "previous.manifest", "previous.manifest.bak",
             "current.manifest", "current.manifest.bak",
             "server.config.json", "server.config.json.bak",
@@ -153,7 +153,7 @@ namespace SailwindCoop.Runtime
         private static bool Verified(string worldDir, ulong epoch)
             => CheckpointWriter.TryLoadLatestValidReadOnly(worldDir, out WorldDatabase state, out _, out GenerationManifest manifest) &&
                 state.WorldEpoch == epoch &&
-                string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(Path.Combine(worldDir, "template.save"))),
+                string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(CheckpointWriter.TemplatePath(worldDir))),
                     manifest.TemplateSha256, StringComparison.OrdinalIgnoreCase);
 
         private void RestoreArtifacts()

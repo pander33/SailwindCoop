@@ -106,6 +106,8 @@ internal static partial class Program
             () => TestCanonicalGrantDomain(tempRoot));
         Test("Concurrent native board selections reserve one active route per crew",
             () => TestCanonicalCrewBoardRace(tempRoot));
+        Test("PRO6 cold backups preserve plugin data and a stopped legacy reader cannot fall back after cutover",
+            () => TestPro6ColdRollbackAndReaderFence(tempRoot));
         Test("Private freight profiles migrate real legacy checkpoint files and remain bounded after restart",
             () => TestPrivateFreightProfileMigration(tempRoot));
         Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);

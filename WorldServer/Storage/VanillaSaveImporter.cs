@@ -163,7 +163,8 @@ namespace SailwindCoop.WorldServer
                 {
                     string file = candidates[i];
                     string name = Path.GetFileName(file);
-                    if (string.Equals(name, "template.save", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(name, "template.save", StringComparison.OrdinalIgnoreCase) ||
+                        string.Equals(name, CheckpointWriter.Pro6TemplateName, StringComparison.OrdinalIgnoreCase))
                         continue;
                     if (!LooksLikeNrbfSaveFile(file))
                         continue;
@@ -180,7 +181,7 @@ namespace SailwindCoop.WorldServer
             if (best != null || !includeTemplateFallback)
                 return best;
 
-            string templateCandidate = Path.Combine(dir, "template.save");
+            string templateCandidate = CheckpointWriter.TemplatePath(dir);
             return LooksLikeNrbfSaveFile(templateCandidate) ? templateCandidate : null;
         }
 

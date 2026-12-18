@@ -51,7 +51,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Selected configuration is for a different world.");
 
                 // Verify template integrity without opening it as a save or exposing it to output.
-                string templatePath = Path.Combine(worldDir, "template.save");
+                string templatePath = CheckpointWriter.TemplatePath(worldDir);
                 if ((File.GetAttributes(templatePath) & FileAttributes.ReparsePoint) != 0)
                     throw new InvalidDataException("The selected template must not be a link.");
                 using (var template = new FileStream(templatePath, FileMode.Open,

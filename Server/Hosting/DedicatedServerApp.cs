@@ -157,6 +157,9 @@ namespace SailwindCoop.Server
                         using (var host = new WorldServerHost(worldDir, transport, cfg))
                         {
                             host.LogSink = logger.Info;
+                            if (host.Checkpoints.StoppedProfileBackup != null)
+                                logger.Info("[Save] Verified stopped-world PRO6 rollback image: " + host.Checkpoints.StoppedProfileBackup +
+                                    " (see COMPLETE.txt for its date and checkpoint; later progress is not included).");
                             if (cfg.EnableServerPlugins)
                             {
                                 BundledPluginSeeder.SeedOrUpdate(opt.BaseDir, configDir, cfg.ServerPluginsDirectory, logger.Info);
