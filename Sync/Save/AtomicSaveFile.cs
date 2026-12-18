@@ -1,6 +1,8 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Threading;
 using Microsoft.Win32.SafeHandles;
 
@@ -39,25 +41,94 @@ namespace SailwindCoop.Sync
         public static void Write(string path, Action<Stream> serialize, bool preserveBackup = false)
             => WriteStaged(path, serialize, temp => Commit(temp, path, preserveBackup));
 
+        // All Co-op writers of a game slot share this lease across processes. The
+        // file stays put; removing it on release would race the next holder.
+        internal static FileStream AcquireVanillaSlotWriter(string target)
+        {
+            string path = Path.GetFullPath(target);
+            FileStream lease = null;
+            try
+            {
+                RetryIo(() => lease = new FileStream(path + ".coop-write.lock", FileMode.OpenOrCreate,
+                    FileAccess.ReadWrite, FileShare.None));
+                return lease;
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
+            {
+                throw new IOException("Could not lock vanilla save slot '" + path + "' for writing.", e);
+            }
+        }
+
+        private static byte[] ReadSlotFingerprint(string path, bool keepBytes, out byte[] bytes)
+        {
+            bytes = null;
+            using (var sha = SHA256.Create())
+            {
+                try
+                {
+                    if (keepBytes)
+                    {
+                        bytes = File.ReadAllBytes(path);
+                        return sha.ComputeHash(bytes);
+                    }
+                    using (var input = File.OpenRead(path)) return sha.ComputeHash(input);
+                }
+                catch (FileNotFoundException) { return null; } // A missing target is its own predecessor.
+            }
+        }
+
+        internal static string VanillaCargoCheckpointPath(string primary, byte[] primaryFingerprint)
+            => primary + ".coopsave-" + BitConverter.ToString(primaryFingerprint).Replace("-", "");
+
+        private static byte[] ReadCargoFingerprint(string primary, byte[] primaryFingerprint) => primaryFingerprint == null
+            ? null : ReadSlotFingerprint(VanillaCargoCheckpointPath(primary, primaryFingerprint), keepBytes: false, out _);
+
+        private static bool SameFingerprint(byte[] before, byte[] after)
+            => before == null ? after == null : after != null && before.SequenceEqual(after);
+
         // A menu exit has two durability boundaries: the hosted checkpoint and the
         // owner's vanilla slot. The latter must not be renamed until the former succeeds.
         internal sealed class PreparedSlot : IDisposable
         {
             private string _temp;
             private readonly bool _preserveBackup;
+            private readonly byte[] _predecessor;
+            private readonly byte[] _cargoPredecessor;
             internal string TargetPath { get; }
+            internal const string StaleSlotMessage = "The vanilla save slot changed while preparing the export; it was not overwritten.";
 
-            internal PreparedSlot(string target, byte[] bytes, bool preserveBackup)
+            internal static PreparedSlot Stage(string target, bool keepPersonalBytes,
+                Func<byte[], byte[]> synthesize, bool preserveBackup)
             {
                 if (string.IsNullOrWhiteSpace(target))
                     throw new ArgumentException("Output save path must not be empty.", nameof(target));
+                string path = Path.GetFullPath(target);
+                Directory.CreateDirectory(Path.GetDirectoryName(path));
+
+                // Use the same source bytes for the personal overlay and the comparison.
+                // Release the lease before synthesis / hosted checkpoint IO. A concurrent
+                // native save may finish during this time, but then this export is stale.
+                byte[] predecessor, cargoPredecessor;
+                byte[] personalBytes;
+                using (AcquireVanillaSlotWriter(path))
+                {
+                    predecessor = ReadSlotFingerprint(path, keepPersonalBytes, out personalBytes);
+                    // This sidecar can be the file the game actually loads for the slot,
+                    // even if the primary bytes are unchanged (e.g. a Classic cargo sale).
+                    cargoPredecessor = ReadCargoFingerprint(path, predecessor);
+                }
+                return new PreparedSlot(path, synthesize(personalBytes), preserveBackup, predecessor, cargoPredecessor);
+            }
+
+            private PreparedSlot(string target, byte[] bytes, bool preserveBackup, byte[] predecessor, byte[] cargoPredecessor)
+            {
                 if (bytes == null || bytes.Length == 0)
                     throw new InvalidDataException("Synthesized save bytes must not be empty.");
 
                 TargetPath = target;
                 _preserveBackup = preserveBackup;
-                string dir = Path.GetDirectoryName(target);
-                if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+                _predecessor = predecessor;
+                _cargoPredecessor = cargoPredecessor;
                 _temp = StageFile(target, stream => stream.Write(bytes, 0, bytes.Length));
                 try
                 {
@@ -82,8 +153,25 @@ namespace SailwindCoop.Sync
             internal void Publish()
             {
                 if (_temp == null) throw new InvalidOperationException("The prepared slot is no longer available.");
-                Commit(_temp, TargetPath, _preserveBackup || PreserveSlotBackup(TargetPath));
-                _temp = null;
+                using (AcquireVanillaSlotWriter(TargetPath))
+                {
+                    bool changed = false;
+                    RetryIo(() =>
+                    {
+                        byte[] current = ReadSlotFingerprint(TargetPath, keepBytes: false, out _);
+                        changed = !SameFingerprint(_predecessor, current) ||
+                            !SameFingerprint(_cargoPredecessor, ReadCargoFingerprint(TargetPath, current));
+                        if (changed) return;
+
+                        // Compare on each retry. A missing predecessor must use Move (never
+                        // overwrite a newly created file). An external writer ignoring the
+                        // lease can still race comparison and Replace of an existing slot.
+                        CommitOnce(_temp, TargetPath, _preserveBackup || PreserveSlotBackup(TargetPath),
+                            replaceExisting: current != null);
+                    });
+                    if (changed) throw new IOException(StaleSlotMessage);
+                    _temp = null;
+                }
             }
 
             public void Dispose()
@@ -133,14 +221,31 @@ namespace SailwindCoop.Sync
 
         internal static void Commit(string stagedPath, string path, bool preserveBackup)
         {
-            if (File.Exists(path))
-                RetryIo(() => File.Replace(stagedPath, path, preserveBackup ? null : path + ".bak", ignoreMetadataErrors: true));
-            else
-                RetryIo(() => File.Move(stagedPath, path));
+            bool replace = File.Exists(path);
+            RetryIo(() => CommitOnce(stagedPath, path, preserveBackup, replace));
         }
 
-        internal static void WriteWorld(string path, Func<int, string> backupPath, Action<Stream> serialize)
+        private static void CommitOnce(string stagedPath, string path, bool preserveBackup, bool replaceExisting)
+        {
+            if (replaceExisting)
+                File.Replace(stagedPath, path, preserveBackup ? null : path + ".bak", ignoreMetadataErrors: true);
+            else
+                File.Move(stagedPath, path);
+        }
+
+        internal static void CommitVanillaSlot(string stagedPath, string path)
+        {
+            using (AcquireVanillaSlotWriter(path))
+                Commit(stagedPath, path, PreserveSlotBackup(path));
+        }
+
+        internal static void WriteVanillaSlot(string path, Action<Stream> serialize)
+            => WriteStaged(path, serialize, temp => CommitVanillaSlot(temp, path));
+
+        internal static void WriteWorld(string path, Func<int, string> backupPath, Action<Stream> serialize,
+            Action afterCommitWhileLocked = null)
             => WriteStaged(path, serialize, temp => {
+                using var lease = AcquireVanillaSlotWriter(path);
                 const int backups = 5;
                 if (File.Exists(path))
                 {
@@ -207,6 +312,7 @@ namespace SailwindCoop.Sync
                 {
                     RetryIo(() => File.Move(temp, path));
                 }
+                afterCommitWhileLocked?.Invoke();
             });
 
         /// <summary>Fast header + minimum-size sanity check for Sailwind save files (NRBF or GZip) without deserializing full graphs.</summary>

@@ -570,12 +570,10 @@ namespace SailwindCoop.Sync
             if (db == null)
                 throw new ArgumentNullException(nameof(db));
 
-            string resolvedPath = ResolveTargetSavePath(targetSavePath);
-            byte[] preservePersonalBytes = null;
-            if (playerId != Guid.Empty && File.Exists(resolvedPath))
-                preservePersonalBytes = File.ReadAllBytes(resolvedPath);
-            byte[] saveBytes = SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes, liveOverlay);
-            return new AtomicSaveFile.PreparedSlot(resolvedPath, saveBytes, preserveBackup);
+            return AtomicSaveFile.PreparedSlot.Stage(ResolveTargetSavePath(targetSavePath),
+                keepPersonalBytes: playerId != Guid.Empty, preservePersonalBytes =>
+                    SynthesizeSaveBytesFromDatabase(db, templateBytes, playerId, preservePersonalBytes, liveOverlay),
+                preserveBackup);
         }
 
         private static byte[] SynthesizeSaveBytesFromDatabase(

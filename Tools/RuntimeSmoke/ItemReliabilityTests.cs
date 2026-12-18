@@ -515,12 +515,12 @@ internal static class ItemReliabilityTests
             var apply = Method(transfer, "ApplyHostSave");
             Assert(Calls(Method(save, "WorldReadPath"), "GetStagedLoadPath") &&
                 Calls(Method(save, "PreSaveGame"), "get_ProtectLocalSlot") &&
-                !Calls(apply, "Commit") &&
+                !Calls(apply, "Commit") && !Calls(apply, "CommitVanillaSlot") &&
                 Calls(apply, "ClampSaveSlot") &&
                 Calls(apply, "IsDedicatedCoopSlot") &&
                 Calls(moveNext, "ButtonClick") &&
                 Calls(moveNext, "Invoke") &&
-                CalledBefore(moveNext, "ValidateLoadedWorld", "Commit") &&
+                CalledBefore(moveNext, "ValidateLoadedWorld", "CommitVanillaSlot") && !Calls(moveNext, "Commit") &&
                 Methods(load).Any(method => method.HasBody && Calls(method, "RemoveStagedWorld")),
                 "guest slot can be committed before verification, bypass dedicated slot guards, or escape an unverified world");
 

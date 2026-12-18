@@ -89,6 +89,8 @@ namespace SailwindCoop.Runtime
                     Plugin.Logger.LogError("[Coop] Return to main menu could not save the embedded world: " + saveError);
                     string message = saveError == WorldServer.WorldServerHost.PendingDiceExportMessage
                         ? "Finish or cancel the staked dice game and wait for any refunds, then return to the main menu. You have not left."
+                        : saveError?.IndexOf(AtomicSaveFile.PreparedSlot.StaleSlotMessage, StringComparison.Ordinal) >= 0
+                        ? "The vanilla save slot changed and was not overwritten. Your hosted session is still open."
                         : "Could not save the hosted world. Check the game log and try again.";
                     AbortLeaveWorld(message, returningToMenu: true);
                     yield break;

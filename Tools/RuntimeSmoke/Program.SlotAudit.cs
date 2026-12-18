@@ -3,11 +3,82 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization.Formatters.Binary;
+using System.Security.Cryptography;
 using Mono.Cecil;
 using SailwindCoop.Sync;
 
 internal static partial class Program
 {
+    private const string VanillaSlotWriterChild = "native-vanilla-slot-writer";
+
+    private static int RunVanillaSlotWriterChild(string path)
+    {
+        try
+        {
+            AtomicSaveFile.WriteWorld(path, index => path + ".rolling-" + index, stream => stream.WriteByte(42));
+            return 23;
+        }
+        catch (IOException error) when (error.Message.StartsWith("Could not lock vanilla save slot", StringComparison.Ordinal))
+        {
+            return 24;
+        }
+    }
+
+    private static void VerifyVanillaSlotWriterProtocol(string dir)
+    {
+        string slot = Path.Combine(dir, "writer-shared.save"), other = Path.Combine(dir, "writer-independent.save");
+        byte[] earlier = { 17 };
+        File.WriteAllBytes(slot, earlier);
+        File.WriteAllBytes(slot + ".rolling-1", earlier);
+        using (AtomicSaveFile.AcquireVanillaSlotWriter(slot))
+        {
+            Child(VanillaSlotWriterChild, Path.Combine(dir, ".", Path.GetFileName(slot)), expectedExit: 24);
+            Child(VanillaSlotWriterChild, other);
+            Assert(File.ReadAllBytes(slot).SequenceEqual(earlier) &&
+                File.ReadAllBytes(slot + ".rolling-1").SequenceEqual(earlier) && !File.Exists(slot + ".rolling-2") &&
+                File.ReadAllBytes(other).SequenceEqual(new byte[] { 42 }),
+                "a competing native save must not change the leased slot or block a separate slot");
+        }
+        Child(VanillaSlotWriterChild, slot);
+        Assert(File.ReadAllBytes(slot).SequenceEqual(new byte[] { 42 }) &&
+            File.ReadAllBytes(slot + ".rolling-1").SequenceEqual(earlier) &&
+            File.ReadAllBytes(slot + ".rolling-2").SequenceEqual(earlier),
+            "the other process must be able to publish and rotate backups after the lease is released");
+
+        string newSlot = Path.Combine(dir, "writer-appeared.save");
+        using (var staged = AtomicSaveFile.PreparedSlot.Stage(newSlot, keepPersonalBytes: true, source =>
+        {
+            Assert(source == null, "a missing target must have no personal source");
+            return earlier;
+        }, preserveBackup: false))
+        {
+            Child(VanillaSlotWriterChild, newSlot);
+            AssertStale(staged);
+        }
+        Assert(File.ReadAllBytes(newSlot).SequenceEqual(new byte[] { 42 }) && !File.Exists(newSlot + ".bak") &&
+            Directory.GetFiles(dir, "writer-*.save.*.tmp").Length == 0,
+            "a file created while staging must not be overwritten or leave a stale temporary");
+
+        using (var staged = AtomicSaveFile.PreparedSlot.Stage(slot, keepPersonalBytes: false, _ => earlier, preserveBackup: false))
+        using (var sha = SHA256.Create())
+        {
+            string cargo = AtomicSaveFile.VanillaCargoCheckpointPath(slot, sha.ComputeHash(File.ReadAllBytes(slot)));
+            using (AtomicSaveFile.AcquireVanillaSlotWriter(slot))
+                AtomicSaveFile.Write(cargo, stream => stream.WriteByte(51), preserveBackup: true);
+            AssertStale(staged);
+            Assert(File.ReadAllBytes(cargo).SequenceEqual(new byte[] { 51 }) &&
+                File.ReadAllBytes(slot).SequenceEqual(new byte[] { 42 }),
+                "a native cargo checkpoint appeared after staging without changing the primary; neither may be displaced");
+        }
+
+        void AssertStale(AtomicSaveFile.PreparedSlot staged)
+        {
+            try { staged.Publish(); }
+            catch (IOException error) when (error.Message == AtomicSaveFile.PreparedSlot.StaleSlotMessage) { return; }
+            throw new Exception("prepared slot must refuse publication with an explicit stale-slot diagnostic");
+        }
+    }
+
     private static void VerifySlotAudit(string dir)
     {
         string slot = Path.Combine(dir, "slot-audit.save");
@@ -22,14 +93,13 @@ internal static partial class Program
         }
         byte[] previous = SaveEnvelope('a');
         byte[] replacement = SaveEnvelope('b');
-        void WriteSlot(byte[] bytes) => AtomicSaveFile.Write(slot, s => s.Write(bytes, 0, bytes.Length),
-            preserveBackup: AtomicSaveFile.PreserveSlotBackup(slot));
+        void WriteSlot(byte[] bytes) => AtomicSaveFile.WriteVanillaSlot(slot, s => s.Write(bytes, 0, bytes.Length));
 
         WriteSlot(previous);
         Assert(!File.Exists(backup), "new slot should not invent a backup");
         string staged = slot + ".join";
         File.WriteAllBytes(staged, replacement);
-        AtomicSaveFile.Commit(staged, slot, AtomicSaveFile.PreserveSlotBackup(slot));
+        AtomicSaveFile.CommitVanillaSlot(staged, slot);
         Assert(File.ReadAllBytes(backup).SequenceEqual(previous) && File.ReadAllBytes(slot).SequenceEqual(replacement),
             "deferred commit should back up exactly the prior save");
         // An interrupted write may have a valid header and length but not the MessageEnd.
@@ -37,8 +107,7 @@ internal static partial class Program
         Assert(AtomicSaveFile.LooksLikeValidSaveFile(slot), "interruption fixture must still pass the fast header check");
         WriteSlot(replacement);
         Assert(File.ReadAllBytes(backup).SequenceEqual(previous), "an interrupted save displaced the good backup");
-        ExpectFailure(() => AtomicSaveFile.Write(slot, s => { throw new IOException("cancelled"); },
-            preserveBackup: AtomicSaveFile.PreserveSlotBackup(slot)));
+        ExpectFailure(() => AtomicSaveFile.WriteVanillaSlot(slot, s => { throw new IOException("cancelled"); }));
         Assert(File.ReadAllBytes(backup).SequenceEqual(previous) && File.ReadAllBytes(slot).SequenceEqual(replacement),
             "a failed replacement should leave both slot versions unchanged");
 

@@ -245,6 +245,8 @@ internal static partial class Program
                 Write(args[1], "after");
                 return 23;
             }
+            if (args[0] == VanillaSlotWriterChild)
+                return RunVanillaSlotWriterChild(args[1]);
             if (args[0].StartsWith("coop-init-", StringComparison.Ordinal))
             {
                 RunLocalInstanceInitChildStage(args[0], args[1]);
@@ -282,6 +284,7 @@ internal static partial class Program
                 return _failed == 0 ? 0 : 1;
             }
             Test("Save slots rotate only a plausible previous save and retain the last backup", () => VerifySlotAudit(dir));
+            Test("Native save writers coordinate between two processes without blocking other slots", () => VerifyVanillaSlotWriterProtocol(dir));
             Test("Classic calendar reconciles both midnight arrival orders", TestClassicCalendarReconcile);
             if (args.Contains("--classic-calendar-only"))
             {
@@ -5291,14 +5294,14 @@ internal static partial class Program
         }
     }
 
-    private static void Child(string stage, string path)
+    private static void Child(string stage, string path, int expectedExit = 23)
     {
         var info = new ProcessStartInfo(Process.GetCurrentProcess().MainModule.FileName,
             stage + " \"" + path + "\"") { UseShellExecute = false, CreateNoWindow = true };
         using (var process = Process.Start(info))
         {
             if (!process.WaitForExit(10000)) { process.Kill(); throw new Exception("child timeout"); }
-            Assert(process.ExitCode == 23, "child did not interrupt expected stage");
+            Assert(process.ExitCode == expectedExit, "child " + stage + " returned " + process.ExitCode + ", expected " + expectedExit);
         }
     }
 }

@@ -173,7 +173,7 @@ namespace SailwindCoop.Sync
             string computed;
             using (var stream = File.OpenRead(primary))
             using (var hash = SHA256.Create())
-                computed = primary + ".coopsave-" + BitConverter.ToString(hash.ComputeHash(stream)).Replace("-", "");
+                computed = AtomicSaveFile.VanillaCargoCheckpointPath(primary, hash.ComputeHash(stream));
             _cachedHashPrimary = primary;
             _cachedHashTicks = ticks;
             _cachedHashLength = len;
@@ -306,16 +306,17 @@ namespace SailwindCoop.Sync
             if (_writingCargoCheckpoint)
             {
                 if (slot != _cargoCheckpointSlot) throw new InvalidOperationException("Co-op checkpoint slot changed");
-                // A new slot needs a base save so the normal slot selector can find it.
-                string target = File.Exists(primary) ? CargoCheckpointPath(primary) : primary;
-                AtomicSaveFile.Write(target, stream => formatter.Serialize(stream, data), preserveBackup: true);
+                // A new slot needs a base save, which also participates in the
+                // per-slot writer protocol. Choose the target while holding the lease.
+                using (AtomicSaveFile.AcquireVanillaSlotWriter(primary))
+                {
+                    string target = File.Exists(primary) ? CargoCheckpointPath(primary) : primary;
+                    AtomicSaveFile.Write(target, stream => formatter.Serialize(stream, data), preserveBackup: true);
+                }
             }
             else
             {
-                AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
-                    stream => formatter.Serialize(stream, data));
-                if (menuSave != null) menuSave.Written = true;
-                PatchGuard.Run(() => {
+                void ClearCargoCheckpoints() => PatchGuard.Run(() => {
                     if (string.Equals(_cachedHashPrimary, primary, StringComparison.Ordinal))
                         _cachedHashHex = null;
                     string dir = Path.GetDirectoryName(primary);
@@ -327,6 +328,9 @@ namespace SailwindCoop.Sync
                         }
                     }
                 }, error => Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint cleanup: " + error.Message));
+                AtomicSaveFile.WriteWorld(primary, index => ResolveSlotBackupPath(slot, index),
+                    stream => formatter.Serialize(stream, data), ClearCargoCheckpoints);
+                if (menuSave != null) menuSave.Written = true;
             }
             if (data is SaveContainer saved)
             {

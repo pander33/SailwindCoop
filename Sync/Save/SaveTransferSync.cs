@@ -879,7 +879,7 @@ namespace SailwindCoop.Sync
                     {
                         try
                         {
-                            AtomicSaveFile.Commit(stagedPath, path, AtomicSaveFile.PreserveSlotBackup(path));
+                            AtomicSaveFile.CommitVanillaSlot(stagedPath, path);
                             Plugin.Logger.LogInfo("[SaveTransfer] Verified host world written to slot " + slot + ": " + path);
                         }
                         catch (Exception e)

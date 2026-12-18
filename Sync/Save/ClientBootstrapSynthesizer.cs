@@ -248,7 +248,7 @@ namespace SailwindCoop.Sync
             {
                 if (!string.IsNullOrEmpty(target) && File.Exists(staged))
                 {
-                    AtomicSaveFile.Commit(staged, target, AtomicSaveFile.PreserveSlotBackup(target));
+                    AtomicSaveFile.CommitVanillaSlot(staged, target);
                 }
             }
             catch (Exception e)
@@ -542,8 +542,7 @@ namespace SailwindCoop.Sync
                         {
                             // Without the staged read hook the game loads the target directly.
                             // Leave no pending commit: rotating again would back up the new slot.
-                            AtomicSaveFile.Write(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length),
-                                preserveBackup: AtomicSaveFile.PreserveSlotBackup(instanceSlotPath));
+                            AtomicSaveFile.WriteVanillaSlot(instanceSlotPath, s => s.Write(synthesized, 0, synthesized.Length));
                         }
                         ItemSync.Instance?.SetSaveBaseline(synthesizedContainer.savedPrefabs);
                         ItemSync.Instance?.SeedBootstrapItemRevisions(decoded.Items);

@@ -1,7 +1,7 @@
 using System;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
-using System.Text;
 using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 using SailwindCoop.Net;
@@ -85,13 +85,30 @@ internal static partial class Program
         var cfg = new ServerConfig { WorldId = "embedded-menu-exit", UseRealStarterWorld = false, PauseWhenEmpty = false };
         string slots = Directory.CreateDirectory(Path.Combine(tempRoot, "embedded-menu-test-slots")).FullName;
         string slotPath = Path.Combine(slots, "slot7.save");
-        byte[] originalSlot = Encoding.ASCII.GetBytes("existing owner slot");
-        byte[] projectedSlot = Encoding.ASCII.GetBytes("new exported slot");
-        byte[] originalBackup = Encoding.ASCII.GetBytes("independent owner backup");
+        byte[] CompressedSlot(byte seed)
+        {
+            using var output = new MemoryStream();
+            using (var gzip = new GZipStream(output, CompressionLevel.NoCompression, leaveOpen: true))
+            {
+                byte[] payload = Enumerable.Repeat(seed, 192).ToArray();
+                gzip.Write(payload, 0, payload.Length);
+            }
+            return output.ToArray();
+        }
+        byte[] originalSlot = CompressedSlot(1);
+        byte[] competingSlot = CompressedSlot(2);
+        byte[] projectedSlot = CompressedSlot(3);
+        byte[] originalBackup = CompressedSlot(4);
+        byte[] expectedSlot = originalSlot;
         File.WriteAllBytes(slotPath, originalSlot);
         File.WriteAllBytes(slotPath + ".bak", originalBackup);
-        AtomicSaveFile.PreparedSlot StageSlot() => new AtomicSaveFile.PreparedSlot(slotPath, projectedSlot, false);
-        bool UnchangedFiles() => File.ReadAllBytes(slotPath).SequenceEqual(originalSlot) &&
+        AtomicSaveFile.PreparedSlot StageSlot() => AtomicSaveFile.PreparedSlot.Stage(slotPath,
+            keepPersonalBytes: true, source =>
+            {
+                Assert(source != null && source.SequenceEqual(expectedSlot), "projection must use the captured source");
+                return projectedSlot;
+            }, preserveBackup: false);
+        bool UnchangedFiles() => File.ReadAllBytes(slotPath).SequenceEqual(expectedSlot) &&
             File.ReadAllBytes(slotPath + ".bak").SequenceEqual(originalBackup) &&
             Directory.GetFiles(slots, "slot7.save.*.tmp").Length == 0;
         var plugin = new FinalDrainProbePlugin();
@@ -162,6 +179,33 @@ internal static partial class Program
                 continuing.Vessels[vesselId].ParkedAtUtcMs == 0 && !new ModStateStore(continuing).HasParkedVessel(vesselId),
                 "failed stop keeps the last unparked checkpoint, without a premature offline clock");
 
+            // Same slot, same AppData, independent native save as seen from this export.
+            // Change the real file after Stage, before the parked-generation publish returns.
+            // Give the replacement the same timestamp and length; only its bytes changed.
+            int conflictWrites = 0;
+            DateTime originalWriteTime = File.GetLastWriteTimeUtc(slotPath);
+            string RollingBackup(int index) => Path.Combine(slots, "slot7_backup" + index + ".save");
+            host.Checkpoints.BeforeCurrentManifestPublishForTest = () =>
+            {
+                writes++;
+                if (++conflictWrites != 2) return;
+                Assert(Directory.GetFiles(slots, "slot7.save.*.tmp").Length == 1, "the native save must race after staging");
+                AtomicSaveFile.WriteWorld(slotPath, RollingBackup, stream => stream.Write(competingSlot, 0, competingSlot.Length));
+                File.SetLastWriteTimeUtc(slotPath, originalWriteTime);
+                Assert(competingSlot.Length == originalSlot.Length && File.GetLastWriteTimeUtc(slotPath) == originalWriteTime,
+                    "the replacement must be indistinguishable by size / timestamp alone");
+                expectedSlot = competingSlot;
+            };
+            Assert(!host.TrySaveAndDrainEmbeddedForMenu(StageSlot, out string conflictError) &&
+                conflictWrites == 3 && conflictError.Contains(AtomicSaveFile.PreparedSlot.StaleSlotMessage) &&
+                UnchangedFiles() && File.ReadAllBytes(RollingBackup(1)).SequenceEqual(originalSlot) &&
+                !host.IsDraining && host.ConnectedPeerCount == 2 && transport.Disconnects == 0 && plugin.ShutdownCount == 0 &&
+                vessel.SimState == VesselSimState.Simulated && vessel.AssignedBubbleId == 3 && vessel.ParkedAtUtcMs == 0,
+                "a native save made after staging must keep its primary and both backup schemes, with no exit: " + conflictError);
+            Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var afterConflict, out _, out _) &&
+                !new ModStateStore(afterConflict).HasParkedVessel(vesselId) && afterConflict.Vessels[vesselId].ParkedAtUtcMs == 0,
+                "a stale slot publication must restore the live checkpoint");
+
             // Windows denies Replace on an open slot without delete sharing. Platforms
             // without mandatory locks exercise the same failure by removing only our candidate.
             void FailSlotRename(bool failRestore)
@@ -218,10 +262,10 @@ internal static partial class Program
                 host.IsDraining && host.ConnectedPeerCount == 0 && transport.Disconnects == 2 &&
                 plugin.ShutdownCount == 1 && vessel.ParkedAtUtcMs == parkedAt,
                 "successful close must disconnect everyone after saving");
-            Assert(host.TryFinalizeShutdown(out _) && writes == 12, "normal stop must not re-open final writes after commit");
+            Assert(host.TryFinalizeShutdown(out _) && writes == 15, "normal stop must not re-open final writes after commit");
         }
 
-        Assert(writes == 12 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
+        Assert(writes == 15 && plugin.ShutdownCount == 1, "Dispose must not repeat checkpoint or shutdown");
         using var reopened = new WorldServerHost(world, new NullTransport(), cfg);
         Assert(reopened.Database.Vessels[vesselId].RealPos.x == 21f &&
             reopened.Database.Items[99900].Placement == ItemPlacementKind.VesselDeck &&
