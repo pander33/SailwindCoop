@@ -123,9 +123,9 @@ namespace SailwindCoop.WorldServer
                     x.Value.BoundJournal?.MissionIndex == req.Slot).ToArray())
                 {
                     _deliveries.Remove(route.Key);
-                    if (_sessionsById.TryGetValue(route.Value.Session, out var source) &&
-                        source.SubscriptionId == route.Value.Subscription)
-                        SendMissionDeliveryResult(source, route.Value.ClientRequest, false, "Mission abandoned.");
+                    if (TryResolveMissionDeliveryRoute(route.Value, out var source, out var observer, out _, out _, out _))
+                        SendObservedMissionResult(source, route.Value.ClientRequest, observer,
+                            route.Value.LeaderRequest, false, "Mission abandoned.");
                 }
             }
             SendCrewMissionsToSession(session, projectReputation: cancel);

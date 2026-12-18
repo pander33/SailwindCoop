@@ -334,6 +334,30 @@ internal static partial class Program
             tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && m.Delivered && m.RequestId == ownJournal.RequestId) == 1,
             "a newly witnessed release of the same crate supersedes its stale pose wait without losing the new trigger");
 
+        var interrupted = Bind(odd, 26013);
+        Release(66, offset: 22, cargoId: 26013);
+        ownJournal.InstanceId = 26013;
+        ownJournal.RequestId++;
+        before = host.Database.LastOperationId;
+        cash = actor.Currencies[0];
+        leaderCash = leaderPlayer.Currencies[0];
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, ownJournal);
+        Assert(!tx.Sent.Any(p => p.Msg is MissionDeliverResultMsg) && host.Database.LastOperationId == before,
+            "the observer is waiting for the released crate's pose");
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = odd.MissionIndex,
+            Op = CrewMissionOp.AbandonSlot, FreightId = interrupted, BaseMissions = new[] { odd } });
+        int AbandonResults(uint sid, uint requestId) => tx.Sent.Count(p => p.SessionId == sid &&
+            p.Msg is MissionDeliverResultMsg m && !m.Delivered && m.RequestId == requestId && m.Text == "Mission abandoned.");
+        Assert(AbandonResults(holder, 0) == 1 && AbandonResults(active, ownJournal.RequestId) == 1,
+            "abandon immediately closes both the original drop and its leader's waiting PortDude request");
+        host.Tick(sim += 800L);
+        Assert(tx.Sent.Count(p => p.Msg is MissionDeliverResultMsg) == 2 &&
+            host.Database.LastOperationId == before + 1 && crew.SavedMissions.Count == 0 &&
+            host.Database.Items[26013].TombstoneReason == "MissionAbandon" &&
+            actor.Currencies[0] == cash && leaderPlayer.Currencies[0] == leaderCash,
+            "the retired deferred check cannot send duplicates or pay for abandoned freight");
+
         Bind(odd, 26011);
         Release(54, offset: 22, cargoId: 26011);
         ownJournal.InstanceId = 26011;
