@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using System.Runtime.CompilerServices;
 using SailwindCoop.Net;
 
@@ -8,11 +7,11 @@ namespace SailwindCoop.Runtime
     internal static class PreparedMissionLogProjection
     {
         internal enum Status { Applied, NotReady, NeedsNewScene }
-        private const int MissionCategory = (int)TransactionCategory.mission;
         private sealed class Cursor
         {
             internal string World;
             internal ulong Epoch, Last;
+            internal PreparedMissionDayRollups PendingDays;
             internal Guid Player;
             internal LoggedMission[] MissionRows;
             internal DayLog[] DayLogs;
@@ -22,7 +21,7 @@ namespace SailwindCoop.Runtime
         // arrays. A scene reload gives fresh arrays (or fresh MonoBehaviours).
         private static readonly ConditionalWeakTable<MissionLog, Cursor> Seen = new ConditionalWeakTable<MissionLog, Cursor>();
 
-        internal static Status Apply(PreparedMissionBook book, string world, ulong epoch, Guid player)
+        internal static Status Apply(PreparedMissionBook book, string world, ulong epoch, Guid player, int serverDay)
         {
             var missionLog = MissionLog.instance;
             var dayLog = DayLogs.instance;
@@ -58,25 +57,16 @@ namespace SailwindCoop.Runtime
             if (warm)
             {
                 foreach (var receipt in book.Recent)
-                {
-                    if (receipt.Operation <= cursor.Last) continue;
-                    AddMissionRow(missions, receipt);
-                    lifetime[receipt.Region] = WithMissionTotals(lifetime[receipt.Region], receipt.Expected, receipt.Actual);
-                    AddDay(sheets[receipt.Region], receipt.Day, receipt.Expected, receipt.Actual);
-                }
+                    if (receipt.Operation > cursor.Last) AddMissionRow(missions, receipt);
             }
             else
-            {
                 for (int i = book.Missions.Count - 1; i >= 0; i--)
                     AddMissionRow(missions, book.Missions[i]);
-                for (int c = 0; c < PreparedMissionBook.Regions; c++)
-                {
-                    var all = book.AllTime[c];
-                    lifetime[c] = WithMissionTotals(lifetime[c], all.Expected, all.Actual);
-                }
-                foreach (var day in book.Days)
-                    AddDay(sheets[day.Region], day.Day, day.Expected, day.Actual);
-            }
+
+            // A date ahead of the current clock never holds up a mission row or
+            // all-time totals. Only the exact day bucket waits for a native slot.
+            var pendingDays = PreparedMissionDayRollups.Stage(book, warm ? (ulong?)cursor.Last : null,
+                warm ? cursor.PendingDays : null, sheets, lifetime, serverDay);
 
             for (int i = 0; i < missions.Length; i++)
                 if (missions[i] == null) missions[i] = new LoggedMission();
@@ -92,14 +82,43 @@ namespace SailwindCoop.Runtime
             cursor.Last = book.LastOperation;
             cursor.MissionRows = missions;
             cursor.DayLogs = dayLog.dayLogs;
+            cursor.PendingDays = pendingDays;
             try { missionLog.UpdateTexts(); } catch { }
+            RefreshDayLogTexts(dayLog);
+            return Status.Applied;
+        }
+
+        internal static void FlushPendingDays(string world, ulong epoch, Guid player, int serverDay)
+        {
+            var missionLog = MissionLog.instance;
+            var dayLog = DayLogs.instance;
+            if (missionLog == null || dayLog == null || !Seen.TryGetValue(missionLog, out var cursor) ||
+                cursor.World != world || cursor.Epoch != epoch || cursor.Player != player ||
+                !ReferenceEquals(cursor.MissionRows, missionLog.loggedMissions) ||
+                !ReferenceEquals(cursor.DayLogs, dayLog.dayLogs) || cursor.PendingDays == null ||
+                !cursor.PendingDays.CanFlush(dayLog.dayLogs, serverDay)) return;
+
+            var sheets = new DaySheet[PreparedMissionBook.Regions][];
+            for (int c = 0; c < sheets.Length; c++)
+            {
+                if (dayLog.dayLogs[c]?.daySheets == null) return;
+                sheets[c] = (DaySheet[])dayLog.dayLogs[c].daySheets.Clone();
+            }
+            var staged = cursor.PendingDays.Copy();
+            staged.Flush(sheets, serverDay);
+            for (int c = 0; c < sheets.Length; c++) dayLog.dayLogs[c].daySheets = sheets[c];
+            cursor.PendingDays = staged;
+            RefreshDayLogTexts(dayLog);
+        }
+
+        private static void RefreshDayLogTexts(DayLogs dayLog)
+        {
             try
             {
                 int region = GameState.currentCurrency;
                 if (region >= 0 && region < dayLog.dayLogs.Length) dayLog.dayLogs[region].RefreshTexts();
             }
             catch { }
-            return Status.Applied;
         }
 
         private static void AddMissionRow(LoggedMission[] rows, PreparedMissionBook.Receipt receipt)
@@ -109,53 +128,31 @@ namespace SailwindCoop.Runtime
             var prefabs = PrefabsDirectory.instance.directory;
             if (receipt.Prefab >= prefabs.Length || prefabs[receipt.Prefab] == null ||
                 prefabs[receipt.Prefab].GetComponent<ShipItem>() == null) return;
-            int at = 0;
-            while (at < rows.Length && rows[at] != null && rows[at].goodIndex != 0 && rows[at].day > receipt.Day) at++;
-            if (at == rows.Length) return;
-            var row = rows[at];
-            if (row != null && row.day == receipt.Day && row.goodIndex == receipt.Prefab &&
-                row.destinationName == receipt.Destination && row.repRegion == receipt.Region)
+            InsertMissionRow(rows, receipt);
+        }
+
+        internal static void InsertMissionRow(LoggedMission[] rows, PreparedMissionBook.Receipt receipt)
+        {
+            if (rows.Length == 0) return;
+            // Native MissionLog is an activity list, not a calendar. Applying
+            // operation order lets the first delivery after rewind reach the top.
+            int same = Array.FindIndex(rows, row => row != null && row.day == receipt.Day &&
+                row.goodIndex == receipt.Prefab && row.destinationName == receipt.Destination &&
+                row.repRegion == receipt.Region);
+            if (same >= 0)
             {
-                receipt.Count = PreparedMissionBook.Add(receipt.Count, row.deliveredGoodCount);
-                receipt.Actual = PreparedMissionBook.Add(receipt.Actual, row.totalReward);
-                receipt.Reputation = PreparedMissionBook.Add(receipt.Reputation, row.totalRep);
+                var old = rows[same];
+                receipt.Count = PreparedMissionBook.Add(receipt.Count, old.deliveredGoodCount);
+                receipt.Actual = PreparedMissionBook.Add(receipt.Actual, old.totalReward);
+                receipt.Reputation = PreparedMissionBook.Add(receipt.Reputation, old.totalRep);
             }
-            else if (at + 1 < rows.Length)
-                Array.Copy(rows, at, rows, at + 1, rows.Length - at - 1);
-            rows[at] = new LoggedMission { day = receipt.Day, goodIndex = receipt.Prefab,
+            // An existing group is moved, not inserted as an extra row. Its
+            // former index closes the gap without throwing away another entry.
+            int shift = same >= 0 ? same : rows.Length - 1;
+            if (shift > 0) Array.Copy(rows, 0, rows, 1, shift);
+            rows[0] = new LoggedMission { day = receipt.Day, goodIndex = receipt.Prefab,
                 destinationName = receipt.Destination, deliveredGoodCount = receipt.Count,
                 totalReward = receipt.Actual, totalRep = receipt.Reputation, repRegion = receipt.Region };
-        }
-
-        private static void AddDay(DaySheet[] sheets, int day, int expected, int actual)
-        {
-            int existing = Array.FindIndex(sheets, x => x != null && x.day == day);
-            if (existing >= 0)
-            {
-                sheets[existing] = WithMissionTotals(sheets[existing], expected, actual);
-                return;
-            }
-            // Do not repopulate expired days merely because the player was
-            // offline. Those receipts have already contributed to all-time.
-            if ((long)GameState.day - day >= sheets.Length) return;
-            // Native writes only to [0]. Reserve that position for the live
-            // day, never for a late old receipt restored after reconnect.
-            int at = day == GameState.day ? 0 : 1;
-            while (at < sheets.Length && sheets[at] != null && sheets[at].day > day) at++;
-            if (at >= sheets.Length) return;
-            if (at + 1 < sheets.Length)
-                Array.Copy(sheets, at, sheets, at + 1, sheets.Length - at - 1);
-            sheets[at] = WithMissionTotals(new DaySheet { day = day }, expected, actual);
-        }
-
-        private static DaySheet WithMissionTotals(DaySheet basis, int expected, int actual)
-        {
-            if (basis.profits == null || basis.expenses == null || basis.profits.Length <= MissionCategory ||
-                basis.expenses.Length <= MissionCategory) throw new InvalidDataException("Unrecognized native day sheet layout.");
-            var next = new DaySheet { day = basis.day, profits = (int[])basis.profits.Clone(), expenses = (int[])basis.expenses.Clone() };
-            next.profits[MissionCategory] = PreparedMissionBook.Add(next.profits[MissionCategory], expected);
-            next.expenses[MissionCategory] = PreparedMissionBook.Add(next.expenses[MissionCategory], actual - expected);
-            return next;
         }
     }
 }

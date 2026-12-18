@@ -42,6 +42,7 @@ namespace SailwindCoop.Sync
         public byte DedicatedSleepingCount { get; private set; }
         public byte DedicatedEligibleCount { get; private set; }
         public byte DedicatedAfkCount { get; private set; }
+        internal int DedicatedAuthoritativeDay { get; private set; }
         private bool _hasDedicatedWorldClock;
         private ClassicCalendarPolicy _classicCalendar;
         internal float SecondsSinceHostState => Time.unscaledTime - _receivedStamp;
@@ -350,6 +351,7 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogInfo("[SleepSync] server clock day=" + msg.GameDay + " hour=" + msg.GlobalTimeOfDay.ToString("F3") +
                     " rate=" + msg.TimeScale + " sleeping=" + msg.SleepingCount + "/" + msg.EligibleCount);
             _hasDedicatedWorldClock = true;
+            DedicatedAuthoritativeDay = msg.GameDay;
             DedicatedWarpActive = msg.WarpActive;
             DedicatedClockTimeScale = msg.TimeScale;
             DedicatedSleepingCount = msg.SleepingCount;
@@ -490,6 +492,7 @@ namespace SailwindCoop.Sync
             _hasDedicatedWorldClock = false;
             _classicCalendar.Clear();
             _lastWorldClockLogicMs = -1L;
+            DedicatedAuthoritativeDay = 0;
             _appliedInitialTimescale = 0f;
             DedicatedWarpActive = false;
             DedicatedClockTimeScale = 1f;

@@ -127,6 +127,7 @@ internal static partial class Program
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
         Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
         RunLegacyBoatCargoTests();
+        Test("Prepared freight day details survive midnight and a clock rewind without blocking history", VerifyPreparedMissionDays);
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
         RunDedicatedJoinAttemptTests();
@@ -181,6 +182,13 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--prepared-mission-history-only"))
+        {
+            Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
+            Test("Prepared freight day details survive midnight and a clock rewind without blocking history", VerifyPreparedMissionDays);
+            Console.WriteLine("Runtime prepared mission history: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--sailwind-build-profile-only"))
         {
             Test("Native cart profiles are cached and abort failed payments", VerifyNativeSailwindBuildUsage);

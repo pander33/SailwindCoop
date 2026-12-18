@@ -36,16 +36,18 @@ namespace SailwindCoop.Runtime
 
         private void TickPreparedMissionBook()
         {
-            if (_pendingPreparedMissionBook == null || State != DedicatedClientState.Playing ||
-                !GameState.playing || GameState.currentlyLoading) return;
+            if (!_supportsPreparedMissionHistory || _preparedMissionHistoryNeedsColdJoin || PlayerId == Guid.Empty ||
+                State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading) return;
 
-            // Do not temporarily replace today's sheet on a history packet
-            // which arrived before the authoritative midnight clock frame.
-            if (_pendingPreparedMissionBook.Recent.Exists(x => x.Day > GameState.day)) return;
-
+            int serverDay = CoopBehaviour.Instance?.Env?.DedicatedAuthoritativeDay ?? 0;
             try
             {
-                var status = PreparedMissionLogProjection.Apply(_pendingPreparedMissionBook, WorldId, WorldEpoch, PlayerId);
+                if (_pendingPreparedMissionBook == null)
+                {
+                    PreparedMissionLogProjection.FlushPendingDays(WorldId, WorldEpoch, PlayerId, serverDay);
+                    return;
+                }
+                var status = PreparedMissionLogProjection.Apply(_pendingPreparedMissionBook, WorldId, WorldEpoch, PlayerId, serverDay);
                 if (status == PreparedMissionLogProjection.Status.NotReady) return;
                 _pendingPreparedMissionBook = null;
                 if (status != PreparedMissionLogProjection.Status.NeedsNewScene) return;
@@ -57,6 +59,8 @@ namespace SailwindCoop.Runtime
             }
             catch (Exception ex)
             {
+                // A failed deferred flush must not be retried and logged every frame.
+                if (_pendingPreparedMissionBook == null) _preparedMissionHistoryNeedsColdJoin = true;
                 _pendingPreparedMissionBook = null;
                 Plugin.Logger?.LogWarning("[MissionHistory] Could not project prepared freight history: " + ex.Message);
             }
