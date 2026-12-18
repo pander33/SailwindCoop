@@ -1548,7 +1548,7 @@ namespace SailwindCoop.Sync
             if (MissionSync.Instance != null)
             {
                 int iid = InstanceIdOf(item);
-                if (ItemOwnership.TryMissionSlot(iid, out int savedSlot, out _)) return savedSlot;
+                if (ItemOwnership.TryMissionAttribution(iid, out int savedSlot, out _)) return Math.Max(-1, savedSlot);
                 if (iid > 0 && MissionSync.Instance.TryGetCrossCrewCargoSlot(iid, out int ccSlot))
                     return ccSlot;
             }
@@ -1582,49 +1582,32 @@ namespace SailwindCoop.Sync
             try
             {
                 _pendingMissionGoods.Remove(instanceId);
-                if (ItemOwnership.TryMissionSlot(instanceId, out int savedSlot, out bool local))
+                if (SessionGateway.IsDedicatedActive)
+                    missionIndex = MissionSync.Instance?.ResolveDedicatedMissionSlot(instanceId, missionIndex) ?? -1;
+                if (missionIndex < 0)
                 {
-                    if (!local) { good.RegisterAsMissionless(); return; }
-                    missionIndex = savedSlot;
+                    ClearMissionLabel(item, good);
+                    return;
                 }
-                else if (SessionGateway.IsDedicatedPlaying &&
-                    MissionSync.Instance != null &&
-                    !MissionSync.Instance.IsLeaderInSameCrew())
-                {
-                    if (missionIndex < 0)
-                    {
-                        int localSlot = good.GetMissionIndex();
-                        if (localSlot >= 0 && good.GetAssignedMission() != null && MissionNamesProduct(item, localSlot))
-                            return;
-                    }
-                    else if (!MissionSync.Instance.ShouldAdoptForeignLeaderCargo(instanceId, PrefabIndexOf(item), missionIndex, good))
-                    {
-                        good.RegisterAsMissionless();
-                        return;
-                    }
-                }
-                if (missionIndex < 0) { good.RegisterAsMissionless(); return; }
                 var missions = PlayerMissions.missions;
                 var mission = missions != null && missionIndex < missions.Length ? missions[missionIndex] : null;
                 if (mission == null)
                 {
                     // The journal has not brought this mission yet. ShipItem.UpdateLookText dereferences
                     // the slot, so the good stays plain until the mission is there (same as a vanilla load).
-                    good.RegisterAsMissionless();
+                    ClearMissionLabel(item, good);
                     _pendingMissionGoods[instanceId] = missionIndex;
                     return;
                 }
                 if (!MissionNamesProduct(item, missionIndex))
                 {
-                    bool changed = good.GetMissionIndex() != -1;
-                    good.RegisterAsMissionless();
-                    if (changed) item.UpdateLookText();
+                    ClearMissionLabel(item, good);
                     return;
                 }
-                if (good.GetMissionIndex() == missionIndex) return;
-                ItemComponents.Set(good, "missionIndex", missionIndex);
+                bool changed = good.GetMissionIndex() != missionIndex;
+                if (changed) ItemComponents.Set(good, "missionIndex", missionIndex);
                 ItemComponents.Set(good, "dueDay", mission.dueDay);
-                item.UpdateLookText();
+                if (changed) item.UpdateLookText();
             }
             catch (Exception ex)
             {
@@ -1633,11 +1616,17 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static void ClearMissionLabel(ShipItem item, Good good)
+        {
+            if (good.GetMissionIndex() < 0) return;
+            good.RegisterAsMissionless();
+            item.UpdateLookText();
+        }
+
         internal void RefreshMissionBinding(int id)
         {
             if (!_byInstanceId.TryGetValue(id, out var entry) || entry.Item == null) return;
-            int slot = ItemOwnership.TryMissionSlot(id, out int savedSlot, out _) ? savedSlot : -1;
-            ApplyMissionIndex(entry.Item, id, slot);
+            ApplyMissionIndex(entry.Item, id, -1);
         }
 
         private void RetryMissionGoods()

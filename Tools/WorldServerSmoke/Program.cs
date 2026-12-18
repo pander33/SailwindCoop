@@ -102,6 +102,8 @@ internal static partial class Program
         Test("Bound native freight: partial hand-in, cancellation, crash replay and recycled slot", () => TestBoundFreight(tempRoot));
         Test("Canonical Dedicated mission accepts all cargo across crews and restarts exactly once",
             () => TestCanonicalMissionAccept(tempRoot));
+        Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);
+        Test("Closed legacy mission cargo remains physically unchanged and cannot join a recycled slot", () => TestClosedLegacyMissionCargo(tempRoot));
         Test("Vanilla freight uses native Lagoon currency and reputation regions", () => TestPreparedMissionNativeRegions(tempRoot));
         Test("Mission scenes require an exact claimed cohort and each dependency", () => TestMissionSceneProfileNegotiation(tempRoot));
         Test("Mission port policy permits ordinary fallback but not stale prepared settlement", () => TestMissionPortPolicyRouting(tempRoot));

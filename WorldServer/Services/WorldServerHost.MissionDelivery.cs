@@ -378,12 +378,12 @@ namespace SailwindCoop.WorldServer
                     if (rep == 0 || !Database.Players.TryGetValue(id, out var pr))
                     {
                         var own = NewState(amount, destination, rep, complete);
-                        own.FreightIds = FreightProjection(member, crew);
+                        StampFreightProjection(own, member, crew);
                         _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, own);
                         continue;
                     }
                     var absolute = NewState(amount, destination, rep, complete);
-                    absolute.FreightIds = FreightProjection(member, crew);
+                    StampFreightProjection(absolute, member, crew);
                     StampPreparedReputation(member, pr, absolute, now);
                     _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, absolute);
                     continue;
@@ -393,15 +393,15 @@ namespace SailwindCoop.WorldServer
                 member.SkipRepOverwriteUntilWallMs = now + 5000L;
                 // A policy-aware observer may lack the native reputation
                 // projector (e.g. unknown scene), but still needs bound IDs.
-                var freight = FreightProjection(member, crew);
+                bool hasFreight = member.UnderstandsBoundMissionCargo || member.UnderstandsExactMissionCargo;
                 if (legacyOrigin != null)
                 {
-                    var originNotice = freight == null ? legacyOrigin : NewState(0, (byte)origin, rep, false);
-                    originNotice.FreightIds = freight;
+                    var originNotice = hasFreight ? NewState(0, (byte)origin, rep, false) : legacyOrigin;
+                    if (hasFreight) StampFreightProjection(originNotice, member, crew);
                     _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, originNotice);
                 }
-                var destinationNotice = freight == null ? legacyDestination : NewState(amount, destination, rep, complete);
-                destinationNotice.FreightIds = freight;
+                var destinationNotice = hasFreight ? NewState(amount, destination, rep, complete) : legacyDestination;
+                if (hasFreight) StampFreightProjection(destinationNotice, member, crew);
                 _transport.SendToPeer(member.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, destinationNotice);
             }
         }

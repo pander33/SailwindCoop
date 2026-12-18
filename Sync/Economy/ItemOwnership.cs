@@ -27,6 +27,9 @@ namespace SailwindCoop.Sync
         internal static bool Starter(ShipItem item) => Origins.TryGetValue(item, out var source) && source.Starter;
 
         private static readonly Dictionary<uint, ItemOwnershipMsg> Records = new Dictionary<uint, ItemOwnershipMsg>();
+        // Do not turn an explicit public/ordinary record into an unknown
+        // attribution. Keep it separate from the sale/local ownership cache.
+        private static readonly HashSet<uint> PublicOrdinary = new HashSet<uint>();
         private static readonly Dictionary<Guid, string> PlayerNames = new Dictionary<Guid, string>();
         private static readonly Dictionary<Guid, string> CrewNames = new Dictionary<Guid, string>();
         private static readonly Dictionary<IslandMarketWarehouseArea, HashSet<Collider>> Areas =
@@ -40,6 +43,7 @@ namespace SailwindCoop.Sync
         internal static void Clear()
         {
             Records.Clear();
+            PublicOrdinary.Clear();
             PlayerNames.Clear();
             CrewNames.Clear();
             Areas.Clear();
@@ -246,19 +250,31 @@ namespace SailwindCoop.Sync
                 if (record.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)record.ItemId);
         }
 
-        internal static void Forget(uint id) => Records.Remove(id);
+        internal static void Forget(uint id)
+        {
+            Records.Remove(id);
+            PublicOrdinary.Remove(id);
+        }
 
         internal static bool HasRecord(int id) => id > 0 && Records.ContainsKey((uint)id);
 
 
         internal static void Apply(ItemOwnershipMsg update, bool refresh = true)
         {
-            bool hadMission = Records.TryGetValue(update.ItemId, out var prev) && prev.MissionIndex >= 0;
-            if (update.Mode == 0 && update.MissionIndex < 0) Records.Remove(update.ItemId);
-            else Records[update.ItemId] = update;
+            if (update.ItemId == 0) return;
+            if (update.Mode == (byte)ItemAccessMode.Public && update.MissionIndex == -1)
+            {
+                Records.Remove(update.ItemId);
+                PublicOrdinary.Add(update.ItemId);
+            }
+            else
+            {
+                PublicOrdinary.Remove(update.ItemId);
+                Records[update.ItemId] = update;
+            }
             if (refresh)
             {
-                if (hadMission || update.MissionIndex >= 0) ItemSync.Instance?.RefreshMissionBinding((int)update.ItemId);
+                ItemSync.Instance?.RefreshMissionBinding((int)update.ItemId);
                 Refresh();
             }
         }
@@ -270,12 +286,15 @@ namespace SailwindCoop.Sync
             SessionGateway.IsDedicatedPlaying && id > 0 && Records.TryGetValue((uint)id, out var item) &&
             item.MissionIndex >= 0 && item.Mode == (byte)ItemAccessMode.Public;
 
-        internal static bool TryMissionSlot(int id, out int slot, out bool local)
+        internal static bool TryMissionSlot(int id, out int slot, out bool local) =>
+            TryMissionAttribution(id, out slot, out local) && slot >= 0;
+
+        internal static bool TryMissionAttribution(int id, out int slot, out bool local)
         {
             slot = -1;
             local = false;
-            if (!SessionGateway.IsDedicatedActive || !Records.TryGetValue((uint)id, out var record) || record.MissionIndex < 0)
-                return false;
+            if (!SessionGateway.IsDedicatedActive || id <= 0) return false;
+            if (!Records.TryGetValue((uint)id, out var record)) return PublicOrdinary.Contains((uint)id);
             slot = record.MissionIndex;
             var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
             local = roster != null && (record.Mode == 0 || record.Owner ==
@@ -317,7 +336,7 @@ namespace SailwindCoop.Sync
             if (save == null || !Records.TryGetValue((uint)save.instanceId, out var ownership)) return true;
             var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
             if (roster == null) return false;
-            if (!delivery && ownership.MissionIndex >= 0) return false;
+            if (!delivery && ownership.MissionIndex != -1) return false;
             if (!delivery && roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open) return true;
             return ownership.Mode == 0 || ownership.Owner ==
                 (ownership.Mode == (byte)ItemAccessMode.Crew ? roster.CrewId : roster.LocalPlayerId);
@@ -354,7 +373,7 @@ namespace SailwindCoop.Sync
         {
             if (!Records.TryGetValue((uint)id, out var item)) return true;
             var roster = CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster;
-            if (item.MissionIndex >= 0 || roster == null) return false;
+            if (item.MissionIndex != -1 || roster == null) return false;
             if (roster.OwnershipPolicy == (byte)ItemOwnershipPolicy.Open || item.Mode == 0) return true;
             var players = roster.OnlinePlayers;
             if (players == null) return false;
@@ -371,7 +390,7 @@ namespace SailwindCoop.Sync
             var held = ItemSync.Instance?.LocalHeldItem;
             if (held == null || IsFood(held)) return 0;
             var save = held.GetComponent<SaveablePrefab>();
-            if (save == null || !Records.TryGetValue((uint)save.instanceId, out var item) || item.MissionIndex >= 0) return 0;
+            if (save == null || !Records.TryGetValue((uint)save.instanceId, out var item) || item.MissionIndex != -1) return 0;
             if (item.Mode == (byte)ItemAccessMode.Personal && item.Owner == roster.LocalPlayerId ||
                 item.Mode == (byte)ItemAccessMode.Crew && item.Owner == roster.CrewId && roster.LeaderPlayerId == roster.LocalPlayerId)
             {

@@ -41,17 +41,32 @@ namespace SailwindCoop.Sync
 
         private bool IsBoundFreightSlot(int slot) => slot >= 0 && slot < Slots && _freightIds[slot] != Guid.Empty;
 
+        private readonly MissionCargoProjection _cargoProjection = new MissionCargoProjection();
+
+        internal int ResolveDedicatedMissionSlot(int instanceId, int advertisedSlot)
+        {
+            // In-place reconnect and a roster change can temporarily leave the
+            // native journal loaded for another crew. References are projected
+            // again from the known item and current journal when both arrive.
+            if (_journalCrew == Guid.Empty ||
+                Runtime.CoopBehaviour.Instance?.Dedicated?.LatestCrewRoster?.CrewId != _journalCrew) return -1;
+            bool known = ItemOwnership.TryMissionAttribution(instanceId, out int slot, out bool local);
+            return _cargoProjection.ResolveSlot(instanceId, advertisedSlot, known, slot, local,
+                IsDedicatedSameCrewAsLeader(), _freightIds);
+        }
+
         private bool TryClassifyFreightGood(Good good, out bool bound)
         {
             bound = false;
             if (good == null) return true;
-            if (_nativeGoods.TryGetValue(good.gameObject, out var native) && native.Crew == _journalCrew)
+            int nativeSlot = good.GetMissionIndex();
+            if (!IsBoundFreightSlot(nativeSlot)) return true;
+            if (_nativeGoods.TryGetValue(good.gameObject, out var native) && native.Crew == _journalCrew &&
+                native.Id == _freightIds[nativeSlot])
             {
                 bound = true;
                 return true;
             }
-            int nativeSlot = good.GetMissionIndex();
-            if (!IsBoundFreightSlot(nativeSlot)) return true;
 
             // Crew journal slots are not global item identities. A known
             // foreign crate is ordinary for this journal even if its slot
@@ -63,7 +78,7 @@ namespace SailwindCoop.Sync
             if (_crossCrewCargo.ContainsKey(itemId)) return true;
             if (!ItemOwnership.TryMissionSlot(itemId, out int slot, out bool local)) return false;
             if (!local) return true;
-            if (slot != nativeSlot) return false;
+            if (slot != nativeSlot || !_cargoProjection.Permits(slot, itemId, _freightIds[slot])) return false;
             bound = true;
             return true;
         }
@@ -89,6 +104,7 @@ namespace SailwindCoop.Sync
             _accepts = new ConditionalWeakTable<Mission, NativeFreight>();
             _nativeGoods = new ConditionalWeakTable<GameObject, NativeFreight>();
             _freightIds = new Guid[Slots];
+            _cargoProjection.Clear();
             _freightProjectionCrew = Guid.Empty;
             Array.Clear(_cancelPending, 0, Slots);
         }
@@ -172,6 +188,7 @@ namespace SailwindCoop.Sync
                 }
                 catch (Exception ex) { Plugin.Logger.LogWarning("[MissionSync] Abandon projection: " + ex.Message); }
             }
+            _cargoProjection.Update(_freightIds, next, msg.FreightCargoItemIds);
             _freightIds = next;
         }
     }

@@ -1046,6 +1046,7 @@ namespace SailwindCoop.WorldServer
                 int count = Math.Min(5, safe.Length);
                 var cleaned = new MissionEntry[count];
                 for (int i = 0; i < count; i++) cleaned[i] = safe[i];
+                uint[] retired = CollectClosedLegacyFreight(crew, cleaned);
 
                 ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
                 byte[] facts = EncodeFacts(bw =>
@@ -1055,6 +1056,13 @@ namespace SailwindCoop.WorldServer
                     bw.Write(count);
                     for (int i = 0; i < count; i++)
                         WorldDatabase.WriteSavedMission(bw, cleaned[i]);
+                    // Older facts end after the journal. Make the closure atomic
+                    // with the observed set instead of inferring it again on replay.
+                    if (retired.Length > 0)
+                    {
+                        bw.Write(retired.Length);
+                        foreach (uint itemId in retired) bw.Write(itemId);
+                    }
                 });
                 _wal.AppendAndApply(new WalRecord
                 {
@@ -1068,6 +1076,9 @@ namespace SailwindCoop.WorldServer
                 {
                     crew.SavedMissions.Clear();
                     for (int i = 0; i < count; i++) crew.SavedMissions.Add(cleaned[i]);
+                    LegacyMissionCargoFence.Record(_db, retired);
+                    if (!_replayingWal)
+                        foreach (uint id in retired) ReassignedCargo.Add(_db.Items[id]);
                     AdvanceOp(op);
                 });
             }
@@ -1340,6 +1351,21 @@ namespace SailwindCoop.WorldServer
             var missions = new List<MissionEntry>(count);
             for (int i = 0; i < count; i++)
                 missions.Add(WorldDatabase.ReadSavedMission(br));
+            if (br.BaseStream.Position != br.BaseStream.Length)
+            {
+                int n = ReadCheckedWalCount(br, br.BaseStream, LegacyMissionCargoFence.MaxItems, sizeof(uint), "closed legacy freight count");
+                if (n == 0 || br.BaseStream.Length - br.BaseStream.Position != n * (long)sizeof(uint))
+                    throw new InvalidDataException("Invalid closed legacy freight batch.");
+                var retired = new uint[n];
+                for (int i = 0; i < n; i++)
+                {
+                    uint id = br.ReadUInt32();
+                    if (id == 0 || i > 0 && id <= retired[i - 1])
+                        throw new InvalidDataException("Invalid closed legacy freight identity.");
+                    retired[i] = id;
+                }
+                LegacyMissionCargoFence.Record(_db, retired);
+            }
             if (_db.Crews.TryGetValue(crewId, out CrewRecord crew))
             {
                 crew.SavedMissions.Clear();

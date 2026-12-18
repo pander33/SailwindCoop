@@ -63,6 +63,24 @@ namespace SailwindCoop.WorldServer
 
         internal Guid FreightId(Guid crew, int slot) => ReadFreight(_db, crew, slot)?.Id ?? Guid.Empty;
 
+        internal Guid ProjectFreight(Guid crew, MissionEntry entry, out uint[] liveItems)
+        {
+            liveItems = Array.Empty<uint>();
+            var freight = ReadFreight(_db, crew, entry.MissionIndex);
+            if (freight == null) return Guid.Empty;
+            if (freight.Matches(entry))
+            {
+                liveItems = freight.Items.Where(id =>
+                    _db.Items.TryGetValue(id, out var item) && item != null &&
+                    item.Placement != ItemPlacementKind.Tombstone &&
+                    item.PrefabIndex == entry.GoodPrefabIndex && item.MissionIndex == entry.MissionIndex &&
+                    (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == crew ||
+                     item.AccessMode == ItemAccessMode.Personal &&
+                        _db.Players.TryGetValue(item.OwnerPlayerId, out var owner) && owner.CrewId == crew)).ToArray();
+            }
+            return freight.Id;
+        }
+
         internal bool IsBoundFreightItem(ItemRecord item)
         {
             if (item.MissionIndex < 0) return false;
@@ -70,6 +88,22 @@ namespace SailwindCoop.WorldServer
             if (item.AccessMode == ItemAccessMode.Personal && _db.Players.TryGetValue(item.OwnerPlayerId, out var owner))
                 crew = owner.CrewId;
             return crew != Guid.Empty && ReadFreight(_db, crew, item.MissionIndex)?.Items.Contains(item.ItemId) == true;
+        }
+
+        private uint[] CollectClosedLegacyFreight(CrewRecord crew, MissionEntry[] remaining)
+        {
+            // An occupied slot replaced by another legacy snapshot is not in
+            // itself proof of cancellation; only close an explicitly removed slot.
+            var closed = crew.SavedMissions.Where(m => m.PostalKind == 0 && m.ModFlags == 0 &&
+                m.GoodCount > 0 && FreightId(crew.CrewId, m.MissionIndex) == Guid.Empty &&
+                !remaining.Any(next => next.MissionIndex == m.MissionIndex)).ToArray();
+            if (closed.Length == 0) return Array.Empty<uint>();
+            return _db.Items.Values.Where(item => item.Placement != ItemPlacementKind.Tombstone &&
+                    (item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId == crew.CrewId ||
+                     item.AccessMode == ItemAccessMode.Personal &&
+                        _db.Players.TryGetValue(item.OwnerPlayerId, out var owner) && owner.CrewId == crew.CrewId) &&
+                    closed.Any(m => m.MissionIndex == item.MissionIndex && m.GoodPrefabIndex == item.PrefabIndex))
+                .Select(item => item.ItemId).OrderBy(id => id).ToArray();
         }
 
         private void MoveFreight(CrewRecord oldCrew, CrewRecord target, MissionEntry original, byte newSlot, Guid playerId)

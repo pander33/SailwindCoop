@@ -30,6 +30,39 @@ namespace SailwindCoop.WorldServer
             return ids;
         }
 
+        private void StampFreightProjection(CrewMissionStateMsg message, WorldClientSession session, CrewRecord crew)
+        {
+            message.FreightCargoItemIds = null;
+            if (!session.UnderstandsExactMissionCargo)
+            {
+                message.FreightIds = FreightProjection(session, crew);
+                return;
+            }
+
+            var freightIds = new Guid[CrewMissionStateMsg.MaxMissions];
+            var itemIds = new uint[freightIds.Length][];
+            foreach (var mission in crew.SavedMissions)
+            {
+                byte slot = mission.MissionIndex;
+                if (slot < freightIds.Length)
+                    freightIds[slot] = Economy.ProjectFreight(crew.CrewId, mission, out itemIds[slot]);
+            }
+            message.FreightIds = freightIds;
+            message.FreightCargoItemIds = itemIds;
+        }
+
+        // Compatibility with a server/leader path that still registers goods one
+        // at a time: an exact-capable observer must get each new item identity.
+        private void RefreshExactFreightProjection(Guid crewId)
+        {
+            if (!Database.Crews.TryGetValue(crewId, out var crew)) return;
+            foreach (var member in crew.MemberPlayerIds)
+                if (_onlineSessionByPlayerId.TryGetValue(member, out uint sessionId) &&
+                    _sessionsById.TryGetValue(sessionId, out var session) &&
+                    session.Stage == PeerJoinStage.Playing && session.UnderstandsExactMissionCargo)
+                    SendCrewMissionsToSession(session);
+        }
+
         private void HandleFreightJournal(WorldClientSession session, PlayerRecord actor, CrewRecord crew,
             CrewMissionRequestMsg req, MissionEntry[] merged, long now)
         {

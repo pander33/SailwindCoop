@@ -1137,7 +1137,10 @@ namespace SailwindCoop.WorldServer
                 int origin = !journalUnchanged && req.RepAmount > 0 && req.RepRegion < 4
                     ? DeliveredOriginRegion(session, crew, merged, req.RepRegion) : -1;
                 if (!journalUnchanged)
+                {
                     Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
+                    FlushPendingCargoChanges();
+                }
 
                 if (!HasCanonicalCargoCredit && req.RepAmount != 0)
                 {
@@ -1175,6 +1178,7 @@ namespace SailwindCoop.WorldServer
             }
 
             Economy.SyncCrewMissions(session.PlayerId, crew.CrewId, merged, wallNowMs);
+            FlushPendingCargoChanges();
             if (refresh) SendCrewMissionsToSession(session);
             if (!crew.IsExplicitTeam) SendCrewRosterToSession(session);
             BroadcastCrewMissions(crew.CrewId, excludeSessionId: session.SessionId, false, 0, 0, 0, 0, false);
@@ -1207,7 +1211,7 @@ namespace SailwindCoop.WorldServer
                 Revision = (uint)(Database.DomainRevision & 0xFFFFFFFFUL),
                 Missions = crew.SavedMissions != null ? crew.SavedMissions.ToArray() : Array.Empty<MissionEntry>(),
             };
-            state.FreightIds = FreightProjection(session, crew);
+            StampFreightProjection(state, session, crew);
             if (projectReputation && session.SupportsPreparedMissionReputationFence && !HasCanonicalCargoCredit)
                 StampPreparedReputation(session, pr, state, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), retryReputation);
             _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, state);
@@ -1263,7 +1267,7 @@ namespace SailwindCoop.WorldServer
                     if (mSess.SupportsBoundMissionCargo && !hasRewardNotice) SendCrewMissionsToSession(mSess);
                     else
                     {
-                        msg.FreightIds = FreightProjection(mSess, crew);
+                        StampFreightProjection(msg, mSess, crew);
                         _transport.SendToPeer(mSess.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, msg);
                     }
                 }

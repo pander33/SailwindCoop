@@ -191,12 +191,12 @@ namespace SailwindCoop.WorldServer
             PublishItemUpdate(BuildOwnershipMessage(item));
         }
 
-        private static ItemOwnershipMsg BuildOwnershipMessage(ItemRecord item) => new ItemOwnershipMsg
+        private ItemOwnershipMsg BuildOwnershipMessage(ItemRecord item) => new ItemOwnershipMsg
         {
             ItemId = item.ItemId,
             Mode = (byte)item.AccessMode,
             Owner = item.AccessMode == ItemAccessMode.Crew ? item.OwnerCrewId : item.OwnerPlayerId,
-            MissionIndex = item.MissionIndex,
+            MissionIndex = LegacyMissionCargoFence.ProjectSlot(Database, item),
         };
 
         internal void PublishScopedPluginItemSpawn(ItemRecord item, VesselRecord vessel, SpawnObjectMsg spawn)
@@ -481,7 +481,20 @@ namespace SailwindCoop.WorldServer
                         existing.PrefabIndex == sp.PrefabIndex && sp.Amount == existing.Amount &&
                         IsItemInBubbleScope(existing, stateBubble);
             }
-            if (sp.IsSnapshot) return true;
+            if (sp.IsSnapshot)
+            {
+                // A crate crossing into a different bubble was not necessarily
+                // present in that client's bootstrap. Relay its persisted
+                // attribution before the physical snapshot, not the leader's guess.
+                if (existing != null && existing.MissionIndex >= 0 && IsItemInBubbleScope(existing, stateBubble))
+                {
+                    var ownership = BuildOwnershipMessage(existing);
+                    foreach (uint member in stateBubble.MemberNetIds)
+                        if (member != leaderSess.NetId && _sessionsByNetId.TryGetValue(member, out var peer))
+                            SendItemMessageToPeer(peer, ownership, null);
+                }
+                return true;
+            }
             if (!IsFinite(sp.Pos) || !IsFinite(sp.Rot))
                 return false;
             bool hasBoatIndex = sp.BoatIndex != 0 && sp.BoatIndex != ushort.MaxValue;
@@ -671,6 +684,7 @@ namespace SailwindCoop.WorldServer
                 if (complete) leaderSess.SpawningFreight[sp.MissionIndex] = default;
                 rec = Database.Items[iid];
                 PublishOwnership(rec);
+                RefreshExactFreightProjection(author.CrewId);
             }
             SaveItemDetails(rec, sp.Details);
             CommitCargoStorageAge(rec, previousCarrier, previousCarrierPos);

@@ -30,7 +30,8 @@ namespace SailwindCoop.WorldServer
         {
             if (db == null || actor == null || item == null) return false;
             if (item.Placement == ItemPlacementKind.Tombstone || item.PrefabIndex != prefab ||
-                !CanUse(actor, item) || !db.Crews.TryGetValue(actor.CrewId, out var crew))
+                !CanUse(actor, item) || !db.Crews.TryGetValue(actor.CrewId, out var crew) ||
+                item.MissionIndex >= 0 && LegacyMissionCargoFence.Contains(db, item.ItemId))
                 return false;
             // Imported worlds without a binding still rely on vanilla's journal checks.
             if (item.MissionIndex < 0) return item.AccessMode == ItemAccessMode.Public;

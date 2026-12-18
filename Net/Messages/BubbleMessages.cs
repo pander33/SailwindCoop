@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using LiteNetLib.Utils;
 using UnityEngine;
@@ -2639,6 +2640,12 @@ namespace SailwindCoop.Net
 
         public Guid[] FreightIds;
 
+        // Versioned, negotiated tail. Empty arrays are exact negatives for a
+        // bound slot; a null table means an older server gave no exact identity.
+        private const uint FreightCargoTag = 0x31494346u; // FCI1
+        private const int MaxFreightItems = 256;
+        public uint[][] FreightCargoItemIds;
+
         public MsgType Type => MsgType.CrewMissionState;
 
         public void Serialize(NetDataWriter w)
@@ -2661,6 +2668,24 @@ namespace SailwindCoop.Net
             {
                 if (FreightIds.Length != MaxMissions) throw new InvalidDataException("Invalid freight identities.");
                 foreach (var id in FreightIds) BubbleWire.PutGuid(w, id);
+            }
+            if (FreightCargoItemIds != null)
+            {
+                if (FreightIds == null || FreightCargoItemIds.Length != MaxMissions)
+                    throw new InvalidDataException("Exact freight cargo requires the journal's freight identities.");
+                w.Put(FreightCargoTag);
+                var seen = new HashSet<uint>();
+                for (int i = 0; i < MaxMissions; i++)
+                {
+                    uint[] ids = FreightCargoItemIds[i] ?? Array.Empty<uint>();
+                    ValidateFreightCargoCount(FreightIds[i], ids.Length);
+                    w.Put((ushort)ids.Length);
+                    foreach (uint id in ids)
+                    {
+                        if (id == 0 || !seen.Add(id)) throw new InvalidDataException("Invalid freight cargo identity.");
+                        w.Put(id);
+                    }
+                }
             }
             if (ReputationGeneration != 0)
             {
@@ -2690,13 +2715,39 @@ namespace SailwindCoop.Net
             ReputationGeneration = 0;
             AbsoluteReputation = null;
             FreightIds = null;
+            FreightCargoItemIds = null;
             if (r.AvailableBytes >= MaxMissions * 16)
             {
                 FreightIds = new Guid[MaxMissions];
                 for (int i = 0; i < MaxMissions; i++) FreightIds[i] = BubbleWire.ReadGuid(r);
             }
+            const int repBytes = sizeof(ulong) + NativeReputationRegions * sizeof(int);
+            // The tagged membership length is 4 + 5 * 2 + N * 4, so it
+            // cannot be mistaken for the old 24-byte reputation-only tail.
+            if (r.AvailableBytes > 0 && r.AvailableBytes != repBytes)
+            {
+                if (FreightIds == null || r.AvailableBytes < sizeof(uint) + MaxMissions * sizeof(ushort) ||
+                    r.GetUInt() != FreightCargoTag)
+                    throw new InvalidDataException("Invalid freight cargo projection.");
+                FreightCargoItemIds = new uint[MaxMissions][];
+                var seen = new HashSet<uint>();
+                for (int i = 0; i < MaxMissions; i++)
+                {
+                    int n = r.GetUShort();
+                    ValidateFreightCargoCount(FreightIds[i], n);
+                    if (n * sizeof(uint) + (MaxMissions - i - 1) * sizeof(ushort) > r.AvailableBytes)
+                        throw new InvalidDataException("Truncated freight cargo projection.");
+                    uint[] ids = n == 0 ? Array.Empty<uint>() : new uint[n];
+                    for (int j = 0; j < n; j++)
+                    {
+                        ids[j] = r.GetUInt();
+                        if (ids[j] == 0 || !seen.Add(ids[j])) throw new InvalidDataException("Invalid freight cargo identity.");
+                    }
+                    FreightCargoItemIds[i] = ids;
+                }
+            }
             if (r.AvailableBytes == 0) return;
-            if (r.AvailableBytes != sizeof(ulong) + NativeReputationRegions * sizeof(int))
+            if (r.AvailableBytes != repBytes)
                 throw new InvalidDataException("Invalid prepared mission reputation profile size.");
             ReputationGeneration = r.GetULong();
             if (ReputationGeneration == 0) throw new InvalidDataException("Missing reputation generation.");
@@ -2707,6 +2758,12 @@ namespace SailwindCoop.Net
                 if (rep < 0 || rep > 999999) throw new InvalidDataException("Invalid native reputation value.");
                 AbsoluteReputation[i] = rep;
             }
+        }
+
+        private static void ValidateFreightCargoCount(Guid freight, int count)
+        {
+            if (count > MaxFreightItems || (freight == Guid.Empty && count != 0))
+                throw new InvalidDataException("Invalid freight cargo count.");
         }
     }
 }

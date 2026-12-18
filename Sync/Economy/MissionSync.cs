@@ -21,6 +21,7 @@ namespace SailwindCoop.Sync
 
         private readonly CoopNet _net;
         private Guid _journalCrew;
+        private uint _journalRevision;
         private MissionEntry[] _serverBase = Array.Empty<MissionEntry>();
         private MissionEntry[] _localBase = Array.Empty<MissionEntry>();
         private string _lastSig = null;     // host: last broadcast journal signature
@@ -47,16 +48,6 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<int, CrossCrewCargoEntry> _crossCrewCargo = new Dictionary<int, CrossCrewCargoEntry>();
         private readonly System.Runtime.CompilerServices.ConditionalWeakTable<Mission, CrossCrewCargoEntry> _crossCrewMissions =
             new System.Runtime.CompilerServices.ConditionalWeakTable<Mission, CrossCrewCargoEntry>();
-        private sealed class ExpectedForeignCargoSpawn
-        {
-            internal int PrefabIndex;
-            internal int Slot;
-            internal int Remaining;
-            internal float ExpiresAtRealtime;
-        }
-        private readonly List<ExpectedForeignCargoSpawn> _expectedForeignCargoSpawns = new List<ExpectedForeignCargoSpawn>();
-        private readonly HashSet<int> _foreignAcceptedCargoIds = new HashSet<int>();
-
         public string MissionText { get; private set; } = "—";
 
         public MissionSync(CoopNet net)
@@ -190,29 +181,9 @@ namespace SailwindCoop.Sync
             if (roster != null && msg.CrewId != Guid.Empty && roster.CrewId != Guid.Empty && msg.CrewId != roster.CrewId)
                 return;
 
-            if (SessionGateway.IsDedicatedPlaying && !IsDedicatedSameCrewAsLeader() && msg.Missions != null)
-            {
-                var prev = PlayerMissions.missions;
-                for (int i = 0; i < msg.Missions.Length; i++)
-                {
-                    MissionEntry me = msg.Missions[i];
-                    if (me.MissionIndex >= Slots || me.GoodPrefabIndex <= 0 || me.GoodCount <= 0)
-                        continue;
-                    Mission prevM = prev != null && me.MissionIndex < prev.Length ? prev[me.MissionIndex] : null;
-                    bool sameExisting = false;
-                    if (prevM != null)
-                    {
-                        try
-                        {
-                            SaveMissionData pd = prevM.PrepareSaveData();
-                            sameExisting = pd.goodPrefabIndex == me.GoodPrefabIndex && pd.destinationPort == me.DestinationPort;
-                        }
-                        catch { }
-                    }
-                    if (!sameExisting)
-                        RegisterExpectedForeignCargoSpawn(me.GoodPrefabIndex, me.MissionIndex, me.GoodCount);
-                }
-            }
+            // The Dedicated channel is ordered, but a reconnect may also
+            // apply buffered state. Never replace a newer crew generation.
+            if (_journalCrew == msg.CrewId && unchecked((int)(msg.Revision - _journalRevision)) < 0) return;
 
             bool absoluteRep = msg.ReputationGeneration != 0;
             bool appliedAbsoluteRep = absoluteRep && ded != null &&
@@ -223,9 +194,10 @@ namespace SailwindCoop.Sync
             ApplyFreightProjection(msg);
             ApplyJournal(msg.Missions ?? Array.Empty<MissionEntry>());
             bool includeMod = EconomyOverhaulCompat.Present && SessionGateway.HasRemoteModFeature(_net, ModFeatures.EconomyOverhaul);
-            ItemOwnership.RefreshMissionBindings();
             _journalCrew = msg.CrewId;
+            _journalRevision = msg.Revision;
             _serverBase = msg.Missions ?? Array.Empty<MissionEntry>();
+            ItemOwnership.RefreshMissionBindings();
             _lastSig = BuildSignature(includeMod, out _localBase);
             MissionText = (msg.Missions != null ? msg.Missions.Length : 0) + " missions (crew)";
 
@@ -993,6 +965,7 @@ namespace SailwindCoop.Sync
         {
             ClearFreight();
             _journalCrew = Guid.Empty;
+            _journalRevision = 0;
             _serverBase = _localBase = Array.Empty<MissionEntry>();
             _lastSig = null;
             _checkTimer = 0f;
@@ -1002,51 +975,7 @@ namespace SailwindCoop.Sync
             _forwardedSlot = -1;
             _forwardedReward = false;
             _crossCrewCargo.Clear();
-            _expectedForeignCargoSpawns.Clear();
-            _foreignAcceptedCargoIds.Clear();
             MissionText = "—";
-        }
-
-        private void RegisterExpectedForeignCargoSpawn(int prefabIndex, int slot, int count)
-        {
-            if (prefabIndex <= 0 || slot < 0 || slot >= Slots || count <= 0)
-                return;
-            float now = SafeRealtimeSinceStartup();
-            for (int i = _expectedForeignCargoSpawns.Count - 1; i >= 0; i--)
-            {
-                if (_expectedForeignCargoSpawns[i].ExpiresAtRealtime < now || _expectedForeignCargoSpawns[i].Remaining <= 0)
-                    _expectedForeignCargoSpawns.RemoveAt(i);
-            }
-            _expectedForeignCargoSpawns.Add(new ExpectedForeignCargoSpawn
-            {
-                PrefabIndex = prefabIndex,
-                Slot = slot,
-                Remaining = count,
-                ExpiresAtRealtime = now + 20f,
-            });
-        }
-
-        internal bool ShouldAdoptForeignLeaderCargo(int instanceId, int prefabIndex, int missionIndex, Good good)
-        {
-            if (instanceId > 0 && _foreignAcceptedCargoIds.Contains(instanceId))
-                return true;
-            if (good != null && good.GetMissionIndex() == missionIndex && good.GetAssignedMission() != null)
-                return true;
-
-            float now = SafeRealtimeSinceStartup();
-            for (int i = 0; i < _expectedForeignCargoSpawns.Count; i++)
-            {
-                ExpectedForeignCargoSpawn exp = _expectedForeignCargoSpawns[i];
-                if (exp.ExpiresAtRealtime >= now && exp.Remaining > 0 &&
-                    exp.PrefabIndex == prefabIndex && exp.Slot == missionIndex)
-                {
-                    exp.Remaining--;
-                    if (instanceId > 0)
-                        _foreignAcceptedCargoIds.Add(instanceId);
-                    return true;
-                }
-            }
-            return false;
         }
 
         private static float SafeRealtimeSinceStartup()

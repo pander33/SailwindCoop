@@ -722,6 +722,13 @@ namespace SailwindCoop.Sync
                 if (item.VesselId != Guid.Empty && itemVessel != null && item.Placement != ItemPlacementKind.PlayerBelt)
                     saveRot = SanitizeRotation(itemVessel.Rot) * saveRot;
 
+                // The transient Dedicated loader has no authenticated crew
+                // journal yet. Seed identity/placement now and project Good
+                // labels after the server sends the matching journal and owners.
+                int nativeMissionSlot = deferredSceneItems != null || item.MissionIndex < 0 ||
+                    item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != player.PlayerId ||
+                    item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId != player.CrewId
+                    ? -1 : item.MissionIndex;
                 var prefab = new SavePrefabData(
                     stageOwnBelt ? (Vector3)joinPlayer.position : item.LocalPos,
                     saveRot,
@@ -732,8 +739,7 @@ namespace SailwindCoop.Sync
                     item.Amount,
                     invSlot,
                     crateId,
-                    (item.AccessMode == ItemAccessMode.Personal && item.OwnerPlayerId != player.PlayerId ||
-                     item.AccessMode == ItemAccessMode.Crew && item.OwnerCrewId != player.CrewId) ? -1 : item.MissionIndex,
+                    nativeMissionSlot,
                     parentObj,
                     item.DaysInStorage,
                     unchecked((int)item.ItemId));

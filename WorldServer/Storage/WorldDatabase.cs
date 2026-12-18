@@ -807,6 +807,16 @@ namespace SailwindCoop.WorldServer
                 if (fullWorldExport || TryResolveItemRelevance(item, playerId, spawnPos))
                     localItems.Add(item);
             }
+            if (!fullWorldExport)
+                for (int i = 0; i < localItems.Count; i++)
+                {
+                    var item = localItems[i];
+                    int projectedSlot = LegacyMissionCargoFence.ProjectSlot(this, item);
+                    if (projectedSlot == item.MissionIndex) continue;
+                    item = item.Clone();
+                    item.MissionIndex = projectedSlot;
+                    localItems[i] = item;
+                }
             localItems.Sort((a, b) => a.ItemId.CompareTo(b.ItemId));
 
             var allHouses = new List<ushort>(OwnedHouses.Keys);

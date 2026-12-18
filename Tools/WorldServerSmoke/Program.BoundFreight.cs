@@ -71,6 +71,9 @@ internal static partial class Program
             SendModWireMsg(host, 94, new PlayerStateMsg { NetId = net, Frame = CoordFrame.World,
                 Pos = center, Rot = Quaternion.identity });
             host.Tick(host.ClockMs + 2000L);
+            // Exercise exact readers alongside the old incremental writer.
+            host.SessionsByIdInternal[94].UnderstandsExactMissionCargo = true;
+            SendModWireMsg(host, 94, new CrewMissionRequestMsg { Op = CrewMissionOp.RequestFullState });
             return p;
         }
         void Accept(Guid token) => SendModWireMsg(host, 94, new CrewMissionRequestMsg { SourceCrewId = crewId,
@@ -142,7 +145,9 @@ internal static partial class Program
             var current = crew.SavedMissions.Single();
             Assert(current.DueDay == 10 && host.Database.GameDay == 5, "crash replays offline days and calendar once");
             Assert(current.DeliveredGoods == 1 && host.Database.Items.ContainsKey(582) &&
-                tx.Sent.Select(x => x.Msg).OfType<CrewMissionStateMsg>().Last().FreightIds?[0] == first, "fresh auth projects recovered binding");
+                tx.Sent.Select(x => x.Msg).OfType<CrewMissionStateMsg>().Last().FreightIds?[0] == first &&
+                tx.Sent.Select(x => x.Msg).OfType<CrewMissionStateMsg>().Last().FreightCargoItemIds?[0].SequenceEqual(new[] { 582u }) == true,
+                "fresh auth projects the recovered generation and only its live item IDs");
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
             ulong before = host.Database.LastOperationId;
             Cancel(current, Guid.Empty);
@@ -157,7 +162,8 @@ internal static partial class Program
             var wire = new CrewMissionStateMsg();
             wire.Deserialize(new LiteNetLib.Utils.NetDataReader(writer.CopyData()));
             Assert(wire.ReputationGeneration > priorGeneration && wire.AbsoluteReputation[1] == rep - 100 &&
-                wire.FreightIds?[0] == Guid.Empty, "actor receives absolute penalty with the new journal generation");
+                wire.FreightIds?[0] == Guid.Empty && wire.FreightCargoItemIds?[0].Length == 0,
+                "actor receives the penalty and an empty journal/cargo generation");
             host.HandlePlayerCharacterStateExternal(author, new PlayerCharacterStateMsg {
                 Reputation = new[] { 0, rep, 0, 0 }, ReputationGeneration = priorGeneration },
                 host.ClockMs + 20000L, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 10000L);
