@@ -134,7 +134,9 @@ internal static partial class Program
         Test("Dedicated cold and in-place joins reconcile only unchanged own belt items", TestDedicatedColdBeltRepair);
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
-        Test("Vanilla save round trip preserves private mod data and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
+        Test("Vanilla save round trip preserves private mod data, freight attribution and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
+        Test("Portable owner copy reconstructs the supported vanilla build", () =>
+            WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));

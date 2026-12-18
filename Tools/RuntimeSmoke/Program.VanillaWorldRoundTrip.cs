@@ -78,7 +78,7 @@ internal static partial class Program
         }
     }
 
-    private static void VerifyVanillaWorldExportRoundTrip(string tempRoot)
+    private static void WithVanillaSaveTypes(Action<Assembly, Type> verify)
     {
         string pluginPath = ItemReliabilityTests.PluginPath();
         string repo = FindRepoRoot();
@@ -99,7 +99,15 @@ internal static partial class Program
         {
             Assembly plugin = Assembly.Load(File.ReadAllBytes(pluginPath));
             Type save = Assembly.Load("Assembly-CSharp").GetType("SaveContainer", true);
-            VerifyPortableOwnerCopy(plugin, save, tempRoot);
+            verify(plugin, save);
+        }
+        finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
+    }
+
+    private static void VerifyVanillaWorldExportRoundTrip(string tempRoot)
+    {
+        WithVanillaSaveTypes((plugin, save) =>
+        {
             FieldInfo modField = save.GetField("modData"), fxField = save.GetField("currencyRates");
             object MakeSave(Dictionary<string, string> data, float[] rates)
             {
@@ -429,7 +437,6 @@ internal static partial class Program
                    Math.Abs((float)vesselType.GetField("AnchorLength").GetValue(restoredVessel) - 0.6f) < 0.0001f &&
                    ((System.Collections.IList)vesselType.GetField("Moorings").GetValue(restoredVessel)).Count == 1,
                 "Lowered anchor and moored rope must survive native export record re-import");
-        }
-        finally { AppDomain.CurrentDomain.AssemblyResolve -= resolver; }
+        });
     }
 }
