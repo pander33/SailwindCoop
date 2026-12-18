@@ -117,6 +117,7 @@ namespace SailwindCoop.WorldServer
                 {
                     _liveMissionCargoItemIds.Remove(row.ItemId);
                     if (row.TombstoneReason != "MissionAbandon") continue;
+                    RetireMissionRelease(row.ItemId, "Mission abandoned.");
                     PublishItemUpdate(new DespawnObjectMsg { Kind = (byte)NetObjKind.Item, InstanceId = (int)row.ItemId });
                 }
                 foreach (var route in _deliveries.Where(x => x.Value.Crew == crew.CrewId &&

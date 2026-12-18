@@ -341,6 +341,22 @@ internal static partial class Program
                    (int)missionType.GetField("goodCount").GetValue(((Array)missionField.GetValue(exported)).GetValue(2)) == 6,
                 "Roundtrip did not retain the belt slot, sold/storage fields and active mission");
 
+            // The identical mission may have reused this belt crate's old slot. Native
+            // saves have no freight generation: detach its label, not its identity or pose.
+            var fence = plugin.GetType("SailwindCoop.WorldServer.LegacyMissionCargoFence", true);
+            fence.GetMethod("Record", BindingFlags.Static | BindingFlags.NonPublic)
+                .Invoke(null, new object[] { loaded, new uint[] { 721 } });
+            string detachedPath = Path.Combine(tempRoot, "retired-freight.save");
+            pack.GetMethod("ExportDatabaseToSave").Invoke(null, new[] { loaded, detachedPath, File.ReadAllBytes(template), (object)player, false, live });
+            var detachedSave = ReadSave(detachedPath);
+            var detached = ((System.Collections.IList)prefabs.GetValue(detachedSave)).Cast<object>()
+                .Single(x => (int)prefab.GetField("instanceId").GetValue(x) == 721);
+            Assert((int)prefab.GetField("itemMissionIndex").GetValue(detached) == -1 &&
+                   (int)prefab.GetField("inventorySlot").GetValue(detached) == 1 &&
+                   prefab.GetField("position").GetValue(detached).Equals(prefab.GetField("position").GetValue(saved)) &&
+                   (int)missionType.GetField("goodCount").GetValue(((Array)missionField.GetValue(detachedSave)).GetValue(2)) == 6,
+                "A full owner export must preserve the crate, belt position and new journal without rebinding retired freight");
+
             Type marketType = plugin.GetType("SailwindCoop.Net.EconomyStateMsg", true);
             Type portType = plugin.GetType("SailwindCoop.Net.MarketPort", true);
             object snapshot = Activator.CreateInstance(marketType);

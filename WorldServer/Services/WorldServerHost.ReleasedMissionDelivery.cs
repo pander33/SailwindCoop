@@ -13,7 +13,7 @@ namespace SailwindCoop.WorldServer
         {
             public DeliveryRoute Route;
             public Guid Player;
-            public uint Leader, Request, Revision;
+            public uint Leader, Request, Revision, EarlyLeaderRequest;
             public bool AwaitingTransition, Witnessed;
         }
 
@@ -42,7 +42,16 @@ namespace SailwindCoop.WorldServer
                     _nextReleaseSweep = now + 5000L;
                     var expired = new List<uint>();
                     foreach (var pair in _missionReleases) if (pair.Value.Route.Expires <= now) expired.Add(pair.Key);
-                    foreach (var key in expired) _missionReleases.Remove(key);
+                    foreach (var key in expired) RetireMissionRelease(key);
+                }
+                if (_missionReleases.TryGetValue(item.ItemId, out var previous))
+                {
+                    if (previous.Request == drop.RequestId && previous.Player == actor.PlayerId &&
+                        previous.Route.Session == source.SessionId && previous.Route.Subscription == source.SubscriptionId &&
+                        previous.Leader == leader.NetId && previous.Route.LeaderSubscription == leader.SubscriptionId &&
+                        previous.Route.Bubble == bubble.BubbleId && previous.Route.Epoch == bubble.BubbleEpoch &&
+                        previous.Route.Lifecycle == item.LifecycleRevision) return; // retransmitted Drop, not a new proof
+                    RetireMissionRelease(item.ItemId);
                 }
                 if (_missionReleases.Count >= 4096) return;
                 _missionReleases[item.ItemId] = new MissionRelease
@@ -61,6 +70,18 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // A PortDude UI may be waiting before the hand -> loose ACK exists.
+        // Its request belongs to this Drop, not to the dictionary's next value.
+        private void RetireMissionRelease(uint id, string reason = "Cargo changed before delivery. The earlier drop was not handed in.")
+        {
+            if (!_missionReleases.TryGetValue(id, out var release)) return;
+            _missionReleases.Remove(id);
+            if (!release.AwaitingTransition) return; // a later pose wait owns its own receipt
+            release.AwaitingTransition = false;
+            if (TryResolveMissionDeliveryRoute(release.Route, out var source, out var observer, out _, out _, out _))
+                SendObservedMissionResult(source, 0, observer, release.EarlyLeaderRequest, false, reason);
+        }
+
         private static bool LooseMissionCargo(ItemRecord item) =>
             (item.Placement == ItemPlacementKind.WorldShore || item.Placement == ItemPlacementKind.VesselDeck) &&
             item.HolderPlayerId == Guid.Empty && item.ParentItemId == 0 && !item.Nailed && string.IsNullOrEmpty(item.SceneKey);
@@ -73,7 +94,7 @@ namespace SailwindCoop.WorldServer
             if (release.Revision != 0)
             {
                 if (release.Revision != item.ItemRevision || !LooseMissionCargo(item) || state.Attached ||
-                    route.Expires <= CurrentLogicMs()) _missionReleases.Remove(item.ItemId);
+                    route.Expires <= CurrentLogicMs()) RetireMissionRelease(item.ItemId);
                 return;
             }
             // Pickup may be on its way when the request arrives. Only a
@@ -89,7 +110,7 @@ namespace SailwindCoop.WorldServer
                 current != leader || area != bubble || current.NetId != release.Leader ||
                 source.NetId != state.Requester || source.PlayerId != previousHand || source.PlayerId != release.Player)
             {
-                _missionReleases.Remove(item.ItemId);
+                RetireMissionRelease(item.ItemId);
                 return;
             }
             release.Revision = state.Revision;
@@ -136,24 +157,36 @@ namespace SailwindCoop.WorldServer
                 !Economy.CanDeliverCargo(actor, item, witness.PrefabIndex, witness.PortIndex)) return true;
 
             if (release.Witnessed) return true;
+            if (release.AwaitingTransition)
+            {
+                if (leaderRequest != 0 && leaderRequest != release.EarlyLeaderRequest)
+                    SendMissionDeliveryResult(leader, leaderRequest, false, "An earlier delivery request is already being checked.");
+                return true; // only the first observation owns the scheduled retry
+            }
             if (release.Revision == 0)
             {
                 // A reliable PortDude observation may even beat the first
                 // accepted hand->loose transition. Retain one bounded retry for
                 // this exact Drop. Do not mutate/consume an item inside ItemState dispatch.
-                if (Scheduler == null || release.AwaitingTransition) return true;
+                const string unconfirmed = "Release not confirmed. Move the cargo out and try again.";
+                if (Scheduler == null)
+                {
+                    SendObservedMissionResult(source, 0, leader, leaderRequest, false, unconfirmed);
+                    return true;
+                }
+                release.EarlyLeaderRequest = leaderRequest;
                 release.AwaitingTransition = true;
                 Scheduler.RunAfter(650L, () =>
                 {
-                    if (!_missionReleases.TryGetValue(id, out var live) || live != release) return;
+                    if (!release.AwaitingTransition) return; // already retired, including a superseding Drop
                     release.AwaitingTransition = false;
-                    if (release.Witnessed ||
-                        !TryResolveMissionDeliveryRoute(route, out var original, out var simulator, out _, out _, out var currentArea)) return;
-                    if (release.Revision != 0 && route.Expires > CurrentLogicMs())
+                    if (!TryResolveMissionDeliveryRoute(route, out var original, out var simulator, out _, out _, out var currentArea)) return;
+                    if (_missionReleases.TryGetValue(id, out var live) && live == release &&
+                        release.Revision != 0 && route.Expires > CurrentLogicMs())
                         OnReleasedCargoWitness(simulator, currentArea, witness, explicitWitness);
-                    else
-                        SendObservedMissionResult(original, 0, simulator, leaderRequest, false,
-                            "Release not confirmed. Move the cargo out and try again.");
+                    // Even an accepted pose need not match this witness's revision, life or journal.
+                    if (!release.Witnessed)
+                        SendObservedMissionResult(original, 0, simulator, leaderRequest, false, unconfirmed);
                 });
                 return true;
             }

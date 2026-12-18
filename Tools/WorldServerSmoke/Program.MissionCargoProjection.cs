@@ -137,5 +137,12 @@ internal static partial class Program
         Assert(join.Items.Single(i => i.ItemId == oldId).MissionIndex == LegacyMissionCargoFence.DetachedProjection &&
             join.Items.Single(i => i.ItemId == fresh).MissionIndex == mission.MissionIndex,
             "join projects detached and current cargo without changing worn or positioned objects");
+        var export = JoinBootstrapCodec.Decode(db.BuildJoinBootstrapRaw(actor, db.ServerTick, fullWorldExport: true));
+        var exportedOld = export.Items.Single(i => i.ItemId == oldId);
+        Assert(exportedOld.MissionIndex == LegacyMissionCargoFence.DetachedProjection &&
+            exportedOld.LocalPos == position && exportedOld.Placement == ItemPlacementKind.WorldShore &&
+            exportedOld.OwnerPlayerId == actor && export.Items.Single(i => i.ItemId == fresh).MissionIndex == mission.MissionIndex &&
+            db.Items[oldId].MissionIndex == mission.MissionIndex && db.Items[oldId].LocalPos == position,
+            "full vanilla export detaches only the closed identity without moving or editing the underlying cargo");
     }
 }

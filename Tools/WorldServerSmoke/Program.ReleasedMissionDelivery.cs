@@ -358,6 +358,67 @@ internal static partial class Program
             actor.Currencies[0] == cash && leaderPlayer.Currencies[0] == leaderCash,
             "the retired deferred check cannot send duplicates or pay for abandoned freight");
 
+        // PortDude can arrive before the first physical transition. If the member
+        // drops again, retire the first observer's UI, not the new item/mission.
+        Bind(odd, 26014);
+        Pose(true, 69, cargoId: 26014);
+        void DropEarly(uint request, int cargoId) => SendModWireMsg(host, holder, new ItemRequestMsg
+        {
+            Action = ItemAction.Drop, RequestId = request, InstanceId = cargoId, PrefabIndex = prefab,
+            Frame = CoordFrame.World, Pos = center, Rot = Quaternion.identity, Sold = true,
+        });
+        DropEarly(70, 26014);
+        ownJournal.InstanceId = 26014;
+        uint earlyUi = ++ownJournal.RequestId;
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, ownJournal);
+        DropEarly(70, 26014); // same authenticated request is not a replacement
+        SendModWireMsg(host, active, ownJournal);
+        Assert(!tx.Sent.Any(p => p.Msg is MissionDeliverResultMsg), "duplicates keep the original early witness");
+        Pose(false, 70, cargoId: 26014);
+        Pose(true, 71, cargoId: 26014);
+        DropEarly(72, 26014);
+        before = host.Database.LastOperationId;
+        cash = actor.Currencies[0];
+        leaderCash = leaderPlayer.Currencies[0];
+        host.Tick(sim += 800L);
+        Assert(tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m &&
+            !m.Delivered && m.RequestId == earlyUi) == 1 &&
+            tx.Sent.Count(p => p.SessionId == holder && p.Msg is MissionDeliverResultMsg m && !m.Delivered && m.RequestId == 0) == 1 &&
+            actor.Currencies[0] == cash && leaderPlayer.Currencies[0] == leaderCash &&
+            crew.SavedMissions.Single().Equals(odd) && host.Database.LastOperationId == before,
+            "superseded early witness closes both original requests without paying or consuming the new drop");
+        Pose(false, 72, cargoId: 26014);
+        ownJournal.RequestId++;
+        SendModWireMsg(host, active, ownJournal);
+        host.Tick(sim += 800L);
+        Assert(crew.SavedMissions.Count == 0 && host.Database.Items[26014].TombstoneReason == "MissionDeliver" &&
+            actor.Currencies[0] == cash + 41 && leaderPlayer.Currencies[0] == leaderCash + 40 &&
+            tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m && m.RequestId == earlyUi) == 1 &&
+            tx.Sent.Count(p => p.SessionId == active && p.Msg is MissionDeliverResultMsg m &&
+            m.Delivered && m.RequestId == ownJournal.RequestId) == 1,
+            "only new physical evidence can settle the replacement, with no second old UI result");
+
+        // Abandon between the physical ACK and the scheduled PortDude retry.
+        var cancelledEarly = Bind(odd, 26015);
+        Pose(true, 73, cargoId: 26015);
+        DropEarly(74, 26015);
+        ownJournal.InstanceId = 26015;
+        uint abandonedUi = ++ownJournal.RequestId;
+        tx.Sent.Clear();
+        SendModWireMsg(host, active, ownJournal);
+        Pose(false, 74, cargoId: 26015);
+        SendModWireMsg(host, holder, new CrewMissionRequestMsg { SourceCrewId = crew.CrewId, Slot = odd.MissionIndex,
+            Op = CrewMissionOp.AbandonSlot, FreightId = cancelledEarly, BaseMissions = new[] { odd } });
+        Assert(AbandonResults(holder, 0) == 1 && AbandonResults(active, abandonedUi) == 1,
+            "cancel after the hand ACK closes the early observer immediately");
+        before = host.Database.LastOperationId;
+        cash = actor.Currencies[0];
+        host.Tick(sim += 800L);
+        Assert(tx.Sent.Count(p => p.Msg is MissionDeliverResultMsg) == 2 && before == host.Database.LastOperationId &&
+            actor.Currencies[0] == cash && host.Database.Items[26015].TombstoneReason == "MissionAbandon",
+            "the old early timer cannot complete or pay an abandoned mission");
+
         Bind(odd, 26011);
         Release(54, offset: 22, cargoId: 26011);
         ownJournal.InstanceId = 26011;
