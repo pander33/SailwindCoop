@@ -48,11 +48,15 @@ namespace SailwindCoop.Sync
         private static void ClassicMissionRepBegin(out ClassicMissionRepScope __state)
         {
             __state = default;
-            var net = CoopBehaviour.Instance?.Net;
-            if (!ClassicPersonalRepReady || SessionGateway.IsDedicatedActive ||
-                !SessionGateway.IsP2PHost(net) || net.ReadyClientIds(ModFeatures.ClassicEconomyBatch).Length == 0) return;
-            __state = new ClassicMissionRepScope { Armed = true, Previous = _classicMissionAwards };
-            _classicMissionAwards = new List<ClassicReputationDelta>(2);
+            try
+            {
+                var net = CoopBehaviour.Instance?.Net;
+                if (!ClassicPersonalRepReady || SessionGateway.IsDedicatedActive ||
+                    !SessionGateway.IsP2PHost(net) || net.ReadyClientIds(ModFeatures.ClassicEconomyBatch).Length == 0) return;
+                __state = new ClassicMissionRepScope { Armed = true, Previous = _classicMissionAwards };
+                _classicMissionAwards = new List<ClassicReputationDelta>(2);
+            }
+            catch (Exception e) { Fault("classic mission rep begin", e); }
         }
 
         private static Exception ClassicMissionRepEnd(Exception __exception, ClassicMissionRepScope __state)
@@ -60,8 +64,12 @@ namespace SailwindCoop.Sync
             if (!__state.Armed) return __exception;
             var awards = _classicMissionAwards;
             _classicMissionAwards = __state.Previous;
-            ClassicEconomyReputation.CompleteAwardScope(__state.Previous, awards, __exception == null,
-                changes => MarketSync.Instance?.AwardClassicReputation(changes));
+            try
+            {
+                ClassicEconomyReputation.CompleteAwardScope(__state.Previous, awards, __exception == null,
+                    changes => MarketSync.Instance?.AwardClassicReputation(changes));
+            }
+            catch (Exception e) { Fault("classic mission rep end", e); }
             return __exception;
         }
 
@@ -69,13 +77,21 @@ namespace SailwindCoop.Sync
         // EO delegates every ordinary region to the game's hook; only Chronos is separate.
         private static void ClassicMissionRegionAward(int __0, PortRegion __1, bool __runOriginal)
         {
-            if (__runOriginal) ClassicEconomyReputation.RecordAward(_classicMissionAwards, ClassicFeeAccounts, (int)__1, __0);
+            try
+            {
+                if (__runOriginal) ClassicEconomyReputation.RecordAward(_classicMissionAwards, ClassicFeeAccounts, (int)__1, __0);
+            }
+            catch (Exception e) { Fault("classic mission region award", e); }
         }
 
         private static void ClassicMissionChronosAward(int __0, int __1, bool __runOriginal)
         {
-            if (__runOriginal && __1 == _classicChronosAccount)
-                ClassicEconomyReputation.RecordAward(_classicMissionAwards, ClassicFeeAccounts, __1, __0);
+            try
+            {
+                if (__runOriginal && __1 == _classicChronosAccount)
+                    ClassicEconomyReputation.RecordAward(_classicMissionAwards, ClassicFeeAccounts, __1, __0);
+            }
+            catch (Exception e) { Fault("classic mission chronos award", e); }
         }
     }
 }

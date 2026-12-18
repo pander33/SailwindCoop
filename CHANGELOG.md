@@ -4,7 +4,7 @@ All notable user-facing changes are documented in this file.
 
 ## [Unreleased]
 
-Update all clients and dedicated servers to wire protocol **142**. Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+Update all clients and dedicated servers to wire protocol **143** (Classic P2P remains **142**). Supports Sailwind 0.41.1 and 1.0.x (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
 
 - In multiplayer, the Debug panel requires the host or a dedicated server operator identity, plus local opt-in. The panel responds to operator grants and revocations during play.
 - Dedicated admins can run every F8 admin debug operation from any bubble position, whether or not they are the bubble leader: item spawns, time advance, storm placement and port/vessel teleport go through validated server admin commands and replicate to the bubble.

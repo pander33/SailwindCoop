@@ -229,11 +229,13 @@ namespace SailwindCoop.Server
                                     return FinishShutdown(host, opt, logger, statusFilePath, actualPort, serverUptime, serverModVersion);
                                 }
 
-                                using var backups = new WorldBackupService(host, logger.Info, logger.Error);
                                 try
                                 {
-                                    RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
-                                        StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
+                                    using (var backups = new WorldBackupService(host, logger.Info, logger.Error))
+                                    {
+                                        RunInteractiveLoop(host, cfg.TicksPerSecond, logger, backups, () =>
+                                            StatusSnapshotWriter.WriteSafe(statusFilePath, host, host.IsDraining ? "draining" : "running", actualPort, serverUptime.ElapsedMilliseconds / 1000L, serverModVersion));
+                                    }
                                 }
                                 catch (WalRecoveryRequiredException) { } // FinishShutdown reports the fault.
                                 return FinishShutdown(host, opt, logger, statusFilePath, actualPort, serverUptime, serverModVersion);

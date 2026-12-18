@@ -229,7 +229,7 @@ namespace SailwindCoop.WorldServer
                 if (buyerWallet[shelf.CurrencyIndex] < shelf.Price)
                     return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
 
-                uint newItemId = PeekNextItemId();
+                uint previewItemId = PeekNextItemId();
                 if (PluginHooks != null)
                 {
                     ModHookVerdict verdict = PluginHooks.EvaluateBeforeEconomyOp(new EconomyOpHookContext
@@ -240,11 +240,28 @@ namespace SailwindCoop.WorldServer
                         PortId = portId,
                         TotalCostOrDelta = -shelf.Price,
                         CurrencyIndex = shelf.CurrencyIndex,
-                        TargetItemId = newItemId,
+                        TargetItemId = previewItemId,
                     });
                     if (verdict.IsDenied)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+
+                    if (TryGetCachedReceipt(buyerPlayerId, requestGuid, nowUtcMs, out OperationReceiptMsg reentrantCached))
+                    {
+                        if (reentrantCached.Status != (byte)OperationReceiptStatus.Rejected && reentrantCached.ResultPayload.Length >= 4)
+                            allocatedItemId = BitConverter.ToUInt32(reentrantCached.ResultPayload, 0);
+                        return reentrantCached;
+                    }
+                    if (!_db.Players.TryGetValue(buyerPlayerId, out buyer) ||
+                        !_db.Markets.TryGetValue(portId, out port))
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Shop state changed.");
+                    shelf = FindShelf(port, merchantKey, slotKey);
+                    if (shelf == null || shelf.Sold || shelf.CurrencyIndex < 0 || shelf.CurrencyIndex >= 4)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Shelf already sold.");
+                    buyerWallet = ResolveActiveWallet(buyer, out _);
+                    if (buyerWallet[shelf.CurrencyIndex] < shelf.Price)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient funds.");
                 }
+                uint newItemId = PeekNextItemId();
                 allocatedItemId = newItemId;
 
                 byte[] facts = EncodeFacts(bw =>
@@ -561,10 +578,26 @@ namespace SailwindCoop.WorldServer
             lock (_txLock)
             {
                 if (TryGetCachedReceipt(playerId, requestGuid, nowUtcMs, out OperationReceiptMsg cached))
+                {
+                    if (cached.Status != (byte)OperationReceiptStatus.Rejected &&
+                        cached.ResultPayload != null && cached.ResultPayload.Length >= 4)
+                    {
+                        int n = BitConverter.ToInt32(cached.ResultPayload, 0);
+                        if (n >= 0 && n <= 512 && cached.ResultPayload.Length >= 4 + n * 4)
+                        {
+                            var restored = new uint[n];
+                            for (int i = 0; i < n; i++)
+                                restored[i] = BitConverter.ToUInt32(cached.ResultPayload, 4 + i * 4);
+                            createdIds = restored;
+                        }
+                    }
                     return cached;
+                }
 
                 uint[] consumed = consumedIds ?? Array.Empty<uint>();
                 int[] prefabs = createdPrefabs ?? Array.Empty<int>();
+                if (consumed.Length > 512 || prefabs.Length > 512)
+                    return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Compound item operation exceeds limit.");
                 var seen = new HashSet<uint>();
                 for (int i = 0; i < consumed.Length; i++)
                 {
@@ -588,10 +621,32 @@ namespace SailwindCoop.WorldServer
                     });
                     if (verdict.IsDenied)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+
+                    if (TryGetCachedReceipt(playerId, requestGuid, nowUtcMs, out OperationReceiptMsg reentrantCached))
+                    {
+                        if (reentrantCached.Status != (byte)OperationReceiptStatus.Rejected &&
+                            reentrantCached.ResultPayload != null && reentrantCached.ResultPayload.Length >= 4)
+                        {
+                            int n = BitConverter.ToInt32(reentrantCached.ResultPayload, 0);
+                            if (n >= 0 && n <= 512 && reentrantCached.ResultPayload.Length >= 4 + n * 4)
+                            {
+                                var restored = new uint[n];
+                                for (int i = 0; i < n; i++)
+                                    restored[i] = BitConverter.ToUInt32(reentrantCached.ResultPayload, 4 + i * 4);
+                                createdIds = restored;
+                            }
+                        }
+                        return reentrantCached;
+                    }
+                    for (int i = 0; i < consumed.Length; i++)
+                    {
+                        if (!_db.Items.TryGetValue(consumed[i], out ItemRecord item) ||
+                            item.Placement == ItemPlacementKind.Tombstone)
+                            return RejectedReceipt(requestGuid, OperationReceiptStatus.Conflict, "Input item unavailable.");
+                    }
                 }
 
-                uint[] newIds = new uint[prefabs.Length];
-                for (int i = 0; i < prefabs.Length; i++) newIds[i] = _db.AllocateItemId();
+                uint[] newIds = PeekNextItemIds(prefabs.Length);
                 createdIds = newIds;
 
                 byte[] facts = EncodeFacts(bw =>
@@ -723,6 +778,17 @@ namespace SailwindCoop.WorldServer
                     });
                     if (verdict.IsDenied)
                         return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, verdict.Reason);
+
+                    if (TryGetCachedReceipt(playerId, requestGuid, nowUtcMs, out OperationReceiptMsg reentrantCached))
+                        return reentrantCached;
+                    if (!_db.Players.TryGetValue(playerId, out p))
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Unknown player or currency.");
+                    wallet = TryResolveExplicitWalletTarget(p, targetMode);
+                    if (wallet == null)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Shared crew treasury is no longer active for this player.");
+                    nextBalance = (long)wallet[currencyIndex] + deltaAmount;
+                    if ((!allowDebt && nextBalance < 0) || nextBalance < int.MinValue || nextBalance > int.MaxValue)
+                        return RejectedReceipt(requestGuid, OperationReceiptStatus.Rejected, "Insufficient or overflowing balance for wallet delta.");
                 }
 
                 byte[] facts = EncodeFacts(bw =>
@@ -816,8 +882,12 @@ namespace SailwindCoop.WorldServer
 
         private void ApplyShopBuy(Guid buyerId, int portId, string merchantKey, int slotKey, int price, int currency, uint itemId, int prefab, Vector3 pos, ulong opId)
         {
-            if (_db.Players.TryGetValue(buyerId, out PlayerRecord buyer))
-                ResolveActiveWallet(buyer, out _)[currency] -= price;
+            if (currency >= 0 && currency < 4 && _db.Players.TryGetValue(buyerId, out PlayerRecord buyer))
+            {
+                int[] wallet = ResolveActiveWallet(buyer, out _);
+                if (wallet != null && currency < wallet.Length)
+                    wallet[currency] = Math.Max(0, wallet[currency] - price);
+            }
             if (_db.Markets.TryGetValue(portId, out PortMarketRecord port))
             {
                 ShopShelfState shelf = FindShelf(port, merchantKey, slotKey);
@@ -1266,12 +1336,14 @@ namespace SailwindCoop.WorldServer
         private void ReplayCrewMissionMutation(BinaryReader br, ulong opId)
         {
             Guid crewId = new Guid(br.ReadBytes(16));
-            int count = br.ReadInt32();
+            int count = ReadCheckedWalCount(br, br.BaseStream, 5, 1, "crew mission count");
+            var missions = new List<MissionEntry>(count);
+            for (int i = 0; i < count; i++)
+                missions.Add(WorldDatabase.ReadSavedMission(br));
             if (_db.Crews.TryGetValue(crewId, out CrewRecord crew))
             {
                 crew.SavedMissions.Clear();
-                for (int i = 0; i < count && i < 5; i++)
-                    crew.SavedMissions.Add(WorldDatabase.ReadSavedMission(br));
+                crew.SavedMissions.AddRange(missions);
             }
             AdvanceOp(opId);
         }

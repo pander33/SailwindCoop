@@ -508,6 +508,7 @@ namespace SailwindCoop.Sync
         private readonly Dictionary<ushort, string> _ropeSent = new Dictionary<ushort, string>();
         private void SendRopeState(ushort index, uint requester = 0, uint requestId = 0, bool periodic = false)
         {
+            if (!SessionGateway.SimulatesBoat(_net, _boatId)) return;
             if (_bm == null || _bm.ropes == null || index >= _bm.ropes.Length) return;
             var rope = _bm.ropes[index];
             if (rope == null) return;
@@ -903,10 +904,18 @@ namespace SailwindCoop.Sync
         private static bool PreMoorTo(PickupableBoatMooringRope __instance, GPButtonDockMooring __0, out RopeBefore __state)
         {
             __state = default;
-            if (!NativeMooringThrowFence.AllowsMoor(__instance, __0) ||
-                (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
-                    (!MooringCarryPatches.DockAvailable(__0, __instance) ||
-                        (__instance.IsMoored() && MooringSync.GetMooredSpring(__instance) != __0.spring)))) return false;
+            try
+            {
+                if (!NativeMooringThrowFence.AllowsMoor(__instance, __0) ||
+                    (MooringCarryPatches.UsesVerifiedNativeThrow && SessionGateway.IsDedicatedPlaying &&
+                        (!MooringCarryPatches.DockAvailable(__0, __instance) ||
+                            (__instance.IsMoored() && MooringSync.GetMooredSpring(__instance) != __0.spring)))) return false;
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
             PreState(__instance, out __state);
             return true;
         }

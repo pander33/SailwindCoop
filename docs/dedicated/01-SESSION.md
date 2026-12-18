@@ -20,14 +20,14 @@ With the built-in `EmbeddedHostController` and the **Sync world to save** action
 
 1. Under `#if HEADLESS_SERVER`, [Net/Primitives/UnityMathShim.cs](../../Net/Primitives/UnityMathShim.cs) provides compatible implementations of `UnityEngine.Vector2`, `UnityEngine.Vector3`, `UnityEngine.Quaternion`, and `Mathf` with identical fields and methods. Messages continue to use `Vector3` / `Quaternion` without separate `NetVec3`/`NetQuat` wrappers.
 2. `NetClock` uses only `Stopwatch` and does not depend on `UnityEngine.Time`. The main loop in `Server/Program.cs` (`RunInteractiveLoop`) calls `host.PollNetwork()` with a wait interval of `waitMs = 1..2 ms`. `_logicOffsetMs` in `WorldServerHost` provides a monotonic logical clock.
-3. `NetDataWriter` / `NetDataReader` serialization in [Protocol.cs](../../Net/Protocol.cs) is byte-for-byte identical on both builds under `Protocol 137` (`3` floats per vector, `4` floats per quaternion). `ProtocolSmoke` verifies this.
+3. `NetDataWriter` / `NetDataReader` serialization in [Protocol.cs](../../Net/Protocol.cs) is byte-for-byte identical on both builds under `Protocol 143` (`3` floats per vector, `4` floats per quaternion). `ProtocolSmoke` verifies this.
 
 ## Protocol extensions: reserved P2P IDs and the `200..255` block
 
 [Messages.cs](../../Net/Messages/Messages.cs) defines **`177` `MsgType` values**. The `1..172` range contains **135** classic P2P and built-in adapter messages, including `167..169` for Sailwind Radio and `170..172` for Custom Paintings. There are `176` cases in `Protocol.Create`: `InteractRequest = 50` is reserved without a codec, and `109..111` are excluded under `#if !THUNDERSTORE`.
 
-- **`173..199` (27 IDs):** reserved exclusively for future classic P2P and built-in features. The `235..237` range is reserved for `SailwindHeraldChat`. IDs `243..253` are unallocated, with `250` deliberately left unassigned for `ProtocolSmoke`.
-- **`200..222, 229..234, 238..242, 254..255`:** allocated to the shared `WorldServer` + `Bubble Authority` protocol (`Protocol 133..137`). IDs **`223..228`** are allocated to the public Mod Network API (`SailwindCoop.ModApi`, see [01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)):
+- **`173..199` (27 IDs):** reserved for classic P2P and built-in features (`173..182` allocated). The `235..237` range is reserved for `SailwindHeraldChat`. ID `250` is deliberately left unassigned for `ProtocolSmoke`.
+- **`200..222, 229..234, 238..249, 251..255`:** allocated to the shared `WorldServer` + `Bubble Authority` protocol (`Protocol 133..143`). IDs **`223..228`** are allocated to the public Mod Network API (`SailwindCoop.ModApi`, see [01-REGISTRATION-AND-WIRE-PROTOCOL.md](../mod-api/01-REGISTRATION-AND-WIRE-PROTOCOL.md)):
 
 | `MsgType` | Message name | Channel and delivery | Direction and key fields (actual C# contract) |
 |---|---|---|---|

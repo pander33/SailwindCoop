@@ -414,8 +414,13 @@ namespace SailwindCoop.Sync
             private void LateUpdate()
             {
                 // Item networking can change custody after Update sampled the animation.
-                if (OwnerAvatar != null && NetId != 0u)
-                    ObserveRemoteHeldProp(OwnerAvatar, ItemSync.Instance?.HeldItemOf(NetId));
+                if (OwnerAvatar != null)
+                {
+                    if (NetId != 0u)
+                        ObserveRemoteHeldProp(OwnerAvatar, ItemSync.Instance?.HeldItemOf(NetId));
+                    else
+                        ObserveLocalHeldProp(Loco?.ActionOverlays, OwnerAvatar, ItemSync.Instance?.LocalHeldItem);
+                }
                 if (Offset != null) Offset.AdvanceBlend();
                 bool inLiePose = Lying || (Offset != null && Offset.LieBlend > 0.25f);
 

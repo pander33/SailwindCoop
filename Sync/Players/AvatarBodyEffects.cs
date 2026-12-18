@@ -184,8 +184,9 @@ namespace SailwindCoop.Sync
 
         internal static bool CanShiftRemoteHeldItem(uint netId, byte overlayKind = 0)
         {
-            ShipItem held = netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId);
-            if (held == null || (netId != 0u && held.held != null) || held.big) return false;
+            if (netId == 0u) return false;
+            ShipItem held = ItemSync.Instance?.HeldItemOf(netId);
+            if (held == null || held.held != null || held.big) return false;
             // Vanilla already streams a held consumable's position AND orientation. Never move
             // its physics root to match a synthetic wrist trajectory (including local first person).
             if (AvatarActionOverlays.UsesNativeConsumableGrip(overlayKind) ||

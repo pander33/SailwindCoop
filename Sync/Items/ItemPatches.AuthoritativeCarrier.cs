@@ -65,30 +65,54 @@ namespace SailwindCoop.Sync
 
         private static bool GuardManagedCarrierStore(CargoCarrier __instance, ShipItem __0)
         {
-            var managed = CurrentCarrierModule;
-            if (managed == null) return true;
-            if (!ItemSync.ApplyingCargo && !InteractionContext.Suppressed)
-                managed.Select(__instance, __0, null, withdraw: false);
-            return false; // Never run the native debit, including a failed quote.
+            try
+            {
+                var managed = CurrentCarrierModule;
+                if (managed == null) return true;
+                if (!ItemSync.ApplyingCargo && !InteractionContext.Suppressed)
+                    managed.Select(__instance, __0, null, withdraw: false);
+                return false; // Never run the native debit, including a failed quote.
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Carrier] GuardManagedCarrierStore: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
 
         private static bool GuardManagedCarrierWithdraw(CargoCarrier __instance, GoPointer __0, int __1)
         {
-            var managed = CurrentCarrierModule;
-            if (managed == null) return true;
-            if (!ItemSync.ApplyingCargo && !InteractionContext.Suppressed)
+            try
             {
-                var list = __instance != null ? __instance.cargo : null;
-                var item = list != null && __1 >= 0 && __1 < list.Count ? list[__1] : null;
-                managed.Select(__instance, item, __0, withdraw: true);
+                var managed = CurrentCarrierModule;
+                if (managed == null) return true;
+                if (!ItemSync.ApplyingCargo && !InteractionContext.Suppressed)
+                {
+                    var list = __instance != null ? __instance.cargo : null;
+                    var item = list != null && __1 >= 0 && __1 < list.Count ? list[__1] : null;
+                    managed.Select(__instance, item, __0, withdraw: true);
+                }
+                return false;
             }
-            return false;
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Carrier] GuardManagedCarrierWithdraw: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
 
         private static bool GuardCarrierPendingPickup()
         {
-            if (InteractionContext.Suppressed) return true;
-            return CurrentCarrierModule?.BlocksLocalPickup != true;
+            try
+            {
+                if (InteractionContext.Suppressed) return true;
+                return CurrentCarrierModule?.BlocksLocalPickup != true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger?.LogWarning("[Carrier] GuardCarrierPendingPickup: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
 
         private static void LabelManagedCarrierButtons(CargoStorageUI __instance)

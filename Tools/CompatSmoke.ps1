@@ -206,7 +206,7 @@ namespace SailwindCoop.Sync {
    internal int PayoffRequests;
    internal ShipItemCrate Selected;
    internal void SelectPayoff(ShipItemCrate crate) { PayoffRequests++; Selected=crate; }
-   internal void Select(EconomyUI ui, bool buy, bool economyOverhaul, bool borrow = false) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
+   internal void Select(EconomyUI ui, bool buy, bool economyOverhaul, bool borrow = false, int quantity = 1) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
   }
  }
  public static class ItemOwnership {

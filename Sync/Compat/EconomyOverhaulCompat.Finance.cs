@@ -60,16 +60,25 @@ namespace SailwindCoop.Sync
             private static bool Before(object __1, int __2, bool __runOriginal, out FinancedCargoSync.Origination __state)
             {
                 __state = null;
-                var sync = FinancedCargoSync.Instance;
-                if (!__runOriginal || sync?.OwnerBound != true || Convert.ToInt32(__1) != TradeLoan) return true;
-                if (sync.TryBeginOrigination(__2, out __state)) return true;
-                Notify("Cargo finance is unavailable.");
-                return false;
+                try
+                {
+                    var sync = FinancedCargoSync.Instance;
+                    if (!__runOriginal || sync?.OwnerBound != true || Convert.ToInt32(__1) != TradeLoan) return true;
+                    if (sync.TryBeginOrigination(__2, out __state)) return true;
+                    Notify("Cargo finance is unavailable.");
+                    return false;
+                }
+                catch (Exception e)
+                {
+                    Fault("native loan origination before", e);
+                    return !SessionGateway.IsDedicatedPlaying;
+                }
             }
 
             private static void After(bool __runOriginal, FinancedCargoSync.Origination __state)
             {
-                if (__runOriginal) __state?.Complete();
+                try { if (__runOriginal) __state?.Complete(); }
+                catch (Exception e) { Fault("native loan origination after", e); }
             }
         }
 
@@ -120,16 +129,28 @@ namespace SailwindCoop.Sync
         private static bool BeforeLoanClose(object __0, out int __state)
         {
             __state = 0;
-            if (!AllowLoanDebit(__0)) return false;
-            if (FinancedCargoSync.Instance?.OwnerBound == true && __0 != null)
-                __state = (int)_loanId.GetValue(__0);
-            return true;
+            try
+            {
+                if (!AllowLoanDebit(__0)) return false;
+                if (FinancedCargoSync.Instance?.OwnerBound == true && __0 != null)
+                    __state = (int)_loanId.GetValue(__0);
+                return true;
+            }
+            catch (Exception e)
+            {
+                Fault("before loan close", e);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
 
         private static void AfterLoanClose(object __0, int __state)
         {
-            if (__state > 0 && !(bool)_creditLoan.GetValue(__0))
-                FinancedCargoSync.Instance?.ConfirmClose(__state);
+            try
+            {
+                if (__state > 0 && __0 != null && !(bool)_creditLoan.GetValue(__0))
+                    FinancedCargoSync.Instance?.ConfirmClose(__state);
+            }
+            catch (Exception e) { Fault("after loan close", e); }
         }
     }
 }

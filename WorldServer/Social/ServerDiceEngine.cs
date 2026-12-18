@@ -120,14 +120,24 @@ namespace SailwindCoop.WorldServer
                 }
                 table.Game.Phase = DicePhase.Removed;
                 _tables.Remove(tableId);
-                _removedTableIds.Add(tableId);
+                RecordRemovedTableId(tableId);
                 _maxRevision++;
                 return true;
             }
         }
 
+        private const int MaxRemovedTableIds = 4096;
         private readonly Dictionary<uint, TableSession> _tables = new Dictionary<uint, TableSession>();
         private readonly HashSet<uint> _removedTableIds = new HashSet<uint>();
+        private readonly Queue<uint> _removedTableIdOrder = new Queue<uint>();
+
+        private void RecordRemovedTableId(uint tableId)
+        {
+            if (tableId == 0u || !_removedTableIds.Add(tableId)) return;
+            _removedTableIdOrder.Enqueue(tableId);
+            while (_removedTableIds.Count > MaxRemovedTableIds && _removedTableIdOrder.Count > 0)
+                _removedTableIds.Remove(_removedTableIdOrder.Dequeue());
+        }
         private readonly EconomyEngine _economy;
         private readonly Random _rng;
         private readonly bool _deferRollAdvance;
@@ -209,7 +219,7 @@ namespace SailwindCoop.WorldServer
                             RefundStakes(oldOwned, nowUtcMs);
                         }
                         _tables.Remove(oldOwned.TableId);
-                        _removedTableIds.Add(oldOwned.TableId);
+                        RecordRemovedTableId(oldOwned.TableId);
                     }
 
                     if (tid == 0)
@@ -443,7 +453,7 @@ namespace SailwindCoop.WorldServer
                             g.Phase = DicePhase.Removed;
                         }
                         if (g.Phase == DicePhase.Removed)
-                            _removedTableIds.Add(table.TableId);
+                            RecordRemovedTableId(table.TableId);
                         BumpRevision(table);
                         return true;
 
@@ -473,7 +483,7 @@ namespace SailwindCoop.WorldServer
                         !g.Seats.Exists(seat => seat.Connected))
                     {
                         g.Phase = DicePhase.Removed;
-                        _removedTableIds.Add(table.TableId);
+                        RecordRemovedTableId(table.TableId);
                         BumpRevision(table);
                         if (advanced == null) advanced = new List<AdvancedDiceTable>();
                         advanced.Add(new AdvancedDiceTable(table.TableId, table.BubbleId, false, true));
@@ -491,7 +501,7 @@ namespace SailwindCoop.WorldServer
                     bool completed = g.Phase == DicePhase.Completed;
                     bool removed = g.Phase == DicePhase.Removed;
                     if (completed) SettleWinners(table, nowUtcMs);
-                    if (removed) _removedTableIds.Add(table.TableId);
+                    if (removed) RecordRemovedTableId(table.TableId);
                     BumpRevision(table);
                     if (advanced == null) advanced = new List<AdvancedDiceTable>();
                     advanced.Add(new AdvancedDiceTable(table.TableId, table.BubbleId, completed, removed));
@@ -614,7 +624,7 @@ namespace SailwindCoop.WorldServer
                 if (_tables.TryGetValue(tableId, out TableSession table) && table.Game.Phase == DicePhase.Removed)
                 {
                     _tables.Remove(tableId);
-                    _removedTableIds.Add(tableId);
+                    RecordRemovedTableId(tableId);
                 }
             }
         }

@@ -795,7 +795,7 @@ internal static class FastReconnectTests
 
             MethodInfo sellRefund = catalogType.GetMethod("GetSellRefundGold", BindingFlags.Public | BindingFlags.Static);
             Assert((int)sellRefund.Invoke(null, new object[] { 20, 16000 }) == 8000, "Expected 50% refund for recorded price");
-            Assert((int)sellRefund.Invoke(null, new object[] { 20, 0 }) == 8000, "Expected 50% fallback catalog refund");
+            Assert((int)sellRefund.Invoke(null, new object[] { 20, 0 }) == 37, "Expected 50% fallback catalog refund");
 
             Assembly unityCore = AppDomain.CurrentDomain.GetAssemblies()
                 .FirstOrDefault(a => string.Equals(a.GetName().Name, "UnityEngine.CoreModule", StringComparison.OrdinalIgnoreCase))

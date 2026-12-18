@@ -1614,7 +1614,8 @@ namespace SailwindCoop.WorldServer
                 replaced.HasLeftStarterHarbour = false;
                 replaced.IsStored = false;
                 replaced.StoredAtUtcMs = 0;
-                if (replaced.PurchasePriceGold <= 0) replaced.PurchasePriceGold = 2500;
+                if (replaced.PurchasePriceGold <= 0)
+                    replaced.PurchasePriceGold = (VesselCatalog ?? VesselCatalogService.Default).GetShipGoldPrice(prefabIdx);
                 replaced.OwnerCrewId = crew.CrewId;
                 _db.VesselByBoatIndex[allocatedBoatIndex] = replaced.VesselId;
                 if (!crew.OwnedVesselIds.Contains(replaced.VesselId))
@@ -1645,7 +1646,7 @@ namespace SailwindCoop.WorldServer
                     prefabIdx,
                     crew.CrewId,
                     isSingle ? Guid.Empty : playerId,
-                    2500,
+                    (VesselCatalog ?? VesselCatalogService.Default).GetShipGoldPrice(prefabIdx),
                     plan,
                     isStarterVessel: true,
                     starterRegion: (byte)Math.Max(0, Math.Min(2, region)),
@@ -1758,7 +1759,7 @@ namespace SailwindCoop.WorldServer
                     prefabIdx,
                     crew.CrewId,
                     playerId,
-                    2500,
+                    (VesselCatalog ?? VesselCatalogService.Default).GetShipGoldPrice(prefabIdx),
                     plan,
                     isStarterVessel: true,
                     starterRegion: clampedRegion,

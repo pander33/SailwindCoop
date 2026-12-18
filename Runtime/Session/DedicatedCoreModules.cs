@@ -148,7 +148,10 @@ namespace SailwindCoop.Runtime
                 _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
                 if (NpcBoatRouting.ProducerChanged(oldBubble, oldLeader, authority.ActiveBubbleId, authority.LeaderNetId))
+                {
                     CoopBehaviour.Instance?.NpcBoats?.OnDedicatedProducerChanged();
+                    CoopBehaviour.Instance?.Env?.OnDedicatedProducerChanged();
+                }
                 if (authority.IsBubbleLeader && authority.HasBubbleAssignment &&
                     (authority.ActiveBubbleId != oldBubble || authority.ActiveBubbleEpoch != oldEpoch || authority.LeaderNetId != oldLeader))
                     CoopBehaviour.Instance?.NpcBoats?.QueueDedicatedBaseline();

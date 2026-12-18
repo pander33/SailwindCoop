@@ -77,6 +77,14 @@ namespace SailwindCoop.WorldServer
         private byte[] _templateBytes = Array.Empty<byte>();
         private string _templateSha256 = "";
         private bool _disposed;
+        private readonly Dictionary<long, VerifiedRetainedGeneration> _verifiedRetainedGenerations = new Dictionary<long, VerifiedRetainedGeneration>();
+
+        private sealed class VerifiedRetainedGeneration
+        {
+            internal string TemplateHash;
+            internal string DirStamp;
+            internal ulong LastOperationId;
+        }
 
         public string TemplateSha256 => _templateSha256;
         public byte[] TemplateBytes => _templateBytes;
@@ -434,14 +442,46 @@ namespace SailwindCoop.WorldServer
                 byte[] template = ReadAllBytesShared(templatePath, 128 * 1024 * 1024);
                 if (template.Length == 0) return deleted;
                 string templateHash = ComputeSha256Hex(template);
+                var retainedSet = new HashSet<long>();
                 ulong minOp = ulong.MaxValue;
                 for (int i = 0; i < retained.Count; i++)
                 {
+                    long gen = retained[i].Generation;
+                    retainedSet.Add(gen);
+                    string dirStamp = ComputeGenerationDirStamp(retained[i].DirectoryPath);
+                    if (dirStamp != null &&
+                        _verifiedRetainedGenerations.TryGetValue(gen, out var cached) &&
+                        string.Equals(cached.TemplateHash, templateHash, StringComparison.Ordinal) &&
+                        string.Equals(cached.DirStamp, dirStamp, StringComparison.Ordinal))
+                    {
+                        if (cached.LastOperationId < minOp) minOp = cached.LastOperationId;
+                        continue;
+                    }
                     string manPath = Path.Combine(retained[i].DirectoryPath, "manifest.json");
                     if (!TryReadVerifiedRecoveryPointer(manPath, templateHash, out var gm) ||
-                        gm.Generation != retained[i].Generation)
+                        gm.Generation != gen)
+                    {
+                        _verifiedRetainedGenerations.Remove(gen);
                         return deleted; // No compaction when a retained cut cannot be proved.
+                    }
+                    if (dirStamp != null)
+                    {
+                        _verifiedRetainedGenerations[gen] = new VerifiedRetainedGeneration
+                        {
+                            TemplateHash = templateHash,
+                            DirStamp = dirStamp,
+                            LastOperationId = gm.LastOperationId,
+                        };
+                    }
                     if (gm.LastOperationId < minOp) minOp = gm.LastOperationId;
+                }
+                if (_verifiedRetainedGenerations.Count > retainedSet.Count)
+                {
+                    var stale = new List<long>();
+                    foreach (long k in _verifiedRetainedGenerations.Keys)
+                        if (!retainedSet.Contains(k)) stale.Add(k);
+                    for (int i = 0; i < stale.Count; i++)
+                        _verifiedRetainedGenerations.Remove(stale[i]);
                 }
                 minRetainedLastOpId = minOp == ulong.MaxValue ? 0UL : minOp;
                 return deleted;
@@ -449,6 +489,40 @@ namespace SailwindCoop.WorldServer
             finally
             {
                 VerificationTicks += System.Diagnostics.Stopwatch.GetTimestamp() - verifyStart;
+            }
+        }
+
+        private static string ComputeGenerationDirStamp(string dirPath)
+        {
+            try
+            {
+                if ((File.GetAttributes(dirPath) & FileAttributes.ReparsePoint) != 0) return null;
+                string[] dirs = Directory.GetDirectories(dirPath, "*", SearchOption.AllDirectories);
+                for (int i = 0; i < dirs.Length; i++)
+                    if ((File.GetAttributes(dirs[i]) & FileAttributes.ReparsePoint) != 0) return null;
+                string[] files = Directory.GetFiles(dirPath, "*", SearchOption.AllDirectories);
+                Array.Sort(files, StringComparer.OrdinalIgnoreCase);
+                string prefix = dirPath.EndsWith(Path.DirectorySeparatorChar.ToString(), StringComparison.Ordinal) ||
+                                dirPath.EndsWith(Path.AltDirectorySeparatorChar.ToString(), StringComparison.Ordinal)
+                    ? dirPath
+                    : dirPath + Path.DirectorySeparatorChar;
+                var sb = new StringBuilder(files.Length * 64);
+                for (int i = 0; i < files.Length; i++)
+                {
+                    var fi = new FileInfo(files[i]);
+                    if ((fi.Attributes & FileAttributes.ReparsePoint) != 0) return null;
+                    string rel = files[i].StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+                        ? files[i].Substring(prefix.Length)
+                        : fi.Name;
+                    sb.Append(rel).Append(':')
+                      .Append(fi.Length).Append(':')
+                      .Append(fi.LastWriteTimeUtc.Ticks).Append('|');
+                }
+                return sb.ToString();
+            }
+            catch
+            {
+                return null;
             }
         }
 

@@ -152,7 +152,7 @@ namespace SailwindCoop.Net
         public uint[] GrantedIds = Array.Empty<uint>();
         public uint[] SoldIds = Array.Empty<uint>();
         public string Detail = "";
-        internal bool ChangedCredit; // transient server fanout marker, not a wire field
+        internal bool ChangedCredit { get; set; } // transient server fanout marker, not a wire field
         public MsgType Type => MsgType.CargoTradeReceipt;
         public void Serialize(NetDataWriter w)
         {

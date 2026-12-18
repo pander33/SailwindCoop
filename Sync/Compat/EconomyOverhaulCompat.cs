@@ -461,25 +461,33 @@ namespace SailwindCoop.Sync
 
         private static bool TradeBegin(object[] __args)
         {
-            if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
+            try
             {
-                var coop = CoopBehaviour.Instance;
-                if (coop?.Dedicated?.SupportsCargoPriceGrid == true && __args?.Length == 3 && __args[0] is EconomyUI ui &&
-                    __args[1] is Enum action && __args[2] is int count &&
-                    (count == 1 || (coop.Dedicated.SupportsNativeCargoQuotes && count > 0 && count <= CargoTxWire.NativeLimit)))
+                if (AuthoritativeCargoTradePatches.RequiresAuthoritativeCargo)
                 {
-                    int pilotAction = Convert.ToInt32(action);
-                    bool borrow = pilotAction == TradeLoan && count == 1 && SessionGateway.AtomicCargoCredit;
-                    if (pilotAction == 0 || pilotAction == TradeSell || borrow)
+                    var coop = CoopBehaviour.Instance;
+                    if (coop?.Dedicated?.SupportsCargoPriceGrid == true && __args?.Length == 3 && __args[0] is EconomyUI ui &&
+                        __args[1] is Enum action && __args[2] is int count &&
+                        (count == 1 || (coop.Dedicated.SupportsNativeCargoQuotes && count > 0 && count <= CargoTxWire.NativeLimit)))
                     {
-                        coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction != TradeSell, economyOverhaul: true, borrow: borrow);
-                        return false;
+                        int pilotAction = Convert.ToInt32(action);
+                        bool borrow = pilotAction == TradeLoan && count == 1 && SessionGateway.AtomicCargoCredit;
+                        if (pilotAction == 0 || pilotAction == TradeSell || borrow)
+                        {
+                            coop.Dedicated.CargoTrade.Select(ui, buy: pilotAction != TradeSell, economyOverhaul: true, borrow: borrow, quantity: count);
+                            return false;
+                        }
                     }
+                    Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
+                    return false;
                 }
-                Notify("Economy Overhaul bulk trades, carts and loans are not supported by this server's cargo market.");
-                return false;
+                if (!AllowLiveMarketTrade(__args?.Length > 0 ? __args[0] as EconomyUI : null)) return false;
             }
-            if (!AllowLiveMarketTrade(__args?.Length > 0 ? __args[0] as EconomyUI : null)) return false;
+            catch (Exception e)
+            {
+                Fault("trade begin guard", e);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
             bool ecoFollower = IsClient;
             bool bubbleFollower = IsBubbleFollower;
             if (!ecoFollower && !bubbleFollower && !SessionGateway.IsDedicatedPlaying) return true;

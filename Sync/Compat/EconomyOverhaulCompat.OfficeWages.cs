@@ -100,7 +100,11 @@ namespace SailwindCoop.Sync
             catch (Exception e) { Fault("read office treasury routing", e); return null; }
         }
 
-        private static bool GuardOfficeMidnight(int __0) => !IsClient && OfficeStateSync.Instance?.DeferOfficeMidnight(__0) != true;
+        private static bool GuardOfficeMidnight(int __0)
+        {
+            try { return !IsClient && OfficeStateSync.Instance?.DeferOfficeMidnight(__0) != true; }
+            catch (Exception e) { Fault("guard office midnight", e); return true; }
+        }
 
         internal static void ResumeOfficeMidnight(int day)
         {
@@ -112,22 +116,31 @@ namespace SailwindCoop.Sync
 
         private static bool ForwardOfficeWages(int __0, ref string __result)
         {
-            // Only the verified staging/reconciliation call may enter the native
-            // method on a receipt-capable Dedicated session, even on the leader.
-            if (_applyingVerifiedOfficeWages) return true;
-            var offices = OfficeStateSync.Instance;
-            var net = CoopBehaviour.Instance?.Net;
-            bool serverReceipts = SessionGateway.IsDedicatedPlaying &&
-                SessionGateway.HasRemoteModFeature(net, OfficeWagesReceipt.Feature);
-            if (!IsClient && !serverReceipts)
+            try
             {
-                if (offices?.OfficeWagesPending != true) return true;
-                __result = "A clerk payment is awaiting server confirmation.";
+                // Only the verified staging/reconciliation call may enter the native
+                // method on a receipt-capable Dedicated session, even on the leader.
+                if (_applyingVerifiedOfficeWages) return true;
+                var offices = OfficeStateSync.Instance;
+                var net = CoopBehaviour.Instance?.Net;
+                bool serverReceipts = SessionGateway.IsDedicatedPlaying &&
+                    SessionGateway.HasRemoteModFeature(net, OfficeWagesReceipt.Feature);
+                if (!IsClient && !serverReceipts)
+                {
+                    if (offices?.OfficeWagesPending != true) return true;
+                    __result = "A clerk payment is awaiting server confirmation.";
+                    return false;
+                }
+                if (offices == null) { __result = OfficeText; return false; }
+                __result = offices.RequestPayWages(__0);
                 return false;
             }
-            if (offices == null) { __result = OfficeText; return false; }
-            __result = offices.RequestPayWages(__0);
-            return false;
+            catch (Exception e)
+            {
+                Fault("forward office wages", e);
+                __result = OfficeText;
+                return false;
+            }
         }
 
         internal static bool NearOffice(int house, Transform sender)

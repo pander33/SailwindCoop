@@ -22,7 +22,8 @@ namespace SailwindCoop.Sync
             internal Vector3 DockReal;
             internal string DockId;
             internal float LengthSq;
-            internal float Deadline;
+            internal float RemainingScaled;
+            internal float RemainingWall;
             internal bool DeferredDrop;
             internal NativeMooringThrowFence NativeFence;
             internal NativePickupContext Pickup;
@@ -33,7 +34,7 @@ namespace SailwindCoop.Sync
             internal NativePickupContext Pickup;
             internal float Deadline, NextSend;
         }
-        private const float DockRetrySeconds = 1f, ThrowVisualSeconds = 0.85f;
+        private const float DockRetrySeconds = 1f, ThrowVisualSeconds = 1.25f, ThrowWallCapSeconds = 6f;
         // Allow a current same-controller scoped Prepare (15 s) before abandoning this bounded retry.
         private const float NativeCancelRetrySeconds = 0.75f, NativeCancelDeadlineSeconds = 18f;
         private readonly Dictionary<ushort, DeferredDock> _dockRequests = new Dictionary<ushort, DeferredDock>();
@@ -138,6 +139,12 @@ namespace SailwindCoop.Sync
                 {
                     _dockRequests.Remove(pair.Key);
                     SendRopeState(msg.Index, pair.Value.Actor, msg.RequestId);
+                    continue;
+                }
+                var liveRope = ResolveRope(msg.Index);
+                if (liveRope != null && liveRope.held != null)
+                {
+                    _dockRequests.Remove(pair.Key);
                     continue;
                 }
                 if (FindDock(msg.DockId, msg.DockReal) == null) continue;
@@ -297,13 +304,21 @@ namespace SailwindCoop.Sync
                 return;
             }
             _pendingThrowDone.Clear();
-            float now = Time.unscaledTime;
+            bool running = Time.timeScale > 0f;
+            float scaledDt = running ? Time.deltaTime : 0f;
+            float wallDt = running ? Time.unscaledDeltaTime : 0f;
             foreach (var pair in _pendingThrows)
             {
                 var p = pair.Value;
+                if (running)
+                {
+                    p.RemainingScaled -= scaledDt;
+                    p.RemainingWall -= wallDt;
+                }
+                bool timedOut = p.RemainingScaled <= 0f || p.RemainingWall <= 0f;
                 if (p.NativeFence?.ScopeCurrent == false || p.NativeFence?.Cancelled == true ||
                     p.Rope == null || p.Rope.transform == null || p.Rope.IsMoored() ||
-                    !ItemComponents.Read<bool>(p.Rope, "throwing") || now >= p.Deadline)
+                    !ItemComponents.Read<bool>(p.Rope, "throwing") || timedOut)
                     _pendingThrowDone.Add(pair.Key);
             }
             for (int i = 0; i < _pendingThrowDone.Count; i++)
@@ -384,7 +399,8 @@ namespace SailwindCoop.Sync
                 DockReal = dock != null && CoordSpace.Ready ? CoordSpace.LocalToReal(dock.transform.position) : Vector3.zero,
                 DockId = DockIdentity(dock),
                 LengthSq = rope.currentRopeLengthSquared,
-                Deadline = Time.unscaledTime + ThrowVisualSeconds,
+                RemainingScaled = ThrowVisualSeconds,
+                RemainingWall = ThrowWallCapSeconds,
                 DeferredDrop = false,
                 NativeFence = nativeFence,
                 Pickup = _carries.TryGetValue(idx * 2, out var carry) ? carry.NativePickup : null,

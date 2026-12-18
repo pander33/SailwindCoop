@@ -13,7 +13,11 @@ namespace SailwindCoop.Sync
     {
         private static MethodInfo _batchCurrency, _batchQuote, _batchSpread, _batchOrigin, _batchTrack,
             _batchFactor, _batchQueue, _batchSale, _batchPressure, _batchCartFee, _batchEligible, _batchWharfGoods;
-        private static object _batchSource;
+        private static MethodInfo _batchOfficePortOf, _batchOfficeSlot, _batchOfficeWorking,
+            _batchOfficeAbsent, _batchOfficeOffered, _batchOfficeLeft, _batchOfficeBuyRaw, _batchOfficeCount;
+        private static ConstructorInfo _batchFxStateCtor;
+        private static FieldInfo _batchFxStateCargo;
+        private static object _batchSource, _batchOfficeCooperation;
         private static MethodInfo _fxReputation, _reputationLevelAt;
         private static FieldInfo _classicFxState;
         [ThreadStatic] private static int _classicFeeScope;
@@ -34,9 +38,11 @@ namespace SailwindCoop.Sync
                     throw new MissingFieldException("WorldState", "fx");
                 _fxReputation = Method("Fx", "Reputation");
                 _reputationLevelAt = Method("Reputations", "LevelAt");
-                var content = T("Content");
-                int coreAccounts = (int)AccessTools.Field(content, "PortRegions").GetValue(null);
-                int ownAccount = (int)AccessTools.PropertyGetter(content, "OwnAccount").Invoke(null, null);
+                var content = T("Content") ?? throw new MissingMemberException("Content");
+                var portRegionsField = AccessTools.Field(content, "PortRegions") ?? throw new MissingFieldException("Content", "PortRegions");
+                var ownAccountGetter = AccessTools.PropertyGetter(content, "OwnAccount") ?? throw new MissingMethodException("Content", "get_OwnAccount");
+                int coreAccounts = (int)portRegionsField.GetValue(null);
+                int ownAccount = (int)ownAccountGetter.Invoke(null, null);
                 ClassicFeeAccounts = Math.Max(coreAccounts, ownAccount + 1);
                 if (ClassicFeeAccounts < 1 || ClassicFeeAccounts > EconomyStateMsg.MaxClassicFeeAccounts)
                     throw new InvalidOperationException("Unsupported number of EO fee accounts.");
@@ -51,7 +57,29 @@ namespace SailwindCoop.Sync
                 _batchCartFee = Method("CartDelivery", "Fee");
                 _batchEligible = Method("BulkTrade", "SaleGoods");
                 _batchWharfGoods = Method("WharfGoods", "AtPort");
+                _batchOfficePortOf = Method("Office", "PortOf");
+                _batchOfficeSlot = Method("Office", "Slot");
+                _batchOfficeWorking = Method("Office", "Working");
+                _batchOfficeAbsent = Method("OfficeBook", "Absent");
+                _batchOfficeOffered = Method("OfficeBook", "Offered");
+                _batchOfficeLeft = Method("OfficeBook", "Left");
+                _batchOfficeBuyRaw = Method("OfficeBook", "BuyRaw");
+                _batchOfficeCount = Method("OfficeBook", "Count");
+                var fxStateType = T("FxState") ?? throw new MissingMemberException("FxState");
+                _batchFxStateCtor = AccessTools.Constructor(fxStateType, Type.EmptyTypes, searchForStatic: false) ??
+                    throw new MissingMethodException("FxState", ".ctor");
+                _batchFxStateCargo = AccessTools.Field(fxStateType, "cargo") ?? throw new MissingFieldException("FxState", "cargo");
+                var quoteType = _batchQuote.ReturnType;
+                if (AccessTools.Field(quoteType, "Total") == null && AccessTools.Property(quoteType, "Total") == null)
+                    throw new MissingMemberException(quoteType.Name, "Total");
+                if (AccessTools.Field(quoteType, "Gross") == null && AccessTools.Property(quoteType, "Gross") == null)
+                    throw new MissingMemberException(quoteType.Name, "Gross");
+                var cargoStateType = _batchTrack.ReturnType;
+                foreach (string member in new[] { "paid", "paidCurrency", "paidPort", "officePort", "fxCurrency", "fxPressure" })
+                    if (AccessTools.Field(cargoStateType, member) == null && AccessTools.Property(cargoStateType, member) == null)
+                        throw new MissingMemberException(cargoStateType.Name, member);
                 _batchSource = Enum.Parse(T("TradeSource"), "Cargo");
+                _batchOfficeCooperation = Enum.Parse(T("OfficeUpgrade"), "Cooperation");
                 var begin = Hook(nameof(ClassicFeeBegin));
                 var end = Hook(nameof(ClassicFeeEnd));
                 harmony.Patch(Method("BulkTrade", "Quote"), prefix: begin, finalizer: end);
@@ -83,8 +111,13 @@ namespace SailwindCoop.Sync
 
         private static void ClassicFeeBegin(out bool __state)
         {
-            __state = ItemSync.Instance?.ClassicBatchHost == true;
-            if (__state) _classicFeeScope++;
+            __state = false;
+            try
+            {
+                __state = ItemSync.Instance?.ClassicBatchHost == true;
+                if (__state) _classicFeeScope++;
+            }
+            catch (Exception e) { Fault("classic fee begin", e); }
         }
 
         private static Exception ClassicFeeEnd(bool __state, Exception __exception)
@@ -131,12 +164,12 @@ namespace SailwindCoop.Sync
         private static bool BatchBegin(object[] __args, out CargoTradeCapture __state)
         {
             __state = null;
-            var items = ItemSync.Instance;
-            if (items?.BlocksClassicNativeCartBulk == true && !AllowClassicNonCartBulk(__args)) return false;
-            if (items?.ClassicBatchHost != true || !items.IsClientSession || __args?.Length != 3 ||
-                Convert.ToInt32(__args[1]) == TradeLoan) return TradeBegin(__args);
             try
             {
+                var items = ItemSync.Instance;
+                if (items?.BlocksClassicNativeCartBulk == true && !AllowClassicNonCartBulk(__args)) return false;
+                if (items?.ClassicBatchHost != true || !items.IsClientSession || __args?.Length != 3 ||
+                    Convert.ToInt32(__args[1]) == TradeLoan) return TradeBegin(__args);
                 if (!items.CanQueueCargoTrade || MarketSync.Instance?.Mirrors != true ||
                     MarketSync.Instance.ClassicFeeLevels == null || CargoTradeCapture.Active)
                 {
@@ -174,8 +207,12 @@ namespace SailwindCoop.Sync
 
         private static Exception BatchEnd(Exception __exception, CargoTradeCapture __state)
         {
-            if (__state == null) return TradeEnd(__exception);
-            __state.Finish();
+            try
+            {
+                if (__state == null) return TradeEnd(__exception);
+                __state.Finish();
+            }
+            catch (Exception e) { Fault("finish Classic order", e); }
             return __exception;
         }
 
@@ -186,7 +223,7 @@ namespace SailwindCoop.Sync
 
             internal void CountOfficePurchases()
             {
-                if (Absent) OfficeBook("Count", Office, Paid.Length);
+                if (Absent) _batchOfficeCount.Invoke(null, new object[] { Office, Paid.Length });
             }
             internal int[] Paid;
             internal double[] Pressure;
@@ -203,9 +240,6 @@ namespace SailwindCoop.Sync
                 Set(state, "fxPressure", Pressure[index]);
             }
         }
-
-        private static object OfficeBook(string name, params object[] args) =>
-            AccessTools.Method(T("OfficeBook"), name).Invoke(null, args);
 
         internal static float ClassicStockStep(bool buy, int office, bool absent)
         {
@@ -234,7 +268,8 @@ namespace SailwindCoop.Sync
                 throw new InvalidOperationException("Invalid Classic order.");
             var effect = trade.Market[0];
             int good = effect.Good, port = effect.Port;
-            if (port < 0 || port >= Port.ports.Length || good <= 0 || good == 45 || good == 51)
+            if (Port.ports == null || PrefabsDirectory.instance == null ||
+                port < 0 || port >= Port.ports.Length || good <= 0 || good == 45 || good == 51)
                 throw new InvalidOperationException("Unknown cargo market.");
             var market = Port.ports[port]?.GetComponent<IslandMarket>();
             var prefab = PrefabsDirectory.instance.GetGood(good);
@@ -246,15 +281,14 @@ namespace SailwindCoop.Sync
             int office = trade.ClassicOffice;
             if (office != 0)
             {
-                var type = T("Office");
-                if ((Port)AccessTools.Method(type, "PortOf").Invoke(null, new object[] { office }) != Port.ports[port] ||
-                    (int)AccessTools.Method(type, "Slot").Invoke(null, new object[] { office }) < 0 ||
-                    !(bool)AccessTools.Method(type, "Working").Invoke(null,
-                        new object[] { office, Enum.Parse(T("OfficeUpgrade"), "Cooperation") }))
+                if ((Port)_batchOfficePortOf.Invoke(null, new object[] { office }) != Port.ports[port] ||
+                    (int)_batchOfficeSlot.Invoke(null, new object[] { office }) < 0 ||
+                    !(bool)_batchOfficeWorking.Invoke(null, new object[] { office, _batchOfficeCooperation }))
                     throw new InvalidOperationException("Trade office unavailable.");
             }
-            bool absent = buy && office != 0 && (bool)OfficeBook("Absent", market, good);
-            if (absent && (!(bool)OfficeBook("Offered", good) || (int)OfficeBook("Left", office) < n))
+            bool absent = buy && office != 0 && (bool)_batchOfficeAbsent.Invoke(null, new object[] { market, good });
+            if (absent && (!(bool)_batchOfficeOffered.Invoke(null, new object[] { good }) ||
+                           (int)_batchOfficeLeft.Invoke(null, new object[] { office }) < n))
                 throw new InvalidOperationException("The trade office's daily allowance changed.");
             float step = ClassicStockStep(buy, office, absent);
             if (Math.Abs(effect.Supply - step * n) > .001f || float.IsNaN(effect.Supply))
@@ -266,7 +300,7 @@ namespace SailwindCoop.Sync
             var result = new ClassicSettlement { Port = port, Currency = currency, Office = office, Absent = absent,
                 Paid = new int[n], Pressure = new double[n] };
             var delta = new long[4];
-            var scratch = Activator.CreateInstance(T("FxState"), true);
+            var scratch = _batchFxStateCtor.Invoke(null);
             double supply = market.currentSupply[good];
             for (int i = 0; i < n; i++)
             {
@@ -311,7 +345,7 @@ namespace SailwindCoop.Sync
 
                 float price = market.GetGoodPriceAtSupply(good, (float)(supply + (buy ? 0 : 1)));
                 float spread = Convert.ToSingle(_batchSpread.Invoke(null, new object[] { (double)price }));
-                int raw = buy && office != 0 ? (int)OfficeBook("BuyRaw", market, good, supply, absent) :
+                int raw = buy && office != 0 ? (int)_batchOfficeBuyRaw.Invoke(null, new object[] { market, good, supply, absent }) :
                     Mathf.RoundToInt(price * (1f + (buy ? spread : -spread)));
                 double condition = buy ? 1d : Convert.ToDouble(_batchFactor.Invoke(null, new object[] { item }));
                 object quote;
@@ -337,7 +371,7 @@ namespace SailwindCoop.Sync
             bool shared = WalletSync.Instance?.Shared == true;
             if (!ClassicOrderMatches(trade, delta, shared, PlayerGold.currency))
                 throw new InvalidOperationException("Order price, fees or wallet changed.");
-            trade.Overhaul = new EconomyDeltaMsg { Cargo = (double[])Get(scratch, "cargo") };
+            trade.Overhaul = new EconomyDeltaMsg { Cargo = (double[])_batchFxStateCargo.GetValue(scratch) };
             trade.Market[0] = new TradeMarketEffect { Port = effect.Port, Good = effect.Good, Supply = step * n, Traded = buy ? -n : n };
             return result;
         }

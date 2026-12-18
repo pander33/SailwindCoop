@@ -118,6 +118,12 @@ namespace SailwindCoop.Runtime
             _amount = Mathf.Clamp(_amount, 1, balance);
 
             wallet.HoldOffer(_to, _currency, _amount);
+            if (wallet.ConsumeOfferTaken())
+            {
+                Stop(wallet, players);
+                _waitRelease = true;
+                return;
+            }
             var delivery = wallet.GetOfferDeliveryState(_to);
             string release = "Release " + keyLabel + ": cancel";
             switch (delivery)

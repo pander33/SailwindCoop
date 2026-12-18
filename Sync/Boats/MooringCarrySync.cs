@@ -74,6 +74,7 @@ namespace SailwindCoop.Sync
                     MooringCarryPatches.RetireNativeThrow(previousThrow.Rope, previousThrow.NativeFence);
                 _pendingThrows.Remove(carry.Index);
                 _nativeThrowCancels.Remove(carry.Index);
+                _dockRequests.Remove(carry.Index);
                 CancelHandoverRetry(carry.Index);
             }
             if (!held && carry.Part == 0 && _pendingThrows.TryGetValue(carry.Index, out var pendingThrow))

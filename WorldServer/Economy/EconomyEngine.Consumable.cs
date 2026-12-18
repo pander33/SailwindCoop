@@ -163,6 +163,40 @@ namespace SailwindCoop.WorldServer
                         CurrencyIndex = currency, TargetItemId = purchase ? grant.ItemId : request.SourceId,
                     });
                     if (veto.IsDenied) return Deny(veto.Reason);
+
+                    // A policy hook can re-enter and mutate wallet, stock, items, or NextItemId.
+                    if (_receipts.TryGet(actorId, request.Id, now, out _) ||
+                        !_db.Players.TryGetValue(actorId, out var liveActor) || !ReferenceEquals(liveActor, actor))
+                        return Deny("Transaction state changed; retry.");
+                    if (!consume)
+                    {
+                        foreach (var existing in _db.Items.Values)
+                            if (existing.Placement == ItemPlacementKind.PlayerHand && existing.HolderPlayerId == actorId)
+                                return Deny("Free your hand first.");
+                    }
+                    if (grant != null && (PeekNextItemId() != grant.ItemId || _db.Items.ContainsKey(grant.ItemId)))
+                        return Deny("Transaction state changed; retry.");
+                    if (purchase)
+                    {
+                        if (_db.Sidecars.TryGetValue(stockKey, out var liveStock) &&
+                            (liveStock == null || liveStock.Length != 20 || BitConverter.ToInt64(liveStock, 0) > now))
+                            return Deny("This box is out of stock.");
+                        int[] liveWallet = ResolveActiveWallet(liveActor, out var liveTreasury);
+                        Guid liveCrew = liveTreasury == null ? Guid.Empty : liveActor.CrewId;
+                        if (liveWallet == null || liveWallet.Length <= currency ||
+                            liveCrew != walletCrew || liveWallet[currency] - price != balanceAfter || liveWallet[currency] < price)
+                            return Deny("Wallet changed; retry.");
+                    }
+                    else
+                    {
+                        if (!_db.Items.TryGetValue(request.SourceId, out var liveSource) || liveSource == null ||
+                            liveSource.PrefabIndex != request.PrefabIndex || !liveSource.IsSold ||
+                            liveSource.MissionIndex >= 0 || liveSource.Amount != request.ExpectedAmount ||
+                            liveSource.ItemRevision + 1u != changed.ItemRevision ||
+                            (consume ? liveSource.Placement != ItemPlacementKind.PlayerHand || liveSource.HolderPlayerId != actorId :
+                                !CanReachConsumable(liveSource, position, out _)))
+                            return Deny("The item has changed.");
+                    }
                 }
                 var answer = new ModConsumable.Reply { Id = request.Id, Success = true,
                     GrantedId = grant?.ItemId ?? 0u, Remaining = purchase ? capacity : (int)changed.Amount };
@@ -186,10 +220,19 @@ namespace SailwindCoop.WorldServer
                 });
                 byte[] operation = ModConsumable.Encode(request);
                 var result = EncodeFacts(w => { w.Write(operation.Length); w.Write(operation); w.Write(ModConsumable.Encode(answer)); });
+                bool didApply = false;
                 var receipt = CommitAndReceipt(WalOpKind.ModConsumable, actorId, request.Id, now, facts, result,
-                    opId => ApplyConsumable(actorId, opId, portId, walletCrew, currency, balanceAfter,
-                        restock, shelfPosition, changed, grant, stockKey));
-                applied = true;
+                    opId =>
+                    {
+                        didApply = true;
+                        ApplyConsumable(actorId, opId, portId, walletCrew, currency, balanceAfter,
+                            restock, shelfPosition, changed, grant, stockKey);
+                    });
+                applied = didApply;
+                if (!didApply)
+                    return TryReadConsumableReceipt(receipt.ResultPayload, request, worldContent, out var cached)
+                        ? cached
+                        : Deny("This consumable request was already finalized.");
                 if (purchase)
                     NotifyCommittedEconomyOp(receipt, WalOpKind.ShopBuy, actorId, portId, -price, currency, 1, 0, now);
                 return answer;

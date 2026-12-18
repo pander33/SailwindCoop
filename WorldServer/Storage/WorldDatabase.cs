@@ -138,7 +138,7 @@ namespace SailwindCoop.WorldServer
                 boatSceneIdx,
                 Guid.Empty,
                 Guid.Empty,
-                2500,
+                VesselCatalogService.Default.GetShipGoldPrice(boatSceneIdx),
                 starterPlan,
                 isStarterVessel: true,
                 starterRegion: (byte)region,

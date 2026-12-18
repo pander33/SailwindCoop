@@ -93,9 +93,13 @@ namespace SailwindCoop.Sync
 
         private static bool GuardMarketAdvance(IslandMarket __0)
         {
-            if (!SkipWhenMirrored()) return false;
-            var sync = MarketSync.Instance;
-            return sync == null || sync.CanAdvanceLiveMarket(__0);
+            try
+            {
+                if (!SkipWhenMirrored()) return false;
+                var sync = MarketSync.Instance;
+                return sync == null || sync.CanAdvanceLiveMarket(__0);
+            }
+            catch (Exception e) { Fault("guard market advance", e); return !SessionGateway.IsDedicatedPlaying; }
         }
 
         internal static EoMarketContinuation ReadMarketContinuation()

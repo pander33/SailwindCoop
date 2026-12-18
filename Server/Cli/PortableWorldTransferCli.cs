@@ -228,8 +228,10 @@ namespace SailwindCoop.Server
                     case ItemPlacementKind.VesselDeck:
                         return current.ParentItemId == 0 && ships.Contains(current.VesselId);
                     case ItemPlacementKind.Container:
-                        if (current.ParentItemId == 0 || !db.Items.TryGetValue(current.ParentItemId, out current) ||
-                            current == null || !PortableItemCatalog103.IsCrate(current.PrefabIndex)) return false;
+                        if (current.ParentItemId == 0 || !db.Items.TryGetValue(current.ParentItemId, out var parent) ||
+                            parent == null || !PortableItemCatalog103.IsCrate(parent.PrefabIndex) ||
+                            parent.VesselId != current.VesselId) return false;
+                        current = parent;
                         break;
                     default: return false;
                 }

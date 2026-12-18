@@ -50,6 +50,7 @@ namespace SailwindCoop.ModApi
                 prefabs.Length == 0 || prefabs.Length > 64 || !TryGetModHandle(guid, out var mod) ||
                 !(mod is ModHandle owner) || owner.Spec.Requirement != ModRequirementPolicy.WorldCritical ||
                 owner.Spec.ConfigFingerprint == 0 || ClassicFixturePackages.ContainsKey(mod.ModId) ||
+                ContentMods.ContainsKey(mod.ModId) ||
                 (owner.Spec.PrefabFingerprint != 0 && owner.Spec.PrefabFingerprint != fingerprint))
                 return false;
             var declaration = new ClassicFixtureRegistration { Fingerprint = fingerprint };

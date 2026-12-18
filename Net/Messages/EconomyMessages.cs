@@ -995,15 +995,25 @@ namespace SailwindCoop.Net
         public MsgType Type => MsgType.FinancedCargo;
         public void Serialize(NetDataWriter w)
         {
+            var ids = InstanceIds ?? System.Array.Empty<int>();
             w.Put(Enabled);
-            w.Put(InstanceIds.Length);
-            foreach (int id in InstanceIds) w.Put(id);
-            if (Revision == 0) return;
+            if (Revision == 0)
+            {
+                w.Put(ids.Length);
+                foreach (int id in ids) w.Put(id);
+                return;
+            }
+            var owned = Owned ?? System.Array.Empty<CargoLoanTerms>();
+            var closed = Closed ?? System.Array.Empty<CargoLoanTerms>();
+            if (ids.Length > Limit || owned.Length > Limit || closed.Length > Limit || WorldEpoch == 0)
+                throw new System.InvalidOperationException("FinancedCargoMsg exceeds wire limits or has zero WorldEpoch.");
+            w.Put(ids.Length);
+            foreach (int id in ids) w.Put(id);
             w.Put((byte)1); w.Put(WorldEpoch); w.Put(Revision);
-            w.Put((ushort)Owned.Length);
-            foreach (var t in Owned) t.Write(w);
-            w.Put((ushort)Closed.Length);
-            foreach (var t in Closed) t.Write(w);
+            w.Put((ushort)owned.Length);
+            foreach (var t in owned) t.Write(w);
+            w.Put((ushort)closed.Length);
+            foreach (var t in closed) t.Write(w);
         }
 
         private static CargoLoanTerms[] ReadTerms(NetDataReader r)
@@ -1026,7 +1036,14 @@ namespace SailwindCoop.Net
             if (count < 0 || count > r.AvailableBytes / sizeof(int)) throw new System.FormatException("financed cargo count " + count);
             InstanceIds = new int[count];
             for (int i = 0; i < count; i++) InstanceIds[i] = r.GetInt();
-            if (r.AvailableBytes == 0) return;
+            if (r.AvailableBytes == 0)
+            {
+                WorldEpoch = 0;
+                Revision = 0;
+                Owned = System.Array.Empty<CargoLoanTerms>();
+                Closed = System.Array.Empty<CargoLoanTerms>();
+                return;
+            }
             if (count > Limit || r.GetByte() != 1 || (WorldEpoch = r.GetULong()) == 0 || (Revision = r.GetULong()) == 0)
                 throw new System.FormatException("Invalid cargo loan revision");
             Owned = ReadTerms(r); Closed = ReadTerms(r);

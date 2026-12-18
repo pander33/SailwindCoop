@@ -390,7 +390,13 @@ namespace SailwindCoop.Sync
                     retracting = ItemComponents.Read<Transform[]>(spyglass, "movingParts");
                     travel = ItemComponents.Read<float>(spyglass, "partsMovement");
                 }
-                catch (MissingFieldException) { } // Leave unrecognised shapes on the legacy mount.
+                catch (Exception e)
+                {
+                    retracting = null;
+                    travel = 0f;
+                    if (!(e is MissingFieldException))
+                        Plugin.Logger?.LogWarning("[PlayerBelt] spyglass fields: " + e.Message);
+                } // Leave unrecognised shapes on the legacy mount.
             }
             bool compact = retracting != null && retracting.Length > 0 && travel > 0f;
             bool hasScopeBounds = false;

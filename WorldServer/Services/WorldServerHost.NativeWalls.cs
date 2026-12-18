@@ -158,8 +158,9 @@ namespace SailwindCoop.WorldServer
             foreach (var item in Database.Items.Values)
             {
                 if (item == null || !Database.IsNativeLampSocketEndpoint(item.ItemId)) continue;
-                if (!Database.Vessels.TryGetValue(item.VesselId, out var vessel) || vessel.IsStored) return false;
+                if (!Database.Vessels.TryGetValue(item.VesselId, out var vessel)) return false;
                 if (!bubble.SimulatedBoatIndices.Contains(vessel.BoatIndex)) continue;
+                if (vessel.IsStored) return false;
                 var kind = item.NativeWall.HasValue ? NativeFittingKind.Wall :
                     item.NativeSocket == NativeSocketKind.VanillaLamp ? NativeFittingKind.Occupant : NativeFittingKind.DeckHook;
                 if (kind == NativeFittingKind.Wall &&

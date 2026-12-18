@@ -445,8 +445,16 @@ namespace SailwindCoop.Sync
         private static bool PreNailItem(ShipItem __0, out NailBefore __state)
         {
             __state = null;
-            if (ItemSync.Instance?.ProtectNativeFitting(__0) == true ||
-                ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true) return false;
+            try
+            {
+                if (ItemSync.Instance?.ProtectNativeFitting(__0) == true ||
+                    ItemSync.Instance?.ClassicCarrierSaveProtects(__0) == true) return false;
+            }
+            catch (Exception e)
+            {
+                WarnPatch("[ItemPatches] PreNailItem guard: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
             NailBefore state = null;
             SailwindCoop.Runtime.PatchGuard.Run(() => {
                 if (__0 != null) state = new NailBefore { Target = __0, Nailed = __0.nailed };
@@ -455,8 +463,11 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static bool PreDestroy(ShipItem __instance) =>
-            ItemSync.Instance?.ClassicCarrierSaveProtects(__instance) != true;
+        private static bool PreDestroy(ShipItem __instance)
+        {
+            try { return ItemSync.Instance?.ClassicCarrierSaveProtects(__instance) != true; }
+            catch (Exception e) { WarnPatch("[ItemPatches] PreDestroy: " + e.Message); return true; }
+        }
         private static bool PreHammerAltActivate(ShipItemHammer __instance, out NailBefore __state)
         {
             NailBefore state = null;
@@ -465,7 +476,12 @@ namespace SailwindCoop.Sync
                 if (target != null) state = new NailBefore { Target = target, Nailed = target.nailed };
             }, e => WarnPatch("[ItemPatches] PreHammerAltActivate: " + e));
             __state = state;
-            return state == null || ItemSync.Instance?.ProtectNativeFitting(state.Target) != true;
+            try { return state == null || ItemSync.Instance?.ProtectNativeFitting(state.Target) != true; }
+            catch (Exception e)
+            {
+                WarnPatch("[ItemPatches] PreHammerAltActivate guard: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
         private static void PostNailItem(NailBefore __state)
         {
@@ -508,9 +524,18 @@ namespace SailwindCoop.Sync
 
         private static bool PreLampHookItemClick(ShipItemLampHook __instance, PickupableItem __0, ref bool __result)
         {
-            if (ItemSync.Instance?.TakeNativeLampLocalClick(__instance, __0) != true) return true;
-            __result = false; // Native will not drop the hand until the authoritative projection.
-            return false;
+            try
+            {
+                if (ItemSync.Instance?.TakeNativeLampLocalClick(__instance, __0) != true) return true;
+                __result = false; // Native will not drop the hand until the authoritative projection.
+                return false;
+            }
+            catch (Exception e)
+            {
+                WarnPatch("[ItemPatches] PreLampHookItemClick: " + e.Message);
+                if (SessionGateway.IsDedicatedPlaying) { __result = false; return false; }
+                return true;
+            }
         }
 
         private static void PostLampHookItemClick(ShipItemLampHook __instance, PickupableItem __0, bool __result)

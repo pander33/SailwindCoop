@@ -26,9 +26,13 @@ namespace SailwindCoop.Sync
 
         private static void ExcludeClassicCarrierPendingGoods(ref IEnumerable<Good> __0)
         {
-            var sync = ItemSync.Instance;
-            if (__0 != null && sync?.HasClassicCarrierSavePending == true)
-                __0 = __0.Where(good => good != null && !sync.ClassicCarrierSaveProtects(good.GetComponent<ShipItem>()));
+            try
+            {
+                var sync = ItemSync.Instance;
+                if (__0 != null && sync?.HasClassicCarrierSavePending == true)
+                    __0 = __0.Where(good => good != null && !sync.ClassicCarrierSaveProtects(good.GetComponent<ShipItem>()));
+            }
+            catch (Exception e) { Fault("exclude Classic carrier pending goods", e); }
         }
 
         private static bool AllowClassicNonCartBulk(object[] args)

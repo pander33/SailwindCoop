@@ -79,9 +79,13 @@ namespace SailwindCoop.Sync
 
         private static bool AllowOutsideCargoPilot()
         {
-            if (!CargoPilotActive) return true;
-            Notify("Economy Overhaul finance, FX and offices are unavailable in this cargo pilot.");
-            return false;
+            try
+            {
+                if (!CargoPilotActive) return true;
+                Notify("Economy Overhaul finance, FX and offices are unavailable in this cargo pilot.");
+                return false;
+            }
+            catch (Exception e) { Fault("cargo pilot guard", e); return !SessionGateway.IsDedicatedPlaying; }
         }
 
         // Exact data that the operator collected on a disposable reference client.
@@ -150,9 +154,9 @@ namespace SailwindCoop.Sync
         private static System.Reflection.MethodInfo FindPilotCart() =>
             AccessTools.DeclaredMethod(T("CartDelivery"), "Hired", new[] { typeof(IslandMarket), typeof(string).MakeByRefType() });
 
-        private static string PilotSelectionError(EconomyUI ui)
+        private static string PilotSelectionError(EconomyUI ui, int quantity = 0)
         {
-            int quantity = PilotQuantity();
+            if (quantity <= 0) quantity = PilotQuantity();
             if (quantity < 1 || quantity > (CoopBehaviour.Instance?.Dedicated?.SupportsNativeCargoQuotes == true ? CargoTxWire.NativeLimit : 1))
                 return "This market does not allow that order size.";
             var market = AuthoritativeCargoTradePatches.ReadSelectedMarket(ui);
@@ -168,7 +172,7 @@ namespace SailwindCoop.Sync
         }
 
         internal static bool ReadCargoPilotSelection(EconomyUI ui, bool buy, out CargoTradeQuoteRequestMsg request,
-            out int displayedPrice, out string error)
+            out int displayedPrice, out string error, int quantity = 0)
         {
             request = null;
             displayedPrice = 0;
@@ -176,14 +180,15 @@ namespace SailwindCoop.Sync
             if (ui == null || !ui.uiActive) return false;
             try
             {
-                string selectionError = PilotSelectionError(ui);
+                int resolvedQuantity = quantity > 0 ? quantity : PilotQuantity();
+                string selectionError = PilotSelectionError(ui, resolvedQuantity);
                 if (selectionError != null) { error = selectionError; return false; }
                 // Don't ask EO to validate a transaction against its local stock,
                 // gold or cached UI prices. Only the server can quote/settle the grid.
                 return AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out displayedPrice, out error,
                     readDisplayedPrice: false, saleFilter: item => !LocalFinanced(item) &&
                         (SessionGateway.AtomicCargoCredit || !(FinancedCargoSync.Instance?.Blocks(item) ?? false)),
-                    quantity: PilotQuantity());
+                    quantity: resolvedQuantity);
             }
             catch (Exception ex) { Fault("cargo pilot selection", ex); return false; }
         }

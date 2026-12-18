@@ -54,7 +54,9 @@ namespace SailwindCoop.Net
             if (reply?.Length != 17) return false;
             var r = new NetDataReader(reply);
             if (BubbleWire.ReadGuid(r) != Id) return false;
-            result = (ExchangeResult)r.GetByte();
+            byte code = r.GetByte();
+            if (code > (byte)ExchangeResult.Uncertain) return false;
+            result = (ExchangeResult)code;
             return true;
         }
     }

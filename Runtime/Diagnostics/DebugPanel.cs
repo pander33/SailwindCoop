@@ -520,24 +520,37 @@ namespace SailwindCoop.Runtime
         internal void CompleteAdminTeleport(VesselLifecycleStateMsg result)
         {
             if (_pendingTeleportId == 0u || result.RequestId != _pendingTeleportId) return;
-            _pendingTeleportId = 0u;
-            if (!result.Succeeded || _pendingTeleportBoat != result.BoatIndex ||
-                Time.realtimeSinceStartup > _pendingTeleportDeadline || GameState.recovering ||
+            var recovery = _pendingRecoveryPort;
+            var footPort = _pendingFootPort;
+            ushort pendingBoat = _pendingTeleportBoat;
+            float deadline = _pendingTeleportDeadline;
+            ClearPendingAdminTeleport();
+            if (!result.Succeeded || pendingBoat != result.BoatIndex ||
+                Time.realtimeSinceStartup > deadline || GameState.recovering ||
                 !GameState.playing || GameState.currentlyLoading)
             {
                 _status = "teleport: denied or expired";
                 return;
             }
-            if (_pendingRecoveryPort != null)
-                Sync.RecoveryPatches.DebugPrepareTeleport(_pendingRecoveryPort);
-            else if (_pendingFootPort != null)
-                MovePlayerTo(_pendingFootPort.transform, turn: false);
+            if (recovery != null)
+                Sync.RecoveryPatches.DebugPrepareTeleport(recovery);
+            else if (footPort != null)
+                MovePlayerTo(footPort.transform, turn: false);
             else
             {
                 _status = "teleport: port no longer loaded";
                 return;
             }
             _status = "teleport confirmed";
+        }
+
+        internal void ClearPendingAdminTeleport()
+        {
+            _pendingTeleportId = 0u;
+            _pendingTeleportBoat = 0;
+            _pendingTeleportDeadline = 0f;
+            _pendingRecoveryPort = null;
+            _pendingFootPort = null;
         }
 
         private void AdvanceTime(float hours)
@@ -843,6 +856,16 @@ namespace SailwindCoop.Runtime
                     return;
                 }
                 var coop = CoopBehaviour.Instance;
+                if (coop != null && coop.IsDedicatedActive && !coop.IsDedicatedPlaying)
+                {
+                    _status = "dedicated session still connecting";
+                    return;
+                }
+                if (_boatTeleport || GameState.recovering)
+                {
+                    _status = "teleport: a recovery or a teleport is still going on";
+                    return;
+                }
                 if (coop != null && coop.IsDedicatedPlaying)
                 {
                     RequestAdminTeleport(coop, null, port);

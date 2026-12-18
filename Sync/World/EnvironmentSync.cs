@@ -18,6 +18,7 @@ namespace SailwindCoop.Sync
         private float _receivedStamp = float.NegativeInfinity;
         private uint _pauseRevision;
         private long _snapshotTick = long.MinValue;
+        internal void OnDedicatedProducerChanged() => _snapshotTick = long.MinValue;
         private float _scaledSinceSend, _realSinceSend;
         private bool _windDisabled;     // client: did we turn off the local Wind sim?
         private bool _wavesDisabled;    // client: did we turn off the local WavesInertia sim?

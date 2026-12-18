@@ -720,6 +720,8 @@ namespace SailwindCoop.Sync
             _pendingLoadedWorldToken = ExtractWorldToken(host);
             host.modData?.Remove(LiveHostSessionModKey);
             ClassicEconomyReputation.StripFromGuestSnapshot(host.modData);
+            ClassicCarrierJournal.StripFromGuestSnapshot(host.modData);
+            ClassicCarrierEscrow.StripFromGuestSnapshot(host.modData);
             ClassicRentalJournal.StripFromGuestSnapshot(host.modData);
             CoopProfile.MergeInto(host);
             string itemProblem = SharedPrefabRegistry.PersonalItemProblem(entries, host);

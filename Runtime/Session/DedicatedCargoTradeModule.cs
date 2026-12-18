@@ -23,6 +23,7 @@ namespace SailwindCoop.Runtime
         private bool _modifierReleased;
         internal static bool PayoffModifier => Input.GetKey(KeyCode.LeftShift) || Input.GetKey(KeyCode.RightShift);
         private bool _buy, _economyOverhaul;
+        private int _quantity = 1;
         private int _shownCost;
         private float _expires;
         private readonly CargoMarketView _book = new CargoMarketView();
@@ -95,7 +96,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        internal void Select(EconomyUI ui, bool buy, bool economyOverhaul = false, bool borrow = false)
+        internal void Select(EconomyUI ui, bool buy, bool economyOverhaul = false, bool borrow = false, int quantity = 1)
         {
             if (!CanTradeNow() || !EnsureIntent())
             {
@@ -107,7 +108,8 @@ namespace SailwindCoop.Runtime
                 AuthoritativeCargoTradePatches.Notify("Checking the previous cargo trade with the server.");
                 return;
             }
-            if (!ReadSelection(ui, buy, economyOverhaul, out var input, out int price, out string error))
+            int requestedQuantity = quantity > 0 ? quantity : 1;
+            if (!ReadSelection(ui, buy, economyOverhaul, requestedQuantity, out var input, out int price, out string error))
             {
                 ClearQuote();
                 AuthoritativeCargoTradePatches.Notify(error);
@@ -129,6 +131,7 @@ namespace SailwindCoop.Runtime
             _ui = ui;
             _buy = buy;
             _economyOverhaul = economyOverhaul;
+            _quantity = requestedQuantity;
             _shownCost = price;
             _expires = now + 8f;
             _session.Send(input, DeliveryMethod.ReliableOrdered);
@@ -162,8 +165,8 @@ namespace SailwindCoop.Runtime
             _pledge != null && _pledge.GetComponent<SaveablePrefab>()?.instanceId == (int)_input.PayoffItemId &&
             FinancedCargoSync.Instance?.Blocks(_pledge) == true;
 
-        private bool ReadSelection(EconomyUI ui, bool buy, bool eo, out CargoTradeQuoteRequestMsg request,
-            out int price, out string error) => eo ? EconomyOverhaulCompat.ReadCargoPilotSelection(ui, buy, out request, out price, out error) :
+        private bool ReadSelection(EconomyUI ui, bool buy, bool eo, int quantity, out CargoTradeQuoteRequestMsg request,
+            out int price, out string error) => eo ? EconomyOverhaulCompat.ReadCargoPilotSelection(ui, buy, out request, out price, out error, quantity) :
                 AuthoritativeCargoTradePatches.TryRead(ui, buy, out request, out price, out error,
                     liveWarehouse: _session.SupportsVanillaWarehouseCheckout);
 
@@ -198,7 +201,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             // No background confirmations after closing the book or changing selection.
-            if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, out var current, out var price, out _))
+            if (!CanTradeNow() || !ReadSelection(_ui, _buy, _economyOverhaul, _quantity, out var current, out var price, out _))
             {
                 ClearQuote();
                 return;

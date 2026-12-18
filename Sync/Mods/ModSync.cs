@@ -608,13 +608,13 @@ namespace SailwindCoop.Sync
             DropDownload();
 #endif
             Count(out int missing, out int different);
+            bool dedicated = _dedicatedClientActive;
+            if (!SendResult(ModSyncDecision.Proceed)) return;
             _phase = Phase.Idle;
             var text = new StringBuilder("Joined with a different mod set (" + missing + " missing, " + different +
                                          " different). Some things may not match the host.");
             AppendSettings(text);
             _message = text.ToString();
-            bool dedicated = _dedicatedClientActive;
-            SendResult(ModSyncDecision.Proceed);
             if (dedicated) _dedicatedLocalMods.Record(_localOnly);
             ClearDedicatedContext();
         }
@@ -633,7 +633,7 @@ namespace SailwindCoop.Sync
             ClientLeave?.Invoke("mods-cancelled");
         }
 
-        private void SendResult(ModSyncDecision decision)
+        private bool SendResult(ModSyncDecision decision)
         {
             Count(out int missing, out int different);
             try
@@ -647,6 +647,8 @@ namespace SailwindCoop.Sync
                         features |= _net.HostModFeatures & ClassicCarrierMessage.PersonalRecovery;
                         if (PaidCartNativeHooks.ClassicReady)
                             features |= _net.HostModFeatures & ClassicCarrierMessage.SteamCheckout;
+                        if (EconomyOverhaulCompat.ClassicRentalReady)
+                            features |= _net.HostModFeatures & ClassicRentalMessage.Feature;
                     }
                     else if (Plugin.LanCartPair != null)
                     {
@@ -655,8 +657,6 @@ namespace SailwindCoop.Sync
                             features |= _net.HostModFeatures & ModFeatures.ClassicLanCarrierCheckout;
                     }
                 }
-                if (!_dedicatedClientActive && EconomyOverhaulCompat.ClassicRentalReady)
-                    features |= _net.HostModFeatures & ClassicRentalMessage.Feature;
                 if (!_dedicatedClientActive && _validatedClassicEconomy && decision == ModSyncDecision.Proceed)
                 {
                     _clientSimulationProblem = ModCatalog.ClassicEconomySettingsProblem(
@@ -665,7 +665,7 @@ namespace SailwindCoop.Sync
                     {
                         _phase = Phase.Deciding;
                         NeedsAttention?.Invoke();
-                        return;
+                        return false;
                     }
                     features |= ModFeatures.ClassicEconomyOverhaul124;
                     if (EconomyOverhaulCompat.ClassicBatchReady)
@@ -684,11 +684,16 @@ namespace SailwindCoop.Sync
                 if (_dedicatedClientActive)
                 {
                     _dedicatedSendResult?.Invoke(resultMsg);
-                    return;
+                    return true;
                 }
                 _net.Broadcast(resultMsg, DeliveryMethod.ReliableOrdered);
+                return true;
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[Mods] role=Client answer not sent: " + e.Message); }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[Mods] role=Client answer not sent: " + e.Message);
+                return false;
+            }
         }
 
         private void Count(out int missing, out int different)

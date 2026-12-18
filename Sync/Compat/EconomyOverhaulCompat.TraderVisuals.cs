@@ -123,9 +123,14 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeTraderBegin(object __0)
         {
-            // Keep EO office-owned fleet copies on their native path. The scope
-            // of this adapter is the NPC portion of EO's visible traffic only.
-            return !TraderView.Mirroring || !EoTraderVisualMsg.RegularId((int)TraderView.Id.GetValue(__0));
+            try
+            {
+                // Keep EO office-owned fleet copies on their native path. The scope
+                // of this adapter is the NPC portion of EO's visible traffic only.
+                if (!TraderView.Mirroring || __0 == null || TraderView.Id == null) return true;
+                return !EoTraderVisualMsg.RegularId((int)TraderView.Id.GetValue(__0));
+            }
+            catch (Exception ex) { Fault("before trader begin", ex); return true; }
         }
 
         internal static void ReceiveTraderVisuals(CoopNet net, EoTraderVisualMsg message, NetPeer fromPeer)

@@ -31,15 +31,29 @@ namespace SailwindCoop.Sync
                 ? (_localAvatar.Body != null ? _localAvatar.Body : _localAvatar.Go.transform)
                 : null;
 
+        private static void ObserveLocalHeldProp(AvatarActionOverlays overlays, RemoteAvatar avatar, ShipItem held)
+        {
+            if (overlays != null && overlays.ObserveHeldItem(held != null ? held.GetInstanceID() : 0))
+            {
+                avatar?.Rig?.CancelHeldItemShift();
+                avatar?.BodyEffects.ClearHeldPipe();
+            }
+        }
+
         public void NotifyLocalActionVisual(PlayerSoundKind kind, byte flags = 0, byte param = 0)
         {
+            if (kind == PlayerSoundKind.PipeExhale && _localAvatar != null && _localAvatar.Go != null)
+                _localAvatar.BodyEffects.TriggerPipeExhale(_localAvatar.Go.transform, Mathf.Clamp(param / 25f, 0.25f, 5.5f));
+            ShipItem held = ItemSync.Instance?.LocalHeldItem;
+            ObserveLocalHeldProp(_localActionOverlays, _localAvatar, held);
+            var role = held != null ? NativePropContact.RoleOf(held) : AvatarActionOverlays.HeldPropRole.Other;
+            if (!AvatarActionOverlays.MatchesHeldAction((byte)kind, role))
+                return;
             _localActionOverlays.Notify((byte)kind, flags, param, Time.unscaledTime);
             if (_localAvatar != null)
             {
                 if (kind == PlayerSoundKind.PipeInhale)
                     _localAvatar.BodyEffects.SetPipeInhale((flags & 1) != 0);
-                else if (kind == PlayerSoundKind.PipeExhale && _localAvatar.Go != null)
-                    _localAvatar.BodyEffects.TriggerPipeExhale(_localAvatar.Go.transform, Mathf.Clamp(param / 25f, 0.25f, 5.5f));
                 else if (kind == PlayerSoundKind.OarRow)
                     _localAvatar.BodyEffects.TriggerOarStroke();
             }

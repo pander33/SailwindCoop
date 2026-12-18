@@ -164,19 +164,39 @@ namespace SailwindCoop.WorldServer
 
                 byte[] stock = null;
                 EconomyStateMsg projection = null;
-                if (catalog.LiveWarehouse)
+                if (PluginHooks != null)
                 {
                     // A policy hook can re-enter and change the selected cargo, wallet,
-                    // market, active crew or next item ID. Recheck before writing facts.
+                    // market, active crew, credit state or next item ID. Recheck before writing facts.
                     if (_receipts.TryGet(actor, commit.RequestId, now, out _) ||
                         !TryPlanCargo(catalog, actor, position, plan.Request, out var current, out _, out _, markets) ||
                         current.Revision != plan.Revision || current.WarehouseWriter != plan.WarehouseWriter ||
                         current.WalletAtQuote != plan.WalletAtQuote ||
                         current.TreasuryId != plan.TreasuryId || current.NetCost != plan.NetCost ||
-                        (granted.Count != 0 && (PeekNextItemId() != granted[0].ItemId || _db.Items.ContainsKey(granted[0].ItemId))) ||
-                        !markets.StageWarehouse(plan.Port.Id, plan.Revision, plan.Stock, granted.Count != 0, out stock, out projection))
+                        current.ChangesCredit != plan.ChangesCredit ||
+                        current.NewPrincipal != plan.NewPrincipal || current.NewInterest != plan.NewInterest ||
+                        current.Repaid != plan.Repaid ||
+                        current.Buys.Count != granted.Count || current.Sales.Count != sold.Count ||
+                        (granted.Count != 0 && PeekNextItemId() != granted[0].ItemId))
                         return Fail(CargoTxCode.StaleQuote, "The warehouse or wallet changed; request a new quote.");
+                    for (int i = 0; i < granted.Count; i++)
+                    {
+                        if (_db.Items.ContainsKey(granted[i].ItemId))
+                            return Fail(CargoTxCode.StaleQuote, "The warehouse or wallet changed; request a new quote.");
+                    }
+                    for (int i = 0; i < sold.Count; i++)
+                    {
+                        if (current.Sales[i].ItemId != sold[i].ItemId ||
+                            !_db.Items.TryGetValue(sold[i].ItemId, out var liveSold) ||
+                            liveSold == null || liveSold.Placement == ItemPlacementKind.Tombstone ||
+                            liveSold.ItemRevision + 1u != sold[i].ItemRevision ||
+                            liveSold.LifecycleRevision + 1u != sold[i].LifecycleRevision)
+                            return Fail(CargoTxCode.StaleQuote, "The warehouse or wallet changed; request a new quote.");
+                    }
                 }
+                if (catalog.LiveWarehouse &&
+                    !markets.StageWarehouse(plan.Port.Id, plan.Revision, plan.Stock, granted.Count != 0, out stock, out projection))
+                    return Fail(CargoTxCode.StaleQuote, "The warehouse or wallet changed; request a new quote.");
                 var result = new CargoTradeReceiptMsg { RequestId = commit.RequestId,
                     WorldEpoch = _db.WorldEpoch, Code = CargoTxCode.Ok,
                     OperationId = Math.Max(_db.LastOperationId, _wal.LastOperationId) + 1,
@@ -206,8 +226,10 @@ namespace SailwindCoop.WorldServer
                     w.Write((byte)granted.Count); foreach (var item in granted) WorldDatabase.WriteItem(w, item, 7);
                     if (plan.ChangesCredit) { w.Write(plan.NewPrincipal); w.Write(plan.NewInterest); }
                 });
+                bool didApply = false;
                 void ApplyCommitted(ulong op)
                 {
+                    didApply = true;
                     ApplyCargoCheckout(actor, op, commit.QuoteId, plan.TreasuryId, plan.Port.Currency,
                         plan.Port.Id, plan.WalletAfter, stock, sold, granted, result, receiptBody, catalog.PriceGrid != null,
                         plan.NewPrincipal, plan.NewInterest, plan.ChangesCredit, payoff, catalog.LiveWarehouse);
@@ -220,7 +242,11 @@ namespace SailwindCoop.WorldServer
                     ? CommitExistingCommerce(new PreparedExistingCommerce(WalOpKind.CargoCheckout, actor,
                         commit.RequestId, facts, receiptBody, ApplyCommitted), now)
                     : CommitAndReceipt(WalOpKind.CargoCheckout, actor, commit.RequestId, now, facts, receiptBody, ApplyCommitted);
-                applied = true;
+                applied = didApply;
+                if (!didApply)
+                    return TryReadCargoReceipt(actor, commit.RequestId, out _, out var cached)
+                        ? cached
+                        : Fail(CargoTxCode.Conflict, "This cargo trade request was already finalized.");
                 portId = plan.Port.Id;
                 portPosition = plan.Port.Anchor;
                 if (projection != null) publish?.Invoke(projection);

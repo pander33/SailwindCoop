@@ -87,56 +87,80 @@ namespace SailwindCoop.Sync
 
         private static bool GuardNativeRentalAction(PurchasableBoat boat, ClassicRentalAction action)
         {
-            if (SessionGateway.IsDedicatedActive)
+            try
             {
-                Notify("Native Economy Overhaul rentals are not available on Dedicated worlds.");
-                return false;
+                if (SessionGateway.IsDedicatedActive)
+                {
+                    Notify("Native Economy Overhaul rentals are not available on Dedicated worlds.");
+                    return false;
+                }
+                if (ShipyardSync.RentalRecoveryBlocked)
+                {
+                    Notify("Rental saved. Reload the world before using the rental sign.");
+                    return false;
+                }
+                var shipyard = ShipyardSync.Instance;
+                if (shipyard?.UsesClassicRental == true)
+                {
+                    shipyard.RequestClassicRental(boat, action);
+                    return false;
+                }
+                return !IsClient;
             }
-            if (ShipyardSync.RentalRecoveryBlocked)
-            {
-                Notify("Rental saved. Reload the world before using the rental sign.");
-                return false;
-            }
-            var shipyard = ShipyardSync.Instance;
-            if (shipyard?.UsesClassicRental == true)
-            {
-                shipyard.RequestClassicRental(boat, action);
-                return false;
-            }
-            return !IsClient;
+            catch (Exception e) { Fault("guard native rental action", e); return false; }
         }
 
         private static bool GuardRentalRefusal(ref string __result)
         {
-            if (ShipyardSync.RentalRecoveryBlocked)
+            try
             {
-                __result = "Rental saved. Reload the world before using the rental sign.";
+                if (ShipyardSync.RentalRecoveryBlocked)
+                {
+                    __result = "Rental saved. Reload the world before using the rental sign.";
+                    return false;
+                }
+                if (!SessionGateway.IsDedicatedActive && (!IsClient || ShipyardSync.Instance?.UsesClassicRental == true))
+                    return true;
+                __result = SessionGateway.IsDedicatedActive ? "Native rentals are not available on Dedicated worlds." : HostOnlyText;
                 return false;
             }
-            if (!SessionGateway.IsDedicatedActive && (!IsClient || ShipyardSync.Instance?.UsesClassicRental == true))
-                return true;
-            __result = SessionGateway.IsDedicatedActive ? "Native rentals are not available on Dedicated worlds." : HostOnlyText;
-            return false;
+            catch (Exception e) { Fault("guard rental refusal", e); __result = HostOnlyText; return false; }
         }
 
         private static bool GuardRentalPledge(PurchasableBoat __0, ref string __result)
         {
-            if (ShipyardSync.Instance?.TracksClassicRental == true && __0 != null &&
-                TryNativeRental(out var rental) && __0.GetComponent<SaveableObject>()?.sceneIndex == rental.Ship)
+            try
             {
-                __result = "This shared rental cannot be pledged.";
-                return false;
+                if (ShipyardSync.Instance?.TracksClassicRental == true && __0 != null &&
+                    TryNativeRental(out var rental) && __0.GetComponent<SaveableObject>()?.sceneIndex == rental.Ship)
+                {
+                    __result = "This shared rental cannot be pledged.";
+                    return false;
+                }
+                return RefuseText(ref __result);
             }
-            return RefuseText(ref __result);
+            catch (Exception e) { Fault("guard rental pledge", e); __result = HostOnlyText; return false; }
         }
 
-        private static bool GuardNativeRentalEnding() =>
-            !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
-            ShipyardSync.Instance?.TracksClassicRental != true;
+        private static bool GuardNativeRentalEnding()
+        {
+            try
+            {
+                return !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
+                    ShipyardSync.Instance?.TracksClassicRental != true;
+            }
+            catch (Exception e) { Fault("guard native rental ending", e); return false; }
+        }
 
-        private static bool GuardNativeRentalDay() =>
-            !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
-            ShipyardSync.Instance?.TracksClassicRental != true;
+        private static bool GuardNativeRentalDay()
+        {
+            try
+            {
+                return !IsClient && !SessionGateway.IsDedicatedActive && !ShipyardSync.RentalRecoveryBlocked &&
+                    ShipyardSync.Instance?.TracksClassicRental != true;
+            }
+            catch (Exception e) { Fault("guard native rental day", e); return false; }
+        }
 
         internal static bool TryNativeRental(out ClassicRentalTerms terms)
         {

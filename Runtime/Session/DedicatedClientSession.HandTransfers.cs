@@ -58,7 +58,7 @@ namespace SailwindCoop.Runtime
                 return true;
             }
 
-            if (_pendingHandTicket != control.Ticket) return true;
+            if (_handJournalBlocked || _pendingHandTicket != control.Ticket) return true;
             switch (control.Status)
             {
                 case HandTransferWire.Outcome.Committed:
@@ -118,19 +118,21 @@ namespace SailwindCoop.Runtime
         {
             // The server sends current WalletState; this status never applies a debit or credit.
             Guid newerTicket = Guid.Empty;
+            bool journalCleaned = false;
             try
             {
                 using var journalLock = LockHandJournal();
                 var saved = ReadHandTicket(_handJournalPath);
                 if (saved == _pendingHandTicket) File.Delete(_handJournalPath);
                 else newerTicket = saved; // Other local process already retired this ticket.
+                journalCleaned = true;
             }
             catch (Exception ex)
             {
                 _handJournalBlocked = true;
                 Plugin.Logger?.LogWarning("[Hand transfer] Couldn't remove status ticket: " + ex.Message);
             }
-            _pendingHandTicket = newerTicket;
+            _pendingHandTicket = journalCleaned ? newerTicket : Guid.Empty;
             _handStatusChecks = 0;
             _nextHandStatus = Time.realtimeSinceStartup;
             CoopBehaviour.Instance?.ShowToast(notice, 6f);
@@ -148,7 +150,8 @@ namespace SailwindCoop.Runtime
                 string scope = WorldId + "\n" + WorldEpoch + "\n" + PlayerId.ToString("N");
                 _handJournalPath = Path.Combine(Path.GetDirectoryName(key),
                     "hand-status-" + IdentityCrypto.ToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(scope))) + ".bin");
-                _pendingHandTicket = ReadHandTicket(_handJournalPath);
+                using (var journalLock = LockHandJournal())
+                    _pendingHandTicket = ReadHandTicket(_handJournalPath);
                 _nextHandStatus = Time.realtimeSinceStartup;
             }
             catch (Exception ex)
@@ -159,14 +162,27 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private FileStream LockHandJournal() =>
-            new FileStream(_handJournalPath + ".lock", FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        private FileStream LockHandJournal()
+        {
+            string lockPath = _handJournalPath + ".lock";
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    return new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    System.Threading.Thread.Sleep(25);
+                }
+            }
+        }
 
         private static Guid ReadHandTicket(string path)
         {
             try
             {
-                using var f = File.OpenRead(path);
+                using var f = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 using var r = new BinaryReader(f);
                 if (f.Length != 17 || r.ReadByte() != HandTransferWire.Version)
                     throw new InvalidDataException("Invalid hand transfer status ticket.");
@@ -181,7 +197,7 @@ namespace SailwindCoop.Runtime
         {
             if (!HandTransferLive) return;
             ReadHandJournal();
-            if (_pendingHandTicket == Guid.Empty || Time.realtimeSinceStartup < _nextHandStatus ||
+            if (_handJournalBlocked || _pendingHandTicket == Guid.Empty || Time.realtimeSinceStartup < _nextHandStatus ||
                 _handStatusChecks > HandStatusLimit) return;
             if (++_handStatusChecks > HandStatusLimit)
             {

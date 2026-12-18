@@ -1108,6 +1108,60 @@ namespace SailwindCoop.WorldServer
             unclaimVessels.Sort();
             var tombstoneList = tombstoneItems.OrderBy(x => x).ToList();
 
+            bool nativeFixtureBlocked = false;
+            var purgeBoatSet = new HashSet<ushort>();
+            for (int i = 0; i < purgeVessels.Count; i++)
+            {
+                Guid pvid = purgeVessels[i];
+                if (db.NativeLampSocketOwnership.HasVessel(pvid) ||
+                    (host != null && host.BlocksPendingNativeLampVessel(pvid)))
+                {
+                    nativeFixtureBlocked = true;
+                    break;
+                }
+                if (db.Vessels.TryGetValue(pvid, out VesselRecord pvr) && pvr != null && pvr.BoatIndex != 0)
+                    purgeBoatSet.Add(pvr.BoatIndex);
+            }
+            if (!nativeFixtureBlocked && purgeBoatSet.Count > 0)
+            {
+                foreach (var surviving in db.Vessels.Values)
+                {
+                    if (surviving == null || surviving.Moorings == null || purgeVessels.Contains(surviving.VesselId)) continue;
+                    bool mooredToPurged = false;
+                    for (int m = 0; m < surviving.Moorings.Count; m++)
+                    {
+                        var rope = surviving.Moorings[m];
+                        if (rope != null && rope.IsVesselTarget && purgeBoatSet.Contains(rope.TargetBoatIndex))
+                        {
+                            mooredToPurged = true;
+                            break;
+                        }
+                    }
+                    if (mooredToPurged &&
+                        (db.NativeLampSocketOwnership.HasVessel(surviving.VesselId) ||
+                         (host != null && host.BlocksPendingNativeLampVessel(surviving.VesselId))))
+                    {
+                        nativeFixtureBlocked = true;
+                        break;
+                    }
+                }
+            }
+            if (!nativeFixtureBlocked)
+            {
+                for (int i = 0; i < tombstoneList.Count; i++)
+                {
+                    uint tid = tombstoneList[i];
+                    if (db.IsNativeLampSocketEndpoint(tid) ||
+                        (db.Items.TryGetValue(tid, out var ti) && ti != null &&
+                         (ti.NativeWall.HasValue || ti.NativeSocket != NativeSocketKind.None)))
+                    {
+                        nativeFixtureBlocked = true;
+                        break;
+                    }
+                }
+            }
+            if (nativeFixtureBlocked) blocked.Add("nativeFixture");
+
             string purgeFp = ComputeSha256Fingerprint(new Row
             {
                 ["world"] = db.WorldId,

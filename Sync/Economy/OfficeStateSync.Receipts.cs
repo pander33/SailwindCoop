@@ -44,6 +44,14 @@ namespace SailwindCoop.Sync
                 _wageRetryAt = Time.unscaledTime + 10f;
                 SessionGateway.SendOfficeWages(OfficeWagesReceipt.Request(_wageRequest, _wageRequestDebt));
             }
+            if (_wageTicket == Guid.Empty && _officeMidnight.HasValue &&
+                SessionGateway.IsEconomyAuthority(_net) && GameState.playing && !GameState.currentlyLoading &&
+                ApplyPending())
+            {
+                int midnight = _officeMidnight.Value;
+                _officeMidnight = null;
+                EconomyOverhaulCompat.ResumeOfficeMidnight(midnight);
+            }
         }
 
         internal void ReceiveWagesReceipt(WorldAdminEnvelopeMsg msg, NetPeer peer)
@@ -54,8 +62,18 @@ namespace SailwindCoop.Sync
             {
                 if (!SessionGateway.IsEconomyAuthority(_net)) return;
                 if (OfficeWagesPending) return; // the server serializes tickets
-                if (!GameState.playing || GameState.currentlyLoading || !ApplyPending() ||
-                    !EconomyOverhaulCompat.TryStageOfficeWages(debt, out var basis, out var after))
+                if (!GameState.playing || GameState.currentlyLoading || !ApplyPending())
+                {
+                    SessionGateway.SendOfficeWages(OfficeWagesReceipt.Proposal(ticket, null, null));
+                    return;
+                }
+                if (_officeMidnight.HasValue)
+                {
+                    int pendingMidnight = _officeMidnight.Value;
+                    _officeMidnight = null;
+                    EconomyOverhaulCompat.ResumeOfficeMidnight(pendingMidnight);
+                }
+                if (!EconomyOverhaulCompat.TryStageOfficeWages(debt, out var basis, out var after))
                 {
                     SessionGateway.SendOfficeWages(OfficeWagesReceipt.Proposal(ticket, null, null));
                     return;
@@ -108,8 +126,13 @@ namespace SailwindCoop.Sync
                     if (GameState.playing && !GameState.currentlyLoading) ApplyPending();
                 }
             }
-            if (midnight.HasValue && GameState.playing && !GameState.currentlyLoading && ApplyPending())
-                EconomyOverhaulCompat.ResumeOfficeMidnight(midnight.Value);
+            if (midnight.HasValue)
+            {
+                if (GameState.playing && !GameState.currentlyLoading && ApplyPending())
+                    EconomyOverhaulCompat.ResumeOfficeMidnight(midnight.Value);
+                else
+                    _officeMidnight = midnight;
+            }
         }
 
         private void ClearWagePreview()

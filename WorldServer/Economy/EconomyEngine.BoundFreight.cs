@@ -203,7 +203,9 @@ namespace SailwindCoop.WorldServer
                     var tombstone = row.Clone();
                     tombstone.Placement = ItemPlacementKind.Tombstone;
                     tombstone.TombstoneReason = "MissionAbandon";
+                    tombstone.ItemRevision++;
                     tombstone.LifecycleRevision++;
+                    tombstone.LastTickUtcMs = now;
                     removals.Add(tombstone);
                 }
                 if (_db.Items.Values.Any(i => i.Placement != ItemPlacementKind.Tombstone && i.ParentItemId != 0 &&

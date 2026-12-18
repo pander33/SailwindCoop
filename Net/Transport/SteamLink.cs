@@ -501,7 +501,7 @@ namespace SailwindCoop.Net
 
         public static bool SendDedicatedInvite(string connect, ulong friendId)
         {
-            if (!IsInviteAvailable() || friendId == 0UL || friendId == (ulong)SteamClient.SteamId)
+            if (string.IsNullOrEmpty(connect) || !IsInviteAvailable() || friendId == 0UL || friendId == (ulong)SteamClient.SteamId)
                 return false;
             var friend = new Friend(friendId);
             // Revalidate friendship at click time rather than trusting a cached picker row.
@@ -599,7 +599,19 @@ namespace SailwindCoop.Net
             ulong id = requester;
             // Do not log account identifiers for blacklist denials. This check is
             // before Admit/Accept, using only the identity provided by Steam.
-            if (relay.HostId == 0UL && relay.RejectVerifiedAccount?.Invoke(id) == true) return;
+            var reject = relay.HostId == 0UL ? relay.RejectVerifiedAccount : null;
+            if (reject != null)
+            {
+                try
+                {
+                    if (reject(id)) return;
+                }
+                catch (Exception ex)
+                {
+                    Plugin.Logger?.LogWarning("[Steam] RejectVerifiedAccount callback failed: " + ex.Message);
+                    return;
+                }
+            }
             bool blocked = relay.HostId == 0UL && relay.IsBlocked(id);
             bool allowed = relay.HostId != 0UL
                 ? id == relay.HostId

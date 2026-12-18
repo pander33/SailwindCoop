@@ -66,7 +66,7 @@ namespace SailwindCoop.Sync
                     !Guid.TryParseExact(row.Key.Substring(Prefix.Length), "N", out var world) || world == Guid.Empty) continue;
                 var parts = (row.Value ?? "").Split(',');
                 if (parts.Length == 3 && Guid.TryParseExact(parts[0], "N", out var id) && id != Guid.Empty &&
-                    int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int currency) && currency <= 2 &&
+                    int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out int currency) && currency <= 3 &&
                     int.TryParse(parts[2], NumberStyles.None, CultureInfo.InvariantCulture, out int amount) && amount > 0)
                     _payments[world] = new Payment { Request = id, Currency = currency, Amount = amount };
             }

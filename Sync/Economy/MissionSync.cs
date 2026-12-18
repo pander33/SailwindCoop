@@ -318,6 +318,11 @@ namespace SailwindCoop.Sync
             int assignedSlot = -1;
             if (crossCrew)
             {
+                if (FreightProjectionPending)
+                {
+                    ShowHandInSyncHint("Wait for your mission journal to sync.");
+                    return true;
+                }
                 if (PlayerMissions.missions == null)
                     PlayerMissions.missions = new Mission[Slots];
                 assignedSlot = PlayerMissions.GetEmptySlot();
@@ -1325,8 +1330,19 @@ namespace SailwindCoop.Sync
 
         // Good.Deliver clears the tag before invoking Mission.DeliverGood and then
         // destroys its ShipItem, even if a Mission.DeliverGood prefix skipped payout.
-        private static bool PreCreditCargoDelivery(Good __instance) => !RefuseNativeCreditMission() &&
-            MissionSync.Instance?.BlocksNativeFreightDelivery(__instance) != true;
+        private static bool PreCreditCargoDelivery(Good __instance)
+        {
+            try
+            {
+                return !RefuseNativeCreditMission() &&
+                    MissionSync.Instance?.BlocksNativeFreightDelivery(__instance) != true;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] PreCreditCargoDelivery: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
+        }
 
         private static FieldInfo _fPortDudePort;
 
@@ -1351,8 +1367,16 @@ namespace SailwindCoop.Sync
         private static bool PrePortDudeTrigger(PortDude __instance, Collider other)
         {
             var s = MissionSync.Instance;
-            if (SessionGateway.AtomicCargoCredit && other != null && other.CompareTag("Good") &&
-                other.GetComponent<Good>()?.GetAssignedMission() != null && RefuseNativeCreditMission()) return false;
+            try
+            {
+                if (SessionGateway.AtomicCargoCredit && other != null && other.CompareTag("Good") &&
+                    other.GetComponent<Good>()?.GetAssignedMission() != null && RefuseNativeCreditMission()) return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] PrePortDudeTrigger credit: " + e.Message);
+                return false;
+            }
             if (s != null && SessionGateway.IsDedicatedPlaying && !s.IsConnectedClient &&
                 other != null && other.CompareTag("Good"))
             {
@@ -1367,7 +1391,15 @@ namespace SailwindCoop.Sync
                     return false;
                 }
             }
-            if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
+            try
+            {
+                if (other != null && !ItemOwnership.Allowed(other, delivery: true)) return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] PrePortDudeTrigger ownership: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
             if (s == null) return true;
             if (!s.IsConnectedClient)
             {
@@ -1527,9 +1559,17 @@ namespace SailwindCoop.Sync
         // Return false to skip the local accept/abandon (forwarded to host). Host/offline runs vanilla.
         private static bool PreAcceptMission(Mission mission)
         {
-            if (RefuseNativeCreditMission()) return false;
-            try { var s = MissionSync.Instance; if (s != null && s.RequestAccept(mission)) return false; }
-            catch (Exception e) { Plugin.Logger.LogWarning("[MissionPatches] PreAcceptMission: " + e.Message); }
+            try
+            {
+                if (RefuseNativeCreditMission()) return false;
+                var s = MissionSync.Instance;
+                if (s != null && s.RequestAccept(mission)) return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] PreAcceptMission: " + e.Message);
+                if (SessionGateway.IsDedicatedPlaying) return false;
+            }
             return true;
         }
 
@@ -1544,7 +1584,15 @@ namespace SailwindCoop.Sync
         private static bool PreDeliver(Mission __instance, out DeliveryState __state)
         {
             __state = null;
-            if (RefuseNativeCreditMission() || MissionSync.Instance?.BlocksNativeFreightReward(__instance) == true) return false;
+            try
+            {
+                if (RefuseNativeCreditMission() || MissionSync.Instance?.BlocksNativeFreightReward(__instance) == true) return false;
+            }
+            catch (Exception e)
+            {
+                Plugin.Logger.LogWarning("[MissionPatches] PreDeliver guard: " + e.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
             try
             {
                 if (__instance == null || __instance.destinationPort == null) return true;

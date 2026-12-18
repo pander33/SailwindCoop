@@ -149,9 +149,17 @@ namespace SailwindCoop.Sync
 
         private static bool AllowItemSale(ShipItem __0)
         {
-            if (ItemOwnership.Allowed(__0)) return true;
-            NotificationUi.instance?.ShowNotification("You cannot sell this cargo.");
-            return false;
+            try
+            {
+                if (ItemOwnership.Allowed(__0)) return true;
+                NotificationUi.instance?.ShowNotification("You cannot sell this cargo.");
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Plugin.Logger?.LogWarning("[MarketPatches] AllowItemSale: " + ex.Message);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
 
         private static bool BeforeVanillaMarketCycle()

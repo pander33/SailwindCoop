@@ -273,12 +273,20 @@ namespace SailwindCoop.Sync
                 var offer = item.ScopedOffer.Value;
                 Rigidbody body = BoatSync.FindBody(boat);
                 if (body == null || _bubbles == null || !_bubbles.TryGetKnownVesselState(boatIndex, out var current) ||
-                    current.VesselId != offer.Vessel || current.Generation != offer.Generation ||
-                    !ApplyTakeover(item.Snapshot, boat, staged: true) || BoatSync.FindBody(boat) != body || !body.isKinematic)
+                    current.VesselId != offer.Vessel || current.Generation != offer.Generation)
                     return;
+                if (item.StagedScopedBody != body)
+                {
+                    if (!ApplyTakeover(item.Snapshot, boat, staged: true) || BoatSync.FindBody(boat) != body || !body.isKinematic)
+                        return;
+                    item.StagedScopedBody = body;
+                }
+                else if (!body.isKinematic)
+                {
+                    return;
+                }
                 var native = SailwindCoop.Runtime.CoopBehaviour.Instance?.Dedicated;
                 if (native != null && !native.NativeLampBoatReadyForGrant(boatIndex)) return;
-                item.StagedScopedBody = body;
                 item.CommitSent = true;
                 item.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, offer), DeliveryMethod.ReliableOrdered);
                 return;
@@ -357,6 +365,7 @@ namespace SailwindCoop.Sync
                     var activated = new LocalScopedVesselLease(offer.Vessel, offer.Boat,
                         offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer, offer.SampleTick);
                     _authority.RecordActivatedScopedLease(activated);
+                    ApplyTakeoverMoorings(snap, boat);
                     FinishDeckTakeover(pendingIndex, snap);
                     Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +
                         " Transfer=" + offer.Transfer + " Epoch=" + offer.Epoch + " Generation=" + offer.Generation);
@@ -396,6 +405,14 @@ namespace SailwindCoop.Sync
             AnchorSync.Instance?.InvalidateHull(snap.BoatIndex);
             BoatDamageSync.Instance?.InvalidateHull(snap.BoatIndex);
             ControlsSync.Instance?.InvalidateHull(snap.BoatIndex);
+            if (!staged)
+                ApplyTakeoverMoorings(snap, boat);
+
+            return true;
+        }
+
+        private void ApplyTakeoverMoorings(VesselHandoverSnapshotMsg snap, Transform boat)
+        {
             MooringSync.Instance?.InvalidateHull(snap.BoatIndex);
             MooringSync.Instance?.ApplyHandoverMoorings(snap.BoatIndex, snap.Moorings);
             if ((snap.Moorings == null || snap.Moorings.Length == 0) &&
@@ -405,8 +422,6 @@ namespace SailwindCoop.Sync
             {
                 MooringSync.Instance?.ApplyInitialStarterDockMooring(snap.BoatIndex, boat, manifest.RealPos);
             }
-
-            return true;
         }
 
         internal bool HasPendingVesselHandover => _pendingTakeovers.Count != 0;

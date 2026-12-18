@@ -118,9 +118,17 @@ namespace SailwindCoop.Sync
 
         private static bool AllowLoadTrigger(Component __instance)
         {
-            if (!Active || Host || __instance == null) return true;
-            var tool = __instance.GetComponent<ShipItem>();
-            return tool == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(tool, out _, out _);
+            try
+            {
+                if (!Active || Host || __instance == null) return true;
+                var tool = __instance.GetComponent<ShipItem>();
+                return tool == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(tool, out _, out _);
+            }
+            catch (Exception e)
+            {
+                Report(e);
+                return true;
+            }
         }
 
         // Local hook events

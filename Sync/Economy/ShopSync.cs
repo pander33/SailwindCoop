@@ -338,7 +338,11 @@ namespace SailwindCoop.Sync
             catch (Exception ex) { Plugin.Logger.LogWarning("[Shop] Panel guard: " + ex.Message); return false; }
         }
 
-        private static void CloseShelfPanel() => Runtime.CoopBehaviour.Instance?.Dedicated?.CancelShelfPanel();
+        private static void CloseShelfPanel()
+        {
+            try { Runtime.CoopBehaviour.Instance?.Dedicated?.CancelShelfPanel(); }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Shop] CloseShelfPanel: " + ex.Message); }
+        }
 
         private static bool PatchShelfUpdate(Harmony harmony)
         {

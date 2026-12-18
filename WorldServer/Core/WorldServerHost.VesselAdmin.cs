@@ -347,6 +347,33 @@ namespace SailwindCoop.WorldServer
                 db.Vessels.Values.Any(x => x.BoatIndex == boat && x.VesselId != id)) blocked.Add("index");
             if (!hide && !move && !purge && (!IsFinite(vessel.RealPos) || !IsFinite(vessel.Rot))) blocked.Add("pose");
             if (vessel.ActiveYardVisitId != Guid.Empty) blocked.Add("yard");
+            bool nativeFixtureBlocked = db.NativeLampSocketOwnership.HasVessel(id) ||
+                                        (host != null && host.BlocksPendingNativeLampVessel(id));
+            if (!nativeFixtureBlocked && (hide || move || purge))
+            {
+                foreach (var other in db.Vessels.Values)
+                {
+                    if (other == null || other.VesselId == id || other.Moorings == null) continue;
+                    bool mooredToTarget = false;
+                    for (int m = 0; m < other.Moorings.Count; m++)
+                    {
+                        var rope = other.Moorings[m];
+                        if (rope != null && rope.IsVesselTarget && rope.TargetBoatIndex == boat)
+                        {
+                            mooredToTarget = true;
+                            break;
+                        }
+                    }
+                    if (mooredToTarget &&
+                        (db.NativeLampSocketOwnership.HasVessel(other.VesselId) ||
+                         (host != null && host.BlocksPendingNativeLampVessel(other.VesselId))))
+                    {
+                        nativeFixtureBlocked = true;
+                        break;
+                    }
+                }
+            }
+            if (nativeFixtureBlocked) blocked.Add("nativeFixture");
             if (host != null && !host._offlineMaintenanceMode)
             {
                 if (host.Handovers.HasActiveHandover(boat)) blocked.Add("handover");

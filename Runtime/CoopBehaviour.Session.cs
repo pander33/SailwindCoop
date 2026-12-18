@@ -2375,6 +2375,7 @@ namespace SailwindCoop.Runtime
             if (wasRecovering)
                 RecoveryPatches.CleanupAbortedRecoveryState(!destroying && !_leavingWorld);
             Teleport?.Clear();
+            _debugPanel?.ClearPendingAdminTeleport();
             Dice?.Clear();
             ItemCatch?.Clear();
             Knockdown?.Clear();

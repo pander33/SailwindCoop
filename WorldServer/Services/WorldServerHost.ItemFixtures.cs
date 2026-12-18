@@ -86,7 +86,7 @@ namespace SailwindCoop.WorldServer
             if (!TryGetFixtureItem(guid, scope, itemId, out _, out error)) return false;
             bool PersistPredecessor()
             {
-                try { return WriteAndPruneCheckpoint() != null; }
+                try { return WriteAndPruneCheckpoint(adminBaseline: true) != null; }
                 catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
                 {
                     EmitLog("[Mod API] Fixture checkpoint failed: " + ex.Message);

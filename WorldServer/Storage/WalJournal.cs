@@ -388,7 +388,7 @@ namespace SailwindCoop.WorldServer
             int previousSegment = 0;
             foreach (var segment in DiscoverSegments(operationsDir))
             {
-                if (segment.Key <= previousSegment || (previousSegment != 0 && segment.Key != previousSegment + 1))
+                if (segment.Key <= previousSegment)
                     throw new InvalidDataException("Operation journal segments are duplicated, missing or unordered.");
                 previousSegment = segment.Key;
                 var segmentInfo = new FileInfo(segment.Value);

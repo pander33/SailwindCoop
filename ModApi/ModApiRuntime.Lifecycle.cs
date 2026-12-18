@@ -75,7 +75,14 @@ namespace SailwindCoop.ModApi
             {
                 if (!_sessionStartedEmitted || !authority.TryGetActiveScopedLease(lease.Boat, out var current) ||
                     !lease.EqualsLease(current) || BoatGenerationBook.Session.Get(lease.Boat) != lease.Generation) return;
-                if (ScopedVesselEvents.TryGetValue(lease.Boat, out var existing) && existing.IsCurrent()) return;
+                if (ScopedVesselEvents.TryGetValue(lease.Boat, out var existing))
+                {
+                    if (existing.IsCurrent()) return;
+                    bool hadBuffered = BufferedHandoverElapsed.TryGetValue(lease.Boat, out var buffered);
+                    ScopedVesselEvents.Remove(lease.Boat);
+                    ApplyDedicatedSimulationRosterLocked(new HashSet<ushort>(ScopedVesselEvents.Keys), "ScopedGenerationChanged");
+                    if (hadBuffered) BufferedHandoverElapsed[lease.Boat] = buffered;
+                }
                 ScopedVesselEvents[lease.Boat] = new ScopedVesselEventWitness { Authority = authority, Lease = lease };
                 ApplyDedicatedSimulationRosterLocked(new HashSet<ushort>(ScopedVesselEvents.Keys), "ScopedGrant");
             }
@@ -573,25 +580,30 @@ namespace SailwindCoop.ModApi
                 }
                 var ready = new List<PendingVesselDispatch>(PendingVesselAcquired.Count);
                 var removeKeys = new List<ushort>(PendingVesselAcquired.Count);
+                var notifiedKeys = new List<ushort>(PendingVesselAcquired.Count);
                 foreach (KeyValuePair<ushort, VesselSimAcquiredContext> kv in PendingVesselAcquired)
                 {
                     if (PendingHandoverDeadline.TryGetValue(kv.Key, out float deadline) && nowRt < deadline)
                         continue;
                     ScopedVesselEvents.TryGetValue(kv.Key, out var witness);
+                    removeKeys.Add(kv.Key);
+                    if (witness != null && !witness.IsCurrent())
+                        continue;
                     var context = kv.Value;
                     if (witness != null)
                         context = new VesselSimAcquiredContext(context.BoatIndex, witness.Lease.Vessel,
                             context.Reason, context.ElapsedGameHours, context.ElapsedRealSeconds);
                     ready.Add(new PendingVesselDispatch { Context = context, Scoped = witness });
-                    removeKeys.Add(kv.Key);
+                    notifiedKeys.Add(kv.Key);
                 }
                 for (int i = 0; i < removeKeys.Count; i++)
                 {
                     ushort b = removeKeys[i];
                     PendingVesselAcquired.Remove(b);
                     PendingHandoverDeadline.Remove(b);
-                    AcquiredNotifiedBoats.Add(b);
                 }
+                for (int i = 0; i < notifiedKeys.Count; i++)
+                    AcquiredNotifiedBoats.Add(notifiedKeys[i]);
                 result = ready.Count > 0 ? ready.ToArray() : Array.Empty<PendingVesselDispatch>();
             }
         }

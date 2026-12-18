@@ -166,7 +166,16 @@ namespace SailwindCoop.WorldServer
             else
             {
                 pending.ScopedManifest = BuildVesselManifest(vessel);
-                if (pending.ScopedManifest.DeckItems.Length >= VesselManifestDto.MaxItems) return false;
+                if (pending.ScopedManifest.DeckItems.Length >= VesselManifestDto.MaxItems)
+                {
+                    if (!pending.ScopedManifestOverflow)
+                    {
+                        pending.ScopedManifestOverflow = true;
+                        EmitLog("Scoped vessel preparation skipped for boat #" + pending.BoatIndex +
+                            ": deck item count reached VesselManifestDto.MaxItems (" + VesselManifestDto.MaxItems + ").");
+                    }
+                    return false;
+                }
                 pending.ScopedOffer = lease;
                 pending.CheckpointTickAtOffer = vessel.LastCheckpointTick;
                 pending.ScopedVesselBasis = DigestScopedVesselBasis(vessel, pending.ScopedManifest);
@@ -289,6 +298,12 @@ namespace SailwindCoop.WorldServer
                 if (old.ScopedContinuingSource.HasValue)
                 {
                     RecoverScopedFinal(old, nowMs);
+                    continue;
+                }
+                if (old.ScopedManifestOverflow)
+                {
+                    EmitLog("Scoped vessel preparation expired for boat #" + old.BoatIndex +
+                        " due to deck item cap; not penalizing candidate leader.");
                     continue;
                 }
                 if (_sessionsByNetId.TryGetValue(old.NewLeaderNetId, out var candidate))

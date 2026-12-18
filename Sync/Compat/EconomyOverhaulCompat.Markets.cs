@@ -19,16 +19,24 @@ namespace SailwindCoop.Sync
         // EO 1.2.4: Trade(Shopkeeper, ShipItem item, bool playerBuy).
         private static bool AllowShopTrade(ShipItem __1, bool __2)
         {
-            if (!AllowOutsideCargoPilot()) return false;
-            if (__2 || __1 == null) return true;
-            if (FinancedCargoSync.Instance?.Blocks(__1) == true)
+            try
             {
-                Notify(FinancedText);
+                if (!AllowOutsideCargoPilot()) return false;
+                if (__2 || __1 == null) return true;
+                if (FinancedCargoSync.Instance?.Blocks(__1) == true)
+                {
+                    Notify(FinancedText);
+                    return false;
+                }
+                if (ItemOwnership.Allowed(__1)) return true;
+                Notify("This cargo belongs to another player.");
                 return false;
             }
-            if (ItemOwnership.Allowed(__1)) return true;
-            Notify("This cargo belongs to another player.");
-            return false;
+            catch (Exception e)
+            {
+                Fault("allow shop trade", e);
+                return !SessionGateway.IsDedicatedPlaying;
+            }
         }
 
         private static FieldInfo _worldMarkets, _bonus, _eventsField;

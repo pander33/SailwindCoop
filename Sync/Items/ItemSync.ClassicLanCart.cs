@@ -83,15 +83,20 @@ namespace SailwindCoop.Sync
                         (_net.FeaturesOf(peer) & ModFeatures.ClassicLanCarrierRecovery) == 0) return;
                     uint actor = _net.PlayerNetIdForPeer(peer);
                     if (actor == 0) return;
-                    if (!_lanGuests.TryGetValue(actor, out var link))
+                    if (!_lanGuests.TryGetValue(actor, out var link) ||
+                        !link.MatchesProfile(pair) || link.Peer != peer || link.Session.World != HostTradeWorld())
                     {
+                        if (link != null)
+                        {
+                            link.Dispose();
+                            _lanGuests.Remove(actor);
+                        }
                         if (bytes.Length != ClassicLanCarrierAuth.HelloBytes ||
                             !pair.Start(CoopProfile.LanCartKeyPath, HostTradeWorld(), bytes, out var session, out var challenge)) return;
                         if (SendLanCartProof(session, peer, challenge))
                             _lanGuests.Add(actor, new LanCartLink { Session = session, Peer = peer, Pair = pair });
                         return;
                     }
-                    if (!link.MatchesProfile(pair) || link.Peer != peer || link.Session.World != HostTradeWorld()) return;
                     if (!link.Session.Authenticated)
                     {
                         if (!link.Session.FinishHost(bytes, out var ack)) return;

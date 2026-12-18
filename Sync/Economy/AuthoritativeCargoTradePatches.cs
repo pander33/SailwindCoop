@@ -59,36 +59,40 @@ namespace SailwindCoop.Sync
 
         private static bool BeforeTrade(EconomyUI ui, bool buy)
         {
-            var coop = CoopBehaviour.Instance;
-            if (coop == null || !coop.IsDedicatedWorldContext) return true; // Classic and solo are unchanged.
-            if (!coop.IsDedicatedPlaying)
+            try
             {
-                Notify("Waiting for the server trading session to sync.");
-                return false;
-            }
-            if (coop.Dedicated?.SupportsVanillaWarehouseCheckout == true)
-            {
-                // Never fall back to a post-debit native effect on a protected server.
-                if (!Installed || !MarketSync.UsesVanillaWarehouseStockFence)
+                var coop = CoopBehaviour.Instance;
+                if (coop == null || !coop.IsDedicatedWorldContext) return true; // Classic and solo are unchanged.
+                if (!coop.IsDedicatedPlaying)
                 {
-                    Notify("Vanilla warehouse checkout is unavailable on this client.");
+                    Notify("Waiting for the server trading session to sync.");
                     return false;
                 }
-            }
-            else if (!RequiresAuthoritativeCargo) return AllowFallbackTrade(ui);
-            bool eo = EconomyOverhaulCompat.Present;
-            if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
-            {
-                Notify("This server's cargo trading requires the vanilla economy.");
+                if (coop.Dedicated?.SupportsVanillaWarehouseCheckout == true)
+                {
+                    // Never fall back to a post-debit native effect on a protected server.
+                    if (!Installed || !MarketSync.UsesVanillaWarehouseStockFence)
+                    {
+                        Notify("Vanilla warehouse checkout is unavailable on this client.");
+                        return false;
+                    }
+                }
+                else if (!RequiresAuthoritativeCargo) return AllowFallbackTrade(ui);
+                bool eo = EconomyOverhaulCompat.Present;
+                if (eo && coop.Dedicated?.SupportsCargoPriceGrid != true)
+                {
+                    Notify("This server's cargo trading requires the vanilla economy.");
+                    return false;
+                }
+                coop.Dedicated.CargoTrade.Select(ui, buy, eo);
                 return false;
             }
-            try { coop.Dedicated.CargoTrade.Select(ui, buy, eo); }
             catch (Exception e)
             {
                 Plugin.Logger?.LogWarning("[Cargo trade] Could not read the trade selection: " + e.Message);
                 Notify("This cargo selection is not available for server trading.");
+                return false;
             }
-            return false;
         }
 
         private static bool AllowFallbackTrade(EconomyUI ui)

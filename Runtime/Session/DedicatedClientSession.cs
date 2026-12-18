@@ -693,11 +693,16 @@ namespace SailwindCoop.Runtime
             if (payload.Length > BubbleWire.MaxEnvelopeBytes)
                 return false;
 
-            Send(new WorldAdminEnvelopeMsg
+            var envelope = new WorldAdminEnvelopeMsg
             {
                 SubType = (ushort)subType,
                 Payload = payload,
-            }, DeliveryMethod.ReliableOrdered);
+            };
+            if (_serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
+                !CanSendScopedMessage(envelope))
+                return false;
+
+            Send(envelope, DeliveryMethod.ReliableOrdered);
             return AdminReplies.TryBeginCommand(Time.unscaledTime, subType == WorldAdminSubType.PauseToggle);
         }
 

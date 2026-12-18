@@ -150,7 +150,12 @@ namespace SailwindCoop.ModApi
             SubmittedSupplyActions.Add(id);
             try
             {
-                if (host) FinishConsumable(owner.ModId, ExecuteClassicSupply(1u, request, envelope.ScopeRef));
+                if (host)
+                {
+                    var hostReply = ExecuteClassicSupply(1u, request, envelope.ScopeRef);
+                    if (hostReply != null) FinishConsumable(owner.ModId, hostReply);
+                    else if (ReferenceEquals(action, _consumable)) AbortConsumable();
+                }
                 else if (classic) coop.Net.Broadcast(envelope, DeliveryMethod.ReliableOrdered);
                 else coop.Dedicated.Send(envelope, DeliveryMethod.ReliableOrdered);
             }

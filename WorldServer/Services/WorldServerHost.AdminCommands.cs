@@ -132,9 +132,11 @@ namespace SailwindCoop.WorldServer
                         (normalizedCmd.StartsWith("op ", StringComparison.OrdinalIgnoreCase) ||
                          normalizedCmd.StartsWith("deop ", StringComparison.OrdinalIgnoreCase) ||
                          string.Equals(normalizedCmd, "op", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(normalizedCmd, "deop", StringComparison.OrdinalIgnoreCase)))
+                         string.Equals(normalizedCmd, "deop", StringComparison.OrdinalIgnoreCase) ||
+                         normalizedCmd.StartsWith("debug ", StringComparison.OrdinalIgnoreCase) ||
+                         string.Equals(normalizedCmd, "debug", StringComparison.OrdinalIgnoreCase)))
                     {
-                        replyText = "Denied: only operators in AdminIds or console can run op/deop.";
+                        replyText = "Denied: only operators in AdminIds or console can run op/deop/debug.";
                     }
                     else
                     {
@@ -487,7 +489,9 @@ namespace SailwindCoop.WorldServer
 
                 case "save":
                     GenerationManifest m = WriteAndPruneCheckpoint();
-                    return "Saved checkpoint generation " + m.Generation + " at OpId=" + m.LastOperationId;
+                    return m == null
+                        ? "Checkpoint unavailable: storage is stopped or disposed."
+                        : "Saved checkpoint generation " + m.Generation + " at OpId=" + m.LastOperationId;
 
                 case "pause":
                 {
