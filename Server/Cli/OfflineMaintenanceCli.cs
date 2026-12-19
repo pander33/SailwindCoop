@@ -147,6 +147,9 @@ namespace SailwindCoop.Server
             }
         }
 
+        private static string ResolveConfigPath(string configArg, string baseDir)
+            => Path.GetFullPath(Path.IsPathRooted(configArg) ? configArg : Path.Combine(baseDir, configArg));
+
         public static int InspectWorldDirectoryJson(string explicitInspectDir, string configArg, string worldArg, string baseDir, string serverModVersion)
         {
             try
@@ -158,8 +161,10 @@ namespace SailwindCoop.Server
 
                 if (!string.IsNullOrWhiteSpace(configArg))
                 {
+                    configArg = ResolveConfigPath(configArg, baseDir);
+                    string configDirectory = Path.GetDirectoryName(configArg);
                     if (!ServerConfig.TryLoadReadOnlyForWorld(configArg, resolvedWorldDir,
-                        Path.GetDirectoryName(configArg) ?? baseDir, out cfg, out string cfgErr))
+                        configDirectory, out cfg, out string cfgErr))
                     {
                         string msg = string.IsNullOrEmpty(cfgErr) ? ("Configuration file not found: " + configArg) : cfgErr;
                         Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
@@ -170,7 +175,7 @@ namespace SailwindCoop.Server
                         return 2;
                     }
                     if (string.IsNullOrWhiteSpace(resolvedWorldDir))
-                        resolvedWorldDir = cfg.ResolveWorldDirectory(Path.GetDirectoryName(configArg) ?? baseDir);
+                        resolvedWorldDir = cfg.ResolveWorldDirectory(configDirectory);
                 }
                 else if (!string.IsNullOrWhiteSpace(resolvedWorldDir))
                 {
@@ -235,7 +240,8 @@ namespace SailwindCoop.Server
                 string worldDir;
                 if (!string.IsNullOrWhiteSpace(configArg))
                 {
-                    configDir = Path.GetDirectoryName(configArg) ?? baseDir;
+                    configArg = ResolveConfigPath(configArg, baseDir);
+                    configDir = Path.GetDirectoryName(configArg);
                     if (!ServerConfig.TryLoadReadOnlyForWorld(configArg, worldArg, configDir, out cfg, out string cfgErr))
                     {
                         Console.Error.WriteLine("[SailwindCoop.Server] " + (string.IsNullOrEmpty(cfgErr) ? ("Configuration file not found: " + configArg) : cfgErr));

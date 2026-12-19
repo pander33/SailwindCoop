@@ -204,6 +204,40 @@ internal static partial class Program
             "--world does not bind writes to an unrelated world-local config either");
 
         CheckDedicatedStartupPublicationRaces(root);
+        CheckOfflineRelativeConfig(root);
+    }
+
+    private static void CheckOfflineRelativeConfig(string tempRoot)
+    {
+        string baseDir = Path.Combine(tempRoot, "offline-config-base");
+        Directory.CreateDirectory(baseDir);
+        const string relativeConfig = "fixture-server.config.json";
+        const string relativeWorld = "fixture-world";
+        string fullConfig = Path.Combine(baseDir, relativeConfig);
+        string world = Path.Combine(baseDir, relativeWorld);
+        Assert(!string.Equals(Path.GetFullPath(relativeConfig), fullConfig, StringComparison.OrdinalIgnoreCase),
+            "the fixture must run outside the server configuration directory");
+        Guid player = Guid.NewGuid();
+        var config = new ServerConfig { WorldDirectory = relativeWorld, WorldId = Guid.NewGuid().ToString("N"), ShareMods = false };
+        string original = config.ToJson();
+        File.WriteAllText(fullConfig, original);
+        var options = new ServerCliOptions { ConfigArg = fullConfig, BaseDir = baseDir, NoPause = true };
+        var startup = DedicatedServerApp.ResolveStartupConfig(options, out _, out _, out var selected, out _, out var publish);
+        Assert(selected == world, "prepare the intended new world beside the configuration file");
+        using (var host = new WorldServerHost(world, new NullTransport(), startup, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: publish))
+        {
+            host.Database.GetOrCreatePlayer(player, "Offline Fixture", "");
+            host.WriteEmbeddedCheckpoint();
+        }
+        Assert(OfflineMaintenanceCli.InspectWorldDirectoryJson(null, relativeConfig, null, baseDir, "0.20.0") == 0,
+            "offline inspection resolves a bare config filename against the supplied server base");
+        Assert(OfflineMaintenanceCli.ResetPlayerOffline(player.ToString("N"), relativeConfig, null, baseDir) == 0,
+            "offline reset uses the same base and updates the intended world");
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(world, out var updated, out _, out _) &&
+            updated.WorldId == config.WorldId && !updated.Players.ContainsKey(player) &&
+            File.ReadAllText(fullConfig) == original,
+            "offline reset must touch the correct world's profile but not rewrite the operator configuration");
     }
 
     private static void CheckDedicatedStartupPublicationRaces(string tempRoot)

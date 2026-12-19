@@ -35,16 +35,15 @@ for example `Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to
 
 ## Economy
 
-The host chooses between two money models in the co-op menu (F8, **Money** row of the SESSION
-card): **Personal** (the default) or **Shared**. The choice can be changed during a session.
+New Dedicated worlds start with personal wallets. When creating a team in **Teams**, choose
+**Personal wallets** or **Shared treasury**. There is no host wallet toggle in F8.
 
-**Shared.** The whole crew uses the host's money. Every purchase, sale, shipyard order and reward
-of any player changes the host's wallet, and everyone sees the same balance. A guest's own money
-is not touched: it is kept in the guest's profile and comes back when the guest leaves or when the
-host switches to Personal. Mission rewards are not divided, and money cannot be handed from player
-to player. Two players spending at the same moment can take the balance below zero.
+**Shared treasury.** The server keeps team funds separately from each player's personal reserves.
+Actions paid from that treasury affect the team balance, not another player's personal wallet.
+Use the team's treasury controls to deposit or withdraw funds as permitted. Recovery fees come
+from personal reserves.
 
-**Personal.** Each player has a wallet of their own:
+**Personal wallets.** Each player has a wallet of their own:
 
 - Each player pays with their own wallet.
 - Each player receives money into their own wallet.
@@ -62,15 +61,13 @@ Example: if the guest buys a good at a market, the guest pays locally. The bough
 
 ## Missions
 
-Missions are shared through the host world, with personal reward handling.
+The Dedicated server keeps the authoritative mission journal for each team, including solo teams.
 
-- The host's mission journal is the authoritative shared journal.
-- Clients can view mission-related UI locally.
-- Mission accept/abandon actions are sent to the host.
-- A delivery reward is divided equally between the players who are in the world, each part going to that player's own wallet. What does not divide stays with the host. Reputation is given to everyone in full.
-- Mission offers can differ between machines, so the mod sends the mission details instead of relying on a local offer index.
+- Clients open the native mission UI. Mission offers need not share one local offer index.
+- Supported freight deliveries resolve the matched crate, journal progress, payout and reputation on the server.
+- The payout goes to the mission's designated personal wallet or team treasury. It is not automatically divided between everyone online.
 
-If mission UI looks different between host and client, trust the shared journal and the host-side result.
+If the local mission UI disagrees with the server, use the journal returned by the Dedicated server.
 
 ## Cargo And Port Storage
 
@@ -91,7 +88,7 @@ Supported item behavior includes:
 
 - pickup and drop;
 - carrying items in hand;
-- throwing, knockdown (`Gameplay.KnockdownByItems`), and mid-air catching (`Gameplay.CatchThrownItems`: click Pick Up with an empty hand as a thrown item flies within reach to catch it instead of getting knocked over);
+- throwing, knockdown, and mid-air catching (click Pick Up with an empty hand as a thrown item flies within reach). Set `Accessibility.ReduceKnockdownCameraMotion` in the client config to limit the camera effect;
 - placing or hanging items;
 - moving items while the boat is underway;
 - hatchet chopping into firewood and compound tool/consumable operations (cutting, salting, elixirs, oakum, oil, candles, tobacco);
@@ -102,7 +99,7 @@ Supported item behavior includes:
 - fishing rod cast visuals, rod hook state, and caught fish authoring;
 - personal belt transitions.
 
-Personal belt inventory is player-local. When a shared item is put into a belt slot, it becomes part of that player's local co-op profile. When it is taken back out, the mod re-authors it into the shared world.
+Belt inventory is private to the player and saved by the Dedicated server. Items taken back out become visible to other players when held or placed in the shared world.
 
 ## Food, Drink, Consumables, And Tools
 
@@ -204,8 +201,7 @@ Any player can pause or resume the shared world from Escape or F8. During a paus
 open the menu to resume. A brief automatic pause can also occur while a new player receives the
 host's world.
 
-Hot springs (onsen) entrances are shared. On a Dedicated server with native 1.0.4 payments enabled, the server charges the first confirmed payer only. Once any player pays to open an entrance, it opens
-for the whole crew (including late joiners) and displays **Open** to prevent double payment.
+Hot springs (onsen) entrances share their open state. The first opening uses the native client payment; the experimental server-authoritative payment is disabled in the current Dedicated profile. An entrance already known to be open displays **Open** and does not ask that client to pay again.
 
 ## Sea, Waves, And Weather
 
@@ -371,7 +367,7 @@ Before a long session, make a normal backup of important Sailwind saves.
 
 ## Recommended Play Flow
 
-1. Start `SailwindCoop.Server` with the [Dedicated Server Guide](Server/README-SERVER.md).
+1. Start `SailwindCoop.Server` with the [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md).
 2. In Sailwind open **Co-op** and join by address, from the server list, or from a bookmark.
 3. Wait for the world to load and choose a starting location if prompted.
 4. When finished, choose **Disconnect** from **Co-op** or **F8**.

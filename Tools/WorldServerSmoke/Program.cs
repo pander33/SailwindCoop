@@ -91,7 +91,9 @@ internal static partial class Program
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));
-        RunDurableNativeWaterTests(tempRoot);
+        RunNativeWaterSmoke(tempRoot);
+        RunNativeShipyardTests(tempRoot);
+        Test("Offline reset uses the selected Dedicated world's config grammar", () => TestDedicatedOfflineResetConfig(tempRoot));
         RunHandTransferTests(tempRoot);
         RunNativeConsumptionTests(tempRoot);
         Test("Verified native compass catalogue maps to 1.0.4 port, pose and price", TestVanillaShelfPilotCatalogue);
@@ -343,12 +345,7 @@ internal static partial class Program
             }
             if (args.Contains("--native-water-only"))
             {
-                RunDurableNativeWaterTests(tempRoot);
-                Test("Native water exact scoped proposal, commit before playing peers' echo", () => TestAtomicNativeWater(tempRoot));
-                Test("Native water accepted endpoints converge after splitting scopes", () => TestAtomicNativeWater(tempRoot, split: true));
-                Test("Native water receipt cannot disclose an endpoint moved to a private belt", () => TestAtomicNativeWater(tempRoot, privateBelt: true));
-                Test("Native water parks long-unrouted endpoints and reprojects on return", () => TestAtomicNativeWater(tempRoot, noRoute: true));
-                Test("Native water retires unacknowledged paired slot with a live route", () => TestAtomicNativeWater(tempRoot, nominalNoAck: true));
+                RunNativeWaterSmoke(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--native-shipyard-only"))

@@ -426,6 +426,13 @@ namespace SailwindCoop.Runtime
         internal bool SupportsCompleteNativeConsumption => _offeredCompleteNativeConsumption && SupportsNativeConsumption;
         private bool _offeredCompleteNativeConsumption;
 
+        private const HelloExtServerFlags RequiredDedicatedProfileFlags =
+            HelloExtServerFlags.ScopedAuthorityV1 | HelloExtServerFlags.DeckHandoverFence |
+            HelloExtServerFlags.ExactMoneyOffers;
+
+        private static bool HasRequiredDedicatedProfileFlags(uint granted) =>
+            (granted & (uint)RequiredDedicatedProfileFlags) == (uint)RequiredDedicatedProfileFlags;
+
         private void HandleHelloExtAck(HelloExtAckMsg ack)
         {
             if (ack.Mode == 0)
@@ -523,8 +530,7 @@ namespace SailwindCoop.Runtime
                 _offeredCompleteNativeConsumption = ack.CompleteNativeConsumption && _offeredNativeConsumption &&
                     NativeConsumptionPatches.SpecialReady && NativeConsumptionPatches.SoupReady;
                 if (!_offeredCompleteNativeConsumption || !ack.DeckCharts || !ack.AtomicNativeWaterV1 ||
-                    !ack.ScopedItemStreamsV1 ||
-                    (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) == 0 || !_offeredHandTransfers)
+                    !ack.ScopedItemStreamsV1 || !HasRequiredDedicatedProfileFlags(ack.ServerFlags))
                 {
                     EndLink("dedicated-world-profile-mismatch", "This Co-op build requires a current Dedicated server on Sailwind 1.0.4 and its complete native gameplay adapters.");
                     return;
@@ -662,7 +668,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if (!_offeredCompleteNativeConsumption || !ack.CompleteNativeConsumption || !ack.NativeConsumptionV1 ||
-                !ack.HandTransfersV1 || !ack.ScopedItemStreamsV1)
+                !ack.HandTransfersV1 || !ack.ScopedItemStreamsV1 || !HasRequiredDedicatedProfileFlags(ack.ServerFlags))
             {
                 EndLink("dedicated-world-grant-mismatch", "The server did not grant the required Dedicated gameplay capabilities.");
                 return;

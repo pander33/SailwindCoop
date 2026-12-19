@@ -72,7 +72,7 @@ The Dedicated server saves character progress, including needs, belt and money.
 ## Documentation
 
 - [Multiplayer Guide](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md) — gameplay, Steam invitations, teams, voice chat and deck dice.
-- [Dedicated Server Guide](Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
+- [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
 - [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/main/MOD_COMPATIBILITY.md) — supported third-party mods, out-of-the-box compatibility and shared settings.
 - [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md) — building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
 
@@ -114,7 +114,7 @@ Do not mix a manual install with a mod manager profile.
 
 **Dedicated Server:** run `SailwindCoop.Server` on Windows, Linux, or Docker for an always-on
 multi-ship world with WAL persistence, backups, teams and admin controls — see the
-[Dedicated Server Guide](Server/README-SERVER.md).
+[Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/develop/Server/README-SERVER.md).
 
 **Join:** on the title screen choose **Co-op**. Discovered local Dedicated servers,
 active Steam friends and saved bookmarks appear on the scroll; otherwise select **Join by address**, enter the server address (`IP`, `domain`, `IP:port`, `[IPv6]:port`, or `srv:<endpoint>`) and

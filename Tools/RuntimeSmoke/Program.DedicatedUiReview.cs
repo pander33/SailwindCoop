@@ -58,27 +58,48 @@ internal static partial class Program
             var controllerType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
             var tickRegistration = controllerType.GetMethod("TickSteamInviteRegistration", Hidden);
             Assert(tickRegistration != null, "startup registration gate must exist in the production assembly");
-            int attempts = 0;
+            int attempts = 0, budget = 0;
             bool available = false, started = false;
             System.Func<bool> ensureReceiver = () => { attempts++; return started = available; };
             float nextAttempt = 0f;
             void RegisterAt(float time, bool ready)
             {
-                object[] args = { time, ready, ensureReceiver, nextAttempt };
+                object[] args = { time, ready, ensureReceiver, nextAttempt, budget };
                 tickRegistration.Invoke(null, args);
                 nextAttempt = (float)args[3];
+                budget = (int)args[4];
             }
-            RegisterAt(0f, false);
-            Assert(attempts == 1 && !started, "launch without Steam must try once without waiting for a tab");
-            for (float time = 0.25f; time < 15f; time += 0.25f) RegisterAt(time, false);
+            for (float time = 0f; time < 3f; time += .25f) RegisterAt(time, false);
+            Assert(attempts == 0, "passive Steam init must stay off the game's first frames");
+            RegisterAt(3f, false);
+            Assert(attempts == 1 && !started, "start warm invite registration without opening a discovery tab");
+            for (float time = 3.25f; time < 18f; time += .25f) RegisterAt(time, false);
             Assert(attempts == 1, "an unavailable Steam client must not be reinitialized on every frame");
+            RegisterAt(18f, false);
+            RegisterAt(47f, false);
+            Assert(attempts == 2, "offline retries must back off between attempts");
             available = true;
-            RegisterAt(15f, false);
-            Assert(attempts == 2 && started, "starting Steam after launch must register warm invites");
-            RegisterAt(60f, started);
+            RegisterAt(48f, false);
+            Assert(attempts == 3 && started, "starting Steam during the startup window allows warm invites");
+            RegisterAt(500f, started);
+            Assert(attempts == 3, "a ready Steam API must not be reinitialized");
+            budget = attempts = 0;
             nextAttempt = 0f;
-            RegisterAt(0f, true);
-            Assert(attempts == 2, "a ready shared Steam API must not be reinitialized even on first frame");
+            available = false;
+            foreach (float time in new[] { 3f, 18f, 48f, 108f, 228f, 468f, 3000f }) RegisterAt(time, false);
+            Assert(attempts == 5 && budget == 5, "offline clients must not attempt automatic initialization forever");
+
+            var admissionType = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+            var profileFlags = admissionType.GetMethod("HasRequiredDedicatedProfileFlags", Hidden);
+            Assert(profileFlags != null, "Dedicated challenge and grant use a common profile policy");
+            var flagsType = asm.GetType("SailwindCoop.Net.HelloExtServerFlags", true);
+            uint Flag(string name) => System.Convert.ToUInt32(System.Enum.Parse(flagsType, name));
+            uint[] requiredFlags = { Flag("ScopedAuthorityV1"), Flag("DeckHandoverFence"), Flag("ExactMoneyOffers") };
+            uint fullProfile = requiredFlags.Aggregate(0u, (flags, flag) => flags | flag);
+            bool ValidProfile(uint flags) => (bool)profileFlags.Invoke(null, new object[] { flags });
+            Assert(ValidProfile(fullProfile) && ValidProfile(fullProfile | Flag("VanillaExchange")) &&
+                requiredFlags.All(flag => !ValidProfile(fullProfile & ~flag)),
+                "both Dedicated admission phases require the exact hand-transfer and scoped-simulation baseline");
             var gateway = asm.GetType("SailwindCoop.Sync.SessionGateway", true);
             var tunnel = netType.GetField("_tunnel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             foreach (bool steam in new[] { false, true })
@@ -159,7 +180,11 @@ internal static partial class Program
                 Calls(tickSteam, "SteamLink", "TakeDedicatedJoinRequest") &&
                 Calls(tickSteam, "CoopBehaviour", "StartDedicatedClientSession") &&
                 !Calls(tickSteam, "CoopBehaviour", "StartSteamClientSession"),
-                "register before the cold-launch timer and never depend on the discovery preference or dial a Steam peer");
+                "warm registration, cold launch and native UDP join remain independent of discovery preferences");
+            var ack = Find("DedicatedClientSession", "HandleHelloExtAck");
+            Assert(ack.Body.Instructions.Count(i => i.Operand is MethodReference r &&
+                r.Name == "HasRequiredDedicatedProfileFlags") == 2,
+                "the challenge and the final world grant must use the same required-flags predicate");
             var steamInit = Find("SteamNative", "Init");
             Assert(Calls(steamInit, "SteamFriends", "add_OnGameRichPresenceJoinRequested") &&
                 Calls(steamInit, "SteamNative", "OnJoinRequested") &&

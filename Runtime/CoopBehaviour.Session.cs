@@ -887,8 +887,10 @@ namespace SailwindCoop.Runtime
         private const float SteamStartDelay = 3f;      // let the game finish its own start-up first
         private const float SteamJoinPatience = 120f;  // how long a request waits for the title screen
         private const float SteamInviteRegistrationRetrySeconds = 15f;
+        private const int SteamInviteRegistrationMaxAttempts = 5;
         private static readonly System.Func<bool> EnsureSteamInviteReceiver = SteamLink.EnsureReady;
         private float _nextSteamInviteRegistrationAt;
+        private int _steamInviteRegistrationAttempts;
         private bool _steamStartChecked;
         private JoinLinkTarget _steamDedicatedTarget;
         private float _steamJoinSince;
@@ -896,10 +898,12 @@ namespace SailwindCoop.Runtime
         private CoopLog.Repeat _steamJoinFailures;
 
         private static void TickSteamInviteRegistration(float now, bool steamReady, System.Func<bool> ensureReady,
-            ref float nextAttemptAt)
+            ref float nextAttemptAt, ref int attempts)
         {
-            if (steamReady || now < nextAttemptAt) return;
-            nextAttemptAt = now + SteamInviteRegistrationRetrySeconds;
+            if (steamReady || now < SteamStartDelay || now < nextAttemptAt ||
+                attempts >= SteamInviteRegistrationMaxAttempts) return;
+            nextAttemptAt = now + SteamInviteRegistrationRetrySeconds * (1 << attempts);
+            attempts++;
             ensureReady();
         }
 
@@ -907,9 +911,11 @@ namespace SailwindCoop.Runtime
         {
             if (_returningToMainMenu) return;
             float now = Time.realtimeSinceStartup;
-            // Subscribe regardless of the discovery tab, even if Steam was offline
-            // when the game opened. This never delays the address/UDP join below.
-            TickSteamInviteRegistration(now, SteamLink.Ready, EnsureSteamInviteReceiver, ref _nextSteamInviteRegistrationAt);
+            // Warm invitations do not need a discovery tab. Give the game a
+            // head start and stop passive retries after the startup window; explicit
+            // Steam actions still retry. UDP and the cold-launch link do not wait.
+            TickSteamInviteRegistration(now, SteamLink.Ready, EnsureSteamInviteReceiver,
+                ref _nextSteamInviteRegistrationAt, ref _steamInviteRegistrationAttempts);
             if (!_steamStartChecked && now >= SteamStartDelay)
             {
                 _steamStartChecked = true;

@@ -304,7 +304,7 @@ internal static partial class Program
             vessel.AnchorSet = true;
             vessel.AnchorLength = 12f;
             vessel.HullDamage = 0.2f;
-            host.WriteEmbeddedCheckpoint();
+            Assert(host.WriteEmbeddedCheckpoint() != null, "save the old rig before writing the refit WAL row");
             Assert(host.Economy.ApplyVesselRefit(actorId, new RefitStateMsg
             {
                 BoatIndex = vessel.BoatIndex, Outcome = RefitOutcome.Applied,
@@ -313,9 +313,10 @@ internal static partial class Program
             Assert(vessel.RopeLengths.Length == 0 && vessel.AnchorSet && vessel.AnchorLength == 12f &&
                 vessel.HullDamage == 0.2f, "a cold manifest cannot inherit index-matched lengths from the old layout");
             generation = vessel.Generation;
+            host.SimulateCrashDispose();
         }
         using var replayed = new WorldServerHost(world, new NullTransport(), cfg);
-        Assert(replayed.Database.TryGetVesselByBoatIndex(boat, out var applied) &&
+        Assert(replayed.ReplayedWalRecords > 0 && replayed.Database.TryGetVesselByBoatIndex(boat, out var applied) &&
             applied.Generation == generation && applied.RopeLengths.Length == 0 &&
             applied.Sails.Length == 1 && applied.AnchorSet && applied.HullDamage == 0.2f,
             "legacy structural WAL replay clears only the incompatible control projection");

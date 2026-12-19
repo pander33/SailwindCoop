@@ -7,6 +7,16 @@ using static SailwindCoop.Net.NativeWaterProjection;
 
 internal static partial class Program
 {
+    private static void RunNativeWaterSmoke(string root)
+    {
+        RunDurableNativeWaterTests(root);
+        Test("Native water exact scoped proposal, commit before playing peers' echo", () => TestAtomicNativeWater(root));
+        Test("Native water accepted endpoints converge after splitting scopes", () => TestAtomicNativeWater(root, split: true));
+        Test("Native water receipt cannot disclose an endpoint moved to a private belt", () => TestAtomicNativeWater(root, privateBelt: true));
+        Test("Native water parks long-unrouted endpoints and reprojects on return", () => TestAtomicNativeWater(root, noRoute: true));
+        Test("Native water retires unacknowledged paired slot with a live route", () => TestAtomicNativeWater(root, nominalNoAck: true));
+    }
+
     private static void TestAtomicNativeWater(string root, bool split = false, bool privateBelt = false, bool noRoute = false, bool nominalNoAck = false)
     {
         var cfg = new ServerConfig { WorldId = split ? "atomic-native-water-split" : privateBelt ? "atomic-native-water-private" : noRoute ? "atomic-native-water-no-route" : nominalNoAck ? "atomic-native-water-unacked" : "atomic-native-water", Port = 0, RequireScopedAuthorityV1 = true, AtomicNativeWater = true };
@@ -178,7 +188,14 @@ internal static partial class Program
                 Send(leader, publicEcho);
                 Assert(from.Health == 3f && host.Database.Players[actor.PlayerId].BeltItemIds[0] == fromId,
                     "private owner checkpoint still contains the canonical after-image");
-                host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
+                var saved = host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
+                Assert(saved != null && CheckpointWriter.TryLoadLatestValidReadOnly(world,
+                        out var reopened, out _, out var selected) && selected.Generation == saved.Generation &&
+                    reopened.Players[actor.PlayerId].BeltItemIds[0] == fromId &&
+                    reopened.Items[fromId].Placement == ItemPlacementKind.PlayerBelt &&
+                    reopened.Items[fromId].HolderPlayerId == actor.PlayerId &&
+                    reopened.Items[fromId].Health == 3f && reopened.Items[intoId].Health == 5f,
+                    "reopening the verified checkpoint preserves private ownership and both canonical after-images");
 
                 // Restore public custody in the fixture, using the existing canonical revision.
                 // A second no-op on the full kettle proves the private endpoint did not pin the pair.

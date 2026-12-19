@@ -62,8 +62,10 @@ namespace SailwindCoop.Net
             }
             catch (Exception e)
             {
-                Error = Explain(e);
-                Plugin.Logger.LogWarning("[Steam] Init failed: " + e.GetType().Name + ": " + e.Message);
+                string nextError = Explain(e);
+                if (!string.Equals(Error, nextError, StringComparison.Ordinal))
+                    Plugin.Logger.LogWarning("[Steam] Init failed: " + e.GetType().Name + ": " + e.Message);
+                Error = nextError;
             }
             return Ready;
         }
@@ -201,6 +203,7 @@ namespace SailwindCoop.Net
 
         private static bool _owned;     // we started the Steam client, so we shut it down
         private static bool _hooked;
+        private static bool _pluginLibraryLoaded;
         /// <summary>Steam's reserved rich presence key: its value is handed to whoever joins through Steam.</summary>
         private const string ConnectKey = "connect";
         private static JoinLinkTarget _dedicatedJoinRequest;
@@ -233,6 +236,7 @@ namespace SailwindCoop.Net
         /// </summary>
         private static void PreloadNative()
         {
+            if (_pluginLibraryLoaded) return;
             const string name = "steam_api64.dll";
             string exeDir = AppDomain.CurrentDomain.BaseDirectory;
             if (!string.IsNullOrEmpty(exeDir) && File.Exists(Path.Combine(exeDir, name))) return;
@@ -241,6 +245,8 @@ namespace SailwindCoop.Net
             if (!File.Exists(candidate)) throw new DllNotFoundException(name);
             if (LoadLibraryW(candidate) == IntPtr.Zero)
                 throw new DllNotFoundException(name + " (Windows error " + Marshal.GetLastWin32Error() + ")");
+            // Keep the process-lifetime load; retries must not increment its refcount.
+            _pluginLibraryLoaded = true;
         }
 
         public static void Tick()
