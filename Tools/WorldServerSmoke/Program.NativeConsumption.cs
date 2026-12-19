@@ -64,6 +64,12 @@ internal static partial class Program
                 "CAP1 announces support in the challenge and confirms it in the authenticated acknowledgement");
         }
 
+        Assert(!NativeConsumptionWire.IsRequestItemReady(10001, 0) &&
+            !NativeConsumptionWire.IsRequestItemReady(0, 1) &&
+            !NativeConsumptionWire.IsRequestItemReady(int.MaxValue, 1) &&
+            !NativeConsumptionWire.IsRequestItemReady(10001, uint.MaxValue) &&
+            NativeConsumptionWire.IsRequestItemReady(10001, 1),
+            "an unconfirmed belt or crate identity cannot start a consume the wire would refuse");
         Assert(NativeConsumptionWire.CanApplyHolderScalars(0, 0) &&
             !NativeConsumptionWire.CanApplyHolderScalars(2, 0) &&
             !NativeConsumptionWire.CanApplyHolderScalars(2, 1) &&
@@ -77,6 +83,22 @@ internal static partial class Program
         dropAmount = 1f; dropHealth = 3f;
         Assert(!NativeConsumptionWire.MaskReplicaScalars(2, 3, 0f, 0f, ref dropAmount, ref dropHealth) &&
             dropAmount == 1f && dropHealth == 3f, "a genuinely newer refill can update cup scalars again");
+        var queuedCup = new SpawnObjectMsg { InstanceId = 10119, PrefabIndex = 101, Revision = 8, NativeConsumeRevision = 8 };
+        var laterPose = new SpawnObjectMsg { InstanceId = 10119, PrefabIndex = 101, Revision = 8, Tick = 2, Amount = 1, Health = 1 };
+        NativeConsumptionWire.CarryPendingSpawnScalarFence(queuedCup, laterPose);
+        Assert(laterPose.Amount == 0 && laterPose.Health == 0 && laterPose.NativeConsumeRevision == 8 && laterPose.Tick == 2,
+            "a newer pose for a pending public cup cannot restore pre-drink scalars");
+        var refill = new SpawnObjectMsg { InstanceId = 10119, PrefabIndex = 101, Revision = 9, Amount = 1, Health = 3 };
+        NativeConsumptionWire.CarryPendingSpawnScalarFence(laterPose, refill);
+        Assert(refill.Amount == 1 && refill.Health == 3 && refill.NativeConsumeRevision == 8,
+            "a newer real refill can replace the queued scalar values");
+        var different = new SpawnObjectMsg { InstanceId = 10119, PrefabIndex = 102, Revision = 8, Amount = 1, Health = 1 };
+        NativeConsumptionWire.CarryPendingSpawnScalarFence(queuedCup, different);
+        Assert(different.Amount == 1 && different.Health == 1 && different.NativeConsumeRevision == 0,
+            "pending metadata must stay keyed to the exact prefab identity");
+        Assert(Protocol.ReadBody(MsgType.SpawnObject, new NetDataReader(WriteBare(laterPose))) is SpawnObjectMsg readCup &&
+            readCup.NativeConsumeRevision == 0 && readCup.Revision == 8, "the pending fence changes no wire format");
+
         Guid actor = Guid.NewGuid();
         var bread = HeldConsume(10120, 43, actor, 1f, 2f);
         var eat = EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 1, bread);

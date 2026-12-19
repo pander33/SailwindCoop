@@ -26,6 +26,9 @@ namespace SailwindCoop.Server
                 return 0;
             }
 
+            if (options.RestoreBackupPath != null)
+                return WorldBackupRestoreCli.Run(options);
+
             if (options.ExportTransferPath != null || options.TransferWorldOnly || options.TransferOwner != Guid.Empty)
             {
                 if (options.ExportTransferPath == null)

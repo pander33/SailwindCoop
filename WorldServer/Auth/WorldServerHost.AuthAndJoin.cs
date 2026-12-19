@@ -282,6 +282,7 @@ namespace SailwindCoop.WorldServer
                     AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                     NativeOnsenPurchaseV1 = Config.NativeOnsenPurchases,
                     ScopedItemStreamsV1 = true,
+                    AtomicStarterSetV1 = true,
                     DedicatedCaulkV1 = true,
                     NativeConsumptionV1 = Database.RequiresNativeConsumption,
                     AtomicNativeWaterV1 = Config.AtomicNativeWater,
@@ -964,6 +965,7 @@ namespace SailwindCoop.WorldServer
             session.SupportsDedicatedCaulk = (hello.CoreFeatures & HelloExtClientFeatures.DedicatedCaulkV1) != 0 &&
                 NativeCaulkCatalog.Matches(hello.GameBuild, hello.NativeCaulkCatalogDigest);
             session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
+            session.SupportsAtomicStarterSet = (hello.CoreFeatures & HelloExtClientFeatures.AtomicStarterSetV1) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
             session.Routing.SupportsScopedItemStreams = (hello.CoreFeatures & HelloExtClientFeatures.ScopedItemStreamsV1) != 0;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
@@ -998,6 +1000,7 @@ namespace SailwindCoop.WorldServer
                 AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 HandTransfersV1 = session.SupportsHandTransfers,
                 ScopedItemStreamsV1 = session.Routing.SupportsScopedItemStreams,
+                AtomicStarterSetV1 = session.SupportsAtomicStarterSet,
                 NativeConsumptionV1 = session.SupportsNativeConsumption,
                 CanonicalMissionAcceptV1 = session.SupportsCanonicalMissionAcceptV1,
                 DedicatedCaulkV1 = session.SupportsDedicatedCaulk,

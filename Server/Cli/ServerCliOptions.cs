@@ -23,6 +23,7 @@ namespace SailwindCoop.Server
         public string InspectSaveJsonPath;
         public string InspectWorldJsonDir;
         public string ResetPlayerArg;
+        public string RestoreBackupPath;
         public string ExportTransferPath;
         public bool TransferWorldOnly;
         public Guid TransferOwner;
@@ -108,6 +109,12 @@ namespace SailwindCoop.Server
                         if (i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
                         { Console.Error.WriteLine("[SailwindCoop.Server] Missing value for --inspect-world-json."); exitCode = ReturnError(2, options.SmokeBoot, options.NoPause); return false; }
                         options.InspectWorldJsonDir = Path.GetFullPath(args[++i]);
+                    }
+                    else if (string.Equals(arg, "--restore-backup", StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (options.RestoreBackupPath != null || i + 1 >= args.Length || args[i + 1].StartsWith("--", StringComparison.Ordinal))
+                        { Console.Error.WriteLine("Supply one ZIP path for --restore-backup."); exitCode = 2; return false; }
+                        options.RestoreBackupPath = Path.GetFullPath(args[++i]);
                     }
                     else if (string.Equals(arg, "--export-transfer", StringComparison.OrdinalIgnoreCase))
                     {
@@ -265,6 +272,7 @@ namespace SailwindCoop.Server
             Console.WriteLine("         (--inspect-save <slot.save>) (--inspect-save-json <slot.save>) (--inspect-world-json <worldDir>)");
             Console.WriteLine("         (--reset-player <playerId|pubKeyHex>) (--status-file <file>) (--smoke-boot) (--no-pause)");
             Console.WriteLine("         --world <stopped-world-dir> --export-transfer <new-file.json> (--world-only | --owner-copy <verified UUID>)");
+            Console.WriteLine("         --restore-backup <archive.zip> --world <new-directory>");
             Console.WriteLine("Quick start: Edit WorldName/WorldDirectory/StartRegion in server.config.json and run start-server.bat or ./start-server.sh.");
             Console.WriteLine("Tip: Drop any Sailwind slot*.save next to server.config.json (or into WorldDirectory) on first boot to import an existing save.");
             Console.WriteLine("Interactive console commands: help, players (list), status, save, pause [on|off],");

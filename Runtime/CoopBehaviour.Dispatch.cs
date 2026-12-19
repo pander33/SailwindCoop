@@ -862,8 +862,10 @@ namespace SailwindCoop.Runtime
             switch (msg.Kind)
             {
                 case VesselLifecycleStateMsg.KindStarterSetGranted:
-                    Dedicated?.Bubbles?.MarkStarterSetGranted(msg.BoatIndex);
-                    StarterSetCatalog.SpawnStarterSetOnVessel(msg.BoatIndex, msg.StarterRegion);
+                    if (Dedicated?.Bubbles?.MarkStarterSetGranted(msg.BoatIndex, msg.VesselId) != true) break;
+                    // Atomic grants arrive as authoritative, body-local item snapshots.
+                    if (Dedicated?.SupportsAtomicStarterSet != true)
+                        StarterSetCatalog.SpawnStarterSetOnVessel(msg.BoatIndex, msg.StarterRegion);
                     break;
 
                 case VesselLifecycleStateMsg.KindSpawnedPurchasedClone:

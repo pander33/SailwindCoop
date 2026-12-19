@@ -88,6 +88,7 @@ internal static partial class Program
         Test("Negotiated vanilla warehouse stock seeds before the first trade", () => TestVanillaWarehouseStockBootstrap(tempRoot));
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));
+        RunDurableNativeWaterTests(tempRoot);
         RunHandTransferTests(tempRoot);
         RunNativeConsumptionTests(tempRoot);
         Test("Dedicated wallet transfer revalidates balances and accounts after plugin policy", () => TestWalletTransferAfterPolicy(tempRoot));
@@ -140,6 +141,7 @@ internal static partial class Program
         Test("Dedicated treasury export and retired routes", () => TestDedicatedTreasuryAndRetiredRoutes(tempRoot));
         Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
+        Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
         Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
         Test("Checkpoint templates require exact baseline on restart", () => TestTemplateRecovery(tempRoot));
         Test("WAL rejects complete corruption and gaps without truncation", () => TestJournalCorruption(tempRoot));
@@ -292,7 +294,8 @@ internal static partial class Program
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
-        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") &&
+        if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
+            !args.Contains("--mod-bonds-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
             !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
@@ -300,8 +303,16 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--crew-backup-only"))
+            {
+                Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
+                Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
+                Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--native-water-only"))
             {
+                RunDurableNativeWaterTests(tempRoot);
                 Test("Native water exact scoped proposal, commit before playing peers' echo", () => TestAtomicNativeWater(tempRoot));
                 Test("Native water accepted endpoints converge after splitting scopes", () => TestAtomicNativeWater(tempRoot, split: true));
                 Test("Native water receipt cannot disclose an endpoint moved to a private belt", () => TestAtomicNativeWater(tempRoot, privateBelt: true));

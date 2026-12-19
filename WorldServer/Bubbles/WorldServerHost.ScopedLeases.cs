@@ -85,6 +85,8 @@ namespace SailwindCoop.WorldServer
                     : decoded is BubbleCheckpointMsg cp && VerifyScopedCheckpoint(s, cp, stamps);
             if (!valid) return false;
             payload = body; // Server relays and old decoders only see the canonical body.
+            if (_scopedBeltAwaitingPose.Count != 0)
+                foreach (var stamp in stamps) FlushScopedBeltAfterPose(stamp);
             return true;
         }
 
@@ -108,7 +110,11 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private void ForgetScopedLease(ushort boat) => _scopedLeases.Remove(boat);
+        private void ForgetScopedLease(ushort boat)
+        {
+            _scopedLeases.Remove(boat);
+            _scopedBeltAwaitingPose.Remove(boat);
+        }
 
         private bool TryGetScopedFinalSource(ScopedLease witness, VesselRecord vessel, out WorldClientSession holder)
         {
@@ -165,14 +171,14 @@ namespace SailwindCoop.WorldServer
             }
             else
             {
-                pending.ScopedManifest = BuildVesselManifest(vessel);
-                if (pending.ScopedManifest.DeckItems.Length >= VesselManifestDto.MaxItems)
+                pending.ScopedManifest = BuildVesselManifest(vessel, out bool truncatedDeck);
+                if (truncatedDeck)
                 {
                     if (!pending.ScopedManifestOverflow)
                     {
                         pending.ScopedManifestOverflow = true;
                         EmitLog("Scoped vessel preparation skipped for boat #" + pending.BoatIndex +
-                            ": deck item count reached VesselManifestDto.MaxItems (" + VesselManifestDto.MaxItems + ").");
+                            ": deck item count exceeds VesselManifestDto.MaxItems (" + VesselManifestDto.MaxItems + ").");
                     }
                     return false;
                 }
@@ -200,9 +206,20 @@ namespace SailwindCoop.WorldServer
                 return sha.ComputeHash(writer.Data, 0, writer.Length);
         }
 
-        private bool ScopedVesselBasisUnchanged(PendingHandover pending, VesselRecord vessel) =>
-            pending.ScopedVesselBasis != null && pending.CheckpointTickAtOffer == vessel.LastCheckpointTick &&
-            System.Linq.Enumerable.SequenceEqual(pending.ScopedVesselBasis, DigestScopedVesselBasis(vessel, BuildVesselManifest(vessel)));
+        private bool ScopedVesselBasisUnchanged(PendingHandover pending, VesselRecord vessel)
+        {
+            if (pending.ScopedVesselBasis == null || pending.CheckpointTickAtOffer != vessel.LastCheckpointTick)
+                return false;
+            var manifest = BuildVesselManifest(vessel, out bool truncatedDeck);
+            // A new tail item can leave all serialized prefix rows identical.
+            // That is not the same vessel basis: the candidate cannot reconcile it.
+            if (truncatedDeck)
+            {
+                pending.ScopedManifestOverflow = true;
+                return false;
+            }
+            return System.Linq.Enumerable.SequenceEqual(pending.ScopedVesselBasis, DigestScopedVesselBasis(vessel, manifest));
+        }
 
         private void HandleScopedLeaseReady(WorldClientSession s, BubbleControlEnvelopeMsg env)
         {
@@ -246,6 +263,7 @@ namespace SailwindCoop.WorldServer
             _scopedLeases[ready.Boat] = ready;
             ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.
             SendScopedLeaseGrant(s, ready);
+            AwaitScopedBeltPose(ready, pending, bubble, vessel);
         }
 
         private void SendScopedLeaseGrant(WorldClientSession s, ScopedLease grant) =>

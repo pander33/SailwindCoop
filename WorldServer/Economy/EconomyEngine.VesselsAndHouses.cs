@@ -597,6 +597,7 @@ namespace SailwindCoop.WorldServer
         }
 
 
+        // Legacy protocol 143 leaders create items locally after receiving the grant.
         public bool ClaimStarterSet(Guid playerId, Guid vesselId, long nowUtcMs)
         {
             if (vesselId == Guid.Empty) return false;
@@ -610,6 +611,77 @@ namespace SailwindCoop.WorldServer
                 }, () => vr.StarterSetPending = false);
                 return true;
             }
+        }
+
+        // The entire set and the one-shot flag share a single WAL record. No client
+        // publication, handover snapshot or subsequent checkpoint is needed to finish it.
+        internal ItemRecord[] GrantStarterItems(Guid playerId, Guid vesselId, StarterItemTemplate[] templates, long nowUtcMs)
+        {
+            lock (_txLock)
+            {
+                if (!_db.Vessels.TryGetValue(vesselId, out var vessel) || vessel.IsStored || !vessel.StarterSetPending ||
+                    templates == null || templates.Length == 0 || templates.Length > StarterItemTemplate.MaxCount)
+                    return null;
+                var ids = PeekNextItemIds(templates.Length);
+                var items = new ItemRecord[templates.Length];
+                for (int i = 0; i < items.Length; i++)
+                {
+                    var t = templates[i];
+                    if (ids[i] > int.MaxValue || t.PrefabIndex <= 0 ||
+                        !WorldServerHost.IsFinite(t.BoatLocalPos) || !WorldServerHost.IsFinite(t.BoatLocalRot) ||
+                        !WorldServerHost.IsFinite(t.Amount) || !WorldServerHost.IsFinite(t.Health)) return null;
+                    items[i] = new ItemRecord
+                    {
+                        ItemId = ids[i], PrefabIndex = t.PrefabIndex,
+                        OwnerPlayerId = vessel.OriginalOwnerPlayerId,
+                        AccessMode = vessel.OriginalOwnerPlayerId == Guid.Empty ? ItemAccessMode.Public : ItemAccessMode.Personal,
+                        Placement = ItemPlacementKind.VesselDeck, VesselId = vesselId,
+                        LocalPos = t.BoatLocalPos, LocalRot = t.BoatLocalRot,
+                        LastConfirmedKind = SupportAnchorKind.Vessel, LastConfirmedVesselId = vesselId,
+                        LastConfirmedPos = t.BoatLocalPos, LastConfirmedRot = t.BoatLocalRot,
+                        Health = t.Health, Amount = t.Amount, LastTickUtcMs = nowUtcMs
+                    };
+                }
+                CommitCrewMutation(playerId, CrewMutationSubOp.GrantStarterItems, nowUtcMs, writer =>
+                {
+                    writer.Write(vesselId.ToByteArray());
+                    writer.Write((byte)items.Length);
+                    foreach (var item in items) WorldDatabase.WriteItem(writer, item, 7);
+                }, () => ApplyStarterItems(vessel, items));
+                return items;
+            }
+        }
+
+        private void ReplayStarterItems(BinaryReader reader)
+        {
+            var vesselId = new Guid(reader.ReadBytes(16));
+            int count = reader.ReadByte();
+            if (count == 0 || count > StarterItemTemplate.MaxCount ||
+                !_db.Vessels.TryGetValue(vesselId, out var vessel) || !vessel.StarterSetPending)
+                throw new InvalidDataException("Invalid starter set grant.");
+            var items = new ItemRecord[count];
+            var ids = new HashSet<uint>();
+            for (int i = 0; i < count; i++)
+            {
+                var item = items[i] = WorldDatabase.ReadItem(reader, 7);
+                if (item.ItemId == 0 || item.ItemId > int.MaxValue || !ids.Add(item.ItemId) ||
+                    _db.Items.ContainsKey(item.ItemId) || item.VesselId != vesselId ||
+                    item.Placement != ItemPlacementKind.VesselDeck || item.PrefabIndex <= 0)
+                    throw new InvalidDataException("Invalid starter item.");
+            }
+            if (reader.BaseStream.Position != reader.BaseStream.Length)
+                throw new InvalidDataException("Unexpected starter set trailer.");
+            ApplyStarterItems(vessel, items);
+        }
+
+        private void ApplyStarterItems(VesselRecord vessel, ItemRecord[] items)
+        {
+            foreach (var item in items)
+            {
+                _db.Items.Add(item.ItemId, item);
+                if (_db.NextItemId <= item.ItemId) _db.NextItemId = item.ItemId + 1;
+            }
+            vessel.StarterSetPending = false;
         }
 
         public bool ClaimStarterBoatLater(

@@ -62,7 +62,7 @@ internal static partial class Program
                     "Backup must exclude runtime files, other backups, keys and config");
             }
             string restored = Path.Combine(tempRoot, Path.GetFileNameWithoutExtension(archive));
-            ZipFile.ExtractToDirectory(archive, restored);
+            WorldBackupRestoreCli.Restore(archive, restored);
             Assert(CheckpointWriter.TryLoadLatestValidReadOnly(restored, out var db, out _, out var manifest) &&
                 db.WorldId == host.Database.WorldId && db.Sidecars["test"].SequenceEqual(new byte[] { 1, 2, 3 }),
                 "Unable to restore an archived checkpoint with sidecars");

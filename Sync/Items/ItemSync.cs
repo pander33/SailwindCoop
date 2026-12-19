@@ -32,7 +32,7 @@ namespace SailwindCoop.Sync
             item != null && item.gameObject.activeInHierarchy && item.held == null &&
             _byItem.TryGetValue(item, out var entry) && entry.HolderNetId == 0 && entry.InventorySlot < 0 &&
             !entry.PendingDrop && !entry.NativeContainerReplica && !InStove(entry) && !IsHanging(item) &&
-            item.GetItemRigidbody() != null && item.GetCurrentInventorySlot() < 0 && CrateIdOf(entry) == 0;
+            item.itemRigidbodyC != null && item.GetCurrentInventorySlot() < 0 && CrateIdOf(entry) == 0;
 
         internal static void AlignHookProxy(ShipItem item)
         {
@@ -465,7 +465,7 @@ namespace SailwindCoop.Sync
                     e.PuppetSettledWorld = false;
                     if (e.Item != null && (e.HolderNetId == 0 || e.HolderNetId == myNetId) &&
                         !IsBeltProjectionPending(e.InstanceId) && !PreserveStoredItemOnPromotion(e))
-                        SetPuppet(e, DeckAuthorityHeld(e), e.Item.GetItemRigidbody());
+                        SetPuppet(e, DeckAuthorityHeld(e), e.Item.itemRigidbodyC);
                 }
                 _refreshTimer = 2f;
             }
@@ -473,6 +473,8 @@ namespace SailwindCoop.Sync
             {
                 _pendingManifestPeers.Clear();
                 _pendingDedicatedManifest = false;
+                _blockedDeckSpawns.Clear();
+                _authorSpawnRetries.Clear();
                 _pendingDynamic.Clear();
                 _hostHeldFromBelt.Clear();
                 // Only local pointer/belt tracking survives demotion. Remote
@@ -680,6 +682,7 @@ namespace SailwindCoop.Sync
 
         public void ResetLoadedWorldBaseline()
         {
+            _blockedDeckSpawns.Clear();
             ClearDeferredBootstrapSpawns();
             _lastLoadedSaveIdentity.Clear();
             _lastKnownSharedIds.Clear();
@@ -832,7 +835,9 @@ namespace SailwindCoop.Sync
                                 spd.itemHealth = dm.Health;
                                 spd.itemAmount = dm.Amount;
                             }
-                            else if (!truncated && spd.instanceId > 0 && spd.crateId == 0)
+                            else if (!handoverRestore && !truncated && spd.instanceId > 0 && spd.crateId == 0 &&
+                                !CoopProfile.IsPersonalBelt(spd) && !_restoringItems.ContainsKey(spd.instanceId) &&
+                                !_blockedDeckSpawns.ContainsKey(spd.instanceId))
                             {
                                 cachedList.RemoveAt(i);
                             }
@@ -915,9 +920,19 @@ namespace SailwindCoop.Sync
                             dm.Nailed);
                         if (spawned != null)
                         {
-                            ItemEntry bound = BindClientSpawn(spawned, id, dm.PrefabIndex);
+                            EnsureBoatParentState(spawned, boatIndex);
+                            ItemEntry bound = BindClientSpawn(spawned, id, dm.PrefabIndex, confirmedGrant: true);
                             if (bound != null && rev > bound.Revision)
                                 bound.Revision = rev;
+                        }
+                        else if (!handoverRestore && SessionGateway.IsDedicatedActive)
+                        {
+                            DeferBootstrapSpawn(new ItemRecord
+                            {
+                                ItemId = dm.ItemId, PrefabIndex = dm.PrefabIndex, ItemRevision = rev,
+                                Placement = ItemPlacementKind.VesselDeck, LocalPos = dm.LocalPos, LocalRot = dm.LocalRot,
+                                Health = dm.Health, Amount = dm.Amount, Nailed = dm.Nailed
+                            }, CoordFrame.Boat, boatIndex, 0, ItemAncestorIssue.None);
                         }
                     }
                 }
@@ -930,6 +945,7 @@ namespace SailwindCoop.Sync
                         ItemEntry e = _items[i];
                         if (e == null || e.Item == null || e.InstanceId <= 0) continue;
                         if (manifestById.ContainsKey(e.InstanceId) || _serverBeltIds.Contains(e.InstanceId) ||
+                            _blockedDeckSpawns.ContainsKey(e.InstanceId) || _restoringItems.ContainsKey(e.InstanceId) ||
                             BlocksNativeLampLegacyItem(e.InstanceId) || PlacementPending(e)) continue;
                         if (LocalHand(e.Item) || e.Item.held != null || InPersonalInventory(e.Item)) continue;
                         if (CrateIdOf(e) != 0 || InStove(e) || IsOperationCreated(e.Item)) continue;
@@ -944,6 +960,7 @@ namespace SailwindCoop.Sync
                         DestroyClientEntry(dead, dead.InstanceId);
                     }
                 }
+                if (!_receivingClientLifecycle) FinishClientLifecycle();
             }
         }
 
@@ -979,6 +996,8 @@ namespace SailwindCoop.Sync
             _pendingSpawnScratch.Clear();
             _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;
+            _blockedDeckSpawns.Clear();
+            _authorSpawnRetries.Clear();
             _nextPendingSpawnCheck = 0f;
             _pendingStates.Clear();
             _pendingStateBuffer.Clear();
@@ -1326,7 +1345,15 @@ namespace SailwindCoop.Sync
                                 rec.Health,
                                 sold: true,
                                 rec.Nailed);
-                            if (spawned != null)
+                            if (spawned == null)
+                            {
+                                // The hull can be ready before its prefab directory. The
+                                // incoming restore batch is consumed below, so keep the ID
+                                // and resolved placement in the bounded bootstrap queue.
+                                if (!retryDeferred && SessionGateway.IsDedicatedActive)
+                                    DeferBootstrapSpawn(rec, frame, boatIndex, spatialParentObj, ancestryIssue);
+                            }
+                            else
                             {
                                 if (houseSo != null && metaParentObj > 0 && !ItemComponents.InStove(spawned))
                                 {
@@ -1335,10 +1362,19 @@ namespace SailwindCoop.Sync
                                     if (houseSpawnSav != null)
                                         houseSpawnSav.SetParentObject(metaParentObj);
                                 }
-                                ItemEntry bound = BindClientSpawn(spawned, id, rec.PrefabIndex);
+                                // The server already owns this identity. A registry rescan before
+                                // binding would publish the fresh prefab as a new leader spawn.
+                                if (frame == CoordFrame.Boat && rec.Placement == ItemPlacementKind.VesselDeck)
+                                {
+                                    if (rec.MissionIndex < 0) spawned.GetComponent<Good>()?.RegisterAsMissionless();
+                                    EnsureBoatParentState(spawned, boatIndex);
+                                }
+                                ItemEntry bound = BindClientSpawn(spawned, id, rec.PrefabIndex,
+                                    confirmedGrant: incremental && SessionGateway.IsDedicatedActive);
                                 if (bound != null)
                                 {
                                     bound.Revision = Math.Max(bound.Revision, Math.Max(1u, rec.ItemRevision));
+                                    bound.NativeConsumeRevision = rec.NativeConsumeRevision;
                                     bound.Gate.Clear();
                                     ApplyScalarState(spawned, rec.Amount, rec.Health, sold: true, rec.Nailed);
                                     ApplyMissionIndex(spawned, id, rec.MissionIndex);
@@ -1353,7 +1389,11 @@ namespace SailwindCoop.Sync
                 }
             }
 
-            if (incremental) return;
+            if (incremental)
+            {
+                if (!_receivingClientLifecycle) FinishClientLifecycle();
+                return;
+            }
             _baselineReady = true;
             _baselineCount = _items.Count;
             _baselineChangedAt = Time.unscaledTime - SettleSeconds;
@@ -1750,6 +1790,7 @@ namespace SailwindCoop.Sync
                 ClearPendingCrateRequests();
                 return;
             }
+            FlushBlockedDeckSpawns();
             FlushDeferredManifests();
             RetryCargoRequests();
             RetryCrateRequests();
@@ -2032,13 +2073,13 @@ namespace SailwindCoop.Sync
 
         private bool CanEnterPendingDynamic(ShipItem item)
         {
-            if (item == null || _destroyingItems.Contains(item)) return false;
+            if (item == null || item.itemRigidbodyC == null || _destroyingItems.Contains(item)) return false;
             if (item.held != null) return false;
             if (_byItem.TryGetValue(item, out var e) && (e.HolderNetId != 0 || e.InventorySlot >= 0)) return false;
             if (InPersonalInventory(item) || CrateIdOf(item) != 0 || CargoPortOf(item) >= 0) return false;
             if (ItemComponents.InStove(item) || IsHanging(item)) return false;
-            var irb = item.GetItemRigidbody();
-            if (irb != null && (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null))
+            var irb = item.itemRigidbodyC;
+            if (irb.attached || irb.inStove || irb.GetCurrentBox() != null || irb.GetCurrentInventorySlot() != null)
                 return false;
             return true;
         }
@@ -2054,7 +2095,7 @@ namespace SailwindCoop.Sync
                     _pendingDynamic.RemoveAt(i);
                     continue;
                 }
-                if (Time.time < p.ReleaseAt || DeckAuthorityHeld(p.Item)) continue;
+                if (Time.time < p.ReleaseAt || p.Item.itemRigidbodyC == null || DeckAuthorityHeld(p.Item)) continue;
 
                 _pendingDynamic.RemoveAt(i);
                 if (!CanEnterPendingDynamic(p.Item)) continue;
@@ -2102,6 +2143,9 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (IsBeltProjectionPending(e.InstanceId)) continue;
+                // Unity can destroy a streamed item between registry scans. Its
+                // managed reference survives, and accessing transform then throws.
+                if (e.Item == null) continue;
                 bool wasSettled = e.PuppetSettled;
                 bool wasFloating = e.ClientFloatingOnCrest;
                 if (e.HolderNetId == myNetId)
@@ -2113,7 +2157,8 @@ namespace SailwindCoop.Sync
                         if (Time.unscaledTime <= e.PendingDropUntil)
                         {
                             StepPendingDropPose(e, worldRoot);
-                            MoveProxyToItem(e.Item, kinematic: true, Vector3.zero, e.Item.GetItemRigidbody());
+                            if (e.Item.itemRigidbodyC != null)
+                                MoveProxyToItem(e.Item, kinematic: true, Vector3.zero, e.Item.itemRigidbodyC);
                         }
                         else
                         {
@@ -2131,7 +2176,6 @@ namespace SailwindCoop.Sync
                     hasCamPos &&
                     e.SettledOriginEpoch == _originEpoch &&
                     ((i + frame) & 31) != 0 &&
-                    !ReferenceEquals(e.Item, null) &&
                     ReferenceEquals(e.Item.held, null) &&
                     (e.Item.transform.position - camPos).sqrMagnitude > ItemStreamPolicy.ClientCrestMaxCameraDistSq)
                     continue;
@@ -2142,10 +2186,10 @@ namespace SailwindCoop.Sync
                     !e.ClientFloatingOnCrest &&
                     (!e.PuppetSettledWorld || e.SettledOriginEpoch == _originEpoch) &&
                     ((i + frame) & 63) != 0 &&
-                    !ReferenceEquals(e.Item, null) &&
                     ReferenceEquals(e.Item.held, null))
                     continue;
-                if (e.Item == null) continue;
+                // Newly instantiated prefabs bind their physics proxy during Start.
+                if (e.Item.itemRigidbodyC == null) continue;
                 if (PreserveNativeContainerPose(e))
                 {
                     e.PuppetSettled = false;
@@ -2168,7 +2212,7 @@ namespace SailwindCoop.Sync
                 // another collider and vanish. The last received pose is boat-local, so a settled item
                 // keeps riding the boat after the host stops streaming it.
                 bool held = e.HolderNetId != 0 && e.InventorySlot < 0;
-                ItemRigidbody irb = e.Item.GetItemRigidbody();
+                ItemRigidbody irb = e.Item.itemRigidbodyC;
                 UpdateSolidCargo(e, held, irb);
                 PrepareForRemotePose(e.Item, held);   // layer 2 while in a hand, else 0
                 SetPuppet(e, true, irb);
@@ -2980,6 +3024,7 @@ namespace SailwindCoop.Sync
             _hostIds.Clear();
             _pendingManifestPeers.Clear();
             _pendingDedicatedManifest = false;
+            _blockedDeckSpawns.Clear();
             ClearDeferredBootstrapSpawns();
             _restoringItems.Clear();
             _tombstones.Clear();

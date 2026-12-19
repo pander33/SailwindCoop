@@ -142,6 +142,8 @@ namespace SailwindCoop.Sync {
   public bool IsClientSession;
   public readonly List<int> Sold=new List<int>();
   public readonly List<ShipItem> GameplayNativeRemovals=new List<ShipItem>();
+  internal void ObserveDestroyedStoveFuel(List<ShipItem> fuel)
+  { if (fuel != null) throw new InvalidOperationException("Warehouse fixture has no stove fuel"); }
   internal void ObserveCompletedItemDestruction(ShipItem item, bool rangeEviction, bool hookBound, bool gameplayRemoval)
   { if (gameplayRemoval && !rangeEviction) GameplayNativeRemovals.Add(item); }
   public void NotifyClientAuthored(ShipItem item){}
@@ -1062,7 +1064,7 @@ $itemSource = 'namespace SailwindCoop.Sync { public static partial class ItemPat
     private static bool _nativeItemRangeEvictionBound;
     [ThreadStatic] private static ShipItem _nativeRangeEvictionItem;
     public static void DestroyWarehouseFixture(ShipItem item)=>DestroyWarehouseSale(item);
-    public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran);
+    public static void CompleteWarehouseFixture(ShipItem item,bool ran)=>PostWarehouseDestroy(item,ran,null);
     }}
 '@
 Add-Type -TypeDefinition ($stub + ($sources -join "`n") + $guardSource + $cargoQueueSource + $boatSource + $itemSource) -IgnoreWarnings -WarningAction SilentlyContinue

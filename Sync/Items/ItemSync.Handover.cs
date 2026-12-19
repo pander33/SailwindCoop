@@ -32,7 +32,7 @@ namespace SailwindCoop.Sync
                 if (!IsLooseHandoverItem(entry, boat) ||
                     !_byInstanceId.TryGetValue(entry.InstanceId, out ItemEntry current) || current != entry) continue;
                 ShipItem item = entry.Item;
-                var proxy = item.GetItemRigidbody();
+                var proxy = item.itemRigidbodyC;
                 var rb = proxy != null ? proxy.GetBody() : null;
                 Transform frame = item.currentWalkCol != null ? item.currentWalkCol : body;
                 bool moving = rb != null && !rb.isKinematic && !rb.IsSleeping();
@@ -140,7 +140,7 @@ namespace SailwindCoop.Sync
                     continue;
                 }
                 if (item.Item.currentActualBoat != boat || item.Item.transform.parent != boat ||
-                    item.Item.GetItemRigidbody()?.GetBody() == null) return false;
+                    item.Item.itemRigidbodyC == null || item.Item.itemRigidbodyC.GetBody() == null) return false;
             }
             reconciled = new HandoverDeckEvidence(index, rows, warmFuel);
             return true;
@@ -262,7 +262,7 @@ namespace SailwindCoop.Sync
             entry.Item.gameObject.activeInHierarchy && !entry.Item.nailed &&
             !LocalHand(entry.Item) && !_localHeld.ContainsKey(entry.Item) &&
             !_hiddenVisuals.ContainsKey(entry.Item) && !IsOperationCreated(entry.Item) &&
-            CanEnterPendingDynamic(entry.Item) && entry.Item.GetItemRigidbody()?.GetBody() != null;
+            entry.Item.itemRigidbodyC != null && CanEnterPendingDynamic(entry.Item) && entry.Item.itemRigidbodyC.GetBody() != null;
 
         // LiveItems is a sparse pose overlay, NOT a manifest. Never spawn, delete,
         // alter ownership or release a proxy solely because a handover mentions it.

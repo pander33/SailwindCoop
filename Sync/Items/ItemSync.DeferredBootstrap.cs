@@ -237,11 +237,16 @@ namespace SailwindCoop.Sync
             // object before its old cart ever loads. Do not retain both copies.
             using (InteractionContext.Begin(InteractionSource.Baseline))
             {
+                uint consumeRevision = pending.Record.NativeConsumeRevision;
+                float amount = msg.Amount, health = msg.Health;
+                NativeConsumptionWire.MaskReplicaScalars(consumeRevision, msg.Revision,
+                    pending.Record.Amount, pending.Record.Health, ref amount, ref health);
                 var item = SpawnClientItem(msg.InstanceId, msg.PrefabIndex, frame, boat, pos, rot,
-                    msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                    amount, health, msg.Sold, msg.Nailed);
                 if (item == null) return null;
                 var entry = BindClientSpawn(item, msg.InstanceId, msg.PrefabIndex);
                 if (entry == null) return null;
+                entry.NativeConsumeRevision = consumeRevision;
                 ApplyMissionIndex(item, msg.InstanceId, pending.Record.MissionIndex);
                 if (msg.CargoPort >= 0)
                     item.daysInStorage = Math.Max(0, pending.Record.DaysInStorage);

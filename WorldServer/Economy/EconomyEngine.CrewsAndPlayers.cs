@@ -1166,6 +1166,9 @@ namespace SailwindCoop.WorldServer
                     ApplyCrewReputationInternal(cid, reg, delta);
                     break;
                 }
+                case CrewMutationSubOp.GrantStarterItems:
+                    ReplayStarterItems(br);
+                    break;
                 case CrewMutationSubOp.ClaimStarterSet:
                 {
                     if (stream.Length - stream.Position < 16)

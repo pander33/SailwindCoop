@@ -223,6 +223,21 @@ internal static class DedicatedItemTests
                 "the guard must not block explicit player actions or add mounted hooks to loose handover");
         });
 
+        test("A blocked first deck spawn resumes only for its original item under current authority", () =>
+        {
+            var ledger = new ClientItemLedger();
+            var original = new object();
+            bool Resume(object current, ushort boat = 10, bool authority = true) =>
+                DedicatedItemPolicy.MayResumeDeckSpawn(ledger, 501, original, current, 10, boat, authority);
+            Check(Resume(original), "lost a new item after deck release");
+            Check(!Resume(new object()) && !Resume(null) && !Resume(original, 1000) && !Resume(original, 10, false),
+                "replayed a replaced item or a previous deck assignment");
+            ledger.TryAcceptSnapshot(501, 1, 10, 0, true);
+            Check(!Resume(original), "server restore was published as a new item");
+            ledger.MarkTombstone(501);
+            Check(!Resume(original), "retired item was recreated");
+        });
+
         test("Cold wake merges partial native cargo with absent deck IDs exactly once", () =>
         {
             var represented = new HashSet<int> { 11 };
@@ -475,6 +490,14 @@ internal static class DedicatedItemTests
                   Calls("TickCargoTrades", "SaveCargoCheckpoint") &&
                   Calls("OnTradePurchase", "AwaitingPersistence") &&
                   Calls("ReceiveCargoTradeReceipt", "StageForReconciliation"), "missing trade gates");
+            Check(Calls("Tick", "FlushBlockedDeckSpawns") && Calls("BroadcastSpawn", "DeckSpawnPending") &&
+                  Calls("FlushBlockedDeckSpawns", "MayResumeDeckSpawn") &&
+                  Calls("FlushBlockedDeckSpawns", "TryPublishAuthor") &&
+                  Calls("TryPublishAuthor", "BroadcastSpawn") &&
+                  Calls("ReconcileColdWakeupDeckItems", "DeferBootstrapSpawn") &&
+                  Calls("ReconcileColdWakeupDeckItems", "EnsureBoatParentState") &&
+                  !Calls("ApplyRemote", "GetItemRigidbody") && !Calls("ReconcileHandoverDeck", "GetItemRigidbody"),
+                  "deck release or early replica safety bypassed");
             Check(Calls("ReconcileDedicatedBootstrapItemsInPlace", "DeferBootstrapSpawn") &&
                   Calls("Tick", "RetryDeferredBootstrapSpawns") &&
                   Calls("RetryDeferredBootstrapSpawns", "ReconcileDedicatedBootstrapItemsInPlace") &&

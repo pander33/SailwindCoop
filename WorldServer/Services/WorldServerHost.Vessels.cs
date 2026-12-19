@@ -580,8 +580,12 @@ namespace SailwindCoop.WorldServer
             return storedCount;
         }
 
-        private VesselManifestDto BuildVesselManifest(VesselRecord vr)
+        private VesselManifestDto BuildVesselManifest(VesselRecord vr) =>
+            BuildVesselManifest(vr, out _);
+
+        internal VesselManifestDto BuildVesselManifest(VesselRecord vr, out bool truncatedDeck)
         {
+            truncatedDeck = false;
             var deckItems = new List<ItemManifestDto>();
             foreach (var item in Database.Items.Values)
             {
@@ -600,6 +604,11 @@ namespace SailwindCoop.WorldServer
                             Health = item.Health,
                             Amount = item.Amount,
                         });
+                    }
+                    else
+                    {
+                        truncatedDeck = true;
+                        break;
                     }
                 }
             }

@@ -201,7 +201,7 @@ namespace SailwindCoop.Sync
             _pendingHandoverReleaseAt.Remove(boatIndex);
             _pendingColdWakeupDeadlines.Remove(boatIndex);
             _freshColdWakeupBoats.Remove(boatIndex);
-            _starterClaimRequested.Remove(boatIndex);
+            _grantedStarterVessels.Remove(boatIndex);
             _starterClaimCooldownUntil.Remove(boatIndex);
         }
 
@@ -514,7 +514,7 @@ namespace SailwindCoop.Sync
         }
 
         private readonly HashSet<ushort> _freshColdWakeupBoats = new HashSet<ushort>();
-        private readonly HashSet<ushort> _starterClaimRequested = new HashSet<ushort>();
+        private readonly Dictionary<ushort, Guid> _grantedStarterVessels = new Dictionary<ushort, Guid>();
 
         public bool IsPendingColdWakeup(ushort boatIndex)
             => _pendingColdWakeupDeadlines.ContainsKey(boatIndex) || _freshColdWakeupBoats.Contains(boatIndex);
@@ -614,12 +614,18 @@ namespace SailwindCoop.Sync
 
         private readonly Dictionary<ushort, float> _starterClaimCooldownUntil = new Dictionary<ushort, float>();
 
-        internal void MarkStarterSetGranted(ushort boatIndex)
+        internal bool MarkStarterSetGranted(ushort boatIndex, Guid vesselId)
         {
-            _starterClaimRequested.Add(boatIndex);
+            // Scene indices can be reused. A late reply cannot consume the next
+            // vessel's claim or spawn another legacy kit on its replacement.
+            if (!_knownVesselStates.TryGetValue(boatIndex, out var manifest) || manifest == null ||
+                vesselId == Guid.Empty || manifest.VesselId != vesselId ||
+                (_grantedStarterVessels.TryGetValue(boatIndex, out var granted) && granted == vesselId))
+                return false;
+            _grantedStarterVessels[boatIndex] = vesselId;
             _starterClaimCooldownUntil.Remove(boatIndex);
-            if (_knownVesselStates.TryGetValue(boatIndex, out VesselManifestDto manifest) && manifest != null)
-                manifest.StarterSetPending = false;
+            manifest.StarterSetPending = false;
+            return true;
         }
 
         private void ProcessPendingStarterSets(Action<INetMessage, DeliveryMethod> sendReliable)
@@ -636,17 +642,18 @@ namespace SailwindCoop.Sync
             for (int i = 0; i < _simulatedBoats.Count; i++)
             {
                 ushort boatIdx = _simulatedBoats[i];
-                if (_starterClaimRequested.Contains(boatIdx) || _pendingColdWakeupDeadlines.ContainsKey(boatIdx) ||
-                    _authority.IsScopedLeasePending(boatIdx))
+                if (_pendingColdWakeupDeadlines.ContainsKey(boatIdx) ||
+                    _authority.IsScopedLeasePending(boatIdx) || BoatSync.IsHandoverAwaitingSnapshot(boatIdx))
                     continue;
                 if (_starterClaimCooldownUntil.TryGetValue(boatIdx, out float retryAt) && now < retryAt)
                     continue;
                 if (!_knownVesselStates.TryGetValue(boatIdx, out VesselManifestDto manifest) ||
                     manifest == null ||
-                    !manifest.StarterSetPending)
+                    !manifest.StarterSetPending ||
+                    (_grantedStarterVessels.TryGetValue(boatIdx, out var granted) && granted == manifest.VesselId))
                     continue;
                 int region = (manifest.PrefabIndex == 90 || manifest.PrefabIndex == 80) ? 1 : (manifest.PrefabIndex == 40 ? 2 : 0);
-                if (!StarterSetCatalog.HasTemplatesForRegion(region))
+                if (!StarterSetCatalog.TryGetTemplates(region, out var templates))
                     continue;
                 if (BoatLocator.FindByIndex(boatIdx) == null)
                     continue;
@@ -655,6 +662,7 @@ namespace SailwindCoop.Sync
                 sendReliable(new CrewActionRequestMsg
                 {
                     Action = CrewActionKind.ClaimStarterSet,
+                    StarterItems = coopItems.Dedicated?.SupportsAtomicStarterSet == true ? templates : null,
                     TargetVesselId = manifest.VesselId,
                     TargetBoatIndex = boatIdx,
                 }, DeliveryMethod.ReliableOrdered);
@@ -1165,7 +1173,7 @@ namespace SailwindCoop.Sync
             _pendingHandoverReleaseAt.Clear();
             _pendingColdWakeupDeadlines.Clear();
             _freshColdWakeupBoats.Clear();
-            _starterClaimRequested.Clear();
+            _grantedStarterVessels.Clear();
             _starterClaimCooldownUntil.Clear();
             _vesselIdsByBoat.Clear();
             _knownVesselStates.Clear();

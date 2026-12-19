@@ -6,6 +6,14 @@ namespace SailwindCoop.Sync
 
     internal static class DedicatedItemPolicy
     {
+        // A manifest can describe an existing item but cannot create its server row.
+        // Only replay a blocked first publication for the same object on the same deck.
+        internal static bool MayResumeDeckSpawn(ClientItemLedger ledger, int id, object original, object current,
+            ushort boat, ushort currentBoat, bool simulatesBoat) =>
+            id > 0 && original != null && ReferenceEquals(original, current) &&
+            boat != 0 && boat != ushort.MaxValue && boat == currentBoat && simulatesBoat &&
+            ledger != null && !ledger.TryGet((uint)id, out _);
+
         internal static void RetainOwnHandTracking<T>(Dictionary<T, uint> hands, uint local, List<T> scratch)
         {
             scratch.Clear();

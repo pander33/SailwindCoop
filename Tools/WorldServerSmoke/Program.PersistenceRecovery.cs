@@ -41,7 +41,7 @@ internal static partial class Program
             Assert(errors.Count == 0, string.Join(";", errors));
             string dir = Path.Combine(world, "backups");
             string zip = Directory.GetFiles(dir, "*.zip").Single();
-            ZipFile.ExtractToDirectory(zip, restored);
+            WorldBackupRestoreCli.Restore(zip, restored);
             Assert(File.ReadAllBytes(Path.Combine(restored, file)).SequenceEqual(File.ReadAllBytes(catalog)), "Missing pinned " + file);
             using (var reopened = new WorldServerHost(restored, new NullTransport(), cfg))
             {

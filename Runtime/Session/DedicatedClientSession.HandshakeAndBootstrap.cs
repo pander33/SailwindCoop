@@ -484,6 +484,7 @@ namespace SailwindCoop.Runtime
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
                 _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
+                if (ack.AtomicStarterSetV1) coreFeatures |= HelloExtClientFeatures.AtomicStarterSetV1;
                 if (_offeredScopedItemStreams) coreFeatures |= HelloExtClientFeatures.ScopedItemStreamsV1;
                 string caulkCatalog = ack.DedicatedCaulkV1 && BoatDamagePatches.DedicatedCaulkReady ? NativeSailwindBuild.CaulkCatalogIdentity : "";
                 if (caulkCatalog.Length != 0) coreFeatures |= HelloExtClientFeatures.DedicatedCaulkV1;
@@ -668,6 +669,7 @@ namespace SailwindCoop.Runtime
             SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
             SupportsHandTransfers = _offeredHandTransfers && SupportsExactMoneyOffers && ack.HandTransfersV1;
             SupportsScopedItemStreams = _offeredScopedItemStreams && ack.ScopedItemStreamsV1;
+            SupportsAtomicStarterSet = ack.AtomicStarterSetV1;
             if (ack.NativeConsumptionV1 != _offeredNativeConsumption)
             {
                 EndLink("native-consume-negotiation-changed", "The consumption capability changed during join.");

@@ -66,6 +66,7 @@ namespace SailwindCoop.WorldServer
         NativeWallV1 = 32,
         HandTransferV1 = 33,
         NativeConsumptionV1 = 38,
+        NativeWaterV1 = 39,
     }
 
     public sealed class VesselRecord

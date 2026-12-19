@@ -514,6 +514,7 @@ namespace SailwindCoop.WorldServer
             PreparedMissionDelivery = 50,
             BoundMissionCargo = 51,
             OfflineMissionDays = 52,
+            GrantStarterItems = 53,
         }
 
         private void AdvanceOp(ulong opId)

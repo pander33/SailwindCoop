@@ -298,6 +298,9 @@ namespace SailwindCoop.WorldServer
                         if (defaultConsumption || Config.DurableNativeConsumptionV1 == true)
                             required |= DurableWorldFeatures.NativeConsumptionV1;
                         if (Config.DurableHandTransfersV1 == true) required |= DurableWorldFeatures.HandTransfersV1;
+                        // Older worlds and raw imports keep their previous behavior: do not
+                        // retrofit a required WAL kind onto an existing checkpoint lineage.
+                        if (durable && Config.AtomicNativeWater) required |= DurableWorldFeatures.NativeWaterV1;
                         if (durable)
                         {
                             if (offlineMaintenanceMode)

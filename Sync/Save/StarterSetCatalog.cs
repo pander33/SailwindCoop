@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
+using SailwindCoop.Net;
 using SailwindCoop.Runtime;
 using SailwindCoop.WorldServer;
 using UnityEngine;
@@ -10,15 +11,6 @@ namespace SailwindCoop.Sync
 {
     internal static class StarterSetCatalog
     {
-        private struct StarterItemTemplate
-        {
-            public int PrefabIndex;
-            public Vector3 BoatLocalPos;
-            public Quaternion BoatLocalRot;
-            public float Amount;
-            public float Health;
-        }
-
         private static readonly Dictionary<int, List<StarterItemTemplate>> _capturedRegions =
             new Dictionary<int, List<StarterItemTemplate>>();
 
@@ -135,11 +127,24 @@ namespace SailwindCoop.Sync
             }
         }
 
-        public static bool HasTemplatesForRegion(int region)
+        internal static bool TryGetTemplates(int region, out StarterItemTemplate[] templates)
         {
+            templates = null;
             if (!_capturedRegions.TryGetValue(region, out var existing) || existing == null || existing.Count == 0)
                 CaptureAllSceneSets();
-            return _capturedRegions.TryGetValue(region, out var list) && list != null && list.Count > 0;
+            if (!_capturedRegions.TryGetValue(region, out var list) || list.Count == 0 ||
+                list.Count > StarterItemTemplate.MaxCount) return false;
+            var directory = PrefabsDirectory.instance != null ? PrefabsDirectory.instance.directory : null;
+            if (directory == null) return false;
+            foreach (var t in list)
+            {
+                if (t.PrefabIndex >= directory.Length) return false;
+                var prefab = directory[t.PrefabIndex];
+                if (prefab == null || prefab.GetComponent<ShipItem>() == null ||
+                    prefab.GetComponent<SaveablePrefab>() == null) return false;
+            }
+            templates = list.ToArray();
+            return true;
         }
 
         public static void SpawnStarterSetOnVessel(ushort boatIndex, byte starterRegion)

@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
         NativeWallsV1 = 8,
         HandTransfersV1 = 16,
         NativeConsumptionV1 = 32,
+        NativeWaterV1 = 64,
     }
 
     /// <summary>
@@ -46,6 +47,7 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.NativeWallsV1, NativeWalls),
             new FeatureStamp(DurableWorldFeatures.HandTransfersV1, HandTransfers),
             new FeatureStamp(DurableWorldFeatures.NativeConsumptionV1, NativeConsumption),
+            new FeatureStamp(DurableWorldFeatures.NativeWaterV1, "NATIVE-WATER-1\n"),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)

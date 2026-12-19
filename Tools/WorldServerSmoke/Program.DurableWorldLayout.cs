@@ -79,7 +79,7 @@ internal static partial class Program
             using (var archive = ZipFile.OpenRead(zip))
                 Assert(archive.GetEntry("generations/requires-wst8") != null && archive.GetEntry("previous.manifest") == null,
                     "archive must include the layout marker and only its single verified pointer");
-            ZipFile.ExtractToDirectory(zip, restoredArchive);
+            SailwindCoop.Server.WorldBackupRestoreCli.Restore(zip, restoredArchive);
         }
         using (var restored = new WorldServerHost(restoredArchive, new NullTransport(), cfg))
             Assert(restored.Database.IsDurableCommandWorld && restored.Database.LastOperationId == committed &&

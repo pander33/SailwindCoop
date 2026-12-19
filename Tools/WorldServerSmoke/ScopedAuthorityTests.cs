@@ -23,9 +23,14 @@ internal static partial class Program
             () => TestScopedSlowCut(tempRoot));
         Test("Scoped interactive spawn admits a second sailor before the live simulator claims starter supplies",
             () => TestScopedStarterSetDuringInteractiveJoin(tempRoot));
+        Test("Starter items survive two UDP clients leaving, rejoining and WAL replay",
+            () => TestStarterSetReconnect(tempRoot));
+        Test("Ordinary deck creation after handover survives both UDP rejoins and checkpoint",
+            () => TestStarterSetReconnect(tempRoot, ordinaryDeckSpawn: true));
         Test("Scoped join crosses only an authenticated deferred solo profile with identical projected state",
             () => TestScopedConcurrentProfileCreation(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
+        Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
             () => TestScopedUdpRecovery(tempRoot));
@@ -334,7 +339,7 @@ internal static partial class Program
 
         ScopedJoinKey SelectSpawn(uint sid)
         {
-            ScopedHello(host, cfg, wire, sid, IdentityCrypto.GenerateIdentity(), ScopedTestFeatures,
+            ScopedHello(host, cfg, wire, sid, IdentityCrypto.GenerateIdentity(), ScopedTestFeatures | HelloExtClientFeatures.AtomicStarterSetV1,
                 requiresScope: true, interactiveSpawn: true);
             ScopedSend(host, sid, new TemplateRequestMsg
             { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
@@ -361,7 +366,17 @@ internal static partial class Program
         ApplyJoin(first);
         var starter = host.Database.Vessels.Values.Single(v => v.StarterSetPending);
         var claim = new CrewActionRequestMsg
-        { Action = CrewActionKind.ClaimStarterSet, TargetVesselId = starter.VesselId, TargetBoatIndex = starter.BoatIndex };
+        { Action = CrewActionKind.ClaimStarterSet, TargetVesselId = starter.VesselId,
+            TargetBoatIndex = starter.BoatIndex, StarterItems = TestStarterTemplates() };
+
+        host.Tick(100);
+        ScopedSend(host, first.Session, claim);
+        Assert(starter.StarterSetPending, "a live grant alone does not permit a deck grant");
+        var offer = ScopedSent(wire, first.Session, ScopedAuthorityOp.LeasePrepare).Last();
+        Assert(ScopedAuthorityWire.TryLease(offer, out var lease) && lease.Vessel == starter.VesselId,
+            "first starter boat lease");
+        ScopedSend(host, first.Session, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+        Assert(ScopedSent(wire, first.Session, ScopedAuthorityOp.LeaseGranted).Length == 1, "starter boat leased");
 
         var second = SelectSpawn(57);
         Assert(host.Database.LastOperationId == second.OpId, "second spawn is committed before the cut");
@@ -378,6 +393,19 @@ internal static partial class Program
         ScopedSceneReady(host, second);
         AssertDeferred(); // The cut remains guarded while waiting for JoinApplied as well.
         ApplyJoin(second);
+        AssertDeferred(); // The new roster revoked the original deck lease.
+        var freeze = wire.Sent.Where(p => p.SessionId == first.Session).Select(p => p.Msg)
+            .OfType<VesselHandoverFreezeMsg>().Last(x => x.BoatIndices.Contains(starter.BoatIndex));
+        ScopedSend(host, first.Session, new VesselHandoverSnapshotMsg
+        {
+            HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch,
+            BoatIndex = lease.Boat, Generation = lease.Generation, Tick = 20000,
+            RealPos = starter.RealPos, Rot = starter.Rot
+        });
+        var prepare = ScopedSent(wire, first.Session, ScopedAuthorityOp.LeasePrepare).Last(e =>
+            ScopedAuthorityWire.TryLease(e, out var l) && l.Boat == lease.Boat && l.Transfer == freeze.HandoverId);
+        ScopedAuthorityWire.TryLease(prepare, out var fresh);
+        ScopedSend(host, first.Session, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, fresh));
         ScopedSend(host, first.Session, claim);
         Assert(!starter.StarterSetPending && host.Database.LastOperationId == second.OpId + 1 && Grants() == 1,
             "existing simulator retry claims after admission, exactly once");
@@ -755,8 +783,38 @@ internal static partial class Program
         Assert(fresh.Transfer != first.HandoverId && ship.RealPos.x == 10, "late Final/Ready cannot commit");
         if (loseFinal)
         {
+            var follower = host.SessionsByNetIdInternal[b.AssignedNetId];
+            Assert(follower.AboardBoatIndex == ship.BoatIndex, "follower is aboard the fenced hull");
+            var player = host.Database.Players[b.Identity.PlayerId];
+            var beltItem = new ItemRecord
+            {
+                ItemId = 8812, PrefabIndex = 43, ItemRevision = 2,
+                HolderPlayerId = player.PlayerId, SlotKey = 2, IsSold = true, Placement = ItemPlacementKind.PlayerBelt,
+            };
+            host.Database.Items[beltItem.ItemId] = beltItem;
+            player.BeltItemIds[beltItem.SlotKey] = beltItem.ItemId;
+            void Belt(ItemAction action, uint request) => b.Send(new ItemRequestMsg
+            {
+                InstanceId = (int)beltItem.ItemId, PrefabIndex = beltItem.PrefabIndex, Sold = true,
+                RequestId = request, KnownRevision = beltItem.ItemRevision, Tick = host.Database.ServerTick,
+                IsInteraction = true, Frame = CoordFrame.Boat, BoatIndex = ship.BoatIndex,
+                InventorySlot = -1, Rot = Quaternion.identity, Action = action,
+            });
+            RelayStampedEnvelopeMsg[] BeltRelays() => a.StampedEnvelopes.Where(e =>
+                e.InnerMsgType == MsgType.ItemRequest && e.TrueSenderNetId == b.AssignedNetId).ToArray();
+
+            Belt(ItemAction.Inventory, 301);
+            Belt(ItemAction.Pickup, 302);
+            Belt(ItemAction.Drop, 303);
+            Wait(() => follower.BeltWithdrawal?.Drop != null, "exact belt sequence queued, not routed through the freeze");
+            Assert(BeltRelays().Length == 0 && beltItem.Placement == ItemPlacementKind.PlayerBelt,
+                "capturing a belt request never opens or changes custody");
             Grant(a, fresh);
             Assert(ship.RealPos.x == 24 && host.CanPublishScopedVessel(source, ship.BoatIndex), "exact new Final committed");
+            Pose(a, original, 32);
+            PumpAllClients(host, clients, 6);
+            Assert(BeltRelays().Length == 0 && follower.BeltWithdrawal?.Drop != null,
+                "server grant and a stale pose cannot replay before Unity activated the same new scope");
             Refit(103, ship.Generation + 1);
             Refit(104, ship.Generation);
             Steer(2, ship.Generation + 1);
@@ -764,12 +822,25 @@ internal static partial class Program
             Wait(() => SteeringCount() != 0, "current wheel request");
             Assert(!RefitReceived(103) && RefitReceived(104), "only a current-generation refit reaches the granted holder");
             Pose(a, fresh, 25);
-            Wait(() => ship.RealPos.x == 25, "fresh checkpoint");
+            Wait(() => ship.RealPos.x == 25 && BeltRelays().Length == 3, "fresh checkpoint and exact belt replay");
+            var actions = new[] { ItemAction.Inventory, ItemAction.Pickup, ItemAction.Drop };
+            var relays = BeltRelays();
+            for (int i = 0; i < relays.Length; i++)
+            {
+                var msg = (ItemRequestMsg)Protocol.ReadBody(relays[i].InnerMsgType, new NetDataReader(relays[i].InnerPayload));
+                Assert(msg.Action == actions[i] && msg.RequestId == 301u + i && msg.InstanceId == beltItem.ItemId,
+                    "exact item, order and request survive the scoped transition");
+            }
+            int restoreIndex = a.ReceivedAll.FindIndex(m => m is SpawnObjectMsg spawn && spawn.InstanceId == beltItem.ItemId);
+            Assert(restoreIndex >= 0 && a.ReceivedAll.IndexOf(relays[0]) > restoreIndex && follower.BeltWithdrawal == null,
+                "direct replica precedes the original requests and the pointer is retired");
+            Pose(a, fresh, 25);
             Pose(a, original, 50);
             Steer(4, ship.Generation);
             Wait(() => SteeringCount() >= 2, "subsequent wheel request");
             PumpAllClients(host, clients, 5);
-            Assert(SteeringCount() == 2 && ship.RealPos.x == 25, "only active controls, only current pose");
+            Assert(SteeringCount() == 2 && ship.RealPos.x == 25 && BeltRelays().Length == 3,
+                "only active controls, only current pose, no duplicate belt replay");
         }
         else
         {
@@ -792,6 +863,35 @@ internal static partial class Program
         Wait(() => ship.RealPos.x == 27, "successor checkpoint");
         Assert(successor.Holder.Session != original.Holder.Session && successor.Transfer != fresh.Transfer,
             "new simulator must obtain its own grant after the source leaves");
+    }
+
+    private static void TestScopedDeckLimit(string root)
+    {
+        var config = new ServerConfig { WorldId = "scoped-deck-boundary", Port = 0, RequireScopedAuthorityV1 = true };
+        using var host = new WorldServerHost(Path.Combine(root, config.WorldId), new CapturingTransport(), config);
+        var vessel = host.Database.AddStarterVessel(101, new Vector3(10, 0, 10));
+        void Add(uint id, ItemPlacementKind placement)
+        {
+            host.Database.Items[id] = new ItemRecord
+            {
+                ItemId = id, PrefabIndex = 43, VesselId = vessel.VesselId,
+                Placement = placement, LocalRot = Quaternion.identity,
+            };
+        }
+
+        const uint first = 999000;
+        for (uint id = first; id < first + VesselManifestDto.MaxItems; id++) Add(id, ItemPlacementKind.VesselDeck);
+        var exact = host.BuildVesselManifest(vessel, out bool truncated);
+        Assert(!truncated && exact.DeckItems.Length == VesselManifestDto.MaxItems,
+            "a full manifest containing every deck row is a valid preparation basis");
+        uint tail = first + VesselManifestDto.MaxItems;
+        Add(tail, ItemPlacementKind.Container);
+        host.BuildVesselManifest(vessel, out truncated);
+        Assert(!truncated, "an extra item not placed directly on the deck consumes no deck slots");
+        Add(tail, ItemPlacementKind.VesselDeck);
+        var overflow = host.BuildVesselManifest(vessel, out truncated);
+        Assert(truncated && exact.DeckItems.Select(x => x.ItemId).SequenceEqual(overflow.DeckItems.Select(x => x.ItemId)),
+            "appending a deck row leaves an identical transmitted prefix but makes the offer unsafe");
     }
 
     private static void TestScopedPrepareTimeout()

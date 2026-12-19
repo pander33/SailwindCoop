@@ -199,7 +199,10 @@ namespace SailwindCoop.WorldServer
             // Dual-role bubble messages: BubbleLeader broadcasts state, non-leader forwards stamped request to BubbleLeader
             if (handshaked && (type == MsgType.ControlEvent || type == MsgType.PumpStroke || type == MsgType.ItemRequest))
             {
-                if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
+                // Direct ItemRequest is checked below so a frozen exact belt sequence
+                // can be retained before the mandatory deck fence drops the packet.
+                if (RequiresScopedAuthorityV1 && type != MsgType.ItemRequest &&
+                    !ScopedMayRouteDecodedBoatMessage(session, type, payload))
                     return;
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
@@ -211,6 +214,7 @@ namespace SailwindCoop.WorldServer
                     {
                         var itemReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(type, itemReader) is ItemRequestMsg action) ||
+                            RequiresScopedAuthorityV1 && !itemReader.EndOfData ||
                             !Database.Players.ContainsKey(session.PlayerId)) return;
                         bool frozen = IsDeckAuthorityPending(action.Frame == CoordFrame.Boat ? action.BoatIndex : (ushort)0,
                             (uint)Math.Max(0, action.InstanceId), (uint)Math.Max(0, action.CrateId));

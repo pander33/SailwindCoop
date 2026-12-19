@@ -177,6 +177,7 @@ namespace SailwindCoop.Net
         NativeRescueV2 = 1u << 15,
         CanonicalMissionAcceptV1 = 1u << 23,
         AtomicNativeShipyardV1 = 1u << 24,
+        AtomicStarterSetV1 = 1u << 25,
         NativeOnsenPurchaseV1 = 1u << 26,
         PreparedMissionHistory = 1u << 27,
         ScopedItemStreamsV1 = 1u << 30,
@@ -419,6 +420,8 @@ namespace SailwindCoop.Net
         internal bool NativeConsumptionV1;
         private const ushort AtomicNativeWaterCapability = 14;
         internal bool AtomicNativeWaterV1;
+        private const ushort AtomicStarterSetCapability = 15;
+        internal bool AtomicStarterSetV1;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -455,11 +458,12 @@ namespace SailwindCoop.Net
             bool caulk = Mode <= 1 && DedicatedCaulkV1;
             bool onsen = Mode <= 1 && NativeOnsenPurchaseV1;
             bool water = Mode <= 1 && AtomicNativeWaterV1;
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water)
+            bool starter = Mode <= 1 && AtomicStarterSetV1;
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter)
             {
                 w.Put(ServerCapabilitiesTag);
                 w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
-                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0)));
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (starter ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
@@ -470,6 +474,7 @@ namespace SailwindCoop.Net
                 if (NativeConsumptionV1) w.Put(NativeConsumptionCapability);
                 if (ScopedItemStreamsV1) w.Put(ScopedItemStreamsCapability);
                 if (water) w.Put(AtomicNativeWaterCapability);
+                if (starter) w.Put(AtomicStarterSetCapability);
             }
         }
 
@@ -501,6 +506,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
+            AtomicStarterSetV1 = false;
             NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
@@ -523,6 +529,7 @@ namespace SailwindCoop.Net
                     if (id == AtomicNativeShipyardCapability) AtomicNativeShipyardV1 = true;
                     if (id == NativeOnsenPurchaseCapability) NativeOnsenPurchaseV1 = true;
                     if (id == ScopedItemStreamsCapability) ScopedItemStreamsV1 = true;
+                    if (id == AtomicStarterSetCapability) AtomicStarterSetV1 = true;
                     if (id == DedicatedCaulkCapability) DedicatedCaulkV1 = true;
                     if (id == NativeConsumptionCapability) NativeConsumptionV1 = true;
                     if (id == AtomicNativeWaterCapability) AtomicNativeWaterV1 = true;
@@ -2502,6 +2509,16 @@ namespace SailwindCoop.Net
         CancelVesselTeleport = 25,
     }
 
+    // Body-local, as captured from the native StarterSet. The server assigns identity and ownership.
+    internal struct StarterItemTemplate
+    {
+        internal const int MaxCount = 32;
+        internal int PrefabIndex;
+        internal Vector3 BoatLocalPos;
+        internal Quaternion BoatLocalRot;
+        internal float Amount, Health;
+    }
+
     public sealed class CrewActionRequestMsg : INetMessage
     {
         public CrewActionKind Action;
@@ -2517,6 +2534,7 @@ namespace SailwindCoop.Net
         public ushort TargetBoatIndex;
 
         public MsgType Type => MsgType.CrewActionRequest;
+        internal StarterItemTemplate[] StarterItems;
 
         public void Serialize(NetDataWriter w)
         {
@@ -2531,6 +2549,19 @@ namespace SailwindCoop.Net
             w.Put(CurrencyRegion);
             w.Put(Amount);
             w.Put(TargetBoatIndex);
+            if (StarterItems == null) return; // Legacy 143 claim.
+            if (Action != CrewActionKind.ClaimStarterSet || StarterItems.Length == 0 ||
+                StarterItems.Length > StarterItemTemplate.MaxCount)
+                throw new InvalidDataException("Invalid starter set.");
+            w.Put((byte)StarterItems.Length);
+            foreach (var item in StarterItems)
+            {
+                w.Put(item.PrefabIndex);
+                w.PutVector3(item.BoatLocalPos);
+                w.PutQuaternion(item.BoatLocalRot);
+                w.Put(item.Amount);
+                w.Put(item.Health);
+            }
         }
 
         public void Deserialize(NetDataReader r)
@@ -2548,6 +2579,19 @@ namespace SailwindCoop.Net
             if (r.AvailableBytes < sizeof(ushort))
                 throw new InvalidDataException("Truncated CrewActionRequestMsg TargetBoatIndex");
             TargetBoatIndex = r.GetUShort();
+            StarterItems = null;
+            if (Action != CrewActionKind.ClaimStarterSet || r.AvailableBytes == 0) return;
+            int count = r.GetByte();
+            const int itemBytes = sizeof(int) + 9 * sizeof(float);
+            if (count == 0 || count > StarterItemTemplate.MaxCount || r.AvailableBytes != count * itemBytes)
+                throw new InvalidDataException("Invalid starter set length.");
+            StarterItems = new StarterItemTemplate[count];
+            for (int i = 0; i < count; i++)
+                StarterItems[i] = new StarterItemTemplate
+                {
+                    PrefabIndex = r.GetInt(), BoatLocalPos = r.GetVector3(),
+                    BoatLocalRot = r.GetQuaternion(), Amount = r.GetFloat(), Health = r.GetFloat()
+                };
         }
     }
 

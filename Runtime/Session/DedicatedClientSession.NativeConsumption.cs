@@ -34,6 +34,7 @@ namespace SailwindCoop.Runtime
             if (++_consumeRequestSequence == 0) ++_consumeRequestSequence;
             var request = new NativeConsumptionWire.Request(kind, Guid.NewGuid(), WorldEpoch, SessionId, _consumeOperation,
                 _consumeRequestSequence, id, revision, item.amount, item.health, basis);
+            if (!request.IsValid) return false;
             var msg = NativeConsumptionWire.Wrap(NativeConsumptionWire.Intent, request.Encode());
             if (!SendNativeConsumptionEnvelope(msg)) return false;
             _awaitConsume = request;

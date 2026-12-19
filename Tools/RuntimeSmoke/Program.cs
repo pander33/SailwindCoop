@@ -4717,6 +4717,17 @@ internal static partial class Program
         var preservedItems = (Array)dtoType.GetField("DeckItems").GetValue(out2[1]);
         Assert(preservedItems != null && preservedItems.Length == 1,
             "RegisterBootstrapVessels must preserve prewarm DeckItems for the same VesselId");
+        var markGrant = bubbleType.GetMethod("MarkStarterSetGranted", BindingFlags.Instance | BindingFlags.NonPublic);
+        bool Grant(Guid vessel) => (bool)markGrant.Invoke(bubbleInst, new object[] { (ushort)1030, vessel });
+        Assert(Grant(vid2) && !Grant(vid2), "duplicate starter acknowledgement accepted");
+        Guid replacement = Guid.NewGuid();
+        vrType.GetField("VesselId").SetValue(vr2, replacement);
+        vrType.GetField("StarterSetPending").SetValue(vr2, true);
+        bubbleType.GetMethod("RegisterBootstrapVessels").Invoke(bubbleInst, new object[] { jb });
+        Assert((bool)tryGet.Invoke(bubbleInst, out2) && !Grant(vid2) &&
+            (bool)dtoType.GetField("StarterSetPending").GetValue(out2[1]) && Grant(replacement) &&
+            !(bool)dtoType.GetField("StarterSetPending").GetValue(out2[1]),
+            "a stale grant consumed the replacement boat's supplies");
     });
 
     private static void VerifySessionGatewayCompatGuards() => WithRuntimeAssembly(asm =>

@@ -23,13 +23,80 @@ namespace SailwindCoop.Sync
                 _debugSpawnItems.Add(item);
         }
 
+        private struct BlockedDeckSpawn
+        {
+            public ShipItem Item;
+            public ushort Boat;
+            public Guid Vessel;
+        }
+
+        private readonly Dictionary<int, BlockedDeckSpawn> _blockedDeckSpawns = new Dictionary<int, BlockedDeckSpawn>();
+        private float _nextDeckSpawnRetry;
+
+        private bool KnownServerItem(int id) => SessionGateway.IsDedicatedActive &&
+            (_seededServerRevisions.ContainsKey(id) || ItemDedicatedBridge.IsAuthoritativeLiveItem(id));
+
+        private static Guid SpawnVessel(ushort boat)
+        {
+            var bubbles = Runtime.CoopBehaviour.Instance?.Dedicated?.Bubbles;
+            return bubbles != null && bubbles.TryGetKnownVesselState(boat, out var state) && state != null
+                ? state.VesselId : Guid.Empty;
+        }
+
+        private bool DeckSpawnPending(ushort boat) =>
+            DeckAuthorityHeld(boat) || Runtime.CoopBehaviour.Instance?.Authority?.IsScopedLeasePending(boat) == true;
+
+        private void FlushBlockedDeckSpawns()
+        {
+            if (_blockedDeckSpawns.Count == 0 || !SessionGateway.IsDedicatedPlaying ||
+                Time.unscaledTime < _nextDeckSpawnRetry || !_baselineReady || GameState.currentlyLoading || !GameState.playing) return;
+            _nextDeckSpawnRetry = Time.unscaledTime + .25f;
+            var ledger = Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+            foreach (var pair in new List<KeyValuePair<int, BlockedDeckSpawn>>(_blockedDeckSpawns))
+            {
+                ushort boat = pair.Value.Boat;
+                if (DeckSpawnPending(boat)) continue;
+                if (!_byInstanceId.TryGetValue(pair.Key, out var entry) || !IsCurrentItemEntry(entry) ||
+                    _tombstones.Contains(pair.Key) || _seededServerRevisions.ContainsKey(pair.Key) ||
+                    InPersonalInventory(entry.Item) ||
+                    pair.Value.Vessel != SpawnVessel(boat) ||
+                    !DedicatedItemPolicy.MayResumeDeckSpawn(ledger, pair.Key, pair.Value.Item, entry.Item, boat,
+                        SpawnSupportIndex(entry.Item), SessionGateway.SimulatesBoat(_net, boat)))
+                {
+                    _blockedDeckSpawns.Remove(pair.Key);
+                    continue;
+                }
+                // Rebuild the pose and attribution after the cut. Never replay a stale packet.
+                if (CanPublishPassiveSpawn(entry)) TryPublishAuthor(entry);
+            }
+        }
+
+        private ushort SpawnSupportIndex(ShipItem item)
+        {
+            var boat = LocalHand(item) ? LocalPlayerBoat() : ItemSupportBoat(item);
+            return boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
+        }
+
         private void BroadcastSpawn(ItemEntry e, LiteNetLib.NetPeer peer = null, bool snapshot = false)
         {
             if (e == null || e.Item == null || _operationApplying || e.Item == _authoringItem ||
                 _pendingAuthored.ContainsKey(e.Item) || _destroyingItems.Contains(e.Item)) return;
+            if (snapshot && _blockedDeckSpawns.ContainsKey(e.InstanceId)) return;
             // An unloaded island can remain absent for hours. Don't requeue the
             // entire manifest every frame because one placement is unresolved.
             if (PlacementPending(e) || IsBeltProjectionPending(e.InstanceId)) return;
+            if (!snapshot && peer == null && SessionGateway.IsDedicatedActive && SessionGateway.IsBubbleLeader(_net))
+            {
+                ushort boat = SpawnSupportIndex(e.Item);
+                if (DeckSpawnPending(boat))
+                {
+                    if (!KnownServerItem(e.InstanceId))
+                        _blockedDeckSpawns[e.InstanceId] = new BlockedDeckSpawn
+                            { Item = e.Item, Boat = boat, Vessel = SpawnVessel(boat) };
+                    QueueDeferredManifest(null);
+                    return;
+                }
+            }
             if (DeckAuthorityHeld(e))
             {
                 QueueDeferredManifest(peer);
@@ -71,6 +138,7 @@ namespace SailwindCoop.Sync
             };
             if (peer == null) SessionGateway.Send(_net, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
             else SessionGateway.Send(_net, peer, msg, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            if (!snapshot && peer == null) _blockedDeckSpawns.Remove(e.InstanceId);
             if (peer == null || !e.HasHostSentPose || (!e.WasActive && e.HostSentFrame != state.Frame))
                 RecordHostSentPose(e, state, clearDeferredFar: peer == null);
         }
@@ -214,6 +282,8 @@ namespace SailwindCoop.Sync
                 if (!ApplyDedicatedConsumableSnapshot(msg)) QueueRestoredItem(msg);
                 return;
             }
+            if (_pendingSpawns.TryGetValue(msg.InstanceId, out var pendingProjection))
+                NativeConsumptionWire.CarryPendingSpawnScalarFence(pendingProjection, msg);
             bool publicHand = PublicHandSnapshot.IsSnapshot(msg) && SessionGateway.IsDedicatedPlaying &&
                 SessionGateway.IsServerPushInDedicated(_net, fromPeer) &&
                 (fromPeer != null || _pendingSpawns.TryGetValue(msg.InstanceId, out var savedHand) && ReferenceEquals(savedHand, msg));
@@ -263,6 +333,9 @@ namespace SailwindCoop.Sync
             if (sceneWasDeferred &&
                 !MatchesDeferredBootstrapPlacement(stored, msg.PrefabIndex, msg.Revision, msg.CrateId,
                     msg.CargoPort, msg.Frame, msg.BoatIndex, out ancestryIssue)) return;
+            if (sceneWasDeferred && stored.Record.NativeConsumeRevision != 0)
+                NativeConsumptionWire.MaskReplicaScalars(stored.Record.NativeConsumeRevision, msg.Revision,
+                    stored.Record.Amount, stored.Record.Health, ref msg.Amount, ref msg.Health);
             _legacyDeck.Forget(msg.InstanceId); // a new authority advertisement supersedes an old cache row
             ObserveProjectionSpawn(msg, fromPeer);
             if (!_baselineReady)
@@ -308,6 +381,12 @@ namespace SailwindCoop.Sync
                     else _pendingSpawns[msg.InstanceId] = msg;
                     return;
                 }
+                uint consumeRevision = msg.NativeConsumeRevision;
+                if (sceneWasDeferred) consumeRevision = Math.Max(consumeRevision, stored.Record.NativeConsumeRevision);
+                if (consumeRevision > e.NativeConsumeRevision && msg.Revision == consumeRevision &&
+                    GetTrackedRevision(msg.InstanceId) <= consumeRevision)
+                    ApplyScalarState(e.Item, msg.Amount, msg.Health, e.Item.sold, e.Item.nailed);
+                e.NativeConsumeRevision = Math.Max(e.NativeConsumeRevision, consumeRevision);
                 if (sceneWasDeferred)
                 {
                     if (cargoPort >= 0)
@@ -368,6 +447,7 @@ namespace SailwindCoop.Sync
             if (_pendingSpawns.TryGetValue(msg.InstanceId, out var queued))
             {
                 if (msg.Revision < queued.Revision || (msg.Revision == queued.Revision && msg.Tick < queued.Tick)) return;
+                NativeConsumptionWire.CarryPendingSpawnScalarFence(queued, msg);
             }
             else if (_pendingSpawns.Count >= DeferredBootstrapSpawns<SpawnObjectMsg>.Capacity) return;
             _pendingSpawns[msg.InstanceId] = msg;
@@ -1044,7 +1124,10 @@ namespace SailwindCoop.Sync
             {
                 if (e.Item != null && e.HolderNetId == 0 && !LocalHand(e.Item) && e.Item.currentActualBoat == null)
                     e.HostMovingUntil = Mathf.Max(e.HostMovingUntil, Time.time + 0.75f);
-                if (CanPublishPassiveSpawn(e)) BroadcastSpawn(e);
+                // Cached replicas may need advertising to peers, but their old
+                // pose must never overwrite a server-owned row as a new spawn.
+                if (CanPublishPassiveSpawn(e) && !_restoringItems.ContainsKey(e.InstanceId))
+                    BroadcastSpawn(e, snapshot: KnownServerItem(e.InstanceId));
             }
         }
 

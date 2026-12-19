@@ -187,21 +187,39 @@ namespace ProtocolSmoke
                 var ack = new HelloExtAckMsg
                 {
                     Mode = mode, WorldId = "dedicated-capabilities", ScopedItemStreamsV1 = true,
-                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true,
+                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true, AtomicStarterSetV1 = true,
                 };
                 byte[] frame = Protocol.Write(ack).CopyData();
                 var decoded = Protocol.ReadBody(MsgType.HelloExtAck,
                     new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
                 if (decoded == null || !decoded.ScopedItemStreamsV1 || !decoded.NativeConsumptionV1 ||
-                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1)
+                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1)
                     failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
-                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.AtomicNativeWaterV1 = false;
+                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
                 frame = Protocol.Write(ack).CopyData();
                 var reset = Protocol.ReadBody(MsgType.HelloExtAck,
                     new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
-                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1)
+                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1 || reset.AtomicStarterSetV1)
                     failures.Add("Existing acknowledgements must not enable an unadvertised Dedicated feature.");
             }
+
+            var claim = new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterSet, TargetBoatIndex = 10 };
+            byte[] legacy = Protocol.Write(claim).CopyData();
+            claim.StarterItems = new[] { new StarterItemTemplate
+            {
+                PrefabIndex = 49, BoatLocalPos = new UnityEngine.Vector3(1, 2, 3), BoatLocalRot = UnityEngine.Quaternion.identity,
+                Amount = 3, Health = 75
+            } };
+            byte[] packet = Protocol.Write(claim).CopyData();
+            CrewActionRequestMsg ReadClaim(int end) => Protocol.ReadBody(MsgType.CrewActionRequest,
+                new NetDataReader(packet, 1, end)) as CrewActionRequestMsg;
+            if (!packet.Take(legacy.Length).SequenceEqual(legacy) || ReadClaim(legacy.Length)?.StarterItems != null ||
+                !Equal(ReadClaim(packet.Length)?.StarterItems, claim.StarterItems))
+                failures.Add("Starter set extension changed legacy bytes or lost a template.");
+            for (int end = legacy.Length + 1; end < packet.Length; end++)
+                if (ReadClaim(end) != null) failures.Add("Partial starter set accepted at length " + end);
+            packet[legacy.Length] = 0;
+            if (ReadClaim(packet.Length) != null) failures.Add("Empty starter set with trailing bytes accepted.");
         }
 
         private static void TestCargoAgeNegotiationWire(List<string> failures)

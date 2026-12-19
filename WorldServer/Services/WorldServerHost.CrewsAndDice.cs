@@ -632,9 +632,25 @@ namespace SailwindCoop.WorldServer
                     if (!Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble stBubble) ||
                         !stBubble.SimulatedBoatIndices.Contains(cvr.BoatIndex))
                         return;
-                    if (ShouldDeferScopedStarterSet(cvr, logicNowMs))
+                    if (ScopedDeckAssignmentPending(cvr.BoatIndex) || ShouldDeferScopedStarterSet(cvr, logicNowMs))
                         return;
-                    if (!Economy.ClaimStarterSet(session.PlayerId, cvr.VesselId, wallNowMs))
+                    // A missing extension on a negotiated session must never consume the
+                    // one-shot grant via the legacy path.
+                    if (session.SupportsAtomicStarterSet != (req.StarterItems != null)) return;
+                    if (req.StarterItems != null)
+                    {
+                        if (req.TargetVesselId != cvr.VesselId || req.TargetBoatIndex != cvr.BoatIndex ||
+                            req.StarterItems.Any(t => IsManagedConsumablePrefab(session, t.PrefabIndex))) return;
+                        var granted = Economy.GrantStarterItems(session.PlayerId, cvr.VesselId, req.StarterItems, wallNowMs);
+                        if (granted == null) return;
+                        foreach (var item in granted)
+                        {
+                            var spawn = BuildDirectItemSpawnMsg(item, cvr);
+                            spawn.StarterItem = true;
+                            PublishScopedPluginItemSpawn(item, cvr, spawn);
+                        }
+                    }
+                    else if (!Economy.ClaimStarterSet(session.PlayerId, cvr.VesselId, wallNowMs))
                         return;
 
                     byte starterRegion = (cvr.PrefabIndex == 90 || cvr.PrefabIndex == 80) ? (byte)1 : (cvr.PrefabIndex == 40 ? (byte)2 : (byte)0);

@@ -250,6 +250,24 @@ internal static partial class Program
                 HandTransferWire.Outcome.Unknown && sender.Currencies[0] == 100, "unpause does not reopen a consumed refusal");
             nonce = Guid.NewGuid();
             Offer(nonce, 25);
+            var overBudget = Take(nonce, 25);
+            int balanceBefore = sender.Currencies[0];
+            int recipientBefore = dest.Currencies[0];
+            SendHandTest(host, from, new WalletDeltaMsg { Seq = 1, Delta = new[] { -80, 0, 0, 0 } });
+            ulong noFundsCut = host.Database.LastOperationId;
+            SendHandTest(host, from, overBudget.Confirm().Encode());
+            Assert(FindHandResponse(tx, from, HandTransferWire.Kind.Result, overBudget.Ticket).Status == HandTransferWire.Outcome.Refused &&
+                host.Database.LastOperationId == noFundsCut && sender.Currencies[0] == balanceBefore - 80 &&
+                dest.Currencies[0] == recipientBefore, "spending after authorization cannot overdraw or credit the recipient");
+            SendHandTest(host, from, new WalletDeltaMsg { Seq = 2, Delta = new[] { 80, 0, 0, 0 } });
+            ulong replenishedCut = host.Database.LastOperationId;
+            SendHandTest(host, from, overBudget.Confirm().Encode());
+            Assert(FindHandResponse(tx, from, HandTransferWire.Kind.Result, overBudget.Ticket).Status == HandTransferWire.Outcome.Unknown &&
+                host.Database.LastOperationId == replenishedCut && sender.Currencies[0] == balanceBefore &&
+                dest.Currencies[0] == recipientBefore, "replenishment must not revive the declined authorization");
+
+            nonce = Guid.NewGuid();
+            Offer(nonce, 25);
             var unsealed = Take(nonce, 25);
             host.Checkpoints.BeforeStagedVerificationForTest = _ => throw new IOException("injected pre-append checkpoint failure");
             before = host.Database.LastOperationId;
@@ -272,7 +290,7 @@ internal static partial class Program
                 "recipient cannot confirm as payer, and pending status does not settle money");
             SendHandTest(host, from, first.Confirm().Encode(), method: DeliveryMethod.Unreliable);
             Assert(host.Database.LastOperationId == before, "unreliable confirmation is inert");
-            SendHandTest(host, from, new WalletDeltaMsg { Seq = 1, Delta = new[] { -5, 0, 0, 0 } });
+            SendHandTest(host, from, new WalletDeltaMsg { Seq = 3, Delta = new[] { -5, 0, 0, 0 } });
             SendHandTest(host, from, first.Confirm().Encode());
             var committed = FindHandResponse(tx, from, HandTransferWire.Kind.Result, first.Ticket);
             firstOp = committed.Operation;
@@ -342,9 +360,11 @@ internal static partial class Program
         string world = Path.Combine(tempRoot, cfg.WorldId);
         using var tx = new LiteNetLibWorldTransport(10, 10000);
         Assert(tx.Start("127.0.0.1", 0, 4), "bind isolated hand transfer UDP transport");
-        using var host = new WorldServerHost(world, tx, cfg);
-        using var giver = new TestUdpClient { PendingCoreFeatures = HandFeatures };
-        using var taker = new TestUdpClient { PendingCoreFeatures = HandFeatures };
+        using var host = new WorldServerHost(world, tx, cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        Assert(host.Database.RequiresNativeConsumption && host.Database.RequiresHandTransfers && !host.RequiresScopedAuthorityV1,
+            "fresh standalone persists both enabled features without requiring scoped authority");
+        using var giver = new TestUdpClient { PendingCoreFeatures = HandFeatures | HelloExtClientFeatures.NativeConsumptionV1, PendingGameBuild = "1.0.4" };
+        using var taker = new TestUdpClient { PendingCoreFeatures = HandFeatures | HelloExtClientFeatures.NativeConsumptionV1, PendingGameBuild = "1.0.4" };
         SpawnSelectMsg Pick(SpawnOptionsMsg _) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
         JoinInteractiveClient(host, tx.BoundPort, cfg, giver, "Giver", Pick);
         JoinInteractiveClient(host, tx.BoundPort, cfg, taker, "Recipient", Pick, giver);

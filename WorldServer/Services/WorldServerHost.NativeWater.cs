@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
@@ -43,13 +44,7 @@ namespace SailwindCoop.WorldServer
         private readonly Dictionary<uint, NativeWaterFlight> _nativeWaterFlights = new Dictionary<uint, NativeWaterFlight>();
         private readonly Dictionary<uint, NativeWaterFence> _nativeWaterFences = new Dictionary<uint, NativeWaterFence>();
 
-        // Vanilla Steam 27491577: level24 PrefabsDirectory, prefab component
-        // fields in sharedassets1, sharedassets9 and sharedassets15; not CLR defaults.
-        private static float NativeWaterCapacity(int prefab) =>
-            prefab == 156 ? 10f : prefab == 157 ? 20f : prefab >= 382 && prefab <= 384 ? 5f : 0f;
-
-        private static bool NativeWaterBottle(int prefab) => prefab >= 10 && prefab <= 13 || prefab == 40 ||
-            prefab >= 55 && prefab <= 58 || prefab == 70 || prefab >= 100 && prefab <= 103 || prefab == 206 || prefab == 228;
+        private NativeWaterWal _nativeWaterWal;
 
         // Being in a bubble does not imply public visibility (notably PlayerBelt).
         private static bool IsPublicNativeWaterPlacement(ItemRecord item) =>
@@ -71,17 +66,12 @@ namespace SailwindCoop.WorldServer
             out ItemRecord source, out ItemRecord target, out float capacity)
         {
             source = target = null;
-            capacity = NativeWaterCapacity(intent.TargetPrefab);
-            if (capacity <= 0f || !NativeWaterBottle(intent.SourcePrefab) ||
-                !Database.Items.TryGetValue(intent.Source, out source) || source.PrefabIndex != intent.SourcePrefab ||
-                !Database.Items.TryGetValue(intent.Target, out target) || target.PrefabIndex != intent.TargetPrefab ||
-                !source.IsSold || !target.IsSold || source.Amount != 1f ||
-                !IsPublicNativeWaterPlacement(source) || !IsPublicNativeWaterPlacement(target) ||
-                !IsItemInBubbleScope(source, bubble) || !IsItemInBubbleScope(target, bubble) ||
-                IsDeckAuthorityPending(itemId: intent.Source) || IsDeckAuthorityPending(itemId: intent.Target)) return false;
-            if (source.Placement == ItemPlacementKind.PlayerHand && source.HolderPlayerId == actor.PlayerId) return true;
-            return intent.TargetPrefab <= 157 && target.Placement == ItemPlacementKind.PlayerHand &&
-                target.HolderPlayerId == actor.PlayerId && source.MissionIndex < 0;
+            capacity = NativeWaterWal.Capacity(intent.TargetPrefab);
+            return Database.Items.TryGetValue(intent.Source, out source) && source.PrefabIndex == intent.SourcePrefab &&
+                Database.Items.TryGetValue(intent.Target, out target) && target.PrefabIndex == intent.TargetPrefab &&
+                NativeWaterWal.CanUse(actor.PlayerId, source, target) &&
+                IsItemInBubbleScope(source, bubble) && IsItemInBubbleScope(target, bubble) &&
+                !IsDeckAuthorityPending(itemId: intent.Source) && !IsDeckAuthorityPending(itemId: intent.Target);
         }
 
         internal void HandleNativeWater(WorldClientSession session, WorldAdminEnvelopeMsg message)
@@ -170,11 +160,23 @@ namespace SailwindCoop.WorldServer
                     new Endpoint(target.ItemId, target.PrefabIndex, target.ItemRevision, target.Health),
                     capacity, false, out var accepted)) return;
 
-            // Both records are changed on the world thread before any echo.
-            source.Health = accepted.Source.Water;
-            target.Health = accepted.Target.Water;
-            source.ItemRevision = accepted.Source.Revision;
-            target.ItemRevision = accepted.Target.Revision;
+            // The protected layout flushes one pair before either after-image
+            // can be echoed. Legacy opt-in worlds keep the original checkpoint semantics.
+            if (Database.RequiresNativeWater)
+            {
+                var store = _nativeWaterWal ?? (_nativeWaterWal = new NativeWaterWal(WalTx));
+                try
+                {
+                    if (!store.TryWrite(actor.PlayerId, accepted, source, target, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                        return;
+                }
+                catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
+                {
+                    EmitLog("[Native water] Durable outcome unknown; the world must recover before any retry: " + ex.Message);
+                    return;
+                }
+            }
+            else NativeWaterWal.ApplyVolumes(accepted, source, target);
             PatchNativeWaterPublicHand(source, proposal.Source.Revision, target: false, null);
             PatchNativeWaterPublicHand(target, proposal.Target.Revision, target: true, accepted.Heat);
             _nativeWaterFences[source.ItemId] = new NativeWaterFence { Endpoint = accepted.Source, Producer = session.SessionId, Actor = proposal.Actor, Operation = proposal.Operation };

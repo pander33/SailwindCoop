@@ -50,6 +50,15 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        internal static void CarryPendingSpawnScalarFence(SpawnObjectMsg pending, SpawnObjectMsg next)
+        {
+            if (pending.InstanceId != next.InstanceId || pending.PrefabIndex != next.PrefabIndex ||
+                pending.NativeConsumeRevision <= next.NativeConsumeRevision) return;
+            next.NativeConsumeRevision = pending.NativeConsumeRevision;
+            MaskReplicaScalars(pending.NativeConsumeRevision, next.Revision, pending.Amount, pending.Health,
+                ref next.Amount, ref next.Health);
+        }
+
         internal enum Outcome : byte { Applied = 1, Refused = 2, Uncertain = 3 }
 
         internal readonly struct Request
@@ -66,6 +75,12 @@ namespace SailwindCoop.Net
                 Kind = kind; Id = id; Epoch = epoch; Session = session; ObservedOperation = observedOperation;
                 Sequence = sequence; Item = item; Revision = revision; Amount = amount; Health = health; Basis = basis;
             }
+            internal bool IsValid =>
+                (Kind == NativeEatDrinkKind.Eat || Kind == NativeEatDrinkKind.Drink) &&
+                Id != Guid.Empty && Epoch != 0 && Session != 0 &&
+                Sequence != 0 && IsRequestItemReady(Item, Revision) &&
+                Finite(Amount) && Finite(Health) && Basis.IsValid;
+
             internal byte[] Encode()
             {
                 var w = new NetDataWriter();
@@ -76,6 +91,9 @@ namespace SailwindCoop.Net
             }
         }
 
+        internal static bool IsRequestItemReady(uint item, uint revision) =>
+            item > 0 && item < int.MaxValue && revision > 0 && revision < uint.MaxValue;
+
         internal static bool TryRequest(byte[] raw, out Request request)
         {
             request = default;
@@ -83,10 +101,7 @@ namespace SailwindCoop.Net
             var r = new NetDataReader(raw);
             request = new Request((NativeEatDrinkKind)r.GetByte(), BubbleWire.ReadGuid(r), r.GetULong(), r.GetULong(),
                 r.GetULong(), r.GetUInt(), r.GetUInt(), r.GetUInt(), r.GetFloat(), r.GetFloat(), ConsumeVitals.Read(r));
-            return (request.Kind == NativeEatDrinkKind.Eat || request.Kind == NativeEatDrinkKind.Drink) &&
-                request.Id != Guid.Empty && request.Epoch != 0 && request.Session != 0 &&
-                request.Sequence != 0 && request.Item > 0 && request.Item < int.MaxValue && request.Revision > 0 && request.Revision < uint.MaxValue &&
-                Finite(request.Amount) && Finite(request.Health) && request.Basis.IsValid;
+            return request.IsValid;
         }
 
         internal readonly struct ItemProjection

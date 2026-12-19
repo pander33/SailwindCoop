@@ -89,6 +89,7 @@ namespace SailwindCoop.WorldServer
         public string EoMarketSettings = "";
         public bool SupportsStampedNpcBoats;
         public bool SupportsDeckHandoverFence;
+        internal bool SupportsAtomicStarterSet;
         public bool SupportsBubbleModProducers;
         public bool SupportsPreparedMissionDelivery;
         internal bool SupportsCrewPreparedMissionDelivery;

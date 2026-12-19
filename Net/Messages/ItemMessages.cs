@@ -307,6 +307,9 @@ namespace SailwindCoop.Net
         public long Tick;
         public bool Attached;
 
+        // Client-only pending projection metadata. Never serialized.
+        internal uint NativeConsumeRevision;
+
         // Negotiated leader -> server only. Removed before relay.
         public System.Guid FreightId;
         public MsgType Type => MsgType.SpawnObject;

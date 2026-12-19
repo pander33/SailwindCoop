@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
 
@@ -19,8 +20,10 @@ namespace SailwindCoop.WorldServer
         internal int Prefab;
         internal byte[] Withdrawal, Pickup, Drop;
 
+        internal const long MaxAgeMs = 3000;
+
         internal bool IsCurrent(WorldClientSession s, long now) =>
-            now >= Started && now - Started < 3000 && s.Stage == PeerJoinStage.Playing &&
+            now >= Started && now - Started < MaxAgeMs && s.Stage == PeerJoinStage.Playing &&
             ReferenceEquals(ActorSession, s) && s.JoinedPlayingAtMs == Joined && s.SubscriptionId != 0 &&
             s.SessionId == Session && s.NetId == Actor && s.PlayerId == Player &&
             s.SubscriptionId == Subscription && !s.ScopedResnapshotSent &&
@@ -31,7 +34,10 @@ namespace SailwindCoop.WorldServer
             transfer.HandoverId == Transfer && transfer.NewLeaderNetId == Leader &&
             transfer.NewBubbleId == Bubble && transfer.NewEpoch == Epoch &&
             transfer.BoatIndex == Boat && transfer.VesselId == Vessel && vessel.VesselId == Vessel &&
-            transfer.StartedAtMs == ProposalStarted && vessel.BoatIndex == Boat &&
+            transfer.StartedAtMs == ProposalStarted && MatchesVesselItem(vessel, item);
+
+        internal bool MatchesVesselItem(VesselRecord vessel, ItemRecord item) =>
+            vessel.BoatIndex == Boat && vessel.VesselId == Vessel &&
             item.ItemId == ItemId && item.LastTickUtcMs == LastMutation && item.IsSold && !item.Nailed &&
             vessel.Generation == Generation && !vessel.IsStored && ReferenceEquals(Item, item) &&
             item.ItemRevision == Revision && item.LifecycleRevision == Lifecycle &&
@@ -50,7 +56,7 @@ namespace SailwindCoop.WorldServer
             if (m.Action == ItemAction.Pose || m.Action == ItemAction.AltHeld) return;
             var prior = s.BeltWithdrawal;
             s.BeltWithdrawal = null; // every other discrete action supersedes the pending pointer
-            if (!blocked || RequiresScopedAuthorityV1 || s.Routing.IsBubbleLeader ||
+            if (!blocked || s.Routing.IsBubbleLeader ||
                 method != DeliveryMethod.ReliableOrdered || channel != PeerExt.InteractiveChannel ||
                 wire.Count > 4096 || !m.IsInteraction || m.RequestId == 0 || !m.Sold || m.Nailed ||
                 m.InventorySlot != -1 || m.CrateId != 0 || m.CargoPort >= 0 ||
@@ -95,6 +101,55 @@ namespace SailwindCoop.WorldServer
             s.BeltWithdrawal = prior;
         }
 
+        // A server-side LeaseGranted is not proof that the Unity body resumed.
+        // The scoped client stamps a pose only after activating that exact lease.
+        private readonly Dictionary<ushort, (ScopedLease Lease, long Expires)> _scopedBeltAwaitingPose =
+            new Dictionary<ushort, (ScopedLease, long)>();
+
+        private void AwaitScopedBeltPose(ScopedLease lease, PendingHandover transfer, ActiveBubble bubble, VesselRecord vessel)
+        {
+            _scopedBeltAwaitingPose.Remove(lease.Boat);
+            long expires = 0;
+            foreach (uint netId in bubble.MemberNetIds)
+                if (_sessionsByNetId.TryGetValue(netId, out var s) && s.BeltWithdrawal is DeferredBeltWithdrawal q &&
+                    q.IsCurrent(s, ClockMs) && Database.Items.TryGetValue(q.ItemId, out var item) &&
+                    q.Matches(transfer, vessel, item) && OwnsCanonicalBeltSlot(s, item))
+                    expires = Math.Max(expires, q.Started + DeferredBeltWithdrawal.MaxAgeMs);
+            if (expires > ClockMs)
+                _scopedBeltAwaitingPose[lease.Boat] = (lease, expires);
+        }
+
+        private void FlushScopedBeltAfterPose(ScopedPoseStamp stamp)
+        {
+            if (!_scopedBeltAwaitingPose.TryGetValue(stamp.Boat, out var wait) || !stamp.Matches(wait.Lease)) return;
+            _scopedBeltAwaitingPose.Remove(stamp.Boat);
+            var lease = wait.Lease;
+            if (wait.Expires <= ClockMs || !_scopedLeases.TryGetValue(stamp.Boat, out var current) ||
+                !current.Equals(lease) || !Database.TryGetVesselByBoatIndex(lease.Boat, out var vessel) ||
+                !Clusterer.CurrentBubbles.TryGetValue(lease.Bubble, out var bubble) || !ScopedLeaseStillOwns(vessel, bubble))
+                return;
+            foreach (uint netId in bubble.MemberNetIds)
+            {
+                if (!_sessionsByNetId.TryGetValue(netId, out var s) || !(s.BeltWithdrawal is DeferredBeltWithdrawal q) ||
+                    q.Transfer != lease.Transfer || q.Boat != lease.Boat || q.Generation != lease.Generation ||
+                    q.Bubble != lease.Bubble || q.Epoch != lease.Epoch || q.Leader != bubble.LeaderNetId) continue;
+                s.BeltWithdrawal = null;
+                if (Database.Items.TryGetValue(q.ItemId, out var item) && q.MatchesVesselItem(vessel, item))
+                    DeliverDeferredBeltWithdrawal(s, q, item, bubble);
+            }
+        }
+
+        private void DeliverDeferredBeltWithdrawal(WorldClientSession s, DeferredBeltWithdrawal q, ItemRecord item, ActiveBubble bubble)
+        {
+            if (!q.IsCurrent(s, ClockMs) || !OwnsCanonicalBeltSlot(s, item) ||
+                !IsItemInBubbleScope(item, bubble) || IsManagedCarrierItem((int)item.ItemId)) return;
+            void Deliver(byte[] payload) => OnPacketReceived(s.SessionId, PeerExt.InteractiveChannel,
+                DeliveryMethod.ReliableOrdered, MsgType.ItemRequest, new ArraySegment<byte>(payload));
+            Deliver(q.Withdrawal);
+            if (q.Pickup != null) Deliver(q.Pickup);
+            if (q.Drop != null) Deliver(q.Drop);
+        }
+
         private bool OwnsCanonicalBeltSlot(WorldClientSession s, ItemRecord item) =>
             Database.Players.TryGetValue(s.PlayerId, out var player) && player.BeltItemIds != null &&
             item.SlotKey < player.BeltItemIds.Length && player.BeltItemIds[item.SlotKey] == item.ItemId;
@@ -110,15 +165,8 @@ namespace SailwindCoop.WorldServer
                 var q = s.BeltWithdrawal;
                 if (q == null || q.Transfer != transfer.HandoverId) continue;
                 s.BeltWithdrawal = null;
-                if (!q.IsCurrent(s, ClockMs) || !Database.Items.TryGetValue(q.ItemId, out var item) ||
-                    !q.Matches(transfer, vessel, item) || !OwnsCanonicalBeltSlot(s, item) ||
-                    !IsItemInBubbleScope(item, bubble) || IsManagedCarrierItem((int)item.ItemId)) continue;
-
-                void Deliver(byte[] payload) => OnPacketReceived(s.SessionId, PeerExt.InteractiveChannel,
-                    DeliveryMethod.ReliableOrdered, MsgType.ItemRequest, new ArraySegment<byte>(payload));
-                Deliver(q.Withdrawal);
-                if (q.Pickup != null) Deliver(q.Pickup);
-                if (q.Drop != null) Deliver(q.Drop);
+                if (!Database.Items.TryGetValue(q.ItemId, out var item) || !q.Matches(transfer, vessel, item)) continue;
+                DeliverDeferredBeltWithdrawal(s, q, item, bubble);
             }
         }
     }

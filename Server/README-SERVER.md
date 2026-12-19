@@ -268,7 +268,18 @@ For older archives, restore the exact original catalogs separately. Keep archive
 Server settings, plugins, logs, loose keys and the active WAL are **not** included.
 Keep the configuration and plugins separately, and copy important backups off-host.
 
-To restore: stop the server, keep the old directory intact, extract one trusted archive
+For a verified Dedicated-to-Dedicated transfer, run `backup` and wait for completion. Use a trusted archive.
+Copy the ZIP privately, then run `SailwindCoop.Server --restore-backup <archive.zip> --world <new-directory>`.
+The destination must not exist; its parent must exist. The command verifies and stages
+the snapshot before publishing it, never overwrites a world and never starts the server.
+The archived checkpoint retains all player profiles, shared crew treasury, cargo and
+mission state, rather than projecting one player into a vanilla save. It does not include
+progress after the snapshot, separate server configuration, custom unpinned catalogs,
+plugin binaries or plugin-managed files outside checkpoint sidecars. Keep those
+separately where required; use matching settings and server build. The archive is not
+a public shareable save: it contains player data.
+
+To restore manually: stop the server, keep the old directory intact, extract one trusted archive
 into a new empty directory and point `WorldDirectory` at it in the matching configuration.
 If using `--world`, update that argument too, since it overrides the config.
 Do not merge with old manifests or WAL segments. Restart and confirm the world ID
@@ -461,9 +472,12 @@ The server log names the rollback folder. `COMPLETE.txt` records the snapshot UT
 
 ### Experimental authoritative water refills
 
-Set both `AtomicNativeWater: true` and `RequireScopedAuthorityV1: true` to opt an existing Dedicated world into
-the scoped refill adapter. Disabled by default. This does not change the save format and is not
-active in Classic or single player. Opted-in worlds require updated Sailwind 1.0.4 clients and a
+Set both `AtomicNativeWater: true` and `RequireScopedAuthorityV1: true` to opt a Dedicated world into
+the scoped refill adapter. Disabled by default and not active in Classic or single player.
+A new standalone WST8 world created with this option records each pair in one required WAL
+operation before notifying clients. Existing worlds are not migrated: if the saved layout
+does not require native water, the adapter still saves both quantities together at a checkpoint
+but an abrupt shutdown can discard an uncheckpointed refill. Opted-in worlds require updated Sailwind 1.0.4 clients and a
 successful capture-hook handshake. The three stock kettles and two stock soup pots use the
 verified Steam 27491577 prefab capacities; unknown or modified capacities are refused. The
 server commits both quantities before echoing the pair, followed by a strict scalar revision

@@ -92,6 +92,19 @@ namespace SailwindCoop.Runtime
             try
             {
                 using var journalLock = LockHandJournal();
+                // Another process using the same profile may have published
+                // a ticket since ReadHandJournal cached an empty journal.
+                // Adopt it for read-only reconciliation; never overwrite it
+                // or send the newly authorized payment.
+                Guid saved = ReadHandTicket(_handJournalPath);
+                if (saved != Guid.Empty)
+                {
+                    _pendingHandTicket = saved;
+                    _nextHandStatus = Time.realtimeSinceStartup;
+                    _handStatusChecks = 0;
+                    CoopBehaviour.Instance?.ShowToast("This payment was not sent. Checking the previous transfer.", 5f);
+                    return;
+                }
                 AtomicSaveFile.WriteNew(_handJournalPath, f =>
                 {
                     f.WriteByte(HandTransferWire.Version);

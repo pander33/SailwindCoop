@@ -171,6 +171,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsAuthoritativeCargoCarrierFees { get; private set; }
         internal bool SupportsStampedNpcBoats { get; private set; }
         internal bool SupportsDeckHandoverFence { get; private set; }
+        internal bool SupportsAtomicStarterSet { get; private set; }
         internal bool SupportsBubbleModProducers { get; private set; }
         internal bool SupportsCrewPreparedMissionDelivery { get; private set; }
         internal bool SupportsReleasedMissionDelivery { get; private set; }
@@ -415,6 +416,7 @@ namespace SailwindCoop.Runtime
             ResetPreparedMissionBook();
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
+            SupportsAtomicStarterSet = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
             SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
             ResetNativeConsumption();
@@ -762,6 +764,7 @@ namespace SailwindCoop.Runtime
                 ResetPreparedMissionBook();
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
+                SupportsAtomicStarterSet = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
                 SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
                 _pendingExchange = null;

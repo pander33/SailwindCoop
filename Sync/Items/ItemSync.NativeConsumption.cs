@@ -95,11 +95,16 @@ namespace SailwindCoop.Sync
         {
             id = revision = 0;
             if (item != LocalHeldItem || !_byItem.TryGetValue(item, out var entry) ||
-                entry.InstanceId <= 0 || !IsCurrentItemEntry(entry) || DeckAuthorityHeld(entry) ||
+                entry.InstanceId <= 0 || !IsCurrentItemEntry(entry) || DeckAuthorityHeld(entry) || entry.Gate.Pending ||
                 _localClaimed.Contains(entry.InstanceId) || _tombstones.Contains(entry.InstanceId))
                 return false;
+            uint tracked = GetTrackedRevision(entry.InstanceId);
+            // Defensive wire bounds only: GetTrackedRevision has a baseline
+            // fallback, and fresh native authorship does not always have a
+            // prior ledger row. The server still verifies canonical custody.
+            if (!NativeConsumptionWire.IsRequestItemReady((uint)entry.InstanceId, tracked)) return false;
             id = (uint)entry.InstanceId;
-            revision = GetTrackedRevision(entry.InstanceId);
+            revision = tracked;
             return true;
         }
 
@@ -121,6 +126,7 @@ namespace SailwindCoop.Sync
                 pending.Record.Health = projection.Health;
                 pending.Record.Amount = projection.Amount;
                 pending.Record.ItemRevision = projection.Revision;
+                pending.Record.NativeConsumeRevision = projection.Revision;
             }
             if (_pendingSpawns.TryGetValue(id, out var spawn) && spawn.PrefabIndex == projection.Prefab &&
                 spawn.Revision <= projection.Revision)
@@ -128,6 +134,7 @@ namespace SailwindCoop.Sync
                 spawn.Health = projection.Health;
                 spawn.Amount = projection.Amount;
                 spawn.Revision = projection.Revision;
+                spawn.NativeConsumeRevision = projection.Revision;
             }
             if (entry == null || entry.Item == null) return; // Real scope/hand snapshots still own identity and placement.
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
