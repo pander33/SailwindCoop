@@ -239,13 +239,18 @@ namespace SailwindCoop.Sync
             {
                 uint consumeRevision = pending.Record.NativeConsumeRevision;
                 float amount = msg.Amount, health = msg.Health;
-                NativeConsumptionWire.MaskReplicaScalars(consumeRevision, msg.Revision,
-                    pending.Record.Amount, pending.Record.Health, ref amount, ref health);
+                bool maskedRecipe = NativeConsumptionWire.MaskReplicaScalars(consumeRevision, msg.Revision,
+                    pending.Record.Amount, pending.Record.Health, ref amount, ref health) && NativeSoupSlice.IsPot(msg.PrefabIndex);
                 var item = SpawnClientItem(msg.InstanceId, msg.PrefabIndex, frame, boat, pos, rot,
                     amount, health, msg.Sold, msg.Nailed);
                 if (item == null) return null;
                 var entry = BindClientSpawn(item, msg.InstanceId, msg.PrefabIndex);
                 if (entry == null) return null;
+                if (maskedRecipe && item is ShipItemSoup pot)
+                {
+                    NativeSoupSlice.CopyRecipe(msg.Details, amount, health, pending.Record.ExtraValues);
+                    ApplyProjectedSoup(pot, msg.Details);
+                }
                 entry.NativeConsumeRevision = consumeRevision;
                 ApplyMissionIndex(item, msg.InstanceId, pending.Record.MissionIndex);
                 if (msg.CargoPort >= 0)

@@ -422,6 +422,9 @@ namespace SailwindCoop.Runtime
                     _preparedMissionPortMask = mask;
         }
 
+        internal bool SupportsCompleteNativeConsumption => _offeredCompleteNativeConsumption && SupportsNativeConsumption;
+        private bool _offeredCompleteNativeConsumption;
+
         private void HandleHelloExtAck(HelloExtAckMsg ack)
         {
             if (ack.Mode == 0)
@@ -516,6 +519,15 @@ namespace SailwindCoop.Runtime
                     return;
                 }
                 if (_offeredNativeConsumption) coreFeatures |= HelloExtClientFeatures.NativeConsumptionV1;
+                _offeredCompleteNativeConsumption = ack.CompleteNativeConsumption && _offeredNativeConsumption &&
+                    NativeConsumptionPatches.SpecialReady && NativeConsumptionPatches.SoupReady;
+                if (!_offeredCompleteNativeConsumption || !ack.DeckCharts || !ack.AtomicNativeWaterV1 ||
+                    !ack.ScopedItemStreamsV1 ||
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) == 0 || !_offeredHandTransfers)
+                {
+                    EndLink("dedicated-world-profile-mismatch", "This Co-op build requires a current Dedicated server on Sailwind 1.0.4 and its complete native gameplay adapters.");
+                    return;
+                }
                 bool serverNeedsNativeRescue = ack.NativeRescueV2;
                 _offeredNativeRescue = serverNeedsNativeRescue && TryGetNativeRescueGameIdentity(out nativeRescueGame, out nativeRescueScene);
                 if (serverNeedsNativeRescue && !_offeredNativeRescue)
@@ -607,6 +619,7 @@ namespace SailwindCoop.Runtime
                     RequestedMode = requestedMode,
                     CoreFeatures = coreFeatures,
                     DeckCharts = DeckCharts,
+                    CompleteNativeConsumption = _offeredCompleteNativeConsumption,
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
@@ -632,6 +645,12 @@ namespace SailwindCoop.Runtime
             {
                 LastError = "Dedicated server returned an invalid world epoch.";
                 EndLink("invalid-world-epoch", LastError);
+                return;
+            }
+            if (!_offeredCompleteNativeConsumption || !ack.CompleteNativeConsumption || !ack.NativeConsumptionV1 ||
+                !ack.HandTransfersV1 || !ack.ScopedItemStreamsV1)
+            {
+                EndLink("dedicated-world-grant-mismatch", "The server did not grant the required Dedicated gameplay capabilities.");
                 return;
             }
             if (ack.DeckCharts != DeckCharts) { EndLink("chart-grant-mismatch", "Chart support changed during join."); return; }

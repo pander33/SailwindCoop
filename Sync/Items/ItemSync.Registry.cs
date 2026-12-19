@@ -333,9 +333,10 @@ namespace SailwindCoop.Sync
             if (sceneWasDeferred &&
                 !MatchesDeferredBootstrapPlacement(stored, msg.PrefabIndex, msg.Revision, msg.CrateId,
                     msg.CargoPort, msg.Frame, msg.BoatIndex, out ancestryIssue)) return;
-            if (sceneWasDeferred && stored.Record.NativeConsumeRevision != 0)
-                NativeConsumptionWire.MaskReplicaScalars(stored.Record.NativeConsumeRevision, msg.Revision,
-                    stored.Record.Amount, stored.Record.Health, ref msg.Amount, ref msg.Health);
+            if (sceneWasDeferred && NativeConsumptionWire.MaskReplicaScalars(stored.Record.NativeConsumeRevision,
+                msg.Revision, stored.Record.Amount, stored.Record.Health, ref msg.Amount, ref msg.Health) &&
+                NativeSoupSlice.IsPot(stored.Record.PrefabIndex))
+                NativeSoupSlice.CopyRecipe(msg.Details, msg.Amount, msg.Health, stored.Record.ExtraValues);
             _legacyDeck.Forget(msg.InstanceId); // a new authority advertisement supersedes an old cache row
             ObserveProjectionSpawn(msg, fromPeer);
             if (!_baselineReady)
@@ -385,7 +386,10 @@ namespace SailwindCoop.Sync
                 if (sceneWasDeferred) consumeRevision = Math.Max(consumeRevision, stored.Record.NativeConsumeRevision);
                 if (consumeRevision > e.NativeConsumeRevision && msg.Revision == consumeRevision &&
                     GetTrackedRevision(msg.InstanceId) <= consumeRevision)
+                {
                     ApplyScalarState(e.Item, msg.Amount, msg.Health, e.Item.sold, e.Item.nailed);
+                    if (e.Item is ShipItemSoup pot) ApplyProjectedSoup(pot, msg.Details);
+                }
                 e.NativeConsumeRevision = Math.Max(e.NativeConsumeRevision, consumeRevision);
                 if (sceneWasDeferred)
                 {

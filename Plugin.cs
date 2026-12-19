@@ -73,38 +73,10 @@ namespace SailwindCoop
         /// Same method names as <see cref="ManualLogSource"/>, so call sites are unchanged.</summary>
         internal new static Runtime.CoopLog Logger { get; private set; }
 
-        private static Net.ClassicLanCarrierPair _lanCartPair;
-        private static int _lanCartProfileSlot = -1;
-        internal static Net.ClassicLanCarrierPair LanCartPair =>
-            _lanCartProfileSlot == Runtime.LocalInstanceSlot.CurrentSlot ? _lanCartPair : null;
-        internal static bool LanCartPinsConfigured =>
-            !string.IsNullOrEmpty(Cfg?.ClassicLanCartIdentity.Value) && Cfg.ClassicLanCartIdentity.Value != "create" &&
-            !string.IsNullOrEmpty(Cfg.ClassicLanCartPeer.Value);
+        // Dedicated has no peer wallet identity or peer checkout protocol.
+        internal static Net.ClassicLanCarrierPair LanCartPair => null;
+        internal static bool LanCartPinsConfigured => false;
         internal static CoopConfig Cfg { get; private set; }
-
-        internal static void ReloadLanCartPair(bool allowProvision = false)
-        {
-            _lanCartPair = null;
-            _lanCartProfileSlot = -1;
-            try
-            {
-                string own = Cfg.ClassicLanCartIdentity.Value;
-                string other = Cfg.ClassicLanCartPeer.Value;
-                if (string.IsNullOrEmpty(own) || (own != "create" && string.IsNullOrEmpty(other))) return;
-                int slot = Runtime.LocalInstanceSlot.CurrentSlot;
-                string key = Sync.CoopProfile.LanCartKeyPath;
-                if (own == "create")
-                {
-                    if (allowProvision) Cfg.ClassicLanCartIdentity.Value = Net.ClassicLanCarrierPair.Provision(key);
-                    return;
-                }
-                var pair = Net.ClassicLanCarrierPair.Load(key, own, other);
-                if (slot != Runtime.LocalInstanceSlot.CurrentSlot) return;
-                _lanCartPair = pair;
-                _lanCartProfileSlot = slot;
-            }
-            catch (System.Exception error) { Logger.LogWarning("LAN cart pairing unavailable: " + error.Message); }
-        }
 
         private void Awake()
         {
@@ -125,7 +97,6 @@ namespace SailwindCoop
                 coopCfgDir,
                 Application.persistentDataPath,
                 msg => Logger.LogInfo(msg));
-            ReloadLanCartPair(allowProvision: true);
             Avatar.AvatarCatalog.Initialize();
 
             Logger.LogInfo("Sailwind LAN Co-op " + Version + " (" + Edition + " edition) loading...");
@@ -164,18 +135,6 @@ namespace SailwindCoop
         public readonly ConfigEntry<int> ReconnectDelayMs;
 
         // Save sharing (host streams its world to the joining client; client overlays its profile).
-        public readonly ConfigEntry<int> CoopSaveSlot;
-        public readonly ConfigEntry<bool> ForceHostSaveOnJoin;
-        public readonly ConfigEntry<bool> PauseHostOnJoin;
-        public readonly ConfigEntry<bool> AutoSyncEmbeddedWorldOnStop;
-        public readonly ConfigEntry<string> HostMode;
-
-        public const string HostModeMultiShip = "MultiShip";
-        public const string HostModeClassicP2P = "ClassicP2P";
-
-        public bool IsClassicP2PHostMode =>
-            string.Equals((HostMode?.Value ?? "").Trim(), HostModeClassicP2P, System.StringComparison.OrdinalIgnoreCase);
-
         // Mod sharing (the host lists its mods before the world transfer; a client may download them).
         // The download entries do not exist in the Thunderstore edition: the feature is absent.
 #if !THUNDERSTORE
@@ -204,17 +163,11 @@ namespace SailwindCoop
         public readonly ConfigEntry<KeyCode> MenuKey;
         public readonly ConfigEntry<KeyCode> EmoteKey;
         public readonly ConfigEntry<bool> EmoteHintShown;
-        public readonly ConfigEntry<bool> SharedWallet;
-        public readonly ConfigEntry<bool> ClassicHostCarrierTransactions;
-        public readonly ConfigEntry<string> ClassicLanCartIdentity, ClassicLanCartPeer;
-        public readonly ConfigEntry<bool> ClassicHostRentals;
         public readonly ConfigEntry<KeyCode> GiveKey;
-        public readonly ConfigEntry<bool> DiceStakes;
         public readonly ConfigEntry<bool> DiceLitMaterials;
+        public readonly ConfigEntry<bool> ReduceKnockdownCameraMotion;
         public readonly ConfigEntry<bool> DiceCloseUp;
         public readonly ConfigEntry<KeyCode> DiceViewKey;
-        public readonly ConfigEntry<bool> KnockdownByItems;
-        public readonly ConfigEntry<bool> CatchThrownItems;
         public readonly ConfigEntry<bool> GiveHintShown;
         public readonly ConfigEntry<float> CrewSoundsVolume;
         public readonly ConfigEntry<float> EmoteVoiceVolume;
@@ -270,11 +223,6 @@ namespace SailwindCoop
             ConnectAttempts = c.Bind("Client", "ConnectAttempts", 10, "How many times the client tries to reach the host before reporting a connection error.");
             ReconnectDelayMs = c.Bind("Client", "ReconnectDelayMs", 500, "Delay (ms) between client connection attempts.");
 
-            CoopSaveSlot = c.Bind("Save", "CoopSaveSlot", Runtime.CoopSettingsLogic.DedicatedCoopSaveSlot, "Save slot (0..6) where the client writes the received host world and loads from it. 6 (default) = dedicated hidden Co-op slot (slot6.save, never overwrites single-player slots 0..5). 0..5 = vanilla save slots 1..6 (WARNING: overwrites that local save). Join from the main menu.");
-            ForceHostSaveOnJoin = c.Bind("Save", "ForceHostSaveOnJoin", true, "When a client joins, the host makes a fresh save so the client receives the current world (economy/objects/position). Disable to send the latest autosave without forcing a save.");
-            PauseHostOnJoin = c.Bind("Save", "PauseHostOnJoin", true, "While the client loads the host world, the host world is paused (timeScale=0, like the settings menu) so items/anchor/moorings/waves match the snapshot on the client. The pause is lifted when the client reports loaded, disconnects, or after a 120 s timeout.");
-            AutoSyncEmbeddedWorldOnStop = c.Bind("Save", "AutoSyncEmbeddedWorldOnStop", true, "Automatically sync hosted multi-ship world progress back to your vanilla slot*.save when stopping the embedded server or leaving the game.");
-            HostMode = c.Bind("Coop", "HostMode", HostModeMultiShip, "Default engine used when pressing 'Host this world': MultiShip (default, embedded multi-boat WorldServer) or ClassicP2P (legacy single-boat P2P host).");
 
 #if !THUNDERSTORE
             ShareMods = c.Bind("Mods", "ShareMods", true, "Host: let joining players download the mods they lack straight from this PC. On by default; toggle it in the co-op menu (F8 -> Mods -> Sharing). When off, joining players are still told which of your mods they are missing, but must install them themselves. Share only mods whose authors allow redistribution.");
@@ -302,22 +250,12 @@ namespace SailwindCoop
             CrestExtendedPrewarm = c.Bind("Visuals", "CrestExtendedPrewarm", false, "Experimental Dedicated multiset wave prewarm. Enabled only among compatible participating crews. Reconnect after changing.");
             MenuKey = c.Bind("UI", "MenuKey", KeyCode.F8, "Show/hide the co-op menu.");
             EmoteKey = c.Bind("UI", "EmoteKey", KeyCode.G, "Hold to open the emote wheel, move the mouse to a gesture and release. Works only in a co-op session. Change it if the key is bound to something else in the game.");
-            SharedWallet = c.Bind("Economy", "SharedWallet", false, "Host: the whole crew uses the host's money. Every purchase, sale and reward of any player changes the host's wallet, and everyone sees the same balance. Guests' own money stays in their profiles and comes back when they leave or when this is turned off. Off: every player has a personal wallet and mission rewards are divided equally. Toggle it in the co-op menu (F8) while hosting.");
-            ClassicHostRentals = c.Bind("Economy", "ClassicHostRentals", true,
-                "Classic Steam host with a shared wallet and Economy Overhaul 1.2.4: allow checkpointed enrollment and returns for the one native rental. Personal wallets and Dedicated worlds are not used.");
-            ClassicLanCartIdentity = c.Bind("Economy", "ClassicLanCartIdentity", "",
-                "Optional personal LAN carts. Set to create once to generate your own public key for this profile. Exchange only this public value over a trusted channel, then restart. Never share the private file.");
-            ClassicLanCartPeer = c.Bind("Economy", "ClassicLanCartPeer", "",
-                "Verified public key of the other player. Both players must pin each other and restart. Empty disables LAN checkout. Keep pairing to recover pending transactions.");
-            ClassicHostCarrierTransactions = c.Bind("Economy", "ClassicHostCarrierTransactions", false,
-                "Opt-in at join: paired LAN guests (personal only) and Steam Classic guests confirm native cart fees using the shared host wallet or their own saved profile wallet. Only ordinary sealed trade crates; accepted withdrawals are placed next to the cart. Restart hosting to renegotiate.");
             GiveKey = c.Bind("UI", "GiveKey", KeyCode.H, "Look at a crewmate standing next to you and hold this key to hold out money: the mouse wheel changes the amount, the middle mouse button changes the currency. The other player looks at you and presses the same key to take it. Change it if the key is bound to something else in the game.");
-            DiceStakes = c.Bind("Dice", "AllowStakes", true, "Host: allow players at a dice table to agree on a stake in the lobby (mouse wheel on the score board). Enabled by default; turn off to disable stakes. When the party ends, every loser pays the stake to the winner from a personal wallet. Not available with the shared wallet.");
             DiceLitMaterials = c.Bind("Dice", "LitMaterials", true, "The dice table uses a material of the game that reacts to light. Turn it off if the table looks wrong: it then uses a plain material that does not react to light.");
+            ReduceKnockdownCameraMotion = c.Bind("Accessibility", "ReduceKnockdownCameraMotion", false,
+                "Keep the camera level when a thrown item knocks you down in Co-op. This only removes the camera tilt; it does not prevent the fall or change movement, recovery or pickup.");
             DiceCloseUp = c.Bind("Dice", "CloseUp", true, "Sitting down at a dice table brings the table close: it fills the screen, the cursor is free and the table is played with the mouse buttons. The other players see no difference. Turn off to open the close view only with the key (UI/DiceViewKey).");
             DiceViewKey = c.Bind("UI", "DiceViewKey", KeyCode.T, "Look at a dice table and press this key for the close view of it; press it again to step back. Change it if the key is bound to something else in the game.");
-            KnockdownByItems = c.Bind("Gameplay", "KnockdownByItems", true, "An item another player throws at you knocks you over: you fall, and Space gets you up. Your own setting: it decides only whether you can be knocked over.");
-            CatchThrownItems = c.Bind("Gameplay", "CatchThrownItems", true, "Click with an empty hand as a thrown item flies within reach to catch it mid-air instead of getting knocked over.");
             GiveHintShown = c.Bind("UI", "GiveHintShown", false, "The one-time on-screen hint about handing money over has been shown. Set to false to see it again.");
             EmoteHintShown = c.Bind("UI", "EmoteHintShown", false, "The one-time on-screen hint about the emote wheel has been shown. Set to false to see it again in the next session.");
             CrewSoundsVolume = c.Bind("Audio", "CrewSoundsVolume", 0.7f,

@@ -112,14 +112,10 @@ namespace SailwindCoop.Runtime
         private TextMesh _avatarText;
         private CoopMenuButton _walletBtn;
         private TextMesh _walletText;
-        private CoopMenuButton _slotBtn;
-        private TextMesh _slotText;
         private CoopMenuButton _reconnectBtn;
         private TextMesh _reconnectText;
         private CoopMenuButton _warningsBtn;
         private TextMesh _warningsText;
-        private CoopMenuButton _hostModeBtn;
-        private TextMesh _hostModeText;
 
         // Audio tab rows
         private AudioRowView[] _audioRows;
@@ -294,24 +290,16 @@ namespace SailwindCoop.Runtime
                 GeneralTopY - GeneralStepY * 1, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnAvatarPressed, out _avatarBtn, out _avatarText);
 
-            CreateSettingRow(kit, parent, rowSource, "host_mode", "Host mode",
+            CreateSettingRow(kit, parent, rowSource, "wallet", "Crew money",
                 GeneralTopY - GeneralStepY * 2, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnHostModePressed, out _hostModeBtn, out _hostModeText);
-
-            CreateSettingRow(kit, parent, rowSource, "wallet", "Money",
-                GeneralTopY - GeneralStepY * 3, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnWalletPressed, out _walletBtn, out _walletText);
-
-            CreateSettingRow(kit, parent, rowSource, "slot", "Guest save slot",
-                GeneralTopY - GeneralStepY * 4, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
-                OnSaveSlotPressed, out _slotBtn, out _slotText);
+                () => { }, out _walletBtn, out _walletText);
 
             CreateSettingRow(kit, parent, rowSource, "reconnect", "Auto-reconnect",
-                GeneralTopY - GeneralStepY * 5, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
+                GeneralTopY - GeneralStepY * 3, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnReconnectPressed, out _reconnectBtn, out _reconnectText);
 
             CreateSettingRow(kit, parent, rowSource, "warnings", "Link warnings",
-                GeneralTopY - GeneralStepY * 6, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
+                GeneralTopY - GeneralStepY * 4, 0.0132f, 0.38f, 0.92f, 0.145f, 0.0126f,
                 OnWarningsPressed, out _warningsBtn, out _warningsText);
         }
 
@@ -705,24 +693,6 @@ namespace SailwindCoop.Runtime
             _coop.ToggleAvatarMenu();
         }
 
-        private void OnWalletPressed()
-        {
-            _typingName = false;
-            if ((_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || _coop.IsDedicatedActive) return;
-            _window.SharedWallet(!Plugin.Cfg.SharedWallet.Value);
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
-            Refresh();
-        }
-
-        private void OnSaveSlotPressed()
-        {
-            _typingName = false;
-            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.LeavingWorld || _coop.SavingBeforeJoin) return;
-            Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(Plugin.Cfg.CoopSaveSlot.Value, +1);
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
-            Refresh();
-        }
-
         private void OnReconnectPressed()
         {
             _typingName = false;
@@ -735,34 +705,6 @@ namespace SailwindCoop.Runtime
         {
             _typingName = false;
             Plugin.Cfg.ConnectionIndicator.Value = !Plugin.Cfg.ConnectionIndicator.Value;
-            UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
-            Refresh();
-        }
-
-        private void OnHostModePressed()
-        {
-            _typingName = false;
-            if (_coop.Net.Role != Role.None || _coop.IsDedicatedActive || _coop.IsBubbleHosting) return;
-            bool classic = Plugin.Cfg.IsClassicP2PHostMode;
-            bool steam = _window.SteamMode;
-            if (!classic && !steam)
-            {
-                _window.UseSteam(true);
-            }
-            else if (!classic && steam)
-            {
-                Plugin.Cfg.HostMode.Value = CoopConfig.HostModeClassicP2P;
-                _window.UseSteam(false);
-            }
-            else if (classic && !steam)
-            {
-                _window.UseSteam(true);
-            }
-            else
-            {
-                Plugin.Cfg.HostMode.Value = CoopConfig.HostModeMultiShip;
-                _window.UseSteam(false);
-            }
             UISoundPlayer.instance?.PlayUISound(UISounds.buttonClick, 1f, 1.1f);
             Refresh();
         }
@@ -953,26 +895,9 @@ namespace SailwindCoop.Runtime
 
             SetButton(_avatarBtn, _avatarText, Clip(AvatarCatalog.DisplayNameFor(AvatarCatalog.CurrentSelection), 20), _baseButtonColor, true);
 
-            bool canChangeHostMode = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.IsBubbleHosting;
-            string hostModeLabel = Plugin.Cfg.IsClassicP2PHostMode
-                ? "Classic P2P (" + (_window.SteamMode ? "Steam" : "LAN") + ")"
-                : "Multi-ship (" + (_window.SteamMode ? "Steam" : "LAN") + ")";
-            SetButton(_hostModeBtn, _hostModeText, hostModeLabel, _baseButtonColor, canChangeHostMode);
-
             bool dedicated = _coop.IsDedicatedActive;
-            bool isClient = (_coop.Net.Role == Role.Client && _coop.Net.State == LinkState.Connected) || dedicated;
-            string walletLabel = dedicated
-                ? DedicatedWalletLabel(_coop.Dedicated.LatestCrewRoster)
-                : isClient
-                    ? (_window.ViewSharedWallet ? "Shared (host)" : "Personal (host)")
-                    : (Plugin.Cfg.SharedWallet.Value ? "Shared wallet" : "Personal (split)");
-            SetButton(_walletBtn, _walletText, walletLabel, _baseButtonColor, !isClient);
-
-            bool canSlot = _coop.Net.Role == Role.None && !_coop.IsDedicatedActive && !_coop.LeavingWorld && !_coop.SavingBeforeJoin;
-            string slotLabel = dedicated
-                ? (_coop.IsInOwnHostedBubbleWorld ? "Current world" : "Co-op (slot6.save)")
-                : CoopSettingsLogic.FormatSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
-            SetButton(_slotBtn, _slotText, slotLabel, _baseButtonColor, canSlot);
+            string walletLabel = dedicated ? DedicatedWalletLabel(_coop.Dedicated.LatestCrewRoster) : "Server managed";
+            SetButton(_walletBtn, _walletText, walletLabel, _baseButtonColor, false);
 
             SetButton(_reconnectBtn, _reconnectText, Plugin.Cfg.AutoReconnect.Value ? "ON" : "OFF", _baseButtonColor, true);
             SetButton(_warningsBtn, _warningsText, Plugin.Cfg.ConnectionIndicator.Value ? "ON" : "OFF", _baseButtonColor, true);
@@ -990,11 +915,7 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     _hintText.color = _baseHintColor;
-                    _hintText.text = dedicated
-                        ? "Money follows crew settings\nDedicated guests always use slot6.save"
-                        : isClient
-                            ? "Money is controlled by the host\nGuest save slot is locked while connected"
-                            : "Click a setting to edit or toggle\nGuest slot selection is for Classic P2P";
+                    _hintText.text = dedicated ? "Money follows crew settings" : "Click a setting to edit or toggle";
                 }
             }
         }
@@ -1260,8 +1181,8 @@ namespace SailwindCoop.Runtime
             _primaryText = null;
             _primaryNarrow = false;
             _hintText = null;
-            _nameBtn = _avatarBtn = _walletBtn = _slotBtn = _reconnectBtn = _warningsBtn = null;
-            _nameText = _avatarText = _walletText = _slotText = _reconnectText = _warningsText = null;
+            _nameBtn = _avatarBtn = _walletBtn = _reconnectBtn = _warningsBtn = null;
+            _nameText = _avatarText = _walletText = _reconnectText = _warningsText = null;
             _audioRows = null;
             _soundOcclusionBtn = null;
             _soundOcclusionText = null;

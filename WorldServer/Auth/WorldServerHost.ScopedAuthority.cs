@@ -25,9 +25,7 @@ namespace SailwindCoop.WorldServer
             // Delay this automatic request, not the join; clients already retry it.
             foreach (var s in _sessionsById.Values)
             {
-                if (!s.ScopedJoin.IsValid || s.ScopedResnapshotSent || s.ScopedGrantSent ||
-                    (s.Stage != PeerJoinStage.LoadingBootstrap && s.Stage != PeerJoinStage.WaitingCatchUpAck))
-                    continue;
+                if (!HoldsScopedBootstrapCut(s)) continue;
 
                 // One bounded window per pending vessel. Overlapping joins cannot keep
                 // extending it, and failed/finished joins release it immediately.
@@ -67,7 +65,7 @@ namespace SailwindCoop.WorldServer
             if (s.ScopedResnapshotSent || ready.SessionId != s.ScopedJoin.Session ||
                 ready.AppliedBaselineTick != s.ScopedJoin.Tick) return false;
             if (VerifyScopedJoinCut(s)) return true;
-            RequestScopedResnapshot(s);
+            RequestScopedResnapshot(s, "bootstrap-cut");
             return false;
         }
 
@@ -76,18 +74,18 @@ namespace SailwindCoop.WorldServer
             if (!RequiresScopedAuthorityV1) return true;
             if (s.ScopedResnapshotSent || !VerifyScopedJoinCut(s))
             {
-                RequestScopedResnapshot(s);
+                RequestScopedResnapshot(s, "fence-cut");
                 return false;
             }
             var fence = new ScopedJoinFence(s.ScopedJoin, s.Routing.BubbleId, s.Routing.BubbleEpoch, interactive, market, bulk);
             if (!fence.IsValid)
             {
-                RequestScopedResnapshot(s);
+                RequestScopedResnapshot(s, "fence-route");
                 return false;
             }
             if (NativeLampSocketRuntime && !SendNativeLampBaseline(s, fence.Bubble, fence.Epoch))
             {
-                RequestScopedResnapshot(s);
+                RequestScopedResnapshot(s, "native-lamp-baseline");
                 return false;
             }
             s.ScopedFence = fence;
@@ -96,10 +94,14 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
-        private void RequestScopedResnapshot(WorldClientSession s)
+        private void RequestScopedResnapshot(WorldClientSession s, string cause)
         {
             if (s.ScopedResnapshotSent || s.ScopedGrantSent || !s.ScopedJoin.IsValid) return;
             s.ScopedResnapshotSent = true;
+            EmitLog("[ScopedJoin] Resnapshot cause=" + cause + " phase=" + s.Stage +
+                " cut=" + s.ScopedCoveredOperation + "/" + s.ScopedCoveredRevision +
+                " head=" + Database.LastOperationId + "/" + Database.DomainRevision +
+                " fenceEpoch=" + (s.ScopedFence?.Epoch ?? 0u) + " currentEpoch=" + s.Routing.BubbleEpoch);
             s.CatchUpQueue.Clear();
             s.ScopedQueueBytes = 0;
             // Do not open a second bootstrap over Unity's in-progress scene load:
@@ -173,9 +175,14 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
-            if (!VerifyScopedJoinCut(s) || s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
+            if (!VerifyScopedJoinCut(s))
             {
-                RequestScopedResnapshot(s);
+                RequestScopedResnapshot(s, "applied-cut");
+                return;
+            }
+            if (s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
+            {
+                RequestScopedResnapshot(s, "applied-route");
                 return;
             }
             // A missing or incorrect ACK for the *current* cut may be retried.

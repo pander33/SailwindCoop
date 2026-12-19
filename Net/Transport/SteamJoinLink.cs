@@ -64,14 +64,8 @@ namespace SailwindCoop.Net
             ulong friendId, string address, int port, out JoinLinkTarget target)
         {
             target = default;
-            if (!hosting || !compatible) return false;
-            if (dedicated)
-            {
-                return port > 0 && port <= 65535 && TryFormatServer(address, port, out _, out target);
-            }
-            if (friendId == 0UL) return false;
-            target = new JoinLinkTarget { Kind = JoinLinkTargetKind.SteamPeer, HostSteamId = friendId };
-            return true;
+            return hosting && compatible && dedicated && port > 0 && port <= 65535 &&
+                   TryFormatServer(address, port, out _, out target);
         }
 
         public static string Format(ulong hostSteamId)

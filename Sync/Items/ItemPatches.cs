@@ -465,7 +465,7 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (__instance == null) return;
+                if (__instance == null || NativeConsumptionPatches.OwnsNativeMushroom(__instance)) return;
                 if (PlayerNeeds.instance != null && PlayerNeeds.instance.eatCooldown > 0f) return; // won't eat this call
                 ItemSync.Instance?.NotifyConsume(__instance);
             }

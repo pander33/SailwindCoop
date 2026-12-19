@@ -11,8 +11,11 @@ internal static partial class Program
 {
     private static void RunNativeConsumptionTests(string tempRoot)
     {
-        Test("Fresh standalone worlds automatically require native consumption; existing layouts are unchanged", () => TestStandardStandaloneConsumption(tempRoot));
+        Test("Standalone gameplay accepts only the current complete profile; old worlds remain untouched", () => TestStandardStandaloneConsumption(tempRoot));
+        Test("Soup survives an uncertain flush as one recipe and one private effect", () => TestSoupWal(tempRoot));
+        Test("Soup uses verified per-frame vanilla effects, bounded recipe wire and no side effects on refusal", TestSoupRules);
         Test("Native consumption negotiation, exact vanilla recipes and stamped departure", TestNativeConsumptionWire);
+        Test("Vanilla strange mushroom and elixirs: pinned recipes, seven outcomes, receipt and replay", () => TestNativeSpecialMeals(tempRoot));
         Test("Real loopback: either order of consume and departure preserves one atomic pair", () => TestNativeConsumptionUdp(tempRoot));
         Test("Native food uses salting from the ordered operation result before consuming", () => TestNativeSaltBeforeEat(tempRoot));
         Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));

@@ -138,7 +138,7 @@ internal static partial class Program
         Test("Dedicated pause, origin settle and admin token", TestDedicatedPauseParity);
         Test("Dedicated client session and vessel handover guardrails", VerifyDedicatedClientParity);
         Test("Vanilla save round trip preserves private mod data, freight attribution and authoritative rates", () => VerifyVanillaWorldExportRoundTrip(dir));
-        Test("Portable owner copy reconstructs the supported vanilla build", () =>
+        Test("Portable owner copy DTO roundtrip on 1.0.4 with unverified live authoring refused", () =>
             WithVanillaSaveTypes((plugin, save) => VerifyPortableOwnerCopy(plugin, save, dir)));
         Test("F8 admin reply history and native Dedicated menus", TestDedicatedAdminMenuParity);
         Test("Dedicated world epoch guards in-place reconnect and Steam lobby version", () => VerifyDedicatedWorldEpoch(dir));
@@ -608,23 +608,23 @@ internal static partial class Program
             Test("universal join input handles IP, DNS, Steam IDs, srv/steam prefixes, and invite links", () => {
                 JoinTarget t;
                 Assert(JoinPreferences.TryParseUniversal("", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777 && !t.IsDedicated, "blank universal");
+                    t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777 && t.IsDedicated, "blank defaults to local Dedicated");
                 Assert(JoinPreferences.TryParseUniversal("this PC", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777, "this PC universal");
+                    t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777 && t.IsDedicated, "this PC Dedicated");
                 Assert(JoinPreferences.TryParseUniversal("play.sailwind.example", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7777, "DNS default port");
+                    t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7777 && t.IsDedicated, "DNS default port");
                 Assert(JoinPreferences.TryParseUniversal("203.0.113.10:17777", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777, "IP:port universal");
+                    t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777 && t.IsDedicated, "IP:port dedicated");
                 Assert(JoinPreferences.TryParseUniversal("76561198000000000", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && !t.IsDedicated, "plain SteamID");
+                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && t.IsDedicated && t.Port == 7777, "plain server relay SteamID");
                 Assert(JoinPreferences.TryParseUniversal("steam:76561198000000000:7780", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && t.Port == 7780 && t.IsDedicated, "steam:id:port");
                 Assert(JoinPreferences.TryParseUniversal("srv:play.sailwind.example:7790", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7790 && t.IsDedicated, "srv:host:port");
                 Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:203.0.113.5:7777", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "203.0.113.5" && t.Port == 7777 && t.IsDedicated, "invite link dedicated");
-                Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join 76561198000000000", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && !t.IsDedicated, "invite link steam");
+                Assert(!JoinPreferences.TryParseUniversal("+sailwind_coop_join 76561198000000000", "7777", "Skipper", out _),
+                    "retired peer invite cannot be used as a server endpoint");
                 Assert(JoinPreferences.TryParseUniversal("  \"203.0.113.10:17777\"\r\n  ", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777, "quoted CRLF universal");
                 Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:[steam:76561198012345678]:7777", "7777", "Skipper", out t) &&
@@ -641,9 +641,8 @@ internal static partial class Program
                 Assert(JoinPreferences.TryParseUniversal("\"+sailwind_coop_join\" \"srv:203.0.113.5:7777\"", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.IsDedicated && t.Address == "203.0.113.5" && t.Port == 7777,
                     "separately quoted invite tokens srv failed");
-                Assert(JoinPreferences.TryParseUniversal("\"+sailwind_coop_join\" \"76561198012345678\"", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && !t.IsDedicated && t.Address == "76561198012345678",
-                    "separately quoted invite tokens steam failed");
+                Assert(!JoinPreferences.TryParseUniversal("\"+sailwind_coop_join\" \"76561198012345678\"", "7777", "Skipper", out _),
+                    "quoted peer invite must also be refused");
             });
             Test("a repeated join request is told from a join to another host", () => {
                 var lan = new JoinTarget(JoinTransport.Lan, "Host.Example", 7777, "A");

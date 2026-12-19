@@ -506,7 +506,6 @@ namespace SailwindCoop.Sync
                 MarketSync.Instance?.RefreshClassicFeeLevels();
                 if (trade.ClassicOffice != 0) OfficeStateSync.Instance?.SendBaseline(peer);
             }
-            WalletSync.Instance?.SendCargoTradeBalance(peer, trade.SharedWallet);
         }
 
         private bool TryDeferCargoTradeSpawn(SpawnObjectMsg msg)

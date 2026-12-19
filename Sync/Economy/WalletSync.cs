@@ -427,28 +427,11 @@ namespace SailwindCoop.Sync
         /// <summary>A player left: their offer and the offer made to them are gone.</summary>
         public void ClearRemoteActor(uint netId)
         {
-            _told.Remove(netId);
-            _ackByClient.Remove(netId);
             _incoming.Remove(netId);
             if (_offerActive && _offerTo == netId) _offerActive = false;
         }
 
-        // Shared wallet (host option Economy/SharedWallet)
-        //
-        // The host's PlayerGold.currency is the crew's wallet. A client sets its own money aside,
-        // shows the host's balance in its place and lets the game spend and earn against it as
-        // usual. Whatever the game changed is sent to the host as a difference; the host adds it
-        // and sends the new balance back. Nothing in the shops, the shipyard or the port has to
-        // know about it.
-
-        // Host
-        private bool _hostShared;
-        private int[] _hostSent;                                             // the balance the clients know
-        private readonly HashSet<uint> _told = new HashSet<uint>();           // clients that have the current balance
-        private readonly Dictionary<uint, uint> _ackByClient = new Dictionary<uint, uint>();
-        private const float HostScanSecs = 0.5f;
-        private float _hostScanAt;
-
+        // Dedicated receives the shared-wallet policy from the server with each wallet state.
         // Client
         private const uint DedicatedSharedSeqFlag = 0x80000000u;
         private struct DedicatedPendingDelta
@@ -469,9 +452,7 @@ namespace SailwindCoop.Sync
         private Runtime.CoopLog.Repeat _tickFailures;
 
         /// <summary>The crew uses a shared wallet right now.</summary>
-        public bool Shared => SessionGateway.IsP2PHost(_net)
-            ? _hostShared
-            : (SessionGateway.IsDedicatedPlaying ? _dedicatedShared : _personal != null);
+        public bool Shared => SessionGateway.IsDedicatedPlaying ? _dedicatedShared : _personal != null;
 
         internal bool CanHandTransferTo(uint toNetId)
             => !Shared || (SessionGateway.IsDedicatedPlaying && !IsDedicatedTeammate(toNetId));
@@ -507,70 +488,9 @@ namespace SailwindCoop.Sync
             {
                 if (!SessionGateway.IsConnected(_net)) return;
                 if (SessionGateway.IsDedicatedPlaying) TickDedicated();
-                else if (_net.Role == Role.Host) TickHost();
                 else if (_net.Role == Role.Client) TickClient();
             }
             catch (Exception e) { Plugin.Logger.ReportError("[Wallet] Tick failed", e, ref _tickFailures); }
-        }
-
-        private void TickHost()
-        {
-            bool want = Plugin.Cfg.SharedWallet.Value;
-            if (want != _hostShared)
-            {
-                _hostShared = want;
-                _hostScanAt = 0f;
-                _told.Clear();
-                _hostSent = null;
-                if (!want)
-                    foreach (uint id in _net.ReadyClientIds())
-                        _net.SendToPlayer(id, new WalletStateMsg { Shared = false }, DeliveryMethod.ReliableOrdered);
-                Remember(want ? "shared wallet on: the crew uses the host's money" : "shared wallet off: personal wallets");
-            }
-            if (!_hostShared || !Ready) return;
-
-            bool changed = !Same(_hostSent, PlayerGold.currency);
-            // The balance is compared every frame; who still has to be told is looked up only when it
-            // changed, and otherwise a couple of times a second (a client that has just loaded in, or
-            // an acknowledgement owed for a change that left the balance the same).
-            float now = Time.unscaledTime;
-            if (!changed && now < _hostScanAt) return;
-            _hostScanAt = now + HostScanSecs;
-            uint[] ready = _net.ReadyClientIds();
-            _told.RemoveWhere(id => Array.IndexOf(ready, id) < 0);
-            if (changed) _hostSent = (int[])PlayerGold.currency.Clone();
-            foreach (uint id in ready)
-            {
-                if (!changed && _told.Contains(id)) continue;
-                uint ack;
-                _ackByClient.TryGetValue(id, out ack);
-                _net.SendToPlayer(id, new WalletStateMsg { Shared = true, AckSeq = ack, Currency = _hostSent },
-                                  DeliveryMethod.ReliableOrdered);
-                _told.Add(id);
-            }
-        }
-
-        public void OnWalletDelta(WalletDeltaMsg msg, NetPeer fromPeer)
-        {
-            try
-            {
-                if (_net.Role != Role.Host) return;
-                uint from = _net.PlayerNetIdForPeer(fromPeer);
-                if (from == 0) return;
-                _ackByClient[from] = msg.Seq;
-                _told.Remove(from);   // the answer carries the acknowledgement even when the balance ends up the same
-                if (!_hostShared || !Ready) return;   // switched off meanwhile: the client is being told
-                int count = Math.Min(msg.Delta.Length, PlayerGold.currency.Length);
-                var text = new System.Text.StringBuilder();
-                for (int i = 0; i < count; i++)
-                {
-                    if (msg.Delta[i] == 0) continue;
-                    PlayerGold.currency[i] += msg.Delta[i];
-                    text.Append(' ').Append(PlayerGold.GetCurrencySymbol(i)).Append(msg.Delta[i] > 0 ? "+" : "").Append(msg.Delta[i]);
-                }
-                Remember("shared wallet:" + text + " by " + SessionGateway.GetPlayerName(_net, from) + " (" + from + ")");
-            }
-            catch (Exception e) { Plugin.Logger.LogWarning("[Wallet] OnWalletDelta: " + e); }
         }
 
         public void OnWalletState(WalletStateMsg msg)
@@ -780,15 +700,6 @@ namespace SailwindCoop.Sync
                 PlayerGold.currency[i] += delta[i];
         }
 
-        internal void SendCargoTradeBalance(NetPeer peer, int[] delta)
-        {
-            if (delta.Length == 0 || !_hostShared || !Ready) return;
-            uint id = _net.PlayerNetIdForPeer(peer);
-            _ackByClient.TryGetValue(id, out uint ack);
-            peer.Send(new WalletStateMsg { Shared = true, AckSeq = ack, Currency = PlayerGold.currency },
-                DeliveryMethod.ReliableOrdered);
-        }
-
         /// <summary>Send the host what the game changed in the wallet since the last look.</summary>
         private void FlushLocal()
         {
@@ -869,10 +780,6 @@ namespace SailwindCoop.Sync
             _dedicatedShared = false;
             _dedicatedPending.Clear();
             _seq = 0;
-            _hostShared = false;
-            _hostSent = null;
-            _told.Clear();
-            _ackByClient.Clear();
             WalletText = "—";
             _incoming.Clear();
             _offerActive = _offerDirty = _offerTaken = false;

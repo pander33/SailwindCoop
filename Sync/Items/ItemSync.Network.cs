@@ -976,6 +976,14 @@ namespace SailwindCoop.Sync
                 if (amount > e.Item.amount && ConsumableBoxCapacity(e.PrefabIndex) > 0 &&
                     IsConsumableItem(e.Item, e.PrefabIndex)) amount = e.Item.amount;
                 ApplyScalarState(e.Item, amount, health, msg.Sold, msg.Nailed, msg.LightOn);
+                if (maskedConsumption && e.Item is ShipItemSoup pot && msg.Details != null)
+                {
+                    // Pose/drop at the confirmed revision may move the pot, never rewind the seven recipe fields.
+                    msg.Details.RecipeKind = 1; msg.Details.Water = pot.currentWater; msg.Details.Energy = pot.currentEnergy;
+                    msg.Details.UncookedEnergy = pot.currentUncookedEnergy; msg.Details.SoupSalted = pot.currentSalted;
+                    msg.Details.SoupSpoiled = pot.currentSpoiled; msg.Details.Vitamins = pot.currentVitamins;
+                    msg.Details.Protein = pot.currentProtein;
+                }
                 ItemComponents.Apply(e.Item, msg.Details, stoveTargets);
             }
             if (!locallyHeld)

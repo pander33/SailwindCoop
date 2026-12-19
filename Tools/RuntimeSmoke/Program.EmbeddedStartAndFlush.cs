@@ -99,17 +99,10 @@ internal static partial class Program
             const string behaviour = "SailwindCoop.Runtime.CoopBehaviour";
             Assert(!Calls(Find(behaviour, "StartEmbeddedBubbleHostSession")).Any(c => c.Name == "TeardownSession"),
                 "the public rehost command must not tear down the current session before typed preflight");
-            var behaviourType = plugin.MainModule.Types.Single(t => t.FullName == behaviour);
-            var rehost = behaviourType.NestedTypes.Single(t => t.Name.StartsWith("<SaveAndStartEmbeddedBubbleHost>",
-                StringComparison.Ordinal)).Methods.Single(m => m.Name == "MoveNext");
-            string[] saveCalls = Calls(rehost).Select(c => c.Name).ToArray();
-            Assert(Array.IndexOf(saveCalls, "get_EmbeddedFallbackSaveSeq") >= 0 &&
-                Array.IndexOf(saveCalls, "get_EmbeddedFallbackSaveSeq") < Array.IndexOf(saveCalls, "SaveGame") &&
-                Array.IndexOf(saveCalls, "ConfirmEmbeddedFallbackSave") > Array.IndexOf(saveCalls, "SaveGame") &&
-                Array.IndexOf(saveCalls, "ConfirmEmbeddedFallbackSave") < Array.IndexOf(saveCalls, "HostSaveBusy"),
-                "capture the completion sequence before saving and verify fallback before waiting for native I/O");
-            Assert(Calls(Find(behaviour, "StartEmbeddedBubbleHostCore")).Any(c => c.Name == "ConnectLocalOwner") &&
-                !Calls(Find(behaviour, "StartDedicatedClientSessionCore")).Any(c => c.Name == "ConnectLocalOwner"),
+            // Embedded preflight remains a low-level fixture. The public controller and UI cannot invoke it.
+            Assert(!Calls(Find(embeddedType, "StartNewOrFromCurrentSave")).Any(c => c.Name == "StartNewOrFromCurrentSaveCore"),
+                "a retired embedded host must refuse before opening the world");
+            Assert(!Calls(Find(behaviour, "StartDedicatedClientSessionCore")).Any(c => c.Name == "ConnectLocalOwner"),
                 "remote Dedicated join must never use the embedded owner credential");
         }
     }

@@ -11,6 +11,9 @@ namespace SailwindCoop.Sync
     {
         private static readonly FieldInfo RawFoodMultiplier = AccessTools.Field(typeof(ShipItemFood), "rawEnergyMult");
         internal static bool Ready { get; private set; }
+        internal static bool SoupReady { get; private set; }
+        internal static bool SpecialReady { get; private set; }
+        internal static readonly MethodInfo PlayDisco = AccessTools.Method(typeof(ShipItemRandomElixir), "PlayTribalDisco", Type.EmptyTypes);
 
         internal static void Apply(Harmony harmony)
         {
@@ -22,14 +25,41 @@ namespace SailwindCoop.Sync
             Hook(typeof(ShipItemBottle), nameof(ShipItemBottle.Drink), nameof(BeforeDrink));
             Hook(typeof(GoPointer), nameof(GoPointer.DropItem), nameof(BeforeDrop));
             Ready = RawFoodMultiplier != null && hooks.Installed == 3;
+            Hook(typeof(ShipItemElixir), nameof(ShipItemElixir.OnAltActivate), nameof(BeforeElixir));
+            Hook(typeof(ShipItemRandomElixir), nameof(ShipItemRandomElixir.OnAltActivate), nameof(BeforeElixir));
+            SpecialReady = Ready && hooks.Installed == 5 && PlayDisco != null;
             PatchHealth.Report("Native consumption", hooks);
+            var soupHooks = new PatchHookCatalog();
+            soupHooks.Install(typeof(ShipItemSoup), "DrinkOrSpill", new[] { typeof(bool) },
+                method => harmony.Patch(method, prefix: new HarmonyMethod(AccessTools.Method(typeof(NativeConsumptionPatches), nameof(BeforeSoup)))
+                    { priority = Priority.First + 1 }));
+            SoupReady = soupHooks.Installed == 1;
+            PatchHealth.Report("Native soup consumption", soupHooks);
         }
 
         internal static bool BlocksPendingItem(ShipItem item) => !InteractionContext.Suppressed &&
             CoopBehaviour.Instance?.Dedicated?.ConsumptionPending(item) == true;
 
+        private static bool BeforeSoup(ShipItemSoup __instance, bool __0)
+        {
+            var session = CoopBehaviour.Instance?.Dedicated;
+            if (session?.SupportsCompleteNativeConsumption != true || BetterStovesCompat.IsInstalled || __instance == null ||
+                __instance.GetType() != typeof(ShipItemSoup) ||
+                !NativeSoupSlice.IsPot(__instance.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1)) return true;
+            if (__0) return !session.ConsumptionPending(__instance); // Never apply drinking effects to spills.
+            if (!InteractionContext.Suppressed && __instance.sold && __instance.currentWater > 0f)
+                session.QueueSoupFrame(__instance);
+            return false;
+        }
+
         private static bool BeforeDrop(GoPointer __instance) => !BlocksPendingItem(__instance?.GetHeldItem() as ShipItem);
         private static bool BeforeEat(ShipItemFood __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Eat);
+        private static bool BeforeElixir(ShipItem __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Elixir);
+        // Harmony's void prefixes without ref/out still run after another prefix skips the original.
+        internal static bool OwnsNativeMushroom(ShipItemFood f) =>
+            CoopBehaviour.Instance?.Dedicated?.SupportsCompleteNativeConsumption == true &&
+            f != null && f.GetType() == typeof(ShipItemFood) && f.GetComponent<SaveablePrefab>()?.prefabIndex == 48;
+
         private static bool BeforeDrink(ShipItemBottle __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Drink);
 
         private static bool BeforeConsume(ShipItem item, NativeEatDrinkKind kind)
@@ -44,6 +74,12 @@ namespace SailwindCoop.Sync
                 int prefab = saveable.prefabIndex;
                 if (kind == NativeEatDrinkKind.Eat)
                 {
+                    if (prefab == 48)
+                    {
+                        if (!session.SupportsCompleteNativeConsumption) return true;
+                        kind = NativeEatDrinkKind.StrangeMushroom;
+                        if (PlayerTobacco.instance == null) return false;
+                    }
                     if (!NativeConsumptionRules.TryFood(prefab, out var recipe)) return true;
                     if (!(item is ShipItemFood food) || item.GetType() != typeof(ShipItemFood) ||
                         food.GetEnergyPerBite() != recipe.Energy || food.GetVitamins() != recipe.Vitamins ||
@@ -51,12 +87,25 @@ namespace SailwindCoop.Sync
                         return false;
                     if (PlayerNeeds.instance == null || PlayerNeeds.instance.eatCooldown > 0) return false;
                 }
+                else if (kind == NativeEatDrinkKind.Elixir)
+                {
+                    if (!session.SupportsCompleteNativeConsumption || !item.sold ||
+                        !NativeConsumptionRules.TryElixir(prefab, out float sleep, out float water, out float food)) return true;
+                    if (prefab == 98)
+                    {
+                        if (item.GetType() != typeof(ShipItemRandomElixir) || !(item is ShipItemRandomElixir e) ||
+                            e.addedSleep != sleep || e.addedWater != water || e.addedFood != food ||
+                            item.transform.childCount == 0 || Refs.observerMirror == null || Rainbow.instance == null) return false;
+                    }
+                    else if (item.GetType() != typeof(ShipItemElixir) || !(item is ShipItemElixir e) ||
+                        e.addedSleep != sleep || e.addedWater != water || e.addedFood != food) return false;
+                }
                 else
                 {
                     if (!NativeConsumptionRules.IsBottle(prefab)) return true;
                     if (item.GetType() != typeof(ShipItemBottle) || !NativeConsumptionRules.IsLiquid(item.amount)) return false;
                 }
-                if (!item.sold || item.health <= 0f || session.ConsumptionPending(item)) return false;
+                if (!item.sold || (kind == NativeEatDrinkKind.Elixir ? item.health != 0f : item.health <= 0f) || session.ConsumptionPending(item)) return false;
                 if (ItemSync.Instance?.TryNativeConsumptionIdentity(item, out uint id, out uint revision) != true ||
                     !session.TryBeginNativeConsumption(item, kind, id, revision))
                     DedicatedClientSession.NotifyConsumption("Waiting for this item to sync. Try again shortly.");
@@ -72,6 +121,14 @@ namespace SailwindCoop.Sync
 
     public sealed partial class ItemSync
     {
+        private static void ApplyProjectedSoup(ShipItemSoup pot, ItemDetails d)
+        {
+            if (d?.RecipeKind != 1) return;
+            pot.currentEnergy = d.Energy; pot.currentWater = d.Water; pot.currentUncookedEnergy = d.UncookedEnergy;
+            pot.currentSpoiled = d.SoupSpoiled; pot.currentSalted = d.SoupSalted;
+            pot.currentVitamins = d.Vitamins; pot.currentProtein = d.Protein;
+        }
+
         internal void NotifyFirstNativeCoconutPickup(ShipItem item)
         {
             var session = CoopBehaviour.Instance?.Dedicated;
@@ -127,6 +184,7 @@ namespace SailwindCoop.Sync
                 pending.Record.Amount = projection.Amount;
                 pending.Record.ItemRevision = projection.Revision;
                 pending.Record.NativeConsumeRevision = projection.Revision;
+                if (projection.SoupExtras != null) projection.SoupExtras.CopyTo(pending.Record.ExtraValues, 0);
             }
             if (_pendingSpawns.TryGetValue(id, out var spawn) && spawn.PrefabIndex == projection.Prefab &&
                 spawn.Revision <= projection.Revision)
@@ -135,6 +193,7 @@ namespace SailwindCoop.Sync
                 spawn.Amount = projection.Amount;
                 spawn.Revision = projection.Revision;
                 spawn.NativeConsumeRevision = projection.Revision;
+                if (projection.SoupExtras != null) NativeSoupSlice.CopyRecipe(spawn.Details, projection.Amount, projection.Health, projection.SoupExtras);
             }
             if (entry == null || entry.Item == null) return; // Real scope/hand snapshots still own identity and placement.
             using (InteractionContext.Begin(InteractionSource.RemoteApply))
@@ -146,6 +205,14 @@ namespace SailwindCoop.Sync
                 entry.NativeConsumeRevision = projection.Revision;
                 entry.AppliedRemoteState = null;
                 ApplyScalarState(entry.Item, projection.Amount, projection.Health, entry.Item.sold, entry.Item.nailed);
+                if (projection.SoupExtras != null && entry.Item is ShipItemSoup pot)
+                {
+                    pot.currentEnergy = projection.Amount; pot.currentWater = projection.Health;
+                    var x = projection.SoupExtras;
+                    pot.currentUncookedEnergy = x[0]; pot.currentSpoiled = x[1]; pot.currentSalted = x[2];
+                    pot.currentVitamins = x[3]; pot.currentProtein = x[4];
+                    pot.UpdateLookText(); if (pot.itemRigidbodyC != null) pot.itemRigidbodyC.UpdateMass();
+                }
                 if (entry.Item is ShipItemBottle bottle)
                 {
                     bottle.UpdateLookText();

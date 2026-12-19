@@ -84,8 +84,10 @@ namespace SailwindCoop.Runtime
             bool forceExportFromSave = false,
             bool allowVanillaSaveImport = true,
             bool resetExistingWorld = false)
-            => StartNewOrFromCurrentSaveCore(port, enableSteam, worldName, overrideConfig, worldDirectory,
-                steamFriendsOnly, forceExportFromSave, allowVanillaSaveImport, resetExistingWorld);
+        {
+            LastError = "In-game hosting is not supported. Run a standalone Dedicated server.";
+            return false;
+        }
 
         internal bool StartNewOrFromCurrentSaveCore(
             int port,

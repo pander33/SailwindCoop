@@ -139,7 +139,7 @@ namespace SailwindCoop.Runtime
                 : 7777;
 
             if (raw.Length == 0 || string.Equals(raw, "this PC", StringComparison.OrdinalIgnoreCase))
-                return TryParseLan("127.0.0.1", fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out target);
+                raw = "127.0.0.1";
 
             // 1. Pasted Steam connect string (+sailwind_coop_join <id> or +sailwind_coop_join srv:<host>:<port>)
             if (raw.IndexOf(SteamJoinLink.Token, StringComparison.OrdinalIgnoreCase) >= 0 &&
@@ -160,11 +160,8 @@ namespace SailwindCoop.Runtime
                     target = new JoinTarget(JoinTransport.Lan, normHost, linkTarget.Port, cleanPlayer, "", isDedicated: true);
                     return true;
                 }
-                if (linkTarget.Kind == JoinLinkTargetKind.SteamPeer)
-                {
-                    target = new JoinTarget(JoinTransport.Steam, linkTarget.HostSteamId.ToString(CultureInfo.InvariantCulture), 0, cleanPlayer);
-                    return true;
-                }
+                // Peer-only invites name a player, not the standalone server they are playing on.
+                return false;
             }
 
             // 2. Explicit srv:<host>[:port] (including srv:steam:<id>[:port] / srv:[steam:<id>][:port])
@@ -234,12 +231,18 @@ namespace SailwindCoop.Runtime
                 return true;
             }
 
-            // 4. Plain 17-digit SteamID64
-            if (TryParseSteam(raw, cleanPlayer, out target))
+            // 4. A manually entered Steam ID is a server relay address, never a peer join.
+            if (TryParseSteam(raw, cleanPlayer, out JoinTarget steam))
+            {
+                target = new JoinTarget(JoinTransport.Steam, steam.Address, fallbackPort, cleanPlayer, "", isDedicated: true);
                 return true;
+            }
 
             // 5. Standard IPv4, [IPv6], or DNS domain with optional :port (defaults to fallbackPort = 7777)
-            return TryParseLan(raw, fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out target);
+            if (!TryParseLan(raw, fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out JoinTarget lan))
+                return false;
+            target = new JoinTarget(JoinTransport.Lan, lan.Address, lan.Port, cleanPlayer, "", isDedicated: true);
+            return true;
         }
 
         public static bool TryParseSteam(string idText, string playerName, out JoinTarget target)

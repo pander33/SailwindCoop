@@ -6,7 +6,7 @@ namespace SailwindCoop.WorldServer
 {
     // Steam 27491577: native EatFood/Drink IL and the PrefabsDirectory food
     // coefficients from the unmodified 1.0.4 assets. No rule for components
-    // that run another effect (mushroom #48, soup, elixirs, or mod items).
+    // that run another effect outside the explicitly identified vanilla item types (e.g. mod items).
     internal static class NativeConsumptionRules
     {
         internal readonly struct FoodRecipe
@@ -33,6 +33,7 @@ namespace SailwindCoop.WorldServer
             [44] = new FoodRecipe(11f, 0.88f, 1f, 2f),
             [45] = new FoodRecipe(4.75f, 0.69f, 4f, 0f),
             [46] = new FoodRecipe(14f, 0.66f, 10f, 0f),
+            [48] = new FoodRecipe(6f, .88f, 2f, 3f),
             [49] = new FoodRecipe(28f, 0.88f, 2f, 1f),
             [50] = new FoodRecipe(9f, 0.96f, 0f, 0f),
             [51] = new FoodRecipe(12f, 0.88f, 6f, 0f),
@@ -93,7 +94,7 @@ namespace SailwindCoop.WorldServer
         internal static bool IsLiquid(float amount) => amount >= 1 && amount <= 13 && amount == (int)amount;
 
         internal static bool TrySettle(NativeConsumptionWire.Request request, Guid actor, ItemRecord source,
-            out ItemRecord item, out ConsumeVitals vitals)
+            out ItemRecord item, out ConsumeVitals vitals, byte elixirRoll = 0)
         {
             item = null; vitals = default;
             if (source == null || actor == Guid.Empty || source.ItemId != request.Item ||
@@ -104,11 +105,15 @@ namespace SailwindCoop.WorldServer
                 source.NativeSocket != NativeSocketKind.None || source.NativeWall.HasValue ||
                 source.ExtraValues == null || source.ExtraValues.Length < 5 ||
                 source.Health != request.Health || source.Amount != request.Amount ||
-                !Finite(source.Health) || source.Health <= 0f || source.Health > 10000f || !request.Basis.IsValid)
+                !Finite(source.Health) || (request.Kind == NativeEatDrinkKind.Elixir ? source.Health != 0f : source.Health <= 0f) ||
+                source.Health > 10000f || !request.Basis.IsValid ||
+                (request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98
+                    ? elixirRoll < 1 || elixirRoll > 7 : elixirRoll != 0))
                 return false;
 
             var before = request.Basis;
-            if (request.Kind == NativeEatDrinkKind.Eat && TryFood(source.PrefabIndex, out var food))
+            if ((request.Kind == NativeEatDrinkKind.StrangeMushroom && source.PrefabIndex == 48 ||
+                 request.Kind == NativeEatDrinkKind.Eat && source.PrefabIndex != 48) && TryFood(source.PrefabIndex, out var food))
             {
                 if (!Finite(source.Amount) || source.Amount < 0f || source.Amount > 2f ||
                     !Finite(source.ExtraValues[2]) || !Finite(source.ExtraValues[3])) return false;
@@ -144,6 +149,12 @@ namespace SailwindCoop.WorldServer
                 item.TombstoneReason = "NativeConsumptionV1";
                 item.LifecycleRevision++;
             }
+            else if (request.Kind == NativeEatDrinkKind.Soup && NativeSoupSlice.IsPot(source.PrefabIndex))
+            {
+                item = source.Clone();
+                if (!NativeSoupSlice.Drain(ref item.Health, ref item.Amount, item.ExtraValues,
+                    before, request.SoupFrames, out vitals)) { item = null; return false; }
+            }
             else if (request.Kind == NativeEatDrinkKind.Drink && IsBottle(source.PrefabIndex) && IsLiquid(source.Amount))
             {
                 int liquid = (int)source.Amount;
@@ -156,11 +167,47 @@ namespace SailwindCoop.WorldServer
                 item.Health = Math.Max(0, source.Health - 1);
                 if (item.Health == 0) item.Amount = 0;
             }
+            else if (request.Kind == NativeEatDrinkKind.Elixir && source.Amount == 0f &&
+                TryElixir(source.PrefabIndex, out var sleep, out var water, out var energy))
+            {
+                float f = before.Food, w = before.Water, s = before.Sleep, a = before.Alcohol;
+                // Vanilla selects [0,7); persist a one-based roll (zero means no roll).
+                switch (elixirRoll)
+                {
+                    case 1: s += 100; break;
+                    case 2: s -= 100; break;
+                    case 3: f += 66; w += 66; break;
+                    case 4: f = 0; break;
+                    case 5: a = 50; break;
+                    // 6/7 are presentation effects; the stat bonus below still applies.
+                }
+                vitals = new ConsumeVitals(NativeRange(f + energy), NativeRange(w + water), NativeRange(s + sleep),
+                    before.Protein, before.Vitamins, NativeRange(a));
+                item = source.Clone();
+                item.HolderPlayerId = Guid.Empty;
+                item.Placement = ItemPlacementKind.Tombstone;
+                item.TombstoneReason = "NativeConsumptionV1";
+                item.LifecycleRevision++;
+            }
             else return false;
 
             item.ItemRevision++;
             item.NativeConsumeRevision = item.ItemRevision;
             return vitals.IsValid;
+        }
+
+        internal static float StrangeDose(float cooking) => 69f * Math.Max(0f, Math.Min((cooking - .75f) / .25f, 1f));
+
+        // Read from the 27491577 PrefabsDirectory, not from captions or client-owned fields.
+        internal static bool TryElixir(int prefab, out float sleep, out float water, out float food)
+        {
+            switch (prefab)
+            {
+                case 96: sleep = 50; water = 15; food = 15; return true;
+                case 97: sleep = -50; water = 15; food = 33; return true;
+                case 98: sleep = 0; water = 5; food = 0; return true;
+                default: sleep = water = food = 0; return false;
+            }
         }
 
         internal static float NativeRange(float v, float min = 0) => Math.Max(min, Math.Min(v, 100f));

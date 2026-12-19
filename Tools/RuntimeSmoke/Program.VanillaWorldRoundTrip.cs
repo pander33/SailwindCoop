@@ -247,6 +247,9 @@ internal static partial class Program
                 return outArgs[1];
             }
             object firstState = ReadPack(first), secondState = ReadPack(second);
+            foreach (object verifiedPack in new[] { firstState, secondState })
+                Assert(Convert.ToUInt16(db.GetProperty("RequiredDurableFeatures").GetValue(verifiedPack)) == 1008,
+                    "Fresh trusted F8 export must be playable in the same profile as a new Dedicated world");
             Assert((string)db.GetField("WorldId").GetValue(firstState) != (string)db.GetField("WorldId").GetValue(secondState) &&
                    (ulong)db.GetField("WorldEpoch").GetValue(firstState) == 1UL &&
                    (ulong)db.GetField("WorldEpoch").GetValue(secondState) == 1UL,

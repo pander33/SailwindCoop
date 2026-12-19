@@ -348,6 +348,15 @@ namespace SailwindCoop.WorldServer
         }
 
         // Live messages carry ItemDetails. Persist the layout used by SaveablePrefab.PrepareSaveData.
+        private static bool KeepSoupRecipeOnPose(ItemRecord r, int prefab, ItemDetails d, ref float amount, ref float health)
+        {
+            if (r.PrefabIndex != prefab || !NativeSoupSlice.IsPot(prefab) || d == null ||
+                !NativeSoupSlice.ValidRecipe(r.Health, r.Amount, r.ExtraValues)) return false;
+            amount = r.Amount; health = r.Health;
+            NativeSoupSlice.CopyRecipe(d, amount, health, r.ExtraValues);
+            return true;
+        }
+
         private static void SaveItemDetails(ItemRecord item, ItemDetails details)
         {
             if (details == null) return;
@@ -447,6 +456,7 @@ namespace SailwindCoop.WorldServer
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
             if (existing?.NativeConsumeRevision > 0 && sp.Revision <= existing.NativeConsumeRevision &&
+                !KeepSoupRecipeOnPose(existing, sp.PrefabIndex, sp.Details, ref sp.Amount, ref sp.Health) &&
                 (sp.Amount != existing.Amount || sp.Health != existing.Health || sp.Details?.RecipeKind > 0)) return false;
             if (existing?.NativeSocketReleaseRevision > 0 && sp.Revision <= existing.NativeSocketReleaseRevision &&
                 (sp.CrateId != 0 || sp.CargoPort >= 0 || sp.InventorySlot >= 0 || sp.Attached ||
@@ -814,6 +824,7 @@ namespace SailwindCoop.WorldServer
             if (!IsItemInBubbleScope(rec, stateBubble))
                 return false;
             if (rec.NativeConsumeRevision != 0 && st.Revision <= rec.NativeConsumeRevision &&
+                !KeepSoupRecipeOnPose(rec, st.PrefabIndex, st.Details, ref st.Amount, ref st.Health) &&
                 (st.Amount != rec.Amount || st.Health != rec.Health || st.Details?.RecipeKind > 0)) return false;
             if (rec.NativeSocketReleaseRevision != 0 && st.Revision <= rec.NativeSocketReleaseRevision &&
                 (st.CrateId != 0 || st.CargoPort >= 0 || st.InventorySlot >= 0 || st.Attached ||

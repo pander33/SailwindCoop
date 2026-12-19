@@ -29,6 +29,12 @@ internal static partial class Program
             () => TestStarterSetReconnect(tempRoot, ordinaryDeckSpawn: true));
         Test("Scoped join crosses only an authenticated deferred solo profile with identical projected state",
             () => TestScopedConcurrentProfileCreation(tempRoot));
+        Test("Dedicated UDP overlaps two first spawns without replacing the active scoped cut",
+            () => TestScopedOverlappingFirstSpawn(tempRoot));
+        Test("Dedicated UDP waiting first spawn expires without mutating the active scoped cut",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, timeout: true));
+        Test("Isolated scoped UDP fixture overlaps two automatic first spawns without replacing the active cut",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, automatic: true));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
@@ -645,7 +651,7 @@ internal static partial class Program
 
     private static void RunScopedUdpRecovery(string root, bool loseFinal, bool standardDefaults = false)
     {
-        var cfg = new ServerConfig { WorldId = standardDefaults ? "udp-scoped-standard" : loseFinal ? "udp-scoped-final" : "udp-scoped-ready",
+        var cfg = new ServerConfig { WorldId = standardDefaults ? Guid.NewGuid().ToString("N") : loseFinal ? "udp-scoped-final" : "udp-scoped-ready",
             Port = 0, RequireScopedAuthorityV1 = !standardDefaults, CrewMode = ServerConfig.CrewModeSingleCrew };
         using var udp = new LiteNetLibWorldTransport(10, 10000);
         Assert(udp.Start("127.0.0.1", 0, 4), "scoped loopback server must bind an ephemeral port");
@@ -656,13 +662,13 @@ internal static partial class Program
         if (standardDefaults)
         {
             features |= HelloExtClientFeatures.NativeConsumptionV1 | HelloExtClientFeatures.AtomicNativeWaterV1 |
-                HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.HandTransfersV1;
+                HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1;
             gameBuild = "1.0.4";
             Assert(!cfg.RequireScopedAuthorityV1 && !cfg.AtomicNativeWater && cfg.DurableHandTransfersV1 == null,
                 "standard UDP fixture negotiates with no feature flags in config");
         }
-        using var a = new TestUdpClient { PendingCoreFeatures = features, PendingGameBuild = gameBuild };
-        using var b = new TestUdpClient { PendingCoreFeatures = features, PendingGameBuild = gameBuild };
+        using var a = new TestUdpClient { PendingCompleteNativeConsumption = standardDefaults, PendingDeckCharts = standardDefaults, PendingCoreFeatures = features, PendingGameBuild = gameBuild };
+        using var b = new TestUdpClient { PendingCompleteNativeConsumption = standardDefaults, PendingDeckCharts = standardDefaults, PendingCoreFeatures = features, PendingGameBuild = gameBuild };
         var clients = new[] { a, b };
         // Isolate this vessel from seeded starter ports. A second unserved
         // hull would independently expire and legitimately elect a new leader.

@@ -36,7 +36,7 @@ namespace SailwindCoop.Runtime
             _friendsRefreshAt = Time.realtimeSinceStartup + 2f;
             _steamMyId = SteamLink.MyId;
             _steamSelf = SteamLink.MyName;
-            _friends = SteamLink.FriendsInGame();
+            _friends = System.Array.FindAll(SteamLink.FriendsInGame(), friend => friend.Hosting && friend.IsDedicated);
         }
 
         /// <summary>A join started outside the menu ("Join Game" in Steam): show it as the menu's own.</summary>
@@ -71,7 +71,6 @@ namespace SailwindCoop.Runtime
         internal bool ViewBubbleAcceptingClients => _viewBubbleAcceptingClients;
         internal bool ViewBubbleSteamRelay => _viewBubbleSteamRelay;
         internal ulong ViewBubbleSteamId => _viewBubbleSteamId;
-        internal bool ViewHasStandaloneBubbleWorld => _viewHasStandaloneBubbleWorld;
         internal bool ViewBubbleHasSourceSave => _viewBubbleHasSourceSave;
         internal int ViewClientSlot => _viewClientSlot;
         internal int ViewBubbleHostPort => _viewBubbleHostPort;
@@ -136,7 +135,7 @@ namespace SailwindCoop.Runtime
         internal void JoinSaved() => JoinSavedTarget();
         internal void JoinBookmark(SavedHostEntry entry)
         {
-            if (entry == null) return;
+            if (entry == null || !entry.IsDedicated) return;
             ApplyPlayerName(_playerName);
             JoinTarget target = entry.ToTarget(_net.PlayerName);
             if (target.Transport == JoinTransport.Steam)
@@ -166,19 +165,8 @@ namespace SailwindCoop.Runtime
             _status = "Joining " + target.Label;
         }
 
-        internal void HostWorld() => StartHost();
-        internal void StartStandaloneBubbleWorld(bool resetExistingWorld)
-        {
-            if (!TryApplyConnectionFields(out int port)) return;
-            bool useSteam = _steamMode && _steamReady;
-            _coop.StartStandaloneBubbleWorldSession(port, enableSteam: useSteam, resetExistingWorld: resetExistingWorld);
-            _status = _coop.IsBubbleHosting
-                ? "Standalone multi-ship world hosted"
-                : (string.IsNullOrEmpty(_coop.JoinFailure) ? "Starting standalone multi-ship world..." : "");
-        }
         internal void UseSteam(bool steam) => SetSteamMode(steam);
         internal void FriendsOnly(bool friendsOnly) => SetSteamFriendsOnly(friendsOnly);
-        internal void SharedWallet(bool shared) => SetSharedWallet(shared);
 
         internal static bool CanJoinSteamFriend(SteamFriendInfo friend) => TryResolveSteamFriend(friend, out _);
 
@@ -194,15 +182,9 @@ namespace SailwindCoop.Runtime
                                              : "This friend is using an incompatible version or has no usable server address.";
                 return;
             }
-            if (target.Kind == JoinLinkTargetKind.DedicatedServer)
-            {
-                ApplyPlayerName(_playerName);
-                _coop.StartDedicatedClientSession(target.Host, target.Port);
-                _status = "Joining dedicated server " + target.Host + ":" + target.Port;
-                return;
-            }
-            _steamJoinId = target.HostSteamId.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            JoinSteamFromField();
+            ApplyPlayerName(_playerName);
+            _coop.StartDedicatedClientSession(target.Host, target.Port);
+            _status = "Joining dedicated server " + target.Host + ":" + target.Port;
         }
 
         internal void ToggleAccepting()
@@ -415,19 +397,9 @@ namespace SailwindCoop.Runtime
                 _universalJoinInput = cleanRaw.Length > 0 ? cleanRaw : target.Address;
                 if (LocalInstanceSlot.CurrentSlot <= 0)
                     Plugin.Cfg.SteamJoinId.Value = target.Address;
-                if (target.IsDedicated)
-                {
-                    int dedPort = target.Port > 0 ? target.Port : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
-                    string steamHost = "steam:" + target.Address;
-                    _coop.StartDedicatedClientSession(steamHost, dedPort);
-                    _status = "Joining dedicated server " + steamHost + ":" + dedPort;
-                }
-                else
-                {
-                    ulong hostId = ulong.Parse(target.Address);
-                    _coop.StartSteamClientSession(hostId);
-                    _status = "Joining over Steam: " + _coop.JoinDestination;
-                }
+                int dedPort = target.Port > 0 ? target.Port : (int.TryParse(_port, out int fp) && fp > 0 ? fp : Plugin.Cfg.Port.Value);
+                _coop.StartDedicatedClientSession("steam:" + target.Address, dedPort);
+                _status = "Joining dedicated server over Steam";
                 return;
             }
 
@@ -440,17 +412,8 @@ namespace SailwindCoop.Runtime
                 if (ownPort) Plugin.Cfg.Port.Value = target.Port;
             }
 
-            if (target.IsDedicated || IsDiscoveredDedicated(target.Address, target.Port))
-            {
-                _coop.StartDedicatedClientSession(target.Address, target.Port);
-                _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
-                return;
-            }
-
-            // Even if not pre-discovered in LAN search (e.g. first join to a remote Internet VPS),
-            // CoopNet auto-redirects instantaneously if the remote host responds with DedicatedRedirectMarker.
-            _coop.StartClientSession(target.Address, target.Port);
-            _status = "Joining " + target.Label;
+            _coop.StartDedicatedClientSession(target.Address, target.Port);
+            _status = "Joining dedicated server " + JoinPreferences.FormatEndpoint(target.Address, target.Port);
         }
 
         private void JoinDedicated()
@@ -479,7 +442,7 @@ namespace SailwindCoop.Runtime
 
         private void JoinSavedTarget()
         {
-            bool dedicated = Plugin.Cfg.LastJoinWasDedicated.Value;
+            if (!Plugin.Cfg.LastJoinWasDedicated.Value) return;
             if (Plugin.Cfg.LastJoinWasSteam.Value)
             {
                 if (!JoinPreferences.TryParseSteam(Plugin.Cfg.LastJoinSteamId.Value, _playerName, out JoinTarget target))
@@ -491,18 +454,9 @@ namespace SailwindCoop.Runtime
                 _universalJoinInput = target.Address;
                 _steamModeWanted = true;
                 ApplyPlayerName(target.PlayerName);
-                if (dedicated)
-                {
-                    int dedPort = Plugin.Cfg.LastJoinPort.Value > 0 ? Plugin.Cfg.LastJoinPort.Value : Plugin.Cfg.Port.Value;
-                    string steamHost = "steam:" + target.Address;
-                    _coop.StartDedicatedClientSession(steamHost, dedPort);
-                    _status = "Joining dedicated server " + steamHost + ":" + dedPort;
-                }
-                else
-                {
-                    _coop.StartSteamClientSession(ulong.Parse(target.Address));
-                    _status = "Joining over Steam: " + _coop.JoinDestination;
-                }
+                int dedPort = Plugin.Cfg.LastJoinPort.Value > 0 ? Plugin.Cfg.LastJoinPort.Value : Plugin.Cfg.Port.Value;
+                _coop.StartDedicatedClientSession("steam:" + target.Address, dedPort);
+                _status = "Joining dedicated server over Steam";
                 return;
             }
             string address = Plugin.Cfg.LastJoinAddress.Value;
@@ -514,16 +468,8 @@ namespace SailwindCoop.Runtime
                 return;
             }
             ApplyPlayerName(lanTarget.PlayerName);
-            if (dedicated)
-            {
-                _coop.StartDedicatedClientSession(lanTarget.Address, lanTarget.Port);
-                _status = "Joining dedicated server " + lanTarget.Label;
-            }
-            else
-            {
-                _coop.StartClientSession(lanTarget.Address, lanTarget.Port);
-                _status = "Joining " + lanTarget.Label;
-            }
+            _coop.StartDedicatedClientSession(lanTarget.Address, lanTarget.Port);
+            _status = "Joining dedicated server " + lanTarget.Label;
         }
 
         internal void SyncPlayerName(string name)

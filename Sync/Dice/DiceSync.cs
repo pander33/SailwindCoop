@@ -35,7 +35,6 @@ namespace SailwindCoop.Sync
 		private bool _dedicatedBaselineAsked;
 		private bool journalDirty, journalFailed;
 		private float nextJournalRetry;
-		public bool AllowStakes;
 		private const string NoHistory = "No completed matches.";
 		// Development builds of protocol 92 kept table places in the save under this key.
 		private const string LegacyTablesKey = "SailwindCoop.DiceTables";
@@ -327,8 +326,7 @@ namespace SailwindCoop.Sync
 					case DiceAction.Rematch: changed = game.Rematch(); break;
 					case DiceAction.Presence: if (!request.Flag) changed = game.Pause(); break;
 					case DiceAction.SetStake:
-						if (!AllowStakes) result.Detail = "The host has not allowed dice stakes.";
-						else if (WalletSync.Instance != null && WalletSync.Instance.Shared) result.Detail = "Dice stakes need personal wallets.";
+						if (WalletSync.Instance != null && WalletSync.Instance.Shared) result.Detail = "Dice stakes need personal wallets.";
 						else changed = game.SetStake(request.Stake, request.Mask);
 						break;
 				}
@@ -366,7 +364,7 @@ namespace SailwindCoop.Sync
 			state.LiarActual = (byte) game.Liar.Actual; state.LiarRound = game.Liar.Round; state.LiarRevealed = game.Liar.Revealed;
 			state.DiceLeft = new byte[5]; Array.Copy(game.Liar.DiceLeft, state.DiceLeft, game.Liar.DiceLeft.Length);
 			state.LiarHands = game.Liar.VisibleHands(game.Seats.FindIndex(p => p.NetId == net.MyNetId));
-			state.StakesAllowed = AllowStakes && (WalletSync.Instance == null || !WalletSync.Instance.Shared);
+			state.StakesAllowed = WalletSync.Instance == null || !WalletSync.Instance.Shared;
 			state.ClockEpoch = clock.Epoch.ToString("N"); state.ClockRevision = clock.Revision;
 			state.AnchorTick = clock.AnchorServerTick; state.ElapsedMs = clock.ElapsedAtAnchorMs; state.Running = clock.Running;
 			state.Players = game.Seats.Select(p => new DicePlayerData

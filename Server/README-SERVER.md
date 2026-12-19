@@ -8,11 +8,11 @@ Both the **Full** and **Thunderstore** client editions use the same wire protoco
 
 - **.NET 10.0 Runtime** (unless using a `-SelfContained` server archive or Docker)
 - **UDP port `7777`** forwarded/allowed in your firewall (configurable via `Port` or `--port`)
-- Clients running a matching wire protocol (`Protocol.Version`, currently **143**; Classic LAN / Steam P2P remains **142**) and compatible Sailwind version (`0.41.1` or `1.0.x`)
+- Sailwind **1.0.4** and matching SailwindCoop Dedicated server and client builds (protocol **143**). The current world profile is mandatory; the protocol number alone is not sufficient.
 
 ## Teams and ownership
 
-Use `"CrewMode": "solo_teams"` and `"SharedCrewWalletDefault": false` for separate crews. Leaders choose InviteOnly (default), Open or ByRequest in Teams. Joining drops the applicant's solo missions and associated cargo at the time of admission.
+Players start independently and can form crews in **Teams**. Leaders choose InviteOnly (default), Open or ByRequest. Joining drops the applicant's solo missions and associated cargo at admission.
 
 Invitations can be accepted by solo players and expire after three minutes. A solo sailor who sends an invitation remains solo until another player accepts it. The founder keeps their mission journal and the associated cargo becomes shared.
 
@@ -32,7 +32,7 @@ Normal item interactions require the item to be available, not in somebody else'
 
 ### Shared chart marks
 
-New standalone Dedicated worlds with the normal generated world ID save shared paper-chart marks automatically. There is no chart setting to enable. All players need Sailwind 1.0.4 and a Co-op build that supports this feature. Existing worlds keep their saved layout. A custom non-UUID world ID cannot identify a durable chart and keeps legacy behavior.
+Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.4. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
 
 Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them; reconnecting or replacing the current simulator restores the confirmed marks. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature; its local marks aren't the server's copy. Restoring marks is tied to the same chart and boat, not a transfer between boats. Cursor previews on eligible charts are transient and aren't saved.
 
@@ -105,7 +105,7 @@ docker run --rm sailwindcoop-server --world /world --smoke-boot
 For a new Compose deployment, build the local image above, then use
 `docker compose -f Server/docker-compose.yml up -d` from the repository root.
 The template uses a new named volume, `/world/server.config.json`, and `/world/world`
-for checkpoints. Do not switch an existing volume between layouts without migrating it.
+for checkpoints. Use a new volume for the current format; do not overwrite an older world volume.
 Adjust the UDP mapping if you change the server port. With Steam Friend Join enabled,
 set `PublicEndpoint` to a reachable hostname or IP and configure UDP forwarding manually.
 No ports are opened automatically on the router.
@@ -121,35 +121,31 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 
 ## Updating an Existing Server
 
-1. Get the server archive for your OS and architecture. For the Linux x64 `.tar.gz`, put `SHA256SUMS` next to it and run `sha256sum -c SHA256SUMS` from that directory.
-2. Stop the service cleanly and back up the active `server.config.json`, world directory, and any custom server plugins. Check the service arguments for custom `--config` or `--world` paths.
-3. Extract the update over the server installation, keeping the existing service arguments. The archive leaves `server.config.json` and world data in place. If you manage your own WorldMap plugin, check the bundled `server_plugins/SailwindWorldMap.ServerPlugin.dll` before replacing it.
-4. Restart the service and confirm `protocol=143` in the startup log. Update every client to the matching build: protocol 142 Dedicated clients cannot connect, and older protocol 143 builds may connect without supporting the newest optional features. Classic LAN / Steam uses its separate protocol 142. Schema v7 loads WST1–WST6 checkpoints and reads existing PRO5 player profiles. A checkpoint with private freight history or mission acceptance revisions uses PRO6; worlds without these records still write PRO5. Old per-player mission files are imported with their original values. Do not start an older server against an upgraded directory: restore the matching pre-upgrade world and binary together.
+1. Stop the service and back up the whole world (including `plugin_data/`), active config, plugins,
+   and matching server installation.
+2. Install the new binaries and client together. Use a new empty world directory unless your
+   current checkpoint was created with the complete matching Dedicated profile.
+3. Smoke-boot the package in a disposable directory before changing the service. Start it with the
+   intended config and verify the server log and join address.
 
-On the first writable open of an older world, the server verifies and publishes a rollback copy of the manifests (including their fallback copies), template, checkpoints and operation journal in `<world>.before-v7-<id>`. Ensure the parent directory of the world is writable (for Docker or restricted systemd units, mount or allow writes to that parent during migration). Reserve space for the rollback copy and new checkpoints. If verification fails or the backup cannot be created, fix the listed error first. A directory ending in `.partial` is not a verified rollback copy.
+The playable format is **WST8** with one fixed profile: scoped vessel authority, public deck chart
+saves, water transfers, hand payments, and complete native consumption. These are always active
+for a fresh world and cannot be changed by adding old config flags. The server refuses old or
+experimental layouts before opening their journal; no automatic migration or replacement takes
+place. An old world remains on disk and still needs its previous matching build.
 
-New standalone worlds use WST8 automatically and record vessel authority handovers, native water refills, hand-to-hand payments, and ordinary food and drink as required world features. Public deck charts are included in standard worlds with a UUID. No feature flags are needed. Existing worlds and imports keep their saved layout; enabling these defaults does not migrate them. Do not mix files from different layouts. Automatic checkpoint ZIPs for WST8 include the required layout marker; restore the entire ZIP into a new directory. Older server builds cannot open these worlds.
+A player consuming a supported vanilla soup, elixir or mushroom receives the effect only after a
+server confirmation. A lost reply does not eat/drink twice. Special visuals follow the vanilla
+session lifetime; a restart does not play them again. Experimental warehouse, physical-shelf,
+shipyard, cargo and hot-spring checkout switches do not select separate gameplay modes in this
+Dedicated profile. These mechanics use the supported normal path; no claim is made here that their
+checkout is crash-atomic.
 
-**Eating and drinking are saved together with character needs in new standalone worlds.** No configuration flags are required. Every client must use a supported Sailwind 1.0.4 build and the matching co-op client. This covers ordinary vanilla food and drinks from bottles, mugs, barrels, and buckets. A lost client reply does not eat or drink twice; rejoin to see the last confirmed state. Soup, elixirs, strange mushrooms, and modded effects are not covered. The standalone server uses the saved world layout, not the old experimental configuration keys. Existing worlds, worlds imported from a World Pack, and Classic LAN / Steam are unchanged. Staged native rescue remains unavailable in production.
+For a local Linux package build on Windows, run `Tools/pack-server.ps1` under **PowerShell 7.4+**.
+Choose `-Runtime linux-x64` or `-Runtime linux-arm64` with `-SelfContained -Format TarGz`. Linux still
+needs the system ICU libraries for globalization.
 
-The automatic schema rollback copy is not a complete operator backup: it does not replace a separate copy of the active config, plugins and the world's `plugin_data/` (for example HeraldChat data). Make a complete stopped-world backup before changing binaries, including same-schema upgrades. To roll back, stop the server, keep the upgraded directory separate, and restore the whole pre-upgrade copy with matching binaries and config. Do not mix manifests, checkpoint generations or WAL files. Progress made since the upgrade stays in the upgraded world. In particular, vanilla currency exchange, bound freight acceptance/cancellation, prepared freight settlement, and the optional vanilla warehouse checkout add journal records even on worlds that stay on schema WST7 and protocol 143. Older server binaries do not support these records. Never roll back by replacing only the binary; keep the upgraded world separate and restore the complete stopped pre-upgrade backup.
-
-If you ran an unpublished Economy Overhaul build that saved native market continuation **without a settings fingerprint**, these snapshots may be readable but cannot elect a new simulator. Do not remove sidecars to make it resume. Keep a complete backup and test the original build and settings in a separate copy, or use a fresh disposable world for the updated dynamic profile.
-
-To smoke-test the archive before deployment, extract it to a separate directory and run `./start-server.sh --smoke-boot` there. The command creates a test world and writes a checkpoint. Self-contained Linux builds bundle .NET 10 and use the system ICU libraries for globalization.
-
-For a local Linux package build on Windows, run `Tools/pack-server.ps1` under **PowerShell 7.4+** (`pwsh`). Pass `-Runtime linux-x64` or `-Runtime linux-arm64` with `-SelfContained -Format TarGz`. The archive records executable permissions for the shell launcher and server binary; no extra `chmod` is needed.
-
-## Optional Vanilla Trade Protection
-
-Both settings below default to `false`; an existing mixed-client world keeps its ordinary trade behavior unless the operator opts in. Enable them only on a backed-up world after updating the server and every client. The warehouse book and physical shelves have separate game-build requirements. Unsupported clients are refused with an explanation instead of being allowed to trade on a conflicting path.
-
-- `"VanillaWarehouseCheckout": true` makes compatible one-crate trades from the vanilla warehouse book server-authoritative. The 1.0.3 release targets the verified Steam build 27456040 with the corresponding SailwindCoop hooks. The server quotes against ready shared stock and exchange rates, rechecks the quote and wallet, then records payment, stock, cargo and receipt together. It does not enable Economy Overhaul pricing, credit, or carrier fees. Do not combine it with `AuthoritativeCargoTrade`, `AuthoritativeCargoCarrierFees`, or `OwnerBoundFinancedCargo`. An unsupported or unready warehouse selection is refused instead of falling back to an unprotected checkout.
-- `"VanillaShelfReservations": true` still requires the separate Sailwind 1.0.2 scene survey; a 1.0.3 client cannot join a world that requires this reservation mode. It reserves a surveyed physical shop slot before the native purchase runs, so two clients cannot proceed with that slot at once. The native shop still controls prices and payment. This is not a durable transaction: a server crash between the native purchase and the next checkpoint can still leave payment, item state, or cooldown out of sync. The warehouse setting does not cover physical shelves.
-
-A 1.0.3 warehouse checkout build does not migrate a world pinned to managed carrier tariffs or native Economy Overhaul pricing. Check required modes and pinned profiles on a disposable copy before upgrading an existing world.
-
-## World Creation & Migrating an Existing Save
+## World Creation
 
 `SailwindCoop.Server` creates or loads its world directly from the `server.config.json` sitting next to the executable / `start-server` launcher (similar to Valheim / Minecraft server folders):
 
@@ -158,8 +154,8 @@ A 1.0.3 warehouse checkout build does not migrate a world pinned to managed carr
    - `"StartRegion": "alankh"` (`0`, default): Gold Rock City starter dock + **Dhow** (`sceneIndex = 10`)
    - `"StartRegion": "emerald"` (`1`): Dragon Cliffs starter dock + **Kakham** (`sceneIndex = 80`)
    - `"StartRegion": "aestrin"` (`2`): Fort Aestrin starter dock + **Cog** (`sceneIndex = 40`)
-2. **Load an existing single-player or Classic co-op world using a World Pack:**
-   Load a trusted local copy in Sailwind and choose **F8 > Settings > Export World Pack**. Install that complete private pack in a fresh, stopped world directory. New raw `slot*.save` imports on the server are refused: the headless NRBF inspector does not produce a verified privacy-safe guest template. Removing the raw save from the import location is required when starting a blank world. Already initialized worlds are unchanged.
+2. **Create a new Dedicated world from a trusted solo save using a World Pack:**
+   Load a trusted local copy in Sailwind and choose **F8 > Settings > Export World Pack**. Install that complete private pack in a fresh, stopped world directory. New raw `slot*.save` imports on the server are refused: the headless NRBF inspector does not produce a verified privacy-safe guest template. Removing the raw save from the import location is required when starting a blank world. Use an export created by this release. Existing world directories are never converted in place.
 
 ### Rolling back a server update
 
@@ -327,13 +323,9 @@ On **first launch**, `SailwindCoop.Server` automatically generates a clean, mini
 | `PublicEndpoint` | string | `""` | Public hostname or IP (without port) advertised in Steam Rich Presence (`+sailwind_coop_join srv:<PublicEndpoint>:<Port>`) when `AllowSteamFriendJoin` is `true`. |
 | `MaxClients` | int | `16` | Maximum simultaneous connected clients (`1..250`). |
 | `Passcode` | string | `""` | Optional server passcode checked during `HelloExt` authentication. Empty string disables passcode prompt/check. |
-| `MissionTimerMode` | string | `WorldTime` | Native cargo missions. `WorldTime` uses normal deadlines. `CrewOnlineTime` extends the due date by one day for every in-game midnight with no crew member playing. `NoDeadline` waives late fees and reputation loss from lateness without changing the saved date. Restart the server after changing modes. Update clients for the journal and client-calculated rewards. |
 | `PauseWhenEmpty` | bool | `true` for new configs | Pause game time with no players in `Playing`. Older configs without this key keep `false`. |
 | `BackupIntervalMinutes` | int | `60` for new configs | Standalone server uptime between backups. `0` disables the timer (also the default for older configs without this key). |
 | `BackupKeepCount` | int | `24` | Maximum archives retained per world, minimum 1. Includes manual backups. |
-| `CrewMode` | string | `"solo_teams"` | Crew model: `"solo_teams"` (separate solo/team crews via the in-game **Teams** UI) or `"single_crew"` (all players share one crew). |
-| `SharedCrewWalletDefault` | bool | `false` | Default shared-wallet setting for the dedicated world (`true` implies `single_crew`). |
-| `SpawnPolicy` | string | `"player_choice"` | New player starting region: `"player_choice"` (player picks region/starter) or `"server_region"` (uses `StartRegion`). |
 | `AllowCrewVesselTeleport` | bool | `true` | Allows crew members to teleport to their crew's vessel. |
 | `LockVesselsToCrew` | bool | `false` | Restricts controls and mooring lines of assigned boats to their owning crew (owners can also toggle **Private controls** / **Share controls** in Teams). |
 | `ItemOwnershipPolicy` | string | `"CoopProtected"` | Sale/ownership rule for personal cargo: `"CoopProtected"` (default; others may carry/unload, only owner can sell), `"StrictPersonal"` (compat alias), or `"Open"`. |
@@ -352,14 +344,10 @@ Add any of these to `server.config.json` only if needed; non-default values are 
 | `ImportSave` | string | `""` | Legacy import setting. Leave empty; raw vanilla import into a new world is refused. |
 | `AdminToken` | string | `""` | Optional shared secret token for remote `WorldAdminEnvelope` commands (`token:<AdminToken>\n<command>`). |
 | `RequireVerifiedSteamIdentity` | bool | `false` | Reserved for hosts with an integrated trusted Steam verification provider. Stock Dedicated does not have one and refuses to start if this is enabled. |
-| `VanillaWarehouseCheckout` | bool | `false` | Enables server-authoritative single-crate vanilla warehouse book checkout (see [Optional Vanilla Trade Protection](#optional-vanilla-trade-protection)). |
-| `VanillaShelfReservations` | bool | `false` | Reserves surveyed physical shop slots before native purchase (Sailwind 1.0.2 survey only; see [Optional Vanilla Trade Protection](#optional-vanilla-trade-protection)). |
 | `RequiredModGuids` | string[] | `[]` | Optional list of BepInEx plugin GUIDs required on joining clients. |
 | `PinFirstClientMods` | bool | `false` | When `true` and `RequiredModGuids` is empty, records the first joining client's mod list as the world's required mod set. |
 | `ShareMods` | bool | `true` | Offers automatic in-game mod downloading (`ModManifest` / `ModFileChunk` on `FileTransferChannel`) to joining **Full** edition clients for mods discovered in `ClientModsDirectory` (Thunderstore clients continue to use mod managers or the web panel's client modpack `.zip`). |
 | `ClientModsDirectory` | string | `""` | Optional directory holding client BepInEx mods to offer to **Full** edition clients. When empty (`""`), automatically resolves `<configDir>/client_mods` if populated, otherwise `../mods/installed` when managed by `sailwind-server-panel` (honoring each package's `Enabled` flag), or `<configDir>/client_mods`. |
-| `AllowAllOnlineSleepFastForward` | bool | `true` | Advertises sleep fast-forward support flag in `HelloExtAck`. |
-| `NativeOnsenPurchases` | bool | `false` | Require verified Sailwind 1.0.4 clients for server-authoritative hot springs purchases. |
 | `CheckpointIntervalSeconds` | int | `60` | Interval in seconds between periodic world checkpoints (`>= 5` clamped at runtime). |
 | `BubbleCheckpointIntervalMs` | int | `1500` | Interval in milliseconds at which bubble leaders send `BubbleCheckpoint` state to the server. |
 | `HandoverTimeoutMs` | int | `1500` | Timeout in milliseconds for vessel ownership handovers / leader failover. |
@@ -443,7 +431,7 @@ For browser-based setup, live SSE console/status telemetry, drag-and-drop `slot*
 1. Load a trusted local copy of the vanilla save in Sailwind with SailwindCoop installed. Press **F8 -> Settings -> Export World Pack** (under **DIAGNOSTICS**).
 2. Use the exact path reported by F8. The first export normally uses `BepInEx/WorldServerPack`; if that name already exists, the verified export uses a new `WorldServerPack-<timestamp>-<suffix>` directory without replacing the old pack. It contains `server.config.json`, `template.save`, and generation 1.
 3. Keep the pack private. Transfer it as a unit into a new, empty server world directory while the server is stopped. Do not copy it over an existing directory or merge checkpoint pointers, generations, or the operation log. Start with `--world <new-directory>` (or point `WorldDirectory` in the selected config at the new directory), after reviewing `PublicEndpoint`, `Port`, `Passcode`, and `AdminIds`.
-4. To restore the imported owner's private profile, wallet and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data, wallet, boats or houses. Personal balances are not credited to a shared crew treasury. Personal missions stay pending in `single_crew`; conflicting slots are not overwritten.
+4. To restore the imported owner's private profile, wallet and belt, set `ImportOwnerPlayerId` in `server.config.json` to that player's verified UUID before the owner first joins. A trusted operator can obtain it from `players` / `list` while the intended owner is connected with the same client profile; it is the `PlayerId` column, not a Steam ID or display name. Leave it unset if you cannot verify it: an ordinary guest does not claim the pending data, wallet, boats or houses. Personal balances are not credited to a shared crew treasury. Conflicting mission slots are not overwritten.
 
 ## Server & World Directory Layout
 
@@ -466,9 +454,7 @@ Inside `WorldDirectory`:
   - `markets.bin`
   - `sidecars/sidecars.pack` and individual `<key>.bin` sidecar files (`world_spawn`, `modapi:v1`, mod compat sidecars)
 
-**Server-authoritative hot springs (Sailwind 1.0.4).** Enable `NativeOnsenPurchases` in the server configuration and restart. All players must use the matching Co-op client and the verified 1.0.4 island assets before joining. The surveyed native entrance costs 260 Emerald-region coins. The server records the single debit and opening together, using the payer's active personal wallet or crew treasury, and sends the opening to every client. An already-open entrance, including one in a legacy world, is free to enter. The original safety exit can still open locally without registering a server purchase. Classic co-op and Dedicated worlds without this setting keep the legacy behavior.
 
-The server audit retains the original payer, transaction, wallet, and native price. A missing client confirmation is not proof of failure; reconnecting refreshes the authoritative balance and door state. Native expense feedback is shown only to the currently waiting payer. A disconnect or crash before confirmation can omit that local expense entry; the server's committed audit and wallet still survive. Before downgrading, stop normally with the updated server and keep a complete world backup. An older binary refuses a journal that still needs to replay an onsen payment; after a clean checkpoint the opened entrance and debited balance are stored in the legacy-compatible world format.
 
 **Mission-profile upgrades and rollback.** Before preparing PRO6, a server or writable offline admin command holds the world lock and replays the checkpoint and WAL in memory without touching the original journal. It then prepares a stopped-world copy in a sibling named `<world>.before-pro6-*-v2`, before repairing the live WAL or switching the template name. The copy preserves the original WAL, both checkpoint pointers, `plugin_data`, catalogs and custom files. It omits only the root `backups` archive directory, the live lock and replacement marker, and specific runtime files. It omits `server.log`, `server.prev.log`, and `server.status.json` from the root `logs` directory and from `logs` beside the selected configuration if that directory is inside the world. The offline panel's `logs/panel-rpc` mailbox beside that configuration is filtered only when it is inside the world: only files named with a 32-digit hexadecimal request ID followed by `.req.json`, `.res.json`, or `.tmp` are omitted. Directories with those names, other files, and lookalike names outside the selected mailbox are kept. Keep operational ZIPs and logs separately if you need them. The configured JSON and its backup are also saved when outside the copied tree. If that configuration is inside an excluded path, only the explicitly selected JSON and its backup are captured; the server will not follow a link at the excluded path. Allow free space comparable to the world state beside the world. Read-only inspection does none of these writes.
 
@@ -478,12 +464,6 @@ The server log names the rollback folder. `COMPLETE.txt` records the snapshot UT
 
 ### Authoritative water refills
 
-New standalone WST8 worlds require atomic native refills and scoped vessel authority.
-A refill saves both quantities in one journal operation before confirmation. The
-adapter covers the three vanilla kettles and two vanilla soup pots verified for
-Sailwind 1.0.4. Kettle heat is transient; it is not part of the stored water volume.
-
-For an existing world that previously opted in, retain its existing
-`AtomicNativeWater` and `RequireScopedAuthorityV1` settings. A legacy layout without
-the native-water feature may lose a whole uncheckpointed refill on abrupt shutdown;
-it does not adopt the new layout by editing a config or starting a newer binary.
+New Dedicated worlds automatically use the durable two-container transfer path. A confirmed transfer
+persists both the source and the destination, including recovery after a server restart. No setting
+enables it, and an incompatible world is never silently converted.

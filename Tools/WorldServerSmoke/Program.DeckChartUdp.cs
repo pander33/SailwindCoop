@@ -25,9 +25,25 @@ internal static partial class Program
                 "fresh standalone world requires charts and scoped authority without flags");
             var features = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
                 HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.HandTransfersV1 |
-                HelloExtClientFeatures.ExactMoneyOffers;
-            using var a = new TestUdpClient(ia) { PendingDeckCharts = true, PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
-            using var b = new TestUdpClient(ib) { PendingDeckCharts = true, PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
+                HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.ScopedItemStreamsV1;
+            using var a = new TestUdpClient(ia) { PendingCompleteNativeConsumption = true, PendingDeckCharts = true, PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
+            using var b = new TestUdpClient(ib) { PendingCompleteNativeConsumption = true, PendingDeckCharts = true, PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
+            if (!restart)
+            {
+                // All other requirements are present; only the new native-effect capability is absent.
+                using var obsolete = new TestUdpClient { PendingDeckCharts = true, PendingCompleteNativeConsumption = false,
+                    PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
+                int playerCount = host.Database.Players.Count;
+                ulong before = host.Database.LastOperationId;
+                obsolete.Connect(transport.BoundPort, cfg.WorldId, "Earlier client");
+                PumpUntilAll(() => obsolete.Peer?.ConnectionState == ConnectionState.Connected, 6000, host, obsolete);
+                obsolete.SendHello(cfg.WorldId, "Earlier client", host.Checkpoints.TemplateSha256);
+                PumpUntilAll(() => obsolete.WasDisconnected, 6000, host, obsolete);
+                Assert(obsolete.LastRejectReason == RejectReason.ModVersionMismatch && obsolete.BootstrapEnds == 0 &&
+                    !host.Database.Players.ContainsKey(obsolete.Identity.PlayerId) && host.Database.Players.Count == playerCount &&
+                    host.Database.LastOperationId == before,
+                    "an earlier same-protocol client must be refused without entering gameplay or changing the world");
+            }
             var v = restart ? host.Database.Vessels[host.Database.Items[id].VesselId] :
                 host.Database.AddStarterVessel(101, new Vector3(20, 0, 25000));
             if(!restart)foreach(var c in new[]{a,b}) {
@@ -141,13 +157,11 @@ internal static partial class Program
             using(var old=new WorldServerHost(oldDir,new NullTransport(),existing)) {
                 Assert((old.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)==0,"embedded / earlier world is unchanged");
             }
-            using(var reopened=new WorldServerHost(oldDir,new NullTransport(),existing,null,standardStandaloneWorlds:true)) {
-                Assert((reopened.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)==0,"opening prior WST7 or WST8 does not migrate charts");
-            }
+            AssertLayoutRefused(() => { using var host = new WorldServerHost(oldDir,new NullTransport(),existing,null,standardStandaloneWorlds:true); });
         }
         var named=new ServerConfig {WorldId="not-a-chart-uuid",Port=0};
-        using(var unsupported=new WorldServerHost(Path.Combine(root,"chart-named"),new NullTransport(),named,null,standardStandaloneWorlds:true)) {
-            Assert((unsupported.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)==0,"do not promise a witness for an arbitrary non-UUID name");
-        }
+        var invalidDir=Path.Combine(root,"chart-named");
+        AssertLayoutRefused(() => { using var host = new WorldServerHost(invalidDir,new NullTransport(),named,null,standardStandaloneWorlds:true); });
+        Assert(!Directory.Exists(invalidDir), "invalid explicit WorldId must fail before creating world files");
     }
 }

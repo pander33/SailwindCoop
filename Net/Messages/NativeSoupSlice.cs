@@ -1,0 +1,86 @@
+using System;
+
+namespace SailwindCoop.Net
+{
+    // Native ShipItemSoup.DrinkOrSpill(false), Steam 27491577. Keep frame slices:
+    // vanilla scales the remaining spoilage once per frame, not once per drink.
+    internal static class NativeSoupSlice
+    {
+        internal const int MaxFrames = 16;
+        internal const float MaxSeconds = .5f;
+        internal static bool IsPot(int prefab) => prefab == 156 || prefab == 157;
+        internal static bool ValidFrames(float[] frames)
+        {
+            if (frames == null || frames.Length == 0 || frames.Length > MaxFrames) return false;
+            float total = 0;
+            foreach (float dt in frames) { if (!(dt > 0 && dt <= MaxSeconds)) return false; total += dt; }
+            return total <= MaxSeconds;
+        }
+
+        internal static bool ValidRecipe(float water, float cooked, float[] x)
+        {
+            if (!(water >= 0 && water <= 10000) || !Nutrient(cooked) || x?.Length != 5) return false;
+            // currentSpoiled can legitimately become negative under the native drain formula.
+            return Nutrient(x[0]) && x[1] >= -1000000 && x[1] <= 1000000 &&
+                Nutrient(x[2]) && Nutrient(x[3]) && Nutrient(x[4]);
+        }
+
+        private static bool Nutrient(float v) => v >= 0 && v <= 1000000;
+        private static float Clamp(float x, float a, float b) => Math.Max(a, Math.Min(b, x));
+        private static float Lerp(float a, float b, float t) => a + (b - a) * Clamp(t, 0, 1);
+
+        internal static bool Drain(ref float water, ref float cooked, float[] extra, ConsumeVitals before,
+            float[] frames, out ConsumeVitals after)
+        {
+            after = default;
+            if (!ValidFrames(frames) || !ValidRecipe(water, cooked, extra) || water <= 0 || !before.IsValid) return false;
+            float food = before.Food, hydration = before.Water, vitamins = before.Vitamins, protein = before.Protein;
+            foreach (float dt in frames)
+            {
+                if (water <= 0) break;
+                float sip = Math.Min(water, 2f * dt);
+                bool last = sip == water;
+                float energy = cooked / water * sip;
+                float raw = extra[0] / water * sip;
+                float v = extra[3] / water * sip;
+                float p = extra[4] / water * sip;
+                water -= sip; cooked -= energy; extra[0] -= raw; extra[3] -= v; extra[4] -= p;
+                extra[1] -= (energy + raw) * extra[1]; // vanilla, not a division by current total
+                float remainingEnergy = cooked + extra[0];
+                float bonus = Lerp(1f, 1.25f, remainingEnergy == 0 ? 0 : cooked / remainingEnergy);
+                float spoiled = remainingEnergy == 0 ? 0 : extra[1] / remainingEnergy;
+                if (spoiled > .9f)
+                {
+                    float t = Clamp((spoiled - .9f) / (1f - .9f), 0, 1);
+                    energy = Lerp(energy, -3f * energy, t);
+                    p = Lerp(p, 0, t); v = Lerp(v, 0, t);
+                    sip = Lerp(0, -energy, t);
+                }
+                // Native effects above use post-drain fields, including rounding at the last sip.
+                // Discard only sub-ulp nutrient residue after the vessel is dry.
+                if (last) { cooked = 0; extra[0] = 0; extra[3] = 0; extra[4] = 0; }
+                hydration = Clamp(hydration + 10f * sip, 0, 100);
+                food = Clamp(food + energy * 1.5f * bonus, 0, 100);
+                vitamins = Clamp(vitamins + v * bonus, .01f, 100);
+                protein = Clamp(protein + p * bonus, .01f, 100);
+            }
+            after = new ConsumeVitals(food, hydration, before.Sleep, protein, vitamins, before.Alcohol);
+            return after.IsValid && ValidRecipe(water, cooked, extra);
+        }
+
+        internal static void CopyRecipe(ItemDetails d, ItemDetails other)
+        {
+            if (d == null || other?.RecipeKind != 1) return;
+            d.RecipeKind = 1; d.Energy = other.Energy; d.Water = other.Water;
+            d.UncookedEnergy = other.UncookedEnergy; d.SoupSpoiled = other.SoupSpoiled;
+            d.SoupSalted = other.SoupSalted; d.Vitamins = other.Vitamins; d.Protein = other.Protein;
+        }
+
+        internal static void CopyRecipe(ItemDetails d, float amount, float health, float[] extra)
+        {
+            if (d == null || extra?.Length != 5) return;
+            d.RecipeKind = 1; d.Energy = amount; d.Water = health; d.UncookedEnergy = extra[0];
+            d.SoupSpoiled = extra[1]; d.SoupSalted = extra[2]; d.Vitamins = extra[3]; d.Protein = extra[4];
+        }
+    }
+}

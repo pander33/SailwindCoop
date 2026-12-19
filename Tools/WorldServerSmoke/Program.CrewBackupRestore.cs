@@ -12,11 +12,11 @@ internal static partial class Program
     {
         string world = Path.Combine(tempRoot, "crew-backup-source");
         string restored = Path.Combine(tempRoot, "crew-backup-destination");
-        var cfg = new ServerConfig { WorldId = "crew-backup-roundtrip", UseRealStarterWorld = false,
-            DurableCommandWorld = true, DurableNativeConsumptionV1 = true, CrewMode = ServerConfig.CrewModeSoloTeams };
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false,
+            CrewMode = ServerConfig.CrewModeSoloTeams };
         Guid actor = Guid.NewGuid(), partner = Guid.NewGuid(), crewId = Guid.NewGuid();
         string zip;
-        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true))
         {
             var a = host.Database.GetOrCreatePlayer(actor, "Crew A", "");
             var b = host.Database.GetOrCreatePlayer(partner, "Crew B", "");
@@ -47,10 +47,10 @@ internal static partial class Program
             WorldBackupRestoreCli.Run(opts) == 0, "CLI restores a verified backup");
         Assert(!File.Exists(Path.Combine(restored, "private.key")) && !File.Exists(Path.Combine(restored, "server.config.json")) &&
             !Directory.Exists(Path.Combine(restored, "operations")), "portable archive excludes private keys, config and WAL");
-        using (var host = new WorldServerHost(restored, new NullTransport(), cfg))
+        using (var host = new WorldServerHost(restored, new NullTransport(), cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true))
         {
             var db = host.Database;
-            Assert(db.RequiresNativeConsumption && host.ReplayedWalRecords == 0 &&
+            Assert(db.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures && host.ReplayedWalRecords == 0 &&
                 db.Players[actor].Currencies[0] == 45 && db.Players[partner].Currencies[0] == 67 &&
                 db.Players[actor].CrewId == crewId && db.Players[partner].CrewId == crewId &&
                 db.Crews[crewId].UseSharedTreasury && db.Crews[crewId].Treasury[0] == 2000 &&

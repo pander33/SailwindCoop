@@ -63,6 +63,8 @@ namespace SailwindCoop.WorldServer
         internal bool SupportsNativeConsumption;
         internal ulong ConsumeOperation;
         internal uint ConsumeSequence, ConsumeRequestSequence;
+        internal double SoupBudgetSeconds;
+        internal long LastSoupSampleMs;
         internal bool SupportsShelfReservations;
         internal int LastShelfRequest;
         internal ushort RequestedRosterBoat;
@@ -80,6 +82,7 @@ namespace SailwindCoop.WorldServer
         public float LossRate;
         public long JoinedPlayingAtMs;
         public long SpawnChoiceStartedMs;
+        internal ScopedInitialSpawn? DeferredInitialSpawn;
         public bool SupportsInteractiveSpawn;
         public bool SupportsHorizonVisual;
         public bool SupportsCrestVisual;

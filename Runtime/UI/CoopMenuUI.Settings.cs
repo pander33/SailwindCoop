@@ -216,18 +216,6 @@ namespace SailwindCoop.Runtime
             GUILayout.EndHorizontal();
             GUILayout.Space(3f);
             GUILayout.BeginHorizontal();
-            GUILayout.Label("Guest save slot", _text, GUILayout.Width(104f));
-            GUI.enabled = _viewCanChangeSaveSlot;
-            if (GUILayout.Button("<", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
-                Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, -1);
-            GUILayout.Label(CoopSettingsLogic.FormatSaveSlot(_viewSaveSlot), _cell, GUILayout.Width(116f), GUILayout.Height(24f));
-            if (GUILayout.Button(">", _smallButton, GUILayout.Width(28f), GUILayout.Height(24f)))
-                Plugin.Cfg.CoopSaveSlot.Value = CoopSettingsLogic.CycleSaveSlot(_viewSaveSlot, +1);
-            GUI.enabled = true;
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-            GUILayout.Space(3f);
-            GUILayout.BeginHorizontal();
             GUILayout.Label("Auto-reconnect", _text, GUILayout.Width(104f));
             if (GUILayout.Button(_viewAutoReconnect ? "ON" : "off", _viewAutoReconnect ? _tabOn : _tab,
                                  GUILayout.Width(72f), GUILayout.Height(24f)))
@@ -243,25 +231,6 @@ namespace SailwindCoop.Runtime
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.Space(3f);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Host mode", _text, GUILayout.Width(104f));
-            bool classicP2P = Plugin.Cfg.IsClassicP2PHostMode;
-            GUI.enabled = _mode == Mode.Offline;
-            if (GUILayout.Button(classicP2P ? "Classic P2P" : "Multi-ship", classicP2P ? _tab : _tabOn,
-                                 GUILayout.Width(116f), GUILayout.Height(24f)))
-                Plugin.Cfg.HostMode.Value = classicP2P ? CoopConfig.HostModeMultiShip : CoopConfig.HostModeClassicP2P;
-            GUI.enabled = true;
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
-            GUILayout.Space(3f);
-            GUILayout.BeginHorizontal();
-            GUILayout.Label("Auto-sync save", _text, GUILayout.Width(104f));
-            bool autoSync = Plugin.Cfg.AutoSyncEmbeddedWorldOnStop.Value;
-            if (GUILayout.Button(autoSync ? "ON" : "off", autoSync ? _tabOn : _tab,
-                                 GUILayout.Width(72f), GUILayout.Height(24f)))
-                Plugin.Cfg.AutoSyncEmbeddedWorldOnStop.Value = !autoSync;
-            GUILayout.FlexibleSpace();
-            GUILayout.EndHorizontal();
             GUILayout.EndVertical();
 
             DrawVoiceSettings();
@@ -271,18 +240,6 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             GUILayout.Label("MODS", _caption);
             GUILayout.FlexibleSpace();
-#if !THUNDERSTORE
-            GUI.enabled = _viewAllowModHosting;
-            if (GUILayout.Button(_modSharing ? "Sharing: ON" : "Sharing: off", _modSharing ? _tabOn : _tab,
-                                 GUILayout.Width(ButtonWidth), GUILayout.Height(22f)))
-            {
-                Plugin.Cfg.ShareMods.Value = !_modSharing;
-                _status = !_modSharing
-                    ? "Joining players can now download your mods"
-                    : "Joining players can no longer download your mods";
-            }
-            GUI.enabled = true;
-#endif
             GUILayout.EndHorizontal();
             GUILayout.Label(string.IsNullOrEmpty(_modView.Text) ? "Mods are compared with the host when you join." : _modView.Text, _muted);
             if (Event.current.type == EventType.Layout)
@@ -349,7 +306,7 @@ namespace SailwindCoop.Runtime
             GUI.enabled = true;
             GUILayout.EndHorizontal();
 
-            DrawWorldTransfer();
+            if (PortableTransferAuthoring.SupportsNativeCopy) DrawWorldTransfer();
 
             GUILayout.Label(_logging
                 ? "Logging is ON. Reproduce the problem, then send BepInEx/LogOutput.log."

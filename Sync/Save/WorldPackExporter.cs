@@ -44,6 +44,7 @@ namespace SailwindCoop.Sync
             string configPath = Path.Combine(stage, "server.config.json");
             if (!CheckpointWriter.TryLoadLatestValidReadOnly(stage, out WorldDatabase state, out _, out GenerationManifest read) ||
                 read.Generation != 1 || read.Generation != written.Generation || state.WorldEpoch != 1UL ||
+                !state.IsDurableCommandWorld || state.RequiredDurableFeatures != DedicatedWorldProfile.RequiredFeatures ||
                 !ServerConfig.TryLoadReadOnlyFromFile(configPath, out ServerConfig cfg, out _) ||
                 !string.Equals(cfg.WorldId, state.WorldId, StringComparison.Ordinal) ||
                 !string.Equals(CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(CheckpointWriter.TemplatePath(stage))),
@@ -133,10 +134,11 @@ namespace SailwindCoop.Sync
             ServerConfig cfg = ServerConfig.LoadOrCreateGuarded(Path.Combine(targetWorldDir, "server.config.json"),
                 out _, defaultWorldDirectory: ".", beforeWrite: candidate =>
                 {
-                    if (candidate.DurableCommandWorld == true)
-                        throw new InvalidDataException("A legacy save pack cannot initialize a durable command world.");
+                    DedicatedWorldProfile.Preflight(targetWorldDir, candidate);
                 });
+            DedicatedWorldProfile.RequireWorldId(cfg.WorldId);
             var db = WorldDatabase.CreateDefault(cfg.WorldId);
+            db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
             db.WorldEpoch = worldEpoch;
             db.GameDay = Math.Max(1, source.day);
             VanillaExportState.CaptureCurrencyRates(db, source.currencyRates);
@@ -485,6 +487,8 @@ namespace SailwindCoop.Sync
             if (ownerRecord == null)
                 VanillaOwnerImport.Capture(db, ownerState, ownerJournal, privateWallet: privateOwnerTransfer,
                     pendingAssetCrewId: pendingAssetCrew?.CrewId ?? Guid.Empty);
+            // This is a new, checked destination. Never stamp an existing world or edit the source save.
+            cp.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
             cp.EnsureTemplate(neutralTemplate);
             return cp.WriteCheckpoint(db.CloneSnapshot(), Array.Empty<OperationReceiptRecord>());
         }

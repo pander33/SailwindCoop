@@ -429,7 +429,7 @@ namespace SailwindCoop.Net
 
         // Lifecycle
 
-        public void StartHost(int port)
+        private void StartHost(int port)
         {
             RedirectToDedicated = false;
             Stop();
@@ -469,7 +469,7 @@ namespace SailwindCoop.Net
         /// Host over Steam as well as the LAN port: the same LiteNetLib host, plus a tunnel that feeds it
         /// the datagrams of Steam peers through loopback. If Steam is unavailable the LAN host stays up.
         /// </summary>
-        public void StartSteamHost(int port, bool friendsOnly)
+        private void StartSteamHost(int port, bool friendsOnly)
         {
             StartHost(port);
             if (Role != Role.Host) return;
@@ -500,7 +500,7 @@ namespace SailwindCoop.Net
         }
 
         /// <summary>Join a host by Steam id: LiteNetLib connects to a loopback tunnel instead of an address.</summary>
-        public void StartSteamClient(ulong hostSteamId)
+        private void StartSteamClient(ulong hostSteamId)
         {
             Stop();
             IDatagramRelay relay = hostSteamId == 0UL ? null : SteamLink.OpenClient(hostSteamId);
@@ -520,7 +520,7 @@ namespace SailwindCoop.Net
         }
 
 
-        public void StartClient(string ip, int port)
+        private void StartClient(string ip, int port)
         {
             Stop();
             if (LinkSimulation.Enabled)

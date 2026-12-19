@@ -1,30 +1,20 @@
 # ⚓ SailwindCoop — Multiplayer & Co-op Mod
 
 [![Version](https://img.shields.io/github/v/release/pander33/SailwindCoop?label=version&color=blue)](https://github.com/pander33/SailwindCoop/releases/latest)
-[![Game](https://img.shields.io/badge/game-Sailwind%200.41.1%20%2F%201.0.x-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
+[![Game](https://img.shields.io/badge/game-Sailwind%201.0.4-1b2838?logo=steam&logoColor=white)](https://store.steampowered.com/app/1764530/)
 [![BepInEx](https://img.shields.io/badge/BepInEx-5.x-orange)](https://github.com/BepInEx/BepInEx/releases)
-[![Players](https://img.shields.io/badge/players-2--11%20P2P%20%7C%2016%2B%20Server-brightgreen)](#game-modes)
 [![License](https://img.shields.io/badge/license-MIT-green)](https://github.com/pander33/SailwindCoop/blob/main/LICENSE)
 
-A multiplayer and co-op mod for Sailwind by **pander33**: sail one ship together or captain
-separate ships across different archipelagos over Steam, LAN, VPN, or a standalone headless
-`.NET 10` Dedicated Server.
+A multiplayer and co-op mod for Sailwind by **pander33**. Sail one ship together or captain
+separate ships across different archipelagos in a persistent Dedicated world.
 
-- **Current Version:** 0.20.0
-- **Wire protocol:** **143** for Dedicated / Embedded Bubble Host; **142** for Classic LAN / Steam P2P. Use matching client and server builds to get newly added optional features even when the protocol number is unchanged.
-- **Requirements:** BepInEx 5.x, Sailwind `0.41.1` or `1.0.x` (hotfix patches within the same `Major.Minor` release line, such as `1.0` and `1.0.1`, can play together).
+- **Development version:** 0.20.0
+- **Requirements:** Sailwind 1.0.4, BepInEx 5.x, and matching client and Dedicated server builds (protocol 143).
+- **Hosting:** Run `SailwindCoop.Server` on Windows, Linux, or Docker. The game client only joins Dedicated worlds.
+- **Worlds:** Start in an empty directory or restore a compatible Dedicated backup. Old multiplayer
+  worlds are not migrated or replaced. New worlds use the full gameplay profile without feature switches.
 
-The mod is in early development (v0.20.0). Expect bugs, and please report them. Development
-currently focuses on vanilla multiplayer and the co-op core; existing mod integrations remain
-available (see [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/main/MOD_COMPATIBILITY.md)).
-
-## Game Modes
-
-| Mode | Ships & Range | Hosting | Best For |
-|---|---|---|---|
-| **Bubble World (Multi-Ship)** *(default for **Host this world**)* | Separate ships across any archipelago (no 1 km limit) | In-process `WorldServer` over LAN/VPN or Steam relay | Friends sailing separate ships without running a dedicated server |
-| **Dedicated Server** (`SailwindCoop.Server`) | Separate ships across any archipelago, persistent WAL/checkpoints | Standalone headless `.NET 10` server (Windows / Linux / Docker) | Always-on worlds, solo & team crews, 16+ players |
-| **Classic P2P** (**F8 -> Host a game**) | Shared single bubble (~1 km around host) | In-game over LAN/VPN or Steam P2P | One crew sailing together on one ship (2–11 players) |
+Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op core.
 
 ## Features
 
@@ -34,7 +24,7 @@ available (see [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob
   waves and time of day stay synchronized across all players.
 - **Sail together:** sails, winches, rudder, anchor, mooring, hatches, bilge pumps and repairs work
   from any player's hands.
-- **Multi-ship Bubble Authority:** in Bubble World and Dedicated Server sessions, crews sail
+- **Multi-ship Bubble Authority:** crews sail
   independently across archipelagos with horizon ship silhouettes (~6.5 km), wave prewarm, and
   smooth bubble merge/split handovers.
 - **Shared items & deck interactions:** cargo, food, cooking, hatchet chopping, lamps, crates,
@@ -71,19 +61,18 @@ available (see [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob
   (with automatic dedicated-server detection and inline passcode entry); **Escape** opens a native
   3D pause menu with **Pause world** / **Resume world**, **Co-op** and **Co-op Settings**
   (`General`, `Audio`, `Controls`).
-- **Fast in-place reconnect & auto-reconnect:** resume a matching P2P or Dedicated world within
+- **Fast in-place reconnect & auto-reconnect:** resume a matching Dedicated world within
   5 minutes without reloading the scene (disconnected Dedicated players keep their character needs
   frozen while waiting).
 - **Mod API & `.NET 10` server plugins:** public `SailwindCoop.ModApi` networking/state SDK for
   third-party mods and optional isolated `.NET 10` `ISailwindServerPlugin` modules on Dedicated
   servers.
 
-Guest character progress (needs, belt, money) is kept in a local co-op profile on each guest's
-machine (or persisted on the Dedicated Server).
+The Dedicated server saves character progress, including needs, belt and money.
 
 ## Documentation
 
-- [Multiplayer Guide](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md) — gameplay mechanics, Steam play, Multi-Ship Bubble hosting, teams, voice chat and deck dice.
+- [Multiplayer Guide](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md) — gameplay, Steam invitations, teams, voice chat and deck dice.
 - [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/main/Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
 - [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/main/MOD_COMPATIBILITY.md) — supported third-party mods, out-of-the-box compatibility and shared settings.
 - [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md) — building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
@@ -124,19 +113,14 @@ Do not mix a manual install with a mod manager profile.
 
 ## How to Play
 
-**Host:** load your save, press **Escape** -> **Co-op** -> **Host this world** (starts an
-in-process Multi-Ship Bubble World by default via `Coop.HostMode = MultiShip`; use **F8** ->
-**Host a game** for legacy single-bubble Classic P2P). Give your friends your IP address
-(**Copy address**), or switch the menu to **Steam** first so Steam friends can join without one.
-
 **Dedicated Server:** run `SailwindCoop.Server` on Windows, Linux, or Docker for an always-on
 multi-ship world with WAL persistence, backups, teams and admin controls — see the
 [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/main/Server/README-SERVER.md).
 
-**Join:** on the title screen choose **Co-op**. Live local games, `[Server]` dedicated worlds,
+**Join:** on the title screen choose **Co-op**. Discovered local Dedicated servers,
 active Steam friends and saved bookmarks appear on the scroll; otherwise select **Join by address /
 ID**, enter an address (`ip`, `domain`, or `ip:port`), `srv:<host>[:port]`, `steam:<SteamID>[:port]`,
-or 17-digit Steam ID, and press **Enter** (dedicated servers are detected automatically and prompt
+or 17-digit Steam ID, and press **Enter** (the server prompts
 inline for **Passcode** if required). The host's world is sent to you and loaded into a dedicated
 hidden co-op save slot (`slot6.save` by default, so your single-player slots 1–6 stay untouched;
 vanilla slots 1–6 remain selectable in **Co-op -> Settings -> General**). Joining from a loaded
@@ -147,10 +131,9 @@ world saves it first and asks before leaving.
 The **Crew** section of the menu shows each player's state, ping and boat; the host can lock
 the session or remove a guest. **Teleport to boat** puts you back on deck if you fell overboard.
 
-**Finding your IP:** on the same network, run `ipconfig` and take the "IPv4 Address" (usually
-`192.168.x.x`). Over a VPN (ZeroTier, Hamachi, Tailscale and the like), use the address the VPN
-gives you. Over the internet without a VPN, the host must forward UDP port 7777. Playing over
-Steam needs no address: see [Playing Over Steam](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md#playing-over-steam).
+LAN servers are discovered automatically. For a remote server, use its public address, a bookmark,
+or a Steam link shared by a player on that server. A Dedicated process on your own computer can
+be joined at `127.0.0.1:7777`.
 
 ## Configuration
 
@@ -160,13 +143,6 @@ in the file. The ones most often changed:
 | Setting | Default | What it does |
 |---|---|---|
 | `Network.PlayerName` | Player | Your name in the crew list |
-| `Network.Port` | 7777 | UDP port the host listens on |
-| `Server.MaxClients` | 10 | Guests allowed besides the host |
-| `Coop.HostMode` | MultiShip | Default engine for **Host this world**: `MultiShip` (embedded multi-boat `WorldServer`) or `ClassicP2P` (single-bubble P2P host) |
-| `Save.CoopSaveSlot` | 6 | Slot a guest writes the host's world into (`6` = dedicated hidden `slot6.save` that keeps slots 1–6 untouched; `0..5` = vanilla slots 1–6) |
-| `Economy.SharedWallet` | false | Host: the crew shares the host's wallet instead of personal wallets |
-| `Gameplay.KnockdownByItems` | true | Items thrown by other players knock you down (Space to get up) |
-| `Gameplay.CatchThrownItems` | true | Click Pick Up with an empty hand to catch a thrown item mid-air |
 | `Audio.CrewSoundsVolume` | 0.7 | Volume for other players' footsteps, splashes and work sounds |
 | `Audio.SoundOcclusion` | true | Muffle crew actions, footsteps, ship gear and voice through decks, cabin walls and buildings |
 | `Voice.VoiceEnabled` | true | Enable 3D spatial proximity voice chat |
@@ -174,7 +150,6 @@ in the file. The ones most often changed:
 | `Voice.PushToTalkKey` | V | Hold key to talk in push-to-talk voice mode |
 | `Network.AutoReconnect` | true | Automatically try to reconnect after an unexpected drop |
 | `Steam.UseSteam` | false | The co-op menu opens in Steam mode |
-| `Steam.FriendsOnly` | false | Steam host: only Steam friends may join, and the LAN port is closed |
 | `UI.MenuKey` / `EmoteKey` / `GiveKey` | F8 / G / H | Co-op menu, gesture wheel, handing money (also editable in **Co-op -> Settings -> Controls**) |
 
 ## Troubleshooting

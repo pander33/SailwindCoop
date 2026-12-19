@@ -28,10 +28,7 @@ namespace SailwindCoop.Sync
             net != null && !net.OverSteam && !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
             Plugin.LanCartPair != null && SavePatches.CargoSaveReady && SavePatches.StagedLoadReady;
 
-        internal static bool AdvertiseLanCartCheckout(CoopNet net) =>
-            AdvertiseLanCartRecovery(net) && Plugin.Cfg.ClassicHostCarrierTransactions.Value &&
-            !Plugin.Cfg.SharedWallet.Value && PaidCartNativeHooks.ClassicReady &&
-            ItemPatches.ClassicCarrierFenceReady && EconomyOverhaulCompat.ClassicCarrierGuardReady;
+        internal static bool AdvertiseLanCartCheckout(CoopNet net) => false;
 
         private static WorldAdminEnvelopeMsg LanPacket(byte[] bytes) => new WorldAdminEnvelopeMsg
         {

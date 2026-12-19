@@ -67,8 +67,6 @@ namespace SailwindCoop.Sync
         private int _lastEvalFrame = -1;
         private float _lastReachAt;
 
-        public bool Enabled = true;
-
         public ItemCatchSync(CoopNet net)
         {
             _net = net;
@@ -78,7 +76,6 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             if (coop == null) return;
-            if (Plugin.Cfg != null) Enabled = Plugin.Cfg.CatchThrownItems.Value;
 
             if (!CanCatchNow(coop))
             {
@@ -171,7 +168,6 @@ namespace SailwindCoop.Sync
         {
             var coop = CoopBehaviour.Instance;
             if (coop == null || pointer == null) return false;
-            if (Plugin.Cfg != null) Enabled = Plugin.Cfg.CatchThrownItems.Value;
 
             bool isVr = HelmVRCompat.TryGetHands(out _, out _);
             if (!isVr && _gp == null) _gp = pointer;
@@ -498,7 +494,7 @@ namespace SailwindCoop.Sync
 
         private bool CanCatchNow(CoopBehaviour coop)
         {
-            if (!Enabled || coop == null || !coop.PlayingCoop || !CoordSpace.Ready)
+            if (coop == null || !coop.PlayingCoop || !CoordSpace.Ready)
                 return false;
             if (Refs.charController == null || GameState.inCursorMenu || GameState.inBed != null ||
                 GameState.sleeping || GameState.recovering || GameState.currentShipyard != null || BoatCamera.on)

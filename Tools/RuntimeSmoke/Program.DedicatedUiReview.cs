@@ -13,9 +13,8 @@ internal static partial class Program
             "a compatible friend's Dedicated endpoint must never route through their Steam peer");
         Assert(SteamJoinLink.TryResolveFriend(true, true, true, FriendId, "steam:76561198000000000", 7777, out var relay) &&
             relay.Host == "steam:76561198000000000", "compatible relay endpoint must remain Dedicated");
-        Assert(SteamJoinLink.TryResolveFriend(true, true, false, FriendId, "", 0, out var local) &&
-            local.HostSteamId == FriendId && local.Kind == JoinLinkTargetKind.SteamPeer,
-            "an ordinary compatible Classic Steam friend must remain joinable");
+        Assert(!SteamJoinLink.TryResolveFriend(true, true, false, FriendId, "", 0, out var local) && !local.IsValid,
+            "a Classic friend must never be treated as a Dedicated server");
         Assert(!SteamJoinLink.TryResolveFriend(true, false, true, FriendId, "game.example", 7777, out var version) &&
             !version.IsValid, "incompatible Dedicated advertisement must never fall back to Classic");
         Assert(!SteamJoinLink.TryResolveFriend(true, true, true, FriendId, "", 0, out var noAddress) && !noAddress.IsValid &&
@@ -101,6 +100,40 @@ internal static partial class Program
             bool Calls(MethodDefinition m, string type, string name) =>
                 m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.DeclaringType.Name == type && r.Name == name);
 
+            var controller = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
+            foreach (string start in new[] { "StartHostSession", "StartStandaloneBubbleWorldSession", "StartEmbeddedBubbleHostSession" })
+                Assert(Find("CoopBehaviour", start).Body.Instructions.Where(i => i.Operand is MethodReference)
+                    .All(i => ((MethodReference)i.Operand).Name == "Notice"),
+                    start + " must refuse without starting a transport or touching a save");
+            foreach (string start in new[] { "StartHost", "StartClient", "StartSteamHost", "StartSteamClient" })
+            {
+                Assert(Find("CoopNet", start).IsPrivate, "retired peer transport must not be a public session entry: " + start);
+                Assert(!controller.Methods.Any(m => m.HasBody && Calls(m, "CoopNet", start)),
+                    "the player session must not dial the peer transport: " + start);
+            }
+            Assert(Calls(Find("CoopMenuUI", "JoinUniversal"), "CoopBehaviour", "StartDedicatedClientSession") &&
+                Calls(Find("CoopBehaviour", "ConnectReconnectDirect"), "CoopBehaviour", "StartDedicatedClientSessionCore") &&
+                Calls(Find("CoopBehaviour", "RetryJoin"), "CoopBehaviour", "StartDedicatedClientSession") &&
+                !Calls(Find("CoopBehaviour", "TickSteamJoin"), "CoopBehaviour", "StartSteamClientSession"),
+                "manual join, reconnect, failed retry and Steam invites have a single Dedicated route");
+            var config = plugin.MainModule.Types.Single(t => t.Name == "CoopConfig");
+            foreach (string retired in new[] { "SharedWallet", "DiceStakes", "KnockdownByItems", "CatchThrownItems" })
+                Assert(config.Fields.All(f => f.Name != retired), retired + " must not select a local multiplayer rule");
+
+            var tiltPreference = config.Fields.Single(f => f.Name == "ReduceKnockdownCameraMotion");
+            var cameraEffect = Find("PlayerKnockdown", "Show");
+            Assert(cameraEffect.Body.Instructions.Any(i => i.Operand is FieldReference f && f.FullName == tiltPreference.FullName) &&
+                !plugin.MainModule.Types.Where(t => t != config).SelectMany(t => t.Methods)
+                    .Any(m => m.HasBody && m != cameraEffect && m.Body.Instructions
+                        .Any(i => i.Operand is FieldReference f && f.FullName == tiltPreference.FullName)),
+                "the accessibility preference may change only the local rendering of a knockdown");
+            Assert(Calls(Find("PlayerKnockdown", "Tick"), "SessionGateway", "IsConnected") &&
+                Calls(Find("ItemCatchSync", "CanCatchNow"), "CoopBehaviour", "get_PlayingCoop"),
+                "falling and catching must stay in the existing connected gameplay path");
+            Assert(Calls(Find("WalletSync", "OnWalletState"), "WalletSync", "ApplyDedicatedSnapshot") &&
+                Calls(Find("CoopMenuUI", "Snapshot"), "WalletSync", "get_Shared") &&
+                controller.Methods.Where(m => m.HasBody).All(m => !Calls(m, "WalletSync", "OnWalletDelta")),
+                "Dedicated owns its wallet policy and the menu cannot change that policy locally");
             Assert(Calls(Find("RecoveryPatches", "get_Client"), "SessionGateway", "IsP2PClientOrDedicated") &&
                 Calls(Find("RecoveryPatches", "get_HostWithCrew"), "SessionGateway", "IsP2PHost") &&
                 Calls(Find("RecoveryPatches", "get_InSession"), "SessionGateway", "IsGameplayConnected") &&

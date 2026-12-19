@@ -12,7 +12,11 @@ namespace SailwindCoop.WorldServer
     {
         private const int MaxFactsBytes = 2048;
         private readonly WalTransactionService _tx;
-        internal NativeConsumptionWal(WalTransactionService tx) => _tx = tx;
+        private readonly Func<byte> _chooseElixirRoll;
+        private static readonly Random ElixirRandom = new Random();
+        private static byte ChooseElixirRoll() { lock (ElixirRandom) return (byte)ElixirRandom.Next(1, 8); }
+        internal NativeConsumptionWal(WalTransactionService tx, Func<byte> chooseElixirRoll = null)
+        { _tx = tx; _chooseElixirRoll = chooseElixirRoll ?? ChooseElixirRoll; }
         public WalOpKind OpKind => WalOpKind.NativeConsumptionV1;
 
         internal bool TryCommit(Guid actor, NativeConsumptionWire.Request request, ItemRecord source,
@@ -22,20 +26,22 @@ namespace SailwindCoop.WorldServer
             lock (_tx.SyncRoot)
             {
                 var db = _tx.Database;
-                if (!db.RequiresNativeConsumption || db.WorldEpoch != request.Epoch || utcMs <= 0 ||
+                if (!db.RequiresNativeConsumption || (byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption || db.WorldEpoch != request.Epoch || utcMs <= 0 ||
                     !_tx.Database.Players.TryGetValue(actor, out var player) ||
                     _tx.Wal?.CanWriteDurableFeature(DurableWorldFeatures.NativeConsumptionV1) != true ||
                     !_tx.Database.Items.TryGetValue(request.Item, out var current) || !ReferenceEquals(current, source) ||
-                    _tx.Receipts.TryGet(actor, request.Id, utcMs, out _) ||
-                    !NativeConsumptionRules.TrySettle(request, actor, source, out var item, out var vitals))
+                    _tx.Receipts.TryGet(actor, request.Id, utcMs, out _))
+                    return false;
+                byte roll = request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98 ? _chooseElixirRoll() : (byte)0;
+                if (!NativeConsumptionRules.TrySettle(request, actor, source, out var item, out var vitals, roll))
                     return false;
 
                 byte[] original = request.Encode();
-                byte[] facts = Facts(original, source);
+                byte[] facts = Facts(original, source, roll);
                 if (facts.Length > MaxFactsBytes) return false;
                 item.LastTickUtcMs = utcMs;
                 ulong nextOp = checked(Math.Max(_tx.Wal.LastOperationId, db.LastOperationId) + 1);
-                byte[] payload = Applied(request, item, vitals, nextOp);
+                byte[] payload = Applied(request, item, vitals, nextOp, roll);
                 _tx.CommitAndReceiptLocked(OpKind, actor, request.Id, utcMs, facts, Receipt(original, payload),
                     _ => Apply(db, player, item, vitals));
                 operation = nextOp; after = item; needs = vitals; reply = payload;
@@ -50,8 +56,9 @@ namespace SailwindCoop.WorldServer
             if (existing.OpKind != (ushort)WalOpKind.NativeConsumptionV1 ||
                 raw == null || raw.Length <= NativeConsumptionWire.IntentBytes ||
                 !StartsWith(raw, request.Encode())) return false;
-            reply = new byte[raw.Length - NativeConsumptionWire.IntentBytes];
-            Buffer.BlockCopy(raw, NativeConsumptionWire.IntentBytes, reply, 0, reply.Length);
+            int prefix = request.Encode().Length;
+            reply = new byte[raw.Length - prefix];
+            Buffer.BlockCopy(raw, prefix, reply, 0, reply.Length);
             return NativeConsumptionWire.TryResult(reply, out var id, out var session, out var outcome, out var item, out _) &&
                 outcome == NativeConsumptionWire.Outcome.Applied && id == request.Id && session == request.Session &&
                 item.Epoch == request.Epoch && item.Operation == existing.OperationId;
@@ -67,20 +74,25 @@ namespace SailwindCoop.WorldServer
                 throw Invalid();
             using (var read = new BinaryReader(new MemoryStream(record.Facts, false)))
             {
-                if (read.ReadByte() != 1) throw Invalid();
-                byte[] original = read.ReadBytes(NativeConsumptionWire.IntentBytes);
+                byte version = read.ReadByte();
+                if (version != 1 && version != 2) throw Invalid();
+                int length = version == 2 ? read.ReadByte() : NativeConsumptionWire.IntentBytes;
+                byte[] original = read.ReadBytes(length);
                 if (!NativeConsumptionWire.TryRequest(original, out var request) ||
+                    (request.Kind == NativeEatDrinkKind.Soup) != (version == 2) ||
+                    ((byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption) ||
                     request.Epoch != db.WorldEpoch || request.Id != record.ClientRequestGuid ||
                     request.ObservedOperation >= record.OperationId) throw Invalid();
                 var source = WorldDatabase.ReadItem(read, 7); // Stable item codec; independent of the current WST writer.
+                byte roll = request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98 ? read.ReadByte() : (byte)0;
                 if (read.BaseStream.Position != read.BaseStream.Length ||
                     (db.Items.TryGetValue(request.Item, out var prior) &&
                         (prior.Placement == ItemPlacementKind.Tombstone || prior.PrefabIndex != source.PrefabIndex ||
                          prior.ItemRevision > source.ItemRevision)) ||
-                    !NativeConsumptionRules.TrySettle(request, record.PlayerId, source, out var item, out var vitals))
+                    !NativeConsumptionRules.TrySettle(request, record.PlayerId, source, out var item, out var vitals, roll))
                     throw Invalid();
                 item.LastTickUtcMs = record.UtcMs;
-                byte[] expect = Receipt(original, Applied(request, item, vitals, record.OperationId));
+                byte[] expect = Receipt(original, Applied(request, item, vitals, record.OperationId, roll));
                 if (record.Receipt == null || record.Receipt.Length != expect.Length || !StartsWith(record.Receipt, expect))
                     throw Invalid();
                 Apply(db, player, item, vitals);
@@ -103,19 +115,22 @@ namespace SailwindCoop.WorldServer
 
         internal static NativeConsumptionWire.ItemProjection Project(ulong epoch, ulong operation, ItemRecord item) =>
             new NativeConsumptionWire.ItemProjection(epoch, operation, item.ItemId, item.ItemRevision,
-                item.PrefabIndex, item.Amount, item.Health, item.Placement == ItemPlacementKind.Tombstone);
+                item.PrefabIndex, item.Amount, item.Health, item.Placement == ItemPlacementKind.Tombstone,
+                NativeSoupSlice.IsPot(item.PrefabIndex) ? (float[])item.ExtraValues.Clone() : null);
 
-        private static byte[] Applied(NativeConsumptionWire.Request req, ItemRecord item, ConsumeVitals vitals, ulong op) =>
-            NativeConsumptionWire.EncodeResult(req, NativeConsumptionWire.Outcome.Applied, Project(req.Epoch, op, item), vitals).Payload;
+        private static byte[] Applied(NativeConsumptionWire.Request req, ItemRecord item, ConsumeVitals vitals, ulong op, byte roll) =>
+            NativeConsumptionWire.EncodeResult(req, NativeConsumptionWire.Outcome.Applied, Project(req.Epoch, op, item), vitals, roll).Payload;
 
-        private static byte[] Facts(byte[] request, ItemRecord item)
+        private static byte[] Facts(byte[] request, ItemRecord item, byte roll)
         {
             using (var stream = new MemoryStream(256))
             using (var writer = new BinaryWriter(stream))
             {
-                writer.Write((byte)1);
+                if (request[0] == (byte)NativeEatDrinkKind.Soup) { writer.Write((byte)2); writer.Write(checked((byte)request.Length)); }
+                else writer.Write((byte)1);
                 writer.Write(request);
                 WorldDatabase.WriteItem(writer, item, 7);
+                if (roll != 0) writer.Write(roll);
                 return stream.ToArray();
             }
         }

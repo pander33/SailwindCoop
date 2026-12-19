@@ -286,6 +286,7 @@ namespace SailwindCoop.WorldServer
                     DedicatedCaulkV1 = true,
                     NativeConsumptionV1 = Database.RequiresNativeConsumption,
                     DeckCharts = DeckChartsEnabled,
+                    CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                     AtomicNativeWaterV1 = _requireAtomicNativeWater,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
@@ -310,6 +311,18 @@ namespace SailwindCoop.WorldServer
             }
             session.ChallengeIssued = false;
 
+            const HelloExtClientFeatures completeProfileFeatures = HelloExtClientFeatures.NativeConsumptionV1 |
+                HelloExtClientFeatures.ScopedItemStreamsV1 | HelloExtClientFeatures.ExactMoneyOffers |
+                HelloExtClientFeatures.HandTransfersV1;
+            if (CompleteNativeConsumptionEnabled && (!hello.CompleteNativeConsumption || !hello.SupportsInteractiveSpawn ||
+                (hello.CoreFeatures & completeProfileFeatures) != completeProfileFeatures ||
+                !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild, SailwindBuildCapability.NativeConsumptionV1)))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This Dedicated world requires the full Sailwind 1.0.4 native consumption adapter.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
             if (DeckChartsEnabled && (!hello.DeckCharts || !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild,SailwindBuildCapability.DeckCharts)))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "This world requires Sailwind 1.0.4 public deck chart support.");
@@ -1014,6 +1027,7 @@ namespace SailwindCoop.WorldServer
                 PreparedMissionHistory = session.SupportsPreparedMissionHistory,
                 NativeOnsenPurchaseV1 = session.SupportsNativeOnsenPurchase,
                 DeckCharts = DeckChartsEnabled,
+                CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
@@ -1138,19 +1152,28 @@ namespace SailwindCoop.WorldServer
 
                 if (Database.IsNewWorld || session.SupportsInteractiveSpawn)
                 {
-                    if (!CompletePlayerSpawnAndNotify(
-                        session,
-                        0,
-                        Database.StartRegion,
-                        Guid.Empty,
-                        logicNowMs,
-                        wallNowMs,
-                        preserveExistingWorldSpawn: ShouldPreserveImportedSpawn(session.PlayerId, 0, Database.StartRegion))) return;
+                    if (DeferScopedInitialSpawn(session, selection: null, logicNowMs)) return;
+                    CompleteAutomaticInitialSpawn(session, logicNowMs, wallNowMs);
+                    return;
                 }
             }
 
             RestoreStoredVesselsOnReconnect(session, pr, logicNowMs, wallNowMs);
             EnsurePlayerSupportNotStored(session, pr);
+            BeginBootstrapForSession(session, logicNowMs);
+        }
+
+        private void CompleteAutomaticInitialSpawn(WorldClientSession session, long logicNowMs, long wallNowMs)
+        {
+            if (!CompletePlayerSpawnAndNotify(session, 0, Database.StartRegion, Guid.Empty, logicNowMs, wallNowMs,
+                preserveExistingWorldSpawn: ShouldPreserveImportedSpawn(session.PlayerId, 0, Database.StartRegion),
+                automatic: true))
+                return;
+            if (Database.Players.TryGetValue(session.PlayerId, out var pr))
+            {
+                RestoreStoredVesselsOnReconnect(session, pr, logicNowMs, wallNowMs);
+                EnsurePlayerSupportNotStored(session, pr);
+            }
             BeginBootstrapForSession(session, logicNowMs);
         }
 
@@ -1387,9 +1410,14 @@ namespace SailwindCoop.WorldServer
 
         private void HandleSpawnSelect(WorldClientSession session, SpawnSelectMsg msg, long logicNowMs, long wallNowMs)
         {
-            if (session.Stage != PeerJoinStage.WaitingSpawnChoice)
+            if (session.Stage != PeerJoinStage.WaitingSpawnChoice ||
+                DeferScopedInitialSpawn(session, msg, logicNowMs))
                 return;
+            ApplySpawnSelection(session, msg, logicNowMs, wallNowMs);
+        }
 
+        private void ApplySpawnSelection(WorldClientSession session, SpawnSelectMsg msg, long logicNowMs, long wallNowMs)
+        {
             int kind = msg.Kind == 1 ? 1 : 0;
             int region;
             if (kind == 1)
@@ -1464,7 +1492,8 @@ namespace SailwindCoop.WorldServer
             Guid requestedVesselId,
             long logicNowMs,
             long wallNowMs,
-            bool preserveExistingWorldSpawn = false)
+            bool preserveExistingWorldSpawn = false,
+            bool automatic = false)
         {
             if (!Economy.CompleteInitialPlayerSpawn(
                 session.PlayerId,
@@ -1477,7 +1506,7 @@ namespace SailwindCoop.WorldServer
                 preserveExistingWorldSpawn: preserveExistingWorldSpawn,
                 claimPrivateImport: session.PlayerId != Guid.Empty && session.PlayerId == Config.ImportOwnerPlayerId))
             {
-                if (session.Stage == PeerJoinStage.WaitingSpawnChoice &&
+                if (!automatic && session.Stage == PeerJoinStage.WaitingSpawnChoice &&
                     Database.Players.TryGetValue(session.PlayerId, out PlayerRecord retry))
                 {
                     _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, BuildSpawnOptionsMsg(retry));

@@ -719,7 +719,7 @@ namespace SailwindCoop.WorldServer
                     {
                         // The client may never acknowledge the replaced native cut.
                         // Reopen the subscription rather than waiting for that ACK.
-                        RequestScopedResnapshot(sess);
+                        RequestScopedResnapshot(sess, "native-lamp-route");
                         continue;
                     }
 

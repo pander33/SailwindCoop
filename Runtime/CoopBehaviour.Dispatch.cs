@@ -388,9 +388,6 @@ namespace SailwindCoop.Runtime
                 case MsgType.WalletState:
                     Wallet.OnWalletState((WalletStateMsg)msg);
                     break;
-                case MsgType.WalletDelta:
-                    Wallet.OnWalletDelta((WalletDeltaMsg)msg, fromPeer);
-                    break;
                 case MsgType.EconomyState:
                     Markets.OnEconomyState((EconomyStateMsg)msg);
                     break;
@@ -683,7 +680,7 @@ namespace SailwindCoop.Runtime
             FurstMateCompat.PrepareHostSave(peer);
             Items.PrepareTradeSaleWorld(peer);
             System.Guid liveSessionGuid = EnsureHostLiveSessionGuid();
-            while (Plugin.Cfg.ForceHostSaveOnJoin.Value && SaveLoadManager.instance != null)
+            while (SaveLoadManager.instance != null)
             {
                 if (AbortIfSaveStopped(peer, netId, sessionGen, epoch)) yield break;
                 // SaveGame silently refuses while busy / in bed / in shipyard / not ready — wait for a
@@ -813,7 +810,7 @@ namespace SailwindCoop.Runtime
                     throw new System.InvalidOperationException("Could not prepare a safe guest snapshot.");
                 // The snapshot is ready and about to go out — freeze now so items/anchor/moorings/waves
                 // still match it by the time the client is standing in the world.
-                if (Plugin.Cfg.PauseHostOnJoin.Value && GameState.playing)
+                if (GameState.playing)
                 {
                     Pause.Hold(netId);
                     held = true;

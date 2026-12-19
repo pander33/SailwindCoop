@@ -507,14 +507,12 @@ namespace SailwindCoop.Runtime
             NeedsPasscodePrompt = false;
             PasscodePromptWrongAttempt = false;
             _retryJoinTarget = null;
-            _retryJoinIsDedicated = false;
             _dedicatedPasscode = "";
             if (_avatarUI != null && _avatarUI.Visible)
                 _avatarUI.Close();
             Dedicated?.InvalidateIdentity();
             CoopProfile.ResetInMemoryState();
             Items?.InvalidateLanCartProfile();
-            Plugin.ReloadLanCartPair();
             Net.PlayerGuid = CoopIdentity.Load(CoopConfigSubDir).ToString("N");
             Net.PlayerName = ResolveCurrentSlotPlayerName();
             AvatarCatalog.ReloadForCurrentSlot();
@@ -714,103 +712,23 @@ namespace SailwindCoop.Runtime
 
         public void StartHostSession(int port, bool steam = false)
         {
-            if (SessionBlocked()) return;
-            if (!GameState.playing || GameState.currentlyLoading || GameState.recovering)
-            {
-                Notice("Load a save or start a new game, then open a co-op session.");
-                return;
-            }
-            if (_leavingWorld || _waitingForOwnSave || _fastReconnectFallbackPending) return;
-            if (_inHostWorldCopy && !TryPreserveClassicGuestProfile())
-            {
-                Notice("Could not save your character. Hosting was not started.");
-                return;
-            }
-            _fastReconnectFallbackPending = false;
-            Reconnect.Cancel();
-            _discardDedicatedWorldOnLoadEnd = false;
-            Plugin.Logger.LogInfo("[Coop] Starting host via UI" + (steam ? " (Steam + LAN)" : ""));
-            ForgetJoinAttempt();
-            Voice?.SetMicTest(false);
-            TeardownSession("start-host", saveClientProfile: false);
-            RestoreDedicatedSlotState();
-            // Hosting a copy of a host's world makes it this player's own world.
-            _loadedHostWorldProfileSlot = -1;
-            _inHostWorldCopy = false;
-            _loadedDedicatedWorldCopy = false;
-            InvalidateLoadedHostWorld();
-            Items?.ResetLoadedWorldBaseline();
-            EnsureHostLiveSessionGuid();
-            // A notice describes one past attempt; carrying it into a new session tells the player to
-            // fix something that is no longer true.
-            ClearNotice();
-            AvatarCatalog.FlushPending();
-            if (steam) Net.StartSteamHost(port, Plugin.Cfg.SteamFriendsOnly.Value);
-            else
-            Net.StartHost(port);
-            if (Net.Role == Role.Host)
-            {
-                _sessionGen++;
-                GameMenuPause.HandOffToSession();
-                Mods.BeginHost();
-                SailwindCoop.ModApi.ModApiRuntime.OnP2PHostStarted();
-            }
-            NoticeFaultedPatchSets();
+            Notice("Run a standalone Dedicated server to host a multiplayer world.");
         }
 
         internal JoinTarget FailedJoinTarget => _retryJoinTarget;
 
         public void StartClientSession(string ip, int port)
         {
-            if (!JoinPreferences.TryParseLan(ip, port.ToString(), Net.PlayerName, out JoinTarget target)) { Notice("Invalid LAN address or port."); return; }
-            if (System.Net.IPAddress.TryParse(target.Address, out System.Net.IPAddress parsedIp) &&
-                parsedIp.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
-            {
-                StartDedicatedClientSession(target.Address, target.Port);
-                return;
-            }
-            if (SessionBlocked() || RestartPending()) return;
-            Reconnect.Cancel();
-            if (AlreadyJoining(target)) return;
-            if (RequestWorldJoin(() => StartClientSession(ip, port), target)) return;
-            if (!BeginJoinAttempt(target)) return;
-            AvatarCatalog.FlushPending();
-            Plugin.Logger.LogInfo("[Coop] Joining via UI to " + target.Label);
-            // A host name is resolved by the transport, and a name that does not resolve throws.
-            try { Net.StartClient(target.Address, target.Port); }
-            catch (System.Exception e)
-            {
-                Plugin.Logger.LogWarning("[Coop] Join not started: " + e.Message);
-                FailJoinAttempt("Could not reach " + target.Label + ": " + e.Message);
-                return;
-            }
-            NoticeFaultedPatchSets();
+            if (!JoinPreferences.TryParseLan(ip, port.ToString(), Net.PlayerName, out JoinTarget target))
+            { Notice("Invalid server address or port."); return; }
+            StartDedicatedClientSession(target.Address, target.Port);
         }
 
         internal void JoinTargetDirect(JoinTarget target)
         {
-            if (target == null) return;
-            Reconnect.Cancel();
-            if (target.IsDedicated)
-            {
-                string pass = (_retryJoinTarget != null && target.SameHost(_retryJoinTarget)) ? _dedicatedPasscode : "";
-                StartDedicatedClientSession(target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address, target.Port, pass);
-                return;
-            }
-            if (target.Transport == JoinTransport.Steam)
-            {
-                if (!SteamLink.EnsureReady())
-                {
-                    Notice("Cannot join through Steam: " + SteamLink.Error);
-                    return;
-                }
-                if (ulong.TryParse(target.Address, out ulong steamId))
-                    StartSteamClientSession(steamId);
-            }
-            else
-            {
-                StartClientSession(target.Address, target.Port);
-            }
+            if (target == null || !target.IsDedicated) return;
+            string pass = _retryJoinTarget != null && target.SameHost(_retryJoinTarget) ? _dedicatedPasscode : "";
+            StartDedicatedClientSession(target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address, target.Port, pass);
         }
 
         internal void TriggerReconnectNow()
@@ -856,39 +774,9 @@ namespace SailwindCoop.Runtime
         private void ConnectReconnectDirect(JoinTarget target, long ticket)
         {
             if (!Reconnect.IsCurrentAttempt(ticket) || target == null) return;
-            if (target.IsDedicated)
-            {
-                string addr = target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address;
-                Plugin.Logger.LogInfo("[Coop] Auto-reconnecting to dedicated server " + target.Label + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
-                StartDedicatedClientSessionCore(addr, target.Port, _dedicatedPasscode, preserveReconnect: true);
-                return;
-            }
-            if (GameState.playing && _inHostWorldCopy && !CanFastReconnectTo(target))
-            {
-                BeginWorldJoin(() => ConnectReconnectDirect(target, ticket));
-                return;
-            }
-            if (target.Transport == JoinTransport.Steam)
-            {
-                if (!SteamLink.EnsureReady() || !ulong.TryParse(target.Address, out ulong hostId))
-                {
-                    _retryJoinTarget = target;
-                    FailJoinAttempt("Cannot join through Steam: " + SteamLink.Error);
-                    return;
-                }
-                if (!BeginJoinAttempt(target)) return;
-                Plugin.Logger.LogInfo("[Coop] Auto-reconnecting over Steam to " + hostId + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
-                Net.StartSteamClient(hostId);
-                return;
-            }
-            if (!BeginJoinAttempt(target)) return;
-            Plugin.Logger.LogInfo("[Coop] Auto-reconnecting to " + target.Label + " (attempt " + Reconnect.Attempt + "/" + Reconnect.MaxAttempts + ")");
-            try { Net.StartClient(target.Address, target.Port); }
-            catch (System.Exception e)
-            {
-                Plugin.Logger.LogWarning("[Coop] Reconnect attempt not started: " + e.Message);
-                FailJoinAttempt("Could not reach " + target.Label + ": " + e.Message);
-            }
+            if (!target.IsDedicated) { Reconnect.Cancel(); return; }
+            string addr = target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address;
+            StartDedicatedClientSessionCore(addr, target.Port, _dedicatedPasscode, preserveReconnect: true);
         }
 
         /// <summary>A join asked for while one is running. The same host again is a repeated click or
@@ -921,12 +809,6 @@ namespace SailwindCoop.Runtime
             return _activeJoinTarget != null;
         }
 
-        private void OnCoopSaveSlotChanged(object sender, System.EventArgs e)
-        {
-            if (SaveTransfer != null && !SaveTransfer.Receiving && !SaveTransfer.ProtectLocalSlot)
-                SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
-        }
-
         private bool BeginJoinAttempt(JoinTarget target)
         {
             bool fastReconnect = CanFastReconnectTo(target);
@@ -945,12 +827,11 @@ namespace SailwindCoop.Runtime
             if (_retryJoinTarget == null || !_retryJoinTarget.SameHost(target))
                 _dedicatedPasscode = "";
             _sessionIsDedicated = false;
-            _retryJoinIsDedicated = false;
             Voice?.SetMicTest(false);
             TeardownSession("start-client", saveClientProfile: !fastReconnect);
             if (SaveTransfer != null)
             {
-                SaveTransfer.CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+                SaveTransfer.CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot;
                 SaveTransfer.FastReconnectExpected = fastReconnect;
             }
             _fastReconnectInFlight = fastReconnect;
@@ -987,7 +868,6 @@ namespace SailwindCoop.Runtime
         {
             _activeJoinTarget = null;
             _retryJoinTarget = null;
-            _retryJoinIsDedicated = false;
             _sessionIsDedicated = false;
             NeedsPasscodePrompt = false;
             PasscodePromptWrongAttempt = false;
@@ -1022,7 +902,6 @@ namespace SailwindCoop.Runtime
         private const float SteamStartDelay = 3f;      // let the game finish its own start-up first
         private const float SteamJoinPatience = 120f;  // how long a request waits for the title screen
         private bool _steamStartChecked;
-        private ulong _steamJoinHost;
         private JoinLinkTarget _steamDedicatedTarget;
         private float _steamJoinSince;
         private float _steamJoinNextTry;
@@ -1037,13 +916,7 @@ namespace SailwindCoop.Runtime
                 _steamStartChecked = true;
                 if (SteamJoinLink.TryParseTarget(System.Environment.GetCommandLineArgs(), out JoinLinkTarget cliTarget))
                 {
-                    if (cliTarget.Kind == JoinLinkTargetKind.SteamPeer && cliTarget.HostSteamId != 0UL)
-                    {
-                        Plugin.Logger.LogInfo("[Coop] Started by Steam to join " + cliTarget.HostSteamId);
-                        _steamJoinHost = cliTarget.HostSteamId;
-                        _steamJoinSince = now;
-                    }
-                    else if (cliTarget.Kind == JoinLinkTargetKind.DedicatedServer)
+                    if (cliTarget.Kind == JoinLinkTargetKind.DedicatedServer)
                     {
                         Plugin.Logger.LogInfo("[Coop] Started by Steam to join dedicated server " + cliTarget.Host + ":" + cliTarget.Port);
                         _steamDedicatedTarget = cliTarget;
@@ -1052,21 +925,14 @@ namespace SailwindCoop.Runtime
                 }
                 // Steam can deliver a join request only to a game that talks to it. A player who uses
                 // the Steam mode gets that from the start, not from the first opening of the menu.
-                if (_steamJoinHost != 0UL || _steamDedicatedTarget.IsValid || Plugin.Cfg.UseSteam.Value) SteamLink.EnsureReady();
+                if (_steamDedicatedTarget.IsValid || Plugin.Cfg.UseSteam.Value) SteamLink.EnsureReady();
             }
 
-            ulong asked = SteamLink.TakeJoinRequest();
-            if (asked != 0UL)
-            {
-                _steamJoinHost = asked;
-                _steamDedicatedTarget = default(JoinLinkTarget);
-                _steamJoinSince = now;
-                _steamJoinNextTry = 0f;
-            }
+            // A legacy peer invite does not identify a Dedicated server. Never dial the friend as a server.
+            SteamLink.TakeJoinRequest();
             if (SteamLink.TakeDedicatedJoinRequest(out JoinLinkTarget askedDedicated))
             {
                 _steamDedicatedTarget = askedDedicated;
-                _steamJoinHost = 0UL;
                 _steamJoinSince = now;
                 _steamJoinNextTry = 0f;
             }
@@ -1097,60 +963,12 @@ namespace SailwindCoop.Runtime
                 }
                 return;
             }
-            if (_steamJoinHost == 0UL || now < _steamJoinNextTry) return;
-            _steamJoinNextTry = now + 1f;
-
-            ulong host = _steamJoinHost;
-            if (Net.Role == Role.Host || IsBubbleHosting)
-            {
-                _steamJoinHost = 0UL;
-                Notice("You are hosting. Stop the session (" + CoopKeybinds.FormatKey(Plugin.Cfg.MenuKey.Value) + ") before joining a friend through Steam.");
-                return;
-            }
-            // From a loaded world the join leaves it first; the request waits for the title screen below.
-            if (GameState.playing && !GameState.currentlyLoading && !_leavingWorld)
-            {
-                // The confirmation in the menu takes the request over; after it the join goes on by
-                // itself, so everything the title screen branch below prepares is prepared here.
-                _steamJoinHost = 0UL;
-                if (!PrepareSteamRequest(host)) return;
-                Plugin.Logger.LogInfo("[Coop] Joining " + host + " on a request from Steam, from a loaded world");
-                StartSteamClientSession(host);
-                return;
-            }
-            if (_leavingWorld || GameState.currentlyLoading) return;
-            // A game started by Steam is still on its way to the title screen.
-            if (UnityEngine.Object.FindObjectOfType<StartMenu>() == null)
-            {
-                if (now - _steamJoinSince > SteamJoinPatience)
-                {
-                    _steamJoinHost = 0UL;
-                    Notice("The Steam join request expired before the main menu appeared. Join from the co-op menu.");
-                }
-                return;
-            }
-
-            _steamJoinHost = 0UL;
-            if (!PrepareSteamRequest(host)) return;
-            Plugin.Logger.LogInfo("[Coop] Joining " + host + " on a request from Steam");
-            StartSteamClientSession(host);
-            // Not started when co-op is blocked or a restart is pending; that case has its own notice.
-            if (_menuUI != null && Net.Role == Role.Client) _menuUI.ShowSteamJoin(host);
         }
 
         public void StartSteamClientSession(ulong hostSteamId)
         {
-            if (hostSteamId == 0UL) { Notice("Invalid Steam host ID."); return; }
-            if (SessionBlocked() || RestartPending()) return;
-            Reconnect.Cancel();
-            var target = new JoinTarget(JoinTransport.Steam, hostSteamId.ToString(), 0, Net.PlayerName, SteamLink.NameOf(hostSteamId));
-            if (AlreadyJoining(target)) return;
-            if (RequestWorldJoin(() => StartSteamClientSession(hostSteamId), target)) return;
-            if (!BeginJoinAttempt(target)) return;
-            AvatarCatalog.FlushPending();
-            Plugin.Logger.LogInfo("[Coop] Joining via UI over Steam to " + hostSteamId);
-            Net.StartSteamClient(hostSteamId);
-            NoticeFaultedPatchSets();
+            if (hostSteamId == 0UL) { Notice("Invalid server Steam ID."); return; }
+            StartDedicatedClientSession("steam:" + hostSteamId, 0);
         }
 
         private static readonly System.Reflection.FieldInfo DedicatedStartMenuAnimsField =
@@ -1159,7 +977,6 @@ namespace SailwindCoop.Runtime
             typeof(StartMenu).GetMethod("LoadGame", System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public, null, new[] { typeof(int) }, null);
 
         private bool _sessionIsDedicated;
-        private bool _retryJoinIsDedicated;
         private bool _bubbleStayInOwnWorld;
         private string _dedicatedPasscode = "";
         private bool _discardDedicatedWorldOnLoadEnd;
@@ -1231,7 +1048,6 @@ namespace SailwindCoop.Runtime
             JoinTarget joinedDed = _activeJoinTarget;
             _activeJoinTarget = null;
             _retryJoinTarget = null;
-            _retryJoinIsDedicated = false;
             _sessionJoinTarget = joinedDed;
             _fastReconnectInFlight = false;
             _hasSessionLostRealtime = false;
@@ -1445,7 +1261,6 @@ namespace SailwindCoop.Runtime
                 : _dedicatedPasscode;
             _activeJoinTarget = target;
             _retryJoinTarget = target;
-            _retryJoinIsDedicated = true;
             _sessionIsDedicated = true;
             _dedicatedPasscode = resolvedPasscode;
             JoinFailure = "";
@@ -1483,94 +1298,12 @@ namespace SailwindCoop.Runtime
 
         public void StartEmbeddedBubbleHostSession(int port, bool enableSteam = false)
         {
-            if (port < 1 || port > 65535)
-            {
-                Notice("Enter a valid port (1..65535).");
-                return;
-            }
-            if (SessionBlocked() || RestartPending()) return;
-            if (GameState.currentlyLoading || GameState.recovering || _leavingWorld || _waitingForOwnSave)
-            {
-                Notice("Wait for the world to finish loading or saving first.");
-                return;
-            }
-
-            Reconnect.Cancel();
-            Voice?.SetMicTest(false);
-            if (GameState.playing && _inHostWorldCopy)
-            {
-                var leaveTarget = new JoinTarget(JoinTransport.Lan, "127.0.0.1", port, Net.PlayerName, "Bubble Host (" + port + ")", isDedicated: true);
-                if (RequestWorldJoin(() => StartEmbeddedBubbleHostSession(port, enableSteam), leaveTarget))
-                    return;
-            }
-
-            if (GameState.playing && !_inHostWorldCopy)
-            {
-                if (GameState.inBed != null || GameState.currentShipyard != null ||
-                    SaveLoadManager.instance == null || !SaveLoadManager.readyToSave ||
-                    SaveTransferSync.HostSaveBusy())
-                {
-                    Notice("Leave bed or shipyard and wait for any active save to finish before starting bubble host.");
-                    return;
-                }
-                if (HasPendingWorldJoin || IsBubbleHosting) return;
-                string slotWorld = ResolveEmbeddedWorldName();
-                string checkpoint;
-                try { checkpoint = EmbeddedHostController.PreviewSlotCheckpoint(slotWorld); }
-                catch (System.Exception ex)
-                {
-                    Notice("Cannot open hosted world: " + ex.Message);
-                    return;
-                }
-                if (checkpoint != null)
-                {
-                    // Resume through the normal save-and-leave flow. Reusing the loaded
-                    // vanilla scene would bypass bootstrap and omit hosted-only objects.
-                    System.Action resume = () => StartEmbeddedBubbleHostCore(port, enableSteam,
-                        resumeWorld: slotWorld, expectedCheckpoint: checkpoint);
-                    var target = new JoinTarget(JoinTransport.Lan, "127.0.0.1", port, Net.PlayerName,
-                        "Hosted " + slotWorld, isDedicated: true);
-                    if (RequestWorldJoin(resume, target) && _pendingWorldJoin == resume)
-                        _pendingSlotReplacement = () => StartSlotExport(port, enableSteam, slotWorld, checkpoint);
-                    return;
-                }
-                StartSlotExport(port, enableSteam, slotWorld, null);
-                return;
-            }
-
-            StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: false, resetExistingWorld: false);
+            Notice("Run a standalone Dedicated server to host a multiplayer world.");
         }
 
         public void StartStandaloneBubbleWorldSession(int port, bool enableSteam = false, bool resetExistingWorld = false)
         {
-            if (port < 1 || port > 65535)
-            {
-                Notice("Enter a valid port (1..65535).");
-                return;
-            }
-            if (SessionBlocked() || RestartPending()) return;
-            if (GameState.currentlyLoading || GameState.recovering || _leavingWorld || _waitingForOwnSave)
-            {
-                Notice("Wait for the world to finish loading or saving first.");
-                return;
-            }
-
-            Reconnect.Cancel();
-            Voice?.SetMicTest(false);
-            if (GameState.playing)
-            {
-                var leaveTarget = new JoinTarget(
-                    JoinTransport.Lan,
-                    "127.0.0.1",
-                    port,
-                    Net.PlayerName,
-                    resetExistingWorld ? "New Bubble World (" + port + ")" : "Bubble World (" + port + ")",
-                    isDedicated: true);
-                if (RequestWorldJoin(() => StartStandaloneBubbleWorldSession(port, enableSteam, resetExistingWorld), leaveTarget))
-                    return;
-            }
-
-            StartEmbeddedBubbleHostCore(port, enableSteam, standaloneNewWorld: true, resetExistingWorld: resetExistingWorld);
+            Notice("Run a standalone Dedicated server to host a multiplayer world.");
         }
 
         private System.Action _pendingSlotReplacement;
@@ -1589,186 +1322,6 @@ namespace SailwindCoop.Runtime
             _menuUI.ConfirmWorldJoin = false;
             _menuUI.JoinConfirmationAccepted = false;
             replace();
-        }
-
-        private void StartSlotExport(int port, bool enableSteam, string slotWorld, string expectedCheckpoint)
-        {
-            if (!GameState.playing || GameState.currentlyLoading || GameState.recovering || _inHostWorldCopy ||
-                _leavingWorld || _waitingForOwnSave || IsBubbleHosting || ResolveEmbeddedWorldName() != slotWorld ||
-                GameState.inBed != null || GameState.currentShipyard != null || SaveLoadManager.instance == null ||
-                !SaveLoadManager.readyToSave || SaveTransferSync.HostSaveBusy())
-            {
-                Notice("The loaded world changed or is busy. Choose the world again.");
-                return;
-            }
-            StartCoroutine(SaveAndStartEmbeddedBubbleHost(port, enableSteam, slotWorld, expectedCheckpoint));
-        }
-
-        private IEnumerator SaveAndStartEmbeddedBubbleHost(int port, bool enableSteam, string slotWorld, string expectedCheckpoint)
-        {
-            string path;
-            System.DateTime before;
-            long oldLength;
-            int prevEmbeddedSaveSeq = SavePatches.EmbeddedFallbackSaveSeq;
-            try
-            {
-                path = SaveSlots.GetCurrentSavePath();
-                before = System.IO.File.Exists(path) ? System.IO.File.GetLastWriteTimeUtc(path) : System.DateTime.MinValue;
-                oldLength = System.IO.File.Exists(path) ? new System.IO.FileInfo(path).Length : -1;
-                GameMenuPause.BeginOwnSaveHold();
-                SaveLoadManager.instance.SaveGame(compressed: true);
-            }
-            catch (System.Exception e)
-            {
-                GameMenuPause.EndOwnSaveHold(restorePause: true);
-                Notice("Could not save current world before starting bubble host: " + e.Message);
-                yield break;
-            }
-
-            _waitingForOwnSave = true;
-            bool written = false;
-            try
-            {
-                written = ConfirmEmbeddedFallbackSave(path, prevEmbeddedSaveSeq, SavePatches.EmbeddedFallbackSaveSeq,
-                    SavePatches.CurrentSlotSaveFailed);
-                if (!written)
-                {
-                    bool started = false;
-                    for (float t = 0f; t < 10f; t += Time.unscaledDeltaTime)
-                    {
-                        if (SaveTransferSync.HostSaveBusy()) { started = true; break; }
-                        yield return null;
-                    }
-                    if (started)
-                    {
-                        for (float t = 0f; t < 30f && SaveTransferSync.HostSaveBusy(); t += Time.unscaledDeltaTime)
-                            yield return null;
-                        if (SaveTransferSync.HostSaveBusy()) started = false;
-                    }
-                    if (started && !SavePatches.CurrentSlotSaveFailed)
-                    {
-                        try
-                        {
-                            var info = new System.IO.FileInfo(path);
-                            written = info.Exists && info.Length > 0 &&
-                                      (info.LastWriteTimeUtc > before || info.Length != oldLength) &&
-                                      AtomicSaveFile.LooksLikeValidSaveFile(path);
-                        }
-                        catch { written = false; }
-                    }
-                }
-            }
-            finally
-            {
-                _waitingForOwnSave = false;
-                GameMenuPause.EndOwnSaveHold(restorePause: true);
-            }
-
-            if (!written)
-            {
-                Notice("Current world could not be confirmed saved; bubble host was not started.");
-                yield break;
-            }
-
-            if (!GameState.playing || GameState.currentlyLoading || _inHostWorldCopy || ResolveEmbeddedWorldName() != slotWorld)
-            {
-                Notice("The loaded slot changed during save. Choose the world again.");
-                yield break;
-            }
-            StartEmbeddedBubbleHostCore(port, enableSteam, expectedCheckpoint: expectedCheckpoint);
-        }
-
-        private void StartEmbeddedBubbleHostCore(int port, bool enableSteam, bool standaloneNewWorld = false,
-            bool resetExistingWorld = false, string resumeWorld = null, string expectedCheckpoint = null)
-        {
-            if (EmbeddedHost == null || Dedicated == null)
-            {
-                Notice("Embedded bubble host is not initialized.");
-                return;
-            }
-
-            bool stayInOwnWorld = resumeWorld == null && !standaloneNewWorld && GameState.playing &&
-                !GameState.currentlyLoading && !_inHostWorldCopy;
-            string worldName = resumeWorld ?? (standaloneNewWorld ? EmbeddedHostController.StandaloneNewWorldName : ResolveEmbeddedWorldName());
-
-            bool startupReached = false;
-            void PrepareStart()
-            {
-                startupReached = true;
-                Voice?.SetMicTest(false);
-                bool replacingActiveHost = stayInOwnWorld && (IsBubbleHosting || IsDedicatedActive || Net.Role != Role.None);
-                TeardownSession(replacingActiveHost ? "rehost-embedded" : "start-embedded-host",
-                    saveClientProfile: !replacingActiveHost);
-                _discardDedicatedWorldOnLoadEnd = false;
-                NeedsPasscodePrompt = false;
-                PasscodePromptWrongAttempt = false;
-                _fastReconnectInFlight = false;
-                _fastReconnectFallbackPending = false;
-                InvalidateLoadedHostWorld();
-                _loadedDedicatedWorldCopy = false;
-                _bubbleStayInOwnWorld = stayInOwnWorld;
-            }
-
-            bool friendsOnly = Plugin.Cfg?.SteamFriendsOnly?.Value ?? true;
-            if (!EmbeddedHost.StartNewOrFromCurrentSaveCore(
-                port,
-                enableSteam,
-                worldName: worldName,
-                steamFriendsOnly: friendsOnly,
-                forceExportFromSave: stayInOwnWorld,
-                allowVanillaSaveImport: stayInOwnWorld,
-                resetExistingWorld: resetExistingWorld,
-                beforeStart: PrepareStart,
-                expectedCheckpoint: expectedCheckpoint))
-            {
-                if (startupReached) _bubbleStayInOwnWorld = false;
-                JoinFailure = EmbeddedHost.LastError ?? "Could not start embedded bubble host.";
-                Notice(JoinFailure);
-                return;
-            }
-
-            int boundPort = EmbeddedHost.BoundPort > 0 ? EmbeddedHost.BoundPort : port;
-            var target = new JoinTarget(JoinTransport.Lan, "127.0.0.1", boundPort, Net.PlayerName, "Bubble Host (:" + boundPort + ")", isDedicated: true);
-            _activeJoinTarget = target;
-            _retryJoinTarget = null;
-            _retryJoinIsDedicated = false;
-            _sessionIsDedicated = true;
-            _dedicatedPasscode = "";
-            JoinFailure = "";
-            ClearNotice();
-            _clientProfileSavedOnShutdown = false;
-            _clientCoopWorldLoaded = false;
-
-            int coopSlot = stayInOwnWorld ? CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) : CoopSettingsLogic.DedicatedCoopSaveSlot;
-            if (!EmbeddedHost.ConnectLocalOwner(Dedicated, Net.PlayerName,
-                AvatarCatalog.WireSelection(Net.PlayerGuid, Net.PlayerName), coopSlot, stayInOwnWorld))
-            {
-                string err = string.IsNullOrEmpty(EmbeddedHost.LastError)
-                    ? Dedicated.LastError : EmbeddedHost.LastError;
-                if (string.IsNullOrEmpty(err)) err = "Could not connect local owner to embedded bubble host.";
-                // An owner precondition can fail before the transport starts.
-                // Normally its terminal callback has already cleared the target.
-                if (_activeJoinTarget == target)
-                    HandleDedicatedDisconnected(err);
-                return;
-            }
-
-            if (!string.IsNullOrEmpty(EmbeddedHost.SteamRelayNote))
-                Notice(EmbeddedHost.SteamRelayNote);
-            GameMenuPause.HandOffToSession();
-            NoticeFaultedPatchSets();
-        }
-
-        private string ResolveEmbeddedWorldName()
-        {
-            int slot = SaveSlots.currentSlot;
-            if (!_inHostWorldCopy &&
-                slot >= CoopSettingsLogic.MinSaveSlot &&
-                slot <= CoopSettingsLogic.MaxVanillaSaveSlot)
-            {
-                return "slot-" + slot;
-            }
-            return "default";
         }
 
         public void StopEmbeddedBubbleHostSession()
@@ -1930,19 +1483,11 @@ namespace SailwindCoop.Runtime
             }
             var target = _retryJoinTarget;
             if (target == null) return;
-            bool retryDedicated = _retryJoinIsDedicated;
             string dedPass = _dedicatedPasscode;
             DisconnectSession("retry");
-            if (retryDedicated)
-            {
-                string retryHost = target.Transport == JoinTransport.Steam &&
-                                   !target.Address.StartsWith("steam:", System.StringComparison.OrdinalIgnoreCase)
-                    ? "steam:" + target.Address
-                    : target.Address;
-                StartDedicatedClientSession(retryHost, target.Port, dedPass);
-            }
-            else if (target.Transport == JoinTransport.Steam) StartSteamClientSession(ulong.Parse(target.Address));
-            else StartClientSession(target.Address, target.Port);
+            if (!target.IsDedicated) return;
+            string address = target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address;
+            StartDedicatedClientSession(address, target.Port, dedPass);
         }
 
         /// <summary>Back on the failure screen: the attempt is over and nothing is repeated.</summary>
@@ -1952,7 +1497,6 @@ namespace SailwindCoop.Runtime
             PasscodePromptWrongAttempt = false;
             DisconnectSession("back");
             _retryJoinTarget = null;
-            _retryJoinIsDedicated = false;
             _dedicatedPasscode = "";
         }
 
@@ -1991,7 +1535,6 @@ namespace SailwindCoop.Runtime
             _pendingWorldJoin = null;
             _pendingSlotReplacement = null;
             _pendingJoinTarget = null;
-            _steamJoinHost = 0UL;
             if (_menuUI != null) _menuUI.ConfirmWorldJoin = false;
             if (_menuUI != null) _menuUI.JoinConfirmationAccepted = false;
             Notice("Join cancelled. Your world was not changed.");
@@ -2379,7 +1922,6 @@ namespace SailwindCoop.Runtime
                 !EmbeddedHost.IsRunning ||
                 !EmbeddedHost.HasSourceSave ||
                 EmbeddedHost.IsStandaloneNewWorld ||
-                !(Plugin.Cfg?.AutoSyncEmbeddedWorldOnStop?.Value ?? true) ||
                 string.Equals(reason, "rehost-embedded", System.StringComparison.Ordinal))
                 return;
 

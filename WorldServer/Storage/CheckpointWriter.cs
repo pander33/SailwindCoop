@@ -160,7 +160,9 @@ namespace SailwindCoop.WorldServer
             {
                 if (!TryReadManifestFile(Path.Combine(worldDir, pointerName), out GenerationManifest alternative) || alternative.Generation <= 0) continue;
                 if (alternative.SchemaVersion != WorldDatabase.DurableCommandSchemaVersion ||
-                    alternative.RequiredDurableFeatures != loaded.RequiredDurableFeatures)
+                    alternative.RequiredDurableFeatures != loaded.RequiredDurableFeatures ||
+                    loaded.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
+                        !string.Equals(alternative.WorldId, world.WorldId, StringComparison.Ordinal))
                     throw new InvalidDataException("An incompatible checkpoint pointer exists in a durable command world.");
                 string worldStatePath = Path.Combine(worldDir, "generations",
                     alternative.Generation.ToString("D6", CultureInfo.InvariantCulture), "world-state.bin");

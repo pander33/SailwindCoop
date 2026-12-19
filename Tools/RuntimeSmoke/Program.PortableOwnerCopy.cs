@@ -32,8 +32,9 @@ internal static partial class Program
             @"""DestinationPort"":3,""GoodPrefabIndex"":10,""GoodCount"":2,""TotalPrice"":580,""InsuranceLevel"":0.1,""Distance"":15," +
             @"""DeliveredGoods"":1,""DueDay"":9}],""details"":[{""ItemId"":71,""slot"":1,""MissionIndex"":-1,""ExtraValues"":[4,3,2,1,0]}," +
             @"{""ItemId"":72,""slot"":-1,""MissionIndex"":1,""ExtraValues"":[0,1,2,3,4]}]}}";
-        var expectedBuild = new Guid("4faf6eb3-f8f7-4713-af9c-79463d20a494");
-        Assert(save.Module.ModuleVersionId == expectedBuild, "Portable owner copy smoke requires Sailwind 1.0.3");
+        var expectedBuild = new Guid("29728ed1-14bb-4b0b-b0e3-692350a8edfd");
+        Assert(save.Module.ModuleVersionId == expectedBuild,
+            "Portable owner DTO roundtrip requires the verified Sailwind 1.0.4 module");
         var reader = plugin.GetType("SailwindCoop.WorldServer.PortableTransferReader", true);
         var author = plugin.GetType("SailwindCoop.Sync.PortableTransferAuthoring", true);
         var writer = plugin.GetType("SailwindCoop.Sync.ClientBootstrapSynthesizer", true);
@@ -49,6 +50,16 @@ internal static partial class Program
         string envelope = "{\"format\":\"sailwind-world-transfer.v2\",\"mode\":\"owner-copy\",\"payloadSha256\":\"" +
             hash + "\",\"payload\":" + payload + "}";
         object transfer = Call(reader, "Parse", Encoding.UTF8.GetBytes(envelope));
+        // This fixture proves the 1.0.4 DTO projection/roundtrip only. The F8 action
+        // must still refuse it before touching unverified live scene/prefab registries.
+        Assert(!(bool)Call(author, "get_SupportsNativeCopy"),
+            "F8 must not show unverified native authoring on 1.0.4.");
+        bool unsupportedSceneRejected = false;
+        try { Call(author, "BuildContainer", transfer); }
+        catch (TargetInvocationException e) when (e.InnerException is InvalidDataException failure &&
+            failure.Message.StartsWith("Native copy requires verified Sailwind 1.0.3", StringComparison.Ordinal))
+        { unsupportedSceneRejected = true; }
+        Assert(unsupportedSceneRejected, "F8 native owner projection did not reject an unverified 1.0.4 live scene.");
         object bootstrap = Get(transfer, "Bootstrap");
         object pilot = Get(Get(bootstrap, "Player"), "SupportPos");
         object rotation = Get(Get(bootstrap, "Player"), "SupportRot");

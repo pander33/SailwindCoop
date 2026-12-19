@@ -113,7 +113,7 @@ internal static class SocialAndConnectTests
             assert(pub.Text.IndexOf("NAT", StringComparison.OrdinalIgnoreCase) >= 0 && pub.SuggestSteam, "public NAT hint wrong");
 
             var steamFriends = ConnectionHints.Explain(JoinTransport.Steam, "76561198000000001", 0, "Not a friend", "", true);
-            assert(steamFriends.Text.IndexOf("Friends only", StringComparison.OrdinalIgnoreCase) >= 0, "Steam friends hint wrong");
+            assert(steamFriends.Text.IndexOf("server", StringComparison.OrdinalIgnoreCase) >= 0, "Steam friends hint wrong");
 
             var mismatch = ConnectionHints.Explain(JoinTransport.Lan, "192.168.1.42", 7777, "Protocol mismatch", "", true);
             assert(string.IsNullOrEmpty(mismatch.Text) && !mismatch.SuggestSteam, "redundant hint shown for protocol mismatch");

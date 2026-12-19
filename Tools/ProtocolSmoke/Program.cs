@@ -187,21 +187,36 @@ namespace ProtocolSmoke
                 var ack = new HelloExtAckMsg
                 {
                     Mode = mode, WorldId = "dedicated-capabilities", ScopedItemStreamsV1 = true,
-                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true, AtomicStarterSetV1 = true, DeckCharts = true,
+                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true, AtomicStarterSetV1 = true, DeckCharts = true, CompleteNativeConsumption = true,
                 };
                 byte[] frame = Protocol.Write(ack).CopyData();
                 var decoded = Protocol.ReadBody(MsgType.HelloExtAck,
                     new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
                 if (decoded == null || !decoded.ScopedItemStreamsV1 || !decoded.NativeConsumptionV1 ||
-                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1 || !decoded.DeckCharts)
+                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1 || !decoded.DeckCharts || !decoded.CompleteNativeConsumption)
                     failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
-                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.DeckCharts = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
+                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.DeckCharts = ack.CompleteNativeConsumption = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
                 frame = Protocol.Write(ack).CopyData();
                 var reset = Protocol.ReadBody(MsgType.HelloExtAck,
                     new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
-                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1 || reset.AtomicStarterSetV1 || reset.DeckCharts)
+                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1 || reset.AtomicStarterSetV1 || reset.DeckCharts || reset.CompleteNativeConsumption)
                     failures.Add("Existing acknowledgements must not enable an unadvertised Dedicated feature.");
             }
+
+            var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, RequestedMode = 1,
+                CoreFeatures = HelloExtClientFeatures.NativeConsumptionV1, DeckCharts = true };
+            byte[] baselineHello = Protocol.Write(hello).CopyData();
+            hello.CompleteNativeConsumption = true;
+            byte[] completeHello = Protocol.Write(hello).CopyData();
+            HelloExtMsg DecodeHello(byte[] data) => Protocol.ReadBody(MsgType.HelloExt,
+                new NetDataReader(data, 1, data.Length)) as HelloExtMsg;
+            if (!completeHello.Take(baselineHello.Length).SequenceEqual(baselineHello) ||
+                DecodeHello(baselineHello)?.CompleteNativeConsumption != false ||
+                DecodeHello(completeHello) is not HelloExtMsg decodedHello || !decodedHello.CompleteNativeConsumption || !decodedHello.DeckCharts)
+                failures.Add("Complete native consumption must coexist with the chart challenge trailer.");
+            for (int end = baselineHello.Length + 1; end < completeHello.Length; end++)
+                if (DecodeHello(completeHello.Take(end).ToArray()) != null)
+                    failures.Add("Truncated complete native consumption extension was accepted.");
 
             var claim = new CrewActionRequestMsg { Action = CrewActionKind.ClaimStarterSet, TargetBoatIndex = 10 };
             byte[] legacy = Protocol.Write(claim).CopyData();

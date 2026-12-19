@@ -12,8 +12,9 @@ internal static class HandoffProductionTests
         var switched = lifecycle.Methods.Single(m => m.Name == "ApplyActiveClientSlotChanged");
         var active = entrypoint.Methods.Single(m => m.Name == "get_LanCartPair");
         var link = items.NestedTypes.Single(t => t.Name == "LanCartLink");
-        assert(Calls(switched, "InvalidateLanCartProfile") && Calls(switched, "ReloadLanCartPair") &&
-            Calls(active, "get_CurrentSlot") && Calls(link.Methods.Single(m => m.Name == "get_Account"), "MatchesProfile"),
+        assert(Calls(switched, "InvalidateLanCartProfile") && !Calls(switched, "ReloadLanCartPair") &&
+            active.Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Ldnull) &&
+            entrypoint.Methods.All(m => m.Name != "ReloadLanCartPair") && Calls(link.Methods.Single(m => m.Name == "get_Account"), "MatchesProfile"),
             "profile switch can retain the previous slot's sessions or wallet identity");
     }
 

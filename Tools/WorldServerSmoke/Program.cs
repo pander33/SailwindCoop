@@ -1684,7 +1684,7 @@ internal static partial class Program
         public bool AutoCompleteChallenge = true;
         public byte AuthRequestedMode = 1;
         public HelloExtClientFeatures PendingCoreFeatures;
-        public bool PendingDeckCharts;
+        public bool PendingDeckCharts, PendingCompleteNativeConsumption;
         public string PendingGameBuild = "1.0-beta";
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
@@ -1802,6 +1802,7 @@ internal static partial class Program
                             RequestedMode = AuthRequestedMode,
                             CoreFeatures = PendingCoreFeatures,
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
+                            CompleteNativeConsumption = ack.CompleteNativeConsumption && PendingCompleteNativeConsumption,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,
@@ -1810,7 +1811,7 @@ internal static partial class Program
                             Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
                             ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
                             GameBuild = PendingGameBuild,
-                            SupportsInteractiveSpawn = SupportsInteractiveSpawn,
+                            SupportsInteractiveSpawn = SupportsInteractiveSpawn || PendingCompleteNativeConsumption,
                         });
                     }
                     else if (ack.Mode != 0)

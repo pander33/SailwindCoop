@@ -79,12 +79,11 @@ namespace SailwindCoop.Runtime
             }
             else if (mode == MainMenuExitMode.EmbeddedHost)
             {
-                bool syncVanilla = Plugin.Cfg?.AutoSyncEmbeddedWorldOnStop?.Value ?? true;
                 // The in-process server flushes the owner's live state in either
                 // kind of Embedded world. Its optional vanilla export uses the scene
                 // overlay only when the owner still occupies their original slot scene.
                 if (!EmbeddedHost.TrySaveAndStopForMainMenu(
-                        Dedicated, syncVanilla, useLiveVanillaScene: IsInOwnHostedBubbleWorld, out string saveError))
+                        Dedicated, true, useLiveVanillaScene: IsInOwnHostedBubbleWorld, out string saveError))
                 {
                     Plugin.Logger.LogError("[Coop] Return to main menu could not save the embedded world: " + saveError);
                     string message = saveError == WorldServer.WorldServerHost.PendingDiceExportMessage
@@ -112,7 +111,6 @@ namespace SailwindCoop.Runtime
             _mainMenuExitCommitted = true;
             Reconnect?.Cancel();
             _activeJoinTarget = _retryJoinTarget = null;
-            _retryJoinIsDedicated = false;
             _dedicatedPasscode = "";
             NeedsPasscodePrompt = PasscodePromptWrongAttempt = false;
             JoinFailure = "";
@@ -124,7 +122,6 @@ namespace SailwindCoop.Runtime
 
         private void ForgetSteamJoinRequests()
         {
-            _steamJoinHost = 0UL;
             _steamDedicatedTarget = default(JoinLinkTarget);
             SteamLink.TakeJoinRequest();
             SteamLink.TakeDedicatedJoinRequest(out _);

@@ -68,10 +68,7 @@ namespace SailwindCoop.Sync
         private float _nextRentalSave, _rentalClientRetry;
         private Guid _rentalWorld;
 
-        internal static bool AdvertiseClassicRental(CoopNet net) =>
-            net != null && net.OverSteam && !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
-            EconomyOverhaulCompat.ClassicRentalReady && SavePatches.CargoSaveReady && SavePatches.StagedLoadReady &&
-            Plugin.Cfg.ClassicHostRentals.Value && Plugin.Cfg.SharedWallet.Value && !RentalRecoveryBlocked;
+        internal static bool AdvertiseClassicRental(CoopNet net) => false;
 
         private bool RentalAuthority => AdvertiseClassicRental(_net) && WalletSync.Instance?.Shared == true && WalletSync.Ready;
         private bool RentalFollower => _net != null && _net.OverSteam && !SessionGateway.IsDedicatedActive &&

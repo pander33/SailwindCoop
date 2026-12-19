@@ -230,8 +230,8 @@ internal static class FastReconnectTests
 
             // Host stamps ephemeral SailwindCoop.LiveHostSession GUID on start, initial save stream (even unforced),
             // and rotates/clears it on world change and teardown.
-            Assert(Calls(Method(coop, "StartHostSession"), "EnsureHostLiveSessionGuid"),
-                "StartHostSession must stamp ephemeral live host session GUID");
+            Assert(!Calls(Method(coop, "StartHostSession"), "EnsureHostLiveSessionGuid"),
+                "retired host entry must not create a peer session");
             Assert(AllMethods(coop).Any(m => m.HasBody && Calls(m, "ReadHostSaveBytes") && Calls(m, "EnsureHostLiveSessionGuid")),
                 "StreamSaveToClientInner must capture live host session GUID before reading save bytes");
             Assert(AllMethods(coop).Any(m => m.HasBody && Calls(m, "StampLiveSessionToken") && Calls(m, "Pack")),
@@ -358,8 +358,8 @@ internal static class FastReconnectTests
                 Method(items, "SetSaveBaseline").Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "_lastLoadedSaveIdentity"),
                 "ItemSync.SetSaveBaseline must persist _lastLoadedSaveIdentity across disconnects");
             Assert(Calls(Method(coop, "ReloadGameScenes"), "ResetLoadedWorldBaseline") &&
-                Calls(Method(coop, "StartHostSession"), "ResetLoadedWorldBaseline"),
-                "ReloadGameScenes and StartHostSession must reset _lastLoadedSaveIdentity");
+                !Calls(Method(coop, "StartHostSession"), "ResetLoadedWorldBaseline"),
+                "scene reload must reset the baseline; refused hosting must not touch the loaded world");
 
             // Pre-resume host/client gameplay isolation & Shattered Seas local-only boat tolerance.
             Assert(Calls(onGameMessage, "CanPeerExchangeItems"),

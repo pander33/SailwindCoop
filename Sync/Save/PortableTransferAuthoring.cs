@@ -15,6 +15,15 @@ namespace SailwindCoop.Sync
     {
         private const string Input = "WorldTransfer.json";
 
+        // A portable DTO can roundtrip on 1.0.4, but the live scene projection
+        // has only been verified against the 1.0.3 prefab and object registries.
+        private static readonly SailwindBuildProfile VerifiedNativeCopyBuild =
+            SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
+
+        internal static bool SupportsNativeCopy =>
+            VerifiedNativeCopyBuild != null && typeof(SaveContainer).Module.ModuleVersionId == VerifiedNativeCopyBuild.ModuleId &&
+            NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
+
         internal static string Preview(Func<Guid> identity, out string digest, out bool ownerCopy)
         {
             var transfer = ReadInput();
@@ -108,11 +117,7 @@ namespace SailwindCoop.Sync
 
         private static SaveContainer BuildContainer(PortableTransferReader transfer)
         {
-            // Verified against this game's DTOs and SaveLoadManager.LoadGame. Re-audit on game updates.
-            var build = SailwindBuildProfile.FindCatalog("1.0.3", "27456040", SailwindBuildProfile.Assembly103);
-            Require(build != null && typeof(SaveContainer).Module.ModuleVersionId == build.ModuleId &&
-                NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene),
-                "Native copy requires verified Sailwind 1.0.3 and vanilla scene data.");
+            Require(SupportsNativeCopy, "Native copy requires verified Sailwind 1.0.3 and vanilla scene data.");
             Require(GameState.playing && !GameState.currentlyLoading && SaveLoadManager.instance != null &&
                 PrefabsDirectory.instance != null && PlayerGold.currency != null && PlayerGold.currency.Length == 4,
                 "Load a local vanilla-compatible world first.");

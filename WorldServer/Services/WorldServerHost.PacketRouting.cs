@@ -694,6 +694,14 @@ namespace SailwindCoop.WorldServer
                                 spMsg.Serialize(relayWriter);
                                 payload = new ArraySegment<byte>(relayWriter.Data, 0, relayWriter.Length);
                             }
+                            else if (spMsg.Kind == (byte)NetObjKind.Item && NativeSoupSlice.IsPot(spMsg.PrefabIndex) &&
+                                Database.Items.TryGetValue((uint)spMsg.InstanceId, out var soup) &&
+                                soup.NativeConsumeRevision != 0 && spMsg.Revision <= soup.NativeConsumeRevision)
+                            {
+                                // The validated pose can be relayed but not its post-consumption-stale recipe.
+                                var writer = new NetDataWriter(); spMsg.Serialize(writer);
+                                payload = new ArraySegment<byte>(writer.CopyData());
+                            }
                             else if (spMsg.FreightId != Guid.Empty)
                                 payload = new ArraySegment<byte>(payload.Array, payload.Offset, payload.Count - 16);
                         }
@@ -711,7 +719,9 @@ namespace SailwindCoop.WorldServer
                             bool fenced = FenceCaulkStackObservation(session, isMsg);
                             if (!HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
-                            if (fenced)
+                            if (fenced || NativeSoupSlice.IsPot(isMsg.PrefabIndex) &&
+                                Database.Items.TryGetValue((uint)isMsg.InstanceId, out var soup) &&
+                                soup.NativeConsumeRevision != 0 && isMsg.Revision <= soup.NativeConsumeRevision)
                             {
                                 var corrected = new NetDataWriter();
                                 isMsg.Serialize(corrected);
@@ -1173,7 +1183,7 @@ namespace SailwindCoop.WorldServer
                 if (!ScopedAuthorityWire.WithinMailbox(session.CatchUpQueue.Count,
                     session.ScopedQueueBytes, bytes, Config.CatchUpMaxPendingDeltas))
                 {
-                    RequestScopedResnapshot(session);
+                    RequestScopedResnapshot(session, "catchup-queue");
                     return;
                 }
                 session.ScopedQueueBytes += bytes;

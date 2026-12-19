@@ -5,7 +5,7 @@ using UnityEngine;
 
 namespace SailwindCoop.Net
 {
-    internal enum NativeEatDrinkKind : byte { Eat = 1, Drink = 2 }
+    internal enum NativeEatDrinkKind : byte { Eat = 1, Drink = 2, StrangeMushroom = 3, Elixir = 4, Soup = 5 }
 
     // Only the six needs mutated by verified EatFood/Drink. Passive survival
     // and the remainder of PlayerCharacterState retain their existing owner.
@@ -55,8 +55,9 @@ namespace SailwindCoop.Net
             if (pending.InstanceId != next.InstanceId || pending.PrefabIndex != next.PrefabIndex ||
                 pending.NativeConsumeRevision <= next.NativeConsumeRevision) return;
             next.NativeConsumeRevision = pending.NativeConsumeRevision;
-            MaskReplicaScalars(pending.NativeConsumeRevision, next.Revision, pending.Amount, pending.Health,
-                ref next.Amount, ref next.Health);
+            if (MaskReplicaScalars(pending.NativeConsumeRevision, next.Revision, pending.Amount, pending.Health,
+                ref next.Amount, ref next.Health) && NativeSoupSlice.IsPot(next.PrefabIndex))
+                NativeSoupSlice.CopyRecipe(next.Details, pending.Details);
         }
 
         internal enum Outcome : byte { Applied = 1, Refused = 2, Uncertain = 3 }
@@ -69,14 +70,17 @@ namespace SailwindCoop.Net
             internal readonly uint Item, Revision, Sequence;
             internal readonly float Amount, Health;
             internal readonly ConsumeVitals Basis;
+            internal readonly float[] SoupFrames;
             internal Request(NativeEatDrinkKind kind, Guid id, ulong epoch, ulong session, ulong observedOperation,
-                uint sequence, uint item, uint revision, float amount, float health, ConsumeVitals basis)
+                uint sequence, uint item, uint revision, float amount, float health, ConsumeVitals basis, float[] soupFrames = null)
             {
                 Kind = kind; Id = id; Epoch = epoch; Session = session; ObservedOperation = observedOperation;
-                Sequence = sequence; Item = item; Revision = revision; Amount = amount; Health = health; Basis = basis;
+                Sequence = sequence; Item = item; Revision = revision; Amount = amount; Health = health; Basis = basis; SoupFrames = soupFrames;
             }
             internal bool IsValid =>
-                (Kind == NativeEatDrinkKind.Eat || Kind == NativeEatDrinkKind.Drink) &&
+                ((Kind == NativeEatDrinkKind.Eat || Kind == NativeEatDrinkKind.Drink ||
+                  Kind == NativeEatDrinkKind.StrangeMushroom || Kind == NativeEatDrinkKind.Elixir) ? SoupFrames == null :
+                 Kind == NativeEatDrinkKind.Soup && NativeSoupSlice.ValidFrames(SoupFrames)) &&
                 Id != Guid.Empty && Epoch != 0 && Session != 0 &&
                 Sequence != 0 && IsRequestItemReady(Item, Revision) &&
                 Finite(Amount) && Finite(Health) && Basis.IsValid;
@@ -87,6 +91,8 @@ namespace SailwindCoop.Net
                 w.Put((byte)Kind); BubbleWire.PutGuid(w, Id);
                 w.Put(Epoch); w.Put(Session); w.Put(ObservedOperation); w.Put(Sequence); w.Put(Item); w.Put(Revision);
                 w.Put(Amount); w.Put(Health); Basis.Write(w);
+                if (Kind == NativeEatDrinkKind.Soup)
+                    foreach (float dt in SoupFrames) w.Put(dt);
                 return w.CopyData();
             }
         }
@@ -97,11 +103,19 @@ namespace SailwindCoop.Net
         internal static bool TryRequest(byte[] raw, out Request request)
         {
             request = default;
-            if (raw?.Length != IntentBytes) return false;
+            if (raw == null || raw.Length < IntentBytes || raw.Length > IntentBytes + NativeSoupSlice.MaxFrames * sizeof(float)) return false;
+            bool soup = raw[0] == (byte)NativeEatDrinkKind.Soup;
+            int extra = raw.Length - IntentBytes;
+            if (soup ? extra == 0 || extra % sizeof(float) != 0 : extra != 0) return false;
             var r = new NetDataReader(raw);
             request = new Request((NativeEatDrinkKind)r.GetByte(), BubbleWire.ReadGuid(r), r.GetULong(), r.GetULong(),
-                r.GetULong(), r.GetUInt(), r.GetUInt(), r.GetUInt(), r.GetFloat(), r.GetFloat(), ConsumeVitals.Read(r));
+                r.GetULong(), r.GetUInt(), r.GetUInt(), r.GetUInt(), r.GetFloat(), r.GetFloat(), ConsumeVitals.Read(r), soup ? ReadFloats(r, extra / sizeof(float)) : null);
             return request.IsValid;
+        }
+
+        private static float[] ReadFloats(NetDataReader r, int n)
+        {
+            var a = new float[n]; for (int i = 0; i < n; ++i) a[i] = r.GetFloat(); return a;
         }
 
         internal readonly struct ItemProjection
@@ -111,18 +125,21 @@ namespace SailwindCoop.Net
             internal readonly int Prefab;
             internal readonly float Amount, Health;
             internal readonly bool Retired;
+            internal readonly float[] SoupExtras;
             internal ItemProjection(ulong epoch, ulong operation, uint item, uint revision,
-                int prefab, float amount, float health, bool retired)
+                int prefab, float amount, float health, bool retired, float[] soupExtras = null)
             {
                 Epoch = epoch; Operation = operation; Item = item; Revision = revision;
-                Prefab = prefab; Amount = amount; Health = health; Retired = retired;
+                Prefab = prefab; Amount = amount; Health = health; Retired = retired; SoupExtras = soupExtras;
             }
             internal void Write(NetDataWriter w)
-            { w.Put(Epoch); w.Put(Operation); w.Put(Item); w.Put(Revision); w.Put(Prefab); w.Put(Amount); w.Put(Health); w.Put(Retired); }
-            internal static ItemProjection Read(NetDataReader r) =>
-                new ItemProjection(r.GetULong(), r.GetULong(), r.GetUInt(), r.GetUInt(), r.GetInt(), r.GetFloat(), r.GetFloat(), r.GetBool());
+            { w.Put(Epoch); w.Put(Operation); w.Put(Item); w.Put(Revision); w.Put(Prefab); w.Put(Amount); w.Put(Health); w.Put(Retired); if (SoupExtras != null) foreach (float f in SoupExtras) w.Put(f); }
+            internal static ItemProjection Read(NetDataReader r, bool hasSoup = false) =>
+                new ItemProjection(r.GetULong(), r.GetULong(), r.GetUInt(), r.GetUInt(), r.GetInt(), r.GetFloat(), r.GetFloat(), r.GetBool(),
+                    hasSoup ? ReadFloats(r, 5) : null);
             internal bool Valid => Epoch != 0 && Operation != 0 && Item > 0 && Item < int.MaxValue &&
-                Revision > 0 && Prefab > 0 && Finite(Amount) && Finite(Health);
+                Revision > 0 && Prefab > 0 && Finite(Amount) && Finite(Health) &&
+                (NativeSoupSlice.IsPot(Prefab) ? !Retired && NativeSoupSlice.ValidRecipe(Health, Amount, SoupExtras) : SoupExtras == null);
         }
 
         internal static BubbleControlEnvelopeMsg Wrap(ushort kind, byte[] payload) =>
@@ -160,27 +177,32 @@ namespace SailwindCoop.Net
                 revision > 0 && revision < uint.MaxValue;
         }
 
-        internal static BubbleControlEnvelopeMsg EncodeItem(ItemProjection row)
+        internal static BubbleControlEnvelopeMsg EncodeItem(ItemProjection row, bool liveRainbow = false)
         {
             var w = new NetDataWriter();
             row.Write(w);
+            if (liveRainbow) w.Put((byte)7);
             return Wrap(PublicItem, w.CopyData());
         }
 
         internal static bool TryItem(byte[] raw, out ItemProjection row)
         {
             row = default;
-            if (raw?.Length != PublicBytes) return false;
-            row = ItemProjection.Read(new NetDataReader(raw));
-            return row.Valid;
+            if (raw == null || (raw.Length != PublicBytes && raw.Length != PublicBytes + 1 && raw.Length != PublicBytes + 20))
+                return false;
+            row = ItemProjection.Read(new NetDataReader(raw), raw.Length == PublicBytes + 20);
+            return row.Valid && (raw.Length != PublicBytes + 1 || row.Prefab == 98 && row.Retired && HasLiveRainbow(raw));
         }
 
+        internal static bool HasLiveRainbow(byte[] payload) => payload?.Length == PublicBytes + 1 && payload[PublicBytes] == 7;
+
         internal static BubbleControlEnvelopeMsg EncodeResult(Request request, Outcome outcome,
-            ItemProjection item = default, ConsumeVitals vitals = default)
+            ItemProjection item = default, ConsumeVitals vitals = default, byte elixirRoll = 0)
         {
             var w = new NetDataWriter();
             w.Put((byte)outcome); BubbleWire.PutGuid(w, request.Id); w.Put(request.Session);
             item.Write(w); vitals.Write(w);
+            if (elixirRoll != 0) w.Put(elixirRoll);
             return Wrap(Result, w.CopyData());
         }
 
@@ -188,12 +210,16 @@ namespace SailwindCoop.Net
             out ItemProjection item, out ConsumeVitals vitals)
         {
             id = default; session = 0; outcome = default; item = default; vitals = default;
-            if (raw?.Length != ReceiptBytes) return false;
+            if (raw == null || (raw.Length != ReceiptBytes && raw.Length != ReceiptBytes + 1 && raw.Length != ReceiptBytes + 20))
+                return false;
             var r = new NetDataReader(raw);
             outcome = (Outcome)r.GetByte(); id = BubbleWire.ReadGuid(r); session = r.GetULong();
-            item = ItemProjection.Read(r); vitals = ConsumeVitals.Read(r);
+            item = ItemProjection.Read(r, raw.Length == ReceiptBytes + 20); vitals = ConsumeVitals.Read(r);
+            bool random = outcome == Outcome.Applied && item.Retired && item.Prefab == 98;
+            if (random ? r.AvailableBytes != 1 || raw[raw.Length - 1] < 1 || raw[raw.Length - 1] > 7 : r.AvailableBytes != 0)
+                return false;
             return id != Guid.Empty && session != 0 && (outcome == Outcome.Applied ? item.Valid && vitals.IsValid :
-                outcome == Outcome.Refused || outcome == Outcome.Uncertain);
+                raw.Length == ReceiptBytes && (outcome == Outcome.Refused || outcome == Outcome.Uncertain));
         }
 
         internal static BubbleControlEnvelopeMsg EncodeSample(PlayerCharacterStateMsg state)

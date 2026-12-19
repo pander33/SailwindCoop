@@ -50,7 +50,7 @@ namespace SailwindCoop.Runtime
             {
                 return new ConnectionHint
                 {
-                    Text = "The host enabled 'Friends only' on Steam. Make sure you are Steam friends or ask the host to turn it off.",
+                    Text = "Check whether the server restricts access. Ask a friend on the server for its Dedicated invite or address.",
                     SuggestSteam = false
                 };
             }
@@ -59,7 +59,7 @@ namespace SailwindCoop.Runtime
             {
                 return new ConnectionHint
                 {
-                    Text = "Make sure the Steam client is running on both PCs, or switch to the LAN tab.",
+                    Text = "Make sure Steam is running or join the dedicated server directly by address.",
                     SuggestSteam = false
                 };
             }
@@ -68,7 +68,7 @@ namespace SailwindCoop.Runtime
             {
                 return new ConnectionHint
                 {
-                    Text = "Could not reach the host over Steam. Confirm the host is in Sailwind and has started hosting.",
+                    Text = "Confirm the dedicated server is running and that this is its current Steam relay address.",
                     SuggestSteam = false
                 };
             }
@@ -86,7 +86,7 @@ namespace SailwindCoop.Runtime
                 case AddressKind.Loopback:
                     return new ConnectionHint
                     {
-                        Text = "Check that another copy of Sailwind on this PC is hosting on UDP port " + portText + ".",
+                        Text = "Check that a standalone SailwindCoop.Server is listening on this PC on UDP port " + portText + ".",
                         SuggestSteam = false
                     };
                 case AddressKind.VpnOrCgnat:
@@ -98,13 +98,13 @@ namespace SailwindCoop.Runtime
                 case AddressKind.PrivateLan:
                     return new ConnectionHint
                     {
-                        Text = "Check that both PCs are on the same local network, UDP port " + portText + " is allowed in Windows Firewall, and the host started hosting.",
+                        Text = "Check that both PCs are on the same local network, UDP port " + portText + " is allowed in Windows Firewall, and the dedicated server is running.",
                         SuggestSteam = steamAvailable
                     };
                 default:
                     return new ConnectionHint
                     {
-                        Text = "Direct internet joins require UDP port " + portText + " forwarded on the host's router (NAT). Steam P2P works without port forwarding.",
+                        Text = "Check that the server firewall allows UDP port " + portText + " and, if behind NAT, that the port is forwarded.",
                         SuggestSteam = steamAvailable
                     };
             }

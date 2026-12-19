@@ -195,7 +195,7 @@ namespace SailwindCoop.Runtime
         /// <summary>The world a pending join leaves is the player's own and sits in the slot the join
         /// writes the host's world into.</summary>
         public bool PendingJoinReplacesOwnSave =>
-            !_inHostWorldCopy && SaveSlots.currentSlot == CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value);
+            !_inHostWorldCopy && SaveSlots.currentSlot == CoopSettingsLogic.DedicatedCoopSaveSlot;
         public bool ClientJoined =>
             _clientCoopWorldLoaded && Net.Role == Role.Client && Net.State == LinkState.Connected && Net.IsMemberReady(Net.MyNetId);
         public bool HasPendingWorldJoin => _pendingWorldJoin != null;
@@ -368,9 +368,9 @@ namespace SailwindCoop.Runtime
 
             Net.PlayerGuid = CoopIdentity.Load(System.IO.Path.Combine(BepInEx.Paths.ConfigPath, "SailwindCoop")).ToString("N");
             Authority = new CoopSessionContext(() => Net != null && Net.Role == Role.Host);
-            Dice = new DiceSync(Net) { AllowStakes = Plugin.Cfg.DiceStakes.Value };
-            Knockdown = new PlayerKnockdown(Net) { Enabled = Plugin.Cfg.KnockdownByItems.Value };
-            ItemCatch = new ItemCatchSync(Net) { Enabled = Plugin.Cfg.CatchThrownItems.Value };
+            Dice = new DiceSync(Net);
+            Knockdown = new PlayerKnockdown(Net);
+            ItemCatch = new ItemCatchSync(Net);
             PlayerSounds = new PlayerActionSoundSync(Net);
             Sit = new PlayerSit();
             Voice = new VoiceSync(Net, Players);
@@ -440,8 +440,7 @@ namespace SailwindCoop.Runtime
             Shipyard = new ShipyardSync(Net, () => _clientCoopWorldLoaded);
             Shipyard.Dispatch = OnGameMessage;
             Shipyard.RebuildHull = id => { ShipyardSync.ReleaseControls(id); Controls.InvalidateHull(id); Anchor.InvalidateHull(id); Mooring.InvalidateHull(id); Damage.InvalidateHull(id); Interactions.InvalidateHull(id); Dice.InvalidateHull(id); SailCustomizationCompat.OnRemoteHullRebuild(); WorldAudioOcclusion.Clear(); };
-            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = CoopSettingsLogic.ClampSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) };
-            Plugin.Cfg.CoopSaveSlot.SettingChanged += OnCoopSaveSlotChanged;
+            SaveTransfer = new SaveTransferSync(Net) { CoopSlot = CoopSettingsLogic.DedicatedCoopSaveSlot };
             SaveTransfer.OnSendCompleted += doneNetId => Net.SetMemberState(doneNetId, MemberJoinState.LoadingWorld);
             SaveTransfer.OnSendFailed += failedNetId =>
             {
@@ -1346,8 +1345,6 @@ namespace SailwindCoop.Runtime
 
         private void OnDestroy()
         {
-            if (Plugin.Cfg?.CoopSaveSlot != null)
-                Plugin.Cfg.CoopSaveSlot.SettingChanged -= OnCoopSaveSlotChanged;
             AvatarCatalog.FlushPending();
             _avatarUI?.Dispose();
             TeardownSession("destroy", saveClientProfile: true);

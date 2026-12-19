@@ -37,6 +37,8 @@ namespace SailwindCoop.Server
                 {
                     if (string.IsNullOrWhiteSpace(explicitWorld)) resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
                     CheckpointWriter.RequireNoPendingReplacement(resolvedWorld);
+                    DedicatedWorldProfile.Preflight(resolvedWorld, candidate);
+                    DedicatedGameplayPolicy.Apply(candidate);
                     candidate.ValidateCargoTradeModes();
                     candidate.ValidateDurableCommandSource(resolvedWorld, !string.IsNullOrWhiteSpace(opt.ImportSaveArg),
                         standardStandaloneWorlds: true);

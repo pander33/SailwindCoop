@@ -17,11 +17,12 @@ namespace SailwindCoop.Runtime
         private ShipItem _awaitConsumeItem;
         private float _consumeTimeout;
         private bool _consumeWarned;
+        private ulong _lastElixirRainbow;
 
-        internal bool ConsumptionPending(ShipItem item) => item != null && item == _awaitConsumeItem &&
-            _awaitConsume.Id != Guid.Empty;
+        internal bool ConsumptionPending(ShipItem item) => HasQueuedSoup(item) ||
+            item != null && item == _awaitConsumeItem && _awaitConsume.Id != Guid.Empty;
 
-        internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision)
+        internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, float[] soupFrames = null)
         {
             if (!SupportsNativeConsumption || !_joinCommitted || State != DedicatedClientState.Playing ||
                 !GameState.playing || GameState.currentlyLoading || GameState.recovering || _awaitConsume.Id != Guid.Empty)
@@ -32,8 +33,10 @@ namespace SailwindCoop.Runtime
                 NativeConsumptionRules.NativeRange(PlayerNeeds.vitamins, .01f),
                 NativeConsumptionRules.NativeRange(PlayerNeeds.alcohol));
             if (++_consumeRequestSequence == 0) ++_consumeRequestSequence;
+            var pot = item as ShipItemSoup;
             var request = new NativeConsumptionWire.Request(kind, Guid.NewGuid(), WorldEpoch, SessionId, _consumeOperation,
-                _consumeRequestSequence, id, revision, item.amount, item.health, basis);
+                _consumeRequestSequence, id, revision, pot != null ? pot.currentEnergy : item.amount,
+                pot != null ? pot.currentWater : item.health, basis, soupFrames);
             if (!request.IsValid) return false;
             var msg = NativeConsumptionWire.Wrap(NativeConsumptionWire.Intent, request.Encode());
             if (!SendNativeConsumptionEnvelope(msg)) return false;
@@ -107,6 +110,7 @@ namespace SailwindCoop.Runtime
                  accepted.Item != request.Item || accepted.Revision <= request.Revision)) return true;
 
             // Release the native pointer before projecting a confirmed despawn.
+            var heldBeforeProjection = _awaitConsumeItem;
             _awaitConsume = default; _awaitConsumeItem = null;
             if (outcome == NativeConsumptionWire.Outcome.Refused)
             {
@@ -115,6 +119,23 @@ namespace SailwindCoop.Runtime
             }
 
             _consumeOperation = accepted.Operation;
+            try
+            {
+                // Detach the disco child using the vanilla method BEFORE retiring its bottle.
+                // Observers never receive the drinker's private receipt or disco/mushroom effects.
+                if (SupportsCompleteNativeConsumption && request.Kind == NativeEatDrinkKind.Elixir &&
+                    accepted.Prefab == 98 && accepted.Retired)
+                {
+                    byte roll = env.Payload[env.Payload.Length - 1];
+                    if (roll == 6 && heldBeforeProjection is ShipItemRandomElixir e && e != null)
+                        NativeConsumptionPatches.PlayDisco.Invoke(e, null);
+                    if (roll == 7 && Rainbow.instance != null) Rainbow.instance.ForceShowRainbow();
+                }
+                else if (request.Kind == NativeEatDrinkKind.StrangeMushroom && accepted.Prefab == 48 &&
+                    SupportsCompleteNativeConsumption && accepted.Retired && PlayerTobacco.instance != null)
+                    PlayerTobacco.instance.EatStrange(NativeConsumptionRules.StrangeDose(accepted.Amount));
+            }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Consumption] Native cosmetic projection failed: " + ex.Message); }
             try { ItemSync.Instance?.ProjectNativeConsumption(accepted); }
             finally
             {
@@ -129,9 +150,10 @@ namespace SailwindCoop.Runtime
                 PlayerNeeds.alcohol = NativeConsumptionRules.NativeRange(PlayerNeeds.alcohol + (after.Alcohol - before.Alcohol));
             }
 
-            if (PlayerNeeds.instance != null) PlayerNeeds.instance.eatCooldown = .5f;
+            bool soundReady = PlayerNeeds.instance != null && PlayerNeeds.instance.eatCooldown <= 0f;
+            if (request.Kind != NativeEatDrinkKind.Elixir && PlayerNeeds.instance != null) PlayerNeeds.instance.eatCooldown = .5f;
             if (PlayerNeedsUI.instance != null) PlayerNeedsUI.instance.ShowFeedback();
-            if (request.Kind == NativeEatDrinkKind.Drink && Refs.playerMouthCol != null)
+            if ((request.Kind == NativeEatDrinkKind.Drink || request.Kind == NativeEatDrinkKind.Soup && soundReady) && Refs.playerMouthCol != null)
                 Refs.playerMouthCol.PlayDrinkSound();
             return true;
         }
@@ -143,7 +165,15 @@ namespace SailwindCoop.Runtime
         {
             if (SupportsNativeConsumption && msg is BubbleControlEnvelopeMsg env &&
                 NativeConsumptionWire.TryItem(env.Payload, out var item) && item.Epoch == WorldEpoch)
+            {
                 ItemSync.Instance?.ProjectNativeConsumption(item);
+                if (SupportsCompleteNativeConsumption && _joinCommitted && item.Operation > _lastElixirRainbow &&
+                    NativeConsumptionWire.HasLiveRainbow(env.Payload))
+                {
+                    _lastElixirRainbow = item.Operation;
+                    if (Rainbow.instance != null) Rainbow.instance.ForceShowRainbow();
+                }
+            }
         }
 
         internal static void NotifyConsumption(string message)
@@ -160,6 +190,7 @@ namespace SailwindCoop.Runtime
 
         private void PollNativeConsumption()
         {
+            FlushSoupFrames();
             if (_awaitConsume.Id != Guid.Empty && Time.realtimeSinceStartup >= _consumeTimeout)
                 WarnUnknownConsumption();
             // The transport can deliver the original result. Do not send a new
@@ -169,6 +200,8 @@ namespace SailwindCoop.Runtime
         private void ResetNativeConsumption()
         {
             _offeredNativeConsumption = SupportsNativeConsumption = false;
+            ResetSoupFrames();
+            _lastElixirRainbow = 0;
             _consumeOperation = 0; _consumeSequence = _consumeRequestSequence = 0;
             _awaitConsume = default; _awaitConsumeItem = null; _consumeWarned = false;
         }

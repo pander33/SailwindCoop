@@ -30,18 +30,13 @@ namespace SailwindCoop.Sync
         private ClassicCarrierMessage _classicCarrierClient;
         private float _nextClassicCarrierStatus, _nextClassicCarrierSave;
 
-        internal static bool AdvertiseClassicCarrier(CoopNet net) => ClassicCarrierReady(net) &&
-            Plugin.Cfg.ClassicHostCarrierTransactions.Value && Plugin.Cfg.SharedWallet.Value;
+        internal static bool AdvertiseClassicCarrier(CoopNet net) => false;
 
-        internal static bool AdvertiseClassicPersonalCheckout(CoopNet net) => ClassicCarrierReady(net) &&
-            Plugin.Cfg.ClassicHostCarrierTransactions.Value && !Plugin.Cfg.SharedWallet.Value;
+        internal static bool AdvertiseClassicPersonalCheckout(CoopNet net) => false;
 
         internal static bool AdvertiseClassicPersonalRecovery(CoopNet net) => net != null && net.OverSteam &&
             !SessionGateway.IsDedicatedActive && SessionGateway.IsP2PHost(net) &&
             SavePatches.CargoSaveReady && SavePatches.StagedLoadReady;
-
-        private static bool ClassicCarrierReady(CoopNet net) => AdvertiseClassicPersonalRecovery(net) &&
-            PaidCartNativeHooks.ClassicReady && ItemPatches.ClassicCarrierFenceReady && EconomyOverhaulCompat.ClassicCarrierGuardReady;
 
         internal bool BlocksClassicNativeCartBulk =>
             !SessionGateway.IsDedicatedActive &&

@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         NativeWaterV1 = 64,
         DeckCharts = 128,
         ScopedAuthorityV1 = 256,
+        CompleteNativeConsumptionV1 = 512,
     }
 
     /// <summary>
@@ -52,11 +53,14 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.NativeWaterV1, "NATIVE-WATER-1\n"),
             new FeatureStamp(DurableWorldFeatures.DeckCharts, "PUBLIC-DECK-CHARTS-1\n"),
             new FeatureStamp(DurableWorldFeatures.ScopedAuthorityV1, "SCOPED-AUTHORITY-1\n"),
+            new FeatureStamp(DurableWorldFeatures.CompleteNativeConsumptionV1, "COMPLETE-NATIVE-CONSUMPTION-1\n"),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & DurableWorldFeatures.NativeWallsV1) != 0 &&
+            if ((features & DurableWorldFeatures.CompleteNativeConsumptionV1) != 0 &&
+                    (features & DurableWorldFeatures.NativeConsumptionV1) == 0 ||
+                (features & DurableWorldFeatures.NativeWallsV1) != 0 &&
                     (features & DurableWorldFeatures.NativeLampSocketsV1) == 0 ||
                 (features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 &&
                     (features & DurableWorldFeatures.RescueV1) == 0)

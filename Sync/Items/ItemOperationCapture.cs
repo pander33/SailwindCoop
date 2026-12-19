@@ -264,13 +264,13 @@ namespace SailwindCoop.Sync
         private struct DrainCapture
         {
             public float Water;
-            public bool Spilling;
+            public bool Spilling, Entered;
             public ItemOperationCapture.Scope Scope;
         }
 
         private static bool PreDrain(ShipItemSoup __instance, bool __0, out DrainCapture __state)
         {
-            __state = new DrainCapture { Water = float.NaN, Spilling = __0 };
+            __state = new DrainCapture { Water = float.NaN, Spilling = __0, Entered = true };
             // Called every frame for a tilted pot, also outside a session: no closure.
             try
             {
@@ -287,6 +287,9 @@ namespace SailwindCoop.Sync
         }
         private static void PostDrain(ShipItemSoup __instance, DrainCapture __state)
         {
+            // A higher-priority Dedicated prefix can replace drinking entirely; Harmony still calls postfixes.
+            // Default(__state).Water is zero, not the pot's observed preimage.
+            if (!__state.Entered) return;
             if (__state.Scope != null)
             {
                 PatchGuard.Run(__state.Scope.Dispose, Report);

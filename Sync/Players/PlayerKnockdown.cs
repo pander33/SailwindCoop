@@ -54,7 +54,6 @@ namespace SailwindCoop.Sync
         private Quaternion _savedRotation;
         private CoopLog.Repeat _report;
 
-        public bool Enabled = true;
         public bool Down => _body != null;
 
         public PlayerKnockdown(CoopNet net) { _net = net; }
@@ -66,7 +65,7 @@ namespace SailwindCoop.Sync
             if (_bodyMaterial != null) ReleaseBodyMaterial(); // body disappeared with its parent
             var coop = CoopBehaviour.Instance;
             Transform player = coop?.Players?.LocalPlayer;
-            if (!Enabled || !SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing ||
+            if (!SessionGateway.IsConnected(_net) || !CoordSpace.Ready || !GameState.playing ||
                 GameState.currentlyLoading || player == null || coop.Items == null)
             {
                 _tracks.Clear(); _held = null;
@@ -427,7 +426,8 @@ namespace SailwindCoop.Sync
         {
             try
             {
-                if (_moved || _body == null || camera != Camera.main) return;
+                if (_moved || _body == null || camera != Camera.main ||
+                    Plugin.Cfg?.ReduceKnockdownCameraMotion?.Value == true) return;
                 Transform player = CoopBehaviour.Instance?.Players?.LocalPlayer;
                 if (player == null) return;
                 var eye = camera.transform;

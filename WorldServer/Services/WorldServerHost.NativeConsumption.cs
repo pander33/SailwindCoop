@@ -27,6 +27,18 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private static bool SpendSoupBudget(WorldClientSession session, float[] frames, long monotonicMs)
+        {
+            double elapsed = session.LastSoupSampleMs == 0 ? 1 :
+                Math.Max(0, monotonicMs - session.LastSoupSampleMs) / 1000d;
+            session.LastSoupSampleMs = Math.Max(1L, monotonicMs);
+            session.SoupBudgetSeconds = Math.Min(1d, session.SoupBudgetSeconds + elapsed);
+            double duration = 0; foreach (float dt in frames) duration += dt;
+            if (duration > session.SoupBudgetSeconds + 1e-6) return false;
+            session.SoupBudgetSeconds = Math.Max(0, session.SoupBudgetSeconds - duration);
+            return true;
+        }
+
         private void AcceptFirstNativeCoconutPickup(WorldClientSession session, byte[] payload)
         {
             if (IsPaused || IsDraining ||
@@ -79,6 +91,7 @@ namespace SailwindCoop.WorldServer
                     item.NativeSocket != NativeSocketKind.None || item.NativeWall.HasValue ||
                     HasNonWorldSceneMetadata(item.SceneKey) || item.Amount != state.Amount || item.Health != state.Health ||
                     !NativeConsumptionRules.TryFood(item.PrefabIndex, out _) ||
+                    item.PrefabIndex == 48 && !Database.RequiresCompleteNativeConsumption ||
                     IsManagedConsumablePrefab(leader, item.PrefabIndex) || !IsItemInBubbleScope(item, bubble) ||
                     IsDeckAuthorityPending(itemId: item.ItemId))
                     continue;
@@ -158,6 +171,8 @@ namespace SailwindCoop.WorldServer
             if (request.ObservedOperation < session.ConsumeOperation)
                 return true; // An old reliable retry cannot change a confirmed outcome after cache eviction.
             if (request.ObservedOperation != session.ConsumeOperation || IsPaused || IsDraining ||
+                request.Kind == NativeEatDrinkKind.Soup && (!CompleteNativeConsumptionEnabled ||
+                    (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0 || !SpendSoupBudget(session, request.SoupFrames, CurrentLogicMs())) ||
                 !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || !IsPlayingHandScope(session, bubble) ||
                 !bubble.MemberNetIds.Contains(session.NetId) || session.PendingTeleportVesselId != Guid.Empty ||
                 session.PendingTeleportGuardUntilMs > CurrentLogicMs() ||
@@ -204,14 +219,20 @@ namespace SailwindCoop.WorldServer
                         sample.State.Revision = after.ItemRevision;
                         sample.State.Health = after.Health;
                         sample.State.Amount = after.Amount;
+                        if (request.Kind == NativeEatDrinkKind.Soup)
+                            NativeSoupSlice.CopyRecipe(sample.State.Details, after.Amount, after.Health, after.ExtraValues);
                     }
             }
 
             var projection = NativeConsumptionWire.EncodeItem(NativeConsumptionWal.Project(Database.WorldEpoch, operation, after));
+            var liveProjection = request.Kind == NativeEatDrinkKind.Elixir && after.PrefabIndex == 98 &&
+                payload[payload.Length - 1] == 7
+                ? NativeConsumptionWire.EncodeItem(NativeConsumptionWal.Project(Database.WorldEpoch, operation, after), liveRainbow: true)
+                : projection;
             foreach (uint viewerId in bubble.MemberNetIds)
                 if (viewerId != session.NetId && _sessionsByNetId.TryGetValue(viewerId, out var viewer) &&
                     viewer.SupportsNativeConsumption && IsPlayingHandScope(viewer, bubble))
-                    SendItemMessageToPeer(viewer, projection, null);
+                    SendItemMessageToPeer(viewer, liveProjection, null);
 
             // A bootstrap may contain the older bottle or a public copy of the
             // now-consumed item. Only include scoped joining viewers; there is

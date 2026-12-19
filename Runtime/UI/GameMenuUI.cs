@@ -104,8 +104,6 @@ namespace SailwindCoop.Runtime
         private readonly TeamMenu _teams = new TeamMenu();
         private bool _serversSubPageOpen;
         private int _serversPageIndex;
-        private bool _hostWorldSubPageOpen;
-        private bool _confirmResetStandaloneWorld;
         private SteamInvitePicker _steamInvites;
         private bool _crewSubPageOpen;
         private int _crewPageIndex;
@@ -599,8 +597,6 @@ namespace SailwindCoop.Runtime
             _steamInvites = null;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
-            _hostWorldSubPageOpen = false;
-            _confirmResetStandaloneWorld = false;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1211,8 +1207,6 @@ namespace SailwindCoop.Runtime
             _steamInvites = null;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
-            _hostWorldSubPageOpen = false;
-            _confirmResetStandaloneWorld = false;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1234,8 +1228,6 @@ namespace SailwindCoop.Runtime
             if (_crewTransferBoatIndex != 0) { _crewTransferBoatIndex = 0; _crewPageIndex = 0; Refresh(); return; }
             if (_crewSubPageOpen) { _teams.Cancel(); _crewSubPageOpen = false; _crewPageIndex = 0; _crewTransferBoatIndex = 0; _crewRenameBoatIndex = 0; _crewRenameVesselId = Guid.Empty; _crewSellConfirmBoatIndex = 0; Refresh(); return; }
             if (_typing) { _typing = false; Refresh(); return; }
-            if (_confirmResetStandaloneWorld) { _confirmResetStandaloneWorld = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
-            if (_hostWorldSubPageOpen) { _hostWorldSubPageOpen = false; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_serversSubPageOpen) { _serversSubPageOpen = false; _serversPageIndex = 0; PlayUiSound(UISounds.buttonBack); Refresh(); return; }
             if (_window.ViewNeedsPasscode || _coop.NeedsPasscodePrompt) { CancelPasscodeTyped(); Refresh(); return; }
             if (_window.ViewConfirmWorldJoin) { _coop.CancelWorldJoin(); Refresh(); return; }
@@ -1269,8 +1261,6 @@ namespace SailwindCoop.Runtime
             _steamInvites = null;
             _serversSubPageOpen = false;
             _serversPageIndex = 0;
-            _hostWorldSubPageOpen = false;
-            _confirmResetStandaloneWorld = false;
             _crewSubPageOpen = false;
             _crewPageIndex = 0;
             _crewTransferBoatIndex = 0;
@@ -1537,8 +1527,6 @@ namespace SailwindCoop.Runtime
             {
                 _serversSubPageOpen = false;
                 _serversPageIndex = 0;
-                _hostWorldSubPageOpen = false;
-                _confirmResetStandaloneWorld = false;
             }
             _steamInvites = _window.ViewDedicatedPlaying && mode == CoopMenuUI.Mode.Joined
                 ? _steamInvites?.Sync(_coop.Dedicated) : null;
@@ -1581,9 +1569,7 @@ namespace SailwindCoop.Runtime
             {
                 body = (_window.ViewLeavesHostCopy ? "Leave this host's world and join " : "Save this world and join ") +
                        _coop.JoinDestination + "?" +
-                       (_coop.PendingJoinReplacesOwnSave
-                           ? "\nThis world is in " + CoopSettingsLogic.FormatSaveSlot(Plugin.Cfg.CoopSaveSlot.Value) + ": the host's world will REPLACE it."
-                           : _window.ViewLeavesHostCopy ? "\nYour character's progress is kept in your guest profile." : "\nThe host's world goes into its own save slot.");
+                       (_window.ViewLeavesHostCopy ? "\nYour progress stays with that server." : "\nThe server world uses its own co-op slot.");
                 rows.Add(new Entry("Cancel", _coop.CancelWorldJoin));
                 primary = new Entry(_window.ViewLeavesHostCopy ? "Leave and join" : "Save and join", ConfirmWorldJoin);
             }
@@ -2264,47 +2250,13 @@ namespace SailwindCoop.Runtime
 #endif
             primary = _typing
                 ? new Entry("Join", JoinTyped, canJoin)
-                : world
-                    ? HostThisWorld()
-                    : HostStandaloneWorldEntry(canJoin);
+                : new Entry("Join by address / ID", StartTyping, canJoin);
             if (PatchHealth.Blocker != null)
             {
                 _serversSubPageOpen = false;
-                _hostWorldSubPageOpen = false;
-                _confirmResetStandaloneWorld = false;
                 rows.Add(Network());
                 if (!_typing) rows.Add(SettingsEntry());
                 return "Co-op is unavailable: " + PatchHealth.Blocker;
-            }
-
-            if (!_typing && !world && _hostWorldSubPageOpen)
-            {
-                bool netReady = !_window.SteamMode || _window.SteamReady;
-                if (_confirmResetStandaloneWorld)
-                {
-                    rows.Add(new Entry("Yes, reset & start fresh", () =>
-                    {
-                        _confirmResetStandaloneWorld = false;
-                        _hostWorldSubPageOpen = false;
-                        _window.StartStandaloneBubbleWorld(resetExistingWorld: true);
-                    }, canJoin && netReady));
-                    primary = new Entry("Cancel", () => { _confirmResetStandaloneWorld = false; PlayUiSound(UISounds.buttonBack); Refresh(); });
-                    return "Reset your standalone hosted world?\nThis deletes the existing new-world save and creates a fresh multi-ship world.";
-                }
-                rows.Add(new Entry("Continue hosted world", () =>
-                {
-                    _hostWorldSubPageOpen = false;
-                    _window.StartStandaloneBubbleWorld(resetExistingWorld: false);
-                }, canJoin && netReady));
-                rows.Add(new Entry("Start fresh world", () =>
-                {
-                    PlayUiSound(UISounds.buttonClick);
-                    _confirmResetStandaloneWorld = true;
-                    Refresh();
-                }, canJoin && netReady));
-                rows.Add(Network());
-                primary = new Entry("Back", Back);
-                return "Standalone Multi-Ship World.\nContinue your saved world or start a fresh one.";
             }
 
             int unverifiedSavedCount = 0;
@@ -2328,11 +2280,8 @@ namespace SailwindCoop.Runtime
 
             var fixedRows = new List<Entry>();
             string field = _typing ? (_typedText ?? "") : (_window.UniversalJoinField ?? "");
-            string shownField = string.Equals(field, "127.0.0.1", StringComparison.Ordinal) ? "this PC" : field;
             string caret = (int)(Time.unscaledTime * 2f) % 2 == 0 ? "_" : " ";
-            fixedRows.Add(_typing
-                ? new Entry("Join: " + Tail(field, RowWidth - 8) + caret, JoinTyped, canJoin)
-                : new Entry("Join by address / ID" + (shownField.Length > 0 && shownField != "this PC" ? ": " + shownField : ""), StartTyping, canJoin));
+            if (_typing) fixedRows.Add(new Entry("Address: " + Tail(field, RowWidth - 10) + caret, JoinTyped, canJoin));
             if (!_typing) fixedRows.Add(SettingsEntry());
 
             int room = Rows - fixedRows.Count;
@@ -2359,8 +2308,6 @@ namespace SailwindCoop.Runtime
             else
                 body = "Looking for servers and friends... Use 'Join by address / ID' to connect to a remote server.";
 
-            if (!_typing && world)
-                body = "Host this world, or join a server. " + body;
             if (!_typing && _window.ViewClientSlot > 0)
                 body = "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.Net.PlayerName + "] " + body;
 
@@ -2379,7 +2326,7 @@ namespace SailwindCoop.Runtime
             LanHost[] hosts = _window.ViewLanHosts ?? Array.Empty<LanHost>();
             SteamFriendInfo[] liveFriends = _window.SteamReady ? _window.SteamFriends : null;
 
-            // 1. Live discovered LAN & bookmarked remote servers (Dedicated and P2P)
+            // 1. Live discovered LAN & bookmarked remote Dedicated servers
             for (int i = 0; i < hosts.Length; i++)
             {
                 LanHost host = hosts[i];
@@ -2389,7 +2336,7 @@ namespace SailwindCoop.Runtime
                                    () => _window.JoinLan(host), canJoin && sameProtocol && host.Accepting && !full));
             }
 
-            // 2. Active Steam friends hosting P2P or playing on a remote Dedicated server
+            // 2. Active Steam friends on a Dedicated server
             if (liveFriends != null)
             {
                 var seenDedicatedFriends = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2439,7 +2386,7 @@ namespace SailwindCoop.Runtime
         private static bool IsEndpointLive(string address, int port, LanHost[] liveHosts, LanSearch lanSearch)
         {
             if (string.IsNullOrWhiteSpace(address) || port <= 0) return false;
-            if (lanSearch != null && lanSearch.TryGetLiveHost(address, port, out _))
+            if (lanSearch != null && lanSearch.TryGetLiveHost(address, port, out LanHost live) && live.IsDedicated)
                 return true;
             if (liveHosts == null) return false;
             for (int i = 0; i < liveHosts.Length; i++)
@@ -2479,28 +2426,6 @@ namespace SailwindCoop.Runtime
             return prefix + clipped + suffix;
         }
 
-        private Entry HostStandaloneWorldEntry(bool canJoin)
-        {
-            bool netReady = !_window.SteamMode || _window.SteamReady;
-            if (_window.ViewHasStandaloneBubbleWorld)
-            {
-                return new Entry("Host world", () =>
-                {
-                    PlayUiSound(UISounds.buttonClick);
-                    _hostWorldSubPageOpen = true;
-                    _confirmResetStandaloneWorld = false;
-                    Refresh();
-                }, canJoin && netReady);
-            }
-            return new Entry("Host new world", () => _window.StartStandaloneBubbleWorld(resetExistingWorld: false), canJoin && netReady);
-        }
-
-        private Entry HostThisWorld()
-        {
-            bool available = PatchHealth.Blocker == null && !_coop.LeavingWorld;
-            return new Entry("Host this world", _window.HostWorld, available && (!_window.SteamMode || _window.SteamReady));
-        }
-
         private string Hosting(CoopNet net, List<Entry> rows, out Entry primary)
         {
             if (_window.ViewIsBubbleHosting)
@@ -2530,8 +2455,6 @@ namespace SailwindCoop.Runtime
             rows.Add(new Entry(net.OverSteam ? "Copy my Steam ID" : "Copy address", _window.CopyHostAddress,
                                net.OverSteam || _window.ViewHostAddress.Length > 0));
             rows.Add(new Entry(net.AcceptingClients ? "Lock session" : "Open session", _window.ToggleAccepting));
-            rows.Add(new Entry(_window.ViewSharedWallet ? "Money: shared" : "Money: personal",
-                               () => _window.SharedWallet(!_window.ViewSharedWallet)));
             if (net.OverSteam) rows.Add(WhoCanJoin());
             rows.Add(SettingsEntry());
             primary = new Entry("End session", RequestEndSessionConfirm);
