@@ -208,7 +208,8 @@ namespace SailwindCoop.WorldServer
                 if (productionWorld)
                 {
                     // The early check protects configuration recovery. Re-select the state under
-                    // the world lock before even constructing a WAL (its constructor creates operations/).
+                    // the world lock before scanning the WAL. Opening it for
+                    // writes remains a separate step after config publication.
                     Checkpoints = prelockedCheckpoints ?? new CheckpointWriter(_worldDir);
                     Checkpoints.AcquireWorldLock();
                     haveCheckpoint = Checkpoints.TryLoadLatestValid(out loadedDb, out checkpointReceipts, out loadedManifest);
@@ -222,6 +223,10 @@ namespace SailwindCoop.WorldServer
                         if (DedicatedWorldProfile.IsInitializedOrIncomplete(_worldDir))
                             throw new InvalidDataException("A verified current Dedicated checkpoint is required; incomplete world data was left in place.");
                         DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
+                    }
+                    Config.RevalidateStartupConfig?.Invoke();
+                    if (!haveCheckpoint)
+                    {
                         // If a fresh config is unwritable, do not leave a
                         // marker-only world that would be refused on retry.
                         publishStartupConfig?.Invoke(Config.WorldId);
@@ -412,6 +417,10 @@ namespace SailwindCoop.WorldServer
                 ReplayedWalRecords = WalTx.ReplayAll(walStartup.Replay);
                 if (ReplayedWalRecords != walStartup.Replay.Count || Database.LastOperationId != Wal.LastOperationId)
                     throw new InvalidDataException("Operation replay did not reach the expected checkpoint watermark.");
+                // A missing config may lose its publish race even after the
+                // locked recheck. Do not repair WAL or create rollback/fence
+                // artifacts until that non-overwriting publication succeeds.
+                publishStartupConfig?.Invoke(Database.WorldId);
                 bool fence = profileBaseline != null && (profileBaseline.VerifiedPro6 ||
                     System.Linq.Enumerable.Any(Database.Players.Values, p => p.HasPrivateMissionState));
                 // Offline apply/reset use the same path. Preserve the unchanged
@@ -421,10 +430,8 @@ namespace SailwindCoop.WorldServer
                     Checkpoints.PublishPrivateProfileBackup(backup, Wal.LastOperationId, fence);
                 Wal.OpenAfterStartupScan(walStartup);
                 if (fence) Checkpoints.FencePrivateProfileCheckpoint();
-                // Do not change the stored identity before validating the checkpoint and WAL.
-                if (publishStartupConfig != null)
-                    publishStartupConfig(Database.WorldId);
-                else if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
+                // Legacy identity writes retain their previous recovery order.
+                if (publishStartupConfig == null && !offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
                     SaveConfigSafe();
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
@@ -500,6 +507,7 @@ namespace SailwindCoop.WorldServer
                     EmitLog("[Mods] Added Signal Flares consumables to the required world mods. Rollback requires the pre-migration backup.");
                 }
                 if (!offlineMaintenanceMode) PrepareWorldContentCatalog();
+                if (!offlineMaintenanceMode && NativeShelfCheckoutWal.IsEnabled(Database)) ConfigureNativeShelfPilot();
                 Services.Register(ModCompat);
                 ModSharing = new ServerModSharing(Config, _worldDir, EmitLog);
                 if (!offlineMaintenanceMode && !deferModSharingScan)

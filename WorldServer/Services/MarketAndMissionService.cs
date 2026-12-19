@@ -31,7 +31,8 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.ShopRequest, (in PacketDispatchContext ctx) =>
             {
                 var request = (ShopRequestMsg)ctx.Message;
-                if (request.IsShelf && ctx.Session.SupportsShelfReservations)
+                if (request.IsShelf && ctx.Session.SupportsShelfReservations &&
+                    !NativeShelfCheckoutWal.IsEnabled(_host.Database))
                     _host.HandleShelfReservation(ctx.Session, request, ctx.LogicNowMs);
                 else RejectLegacyShopRequest(ctx.Session);
             });
@@ -88,7 +89,7 @@ namespace SailwindCoop.WorldServer
             if (_host.IsManagedConsumablePrefab(session, shopTaken.PrefabIndex)) return;
             // On opt-in vanilla worlds do not let an unvalidated notice create
             // a cooldown or evict another customer's confirmed timer.
-            if (session.SupportsShelfReservations) return;
+            if (session.SupportsShelfReservations || _host.BlocksUntrustedNativeShelfTaken(shopTaken)) return;
             bool vanilla = (session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook)) == 0;
             shopTaken.RemainingMs = _host.RecordRecentShopTakenExternal(shopTaken, logicNowMs, preserveDeadline: vanilla);
             _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, shopTaken);

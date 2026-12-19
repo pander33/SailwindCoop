@@ -145,6 +145,7 @@ internal static partial class Program
         Test("Embedded owner start and flush guardrails", () => VerifyEmbeddedStartAndFlush(dir));
         Test("Dedicated UI review: admin reply matching and Steam friend routing", TestDedicatedUiReview);
         RunDedicatedSteamInviteTests();
+        Test("Native shelf checkout suppresses local debit and persists status-only recovery", () => VerifyNativeShelfCheckoutClient(dir));
         RunConsumableBridgeTests();
         RunAuthoritativeCargoTests(dir);
         Test("Dedicated cargo journals isolate world epochs and Classic profile", () => VerifyDedicatedTradeProfile(dir));

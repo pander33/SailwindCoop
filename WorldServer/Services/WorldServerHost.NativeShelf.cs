@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
     {
         private static readonly Dictionary<int, List<ushort>> ByPrefab = new Dictionary<int, List<ushort>>();
         private static readonly List<Vector3> Positions = new List<Vector3> { default };
+        private static readonly List<int> Prefabs = new List<int> { -1 };
 
         static VanillaShelfSites()
         {
@@ -28,10 +29,26 @@ namespace SailwindCoop.WorldServer
                 if (!ByPrefab.TryGetValue(index, out var rows))
                     ByPrefab.Add(index, rows = new List<ushort>());
                 rows.Add(checked((ushort)Positions.Count));
+                Prefabs.Add(index);
                 Positions.Add(new Vector3(float.Parse(parts[3], CultureInfo.InvariantCulture),
                     float.Parse(parts[4], CultureInfo.InvariantCulture), float.Parse(parts[5], CultureInfo.InvariantCulture)));
             }
             if (Positions.Count != 2661) throw new InvalidDataException("Invalid vanilla shelf index.");
+        }
+
+        // 1.0.4 pilot sites with audited spawner/prefab and unambiguous keeper
+        // geometry. Membership alone never authorizes a live quote or debit.
+        internal static bool IsNativeCheckoutSite(ushort site) =>
+            site == 355 || site == 1082 || site == 1107 || site == 1482 || site == 1589 || site == 1754;
+
+        internal static bool TryGet(ushort site, out int prefab, out Vector3 anchor)
+        {
+            prefab = -1;
+            anchor = default;
+            if (site == 0 || site >= Positions.Count) return false;
+            prefab = Prefabs[site];
+            anchor = Positions[site];
+            return true;
         }
 
         internal static bool Resolve(int prefab, Vector3 pos, out ushort slot, out Vector3 anchor)

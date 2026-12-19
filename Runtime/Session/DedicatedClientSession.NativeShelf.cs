@@ -40,6 +40,7 @@ namespace SailwindCoop.Runtime
         {
             _pendingShelf = _approvedShelf = null;
             SupportsShelfReservations = false;
+            ResetNativeShelfCheckout();
         }
 
         private static bool AtBuyPanel(Shopkeeper keeper, ShipItem item)

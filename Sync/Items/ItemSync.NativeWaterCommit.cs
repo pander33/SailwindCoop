@@ -90,7 +90,7 @@ namespace SailwindCoop.Sync
         {
             var after = receipt.After;
             if (!_byInstanceId.TryGetValue(unchecked((int)after.Instance), out var entry) ||
-                !IsTrackedNativeWaterEndpoint(entry, after.Prefab) || DeckAuthorityHeld(entry)) return false;
+                !IsTrackedNativeWaterEndpoint(entry, after.Prefab, serverVerifiedPair: true) || DeckAuthorityHeld(entry)) return false;
             if (entry.Gate.Version > after.Revision) return true;
             if (!receipt.Target && entry.Item is ShipItemBottle bottle) bottle.health = after.Water;
             else if (receipt.Target && entry.Item is ShipItemSoup soup) soup.currentWater = after.Water;
@@ -128,10 +128,11 @@ namespace SailwindCoop.Sync
             kettle = into?.Item as ShipItemKettle;
             cook = kettle != null ? kettle.GetComponent<CookableFood>() : null;
             return bottle != null && into?.Item != null && (soup != null || cook != null) &&
-                IsTrackedNativeWaterEndpoint(from, sourcePrefab) && IsTrackedNativeWaterEndpoint(into, targetPrefab);
+                IsTrackedNativeWaterEndpoint(from, sourcePrefab, serverVerifiedPair: true) &&
+                IsTrackedNativeWaterEndpoint(into, targetPrefab, serverVerifiedPair: true);
         }
 
-        private bool IsTrackedNativeWaterEndpoint(ItemEntry entry, int prefab)
+        private bool IsTrackedNativeWaterEndpoint(ItemEntry entry, int prefab, bool serverVerifiedPair)
         {
             if (entry == null || entry.PrefabIndex != prefab || !IsCurrentItemEntry(entry) ||
                 _tombstones.Contains(entry.InstanceId)) return false;
@@ -139,8 +140,10 @@ namespace SailwindCoop.Sync
             // A simulator authors native purchases itself. Its server-confirmed
             // item can be live in the Dedicated ledger without a replicated
             // SpawnObject having populated the guest-oriented host-id set.
+            // An authenticated scoped server relay or commit is also a witness:
+            // the server checks both exact live endpoints before forwarding it.
             return AcceptCanonicalEndpoint(peerKnown, IsHostSession,
-                !peerKnown && ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId));
+                !peerKnown && ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId), serverVerifiedPair);
         }
 
         private static void RefreshAtomicWaterContainer(ShipItem item)

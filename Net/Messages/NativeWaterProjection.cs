@@ -59,8 +59,8 @@ namespace SailwindCoop.Net
 
         // For an already validated local entry, the active simulator can
         // witness its own creation through the server-backed Dedicated ledger.
-        internal static bool AcceptCanonicalEndpoint(bool peerKnown, bool simulator, bool serverLive) =>
-            peerKnown || (simulator && serverLive);
+        internal static bool AcceptCanonicalEndpoint(bool peerKnown, bool simulator, bool serverLive, bool serverVerifiedPair = false) =>
+            peerKnown || (simulator && (serverLive || serverVerifiedPair));
 
         // The server calls under its world ordering fence and with the current
         // live records, after transfer/presence/custody and catalogue checks.

@@ -197,10 +197,14 @@ namespace ProtocolSmoke
                     failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
                 var oldAck = (byte[])frame.Clone();
                 oldAck[oldAck.Length - sizeof(ushort)] = 17;
-                var decodedOld = Protocol.ReadBody(MsgType.HelloExtAck,
-                    new NetDataReader(oldAck, 1, oldAck.Length)) as HelloExtAckMsg;
-                if (decodedOld == null || !decodedOld.NativeConsumptionV1 || decodedOld.CompleteNativeConsumption)
-                    failures.Add("The retired complete-consumption acknowledgement must not enable the expanded soup intent.");
+                foreach (byte previous in new byte[] { 17, 18 })
+                {
+                    oldAck[oldAck.Length - sizeof(ushort)] = previous;
+                    var decodedOld = Protocol.ReadBody(MsgType.HelloExtAck,
+                        new NetDataReader(oldAck, 1, oldAck.Length)) as HelloExtAckMsg;
+                    if (decodedOld == null || !decodedOld.NativeConsumptionV1 || decodedOld.CompleteNativeConsumption)
+                        failures.Add("Old complete-consumption acknowledgement must not enable mushroom recovery.");
+                }
                 ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.DeckCharts = ack.CompleteNativeConsumption = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
                 frame = Protocol.Write(ack).CopyData();
                 var reset = Protocol.ReadBody(MsgType.HelloExtAck,
@@ -221,9 +225,12 @@ namespace ProtocolSmoke
                 DecodeHello(completeHello) is not HelloExtMsg decodedHello || !decodedHello.CompleteNativeConsumption || !decodedHello.DeckCharts)
                 failures.Add("Complete native consumption must coexist with the chart challenge trailer.");
             var oldHello = (byte[])completeHello.Clone();
-            oldHello[oldHello.Length - 1] = (byte)'1';
-            if (DecodeHello(oldHello) is not HelloExtMsg legacyHello || legacyHello.CompleteNativeConsumption || !legacyHello.DeckCharts)
-                failures.Add("CNC1 must allow a version rejection without negotiating the expanded soup intent.");
+            foreach (char previous in "12")
+            {
+                oldHello[oldHello.Length - 1] = (byte)previous;
+                if (DecodeHello(oldHello) is not HelloExtMsg legacyHello || legacyHello.CompleteNativeConsumption || !legacyHello.DeckCharts)
+                    failures.Add("Old complete consumption marker must allow refusal without negotiating mushroom recovery.");
+            }
             for (int end = baselineHello.Length + 1; end < completeHello.Length; end++)
                 if (DecodeHello(completeHello.Take(end).ToArray()) != null)
                     failures.Add("Truncated complete native consumption extension was accepted.");
@@ -397,6 +404,7 @@ namespace ProtocolSmoke
         {
             var failures = new List<string>();
             NativeWaterProjectionTests.Run(failures);
+            NativeShelfCheckoutWireTests.Run(failures);
             if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);

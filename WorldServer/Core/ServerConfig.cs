@@ -660,6 +660,9 @@ namespace SailwindCoop.WorldServer
         // A temporary --world override can reuse settings without binding
         // access writes to a config whose default target is another world.
         internal bool AccessChangesSessionOnly;
+        // A live launcher rechecks the prepared source after taking the world
+        // lock. This does not hold a lease over an external editor.
+        internal Action RevalidateStartupConfig;
 
         public string ToJson() => SimpleJson.SerializeObject(ToFields());
 
@@ -989,6 +992,7 @@ namespace SailwindCoop.WorldServer
         {
             var cfg = PrepareLoadOrCreate(configFilePath, out createdNew, defaultWorldDirectory, beforeWrite,
                 out var publish, canonicalDedicated);
+            cfg.RevalidateStartupConfig?.Invoke();
             publish(cfg.WorldId);
             return cfg;
         }
@@ -1003,23 +1007,55 @@ namespace SailwindCoop.WorldServer
                 throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
 
             string fullPath = Path.GetFullPath(configFilePath);
+            if (canonicalDedicated && Directory.Exists(fullPath))
+                throw new InvalidDataException("The selected server configuration path is a directory, not a file.");
 
             if (File.Exists(fullPath) || File.Exists(fullPath + ".bak"))
             {
-                var fields = ReadFields(fullPath, out ServerConfig loaded, out bool recovered, canonicalDedicated);
+                string originalText = null;
+                var fields = ReadFields(fullPath, out ServerConfig loaded, out bool recovered, canonicalDedicated,
+                    canonicalDedicated ? text => originalText = text : (Action<string>)null);
                 loaded.UseRealStarterWorld = true;
                 loaded.ConfigFilePath = fullPath;
                 string storedId = SimpleJson.GetString(fields, "WorldId", "");
                 bool missingId = IsPlaceholderOrEmptyWorldId(storedId);
                 if (missingId) loaded.WorldId = Guid.NewGuid().ToString("N");
                 beforeWrite?.Invoke(loaded);
-                publish = authoritativeWorldId =>
+                if (canonicalDedicated)
                 {
-                    if (!missingId && (!canonicalDedicated || string.Equals(storedId, authoritativeWorldId, StringComparison.Ordinal)))
-                        return;
-                    fields["WorldId"] = authoritativeWorldId;
-                    WriteFields(fullPath, fields, recovered, loaded.CanonicalDedicatedGameplay);
-                };
+                    void ConfirmSelectedConfig()
+                    {
+                        try
+                        {
+                            string currentText = null;
+                            ReadFields(fullPath, out _, out bool currentRecovered, canonicalDedicated: true,
+                                observeText: text => currentText = text);
+                            if (recovered == currentRecovered && string.Equals(originalText, currentText, StringComparison.Ordinal))
+                                return;
+                        }
+                        catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException ||
+                            ex is InvalidDataException || ex is AggregateException)
+                        {
+                            throw StartupConfigChanged(ex);
+                        }
+                        throw StartupConfigChanged();
+                    }
+
+                    loaded.RevalidateStartupConfig = ConfirmSelectedConfig;
+                    // Booting is never an edit to an existing operator config.
+                    // In particular a .bak stays a .bak, and a restored world's
+                    // verified UUID in memory wins over copied config metadata.
+                    publish = _ => { };
+                }
+                else
+                {
+                    publish = authoritativeWorldId =>
+                    {
+                        if (!missingId) return;
+                        fields["WorldId"] = authoritativeWorldId;
+                        WriteFields(fullPath, fields, recovered, loaded.CanonicalDedicatedGameplay);
+                    };
+                }
                 createdNew = false;
                 return loaded;
             }
@@ -1034,17 +1070,37 @@ namespace SailwindCoop.WorldServer
             };
             beforeWrite?.Invoke(created);
             var defaults = created.ToFields();
+            void RequireNoNewConfig()
+            {
+                if (File.Exists(fullPath) || Directory.Exists(fullPath) ||
+                    File.Exists(fullPath + ".bak") || Directory.Exists(fullPath + ".bak"))
+                    throw StartupConfigChanged();
+            }
+            if (canonicalDedicated) created.RevalidateStartupConfig = RequireNoNewConfig;
             publish = authoritativeWorldId =>
             {
                 string parentDir = Path.GetDirectoryName(fullPath);
                 if (!string.IsNullOrEmpty(parentDir))
                     Directory.CreateDirectory(parentDir);
                 defaults["WorldId"] = authoritativeWorldId;
-                WriteFields(fullPath, defaults, recovered: false);
+                if (!canonicalDedicated)
+                {
+                    WriteFields(fullPath, defaults, recovered: false);
+                    return;
+                }
+
+                byte[] bytes = Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(defaults));
+                // WriteNew uses non-overwriting File.Move. An editor winning
+                // after the final existence probe still keeps its primary file.
+                try { AtomicSaveFile.WriteNew(fullPath, s => s.Write(bytes, 0, bytes.Length), RequireNoNewConfig); }
+                catch (IOException ex) when (File.Exists(fullPath) || Directory.Exists(fullPath)) { throw StartupConfigChanged(ex); }
             };
             createdNew = true;
             return created;
         }
+
+        private static InvalidDataException StartupConfigChanged(Exception inner = null) =>
+            new InvalidDataException("Server configuration changed during startup. The newer file was not replaced. Restart to use it.", inner);
 
         public static ServerConfig LoadOrCreate(string worldDir)
         {
@@ -1087,15 +1143,17 @@ namespace SailwindCoop.WorldServer
 
         // Parse inside Read so both JSON syntax and config conversion participate in recovery.
         internal static Dictionary<string, object> ReadFields(string path, out ServerConfig config, out bool recovered,
-            bool canonicalDedicated = false)
+            bool canonicalDedicated = false, Action<string> observeText = null)
         {
             ServerConfig loaded = null;
             var fields = AtomicSaveFile.Read(path, stream =>
             {
                 using (var reader = new StreamReader(stream, Encoding.UTF8))
                 {
-                    var map = SimpleJson.ParseObject(reader.ReadToEnd());
+                    string text = reader.ReadToEnd();
+                    var map = SimpleJson.ParseObject(text);
                     loaded = FromFields(map, canonicalDedicated);
+                    observeText?.Invoke(text);
                     return map;
                 }
             }, out recovered);

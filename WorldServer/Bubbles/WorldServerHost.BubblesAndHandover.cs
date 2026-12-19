@@ -29,12 +29,13 @@ namespace SailwindCoop.WorldServer
                 session.Stage != PeerJoinStage.Playing ||
                 session.PlayerId == Guid.Empty)
                 return false;
-            if (!ignoreThrottle && logicNowMs - session.LastCharStateLogicMs < 1000L)
-                return false;
+            if (!ignoreThrottle && logicNowMs - session.LastCharStateLogicMs < 1000L &&
+                !IsMushroomQueueCompletion(session.PlayerId, charState)) return false;
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord charPr) || charPr == null)
                 return false;
 
-            if (!AcceptConsumeCharacterSample(session, charState)) return false;
+            if (!AcceptConsumeCharacterSample(session, charState) ||
+                !AcceptMushroomProgress(session.PlayerId, charState, wallNowMs)) return false;
             session.LastCharStateLogicMs = logicNowMs;
             charPr.Food = ClampFiniteNeed(charState.Food, 0f, 200f, charPr.Food);
             charPr.FoodDebt = ClampFiniteNeed(charState.FoodDebt, 0f, 200f, charPr.FoodDebt);

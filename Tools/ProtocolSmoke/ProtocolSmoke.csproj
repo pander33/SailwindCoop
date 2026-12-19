@@ -30,6 +30,8 @@
     <Compile Include="..\..\Net\Messages\DedicatedCaulk.cs" Link="Net\Messages\DedicatedCaulk.cs" />
     <Compile Include="..\..\Net\Messages\NativeWaterProjection.cs" Link="Net\Messages\NativeWaterProjection.cs" />
     <Compile Include="..\..\Net\Messages\NativeWaterCommitWire.cs" Link="Net\Messages\NativeWaterCommitWire.cs" />
+    <Compile Include="..\..\Net\Messages\NativeShelfCheckoutWire.cs" Link="Net\Messages\NativeShelfCheckoutWire.cs" />
+    <Compile Include="..\..\Net\Messages\NativeShelfVanillaPrice104.cs" Link="Net\Messages\NativeShelfVanillaPrice104.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationChange.cs" Link="Net\Messages\ItemOperationChange.cs" />
     <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />

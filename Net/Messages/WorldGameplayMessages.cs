@@ -103,6 +103,8 @@ namespace SailwindCoop.Net
         internal uint RecoverySequence;
         internal ulong ConsumeEpoch, ConsumeSession, ConsumeOperation;
         internal uint ConsumeSequence;
+        internal ulong MushroomOperation;
+        internal float MushroomRemaining;
 
         public MsgType Type => MsgType.PlayerCharacterState;
 
@@ -139,6 +141,8 @@ namespace SailwindCoop.Net
             RecoverySequence = 0;
             ConsumeEpoch = ConsumeSession = ConsumeOperation = 0;
             ConsumeSequence = 0;
+            MushroomOperation = 0;
+            MushroomRemaining = 0;
             if (r.AvailableBytes < WireBytes)
                 throw new InvalidDataException("Truncated PlayerCharacterStateMsg");
 

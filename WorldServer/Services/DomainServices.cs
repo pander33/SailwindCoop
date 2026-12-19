@@ -186,6 +186,14 @@ namespace SailwindCoop.WorldServer
                     return;
                 }
                 if (message.SubType == ShipyardOrderWire.ReplySubtype) return;
+                if (message.SubType == (ushort)WorldAdminSubType.NativeShelfCheckoutIntentV1)
+                {
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel)
+                        _host.HandleNativeShelfCheckout(ctx.Session, message, ctx.WallNowMs, ctx.LogicNowMs);
+                    return;
+                }
+                if (message.SubType == (ushort)WorldAdminSubType.NativeShelfCheckoutResultV1 ||
+                    message.SubType == (ushort)WorldAdminSubType.NativeShelfCheckoutStockV1) return;
                 if (message.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptV1)
                 {
                     if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.InteractiveChannel)

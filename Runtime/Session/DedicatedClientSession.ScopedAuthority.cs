@@ -282,6 +282,7 @@ namespace SailwindCoop.Runtime
                 if (!ReplayScoped(ticket, _scopedAfter)) return;
                 _scopedBufferedBytes = 0;
                 _joinCommitted = true; // The server grant is now matched and replay is complete.
+                RestoreBootstrapMushroom();
                 var items = CoopBehaviour.Instance?.Items;
                 items?.FlushDeferredDedicatedBeltConsumes();
                 items?.QueueColdBootstrapBeltRepair(this);

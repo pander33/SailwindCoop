@@ -13,7 +13,7 @@ internal static partial class Program
                 offlineMaintenanceMode: offline, standardStandaloneWorlds: true);
 
         const DurableWorldFeatures standardFeatures = DedicatedWorldProfile.RequiredFeatures;
-        Assert((int)standardFeatures == 1008, "one production mask including complete native consumption");
+        Assert((int)standardFeatures == 3056, "one production mask including durable native mushroom delivery");
         AssertLayoutRefused(() => DurableWorldLayout.Encode(DurableWorldFeatures.CompleteNativeConsumptionV1));
         string Witness(string root) => string.Join("\n", Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
             .OrderBy(f => f, StringComparer.Ordinal).Select(f => f + ":" + CheckpointWriter.ComputeSha256Hex(File.ReadAllBytes(f))));
@@ -37,7 +37,7 @@ internal static partial class Program
             }
             using (var created = Open(world, cfg))
             {
-                Assert(created.Database.IsDurableCommandWorld && created.Database.RequiresNativeConsumption && created.RequiresScopedAuthorityV1 &&
+                Assert(created.Database.IsDurableCommandWorld && created.Database.RequiresNativeConsumption && created.Database.RequiresMushroomDelivery && created.RequiresScopedAuthorityV1 &&
                     created.Checkpoints.CurrentGeneration > 0 &&
                     DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(world)) == standardFeatures,
                     "fresh standalone world publishes the required layout even with copied pre-release flags");
@@ -80,13 +80,13 @@ internal static partial class Program
                 saved.IsDurableCommandWorld == previousDurable, "operators can still inspect the old checkpoint offline");
         }
 
-        // Even a previously complete pre-update Dedicated world (496) is not relabeled.
+        // Even a previously complete pre-update Dedicated world (1008) is not relabeled.
         string partial = Path.Combine(tempRoot, "standard-consume-before-complete");
         var oldConfig = ConfigFor("old");
         using (var writer = new CheckpointWriter(partial))
         {
             writer.AcquireWorldLock();
-            const DurableWorldFeatures former = standardFeatures & ~DurableWorldFeatures.CompleteNativeConsumptionV1;
+            const DurableWorldFeatures former = standardFeatures & ~DurableWorldFeatures.StrangeMushroomDeliveryV1;
             var db = WorldDatabase.CreateDefault(oldConfig.WorldId);
             db.InitializeDurableCommandWorld(former);
             writer.CreateFreshDurableCommandLayout(former);

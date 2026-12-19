@@ -36,14 +36,22 @@ namespace SailwindCoop.WorldServer
                 if (!NativeConsumptionRules.TrySettle(request, actor, source, out var item, out var vitals, roll))
                     return false;
 
+                ulong nextOp = checked(Math.Max(_tx.Wal.LastOperationId, db.LastOperationId) + 1);
+                float scheduled = db.RequiresMushroomDelivery && request.Kind == NativeEatDrinkKind.StrangeMushroom
+                    ? NativeConsumptionRules.StrangeDose(source.Amount) : 0f;
+                if (scheduled > 0 && !_tx.Wal.CanWriteDurableFeature(DurableWorldFeatures.StrangeMushroomDeliveryV1)) return false;
+                var priorDose = scheduled > 0 ? db.GetRecoverableMushroom(actor, utcMs) : default;
+                if (priorDose.Remaining + scheduled > NativeMushroomDose.MaxQueued) return false;
+                NativeMushroomDose newDose = scheduled > 0 ? NativeMushroomDose.Schedule(priorDose, nextOp, utcMs, scheduled) : default;
                 byte[] original = request.Encode();
-                byte[] facts = Facts(original, source, roll);
+                float green = newDose.IsActive ? NativeConsumptionRules.NativeRange(player.TobaccoGreen) : 0f;
+                float black = newDose.IsActive ? NativeConsumptionRules.NativeRange(player.TobaccoBlack) : 0f;
+                byte[] facts = Facts(original, source, roll, newDose.IsActive, priorDose, green, black);
                 if (facts.Length > MaxFactsBytes) return false;
                 item.LastTickUtcMs = utcMs;
-                ulong nextOp = checked(Math.Max(_tx.Wal.LastOperationId, db.LastOperationId) + 1);
-                byte[] payload = Applied(request, item, vitals, nextOp, roll);
+                byte[] payload = Applied(request, item, vitals, nextOp, roll, newDose, priorDose);
                 _tx.CommitAndReceiptLocked(OpKind, actor, request.Id, utcMs, facts, Receipt(original, payload),
-                    _ => Apply(db, player, item, vitals));
+                    _ => Apply(db, player, item, vitals, newDose, green, black));
                 operation = nextOp; after = item; needs = vitals; reply = payload;
                 return true;
             }
@@ -64,22 +72,83 @@ namespace SailwindCoop.WorldServer
                 item.Epoch == request.Epoch && item.Operation == existing.OperationId;
         }
 
+        internal bool TryCommitProgress(Guid actor, ulong mushroomOperation, float remaining, float green, float black,
+            float sleep, long utcMs, out ulong progressOperation)
+        {
+            progressOperation = 0;
+            lock (_tx.SyncRoot)
+            {
+                var db = _tx.Database;
+                if (!db.RequiresMushroomDelivery || actor == Guid.Empty || utcMs <= 0 ||
+                    _tx.Wal?.CanWriteDurableFeature(DurableWorldFeatures.StrangeMushroomDeliveryV1) != true ||
+                    !db.Players.TryGetValue(actor, out var player) ||
+                    !TryProgress(db.ReadMushroomDose(actor), mushroomOperation, remaining, green, black, sleep,
+                        utcMs, legacyProgress: false, out var next))
+                    return false;
+                byte[] facts;
+                using (var stream = new MemoryStream(25))
+                using (var writer = new BinaryWriter(stream))
+                {
+                    writer.Write((byte)7); writer.Write(mushroomOperation); writer.Write(remaining);
+                    writer.Write(green); writer.Write(black); writer.Write(sleep);
+                    facts = stream.ToArray();
+                }
+                var committed = _tx.CommitAndReceiptLocked(OpKind, actor, Guid.NewGuid(), utcMs, facts, Array.Empty<byte>(),
+                    _ => ApplyProgress(db, player, next, green, black, sleep));
+                progressOperation = committed.OperationId;
+                return true;
+            }
+        }
+
+        private static bool TryProgress(NativeMushroomDose current, ulong operation, float remaining, float green,
+            float black, float sleep, long observedUtcMs, bool legacyProgress, out NativeMushroomDose next)
+        {
+            next = default;
+            return (!legacyProgress || current.HasBeenObserved) &&
+                (!current.HasBeenObserved || remaining < current.Remaining) &&
+                green >= 0f && green <= 200f && black >= 0f && black <= 200f &&
+                sleep >= 0f && sleep <= 200f && current.TryProgress(operation, remaining, observedUtcMs, out next);
+        }
+
+        private static void ApplyProgress(WorldDatabase db, PlayerRecord player, NativeMushroomDose next, float green,
+            float black, float sleep)
+        {
+            db.SetMushroomDose(player.PlayerId, next);
+            player.TobaccoGreen = green; player.TobaccoBlack = black; player.Sleep = sleep;
+        }
+
         public void ApplyReplay(WalRecord record)
         {
             var db = _tx.Database;
             if (!db.RequiresNativeConsumption || record.PlayerId == Guid.Empty || record.UtcMs <= 0 ||
                 !db.Players.TryGetValue(record.PlayerId, out var player) ||
                 record.Facts == null || record.Facts.Length > MaxFactsBytes ||
-                record.Facts.Length <= NativeConsumptionWire.IntentBytes + 1)
+                record.Facts.Length == 0)
                 throw Invalid();
             using (var read = new BinaryReader(new MemoryStream(record.Facts, false)))
             {
                 byte version = read.ReadByte();
+                if (version == 5 || version == 7)
+                {
+                    if (!db.RequiresMushroomDelivery || record.Facts.Length != 1 + sizeof(ulong) + 4 * sizeof(float) ||
+                        record.ClientRequestGuid == Guid.Empty || record.Receipt == null || record.Receipt.Length != 0)
+                        throw Invalid();
+                    ulong operation = read.ReadUInt64();
+                    float remaining = read.ReadSingle(), greenProgress = read.ReadSingle(), blackProgress = read.ReadSingle(), sleep = read.ReadSingle();
+                    if (operation >= record.OperationId || !TryProgress(db.ReadMushroomDose(record.PlayerId), operation,
+                        remaining, greenProgress, blackProgress, sleep, record.UtcMs, legacyProgress: version == 5,
+                        out var next)) throw Invalid();
+                    ApplyProgress(db, player, next, greenProgress, blackProgress, sleep);
+                    return;
+                }
+                if (record.Facts.Length <= NativeConsumptionWire.IntentBytes + 1) throw Invalid();
                 // v2 soup rows used a 1-byte request length; preserve their original 16-frame limit.
                 int length;
                 switch (version)
                 {
-                    case 1: length = NativeConsumptionWire.IntentBytes; break;
+                    case 1:
+                    case 4:
+                    case 6: length = NativeConsumptionWire.IntentBytes; break;
                     case 2:
                         length = read.ReadByte();
                         if (length > NativeConsumptionWire.IntentBytes + 16 * sizeof(float)) throw Invalid();
@@ -91,12 +160,34 @@ namespace SailwindCoop.WorldServer
                     throw Invalid();
                 byte[] original = read.ReadBytes(length);
                 if (!NativeConsumptionWire.TryRequest(original, out var request) ||
-                    (request.Kind == NativeEatDrinkKind.Soup) != (version >= 2) ||
+                    (request.Kind == NativeEatDrinkKind.Soup) != (version == 2 || version == 3) ||
+                    (version == 4 || version == 6) && (!db.RequiresMushroomDelivery || request.Kind != NativeEatDrinkKind.StrangeMushroom) ||
                     ((byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption) ||
                     request.Epoch != db.WorldEpoch || request.Id != record.ClientRequestGuid ||
                     request.ObservedOperation >= record.OperationId) throw Invalid();
                 var source = WorldDatabase.ReadItem(read, 7); // Stable item codec; independent of the current WST writer.
                 byte roll = request.Kind == NativeEatDrinkKind.Elixir && source.PrefabIndex == 98 ? read.ReadByte() : (byte)0;
+                NativeMushroomDose previous = default, newDose = default;
+                float green = 0f, black = 0f;
+                if (version == 4 || version == 6)
+                {
+                    byte hasPrevious = read.ReadByte();
+                    if (hasPrevious > 1) throw Invalid();
+                    if (hasPrevious != 0) previous = NativeMushroomDose.Read(read);
+                    green = read.ReadSingle(); black = read.ReadSingle();
+                    if (!(green >= 0f && green <= 100f && black >= 0f && black <= 100f)) throw Invalid();
+                    if (previous.IsActive && (previous.Operation >= record.OperationId ||
+                        !previous.RecoverAt(record.UtcMs).IsActive)) throw Invalid();
+                    // A character sample can have advanced since the preceding checkpoint.
+                    // Replay the exact bounded queue preimage witnessed by this commit.
+                    var extant = db.GetRecoverableMushroom(record.PlayerId, record.UtcMs);
+                    if (version == 6 && (extant.IsActive != previous.IsActive || extant.Remaining != previous.Remaining) ||
+                        previous.IsActive && (!extant.IsActive || extant.Operation != previous.Operation ||
+                            extant.RecoverUntilUtcMs != previous.RecoverUntilUtcMs || previous.Remaining > extant.Remaining))
+                        throw Invalid();
+                    newDose = NativeMushroomDose.Schedule(previous, record.OperationId, record.UtcMs,
+                        NativeConsumptionRules.StrangeDose(source.Amount), legacyExpireAtCommit: version == 4);
+                }
                 if (read.BaseStream.Position != read.BaseStream.Length ||
                     (db.Items.TryGetValue(request.Item, out var prior) &&
                         (prior.Placement == ItemPlacementKind.Tombstone || prior.PrefabIndex != source.PrefabIndex ||
@@ -104,18 +195,23 @@ namespace SailwindCoop.WorldServer
                     !NativeConsumptionRules.TrySettle(request, record.PlayerId, source, out var item, out var vitals, roll))
                     throw Invalid();
                 item.LastTickUtcMs = record.UtcMs;
-                byte[] expect = Receipt(original, Applied(request, item, vitals, record.OperationId, roll));
+                byte[] expect = Receipt(original, Applied(request, item, vitals, record.OperationId, roll, newDose, previous));
                 if (record.Receipt == null || record.Receipt.Length != expect.Length || !StartsWith(record.Receipt, expect))
                     throw Invalid();
-                Apply(db, player, item, vitals);
+                Apply(db, player, item, vitals, newDose, green, black);
             }
         }
 
         private static InvalidDataException Invalid() => new InvalidDataException("Invalid required native consumption WAL operation.");
 
-        private static void Apply(WorldDatabase db, PlayerRecord player, ItemRecord item, ConsumeVitals vitals)
+        private static void Apply(WorldDatabase db, PlayerRecord player, ItemRecord item, ConsumeVitals vitals, NativeMushroomDose dose, float green, float black)
         {
             db.Items[item.ItemId] = item;
+            if (dose.IsActive)
+            {
+                db.SetMushroomDose(player.PlayerId, dose);
+                player.TobaccoGreen = green; player.TobaccoBlack = black;
+            }
             // AllocateItemId also checks existing rows. Respect legacy unsigned
             // IDs but never wrap the positive native ID space in this handler.
             if (item.ItemId >= db.NextItemId)
@@ -130,19 +226,27 @@ namespace SailwindCoop.WorldServer
                 item.PrefabIndex, item.Amount, item.Health, item.Placement == ItemPlacementKind.Tombstone,
                 NativeSoupSlice.IsPot(item.PrefabIndex) ? (float[])item.ExtraValues.Clone() : null);
 
-        private static byte[] Applied(NativeConsumptionWire.Request req, ItemRecord item, ConsumeVitals vitals, ulong op, byte roll) =>
-            NativeConsumptionWire.EncodeResult(req, NativeConsumptionWire.Outcome.Applied, Project(req.Epoch, op, item), vitals, roll).Payload;
+        private static byte[] Applied(NativeConsumptionWire.Request req, ItemRecord item, ConsumeVitals vitals, ulong op, byte roll,
+            NativeMushroomDose dose, NativeMushroomDose prior) =>
+            NativeConsumptionWire.EncodeResult(req, NativeConsumptionWire.Outcome.Applied, Project(req.Epoch, op, item),
+                vitals, roll, dose.IsActive ? (byte)(prior.IsActive ? 1 : 2) : (byte)0).Payload;
 
-        private static byte[] Facts(byte[] request, ItemRecord item, byte roll)
+        private static byte[] Facts(byte[] request, ItemRecord item, byte roll, bool durableMushroom, NativeMushroomDose prior, float green, float black)
         {
             using (var stream = new MemoryStream(256))
             using (var writer = new BinaryWriter(stream))
             {
                 if (request[0] == (byte)NativeEatDrinkKind.Soup) { writer.Write((byte)3); writer.Write(checked((ushort)request.Length)); }
-                else writer.Write((byte)1);
+                else writer.Write((byte)(durableMushroom ? 6 : 1));
                 writer.Write(request);
                 WorldDatabase.WriteItem(writer, item, 7);
                 if (roll != 0) writer.Write(roll);
+                if (durableMushroom)
+                {
+                    writer.Write((byte)(prior.IsActive ? 1 : 0));
+                    if (prior.IsActive) prior.Write(writer);
+                    writer.Write(green); writer.Write(black);
+                }
                 return stream.ToArray();
             }
         }

@@ -27,6 +27,46 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        // ReliableOrdered delivery can bunch up after packet loss. A tagged exact
+        // final zero must not get lost behind a preceding normal throttle window.
+        // On success the queue is removed, so there is no second bypass for this dose.
+        internal bool IsMushroomQueueCompletion(Guid player, PlayerCharacterStateMsg state)
+        {
+            if (!Database.RequiresMushroomDelivery || state.MushroomOperation == 0 || state.MushroomRemaining != 0) return false;
+            var prior = Database.ReadMushroomDose(player);
+            return prior.Accepts(state.MushroomOperation, 0f);
+        }
+
+        // Only the first authenticated observation or an exact reduction of the queue
+        // persists these private meters. Duplicate and ordinary samples do not fsync.
+        internal bool AcceptMushroomProgress(Guid player, PlayerCharacterStateMsg state, long utcMs)
+        {
+            if (!Database.RequiresMushroomDelivery) return state.MushroomOperation == 0;
+            var prior = Database.ReadMushroomDose(player);
+            if (!prior.IsActive) return state.MushroomRemaining == 0f;
+            if (prior.Accepts(state.MushroomOperation, state.MushroomRemaining))
+            {
+                if (prior.HasBeenObserved && state.MushroomRemaining == prior.Remaining) return true;
+                try
+                {
+                    var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx));
+                    if (!store.TryCommitProgress(player, state.MushroomOperation, state.MushroomRemaining,
+                        state.TobaccoGreen, state.TobaccoBlack, state.Sleep, utcMs, out ulong operation)) return false;
+                    Economy.ObservePrivateMushroomProgress(operation, player);
+                    return true;
+                }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+                {
+                    EmitLog("[Consumption] Mushroom progress is uncertain; recover storage before further use: " + ex.Message);
+                    return false;
+                }
+            }
+            // A fresh bootstrap does not expose an expired queue. Accept its ordinary
+            // needs without ever treating an untagged sample as mushroom completion.
+            return prior.HasBeenObserved && utcMs >= prior.RecoverUntilUtcMs &&
+                state.MushroomOperation == 0 && state.MushroomRemaining == 0;
+        }
+
         private static bool SpendSoupBudget(WorldClientSession session, float[] frames, long monotonicMs)
         {
             double elapsed = session.LastSoupSampleMs == 0 ? 1 :
@@ -249,6 +289,20 @@ namespace SailwindCoop.WorldServer
                 Replication.SendWithinHorizontalRadius(session.Routing.RealPos,
                     ScopedReplicationService.DefaultShoreItemRadiusMeters, CatchUp, includeJoiningPeers: true);
             return true;
+        }
+    }
+
+    public sealed partial class EconomyEngine
+    {
+        internal void ObservePrivateMushroomProgress(ulong operation, Guid owner)
+        {
+            lock (_txLock)
+            {
+                // A verified, fsynced progress record contains only its owner's meters.
+                // Do not infer this witness merely from an opcode or an older operation.
+                if (operation != 0 && _db.LastOperationId == operation && _wal?.LastOperationId == operation)
+                    _scopedPrivateJoin?.Record(operation, _db.DomainRevision, owner);
+            }
         }
     }
 }

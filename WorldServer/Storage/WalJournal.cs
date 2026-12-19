@@ -127,7 +127,8 @@ namespace SailwindCoop.WorldServer
                 throw new ArgumentException("World directory must not be empty.", nameof(worldDir));
             _operationsDir = Path.Combine(worldDir, "operations");
             _rotateBytes = Math.Max(4096, rotateBytes);
-            Directory.CreateDirectory(_operationsDir);
+            // A restored checkpoint may have no WAL at all. Constructing or
+            // scanning the journal must not create one during read-only startup.
         }
 
         internal sealed class StartupRead
@@ -261,6 +262,7 @@ namespace SailwindCoop.WorldServer
                 case WalOpKind.NativeConsumptionV1: return DurableWorldFeatures.NativeConsumptionV1;
                 case WalOpKind.DeckChart: return DurableWorldFeatures.DeckCharts;
                 case WalOpKind.NativeWaterV1: return DurableWorldFeatures.NativeWaterV1;
+                case WalOpKind.NativeShelfCheckoutV1: return DurableWorldFeatures.NativeShelfCheckoutV1;
                 case WalOpKind.HandTransferV1: return DurableWorldFeatures.HandTransfersV1;
                 case WalOpKind.NativeWallV1: return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;
                 default: return DurableWorldFeatures.None;
@@ -471,7 +473,12 @@ namespace SailwindCoop.WorldServer
 
         private static List<KeyValuePair<int, string>> DiscoverSegments(string operationsDir)
         {
-            string[] files = Directory.GetFiles(operationsDir, "*.journal");
+            string[] files;
+            try { files = Directory.GetFiles(operationsDir, "*.journal"); }
+            catch (DirectoryNotFoundException) when (!File.Exists(operationsDir))
+            {
+                return new List<KeyValuePair<int, string>>();
+            }
             var list = new List<KeyValuePair<int, string>>(files.Length);
             for (int i = 0; i < files.Length; i++)
             {
@@ -543,6 +550,7 @@ namespace SailwindCoop.WorldServer
             FileStream opened = null;
             try
             {
+                Directory.CreateDirectory(_operationsDir);
                 opened = new FileStream(path, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.Read, 4096, FileOptions.WriteThrough);
                 opened.Seek(0, SeekOrigin.End);
                 _stream = opened;

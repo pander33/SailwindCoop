@@ -17,6 +17,7 @@ namespace SailwindCoop.WorldServer
         public float TimeOfDay = 10.0f;
         public uint DomainRevision = 1;
         public PlayerRecord Player = new PlayerRecord();
+        internal NativeMushroomDose MushroomDose;
         public List<VesselRecord> Vessels = new List<VesselRecord>();
         public List<ItemRecord> Items = new List<ItemRecord>();
         internal bool IncludeEoConditions;
@@ -35,6 +36,7 @@ namespace SailwindCoop.WorldServer
         public const int MaxVessels = 4096;
         public const int MaxItems = 65536;
         public const int MaxHouses = 64;
+        private const uint MushroomDoseTag = 0x31304d4eu; // NM01; precedes the optional EO item trailer.
 
         public static byte[] Encode(JoinBootstrapData data)
         {
@@ -86,6 +88,11 @@ namespace SailwindCoop.WorldServer
                 {
                     if (data.WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
                     bw.Write(data.WorldEpoch);
+                    if (data.MushroomDose.IsActive)
+                    {
+                        bw.Write(MushroomDoseTag);
+                        data.MushroomDose.Write(bw);
+                    }
                     if (data.IncludeEoConditions) EoCargoConditions.Write(bw, items);
                 }
                 return ms.ToArray();
@@ -162,6 +169,12 @@ namespace SailwindCoop.WorldServer
                 }
 
                 ulong worldEpoch = version >= 7 ? br.ReadUInt64() : 1UL;
+                NativeMushroomDose mushroom = default;
+                if (version >= 7 && ms.Length - ms.Position >= sizeof(uint))
+                {
+                    if (br.ReadUInt32() == MushroomDoseTag) mushroom = NativeMushroomDose.Read(br);
+                    else ms.Position -= sizeof(uint);
+                }
                 bool conditions = version >= 7 && ms.Position != ms.Length;
                 if (conditions) EoCargoConditions.ReadJoin(br, items);
                 if (worldEpoch == 0 || (version >= 7 && ms.Position != ms.Length))
@@ -177,6 +190,7 @@ namespace SailwindCoop.WorldServer
                     TimeOfDay = timeOfDay,
                     DomainRevision = domainRev,
                     Player = player,
+                    MushroomDose = mushroom,
                     Vessels = vessels,
                     Items = items,
                     IncludeEoConditions = conditions,

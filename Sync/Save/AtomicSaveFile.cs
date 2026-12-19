@@ -310,8 +310,12 @@ namespace SailwindCoop.Sync
 
         // Pending operation journals cannot replace an earlier unresolved request,
         // even when two local processes observe the target before either commits.
-        internal static void WriteNew(string path, Action<Stream> serialize)
-            => WriteStaged(path, serialize, temp => File.Move(temp, path));
+        internal static void WriteNew(string path, Action<Stream> serialize, Action beforeMove = null)
+            => WriteStaged(path, serialize, temp =>
+            {
+                beforeMove?.Invoke();
+                File.Move(temp, path);
+            });
 
         // Rotation should be more conservative than checking whether a normal save completed.
         // Check the whole NRBF envelope without invoking BinaryFormatter on the previous slot.

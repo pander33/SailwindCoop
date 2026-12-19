@@ -895,6 +895,7 @@ namespace SailwindCoop.WorldServer
             if (Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out var bubble))
                 ReplayPublicHands(session, bubble);
             ReplayUnlockedOnsenToSession(session);
+            SendNativeShelfStockBaseline(session);
             UpdateServerSleepState(logicNowMs, out _, out _, out _, out _, out _);
             BroadcastWorldClockState(logicNowMs);
             BroadcastCrewRosterToAllPlaying();

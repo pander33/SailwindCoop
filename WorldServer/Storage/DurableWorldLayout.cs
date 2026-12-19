@@ -18,6 +18,8 @@ namespace SailwindCoop.WorldServer
         DeckCharts = 128,
         ScopedAuthorityV1 = 256,
         CompleteNativeConsumptionV1 = 512,
+        NativeShelfCheckoutV1 = 1024,
+        StrangeMushroomDeliveryV1 = 2048,
     }
 
     /// <summary>
@@ -54,11 +56,17 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.DeckCharts, "PUBLIC-DECK-CHARTS-1\n"),
             new FeatureStamp(DurableWorldFeatures.ScopedAuthorityV1, "SCOPED-AUTHORITY-1\n"),
             new FeatureStamp(DurableWorldFeatures.CompleteNativeConsumptionV1, "COMPLETE-NATIVE-CONSUMPTION-1\n"),
+            new FeatureStamp(DurableWorldFeatures.NativeShelfCheckoutV1, "NATIVE-SHELF-CHECKOUT-1\n"),
+            new FeatureStamp(DurableWorldFeatures.StrangeMushroomDeliveryV1, "STRANGE-MUSHROOM-DELIVERY-1\n"),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)
         {
-            if ((features & DurableWorldFeatures.CompleteNativeConsumptionV1) != 0 &&
+            if ((features & DurableWorldFeatures.NativeShelfCheckoutV1) != 0 &&
+                    (features & DurableWorldFeatures.ScopedAuthorityV1) == 0 ||
+                (features & DurableWorldFeatures.StrangeMushroomDeliveryV1) != 0 &&
+                    (features & DurableWorldFeatures.CompleteNativeConsumptionV1) == 0 ||
+                (features & DurableWorldFeatures.CompleteNativeConsumptionV1) != 0 &&
                     (features & DurableWorldFeatures.NativeConsumptionV1) == 0 ||
                 (features & DurableWorldFeatures.NativeWallsV1) != 0 &&
                     (features & DurableWorldFeatures.NativeLampSocketsV1) == 0 ||

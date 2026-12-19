@@ -6,13 +6,48 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
+    private static void TestMushroomSampleCadence()
+    {
+        var cadence = new NativeMushroomSampleCadence();
+        cadence.Sent(0, 0f, 0f); // Standard 12-second task or manual flush immediately before eating.
+        Assert(!cadence.TryPlan(0, 0f, .5f) && !cadence.TryPlan(42, 69f, 1.24f) &&
+            cadence.TryPlan(42, 61f, 1.25f), "observe promptly, but leave at least the server's one-second gap");
+        cadence.Sent(42, 61f, 1.25f);
+        Assert(!cadence.TryPlan(42, 61f, 2.5f), "a paused or unchanged native queue does not generate traffic");
+        Assert(cadence.TryPlan(42, 40f, 2.5f) && !cadence.TryPlan(42, 39f, 2.51f),
+            "even a failed scene/transport attempt schedules a bounded retry");
+        Assert(cadence.TryPlan(42, 30f, 3.75f), "unsent progress can retry");
+        cadence.Sent(42, 30f, 3.75f);
+        Assert(!cadence.TryPlan(42, 0, 4.99f) && cadence.TryPlan(42, 0f, 5f),
+            "the last native slice schedules one explicit zero at the same bounded cadence");
+        cadence.Sent(42, 0f, 5f);
+        cadence.Sent(0, 0f, 15f);
+        Assert(!cadence.TryPlan(42, 0f, 20f) && cadence.TryPlan(43, 69f, 20f),
+            "normal packets do not rearm the completed dose, but a new committed operation can");
+    }
+
     private static void TestStrangeMushroomLostResult(string tempRoot)
     {
         Guid actor = Guid.NewGuid();
         var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, ShareMods = false };
         string world = Path.Combine(tempRoot, "lost-mushroom-result");
-        WorldServerHost Open() => new WorldServerHost(world, new NullTransport(), cfg,
-            prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        // Qualify the staged bit without changing the shipped RequiredFeatures.
+        var features = DurableWorldFeatures.NativeConsumptionV1 | DurableWorldFeatures.CompleteNativeConsumptionV1 |
+            DurableWorldFeatures.StrangeMushroomDeliveryV1;
+        using (var seed = new CheckpointWriter(world))
+        {
+            seed.AcquireWorldLock();
+            seed.CreateFreshDurableCommandLayout(features);
+            seed.EnsureTemplate();
+            var db = WorldDatabase.CreateDefault(cfg.WorldId);
+            db.InitializeDurableCommandWorld(features);
+            seed.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
+        }
+        WorldServerHost Open() => new WorldServerHost(world, new NullTransport(), cfg);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        long committedAt = now - 10 * 60 * 1000L; // An undelivered result survived a long load/restart.
+        ulong committed = 0;
+        NativeConsumptionWire.Request request = default;
         var mushroom = HeldConsume(12108, 48, actor, 1, 3f);
         using (var host = Open())
         {
@@ -21,10 +56,10 @@ internal static partial class Program
             player.TobaccoBlack = 8;
             host.Database.Items[mushroom.ItemId] = mushroom;
             Assert(host.WriteEmbeddedCheckpoint() != null, "before the player's use");
-            var request = EatDrink(NativeEatDrinkKind.StrangeMushroom, host.Database.WorldEpoch, 21, 0, 1, mushroom);
+            request = EatDrink(NativeEatDrinkKind.StrangeMushroom, host.Database.WorldEpoch, 21, 0, 1, mushroom);
             var store = new NativeConsumptionWal(host.WalTx);
-            Assert(store.TryCommit(actor, request, mushroom, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                out _, out _, out _, out _), "commit even though the result will not get to the player");
+            Assert(store.TryCommit(actor, request, mushroom, committedAt, out committed, out _, out _, out var reply) &&
+                NativeConsumptionWire.GetMushroomChange(reply) == 2, "commit even though the result will not get to the player");
             host.SimulateCrashDispose();
         }
         using (var host = Open())
@@ -33,9 +68,108 @@ internal static partial class Program
             Assert(host.ReplayedWalRecords > 0 && host.Database.Items[mushroom.ItemId].Placement == ItemPlacementKind.Tombstone &&
                 player.Food == 49 && player.Protein == 52 && player.Vitamins == 53,
                 "the ordinary meal effects survive independently of result delivery");
-            // Vanilla saves these accumulated meters, not the live PlayerTobacco queue.
-            Assert(player.TobaccoGreen == 4 && player.TobaccoBlack == 8,
-                "recovering cannot apply a whole dose again after a partially observed live result");
+            var dose = host.Database.ReadMushroomDose(actor);
+            Assert(dose.Operation == committed && dose.Remaining == 69 && !dose.HasBeenObserved &&
+                dose.RecoverAt(now).IsActive && player.TobaccoGreen == 4 && player.TobaccoBlack == 8,
+                "after ten minutes, a lost result and server restart leave the full unobserved queue recoverable");
+            Assert(host.Receipts.TryGet(actor, request.Id, now, out var cached) &&
+                NativeConsumptionWal.TryRecall(cached, request, out var recalled) &&
+                NativeConsumptionWire.TryResult(recalled, out _, out _, out _, out var item, out _) &&
+                item.Operation == committed && host.Database.ReadMushroomDose(actor).Remaining == 69,
+                "the original receipt is acknowledged without creating another dose");
+            var bootstrap = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(actor, 100));
+            Assert(bootstrap.MushroomDose.Operation == committed && bootstrap.MushroomDose.Remaining == 69 &&
+                !bootstrap.MushroomDose.HasBeenObserved && !host.Database.ReadMushroomDose(actor).HasBeenObserved,
+                "publishing a private bootstrap does not mark its pending dose as delivered");
+            Assert(!JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(Guid.NewGuid(), 100)).MushroomDose.IsActive,
+                "an observer cannot see the owner's pending effect");
+            Assert(host.WriteEmbeddedCheckpoint() != null &&
+                CheckpointWriter.TryLoadLatestValidReadOnly(world, out var savedUnobserved, out _, out _) &&
+                savedUnobserved.GetRecoverableMushroom(actor, now).Remaining == 69 &&
+                !savedUnobserved.ReadMushroomDose(actor).HasBeenObserved,
+                "a verified backup retains the unobserved flag and the exact still-pending amount");
+
+            var progress = ConsumeSample(host.Database.WorldEpoch, 23, 0, 1);
+            ulong unobservedHead = host.Database.LastOperationId;
+            Assert(!host.AcceptMushroomProgress(actor, progress, now) && !host.Database.ReadMushroomDose(actor).HasBeenObserved,
+                "a snapshot without the authenticated dose id cannot expire or acknowledge an undelivered operation");
+            progress.MushroomOperation = committed + 1;
+            progress.MushroomRemaining = 69;
+            Assert(!host.AcceptMushroomProgress(actor, progress, now) && host.Database.LastOperationId == unobservedHead,
+                "a different operation cannot mark the dose as observed");
+            progress.MushroomOperation = committed;
+            progress.TobaccoGreen = 4; progress.TobaccoBlack = 8; progress.Sleep = 40;
+            Assert(host.AcceptMushroomProgress(actor, progress, now) &&
+                host.Database.LastOperationId == unobservedHead + 1 &&
+                host.Database.ReadMushroomDose(actor).RecoverUntilUtcMs == now + NativeMushroomDose.RecoveryGraceMs + 6900 &&
+                host.AcceptMushroomProgress(actor, progress, now + 1000) && host.Database.LastOperationId == unobservedHead + 1,
+                "the first unchanged owner sample starts the timer once; duplicates do not extend it");
+            progress.MushroomRemaining = 49;
+            var bytes = NativeConsumptionWire.EncodeSample(progress).Payload;
+            Assert(NativeConsumptionWire.TrySample(bytes, out var decoded) &&
+                decoded.MushroomOperation == committed && decoded.MushroomRemaining == 49, "ordered sample carries private progress");
+            var departure = new LiteNetLib.Utils.NetDataReader(CharacterDepartureWire.Write(progress));
+            Assert(CharacterDepartureWire.TryRead(departure, out var terminal) &&
+                terminal.MushroomOperation == committed && terminal.MushroomRemaining == 49, "terminal preserves the same progress");
+            decoded.TobaccoGreen = 23; decoded.TobaccoBlack = 27; decoded.Sleep = 39.29f; // Native ramp + both decays.
+            host.Economy.ObserveScopedPrivateJoin();
+            ulong before = host.Database.LastOperationId;
+            uint revision = host.Database.DomainRevision;
+            Assert(host.AcceptMushroomProgress(actor, decoded, now + 2000) &&
+                host.Database.LastOperationId == before + 1 &&
+                host.AcceptMushroomProgress(actor, decoded, now + 2010) &&
+                host.Database.LastOperationId == before + 1, "same progress commits a private queue+meter row only once");
+            Assert(host.Economy.TryAdvanceScopedPrivateJoinCut(Guid.NewGuid(), ref before, ref revision),
+                "accepted progress does not invalidate another actor's immutable bootstrap");
+            Assert(host.Database.CloneSnapshot().ReadMushroomDose(actor).Remaining == 49,
+                "checkpoint clones retain the private queue");
+            // Power loss before a new checkpoint, with only the verified progress WAL row durable.
+            host.SimulateCrashDispose();
+        }
+        using (var host = Open())
+        {
+            var partial = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(actor, 101));
+            var again = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(actor, 102));
+            var dose = host.Database.ReadMushroomDose(actor);
+            Assert(partial.Player.TobaccoGreen == 23 && partial.Player.TobaccoBlack == 27 &&
+                partial.MushroomDose.Remaining == 49 && again.MushroomDose.Remaining == 49 &&
+                partial.MushroomDose.RecoverUntilUtcMs == now + NativeMushroomDose.RecoveryGraceMs + 6900 &&
+                partial.MushroomDose.RecoverUntilUtcMs == again.MushroomDose.RecoverUntilUtcMs,
+                "rejoins only replace the remaining queue and never renew its fixed deadline");
+            Assert(host.WriteEmbeddedCheckpoint() != null &&
+                CheckpointWriter.TryLoadLatestValidReadOnly(world, out var saved, out _, out _) &&
+                saved.ReadMushroomDose(actor).Remaining == 49 && saved.Players[actor].TobaccoGreen == 23,
+                "checkpoint and backup reader retain the exact atomic progress pair");
+            var forged = ConsumeSample(host.Database.WorldEpoch, 24, 0, 1);
+            forged.MushroomOperation = committed; forged.MushroomRemaining = 69;
+            Assert(!host.AcceptMushroomProgress(actor, forged, now + 3000) &&
+                !host.Database.GetRecoverableMushroom(actor, dose.RecoverUntilUtcMs).IsActive,
+                "stale queue cannot grow and expiry is a hard cutoff");
+            var ordinary = ConsumeSample(host.Database.WorldEpoch, 24, 0, 2);
+            Assert(!host.IsMushroomQueueCompletion(actor, ordinary) &&
+                !host.AcceptMushroomProgress(actor, ordinary, now + 3000) &&
+                host.AcceptMushroomProgress(actor, ordinary, dose.RecoverUntilUtcMs) &&
+                host.Database.ReadMushroomDose(actor).Remaining == 49,
+                "an ordinary character packet cannot clear or fast-forward a pending mushroom, even after expiry");
+            forged.MushroomRemaining = 0;
+            Assert(host.IsMushroomQueueCompletion(actor, forged) &&
+                !host.IsMushroomQueueCompletion(Guid.NewGuid(), forged), "the final admission predicate is owner-specific");
+            var playing = new WorldClientSession { SessionId = 24, NetId = 24, PlayerId = actor,
+                Stage = PeerJoinStage.Playing, SupportsNativeConsumption = true, LastCharStateLogicMs = 5000L };
+            host.Sessions.ById.Add(24, playing);
+            host.Sessions.OnlineByPlayerId.Add(actor, 24);
+            ordinary.ConsumeSequence = 1;
+            host.HandlePlayerCharacterStateExternal(playing, ordinary, 5100L, now + 8000);
+            Assert(playing.CharStatesApplied == 0 && host.Database.ReadMushroomDose(actor).Remaining == 49,
+                "ordinary character traffic remains throttled");
+            forged.ConsumeSequence = 2;
+            host.HandlePlayerCharacterStateExternal(playing, forged, 5100L, now + 8000);
+            forged.ConsumeSequence++;
+            host.HandlePlayerCharacterStateExternal(playing, forged, 5101L, now + 8001);
+            Assert(playing.CharStatesApplied == 1 && !host.IsMushroomQueueCompletion(actor, forged) &&
+                !host.Database.ReadMushroomDose(actor).IsActive &&
+                !JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(actor, 103)).MushroomDose.IsActive,
+                "only a matching final zero can bypass a bunched ordinary sample, and only once");
         }
     }
 

@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using SailwindCoop.Server;
+using SailwindCoop.Sync;
 using SailwindCoop.WorldServer;
 
 internal static partial class Program
@@ -94,9 +95,9 @@ internal static partial class Program
         Assert(CheckpointWriter.TryLoadLatestValidReadOnly(selected, out var current, out _, out _) &&
             current.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
             !Directory.Exists(Path.Combine(root, "stale-backup")), "malformed retired fields cannot reroute the first launch or activate Rescue");
-        string normalized = File.ReadAllText(retiredConfig);
-        string currentWithOldFields = normalized.Insert(1, retiredFields);
-        File.WriteAllText(retiredConfig, currentWithOldFields);
+        Assert(File.ReadAllText(retiredConfig) == ordinary && File.ReadAllText(retiredConfig + ".bak") == fallback,
+            "first boot preserves the existing operator config, including a missing world's UUID");
+        string currentWithOldFields = ordinary;
         Assert(OfflineMaintenanceCli.InspectWorldDirectoryJson(null, retiredConfig, null, root, "0.20.0") == 0 &&
             OfflineMaintenanceCli.InspectWorldDirectoryJson(selected, retiredConfig, null, root, "0.20.0") == 0,
             "offline inspection selects the current Dedicated grammar, with and without an explicit world path");
@@ -131,17 +132,16 @@ internal static partial class Program
 
         string split = Path.Combine(root, "split");
         Directory.CreateDirectory(split);
-        // A directory occupying the config file path causes the same atomic
-        // write failure as an unwritable mount, even on an elevated runner.
+        // A directory cannot be mistaken for an absent config file, even
+        // on an elevated runner that could write to its parent.
         string blockedPath = Path.Combine(split, "blocked.json");
         Directory.CreateDirectory(blockedPath);
         var blockedOpts = new ServerCliOptions { BaseDir = split, ConfigArg = blockedPath,
             BindOverride = "127.0.0.1", SmokeBoot = true, NoPause = true };
-        Assert(DedicatedServerApp.Run(blockedOpts, "0.20.0") == 4, "unwritable config refuses a fresh launch");
+        Assert(DedicatedServerApp.Run(blockedOpts, "0.20.0") == 2, "a directory in place of the config is invalid before opening the world");
         var blockedWorld = Path.Combine(split, "world");
-        Assert(!CheckpointWriter.HasDurableCommandLayoutIn(blockedWorld) &&
-            !Directory.Exists(Path.Combine(blockedWorld, "operations")) &&
-            !File.Exists(Path.Combine(blockedWorld, "template.save")), "a failed config write cannot strand a new world");
+        Assert(!Directory.Exists(blockedWorld) && !Directory.Exists(Path.Combine(split, "logs")),
+            "invalid config path must not open either world storage or the server log");
 
         string otherConfig = Path.Combine(split, "other-world.json");
         string original = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), WorldDirectory = "other-world" }.ToJson();
@@ -177,7 +177,9 @@ internal static partial class Program
             "session-only access changes cannot write another world's persistent rules or rotate its backup");
 
         // Explicit --config and --world can still name the same world.
-        var matchingDefaults = new ServerConfig { WorldDirectory = explicitTarget };
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(explicitTarget, out var selectedWorld, out _, out _),
+            "read the established UUID to prepare a matching config");
+        var matchingDefaults = new ServerConfig { WorldDirectory = explicitTarget, WorldId = selectedWorld.WorldId };
         string correctConfig = Path.Combine(split, "same-world.json");
         File.WriteAllText(correctConfig, matchingDefaults.ToJson());
         var sameOpts = new ServerCliOptions { BaseDir = split, ConfigArg = correctConfig, WorldArg = explicitTarget };
@@ -200,5 +202,168 @@ internal static partial class Program
         var implicitCfg = DedicatedServerApp.ResolveStartupConfig(implicitOpts, out _, out _, out _, out _, out _);
         Assert(implicitCfg.AccessChangesSessionOnly && File.ReadAllText(localConfig) == original,
             "--world does not bind writes to an unrelated world-local config either");
+
+        CheckDedicatedStartupPublicationRaces(root);
+    }
+
+    private static void CheckDedicatedStartupPublicationRaces(string tempRoot)
+    {
+        string root = Path.Combine(tempRoot, "config-publication");
+        Directory.CreateDirectory(root);
+        ServerCliOptions Opt(string file) => new ServerCliOptions { BaseDir = root, ConfigArg = file,
+            BindOverride = "127.0.0.1", SmokeBoot = true, NoPause = true };
+        string Settings(string route, string id, int port) => new ServerConfig { WorldDirectory = route, WorldId = id,
+            Port = port, ShareMods = false }.ToJson();
+        var tx = new NullTransport();
+
+        void MustRestart(Action startup)
+        {
+            bool refused = false;
+            try { startup(); }
+            catch (InvalidDataException ex) { refused = ex.Message.Contains("changed during startup") && ex.Message.Contains("Restart"); }
+            Assert(refused, "startup must ask for a retry rather than regress to an older config");
+        }
+        void NoNewWorld(string world)
+        {
+            Assert(!CheckpointWriter.HasDurableCommandLayoutIn(world) &&
+                !File.Exists(Path.Combine(world, "template.save")) && !File.Exists(Path.Combine(world, "current.manifest")) &&
+                !File.Exists(Path.Combine(world, "previous.manifest")) && !Directory.Exists(Path.Combine(world, "operations")),
+                "stale startup must not leave a marker, template, manifest or WAL");
+        }
+
+        string editedPath = Path.Combine(root, "edited.json");
+        string old = Settings("before", "", 18780);
+        string backup = Settings("other-backup", Guid.NewGuid().ToString("N"), 18781);
+        string authorId = Guid.NewGuid().ToString("N");
+        string edited = Settings("after", authorId, 18782).Insert(1, "\"RecentOperatorEdit\":{\"limit\":5},");
+        File.WriteAllText(editedPath, old);
+        File.WriteAllText(editedPath + ".bak", backup);
+        var opts = Opt(editedPath);
+        var prepared = DedicatedServerApp.ResolveStartupConfig(opts, out _, out _, out var staleWorld, out _, out var publish);
+        File.WriteAllText(editedPath, edited); // Deterministic edit between selection and locked world open.
+        MustRestart(() => { using var host = new WorldServerHost(staleWorld, tx, prepared, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: publish); });
+        NoNewWorld(staleWorld);
+        Assert(File.ReadAllText(editedPath) == edited && File.ReadAllText(editedPath + ".bak") == backup &&
+            !Directory.Exists(Path.Combine(root, "after")), "startup did not overwrite a newer route, UUID, port or extension");
+        Assert(DedicatedServerApp.Run(opts, "0.20.0") == 0 &&
+            CheckpointWriter.TryLoadLatestValidReadOnly(Path.Combine(root, "after"), out var active, out _, out _) &&
+            active.WorldId == authorId && File.ReadAllText(editedPath) == edited && File.ReadAllText(editedPath + ".bak") == backup,
+            "a retry uses the updated route and keeps the operator config byte for byte");
+
+        foreach (bool newBackup in new[] { false, true })
+        {
+            string dir = Path.Combine(root, newBackup ? "blank-backup-arrived" : "blank-primary-arrived");
+            Directory.CreateDirectory(dir);
+            string path = Path.Combine(dir, "server.config.json");
+            var blankOpts = Opt(path);
+            var first = DedicatedServerApp.ResolveStartupConfig(blankOpts, out _, out _, out var newWorld,
+                out var willCreate, out var create);
+            Assert(willCreate, "initially neither world state nor config is present");
+            string winner = newBackup ? path + ".bak" : path;
+            string winnerId = Guid.NewGuid().ToString("N");
+            string operatorFields = Settings("world", winnerId, 18789);
+            bool competing = false;
+            void CompeteAtFirstPublish(string id)
+            {
+                competing = true; // Runs after the host's read-only check under world.lock.
+                File.WriteAllText(winner, operatorFields);
+                create(id);
+            }
+            MustRestart(() => { using var host = new WorldServerHost(newWorld, new NullTransport(), first,
+                prelockedCheckpoints: null, standardStandaloneWorlds: true, publishStartupConfig: CompeteAtFirstPublish); });
+            Assert(competing && File.ReadAllText(winner) == operatorFields && !File.Exists(newBackup ? path : path + ".bak"),
+                "first publication cannot replace a primary or shadow a backup created during startup");
+            NoNewWorld(newWorld);
+            Assert(DedicatedServerApp.Run(blankOpts, "0.20.0") == 0 &&
+                CheckpointWriter.TryLoadLatestValidReadOnly(newWorld, out var created, out _, out _) &&
+                created.WorldId == winnerId && created.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
+                File.ReadAllText(winner) == operatorFields && !File.Exists(newBackup ? path : path + ".bak"),
+                "a blank world starts normally on retry with the winning operator config untouched");
+        }
+
+        // Even a writer that appears immediately after the final check wins:
+        // the actual publication is the no-replace OS move, not the probe.
+        string contestedPath = Path.Combine(root, "atomic-winner.json");
+        bool lost = false;
+        try { AtomicSaveFile.WriteNew(contestedPath, s => s.WriteByte(0), () => File.WriteAllText(contestedPath, edited)); }
+        catch (IOException) { lost = true; }
+        Assert(lost && File.ReadAllText(contestedPath) == edited && !File.Exists(contestedPath + ".bak"),
+            "an editor winning at publication cannot be overwritten by the staged config");
+
+        string copiedPath = Path.Combine(root, "copied.json");
+        string copied = Settings("after", Guid.NewGuid().ToString("N"), 18783);
+        File.WriteAllText(copiedPath + ".bak", copied);
+        var backupCfg = DedicatedServerApp.ResolveStartupConfig(Opt(copiedPath), out _, out _, out var after, out _, out var keepBackup);
+        using (var host = new WorldServerHost(after, new NullTransport(), backupCfg, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: keepBackup))
+            Assert(host.Database.WorldId == authorId && host.Config.WorldId == authorId,
+                "a verified checkpoint supplies runtime identity even when the copied config's UUID differs");
+        Assert(!File.Exists(copiedPath) && File.ReadAllText(copiedPath + ".bak") == copied,
+            "backup-only startup never creates a primary or rewrites the backup");
+
+        var fromBackup = DedicatedServerApp.ResolveStartupConfig(Opt(copiedPath), out _, out _, out after, out _, out keepBackup);
+        string manifest = File.ReadAllText(Path.Combine(after, "current.manifest"));
+        File.WriteAllText(copiedPath, copied); // Same bytes, but a different selected source.
+        MustRestart(() => { using var host = new WorldServerHost(after, new NullTransport(), fromBackup, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: keepBackup); });
+        Assert(File.ReadAllText(Path.Combine(after, "current.manifest")) == manifest && File.ReadAllText(copiedPath) == copied &&
+            File.ReadAllText(copiedPath + ".bak") == copied, "a changed config source cannot mutate an existing checkpoint or either config");
+
+        foreach (bool withTornJournal in new[] { false, true })
+        foreach (bool competitorIsBackup in new[] { false, true })
+        {
+            string name = (competitorIsBackup ? "archive-backup-race" : "archive-primary-race") +
+                (withTornJournal ? "-with-tail" : "-without-wal");
+            string archiveWorld = Path.Combine(root, name);
+            string archiveConfig = Path.Combine(archiveWorld, "server.config.json");
+            var snapshot = WorldDatabase.CreateDefault(Guid.NewGuid().ToString("N"));
+            snapshot.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);
+            using (var cp = new CheckpointWriter(archiveWorld))
+            {
+                cp.AcquireWorldLock();
+                cp.CreateFreshDurableCommandLayout(DedicatedWorldProfile.RequiredFeatures);
+                cp.EnsureTemplate();
+                cp.WriteCheckpoint(snapshot, Array.Empty<OperationReceiptRecord>());
+            }
+            string journal = WalJournal.SegmentPath(archiveWorld, 1);
+            string operationsDir = Path.GetDirectoryName(journal);
+            byte[] torn = { (byte)(WalJournal.Magic & 0xff), (byte)((WalJournal.Magic >> 8) & 0xff) };
+            if (withTornJournal)
+            {
+                Directory.CreateDirectory(operationsDir);
+                File.WriteAllBytes(journal, torn);
+            }
+            string pointer = Path.Combine(archiveWorld, "current.manifest");
+            string generation = File.ReadAllText(pointer);
+            var restoreOpts = new ServerCliOptions { BaseDir = root, WorldArg = archiveWorld,
+                SmokeBoot = true, NoPause = true, BindOverride = "127.0.0.1" };
+            var restoreCfg = DedicatedServerApp.ResolveStartupConfig(restoreOpts, out _, out _, out var restoreWorld,
+                out var willCreate, out var create);
+            Assert(willCreate, "restored current checkpoint initially has no config");
+            string arrived = competitorIsBackup ? archiveConfig + ".bak" : archiveConfig;
+            string operatorFields = Settings(".", snapshot.WorldId, 18791);
+            bool competing = false;
+            void CompeteAtPublication(string worldId)
+            {
+                Assert(worldId == snapshot.WorldId, "publication uses the verified archive identity");
+                File.WriteAllText(arrived, operatorFields);
+                competing = true;
+                create(worldId);
+            }
+            MustRestart(() => { using var host = new WorldServerHost(restoreWorld, new NullTransport(), restoreCfg,
+                prelockedCheckpoints: null, standardStandaloneWorlds: true, publishStartupConfig: CompeteAtPublication); });
+            Assert(competing && File.ReadAllText(arrived) == operatorFields &&
+                !File.Exists(competitorIsBackup ? archiveConfig : archiveConfig + ".bak") &&
+                (withTornJournal
+                    ? Convert.ToBase64String(File.ReadAllBytes(journal)) == Convert.ToBase64String(torn)
+                    : !Directory.Exists(operationsDir)) &&
+                Directory.GetDirectories(root, name + ".before-pro6-*").Length == 0 &&
+                File.Exists(Path.Combine(archiveWorld, "template.save")) && File.ReadAllText(pointer) == generation,
+                "a lost startup publication cannot replace settings, create or truncate WAL, stage a private backup or move the template");
+            Assert(DedicatedServerApp.Run(restoreOpts, "0.20.0") == 0 && File.ReadAllText(arrived) == operatorFields &&
+                Directory.Exists(operationsDir) && (!File.Exists(journal) || new FileInfo(journal).Length == 0),
+                "a retry may create a new WAL or recover the torn tail with the winning config untouched");
+        }
     }
 }

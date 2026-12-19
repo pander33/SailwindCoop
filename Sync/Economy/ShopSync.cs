@@ -70,6 +70,9 @@ namespace SailwindCoop.Sync
         private static readonly FieldInfo _fSpawnerRespawn = typeof(ShopItemSpawner).GetField("respawnTimer", BindingFlags.Instance | BindingFlags.NonPublic);
         private static readonly FieldInfo _fShopArea = typeof(ShipItem).GetField("shopArea", BindingFlags.Instance | BindingFlags.NonPublic);
 
+        internal static bool NativeShelfReplayFieldsReady => _fShopPos != null && _fShopArea != null &&
+            _fSpawnerItem != null && _fSpawnerAvailable != null && _fSpawnerRespawn != null;
+
         /// <summary>
         /// The shelf place of an item that is for sale, in real space. The place, not where the item is
         /// now: a player may be carrying an unsold item around the shop.
@@ -192,6 +195,18 @@ namespace SailwindCoop.Sync
 
         internal bool BeforeShelfUpdate(ShopItemSpawner spawner)
         {
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            if (dedicated?.HasNativeShelfCooldown == true && spawner != null && spawner.itemPrefab != null &&
+                CoordSpace.Ready && spawner.itemPrefab.GetComponent<SaveablePrefab>() is SaveablePrefab native &&
+                dedicated.NativeShelfIsCooling(native.prefabIndex, CoordSpace.LocalToReal(spawner.transform.position)))
+            {
+                var shelf = _fSpawnerItem?.GetValue(spawner) as ShipItem;
+                if (shelf != null && !shelf.sold)
+                    TakeOffShelf(shelf, _fShopArea?.GetValue(shelf) as ShopArea, spawner, nativeRemaining: 0f);
+                else
+                    ClearSpawner(spawner, nativeRemaining: 0f);
+                return false;
+            }
             if (!HasShelfReplay && (_restoredClassicStock || !SessionGateway.IsP2PHost(_net)) &&
                 !_classicTimers.TryGetValue(spawner, out _)) return true;
             if (!GameState.playing || GameState.currentlyLoading || spawner.itemPrefab == null || !CoordSpace.Ready) return true;
@@ -318,6 +333,8 @@ namespace SailwindCoop.Sync
                         TryPatch(harmony, "TryToBuyItem", nameof(PreSell), nameof(FinishSell));
             bool shelf = PatchShelfUpdate(harmony);
             ShelfGuardReady = buy && payment && shelf && PatchShelfPanel(harmony);
+            NativeShelfCheckoutReady = buy && shelf && Runtime.DedicatedClientSession.NativeShelfCheckoutFieldsReady &&
+                ShopSync.NativeShelfReplayFieldsReady;
             Plugin.Logger.LogInfo("[ShopPatches] Shop patches: buy=" + buy + ", payment=" + payment + ", sell=" + sell + ", shelf=" + shelf);
             SailwindCoop.Runtime.PatchHealth.Report("Shop", (buy ? 1 : 0) + (payment ? 1 : 0) + (sell ? 1 : 0) + (shelf ? 1 : 0), 4);
         }
@@ -326,6 +343,7 @@ namespace SailwindCoop.Sync
             new HarmonyMethod(typeof(ShopPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic)) { priority = priority };
 
         internal static bool ShelfGuardReady { get; private set; }
+        internal static bool NativeShelfCheckoutReady { get; private set; }
 
         private static bool PatchShelfPanel(Harmony harmony)
         {
@@ -469,10 +487,20 @@ namespace SailwindCoop.Sync
         {
             __state = null;
             bool reserved = SessionGateway.SupportsShelfReservations;
+            var dedicated = Runtime.CoopBehaviour.Instance?.Dedicated;
+            bool atomic = dedicated?.SupportsNativeShelfCheckout == true;
             try
             {
-                if (item == null || item.sold) return !reserved;
+                if (item == null || item.sold) return !reserved && !atomic;
                 var prefab = item.GetComponent<SaveablePrefab>();
+                if (atomic && (prefab == null || prefab.prefabIndex < 390) && item.GetComponent<Good>() == null)
+                {
+                    // The native route authors an item and debits PlayerGold. A
+                    // negotiated ordinary shelf must never run it, even on refusal.
+                    dedicated.RequestNativeShelfCheckout(__instance, item);
+                    return false;
+                }
+                atomic = false;  // Mod-owned items and native cargo keep their existing routes.
                 reserved = reserved && (prefab == null || prefab.prefabIndex < 390);
                 if (reserved && !Runtime.CoopBehaviour.Instance.Dedicated.BeforeShelfPurchase(__instance, item)) return false;
                 var state = new BuyState { Previous = _buy, Item = item, Reserved = reserved };
@@ -484,7 +512,7 @@ namespace SailwindCoop.Sync
                 __state = _buy = state;
                 return true;
             }
-            catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] PreBuy: " + e.Message); return !reserved; }
+            catch (Exception e) { Plugin.Logger.LogWarning("[ShopPatches] PreBuy: " + e.Message); return !reserved && !atomic; }
         }
 
         private static void MarkPurchasePaid(ShipItem item)

@@ -18,6 +18,8 @@ namespace SailwindCoop.Runtime
         private float _consumeTimeout;
         private bool _consumeWarned;
         private ulong _lastElixirRainbow;
+        private ulong _mushroomOperation;
+        private NativeMushroomSampleCadence _mushroomCadence;
 
         internal bool ConsumptionPending(ShipItem item) => HasQueuedSoup(item) ||
             item != null && item == _awaitConsumeItem && _awaitConsume.Id != Guid.Empty;
@@ -70,7 +72,19 @@ namespace SailwindCoop.Runtime
             state.ConsumeOperation = _consumeOperation;
             if (++_consumeSequence == 0) ++_consumeSequence;
             state.ConsumeSequence = _consumeSequence;
+            if (_mushroomOperation != 0 && PlayerTobacco.instance != null)
+            {
+                state.MushroomOperation = _mushroomOperation;
+                state.MushroomRemaining = ReadMushroomRemaining();
+            }
         }
+
+        private static float ReadMushroomRemaining() =>
+            Math.Max(0f, Math.Min(PlayerTobacco.instance.queuedGreen, PlayerTobacco.instance.queuedBlack));
+
+        private bool TryPlanMushroomSample() =>
+            _mushroomOperation != 0 && _awaitConsume.Id == Guid.Empty && PlayerTobacco.instance != null &&
+            _mushroomCadence.TryPlan(_mushroomOperation, ReadMushroomRemaining(), Time.realtimeSinceStartup);
 
         private bool HandleNativeConsumptionPacket(INetMessage msg, NetPeer peer, byte channel, DeliveryMethod method)
         {
@@ -132,12 +146,16 @@ namespace SailwindCoop.Runtime
                         NativeConsumptionPatches.PlayDisco.Invoke(e, null);
                     if (roll == 7 && Rainbow.instance != null) Rainbow.instance.ForceShowRainbow();
                 }
-                // Vanilla only saves the accumulated tobacco meters, not the gradual dose
-                // queued on this live PlayerTobacco. Do not replay a queued dose on rejoin:
-                // we cannot distinguish a partly applied dose from an undelivered result.
                 else if (request.Kind == NativeEatDrinkKind.StrangeMushroom && accepted.Prefab == 48 &&
                     SupportsCompleteNativeConsumption && accepted.Retired && PlayerTobacco.instance != null)
+                {
+                    byte change = NativeConsumptionWire.GetMushroomChange(env.Payload);
+                    if (change == 2) PlayerTobacco.instance.queuedGreen = PlayerTobacco.instance.queuedBlack = 0f;
+                    // A matching live receipt adds just the newly committed dose.
+                    // Publish its observation only after native application succeeds.
                     PlayerTobacco.instance.EatStrange(NativeConsumptionRules.StrangeDose(accepted.Amount));
+                    if (change != 0) _mushroomOperation = accepted.Operation;
+                }
             }
             catch (Exception ex) { Plugin.Logger?.LogWarning("[Consumption] Native cosmetic projection failed: " + ex.Message); }
             try { ItemSync.Instance?.ProjectNativeConsumption(accepted); }
@@ -201,11 +219,27 @@ namespace SailwindCoop.Runtime
             // request, perform a local action, or save a speculative outcome.
         }
 
+        private void RestoreBootstrapMushroom()
+        {
+            if (!SupportsCompleteNativeConsumption || PlayerTobacco.instance == null ||
+                Bootstrap.LastBootstrap == null) return;
+            NativeMushroomDose dose = Bootstrap.LastBootstrap.MushroomDose;
+            if (!dose.IsActive) return;
+            // Bootstrap has already installed saved green/black/sleep. Restore the
+            // queue absolutely, never by adding the whole previous mushroom again.
+            PlayerTobacco.instance.queuedGreen = PlayerTobacco.instance.queuedBlack = dose.Remaining;
+            _mushroomOperation = dose.Operation;
+        }
+
         private void ResetNativeConsumption()
         {
             _offeredNativeConsumption = SupportsNativeConsumption = false;
             ResetSoupFrames();
             _lastElixirRainbow = 0;
+            if (_mushroomOperation != 0 && PlayerTobacco.instance != null)
+                PlayerTobacco.instance.queuedGreen = PlayerTobacco.instance.queuedBlack = 0f;
+            _mushroomOperation = 0;
+            _mushroomCadence = default;
             _consumeOperation = 0; _consumeSequence = _consumeRequestSequence = 0;
             _awaitConsume = default; _awaitConsumeItem = null; _consumeWarned = false;
         }

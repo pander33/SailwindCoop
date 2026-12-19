@@ -492,6 +492,8 @@ namespace SailwindCoop.WorldServer
                 return existing;
             }
 
+            // A reset or deletion must not transfer the old character's temporary dose.
+            MushroomDoses.Remove(playerId);
             Vector3 spawnPos = DefaultSpawnPos;
             Quaternion spawnRot = DefaultSpawnRot;
             if (spawnPos == Vector3.zero)
@@ -717,6 +719,7 @@ namespace SailwindCoop.WorldServer
             foreach (var kv in Items) copy.Items[kv.Key] = kv.Value.Clone();
             if (RequiresNativeLampSockets) copy.NativeLampSocketOwnership.Restore(copy.Items.Values);
             foreach (var kv in Players) copy.Players[kv.Key] = kv.Value.Clone();
+            foreach (var kv in MushroomDoses) copy.MushroomDoses[kv.Key] = kv.Value;
             foreach (var kv in Crews) copy.Crews[kv.Key] = kv.Value.Clone();
             foreach (var kv in Markets) copy.Markets[kv.Key] = kv.Value.Clone();
             foreach (var kv in Contracts) copy.Contracts[kv.Key] = kv.Value.Clone();
@@ -847,6 +850,7 @@ namespace SailwindCoop.WorldServer
                 TimeOfDay = TimeOfDay,
                 DomainRevision = DomainRevision,
                 Player = player,
+                MushroomDose = fullWorldExport ? default : GetRecoverableMushroom(playerId, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()),
                 Vessels = vesselsSorted,
                 Items = localItems,
                 IncludeEoConditions = includeEoConditions,
@@ -927,6 +931,7 @@ namespace SailwindCoop.WorldServer
             if (WorldEpoch == 0) throw new InvalidDataException("World epoch must be nonzero.");
             PersistSpawnSidecar();
             PersistHousesSidecar();
+            SaveMushroomDoses();
             CargoStorageCalendar.Save(this);
             using (var ms = new MemoryStream(8192))
             using (var bw = new BinaryWriter(ms, Encoding.UTF8, true))
@@ -1088,6 +1093,7 @@ namespace SailwindCoop.WorldServer
                     throw new InvalidDataException("Unexpected trailing bytes after the world-state trailer.");
                 RestoreSpawnSidecar();
                 RestoreHousesSidecar();
+                LoadMushroomDoses();
                 EoCargoConditions.Load(this);
                 CargoStorageCalendar.Load(this);
                 if (SchemaVersion < CurrentSchemaVersion) SchemaVersion = CurrentSchemaVersion;
@@ -1302,6 +1308,8 @@ namespace SailwindCoop.WorldServer
                     receipts.Add(rec);
                 }
             }
+            foreach (Guid owner in MushroomDoses.Keys)
+                if (!Players.ContainsKey(owner)) throw new InvalidDataException("A pending mushroom dose has no saved owner.");
             return receipts;
         }
 

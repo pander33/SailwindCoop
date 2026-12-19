@@ -9,7 +9,7 @@ namespace SailwindCoop.WorldServer
         internal const DurableWorldFeatures RequiredFeatures = DurableWorldFeatures.HandTransfersV1 |
             DurableWorldFeatures.NativeConsumptionV1 | DurableWorldFeatures.NativeWaterV1 |
             DurableWorldFeatures.DeckCharts | DurableWorldFeatures.ScopedAuthorityV1 |
-            DurableWorldFeatures.CompleteNativeConsumptionV1;
+            DurableWorldFeatures.CompleteNativeConsumptionV1 | DurableWorldFeatures.StrangeMushroomDeliveryV1;
 
         internal static void RequireWorldId(string id)
         {

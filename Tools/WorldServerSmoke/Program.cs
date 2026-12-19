@@ -94,6 +94,8 @@ internal static partial class Program
         RunDurableNativeWaterTests(tempRoot);
         RunHandTransferTests(tempRoot);
         RunNativeConsumptionTests(tempRoot);
+        Test("Verified native compass catalogue maps to 1.0.4 port, pose and price", TestVanillaShelfPilotCatalogue);
+        RunNativeShelfCheckoutTests(tempRoot);
         Test("Dedicated wallet transfer revalidates balances and accounts after plugin policy", () => TestWalletTransferAfterPolicy(tempRoot));
         Test("Dedicated native wallet changes and transfers share one reliable UDP stream", () => TestDedicatedWalletTransferOrder(tempRoot));
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
@@ -317,6 +319,12 @@ internal static partial class Program
                 Test("Live config reroute and backup recovery", () => TestDedicatedAccessConfigEditWhileRunning(tempRoot));
                 Test("Offline reset uses the selected Dedicated world's config grammar", () => TestDedicatedOfflineResetConfig(tempRoot));
                 Test("Current profile versus historical world and Rescue layouts", () => TestStandardStandaloneConsumption(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--native-shelf-checkout-only"))
+            {
+                Test("Verified native compass catalogue maps to 1.0.4 port, pose and price", TestVanillaShelfPilotCatalogue);
+                RunNativeShelfCheckoutTests(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--crew-backup-only"))

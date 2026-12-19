@@ -40,6 +40,7 @@ namespace SailwindCoop.WorldServer
         public uint NextBarrierSeq = 1;
         public uint CatchUpBarrierMaxSeq;
         internal ScopedJoinKey ScopedJoin;
+        internal NativeShelfPreparedQuote PreparedNativeShelfQuote;
         internal ulong ScopedCoveredOperation;
         internal uint ScopedCoveredRevision;
         internal ScopedJoinFence? ScopedFence;
@@ -68,6 +69,7 @@ namespace SailwindCoop.WorldServer
         internal double SoupBudgetSeconds;
         internal long LastSoupSampleMs;
         internal bool SupportsShelfReservations;
+        internal bool SupportsNativeShelfCheckout;
         internal int LastShelfRequest;
         internal ushort RequestedRosterBoat;
         internal long NextVesselRosterRequestMs;

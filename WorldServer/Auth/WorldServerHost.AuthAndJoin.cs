@@ -287,6 +287,7 @@ namespace SailwindCoop.WorldServer
                     NativeConsumptionV1 = Database.RequiresNativeConsumption,
                     DeckCharts = DeckChartsEnabled,
                     CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
+                    NativeShelfCheckoutV1 = (Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0,
                     AtomicNativeWaterV1 = _requireAtomicNativeWater,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
@@ -336,6 +337,17 @@ namespace SailwindCoop.WorldServer
                     "This world requires Sailwind 1.0.4 atomic native water support.");
                 _sessionsById.Remove(session.SessionId);
                 return;
+            }
+            if ((Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0)
+            {
+                if (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.NativeShelfCheckoutV1) == 0)
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This world requires Sailwind 1.0.4 and a client with verified native shelf checkout.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                session.SupportsNativeShelfCheckout = true;
             }
             if (Config.NativeOnsenPurchases)
             {
@@ -1026,6 +1038,7 @@ namespace SailwindCoop.WorldServer
                 DedicatedCaulkV1 = session.SupportsDedicatedCaulk,
                 PreparedMissionHistory = session.SupportsPreparedMissionHistory,
                 NativeOnsenPurchaseV1 = session.SupportsNativeOnsenPurchase,
+                NativeShelfCheckoutV1 = session.SupportsNativeShelfCheckout,
                 DeckCharts = DeckChartsEnabled,
                 CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,

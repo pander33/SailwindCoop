@@ -174,6 +174,7 @@ namespace SailwindCoop.Net
         ExactMoneyOffers = 1u << 16,
         ScopedAuthorityV1 = 1u << 14,
         MissionPortPolicy = 1u << 19,
+        NativeShelfCheckoutV1 = 1u << 20,
         NativeRescueV2 = 1u << 15,
         CanonicalMissionAcceptV1 = 1u << 23,
         AtomicNativeShipyardV1 = 1u << 24,
@@ -193,7 +194,7 @@ namespace SailwindCoop.Net
         public const int MaxSteamTicketBytes = 2048;
         internal bool DeckCharts, CompleteNativeConsumption;
         private const uint DeckChartsTag = 0x31544344;
-        private const uint CompleteNativeConsumptionTag = 0x32434e43; // CNC2: bounded multi-frame soup intent
+        private const uint CompleteNativeConsumptionTag = 0x33434e43; // CNC3: private durable mushroom progress
         public const int MaxClientModApis = 64;
         public const byte ModeFlagModCheck = 0x02;
         public const byte ModeFlagHorizonVisual = 0x08;
@@ -355,8 +356,8 @@ namespace SailwindCoop.Net
                     NativeCaulkCatalogDigest = BubbleWire.ReadBoundedString(r, 64);
                 if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == DeckChartsTag)
                     DeckCharts = r.GetUInt() == DeckChartsTag;
-                if (r.AvailableBytes >= sizeof(uint) && (r.PeekUInt() == CompleteNativeConsumptionTag || r.PeekUInt() == 0x31434e43))
-                    // Consume retired CNC1 only to return an explicit version rejection, never as support.
+                if (r.AvailableBytes >= sizeof(uint) && (r.PeekUInt() == CompleteNativeConsumptionTag || r.PeekUInt() == 0x31434e43 || r.PeekUInt() == 0x32434e43))
+                    // Consume retired CNC1/CNC2 only to return an explicit version rejection, never as support.
                     CompleteNativeConsumption = r.GetUInt() == CompleteNativeConsumptionTag;
                 if (r.AvailableBytes != 0)
                     throw new InvalidDataException("Invalid trailing core client capability.");
@@ -434,7 +435,9 @@ namespace SailwindCoop.Net
         private const ushort AtomicNativeWaterCapability = 14;
         internal bool AtomicNativeWaterV1;
         internal bool DeckCharts, CompleteNativeConsumption;
-        private const ushort CompleteNativeConsumptionCapability = 18;
+        private const ushort NativeShelfCheckoutCapability = 19;
+        private const ushort CompleteNativeConsumptionCapability = 20;
+        internal bool NativeShelfCheckoutV1;
         private const ushort AtomicStarterSetCapability = 15;
         internal bool AtomicStarterSetV1;
 
@@ -476,11 +479,12 @@ namespace SailwindCoop.Net
             bool charts = Mode <= 1 && DeckCharts;
             bool starter = Mode <= 1 && AtomicStarterSetV1;
             bool completeConsumption = Mode <= 1 && CompleteNativeConsumption;
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter || charts || completeConsumption)
+            bool shelfCheckout = Mode <= 1 && NativeShelfCheckoutV1;
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter || charts || completeConsumption || shelfCheckout)
             {
                 w.Put(ServerCapabilitiesTag);
                 w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
-                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (starter ? 1 : 0) + (charts ? 1 : 0) + (completeConsumption ? 1 : 0)));
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (starter ? 1 : 0) + (charts ? 1 : 0) + (completeConsumption ? 1 : 0) + (shelfCheckout ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
@@ -493,6 +497,7 @@ namespace SailwindCoop.Net
                 if (water) w.Put(AtomicNativeWaterCapability);
                 if (starter) w.Put(AtomicStarterSetCapability);
                 if (charts) w.Put((ushort)16);
+                if (shelfCheckout) w.Put(NativeShelfCheckoutCapability);
                 if (completeConsumption) w.Put(CompleteNativeConsumptionCapability);
             }
         }
@@ -525,7 +530,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            DeckCharts = CompleteNativeConsumption = AtomicStarterSetV1 = false;
+            DeckCharts = CompleteNativeConsumption = AtomicStarterSetV1 = NativeShelfCheckoutV1 = false;
             NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
@@ -550,6 +555,7 @@ namespace SailwindCoop.Net
                     if (id == ScopedItemStreamsCapability) ScopedItemStreamsV1 = true;
                     if (id == 16) DeckCharts = true;
                     if (id == CompleteNativeConsumptionCapability) CompleteNativeConsumption = true;
+                    if (id == NativeShelfCheckoutCapability) NativeShelfCheckoutV1 = true;
                     if (id == AtomicStarterSetCapability) AtomicStarterSetV1 = true;
                     if (id == DedicatedCaulkCapability) DedicatedCaulkV1 = true;
                     if (id == NativeConsumptionCapability) NativeConsumptionV1 = true;
@@ -2006,6 +2012,9 @@ namespace SailwindCoop.Net
         PreparedMissionHistory = 168,
         NativeOnsenPurchaseV1 = 174,
         NativeOnsenPurchaseResultV1 = 175,
+        NativeShelfCheckoutIntentV1 = 182,
+        NativeShelfCheckoutResultV1 = 183,
+        NativeShelfCheckoutStockV1 = 184,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage

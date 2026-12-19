@@ -16,7 +16,8 @@ internal static partial class Program
         Test("Soup input keeps real frames under 200-350ms acknowledgements at 60-480 FPS", TestSoupFrameBatch);
         Test("A full soup batch commits over real scoped Dedicated UDP", () => TestWideSoupUdp(tempRoot));
         Test("Soup replays the original 16-frame WAL and rejects a wide v2 row", () => TestLegacySoupWal(tempRoot));
-        Test("Strange mushroom recovery saves nutrition without reissuing a transient queued dose", () => TestStrangeMushroomLostResult(tempRoot));
+        Test("Strange mushroom lost reply, partial restart, private projection and fixed expiry", () => TestStrangeMushroomLostResult(tempRoot));
+        Test("Strange mushroom sampling is bounded, change-driven and submits its final zero", TestMushroomSampleCadence);
         Test("Soup uses verified per-frame vanilla effects, bounded recipe wire and no side effects on refusal", TestSoupRules);
         Test("Native consumption negotiation, exact vanilla recipes and stamped departure", TestNativeConsumptionWire);
         Test("Vanilla strange mushroom and elixirs: pinned recipes, seven outcomes, receipt and replay", () => TestNativeSpecialMeals(tempRoot));

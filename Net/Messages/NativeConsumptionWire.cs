@@ -167,7 +167,7 @@ namespace SailwindCoop.Net
             switch (kind)
             {
                 case FirstCoconutPickup: return payloadBytes == PickupBytes;
-                case Sample: return payloadBytes == SampleBytes || payloadBytes == SampleBytes + sizeof(ulong);
+                case Sample: return ValidSampleBytes(payloadBytes);
                 case Intent:
                     return wire.Array[at + EnvelopeHeaderBytes] == (byte)NativeEatDrinkKind.Soup
                         ? payloadBytes > IntentBytes && payloadBytes <= MaxIntentBytes
@@ -220,12 +220,13 @@ namespace SailwindCoop.Net
         internal static bool HasLiveRainbow(byte[] payload) => payload?.Length == PublicBytes + 1 && payload[PublicBytes] == 7;
 
         internal static BubbleControlEnvelopeMsg EncodeResult(Request request, Outcome outcome,
-            ItemProjection item = default, ConsumeVitals vitals = default, byte elixirRoll = 0)
+            ItemProjection item = default, ConsumeVitals vitals = default, byte elixirRoll = 0, byte mushroomChange = 0)
         {
             var w = new NetDataWriter();
             w.Put((byte)outcome); BubbleWire.PutGuid(w, request.Id); w.Put(request.Session);
             item.Write(w); vitals.Write(w);
             if (elixirRoll != 0) w.Put(elixirRoll);
+            else if (mushroomChange != 0) w.Put(mushroomChange);
             return Wrap(Result, w.CopyData());
         }
 
@@ -239,33 +240,56 @@ namespace SailwindCoop.Net
             outcome = (Outcome)r.GetByte(); id = BubbleWire.ReadGuid(r); session = r.GetULong();
             item = ItemProjection.Read(r, raw.Length == ReceiptBytes + 20); vitals = ConsumeVitals.Read(r);
             bool random = outcome == Outcome.Applied && item.Retired && item.Prefab == 98;
-            if (random ? r.AvailableBytes != 1 || raw[raw.Length - 1] < 1 || raw[raw.Length - 1] > 7 : r.AvailableBytes != 0)
-                return false;
+            bool mushroom = outcome == Outcome.Applied && item.Retired && item.Prefab == 48 && r.AvailableBytes == 1;
+            if (random ? r.AvailableBytes != 1 || raw[raw.Length - 1] < 1 || raw[raw.Length - 1] > 7 :
+                mushroom ? GetMushroomChange(raw) == 0 : r.AvailableBytes != 0) return false;
             return id != Guid.Empty && session != 0 && (outcome == Outcome.Applied ? item.Valid && vitals.IsValid :
                 raw.Length == ReceiptBytes && (outcome == Outcome.Refused || outcome == Outcome.Uncertain));
         }
+
+        // Only call for a validated mushroom result: 1 adds to a still live queue; 2 starts afresh.
+        internal static byte GetMushroomChange(byte[] raw) =>
+            raw?.Length == ReceiptBytes + 1 && (raw[ReceiptBytes] == 1 || raw[ReceiptBytes] == 2) ? raw[ReceiptBytes] : (byte)0;
 
         internal static BubbleControlEnvelopeMsg EncodeSample(PlayerCharacterStateMsg state)
         {
             var w = new NetDataWriter();
             w.Put(state.ConsumeEpoch); w.Put(state.ConsumeSession);
             w.Put(state.ConsumeOperation); w.Put(state.ConsumeSequence);
+            if (state.MushroomOperation != 0)
+            {
+                w.Put(state.MushroomOperation);
+                w.Put(state.MushroomRemaining);
+            }
             state.Serialize(w);
             return Wrap(Sample, w.CopyData());
         }
 
+        private static bool ValidSampleBytes(int bytes) =>
+            bytes == SampleBytes || bytes == SampleBytes + sizeof(ulong) ||
+            bytes == SampleBytes + NativeMushroomDose.ProgressBytes ||
+            bytes == SampleBytes + NativeMushroomDose.ProgressBytes + sizeof(ulong);
+
         internal static bool TrySample(byte[] raw, out PlayerCharacterStateMsg state)
         {
             state = null;
-            if (raw == null || raw.Length != SampleBytes && raw.Length != SampleBytes + sizeof(ulong)) return false;
+            if (raw == null || !ValidSampleBytes(raw.Length)) return false;
             try
             {
                 var r = new NetDataReader(raw);
                 ulong epoch = r.GetULong(), session = r.GetULong(), operation = r.GetULong();
                 uint sequence = r.GetUInt();
                 if (epoch == 0 || session == 0 || sequence == 0) return false;
+                ulong mushroom = 0;
+                float remaining = 0;
+                if (raw.Length >= SampleBytes + NativeMushroomDose.ProgressBytes)
+                {
+                    mushroom = r.GetULong(); remaining = r.GetFloat();
+                    if (mushroom == 0 || !NativeMushroomDose.ValidProgress(mushroom, remaining)) return false;
+                }
                 var parsed = new PlayerCharacterStateMsg();
                 parsed.Deserialize(r);
+                parsed.MushroomOperation = mushroom; parsed.MushroomRemaining = remaining;
                 parsed.ConsumeEpoch = epoch; parsed.ConsumeSession = session;
                 parsed.ConsumeOperation = operation; parsed.ConsumeSequence = sequence;
                 state = parsed;

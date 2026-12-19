@@ -55,6 +55,7 @@ namespace SailwindCoop.Runtime
             var ready = _joinAttempt.End(ticket, DedicatedJoinOutcome.Ready, "");
             if (!ready.HasValue) return;
             _joinCommitted = true;
+            RestoreBootstrapMushroom();
             _lastScopedRun = Guid.Empty;
             ReportJoinResult(ready);
             if (ticket != JoinTicket || State != DedicatedClientState.Playing) return;
@@ -536,6 +537,18 @@ namespace SailwindCoop.Runtime
                     return;
                 }
                 if (_offeredNativeRescue) coreFeatures |= HelloExtClientFeatures.NativeRescueV2;
+                _offeredNativeShelfCheckout = ack.NativeShelfCheckoutV1;
+                if (_offeredNativeShelfCheckout)
+                {
+                    if (Application.version != "1.0.4" || !ShopPatches.NativeShelfCheckoutReady ||
+                        !NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene) ||
+                        EconomyOverhaulCompat.Present || BetterTradeBookCompat.Present)
+                    {
+                        EndLink("native-shelf-build-mismatch", "This world requires verified Sailwind 1.0.4 native shelf checkout and unmodified vanilla shop rules.");
+                        return;
+                    }
+                    coreFeatures |= HelloExtClientFeatures.NativeShelfCheckoutV1;
+                }
                 RequiresNativeOnsen = ack.NativeOnsenPurchaseV1;
                 DeckCharts = ack.DeckCharts && ChartPatches.DeckEditReady && NativeSailwindBuild.Supports(SailwindBuildCapability.DeckCharts);
                 if (ack.DeckCharts && !DeckCharts) { EndLink("chart-build-mismatch", "This world requires the verified Sailwind 1.0.4 chart adapter."); return; }
@@ -659,6 +672,12 @@ namespace SailwindCoop.Runtime
                 EndLink("native-water-grant-mismatch", "The server changed its native water requirements during join.");
                 return;
             }
+            if (ack.NativeShelfCheckoutV1 != _offeredNativeShelfCheckout)
+            {
+                EndLink("native-shelf-grant-mismatch", "The server changed its native shelf checkout requirements during join.");
+                return;
+            }
+            SupportsNativeShelfCheckout = ack.NativeShelfCheckoutV1;
             if (ack.NativeOnsenPurchaseV1 != RequiresNativeOnsen)
             {
                 EndLink("native-onsen-grant-mismatch", "The server changed its hot springs compatibility requirements during join.");
@@ -883,11 +902,6 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
-            if (adminReply.SubType >= NativeWaterCommitWire.IntentSubtype && adminReply.SubType <= NativeWaterCommitWire.DetachedSubtype)
-            {
-                ReceiveNativeWater(adminReply);
-                return;
-            }
             if (adminReply.SubType == (ushort)WorldAdminSubType.NativeOnsenPurchaseResultV1)
             {
                 ReceiveNativeOnsenReply(adminReply);

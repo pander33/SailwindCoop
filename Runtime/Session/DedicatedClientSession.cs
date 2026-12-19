@@ -103,6 +103,7 @@ namespace SailwindCoop.Runtime
         private readonly DedicatedLinkProbeWindow _linkProbes = new DedicatedLinkProbeWindow();
         internal DedicatedProbeStatus LinkProbeStatus => _linkProbes.Status;
         private float _characterSyncTimer;
+        private bool _offeredNativeShelfCheckout;
         private ModCapabilityEntry[] _cachedCapabilities;
         private bool _stopping;
         private bool _disposed;
@@ -353,6 +354,7 @@ namespace SailwindCoop.Runtime
             ResetNativeOnsen();
             ResetNativeWater();
             ResetShelfReservations();
+            _offeredNativeShelfCheckout = false;
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
             AllowSteamFriendJoin = false;
@@ -426,6 +428,7 @@ namespace SailwindCoop.Runtime
             TickHandTransfer();
             if (!IsActive) return;
             TickPreparedMissionBook();
+            TickNativeShelfCheckout();
             if (_pendingShelf != null && !IsCurrentShelfClick(_pendingShelf)) CancelPendingShelf();
 
             if (dt > 0f)
@@ -445,7 +448,7 @@ namespace SailwindCoop.Runtime
                         Send(_periodicTimeSync, DeliveryMethod.Unreliable);
                     }
                     _characterSyncTimer += dt;
-                    if (_characterSyncTimer >= 12f)
+                    if (_characterSyncTimer >= 12f || TryPlanMushroomSample())
                     {
                         _characterSyncTimer = 0f;
                         FlushCharacterState(force: false);
@@ -501,7 +504,11 @@ namespace SailwindCoop.Runtime
             {
                 if (msg != null)
                 {
-                    if (SupportsNativeConsumption) SendNativeConsumptionEnvelope(NativeConsumptionWire.EncodeSample(msg));
+                    if (SupportsNativeConsumption)
+                    {
+                        if (SendNativeConsumptionEnvelope(NativeConsumptionWire.EncodeSample(msg)))
+                            _mushroomCadence.Sent(msg.MushroomOperation, msg.MushroomRemaining, Time.realtimeSinceStartup);
+                    }
                     else Send(msg, DeliveryMethod.ReliableOrdered);
                 }
                 return msg;
@@ -677,6 +684,7 @@ namespace SailwindCoop.Runtime
                 ResetNativeOnsen();
             ResetNativeWater();
                 ResetShelfReservations();
+                _offeredNativeShelfCheckout = false;
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
                 AllowSteamFriendJoin = false;
@@ -885,6 +893,13 @@ namespace SailwindCoop.Runtime
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
                 if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype) { if (DeckCharts && State == DedicatedClientState.Playing && _joinCommitted && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered && DeckChartWire.Read(chartMsg,out var chart)) ChartSync.Instance?.ReceiveDeckChart(chart); return; }
+                if (msg is WorldAdminEnvelopeMsg water && water.SubType >= NativeWaterCommitWire.IntentSubtype &&
+                    water.SubType <= NativeWaterCommitWire.DetachedSubtype)
+                {
+                    if (channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                        ReceiveNativeWater(water);
+                    return;
+                }
                 if (msg is WorldAdminEnvelopeMsg yard && yard.SubType == ShipyardOrderWire.ReplySubtype)
                 {
                     if (SupportsAtomicNativeShipyard && channelNumber == PeerExt.MarketChannel &&
@@ -901,7 +916,8 @@ namespace SailwindCoop.Runtime
                 }
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
-                if (!HandleNativeConsumptionPacket(msg, peer, channelNumber, deliveryMethod) &&
+                if (!HandleNativeShelfCheckoutPacket(msg, channelNumber, deliveryMethod) &&
+                    !HandleNativeConsumptionPacket(msg, peer, channelNumber, deliveryMethod) &&
                     !HandleHandTransferPacket(msg, peer, channelNumber, deliveryMethod) &&
                     !HandleNativeRescuePacket(msg, peer, channelNumber, deliveryMethod) &&
                     !HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
