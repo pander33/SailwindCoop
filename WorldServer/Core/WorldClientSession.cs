@@ -43,6 +43,8 @@ namespace SailwindCoop.WorldServer
         internal NativeShelfPreparedQuote PreparedNativeShelfQuote;
         internal ulong ScopedCoveredOperation;
         internal uint ScopedCoveredRevision;
+        // Only identities delivered in this join may receive detached item deltas.
+        internal HashSet<uint> ScopedJoinItems;
         internal ScopedJoinFence? ScopedFence;
         internal ScopedSceneReady? DeferredScopedSceneReady;
         internal bool ScopedGrantSent, ScopedResnapshotSent;

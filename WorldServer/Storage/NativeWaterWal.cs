@@ -47,8 +47,9 @@ namespace SailwindCoop.WorldServer
                 Capacity(target.PrefabIndex), false, out var validated) &&
             validated.Source.Matches(commit.Source) && validated.Target.Matches(commit.Target) && validated.Heat == commit.Heat;
 
-        internal bool TryWrite(Guid actor, Commit commit, ItemRecord source, ItemRecord target, long utcMs)
+        internal bool TryWrite(Guid actor, Commit commit, ItemRecord source, ItemRecord target, long utcMs, out ulong operation)
         {
+            operation = 0;
             lock (_tx.SyncRoot)
             {
                 var db = _tx.Database;
@@ -75,6 +76,7 @@ namespace SailwindCoop.WorldServer
                     ApplyVolumes(commit, source, target);
                     _tx.AdvanceOpLocked(op);
                 });
+                operation = record.OperationId;
                 return true;
             }
         }

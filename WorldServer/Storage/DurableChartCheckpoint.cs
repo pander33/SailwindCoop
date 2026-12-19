@@ -40,9 +40,18 @@ namespace SailwindCoop.WorldServer
                     old.WorldId!=witness.WorldId || old.WorldEpoch!=witness.WorldEpoch || old.Item!=witness.Item || old.Prefab!=witness.Prefab ||
                     old.Lifecycle!=witness.Lifecycle || old.Vessel!=witness.Vessel || old.VesselGeneration!=witness.VesselGeneration)) return false;
             }
-            else if (replay || rows.Count >= MaxDocuments) return false;
+            else if (replay) return false;
 
             rows = new SortedDictionary<uint,Row>(rows); // cached read index remains immutable
+            // Only a new seed is published as a full checkpoint. WAL updates
+            // must retain the exact baseline used during replay.
+            if (!rows.ContainsKey(witness.Item))
+            {
+                foreach (uint id in new List<uint>(rows.Keys))
+                    if (db.Items.TryGetValue(id, out var item) && item.Placement == ItemPlacementKind.Tombstone)
+                        rows.Remove(id);
+                if (rows.Count >= MaxDocuments) return false;
+            }
             rows[witness.Item] = new Row(committedRevision, payload);
             int bytes = HeaderBytes;
             foreach (var row in rows.Values) bytes += sizeof(int) + row.Payload.Length;
@@ -59,6 +68,22 @@ namespace SailwindCoop.WorldServer
             }
             staged = stream.ToArray();
             return true;
+        }
+
+        // The server has revalidated the current public deck and its active simulator.
+        // Never allow a recycled identity, private chart or stale request to seed a rebind.
+        internal static bool TryRebind(WorldDatabase db, Witness current, out byte[] staged)
+        {
+            staged = null;
+            if (!Matches(db, current, current.Prefab) || !TryReadRows(db, out var rows) ||
+                !rows.TryGetValue(current.Item, out var row) || row.Revision == ulong.MaxValue ||
+                !TryDecode(row.Payload, out var prior, out _, out var marks) ||
+                prior.Prefab != current.Prefab || prior.Lifecycle != current.Lifecycle ||
+                (prior.Vessel == current.Vessel && prior.VesselGeneration >= current.VesselGeneration))
+                return false;
+            // Only this item's previously committed public marks follow it.
+            // Never capture the local map (which may contain private edits).
+            return TryStage(db, current, current.Prefab, row.Revision + 1, marks, out staged);
         }
 
         internal static ReadStatus Read(WorldDatabase db, uint item, int chartPrefab,

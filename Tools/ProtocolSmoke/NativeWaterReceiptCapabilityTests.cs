@@ -28,7 +28,7 @@ namespace ProtocolSmoke
                     DeckCharts = true, NativeShelfCheckoutV1 = true, CompleteNativeConsumption = true,
                 };
                 byte[] old = Protocol.Write(ack).CopyData();
-                ack.NativeWaterReceiptV2 = true;
+                ack.NativeWaterReceiptV3 = true;
                 byte[] upgraded = Protocol.Write(ack).CopyData();
                 var parsed = ReadAck(upgraded);
                 if (ReadAck(old) is not HelloExtAckMsg legacy || !legacy.AtomicNativeWaterV1 ||
@@ -46,21 +46,25 @@ namespace ProtocolSmoke
                 DeckCharts = true, CompleteNativeConsumption = true,
             };
             byte[] baseline = Protocol.Write(hello).CopyData();
-            hello.NativeWaterReceiptV2 = true;
+            hello.NativeWaterReceiptV3 = true;
             byte[] current = Protocol.Write(hello).CopyData();
+            var oldReceipt = (byte[])current.Clone();
+            oldReceipt[oldReceipt.Length - 1] = (byte)'2';
+            if (ReadHello(oldReceipt)?.NativeWaterReceiptV3 == true)
+                failures.Add("A market-ordered NWR2 sender cannot negotiate the NWR3 item ordering contract.");
             var decoded = ReadHello(current);
-            if (ReadHello(baseline)?.NativeWaterReceiptV2 != false ||
+            if (ReadHello(baseline)?.NativeWaterReceiptV3 != false ||
                 current.Length != baseline.Length + sizeof(uint) ||
                 !current.Take(baseline.Length).SequenceEqual(baseline) ||
-                decoded?.NativeWaterReceiptV2 != true || !decoded.DeckCharts || !decoded.CompleteNativeConsumption)
-                failures.Add("NWR2 must append to a qualified client's existing Hello in a deterministic order, never reinterpreting V1.");
+                decoded?.NativeWaterReceiptV3 != true || !decoded.DeckCharts || !decoded.CompleteNativeConsumption)
+                failures.Add("NWR3 must append to a qualified client's existing Hello in a deterministic order, never reinterpreting V1.");
             for (int i = baseline.Length + 1; i < current.Length; ++i)
                 if (ReadHello(current.Take(i).ToArray()) != null)
-                    failures.Add("Incomplete NWR2 capability was accepted.");
+                    failures.Add("Incomplete NWR3 capability was accepted.");
 
             hello.CoreFeatures = HelloExtClientFeatures.NativeConsumptionV1;
-            if (ReadHello(Protocol.Write(hello).CopyData())?.NativeWaterReceiptV2 != false)
-                failures.Add("A world without atomic water must not qualify NWR2.");
+            if (ReadHello(Protocol.Write(hello).CopyData())?.NativeWaterReceiptV3 != false)
+                failures.Add("A world without atomic water must not qualify NWR3.");
         }
     }
 }

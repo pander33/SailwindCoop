@@ -14,6 +14,7 @@ namespace SailwindCoop.WorldServer
             internal ulong Operation;
             internal uint Revision;
             internal Guid Owner;
+            internal bool Projected;
         }
 
         // Per run, independent of join count or world lifetime. Unknown writes
@@ -26,6 +27,15 @@ namespace SailwindCoop.WorldServer
             _recent[(int)(operation % Capacity)] = new Witness
             {
                 Operation = operation, Revision = revision, Owner = owner
+            };
+        }
+
+        internal void RecordProjected(ulong operation, uint revision, Guid excludedOwner)
+        {
+            if (operation == 0 || revision == 0) return;
+            _recent[(int)(operation % Capacity)] = new Witness
+            {
+                Operation = operation, Revision = revision, Owner = excludedOwner, Projected = true
             };
         }
 
@@ -42,7 +52,7 @@ namespace SailwindCoop.WorldServer
                 ulong operation = coveredOperation + i;
                 Witness found = _recent[(int)(operation % Capacity)];
                 if (found.Operation != operation || found.Revision != coveredRevision + i ||
-                    found.Owner == Guid.Empty || found.Owner == viewer) return false;
+                    (!found.Projected && found.Owner == Guid.Empty) || found.Owner == viewer) return false;
             }
             return true;
         }
@@ -56,6 +66,15 @@ namespace SailwindCoop.WorldServer
         {
             lock (_txLock)
                 if (_scopedPrivateJoin == null) _scopedPrivateJoin = new ScopedPrivateJoinJournal();
+        }
+
+        // Called only after queuing the exact public item deltas, or for documents
+        // read independently after live grant. Never whitelist an entire WAL kind.
+        internal void ObserveProjectedJoinWrite(ulong operation, Guid excludedOwner = default)
+        {
+            lock (_txLock)
+                if (operation != 0 && _db.LastOperationId == operation && _wal?.LastOperationId == operation)
+                    _scopedPrivateJoin?.RecordProjected(operation, _db.DomainRevision, excludedOwner);
         }
 
         internal bool TryAdvanceScopedPrivateJoinCut(Guid viewer, ref ulong coveredOperation, ref uint coveredRevision)

@@ -900,7 +900,15 @@ namespace SailwindCoop.Runtime
                 if (msg is WorldAdminEnvelopeMsg water && water.SubType >= NativeWaterCommitWire.IntentSubtype &&
                     water.SubType <= NativeWaterCommitWire.DetachedSubtype)
                 {
-                    if (channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                    byte lane = water.SubType == NativeWaterCommitWire.IntentSubtype ? PeerExt.InteractiveChannel : PeerExt.MarketChannel;
+                    if (!_joinCommitted && RequiresAtomicNativeWater && SupportsScopedAuthorityV1 &&
+                        water.SubType == NativeWaterCommitWire.DetachedSubtype && IsServerPeer(peer) &&
+                        channelNumber == PeerExt.InteractiveChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
+                    {
+                        HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes);
+                        return;
+                    }
+                    if (channelNumber == lane && deliveryMethod == DeliveryMethod.ReliableOrdered)
                         ReceiveNativeWater(water);
                     return;
                 }

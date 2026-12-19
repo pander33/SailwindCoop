@@ -38,7 +38,16 @@ namespace SailwindCoop.Sync
             var into = pair[target];
             var intent = new NativeWaterCommitWire.Intent(scope, actor, dedicated.NextNativeWaterOperation(),
                 (uint)from.InstanceId, from.PrefabIndex, (uint)into.InstanceId, into.PrefabIndex);
-            if (intent.Valid) dedicated.SendMarketEnvelope(NativeWaterCommitWire.Pack(intent));
+            if (!intent.Valid) return true;
+            // Capture a local simulator's proposal while the item is still in hand.
+            // A round trip here lets vanilla InsertItem run first in the very same frame.
+            if (actor == scope.Leader)
+            {
+                if (!TryPrepareNativeWater(intent, out var proposal)) return true;
+                dedicated.Send(NativeWaterCommitWire.Pack(intent));
+                dedicated.Send(NativeWaterCommitWire.Pack(proposal));
+            }
+            else dedicated.Send(NativeWaterCommitWire.Pack(intent));
             return true;
         }
 
@@ -107,6 +116,31 @@ namespace SailwindCoop.Sync
             return _byInstanceId.TryGetValue(unchecked((int)endpoint.Instance), out var entry) &&
                 IsTrackedNativeWaterEndpoint(entry, endpoint.Prefab, serverVerifiedPair: true) &&
                 (LocalHand(entry.Item) || PersonalInventorySlotOf(entry.Item) >= 0);
+        }
+
+        internal bool ProjectJoinWater(NativeWaterCommitWire.Detached receipt)
+        {
+            var after = receipt.After;
+            int id = (int)after.Instance;
+            if (_tombstones.Contains(id) || GetTrackedRevision(id) > after.Revision) return true;
+            if (_pendingDedicatedBootstrapSpawns.TryGet(id, out var pending) &&
+                pending.Record.PrefabIndex == after.Prefab && pending.Record.ItemRevision <= after.Revision)
+            {
+                pending.Record.Health = after.Water;
+                pending.Record.ItemRevision = after.Revision;
+            }
+            if (_pendingSpawns.TryGetValue(id, out var spawn) && spawn.PrefabIndex == after.Prefab &&
+                spawn.Revision <= after.Revision)
+            {
+                spawn.Health = after.Water;
+                spawn.Revision = after.Revision;
+                if (receipt.Target && spawn.Details?.RecipeKind > 0)
+                {
+                    spawn.Details.Water = after.Water;
+                    if (receipt.Heat.HasValue) spawn.Details.CookHeat = receipt.Heat.Value;
+                }
+            }
+            return ApplyDetachedNativeWater(receipt);
         }
 
         internal bool ApplyDetachedNativeWater(NativeWaterCommitWire.Detached receipt)

@@ -53,7 +53,7 @@ namespace SailwindCoop.WorldServer
         }
 
         // Keep the advertised cut immutable. Advance a separate server proof
-        // cursor across contiguous writes proven invisible to this recipient.
+        // cursor across contiguous writes proven invisible or reliably projected.
         private bool VerifyScopedJoinCut(WorldClientSession s) => RequiresScopedAuthorityV1 &&
             s.ScopedJoin.IsValid && s.ScopedJoin.Run == _scopedRunId && s.ScopedJoin.Session == s.SessionId &&
             s.ScopedJoin.Subscription == s.SubscriptionId && s.ScopedJoin.WorldEpoch == Database.WorldEpoch &&
@@ -99,6 +99,7 @@ namespace SailwindCoop.WorldServer
         {
             if (s.ScopedResnapshotSent || s.ScopedGrantSent || !s.ScopedJoin.IsValid) return;
             s.ScopedResnapshotSent = true;
+            s.ScopedJoinItems = null;
             s.DeferredScopedSceneReady = null;
             EmitLog("[ScopedJoin] Resnapshot cause=" + cause + " phase=" + s.Stage +
                 " cut=" + s.ScopedCoveredOperation + "/" + s.ScopedCoveredRevision +
@@ -115,6 +116,7 @@ namespace SailwindCoop.WorldServer
         internal void CompleteJoinAdmission(WorldClientSession session, long logicNowMs)
         {
             session.Stage = PeerJoinStage.Playing;
+            session.ScopedJoinItems = null;
             session.Routing.IsPlaying = true;
             session.JoinedPlayingAtMs = logicNowMs;
             // Stored scene hulls are absent from the bootstrap but present in the Unity scene.

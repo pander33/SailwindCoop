@@ -94,11 +94,11 @@ internal static partial class Program
                 new Endpoint(sourceId, source.PrefabIndex, source.ItemRevision, source.Health),
                 new Endpoint(targetId, target.PrefabIndex, target.ItemRevision, target.Health),
                 NativeWaterWal.Capacity(target.PrefabIndex), interruptAfterFlush ? (float?)null : .8f);
-            ScopedSend(host, actor.SessionId, NativeWaterCommitWire.Pack(intent), PeerExt.MarketChannel);
+            ScopedSend(host, actor.SessionId, NativeWaterCommitWire.Pack(intent), PeerExt.InteractiveChannel);
             wire.Sent.Clear();
             if (interruptAfterFlush)
                 host.Wal.AfterFrameFlushForTest = () => throw new IOException("injected termination after pair flush before apply");
-            ScopedSend(host, leader.SessionId, NativeWaterCommitWire.Pack(proposal), PeerExt.MarketChannel);
+            ScopedSend(host, leader.SessionId, NativeWaterCommitWire.Pack(proposal), PeerExt.InteractiveChannel);
             int sent = wire.Sent.Count(x => x.Msg is WorldAdminEnvelopeMsg env && NativeWaterCommitWire.TryCommit(env, out _));
             if (interruptAfterFlush)
                 Assert(sent == 0 && host.RequiresStorageRecovery && source.Health == 2f && target.Health == initiallyInTarget,

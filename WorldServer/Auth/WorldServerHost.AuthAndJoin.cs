@@ -290,7 +290,7 @@ namespace SailwindCoop.WorldServer
                     CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                     NativeShelfCheckoutV1 = (Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0,
                     AtomicNativeWaterV1 = _requireAtomicNativeWater,
-                    NativeWaterReceiptV2 = _requireAtomicNativeWater,
+                    NativeWaterReceiptV3 = _requireAtomicNativeWater,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -334,7 +334,7 @@ namespace SailwindCoop.WorldServer
             }
             if (_requireAtomicNativeWater &&
                 (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0 ||
-                 !hello.NativeWaterReceiptV2))
+                 !hello.NativeWaterReceiptV3))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
                     "This Dedicated world requires the updated Sailwind 1.0.4 water transfer adapter. Update SailwindCoop on the client.");
@@ -1053,7 +1053,7 @@ namespace SailwindCoop.WorldServer
                 DeckCharts = DeckChartsEnabled,
                 CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
-                NativeWaterReceiptV2 = _requireAtomicNativeWater,
+                NativeWaterReceiptV3 = _requireAtomicNativeWater,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,
@@ -1097,8 +1097,10 @@ namespace SailwindCoop.WorldServer
 
         private void SendJoinBootstrapAtCut(WorldClientSession session, long baselineTick)
         {
+            if (RequiresScopedAuthorityV1) session.ScopedJoinItems = new HashSet<uint>();
             byte[] packed = Database.BuildJoinBootstrapCompressed(session.PlayerId, baselineTick, out int rawBytes, out uint crc32,
-                includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0);
+                includeEoConditions: (session.ModFeatures & ModFeatures.EconomyCargoCondition124) != 0,
+                visibleItems: session.ScopedJoinItems);
             int chunkSize = Math.Max(1024, Math.Min(BubbleWire.MaxChunkBytes, Config.JoinBootstrapChunkBytes));
             int chunkCount = Math.Max(1, (packed.Length + chunkSize - 1) / chunkSize);
 

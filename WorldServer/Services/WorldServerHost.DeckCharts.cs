@@ -51,6 +51,17 @@ namespace SailwindCoop.WorldServer
 				.Matches(world, Database.WorldEpoch, f.Prefab, item, vessel);
 		}
 
+		private bool PublishChartCheckpoint(byte[] staged)
+		{
+			lock (WalTx.SyncRoot)
+			{
+				if (WriteAndPruneCheckpoint(adminBaseline: true,
+					prepareSnapshot: db => db.Sidecars[DurableChartCheckpoint.Sidecar] = staged) == null) return false;
+				Database.Sidecars[DurableChartCheckpoint.Sidecar] = staged;
+				return true;
+			}
+		}
+
 		internal void HandleDeckChart(WorldClientSession s, WorldAdminEnvelopeMsg msg)
 		{
 			if (!DeckChartsEnabled || !DeckChartWire.Read(msg, out var f) || !ChartRoute(s, f, out var b)) return;
@@ -67,6 +78,10 @@ namespace SailwindCoop.WorldServer
 			var stamp = f.Copy(Kind.State); stamp.Vessel = v.VesselId; stamp.Generation = v.Generation; stamp.Life = item.LifecycleRevision;
 			stamp.Chunk = 0; stamp.Chunks = 1; stamp.Marks = Array.Empty<ChartMark>();
 			var status = DurableChartCheckpoint.Read(Database, f.Item, f.Prefab, out var prev, out var rows);
+			if (f.Op == Kind.Query && s == leader && status == DurableChartCheckpoint.ReadStatus.StaleOrPrivate &&
+				f.Vessel == w.Vessel && f.Generation == w.VesselGeneration &&
+				DurableChartCheckpoint.TryRebind(Database, w, out var rebound) && PublishChartCheckpoint(rebound))
+				status = DurableChartCheckpoint.Read(Database, f.Item, f.Prefab, out prev, out rows);
 			stamp.Revision = prev;
 			if (f.Op == Kind.Query)
 			{
@@ -94,14 +109,14 @@ namespace SailwindCoop.WorldServer
 				if (++a.Next != f.Chunks) return;
 				_deckSeeds.Remove(s.SessionId);
 				rows = a.Rows.ToArray();
-				if (!DurableChartCheckpoint.TryStage(Database, w, f.Prefab, 1, rows, out var staged)) return;
+				if (!DurableChartCheckpoint.TryStage(Database, w, f.Prefab, 1, rows, out var staged))
+				{
+					ChartSend(s, stamp.Copy(Kind.Unavailable));
+					return;
+				}
 				// Seed includes the exact live item in the checkpoint, even if its drop/creation
 				// has not yet been checkpointed. Don't mutate the live document before publication.
-				lock (WalTx.SyncRoot)
-				{
-					if (WriteAndPruneCheckpoint(adminBaseline: true, prepareSnapshot: db => db.Sidecars[DurableChartCheckpoint.Sidecar] = staged) == null) return;
-					Database.Sidecars[DurableChartCheckpoint.Sidecar] = staged;
-				}
+				if (!PublishChartCheckpoint(staged)) return;
 				stamp.Revision = 1;
 			}
 			else
@@ -122,7 +137,9 @@ namespace SailwindCoop.WorldServer
 				}
 				else { m.Order = changed[ix].Order; changed[ix] = m; }
 				rows = changed.ToArray();
-				if (!new DeckChartWal(WalTx).Update(s.PlayerId, w, prev, rows)) return;
+				if (!new DeckChartWal(WalTx).Update(s.PlayerId, w, prev, rows, out ulong operation)) return;
+				// Chart documents are queried only after live grant, never in the bootstrap.
+				Economy.ObserveProjectedJoinWrite(operation);
 				stamp.Revision = prev + 1;
 			}
 			foreach (var id in b.MemberNetIds)

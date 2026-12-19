@@ -722,8 +722,8 @@ namespace SailwindCoop.WorldServer
                             if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg)) return;
                             bool fenced = FenceCaulkStackObservation(session, isMsg);
                             if (!HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, channel, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
-                                out bool waterBeltCorrected)) return;
-                            if (fenced || waterBeltCorrected || NativeSoupSlice.IsPot(isMsg.PrefabIndex) &&
+                                out bool correctedWaterPlacement)) return;
+                            if (fenced || correctedWaterPlacement || NativeSoupSlice.IsPot(isMsg.PrefabIndex) &&
                                 Database.Items.TryGetValue((uint)isMsg.InstanceId, out var soup) &&
                                 soup.NativeConsumeRevision != 0 && isMsg.Revision <= soup.NativeConsumeRevision)
                             {

@@ -261,6 +261,8 @@ namespace SailwindCoop.WorldServer
                 session.SoupBudgetSeconds = soupBudgetAfter;
             }
             session.ConsumeOperation = operation;
+            // A server-committed drink/soup supersedes the older pour on this endpoint.
+            ObserveOrderedNativeWaterChange(after);
             Reply(NativeConsumptionWire.Wrap(NativeConsumptionWire.Result, payload));
 
             if (after.Placement == ItemPlacementKind.Tombstone)
@@ -302,7 +304,14 @@ namespace SailwindCoop.WorldServer
                     (viewer.Stage == PeerJoinStage.LoadingBootstrap || viewer.Stage == PeerJoinStage.WaitingCatchUpAck))
                     SendItemMessageToPeer(viewer, projection, null);
             }
-            if (after.VesselId != Guid.Empty && Database.Vessels.TryGetValue(after.VesselId, out var vessel))
+            if (RequiresScopedAuthorityV1)
+            {
+                foreach (var viewer in _sessionsById.Values)
+                    if (viewer != session && viewer.ScopedJoinItems?.Contains(after.ItemId) == true)
+                        SendItemMessageToPeer(viewer, projection, null);
+                Economy.ObserveProjectedJoinWrite(operation, session.PlayerId);
+            }
+            else if (after.VesselId != Guid.Empty && Database.Vessels.TryGetValue(after.VesselId, out var vessel))
                 Replication.SendToVesselBubbleOrQueue(vessel, CatchUp, _ => { }, includeJoiningPeers: true);
             else
                 Replication.SendWithinHorizontalRadius(session.Routing.RealPos,

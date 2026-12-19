@@ -745,7 +745,8 @@ namespace SailwindCoop.WorldServer
         public byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport = false) =>
             BuildJoinBootstrapRaw(playerId, baselineTick, fullWorldExport, false);
 
-        internal byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions)
+        internal byte[] BuildJoinBootstrapRaw(Guid playerId, long baselineTick, bool fullWorldExport, bool includeEoConditions,
+            HashSet<uint> visibleItems = null)
         {
             PlayerRecord player = Players.TryGetValue(playerId, out var pr)
                 ? pr
@@ -818,6 +819,7 @@ namespace SailwindCoop.WorldServer
             for (int i = 0; i < localItems.Count; i++)
             {
                 var item = localItems[i];
+                visibleItems?.Add(item.ItemId);
                 int projectedSlot = LegacyMissionCargoFence.ProjectSlot(this, item);
                 if (projectedSlot == item.MissionIndex) continue;
                 item = item.Clone();
@@ -918,9 +920,10 @@ namespace SailwindCoop.WorldServer
         public byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32) =>
             BuildJoinBootstrapCompressed(playerId, baselineTick, out rawBytes, out rawCrc32, false);
 
-        internal byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32, bool includeEoConditions)
+        internal byte[] BuildJoinBootstrapCompressed(Guid playerId, long baselineTick, out int rawBytes, out uint rawCrc32,
+            bool includeEoConditions, HashSet<uint> visibleItems = null)
         {
-            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions);
+            byte[] raw = BuildJoinBootstrapRaw(playerId, baselineTick, false, includeEoConditions, visibleItems);
             rawBytes = raw.Length;
             rawCrc32 = Crc32.Compute(raw);
             return SaveCompression.Pack(raw) ?? raw;

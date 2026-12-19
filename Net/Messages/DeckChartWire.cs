@@ -8,7 +8,7 @@ namespace SailwindCoop.Net
 	internal static class DeckChartWire
 	{
 		internal const ushort Subtype = 180, Rows = 128, MaxChunks = 32;
-		internal enum Kind : byte { Query, New, Seed, Edit, Propose, State, Denied }
+		internal enum Kind : byte { Query, New, Seed, Edit, Propose, State, Denied, Unavailable }
 		internal sealed class Frame
 		{
 			internal Kind Op;
@@ -55,7 +55,7 @@ namespace SailwindCoop.Net
 			};
 			byte remove = r.GetByte(); h.Remove = remove == 1;
 			h.Chunk = r.GetUShort(); h.Chunks = r.GetUShort(); int n = r.GetUShort();
-			if ((byte) h.Op > (byte) Kind.Denied || h.World == 0 || h.Bubble == 0 || h.Epoch == 0 || h.Leader == 0 ||
+			if ((byte) h.Op > (byte) Kind.Unavailable || h.World == 0 || h.Bubble == 0 || h.Epoch == 0 || h.Leader == 0 ||
 				h.Item == 0 || h.Item > int.MaxValue || !Native(h.Prefab) || remove > 1 || h.Chunks == 0 || h.Chunks > MaxChunks ||
 				h.Chunk >= h.Chunks || n > Rows || r.AvailableBytes != n * 33 || (h.Chunk + 1 < h.Chunks && n != Rows) ||
 				(h.Chunks > 1 && n == 0)) return false;

@@ -804,6 +804,25 @@ Domain notes:
 
 ## WorldServer, dedicated mode, and Bubble Authority
 
+### Dedicated water, charts and admission
+
+The NWR3 handshake requires matching client and server adapters in worlds with atomic water.
+The guest's intent precedes inventory requests on Interactive. The simulator sends its proposal
+on that same ordered channel before reporting a placement. A local simulator computes the proposal
+in the input callback. The server confirms both volumes on Market after the durable write.
+Simulator ACKs share Interactive ordering with placements. Pending placements keep the committed
+volumes, and an older pose on another channel cannot authorize a new volume.
+
+The join tracks item IDs from the bootstrap and queued spawns. Before granting play, the server
+queues the public consumption result or each visible water endpoint on Interactive. These rows
+carry no personal needs. Chart documents are queried after admission. The server advances its
+proof only for the corresponding committed operation IDs. A gap still requires a new snapshot.
+
+The active simulator can refresh the stored binding of the same public chart after a vessel
+generation change or deck transfer. The checkpoint retains confirmed public marks and supersedes
+the old revision. A new seed reclaims documents belonging to tombstoned items. Held and private
+charts retain their documents.
+
 Dedicated starter and purchase placement uses the same port catalog. A surveyed pier keeps the player's shore pose separately from the hull pose. A custom starter berth without a shore pose places the player aboard. Server-provided berths use reserved system mod `0x53574550`, key 2, on the interactive channel for world join and live changes. Index zero begins a replacement list. Each entry carries three position floats and the two bollard names. Session teardown clears the list. The simulating client retries for six seconds while the docks load. Explicit unmooring cancels the retry. If no line is attached or held at timeout, the simulator lowers the anchor when available.
 
 Dedicated server item snapshots carry body-local positions on deck and real positions on shore. The server sends ownership after the snapshot. Leaders and members apply incremental snapshots through the restoration queue, which converts deck poses to hull space when the hull is ready.

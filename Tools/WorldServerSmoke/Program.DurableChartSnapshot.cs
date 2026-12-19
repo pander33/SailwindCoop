@@ -113,6 +113,45 @@ internal static partial class Program
             DurableChartCheckpoint.ReadStatus.StaleOrPrivate && deniedRevision == 0 && denied == null,
             "do not leak even revision metadata after the chart becomes private");
         recoveredItem.AccessMode = ItemAccessMode.Public;
+        var moved = restored.CloneSnapshot();
+        var live = moved.Items[item.ItemId];
+        var ship = moved.Vessels[vesselId];
+        ship.Generation++;
+        var current = new DurableChartSnapshot.Witness(world, moved.WorldEpoch, item.ItemId, prefab,
+            live.LifecycleRevision, vesselId, ship.Generation);
+        live.AccessMode = ItemAccessMode.Personal;
+        Assert(!DurableChartCheckpoint.TryRebind(moved, current, out _), "cannot rebind a private chart");
+        live.AccessMode = ItemAccessMode.Public;
+        Assert(DurableChartCheckpoint.TryRebind(moved, current, out var updated), "rescue rebinds the same public chart");
+        moved.Sidecars[DurableChartCheckpoint.Sidecar] = updated;
+        Assert(DurableChartCheckpoint.Read(moved, item.ItemId, prefab, out var rev, out var recovered) ==
+            DurableChartCheckpoint.ReadStatus.Available && rev == 16 && recovered.Single().Id == 300 &&
+            !DurableChartCheckpoint.TryRecordCommitted(moved, witness, prefab, 17, marks),
+            "rescue preserves marks and invalidates the old generation");
+        bool AddChart(uint id)
+        {
+            var extra = moved.Items[id] = new ItemRecord { ItemId = id, PrefabIndex = prefab,
+                Placement = ItemPlacementKind.VesselDeck, VesselId = vesselId };
+            return DurableChartCheckpoint.TryRecordCommitted(moved, new DurableChartSnapshot.Witness(world,
+                moved.WorldEpoch, id, prefab, extra.LifecycleRevision, vesselId, ship.Generation), prefab, 1, marks);
+        }
+        for (uint id = 100; id < 227; id++) Assert(AddChart(id), "fill chart quota");
+        live.AccessMode = ItemAccessMode.Personal;
+        Assert(!AddChart(227), "do not reclaim private documents");
+        for (uint id = 100; id < 227; id++) moved.Items[id].Placement = ItemPlacementKind.Tombstone;
+        Assert(AddChart(227), "retired charts do not consume the next checkpoint's quota");
+        live.AccessMode = ItemAccessMode.Public;
+        Assert(DurableChartCheckpoint.Read(moved, item.ItemId, prefab, out _, out var retained) ==
+            DurableChartCheckpoint.ReadStatus.Available && retained.Single().Id == 300, "private marks survive compaction");
+        var other = moved.AddStarterVessel(101, new UnityEngine.Vector3(10000, 0, 25000));
+        live.VesselId = other.VesselId;
+        var transferred = new DurableChartSnapshot.Witness(world, moved.WorldEpoch, item.ItemId, prefab,
+            live.LifecycleRevision, other.VesselId, other.Generation);
+        Assert(DurableChartCheckpoint.TryRebind(moved, transferred, out updated), "public transfer binds new vessel");
+        moved.Sidecars[DurableChartCheckpoint.Sidecar] = updated;
+        Assert(DurableChartCheckpoint.Read(moved, item.ItemId, prefab, out rev, out retained) ==
+            DurableChartCheckpoint.ReadStatus.Available && rev == 17 && retained.Single().Id == 300 &&
+            !DurableChartCheckpoint.TryRebind(moved, current, out _), "previous vessel cannot reclaim the public chart");
         Assert(DurableChartCheckpoint.TryRecordCommitted(restored, witness, prefab, 16, Array.Empty<ChartMark>()),
             "a canonical clear supersedes the earlier snapshot");
         Save(restored);

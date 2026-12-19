@@ -110,6 +110,8 @@ internal static partial class Program
                 Send(leader,query);Send(peer,query);
                 Wait(()=>Received(leader,Kind.State,3)!=null && Received(peer,Kind.State,3)!=null,"recover canonical empty on new UDP sessions from checkpoint+WAL");
                 Assert(Received(peer,Kind.State,3).Marks.Length==0,"empty is committed, not absent");
+				// Reuse the two fully admitted canonical UDP clients and their live lease.
+				TestSameFrameWaterUdp(host, leader, peer, v);
                 return;
             }
             host.Database.Items[id]=new ItemRecord {ItemId=id,PrefabIndex=116,Placement=ItemPlacementKind.VesselDeck,VesselId=v.VesselId};
@@ -125,9 +127,31 @@ internal static partial class Program
             var stale=proposal.Copy(Kind.Propose);stale.Generation++;Send(leader,stale);
             PumpAllClients(host,new[]{a,b},5);
             Assert(Received(peer,Kind.State,2)==null,"nonleader and stale vessel proposals refused");
+			using var third = new TestUdpClient { PendingCompleteNativeConsumption=true, PendingDeckCharts=true,
+				PendingGameBuild="1.0.4", PendingCoreFeatures=features };
+			var distant=host.Database.GetOrCreatePlayer(third.Identity.PlayerId,"Third","");
+			distant.HasCompletedInitialSpawn=true;
+			distant.SupportKind=SupportAnchorKind.Shore;
+			distant.SupportPos=new Vector3(110000,0,80000);
+			third.Connect(transport.BoundPort,cfg.WorldId,"Third");
+			void WaitThird(Func<bool> done)=>PumpUntilAll(done,6000,host,a,b,third);
+			WaitThird(()=>third.Peer?.ConnectionState==ConnectionState.Connected);
+			third.SendHello(cfg.WorldId,"Third",host.Checkpoints.TemplateSha256);
+			WaitThird(()=>third.BootstrapEnds==1 && Events(third,ScopedAuthorityOp.JoinBegin).Length==1);
+			ScopedAuthorityWire.TryKey(Events(third,ScopedAuthorityOp.JoinBegin).Single(),out var key3);
             Send(leader,proposal);
             Wait(()=>Received(peer,Kind.State,2)!=null && Received(leader,Kind.State,2)!=null,"edit durably echoed to both");
             Assert(Received(peer,Kind.State,2).Marks.Single().Y==-2.6f,"mark survived network");
+			third.Send(new ClientBootstrapReadyMsg { SessionId=key3.Session, SceneLoadOk=true, AppliedBaselineTick=key3.Tick });
+			WaitThird(()=>Events(third,ScopedAuthorityOp.JoinFence).Length!=0 || Events(third,ScopedAuthorityOp.Resnapshot).Length!=0);
+			Assert(Events(third,ScopedAuthorityOp.Resnapshot).Length==0 &&
+				!third.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(m=>DeckChartWire.Read(m,out _)),
+				"edits during bootstrap neither cancel admission nor disclose the document");
+			ScopedAuthorityWire.TryFence(Events(third,ScopedAuthorityOp.JoinFence).Single(),out var thirdFence);
+			third.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied,thirdFence));
+			WaitThird(()=>Events(third,ScopedAuthorityOp.LiveGranted).Length!=0);
+			third.Peer.Disconnect();
+			WaitThird(()=>host.PlayingCount==2);
             var item=host.Database.Items[id];item.HolderPlayerId=peer.Identity.PlayerId;item.Placement=ItemPlacementKind.PlayerHand;
             peer.ReceivedAll.Clear();Send(peer,query);Wait(()=>Received(peer,Kind.Denied)!=null,"held not readable");
             Assert(!peer.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(x=>DeckChartWire.Read(x,out var f) && f.Marks.Length!=0),"no held marks");

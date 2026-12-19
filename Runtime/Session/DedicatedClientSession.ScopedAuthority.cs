@@ -277,7 +277,17 @@ namespace SailwindCoop.Runtime
                     }
                     continue;
                 }
-                if (IsNativeConsumptionItem(entry.Message))
+                if (entry.Message is WorldAdminEnvelopeMsg water && NativeWaterCommitWire.TryDetached(water, out var delta))
+                {
+                    // The server selected this single endpoint from our bootstrap.
+                    // Its original simulator can be in a different bubble.
+                    if (delta.Authority.World == WorldEpoch)
+                    {
+                        _pendingJoinWater.RemoveAll(p => p.After.Instance == delta.After.Instance);
+                        if (ItemSync.Instance?.ProjectJoinWater(delta) != true) _pendingJoinWater.Add(delta);
+                    }
+                }
+                else if (IsNativeConsumptionItem(entry.Message))
                     ReplayNativeConsumptionItem(entry.Message);
                 else
                     HandleMessage(entry.Type, entry.Message, entry.Peer);

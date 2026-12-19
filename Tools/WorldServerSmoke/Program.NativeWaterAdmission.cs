@@ -16,7 +16,7 @@ internal static partial class Program
             prelockedCheckpoints: null, standardStandaloneWorlds: true);
         Assert(host.Database.RequiresNativeWater, "native water comes from the canonical world profile; no test config opt-in");
 
-        TestUdpClient MakeClient(bool v2) => new TestUdpClient
+        TestUdpClient MakeClient(bool v3) => new TestUdpClient
         {
             SupportsInteractiveSpawn = true,
             PendingCompleteNativeConsumption = true,
@@ -25,10 +25,10 @@ internal static partial class Program
             PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
                 HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.ExactMoneyOffers |
                 HelloExtClientFeatures.HandTransfersV1 | HelloExtClientFeatures.ScopedItemStreamsV1,
-            SupportsNativeWaterReceiptV2 = v2,
+            SupportsNativeWaterReceiptV3 = v3,
         };
-        using var old = MakeClient(v2: false);
-        using var current = MakeClient(v2: true);
+        using var old = MakeClient(v3: false);
+        using var current = MakeClient(v3: true);
         var clients = new[] { old, current };
         void Wait(Func<bool> done) => PumpUntilAll(done, 5000, host, clients);
         foreach (var client in clients)

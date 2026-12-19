@@ -34,7 +34,7 @@ Normal item interactions require the item to be available, not in somebody else'
 
 Shared marks on public paper charts placed directly on deck are part of the Dedicated world format. All clients must support this format on Sailwind 1.0.4. Use a generated or explicit UUID as `WorldId`; use `WorldName` for the display name.
 
-Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them; reconnecting or replacing the current simulator restores the confirmed marks. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature; its local marks aren't the server's copy. Restoring marks is tied to the same chart and boat, not a transfer between boats. Cursor previews on eligible charts are transient and aren't saved.
+Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them. Confirmed public marks follow that chart after rescue or transfer to another public deck. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature. Private edits do not replace an existing server document. Cursor previews on eligible charts are transient and aren't saved.
 
 ## Quick Start
 
@@ -467,3 +467,5 @@ The server log names the rollback folder. `COMPLETE.txt` records the snapshot UT
 New Dedicated worlds automatically use the durable two-container transfer path. A confirmed transfer
 persists both the source and the destination, including recovery after a server restart. No setting
 enables it, and an incompatible world is never silently converted.
+Update clients and server together. The NWR3 capability orders the pour and inventory actions
+on the same reliable channel, including moving the bottle onto the belt in the same frame.

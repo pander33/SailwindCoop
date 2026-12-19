@@ -652,7 +652,7 @@ namespace SailwindCoop.Runtime
                     CoreFeatures = coreFeatures,
                     DeckCharts = DeckCharts,
                     CompleteNativeConsumption = _offeredCompleteNativeConsumption,
-                    NativeWaterReceiptV2 = RequiresAtomicNativeWater,
+                    NativeWaterReceiptV3 = RequiresAtomicNativeWater,
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
@@ -688,7 +688,7 @@ namespace SailwindCoop.Runtime
             }
             if (ack.DeckCharts != DeckCharts) { EndLink("chart-grant-mismatch", "Chart support changed during join."); return; }
             if (ack.AtomicNativeWaterV1 != RequiresAtomicNativeWater ||
-                ack.NativeWaterReceiptV2 != RequiresAtomicNativeWater)
+                ack.NativeWaterReceiptV3 != RequiresAtomicNativeWater)
             {
                 EndLink("native-water-grant-mismatch", "The server changed its native water requirements during join.");
                 return;

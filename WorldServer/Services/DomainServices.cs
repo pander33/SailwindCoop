@@ -175,11 +175,8 @@ namespace SailwindCoop.WorldServer
                 if (message.SubType == DeckChartWire.Subtype) { if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel) _host.HandleDeckChart(ctx.Session, message); return; }
                 if (message.SubType >= NativeWaterCommitWire.IntentSubtype && message.SubType <= NativeWaterCommitWire.DetachedSubtype)
                 {
-                    // Client echoes of independent public endpoints close the
-                    // same reliable order as previously queued item snapshots.
-                    byte lane = message.SubType == NativeWaterCommitWire.DetachedSubtype
-                        ? PeerExt.InteractiveChannel : PeerExt.MarketChannel;
-                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == lane)
+                    // NWR3 orders requests, proposals and both ACKs with item custody.
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.InteractiveChannel)
                         _host.HandleNativeWater(ctx.Session, message);
                     return;
                 }

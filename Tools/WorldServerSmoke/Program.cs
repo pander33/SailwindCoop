@@ -82,7 +82,7 @@ internal static partial class Program
     {
         Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
         Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
-        Test("Two UDP sailors edit and recover the authoritative public deck chart", () => TestDeckChartUdp(tempRoot));
+        Test("Dedicated UDP chart edit during join, recovery and same-frame pour to belt for guest and leader", () => TestDeckChartUdp(tempRoot));
         RunScopedAuthorityTests(tempRoot);
         RunDedicatedCaulkSmoke(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
@@ -340,7 +340,7 @@ internal static partial class Program
             {
                 Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
                 Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
-                Test("Two UDP sailors edit and recover the authoritative public deck chart", () => TestDeckChartUdp(tempRoot));
+                Test("Dedicated UDP chart edit during join, recovery and same-frame pour to belt for guest and leader", () => TestDeckChartUdp(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--native-water-only"))
@@ -1703,7 +1703,7 @@ internal static partial class Program
         public byte AuthRequestedMode = 1;
         public HelloExtClientFeatures PendingCoreFeatures;
         public bool PendingDeckCharts, PendingCompleteNativeConsumption;
-        public bool SupportsNativeWaterReceiptV2 = true;
+        public bool SupportsNativeWaterReceiptV3 = true;
         public string PendingGameBuild = "1.0-beta";
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
@@ -1822,7 +1822,7 @@ internal static partial class Program
                             CoreFeatures = PendingCoreFeatures,
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
                             CompleteNativeConsumption = ack.CompleteNativeConsumption && PendingCompleteNativeConsumption,
-                            NativeWaterReceiptV2 = ack.HasCurrentNativeWaterContract && SupportsNativeWaterReceiptV2,
+                            NativeWaterReceiptV3 = ack.HasCurrentNativeWaterContract && SupportsNativeWaterReceiptV3,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,

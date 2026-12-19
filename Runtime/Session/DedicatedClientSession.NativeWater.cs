@@ -21,6 +21,9 @@ namespace SailwindCoop.Runtime
         private Func<NativeWaterCommitWire.Detached, bool> _projectObservedWater;
         private readonly NativeWaterProjection.ObserverInbox _nativeWaterObserverInbox = new NativeWaterProjection.ObserverInbox();
         private readonly List<NativeWaterCommitWire.Detached> _pendingDetachedWater = new List<NativeWaterCommitWire.Detached>();
+        // A bounded subset of the scoped join mailbox. A scene item can materialize
+        // after grant, and the original writer's bubble need not be ours.
+        private readonly List<NativeWaterCommitWire.Detached> _pendingJoinWater = new List<NativeWaterCommitWire.Detached>();
         private readonly List<NativeWaterProjection.Commit> _pendingNativeWaterCommits = new List<NativeWaterProjection.Commit>();
 
         private void ResetNativeWater()
@@ -30,10 +33,13 @@ namespace SailwindCoop.Runtime
             _nativeWaterObserverInbox.Clear();
             _pendingNativeWaterCommits.Clear();
             _pendingDetachedWater.Clear();
+            _pendingJoinWater.Clear();
         }
 
         private void TickNativeWater()
         {
+            for (int i = _pendingJoinWater.Count - 1; i >= 0; --i)
+                if (ProjectObservedNativeWater(_pendingJoinWater[i])) _pendingJoinWater.RemoveAt(i);
             _nativeWaterObserverInbox.Drain(NativeWaterScope, _projectObservedWater ??= ProjectObservedNativeWater);
             for (int i = 0; i < _pendingDetachedWater.Count;)
             {
@@ -82,7 +88,7 @@ namespace SailwindCoop.Runtime
                     continue;
                 }
                 if (AssignedNetId == commit.Intent.Authority.Leader)
-                    SendMarketEnvelope(NativeWaterCommitWire.Pack(commit));
+                    Send(NativeWaterCommitWire.Pack(commit));
                 _pendingNativeWaterCommits.RemoveAt(i);
             }
         }
@@ -100,7 +106,7 @@ namespace SailwindCoop.Runtime
             if (NativeWaterCommitWire.TryIntent(message, out var intent) && intent.Authority.Matches(NativeWaterScope) &&
                 AssignedNetId == intent.Authority.Leader &&
                 ItemSync.Instance?.TryPrepareNativeWater(intent, out var proposal) == true)
-                SendMarketEnvelope(NativeWaterCommitWire.Pack(proposal));
+                Send(NativeWaterCommitWire.Pack(proposal));
             else if (NativeWaterCommitWire.TryDetached(message, out var detached) &&
                 detached.Authority.Matches(NativeWaterScope))
             {

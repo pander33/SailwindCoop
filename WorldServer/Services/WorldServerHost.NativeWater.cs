@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
             internal Endpoint Endpoint;
             internal bool Target;
             internal uint Producer, Actor, Operation;
-            internal bool AwaitingRoute, OrderedBeltCut;
+            internal bool AwaitingRoute;
             internal float? Heat;
             internal uint PrivateBeltRevision;
 
@@ -153,7 +153,10 @@ namespace SailwindCoop.WorldServer
                 {
                     Intent = intent, ActorSession = session.SessionId, LeaderSession = leader.SessionId, Until = now + 5000,
                 };
-                _transport.SendToPeer(leader.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, message);
+                // Forward before a guest's next Inventory request on the same lane.
+                // The leader already sent its own proposal immediately after the intent.
+                if (leader != session)
+                    _transport.SendToPeer(leader.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, message);
                 return;
             }
 
@@ -182,9 +185,10 @@ namespace SailwindCoop.WorldServer
             if (Database.RequiresNativeWater)
             {
                 var store = _nativeWaterWal ?? (_nativeWaterWal = new NativeWaterWal(WalTx));
+                ulong committed;
                 try
                 {
-                    if (!store.TryWrite(actor.PlayerId, accepted, source, target, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                    if (!store.TryWrite(actor.PlayerId, accepted, source, target, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out committed))
                         return;
                 }
                 catch (Exception ex) when (ex is System.IO.IOException || ex is UnauthorizedAccessException)
@@ -192,6 +196,20 @@ namespace SailwindCoop.WorldServer
                     EmitLog("[Native water] Durable outcome unknown; the world must recover before any retry: " + ex.Message);
                     return;
                 }
+                foreach (var viewer in _sessionsById.Values)
+                {
+                    var visible = viewer.ScopedJoinItems;
+                    if (visible == null) continue;
+                    // A join may include the shore kettle but never the other player's
+                    // hand. Send only the already visible half on the join barrier lane.
+                    if (visible.Contains(source.ItemId))
+                        SendItemMessageToPeer(viewer, NativeWaterCommitWire.Pack(new NativeWaterCommitWire.Detached(
+                            proposal.Authority, proposal.Actor, proposal.Operation, accepted.Source, false, null)), null);
+                    if (visible.Contains(target.ItemId))
+                        SendItemMessageToPeer(viewer, NativeWaterCommitWire.Pack(new NativeWaterCommitWire.Detached(
+                            proposal.Authority, proposal.Actor, proposal.Operation, accepted.Target, true, accepted.Heat)), null);
+                }
+                Economy.ObserveProjectedJoinWrite(committed, actor.PlayerId);
             }
             else NativeWaterWal.ApplyVolumes(accepted, source, target);
             PatchNativeWaterPublicHand(source, proposal.Source.Revision, target: false, null);
@@ -529,7 +547,6 @@ namespace SailwindCoop.WorldServer
                     if (fence.Target) echo.TargetObserved = true; else echo.SourceObserved = true;
                 }
                 fence.PrivateBeltRevision = item.ItemRevision;
-                fence.OrderedBeltCut = false;
                 fence.AwaitingRoute = false;
                 _parkedNativeWater.Remove(item.ItemId);
             }
@@ -542,18 +559,34 @@ namespace SailwindCoop.WorldServer
                 fence.Endpoint = new Endpoint(item.ItemId, item.PrefabIndex, item.ItemRevision, item.Health);
                 fence.PrivateBeltRevision = 0;
                 fence.AwaitingRoute = true;
-                fence.OrderedBeltCut = true;
                 _parkedNativeWater.Add(item.ItemId);
             }
             fence.Producer = 0;
             _nativeWaterFences[item.ItemId] = fence;
         }
 
-        private static void PreserveNativeWaterOnBelt(ItemStateMsg state, ItemRecord item, NativeWaterFence fence)
+        // A reliable drop or pickup can already be in flight when the pour commits.
+        // Accept its placement under the normal item checks without losing the action
+        // or letting an old liquid sample undo the committed pair.
+        private bool TryPendingWaterPlacement(ItemRecord item, WorldClientSession leader, ItemStateMsg state,
+            out NativeWaterFence fence)
+        {
+            fence = default;
+            if (!IsPublicNativeWaterPlacement(item) || !state.Sold || state.InventorySlot != -1 ||
+                state.CrateId != 0 || state.CargoPort >= 0 || state.PrefabIndex != item.PrefabIndex ||
+                state.Revision < item.ItemRevision || item.ParentItemId != 0 ||
+                !_nativeWaterFences.TryGetValue(item.ItemId, out fence) || fence.Producer != leader.SessionId ||
+                fence.AwaitingRoute || item.Health != fence.Endpoint.Water) return false;
+            bool wasHeld = item.Placement == ItemPlacementKind.PlayerHand;
+            bool nowHeld = state.HolderNetId != 0;
+            return wasHeld != nowHeld;
+        }
+
+        private static void PreserveNativeWaterOnPlacement(ItemStateMsg state, ItemRecord item, NativeWaterFence fence)
         {
             // No new semantics from this snapshot besides validated placement.
             // Rewrite the relayed body as well so other viewers never restore
-            // the stale liquid from the accepted belt movement.
+            // the stale liquid from the accepted movement.
             state.Revision = Math.Max(state.Revision, item.ItemRevision);
             state.Amount = item.Amount;
             state.Health = item.Health;
@@ -577,7 +610,7 @@ namespace SailwindCoop.WorldServer
 
         private void ObserveOrderedNativeWaterChange(ItemRecord item)
         {
-            if (_nativeWaterFences.TryGetValue(item.ItemId, out var fence) && fence.OrderedBeltCut &&
+            if (_nativeWaterFences.TryGetValue(item.ItemId, out var fence) &&
                 item.ItemRevision > fence.Endpoint.Revision && item.Health != fence.Endpoint.Water)
                 _nativeWaterFences.Remove(item.ItemId);
         }
@@ -600,10 +633,10 @@ namespace SailwindCoop.WorldServer
             if (!IsFinite(water)) return true;
             // An Unreliable pose (including a bulk-upgraded one) can overtake
             // the Interactive ACK. Only the ordered ItemState lane may advance
-            // liquid across a withdrawal cut; its accepted higher revision
+            // liquid across a pour or withdrawal cut; its accepted higher revision
             // then supersedes earlier poses. Same-liquid poses still flow.
             if (revision > fence.Endpoint.Revision && fence.Producer == 0 && !fence.AwaitingRoute &&
-                (!fence.OrderedBeltCut || orderedItemState)) return false;
+                fence.PrivateBeltRevision == 0 && orderedItemState) return false;
             return water != fence.Endpoint.Water;
         }
     }

@@ -224,6 +224,9 @@ namespace SailwindCoop.WorldServer
 
         private void SendItemMessageToPeer(WorldClientSession peer, INetMessage first, INetMessage second)
         {
+            if (peer.ScopedJoinItems != null && first is SpawnObjectMsg added &&
+                added.Kind == (byte)NetObjKind.Item && added.InstanceId > 0)
+                peer.ScopedJoinItems.Add((uint)added.InstanceId);
             if (peer.Stage == PeerJoinStage.Playing || peer.Stage == PeerJoinStage.WaitingCatchUpAck)
             {
                 _transport.SendToPeer(peer.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, first);
@@ -784,9 +787,9 @@ namespace SailwindCoop.WorldServer
         }
 
         private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st,
-            DeliveryMethod delivery, byte channel, long wallNowMs, out bool correctedNativeWaterBelt)
+            DeliveryMethod delivery, byte channel, long wallNowMs, out bool correctedWaterPlacement)
         {
-            correctedNativeWaterBelt = false;
+            correctedWaterPlacement = false;
             if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0 || IsHandoverItemState(st))
                 return false;
             if (!IsFinite(st.Pos) || !IsFinite(st.Rot) || !IsFinite(st.Vel))
@@ -810,7 +813,9 @@ namespace SailwindCoop.WorldServer
             Database.Items.TryGetValue(iid, out ItemRecord rec);
             bool orderedItemState = delivery == DeliveryMethod.ReliableOrdered && channel == PeerExt.InteractiveChannel;
             bool preserveWaterOnBelt = IsNativeWaterBeltAfterImage(rec, leaderSess, holderSess, stateBubble, st, orderedItemState, out var waterBelt);
-            if (!preserveWaterOnBelt && ConflictsNativeWaterFence(iid, st.Revision, st.Health, st.Details,
+            bool preserveWater = preserveWaterOnBelt ||
+                (orderedItemState && TryPendingWaterPlacement(rec, leaderSess, st, out waterBelt));
+            if (!preserveWater && ConflictsNativeWaterFence(iid, st.Revision, st.Health, st.Details,
                 leaderSess.SessionId, orderedItemState))
                 return false;
             if (BlocksLegacyManagedCarrier(rec, st.CargoPort)) return false;
@@ -826,7 +831,7 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (!IsItemInBubbleScope(rec, stateBubble))
                 return false;
-            if (preserveWaterOnBelt) PreserveNativeWaterOnBelt(st, rec, waterBelt);
+            if (preserveWater) PreserveNativeWaterOnPlacement(st, rec, waterBelt);
             if (rec.NativeConsumeRevision != 0 && st.Revision <= rec.NativeConsumeRevision &&
                 !KeepSoupRecipeOnPose(rec, st.PrefabIndex, st.Details, ref st.Amount, ref st.Health) &&
                 (st.Amount != rec.Amount || st.Health != rec.Health || st.Details?.RecipeKind > 0)) return false;
@@ -919,8 +924,8 @@ namespace SailwindCoop.WorldServer
             rec.Nailed = st.Nailed;
             rec.ItemRevision = Math.Max(rec.ItemRevision, Math.Max(1u, st.Revision));
             rec.LastTickUtcMs = wallNowMs;
-            if (preserveWaterOnBelt)
-                correctedNativeWaterBelt = true;
+            if (preserveWater)
+                correctedWaterPlacement = true;
             else
             {
                 if (IsFinite(st.Health)) rec.Health = st.Health;

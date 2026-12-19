@@ -9,8 +9,9 @@ namespace SailwindCoop.WorldServer
 		private readonly WalTransactionService tx;
 		internal DeckChartWal(WalTransactionService tx) { this.tx = tx; }
 		public WalOpKind OpKind => WalOpKind.DeckChart;
-		internal bool Update(Guid actor, DurableChartSnapshot.Witness w, ulong prior, ChartMark[] rows)
+		internal bool Update(Guid actor, DurableChartSnapshot.Witness w, ulong prior, ChartMark[] rows, out ulong operation)
 		{
+			operation = 0;
 			lock (tx.SyncRoot)
 			{
 				var db = tx.Database;
@@ -29,6 +30,7 @@ namespace SailwindCoop.WorldServer
 					Receipt = Array.Empty<byte>()
 				};
 				tx.Wal.AppendAndApply(record, id => { db.Sidecars[DurableChartCheckpoint.Sidecar] = bytes; tx.AdvanceOpLocked(id); });
+				operation = record.OperationId;
 				return true;
 			}
 		}

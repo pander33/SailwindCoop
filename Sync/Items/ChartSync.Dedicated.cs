@@ -81,6 +81,13 @@ namespace SailwindCoop.Sync
 			var st = doc.Deck ?? (doc.Deck = new DeckRoute());
 			if (f.Op == Kind.Denied) { doc.Deck = new DeckRoute { QueryAt = Time.unscaledTime + 1 }; return; }
 			if (!LocalWitness(local, f) || f.Life == 0) return;
+			if (f.Op == Kind.Unavailable)
+			{
+				st.QueryAt = Time.unscaledTime + 60f;
+				st.Requested = false;
+				CoopBehaviour.Notice("The server could not save this chart. Check chart storage capacity.");
+				return;
+			}
 			bool leader = f.Leader == SessionGateway.LocalNetId(_net);
 			if (f.Op == Kind.New && leader && f.Revision == 0 && st.Requested && st.Accepted == null)
 			{
