@@ -5120,6 +5120,42 @@ internal static partial class Program
                 m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryInstallPaidCutDuringClosedPreview") &&
                 m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "StageShipyardProjection")),
                 "interactive paid ingress separates immediate cut from deferred visual projection");
+            var handoverClient = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.VesselHandoverClient");
+            var freezeCalls = handoverClient.Methods.Single(m => m.Name == "OnFreeze").Body.Instructions.ToList();
+            int retainCut = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "CaptureOutgoingPaidShipyardFinal");
+            int closePreviewAt = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "CloseForHandover");
+            int paidCut = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "PreparePaidShipyardCutForFinal");
+            int bodyFreeze = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "FreezeForHandover");
+            int capture = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "CaptureBoatSubsystems");
+            int snapshotOverlay = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "TryProjectOutgoingPaidFinal");
+            int sendFinal = freezeCalls.FindIndex(i => i.Operand is MethodReference m && m.Name == "Invoke");
+            Assert(retainCut >= 0 && retainCut < closePreviewAt && closePreviewAt < paidCut && paidCut < bodyFreeze &&
+                bodyFreeze < capture && capture < snapshotOverlay && snapshotOverlay < sendFinal,
+                "Cancel/rebuild captures the real outgoing witness before close, then applies the paid cut before Final");
+            var outgoingWitness = handoverClient.Methods.Where(m => m.Name == "CaptureOutgoingPaidShipyardFinal" ||
+                m.Name == "MatchesOutgoingPaidShipyardFinal").SelectMany(m => m.Body.Instructions)
+                .Select(i => i.Operand).OfType<MethodReference>().ToArray();
+            Assert(outgoingWitness.Any(m => m.Name == "TryGetOutgoingPaidShipyardCut") &&
+                outgoingWitness.Any(m => m.Name == "FindBody") && outgoingWitness.Any(m => m.Name == "TryMatchPaidShipyardLease") &&
+                !outgoingWitness.Any(m => m.Name == "TryAdvancePaidShipyardLease" || m.Name == "RecordActivatedScopedLease"),
+                "an outgoing retry binds original body and lease proof but cannot advance or reacquire simulation");
+            var activateCalls = handoverClient.Methods.Single(m => m.Name == "TryActivateScopedLease").Body.Instructions
+                .Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToList();
+            int activate = activateCalls.IndexOf("RecordActivatedScopedLease");
+            int promoted = activateCalls.IndexOf("TryPromoteScopedHandover");
+            Assert(promoted >= 0 && promoted < activate &&
+                activate < activateCalls.IndexOf("RetireOutgoingPaidShipyardFinal"),
+                "only a physically promoted and activated new scoped grant can retire the exact outgoing witness");
+            var prepareCutCalls = shipyardSync.Methods.Single(m => m.Name == "TryPreparePaidShipyardCutForFinal")
+                .Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+            Assert(prepareCutCalls.Any(m => m.Name == "TryInstallPaidCutDuringClosedPreview") &&
+                prepareCutCalls.Any(m => m.Name == "TryMatchPaidShipyardLease") &&
+                !prepareCutCalls.Any(m => m.Name == "ApplyAtomicShipyard"),
+                "before-Final projection uses only the exact queued holder scalar cut, never the ordinary visual/layout drain");
+            var dedicatedClient = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Runtime.DedicatedClientSession");
+            Assert(dedicatedClient.Methods.Single(m => m.Name == "HandleHelloExtAck").Body.Instructions
+                .Count(i => i.Operand is MethodReference m && m.Name == "MatchesLeaseCapability") == 2,
+                "both signed handshake phases reject old scoped-paid shipyard without continuity");
             var shipyardDefer = shipyardSync.Methods.Single(m => m.Name == "Defer");
             Assert(shipyardDefer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsReceivingUnreliable"),

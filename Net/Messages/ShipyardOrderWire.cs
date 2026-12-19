@@ -40,6 +40,47 @@ namespace SailwindCoop.Net
             internal string Notice;
         }
 
+        // A scoped Final can be retried on the same transfer after the local
+        // simulation grant was removed. Its paid cut is snapshot-only.
+        internal readonly struct OutgoingFinalScope
+        {
+            private readonly uint _transfer, _bubble, _epoch, _leader;
+            private readonly ushort _boat;
+            private readonly ulong _worldEpoch;
+            internal readonly float ExpiresAt;
+
+            internal OutgoingFinalScope(VesselHandoverFreezeMsg freeze, ushort boat, ulong worldEpoch, float now)
+            {
+                _transfer = freeze.HandoverId; _bubble = freeze.NewBubbleId; _epoch = freeze.NewEpoch;
+                _leader = freeze.NewLeaderNetId; _boat = boat; _worldEpoch = worldEpoch;
+                ExpiresAt = now + 14f; // deliberately shorter than server's 15 s exact Final deadline
+            }
+
+            internal bool Addresses(VesselHandoverFreezeMsg freeze, ushort boat, ulong worldEpoch) =>
+                _transfer != 0 && _bubble != 0 && _epoch != 0 && _leader != 0 && _worldEpoch != 0 &&
+                _boat == boat && _worldEpoch == worldEpoch &&
+                freeze.HandoverId == _transfer && freeze.NewBubbleId == _bubble &&
+                freeze.NewEpoch == _epoch && freeze.NewLeaderNetId == _leader;
+
+            internal bool Matches(VesselHandoverFreezeMsg freeze, ushort boat, ulong worldEpoch, float now) =>
+                now < ExpiresAt && Addresses(freeze, boat, worldEpoch);
+        }
+
+        internal static bool TryProjectOutgoingPaidFinal(uint localGeneration, uint paidGeneration, bool repair,
+            BoatDamageDto damage, out uint generation)
+        {
+            generation = localGeneration;
+            if (paidGeneration <= 1 || damage == null) return false;
+            if (localGeneration == paidGeneration) return true; // preserve newer damage within the paid generation
+            if (localGeneration != paidGeneration - 1u) return false;
+            generation = paidGeneration;
+            if (repair) { damage.HullDamage = 0f; damage.WaterLevel = 0f; }
+            return true;
+        }
+
+        internal static bool MatchesLeaseCapability(bool atomic, bool scoped, bool continuity) =>
+            continuity == (atomic && scoped);
+
         internal static ShipyardProjectionMode ProjectionMode(GenerationOrder generation, bool frozen)
         {
             if (generation == GenerationOrder.Past) return ShipyardProjectionMode.Ignore;

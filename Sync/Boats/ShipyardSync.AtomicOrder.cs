@@ -26,8 +26,8 @@ namespace SailwindCoop.Sync
         private readonly struct PendingShipyardProjection
         {
             internal readonly ShipyardOrderWire.Reply Reply;
-            internal readonly bool Authority;
-            internal PendingShipyardProjection(ShipyardOrderWire.Reply reply, bool authority)
+            internal readonly LocalScopedVesselLease? Authority;
+            internal PendingShipyardProjection(ShipyardOrderWire.Reply reply, LocalScopedVesselLease? authority)
             { Reply = reply; Authority = authority; }
         }
 
@@ -131,14 +131,14 @@ namespace SailwindCoop.Sync
             ClearShipyardOrder();
         }
 
-        internal void OnAtomicShipyardAuthorityProjection(ShipyardOrderWire.Reply reply)
+        internal void OnAtomicShipyardAuthorityProjection(ShipyardOrderWire.Reply reply, LocalScopedVesselLease authority)
         {
             // Ordered with an upcoming Freeze for the current simulator. Apply now,
             // not after preserving a pre-repair body in a later Unity Update.
             bool done = false;
             PatchGuard.Run(() =>
             {
-                if (TryInstallPaidCutDuringClosedPreview(reply))
+                if (TryInstallPaidCutDuringClosedPreview(reply, authority))
                 {
                     // Generations and the paid repair are installed before Final; paint
                     // presentation and any editor work still obey the normal readiness gates.
@@ -147,14 +147,74 @@ namespace SailwindCoop.Sync
                 }
                 else done = ApplyAtomicShipyard(reply, authority: true);
             }, e => Report("scoped shipyard projection", e));
-            if (!done) StageShipyardProjection(reply, authority: true);
+            if (!done) StageShipyardProjection(reply, authority);
         }
 
-        private bool TryInstallPaidCutDuringClosedPreview(ShipyardOrderWire.Reply reply)
+        // Export only the exact pending paid successor to the outgoing Final
+        // capture while the original scoped grant is still active.
+        internal static bool TryGetOutgoingPaidShipyardCut(ushort boat, out ShipyardOrderWire.Reply paid,
+            out LocalScopedVesselLease source)
+        {
+            paid = null;
+            source = default;
+            var sync = Instance;
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            if (sync == null || dedicated == null) return false;
+
+            uint generation = BoatGenerationBook.Session.Get(boat);
+            foreach (var pending in sync._shipyardProjection)
+            {
+                var reply = pending.Reply;
+                if (reply.Boat != boat || reply.Generation <= 1 || reply.Generation - 1u != generation ||
+                    !pending.Authority.HasValue) continue;
+                var witness = pending.Authority.Value;
+                if (witness.Generation != generation ||
+                    !dedicated.TryMatchPaidShipyardLease(reply, witness, out bool installed) || installed) continue;
+                paid = reply;
+                source = witness;
+                return true;
+            }
+            return false;
+        }
+
+        // Called after the normal editor close and before freezing/capturing
+        // the vessel. Cancel can have queued the paid cut while still editing.
+        internal static bool PreparePaidShipyardCutForFinal(ushort boat, Transform exactBodyRoot)
+        {
+            var sync = Instance;
+            if (sync == null) return true;
+            bool ready = false;
+            PatchGuard.Run(() => ready = sync.TryPreparePaidShipyardCutForFinal(boat, exactBodyRoot),
+                e => Report("scoped shipyard Final", e));
+            return ready;
+        }
+
+        private bool TryPreparePaidShipyardCutForFinal(ushort boat, Transform exactBodyRoot)
+        {
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            for (int i = 0; i < _shipyardProjection.Count; i++)
+            {
+                var pending = _shipyardProjection[i];
+                var reply = pending.Reply;
+                if (reply.Boat != boat || !pending.Authority.HasValue) continue;
+                var generation = BoatGenerationBook.Session.Compare(boat, reply.Generation);
+                if (generation == GenerationOrder.Past) continue;
+                var witness = pending.Authority.Value;
+                bool installed = generation == GenerationOrder.Current &&
+                    dedicated != null && dedicated.TryMatchPaidShipyardLease(reply, witness, out bool exact) && exact;
+                if (!installed && !TryInstallPaidCutDuringClosedPreview(reply, witness, exactBodyRoot))
+                    return false; // No old-generation Final. Existing scoped retry retains the source.
+                _shipyardProjection[i] = new PendingShipyardProjection(reply, null); // presentation only
+            }
+            return true;
+        }
+
+        private bool TryInstallPaidCutDuringClosedPreview(ShipyardOrderWire.Reply reply, LocalScopedVesselLease witness,
+            Transform exactBodyRoot = null)
         {
             if (!_hulls.TryGetValue(reply.Boat, out var hull) || hull.Boat == null || hull.Custom == null ||
-                hull.Editing || hull.Editor != null || hull.ReadyFrame <= Time.frameCount ||
-                hull.SettlingClosedPreviewBody == null)
+                hull.Editing || hull.Editor != null || hull.SettlingClosedPreviewBody == null ||
+                (exactBodyRoot != null ? hull.Boat != exactBodyRoot : hull.ReadyFrame <= Time.frameCount))
                 return false;
 
             var coop = CoopBehaviour.Instance;
@@ -183,7 +243,8 @@ namespace SailwindCoop.Sync
 
             // This changes no rig, pose, rope, body availability or handover guard.
             // Only the already-active, exact successor lease can cross the cut.
-            if (dedicated?.TryAdvancePaidShipyardLease(reply) != true) return false;
+            if (dedicated == null || !dedicated.TryMatchPaidShipyardLease(reply, witness, out bool alreadyAdvanced) ||
+                alreadyAdvanced || !dedicated.TryAdvancePaidShipyardLease(reply)) return false;
             if (repair) SetPaidRepairScalars(damage);
             BoatGenerationBook.Session.Set(reply.Boat, reply.Generation);
             if (repair) BoatDamageSync.Instance?.ResetRemoteWaterLevel(reply.Boat);
@@ -197,10 +258,17 @@ namespace SailwindCoop.Sync
             damage.waterLevel = 0f;
         }
 
-        private void StageShipyardProjection(ShipyardOrderWire.Reply reply, bool authority = false)
+        private void StageShipyardProjection(ShipyardOrderWire.Reply reply, LocalScopedVesselLease? authority = null)
         {
             // Ordered server generations; retain the exact sequence across a short loading/bind delay.
-            if (_shipyardProjection.Count < 256) _shipyardProjection.Add(new PendingShipyardProjection(reply, authority));
+            if (_shipyardProjection.Count >= 256)
+            {
+                // A visual backlog must not discard the active holder's paid cut.
+                int disposable = authority.HasValue ? _shipyardProjection.FindIndex(p => !p.Authority.HasValue) : -1;
+                if (disposable < 0) return;
+                _shipyardProjection.RemoveAt(disposable);
+            }
+            _shipyardProjection.Add(new PendingShipyardProjection(reply, authority));
         }
 
         private void DrainShipyardProjection()
@@ -213,7 +281,18 @@ namespace SailwindCoop.Sync
                 var reply = pending.Reply;
                 if (blocked.Contains(reply.Boat)) { ++i; continue; }
                 bool done = false;
-                PatchGuard.Run(() => done = ApplyAtomicShipyard(reply, pending.Authority), e => { Report("atomic shipyard projection", e); done = true; });
+                PatchGuard.Run(() =>
+                {
+                    bool authority = pending.Authority.HasValue && CoopBehaviour.Instance?.Dedicated?.TryMatchPaidShipyardLease(
+                        reply, pending.Authority.Value, out _) == true;
+                    done = ApplyAtomicShipyard(reply, authority);
+                }, e =>
+                {
+                    Report("atomic shipyard projection", e);
+                    // Preserve a still-addressable source cut, even if the body
+                    // view faults while settling. It can still fence Final.
+                    done = !pending.Authority.HasValue;
+                });
                 if (done) _shipyardProjection.RemoveAt(i);
                 else { blocked.Add(reply.Boat); ++i; }
             }

@@ -106,6 +106,14 @@ internal static partial class Program
         ctx.RecordActivatedScopedLease(local);
         Assign(3, Array.Empty<ushort>());
         Assert(ctx.SimulatesBoat(19) && !ctx.DrivesRemoteBoat(19), "only consumed exact Grant opens physics");
+        var anotherSource = new LocalScopedVesselLease(lease.Vessel, lease.Boat, lease.Generation, lease.Bubble,
+            lease.Epoch, lease.Transfer + 1, lease.SampleTick);
+        var anotherSample = new LocalScopedVesselLease(lease.Vessel, lease.Boat, lease.Generation, lease.Bubble,
+            lease.Epoch, lease.Transfer, lease.SampleTick + 1);
+        Assert(ctx.TryMatchPaidShipyardLease(local, lease.Generation + 1, out bool paidAlreadyInstalled) &&
+            !paidAlreadyInstalled && !ctx.TryMatchPaidShipyardLease(anotherSource, lease.Generation + 1, out _) &&
+            !ctx.TryMatchPaidShipyardLease(anotherSample, lease.Generation + 1, out _),
+            "queued shipyard cut waits on the authentic source, not a different transfer or freeze sample");
         Assert(!ctx.TryAdvancePaidShipyardLease(19, Guid.NewGuid(), lease.Generation + 1) &&
             !ctx.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 2) &&
             ctx.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 1) &&
@@ -113,6 +121,8 @@ internal static partial class Program
             current.SampleTick == lease.SampleTick && current.Generation == lease.Generation + 1 && ctx.SimulatesBoat(19) &&
             !ctx.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 1),
             "paid successor advances an exact live client grant once, with the original physical transfer");
+        Assert(ctx.TryMatchPaidShipyardLease(local, lease.Generation + 1, out paidAlreadyInstalled) && paidAlreadyInstalled,
+            "the queued exact cut recognizes its already-installed successor without repairing twice");
         var follower = new CoopSessionContext();
         follower.ApplyBubbleAssign(1, 3, 7, 8, Array.Empty<ushort>(), new ushort[] { 19 }, true);
         follower.ConfigureScopedLeases(true, Array.Empty<ushort>());
@@ -120,7 +130,22 @@ internal static partial class Program
             "the same paid generation cannot silently grant authority to a follower");
         Assign(4, Array.Empty<ushort>());
         ctx.RecordActivatedScopedLease(local);
-        Assert(!ctx.SimulatesBoat(19), "same holder and hull, stale epoch cannot reopen physics");
+        Assert(!ctx.SimulatesBoat(19) && !ctx.TryMatchPaidShipyardLease(local, lease.Generation + 1, out _),
+            "same holder and hull, stale epoch cannot reopen physics or project queued paid scalars");
+        var reacquired = new LocalScopedVesselLease(local.Vessel, local.Boat, lease.Generation + 1,
+            local.Bubble, 4, local.Transfer + 1, local.SampleTick + 20);
+        var wrongHull = new LocalScopedVesselLease(Guid.NewGuid(), local.Boat, reacquired.Generation,
+            reacquired.Bubble, reacquired.Epoch, reacquired.Transfer, reacquired.SampleTick);
+        var regressed = new LocalScopedVesselLease(local.Vessel, local.Boat, lease.Generation,
+            reacquired.Bubble, reacquired.Epoch, reacquired.Transfer, reacquired.SampleTick);
+        ctx.RecordActivatedScopedLease(reacquired);
+        Assert(reacquired.SupersedesPaidShipyardSource(local, lease.Generation + 1) &&
+            !anotherSource.SupersedesPaidShipyardSource(local, lease.Generation + 1) &&
+            !wrongHull.SupersedesPaidShipyardSource(local, lease.Generation + 1) &&
+            !regressed.SupersedesPaidShipyardSource(local, lease.Generation + 1) &&
+            ctx.TryMatchPaidShipyardLease(reacquired, lease.Generation + 2, out bool secondAlreadyInstalled) &&
+            !secondAlreadyInstalled,
+            "a newly activated exact grant can carry a second paid cut before the original outgoing witness expires");
     }
 
     private static readonly HelloExtClientFeatures ScopedTestFeatures =

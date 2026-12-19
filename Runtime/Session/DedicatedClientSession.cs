@@ -890,6 +890,8 @@ namespace SailwindCoop.Runtime
                 if (_stopping || !IsActive || !IsServerPeer(peer) || reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
                 if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(type)) return;
+                if (SupportsScopedAuthorityV1 && type == MsgType.VesselHandoverFreeze &&
+                    (channelNumber != PeerExt.InteractiveChannel || deliveryMethod != DeliveryMethod.ReliableOrdered)) return;
                 int packetBytes = reader.AvailableBytes + 1;
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
@@ -914,7 +916,7 @@ namespace SailwindCoop.Runtime
                             projection.Result == ShipyardOrderResult.Projection &&
                             _authority.TryGetActiveScopedLease(projection.Boat, out var paidHolder) &&
                             (paidHolder.Generation == projection.Generation || paidHolder.Generation == projection.Generation - 1u))
-                            ShipyardSync.Instance?.OnAtomicShipyardAuthorityProjection(projection);
+                            ShipyardSync.Instance?.OnAtomicShipyardAuthorityProjection(projection, paidHolder);
                     }
                     return;
                 }

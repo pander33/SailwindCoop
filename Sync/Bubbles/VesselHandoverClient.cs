@@ -32,6 +32,21 @@ namespace SailwindCoop.Sync
             public Action LostScopedProjection;
         }
 
+        // Only a signed scoped Freeze while the original grant is still
+        // active can create this small outgoing snapshot witness.
+        private sealed class PaidShipyardFinal
+        {
+            internal ShipyardOrderWire.OutgoingFinalScope Scope;
+            internal LocalScopedVesselLease Source;
+            internal Transform Hull;
+            internal Rigidbody Body;
+            internal uint Generation;
+            internal bool Repair;
+        }
+
+        private readonly Dictionary<ushort, PaidShipyardFinal> _paidShipyardFinals =
+            new Dictionary<ushort, PaidShipyardFinal>();
+
         private readonly CoopSessionContext _authority;
         private readonly BoatSync _boats;
         private readonly BubbleClientController _bubbles;
@@ -68,12 +83,22 @@ namespace SailwindCoop.Sync
                     continue;
                 }
 
-                // Closing a valid preview schedules two rebuild frames. Only a refused
-                // close blocks the outgoing snapshot; the receiver waits for readiness.
+                var paid = CaptureOutgoingPaidShipyardFinal(freeze, boatIndex, boat);
+                // Closing a valid preview schedules two rebuild frames. Before
+                // capturing Final, resolve any queued exact holder payment on this body.
                 if (!ShipyardSync.CloseForHandover(boatIndex))
                 {
                     Plugin.Logger?.LogWarning("[Handover] Shipyard not released for boat #" + boatIndex +
                         "; waiting for server fallback");
+                    continue;
+                }
+                bool paidCutReady = ShipyardSync.PreparePaidShipyardCutForFinal(boatIndex, boat);
+                uint generation = BoatGenerationBook.Session.Get(boatIndex);
+                bool needsPaidFinal = !paidCutReady || (paid != null && generation < paid.Generation);
+                if (needsPaidFinal && paid == null)
+                {
+                    Plugin.Logger?.LogWarning("[Handover] Paid shipyard cut not ready for boat #" + boatIndex +
+                        "; waiting for the scoped source retry.");
                     continue;
                 }
                 Vector3 realPos = CoordSpace.LocalToReal(boat.position);
@@ -90,6 +115,9 @@ namespace SailwindCoop.Sync
                     out bool wheelLocked,
                     out AnchorSnapshotDto anchor,
                     out BoatDamageDto damage);
+                if (needsPaidFinal && (!MatchesOutgoingPaidShipyardFinal(paid, freeze, boatIndex, boat) ||
+                    !ShipyardOrderWire.TryProjectOutgoingPaidFinal(generation, paid.Generation, paid.Repair, damage, out generation)))
+                    continue; // never send a predecessor or a different body
 
                 // A missing component on one Unity item must not strand a frozen hull.
                 DeckItemPoseDto[] liveItems = Array.Empty<DeckItemPoseDto>();
@@ -107,7 +135,7 @@ namespace SailwindCoop.Sync
                     HandoverId = freeze.HandoverId,
                     NewEpoch = freeze.NewEpoch,
                     BoatIndex = boatIndex,
-                    Generation = BoatGenerationBook.Session.Get(boatIndex),
+                    Generation = generation,
                     Tick = serverTick,
                     RealPos = realPos,
                     Rot = rot,
@@ -126,6 +154,59 @@ namespace SailwindCoop.Sync
                 Plugin.Logger?.LogInfo("[Handover] Froze boat #" + boatIndex +
                     " HandoverId=" + freeze.HandoverId + " NewEpoch=" + freeze.NewEpoch);
             }
+        }
+
+        private PaidShipyardFinal CaptureOutgoingPaidShipyardFinal(VesselHandoverFreezeMsg freeze, ushort boat,
+            Transform hull)
+        {
+            _paidShipyardFinals.TryGetValue(boat, out var saved);
+            if (saved != null && MatchesOutgoingPaidShipyardFinal(saved, freeze, boat, hull)) return saved;
+
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            if (dedicated?.SupportsScopedAuthorityV1 != true ||
+                (saved == null && _paidShipyardFinals.Count >= VesselHandoverFreezeMsg.MaxBoats) ||
+                hull != BoatLocator.FindByIndex(boat) || !CoordSpace.Ready ||
+                !ShipyardSync.TryGetOutgoingPaidShipyardCut(boat, out var reply, out var source))
+                return null;
+
+            // A truly new active source can have a second, legitimate transfer
+            // before the previous witness expires. Its grant must be different;
+            // a retry or replacement body cannot rearm the old source.
+            if (saved != null && (!source.SupersedesPaidShipyardSource(saved.Source, saved.Generation) ||
+                saved.Scope.Addresses(freeze, boat, dedicated.WorldEpoch))) return null;
+
+            Rigidbody body = BoatSync.FindBody(hull);
+            if (body == null) return null;
+            var scope = new ShipyardOrderWire.OutgoingFinalScope(freeze, boat, reply.Epoch, Time.realtimeSinceStartup);
+            if (!scope.Matches(freeze, boat, dedicated.WorldEpoch, Time.realtimeSinceStartup)) return null;
+            var captured = new PaidShipyardFinal
+            { Scope = scope, Source = source, Hull = hull, Body = body, Generation = reply.Generation, Repair = reply.Repair };
+            _paidShipyardFinals[boat] = captured;
+            return captured;
+        }
+
+        private void RetireOutgoingPaidShipyardFinal(LocalScopedVesselLease activated)
+        {
+            if (_paidShipyardFinals.TryGetValue(activated.Boat, out var saved) &&
+                activated.SupersedesPaidShipyardSource(saved.Source, saved.Generation) &&
+                _authority.TryGetActiveScopedLease(activated.Boat, out var live) && live.EqualsLease(activated))
+                _paidShipyardFinals.Remove(activated.Boat);
+        }
+
+        private bool MatchesOutgoingPaidShipyardFinal(PaidShipyardFinal paid, VesselHandoverFreezeMsg freeze, ushort boat,
+            Transform hull)
+        {
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            if (paid == null || dedicated?.SupportsScopedAuthorityV1 != true ||
+                !paid.Scope.Matches(freeze, boat, dedicated.WorldEpoch, Time.realtimeSinceStartup) || !CoordSpace.Ready ||
+                hull == null || paid.Hull != hull || hull != BoatLocator.FindByIndex(boat) ||
+                paid.Body == null || paid.Body != BoatSync.FindBody(hull) ||
+                _bubbles == null || !_bubbles.TryGetKnownVesselState(boat, out var state) || state?.VesselId != paid.Source.Vessel)
+                return false;
+            // Revocation is expected; a later active grant has its own source
+            // and cannot be substituted for the captured outgoing transfer.
+            return !_authority.TryGetActiveScopedLease(boat, out _) ||
+                _authority.TryMatchPaidShipyardLease(paid.Source, paid.Generation, out _);
         }
 
         private static bool UsesDeckFence => Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsDeckHandoverFence == true;
@@ -192,8 +273,21 @@ namespace SailwindCoop.Sync
             });
         }
 
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        private void ExpireOutgoingPaidShipyardFinals()
+        {
+            float now = Time.realtimeSinceStartup;
+            List<ushort> expired = null;
+            foreach (var entry in _paidShipyardFinals)
+                if (now >= entry.Value.Scope.ExpiresAt)
+                    (expired ??= new List<ushort>()).Add(entry.Key);
+            if (expired != null)
+                foreach (ushort boat in expired) _paidShipyardFinals.Remove(boat);
+        }
+
         public void Tick(float dt, long serverTick)
         {
+            if (_paidShipyardFinals.Count != 0) ExpireOutgoingPaidShipyardFinals();
             if (_pendingTakeovers.Count == 0) return;
 
             for (int i = _pendingTakeovers.Count - 1; i >= 0; i--)
@@ -365,6 +459,7 @@ namespace SailwindCoop.Sync
                     var activated = new LocalScopedVesselLease(offer.Vessel, offer.Boat,
                         offer.Generation, offer.Bubble, offer.Epoch, offer.Transfer, offer.SampleTick);
                     _authority.RecordActivatedScopedLease(activated);
+                    RetireOutgoingPaidShipyardFinal(activated);
                     ApplyTakeoverMoorings(snap, boat);
                     FinishDeckTakeover(pendingIndex, snap);
                     Plugin.Logger?.LogInfo("[Handover] Activated scoped controls for boat #" + offer.Boat +
@@ -448,12 +543,14 @@ namespace SailwindCoop.Sync
 
         internal void CancelVessel(ushort boatIndex)
         {
+            _paidShipyardFinals.Remove(boatIndex);
             _pendingTakeovers.RemoveAll(item => item.Snapshot.BoatIndex == boatIndex);
             _bubbles?.NotifyHandoverCommitted(boatIndex);
         }
 
         public void Clear()
         {
+            _paidShipyardFinals.Clear();
             _pendingTakeovers.Clear();
         }
     }

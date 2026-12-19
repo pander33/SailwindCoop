@@ -87,6 +87,8 @@ namespace SailwindCoop.WorldServer
             payload = body; // Server relays and old decoders only see the canonical body.
             if (_scopedBeltAwaitingPose.Count != 0)
                 foreach (var stamp in stamps) FlushScopedBeltAfterPose(stamp);
+            if (_pendingPaidShipyardPose.Count != 0)
+                foreach (var stamp in stamps) ObservePaidShipyardPose(stamp);
             return true;
         }
 
@@ -114,6 +116,7 @@ namespace SailwindCoop.WorldServer
         {
             _scopedLeases.Remove(boat);
             _scopedBeltAwaitingPose.Remove(boat);
+            _pendingPaidShipyardPose.Remove(boat);
         }
 
         private bool TryGetScopedFinalSource(ScopedLease witness, VesselRecord vessel, out WorldClientSession holder)
@@ -261,6 +264,7 @@ namespace SailwindCoop.WorldServer
 
             if (!Handovers.CommitScoped(s.NetId, ready)) return;
             _scopedLeases[ready.Boat] = ready;
+            _pendingPaidShipyardPose.Remove(ready.Boat);
             ResetVesselPoseHead(ready.Boat); // Stamped near/far/checkpoint now belong to a new producer scope.
             SendScopedLeaseGrant(s, ready);
             AwaitScopedBeltPose(ready, pending, bubble, vessel);

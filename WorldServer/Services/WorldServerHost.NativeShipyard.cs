@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using LiteNetLib;
 using SailwindCoop.Net;
 
@@ -8,6 +9,19 @@ namespace SailwindCoop.WorldServer
     {
         private readonly DurableIntentTickets<EconomyEngine.NativeShipyardTerms> _shipyardQuotes =
             new DurableIntentTickets<EconomyEngine.NativeShipyardTerms>(256, 15000L);
+
+        private readonly Dictionary<ushort, ScopedLease> _pendingPaidShipyardPose = new Dictionary<ushort, ScopedLease>();
+
+        private bool AwaitsPaidShipyardPose(ScopedLease lease) => RequiresScopedAuthorityV1 &&
+            _pendingPaidShipyardPose.TryGetValue(lease.Boat, out var pending) && pending.Equals(lease);
+
+        // Only called after the exact authenticated scoped pose is verified.
+        private void ObservePaidShipyardPose(ScopedPoseStamp stamp)
+        {
+            if (_pendingPaidShipyardPose.TryGetValue(stamp.Boat, out var pending) && stamp.Matches(pending) &&
+                _scopedLeases.TryGetValue(stamp.Boat, out var live) && live.Equals(pending))
+                _pendingPaidShipyardPose.Remove(stamp.Boat);
+        }
 
         private static bool AllowsNativeShipyardClient(HelloExtMsg hello)
         {
@@ -88,8 +102,7 @@ namespace SailwindCoop.WorldServer
                     !_shipyardQuotes.TryReadPending(session.PlayerId, request.Epoch, request.Id, logic, out var expected, out var prepared) ||
                     expected != request.Ticket || !MatchesShipyardTerms(session, request, prepared) ||
                     !TryGetShipyardSite(session, request, out var actor, out var vessel, out var port) ||
-                    actor.CrewId != prepared.Crew || vessel.VesselId != prepared.Vessel || port.PortIndex != prepared.Port ||
-                    !_shipyardQuotes.TryConsume(session.PlayerId, request.Epoch, expected, logic, out _))
+                    actor.CrewId != prepared.Crew || vessel.VesselId != prepared.Vessel || port.PortIndex != prepared.Port)
                 {
                     RefuseShipyard(session, request, "The quote expired or the boat changed. No new payment was made.");
                     return;
@@ -99,6 +112,16 @@ namespace SailwindCoop.WorldServer
                     RefuseShipyard(session, request, "Vessel authority is changing. No new payment was made.");
                     return;
                 }
+                if (AwaitsPaidShipyardPose(liveLease))
+                {
+                    RefuseShipyard(session, request, "The previous shipyard work is still syncing. No new payment was made.");
+                    return;
+                }
+                if (!_shipyardQuotes.TryConsume(session.PlayerId, request.Epoch, expected, logic, out _))
+                {
+                    RefuseShipyard(session, request, "The quote expired or the boat changed. No new payment was made.");
+                    return;
+                }
                 bool LeaseStillValid() => !_offlineMaintenanceMode && !IsDraining &&
                     session.Stage == PeerJoinStage.Playing &&
                     _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint stillBound) && stillBound == session.SessionId &&
@@ -106,7 +129,8 @@ namespace SailwindCoop.WorldServer
                     !IsSharedCheckoutWalletRecovering(session.PlayerId) &&
                     TryGetShipyardSite(session, request, out _, out var currentVessel, out var currentPort) &&
                     ReferenceEquals(vessel, currentVessel) && currentPort.PortIndex == prepared.Port &&
-                    TryReadShipyardLease(vessel, prepared, out var current) && current.Equals(liveLease);
+                    TryReadShipyardLease(vessel, prepared, out var current) && current.Equals(liveLease) &&
+                    !AwaitsPaidShipyardPose(current);
                 var receipt = Economy.CommitNativeShipyard(prepared, utc, LeaseStillValid, paid =>
                 {
                     if (RequiresScopedAuthorityV1)
@@ -114,9 +138,10 @@ namespace SailwindCoop.WorldServer
                         // Paint and repair preserve the rig, physical body and holder. Rebind
                         // the identical authenticated transfer to the paid generation before
                         // clustering can interpret the old generation as a lost source.
-                        _scopedLeases[vessel.BoatIndex] = new ScopedLease(liveLease.Holder, liveLease.Vessel,
-                            liveLease.Boat, vessel.Generation, liveLease.Bubble, liveLease.Epoch,
-                            liveLease.Transfer, liveLease.SampleTick);
+                        var successor = new ScopedLease(liveLease.Holder, liveLease.Vessel, liveLease.Boat,
+                            vessel.Generation, liveLease.Bubble, liveLease.Epoch, liveLease.Transfer, liveLease.SampleTick);
+                        _scopedLeases[vessel.BoatIndex] = successor;
+                        _pendingPaidShipyardPose[vessel.BoatIndex] = successor;
                         InvalidateRefitLeasesForBoat(vessel.BoatIndex);
                         if (TryMakeShipyardReceipt(request, paid.OperationId, paid.ResultPayload, out var updated))
                         {

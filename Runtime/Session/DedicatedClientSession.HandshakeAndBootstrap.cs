@@ -504,6 +504,12 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0)
                     coreFeatures |= HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.CanonicalMissionAcceptV1;
                 bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
+                if (!ShipyardOrderWire.MatchesLeaseCapability(ack.AtomicNativeShipyardV1,
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) != 0, ack.NativeShipyardLeaseContinuity))
+                {
+                    EndLink("native-shipyard-lease-mismatch", "Update the Dedicated server to use scoped shipyard checkout safely.");
+                    return;
+                }
                 if (ack.AtomicNativeShipyardV1)
                 {
                     if (Application.version != SailwindCoop.WorldServer.NativeShipyard104.GameVersion ||
@@ -750,7 +756,8 @@ namespace SailwindCoop.Runtime
             SupportsCanonicalMissionAcceptV1 = SupportsBoundMissionCargo && ack.CanonicalMissionAcceptV1;
             if (ack.AtomicNativeShipyardV1 != _offeredAtomicNativeShipyard ||
                 ack.NativeShipyardLeaseContinuity != _offeredNativeShipyardLeaseContinuity ||
-                ack.NativeShipyardLeaseContinuity && (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) == 0)
+                !ShipyardOrderWire.MatchesLeaseCapability(ack.AtomicNativeShipyardV1,
+                    (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) != 0, ack.NativeShipyardLeaseContinuity))
             {
                 EndLink("native-shipyard-admission-mismatch", "The server did not confirm the requested shipyard checkout mode.");
                 return;

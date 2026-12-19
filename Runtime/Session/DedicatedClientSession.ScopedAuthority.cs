@@ -18,6 +18,15 @@ namespace SailwindCoop.Runtime
             (reply.Result == ShipyardOrderResult.Committed || reply.Result == ShipyardOrderResult.Projection) &&
             Bubbles.TryGetKnownVesselState(reply.Boat, out var state) && state != null &&
             _authority.TryAdvancePaidShipyardLease(reply.Boat, state.VesselId, reply.Generation);
+        internal bool TryMatchPaidShipyardLease(ShipyardOrderWire.Reply reply, LocalScopedVesselLease witness, out bool installed)
+        {
+            installed = false;
+            return _joinCommitted && _nativeShipyardLeaseContinuity && SupportsScopedAuthorityV1 &&
+                reply.Result == ShipyardOrderResult.Projection && reply.Op != 0 && reply.Epoch == WorldEpoch &&
+                witness.Boat == reply.Boat && Bubbles.TryGetKnownVesselState(reply.Boat, out var state) &&
+                state?.VesselId == witness.Vessel && _authority.TryMatchPaidShipyardLease(witness, reply.Generation, out installed);
+        }
+
         private ScopedJoinKey _scopedJoin;
         private ScopedJoinFence? _scopedFence;
         private readonly ScopedJoinBarrierLatch _scopedBarriers = new ScopedJoinBarrierLatch();

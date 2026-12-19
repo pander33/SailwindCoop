@@ -20,6 +20,10 @@ namespace SailwindCoop.Sync
             SampleTick = sampleTick;
         }
 
+        internal bool SupersedesPaidShipyardSource(LocalScopedVesselLease previous, uint paidGeneration) =>
+            Vessel != Guid.Empty && Vessel == previous.Vessel && Boat == previous.Boat &&
+            Transfer != 0 && Transfer != previous.Transfer && paidGeneration > 1 && Generation >= paidGeneration;
+
         internal bool EqualsLease(LocalScopedVesselLease other) => Vessel == other.Vessel && Boat == other.Boat &&
             Generation == other.Generation && Bubble == other.Bubble && Epoch == other.Epoch &&
             Transfer == other.Transfer && SampleTick == other.SampleTick;
@@ -101,6 +105,19 @@ namespace SailwindCoop.Sync
 
         internal bool IsScopedLeasePending(ushort boat) => _requiresScopedLeases &&
             _simulatedBoats.Contains(boat) && !TryGetActiveScopedLease(boat, out _);
+
+        internal bool TryMatchPaidShipyardLease(LocalScopedVesselLease witness, uint successor, out bool installed)
+        {
+            installed = false;
+            if (witness.Vessel == Guid.Empty || successor <= 1 ||
+                (witness.Generation != successor - 1u && witness.Generation != successor) ||
+                !TryGetActiveScopedLease(witness.Boat, out var current)) return false;
+
+            var successorLease = new LocalScopedVesselLease(witness.Vessel, witness.Boat, successor,
+                witness.Bubble, witness.Epoch, witness.Transfer, witness.SampleTick);
+            installed = current.EqualsLease(successorLease);
+            return installed || current.EqualsLease(witness);
+        }
 
         internal bool TryAdvancePaidShipyardLease(ushort boat, Guid vessel, uint successor)
         {

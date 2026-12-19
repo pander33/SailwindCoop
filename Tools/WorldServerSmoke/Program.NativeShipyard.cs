@@ -56,6 +56,32 @@ internal static partial class Program
             ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Current, false, true, true) == ShipyardProjectionMode.AppearanceOnly &&
             ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Past, false, true, true) == ShipyardProjectionMode.Ignore,
             "only a closed, exact body settle permits an early paid cut; real holds and stale repair remain fenced");
+        Assert(ShipyardOrderWire.MatchesLeaseCapability(false, true, false) &&
+            ShipyardOrderWire.MatchesLeaseCapability(true, false, false) &&
+            ShipyardOrderWire.MatchesLeaseCapability(true, true, true) &&
+            !ShipyardOrderWire.MatchesLeaseCapability(true, true, false) &&
+            !ShipyardOrderWire.MatchesLeaseCapability(false, true, true) &&
+            !ShipyardOrderWire.MatchesLeaseCapability(true, false, true),
+            "old scoped shipyard is refused without continuity; default and non-scoped checkout are unchanged");
+        VesselHandoverFreezeMsg Freeze(uint transfer, uint epoch) => new VesselHandoverFreezeMsg
+        { HandoverId = transfer, NewBubbleId = 19, NewEpoch = epoch, NewLeaderNetId = 7, BoatIndices = new[] { (ushort)14 } };
+        var retained = new ShipyardOrderWire.OutgoingFinalScope(Freeze(111, 21), 14, 8, 10f);
+        Assert(retained.Matches(Freeze(111, 21), 14, 8, 13f) &&
+            !retained.Matches(Freeze(112, 21), 14, 8, 13f) && !retained.Matches(Freeze(111, 22), 14, 8, 13f) &&
+            !retained.Matches(Freeze(111, 21), 15, 8, 13f) && !retained.Matches(Freeze(111, 21), 14, 9, 13f) &&
+            !retained.Matches(Freeze(111, 21), 14, 8, 24f),
+            "an exact continuing-source retry can retain the paid cut after reassignment, without a new route or lifetime");
+        var damage = new BoatDamageDto { HullDamage = 30f, WaterLevel = 12f, Oakum = .75f };
+        Assert(ShipyardOrderWire.TryProjectOutgoingPaidFinal(9, 10, true, damage, out uint paidGeneration) &&
+            paidGeneration == 10 && damage.HullDamage == 0f && damage.WaterLevel == 0f && damage.Oakum == .75f,
+            "a paid repair updates only the outgoing exact successor and repair scalars");
+        damage.HullDamage = 3f;
+        damage.WaterLevel = 5f;
+        Assert(ShipyardOrderWire.TryProjectOutgoingPaidFinal(10, 10, true, damage, out paidGeneration) &&
+            paidGeneration == 10 && damage.HullDamage == 3f && damage.WaterLevel == 5f &&
+            !ShipyardOrderWire.TryProjectOutgoingPaidFinal(8, 10, true, damage, out _) &&
+            !ShipyardOrderWire.TryProjectOutgoingPaidFinal(11, 10, true, damage, out _),
+            "a retry preserves newer damage within the paid generation and never projects onto another generation");
         Assert(!new ServerConfig().AtomicNativeShipyard &&
             ServerConfig.FromJson("{\"AtomicNativeShipyard\":true}").AtomicNativeShipyard, "strict checkout remains explicit opt-in");
 
@@ -351,18 +377,22 @@ internal static partial class Program
             lease.Bubble, lease.Epoch, lease.Transfer, lease.SampleTick);
         ScopedSend(host, holder.SessionId, Sample(lease, 3, 2), stamps: new[] { new ScopedPoseStamp(lease) });
         Assert(vessel.RealPos.x == pier.x + 2, "stale exact previous generation is immediately fenced");
-        ScopedSend(host, holder.SessionId, Sample(successor, 4, 3), stamps: new[] { new ScopedPoseStamp(successor) });
-        Assert(vessel.RealPos.x == pier.x + 4, "same authenticated transfer accepts successor poses");
-
         Send(buyer, order);
         Assert(Last(buyer, order.Id).Op == paid.Op && wallet[0] == 4000 - quote.Cost,
             "an exact receipt retry does not debit or renew again");
         var self = Order(3);
         Send(holder, self);
         var selfQuote = Last(holder, self.Id);
-        Assert(selfQuote.Result == ShipyardOrderResult.Quote, "holder can buy its own paint");
+        Assert(selfQuote.Result == ShipyardOrderResult.Quote, "holder sees the price of its own next paint");
         self.Step = ShipyardOrderStep.Confirm;
         self.Ticket = selfQuote.Ticket;
+        Send(holder, self);
+        Assert(Last(holder, self.Id).Result == ShipyardOrderResult.Refused &&
+            vessel.Generation == gen + 1 && holderWallet[0] == 4000,
+            "a stale predecessor pose cannot clear the paid generation fence or consume the next quote");
+
+        ScopedSend(host, holder.SessionId, Sample(successor, 4, 3), stamps: new[] { new ScopedPoseStamp(successor) });
+        Assert(vessel.RealPos.x == pier.x + 4, "same authenticated transfer accepts successor poses");
         Send(holder, self);
         var ownPaid = Last(holder, self.Id);
         var ownProjection = HolderAuthority(ownPaid.Op);
