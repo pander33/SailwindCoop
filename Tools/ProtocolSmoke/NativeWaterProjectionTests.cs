@@ -6,6 +6,25 @@ namespace ProtocolSmoke
 {
     internal static class NativeWaterProjectionTests
     {
+        private static void CheckReceiptProjection(List<string> failures)
+        {
+            var newer = NativeWaterProjection.ProjectEndpoint(5, 3, matches: false, placementPending: true);
+            var lagging = NativeWaterProjection.ProjectEndpoint(2, 3, matches: false, placementPending: false);
+            var pending = NativeWaterProjection.ProjectEndpoint(2, 3, matches: false, placementPending: true);
+            var sameWaterButDifferentHeat = NativeWaterProjection.ProjectEndpoint(3, 3, matches: false, placementPending: false);
+            var duplicate = NativeWaterProjection.ProjectEndpoint(3, 3, matches: true, placementPending: true);
+            if (newer != NativeWaterProjection.ReceiptProjection.Preserve ||
+                lagging != NativeWaterProjection.ReceiptProjection.Apply ||
+                sameWaterButDifferentHeat != NativeWaterProjection.ReceiptProjection.Apply ||
+                duplicate != NativeWaterProjection.ReceiptProjection.Preserve ||
+                !NativeWaterProjection.TryProjectPair(newer, lagging) ||
+                !NativeWaterProjection.TryProjectPair(lagging, newer) ||
+                !NativeWaterProjection.TryProjectPair(newer, newer) ||
+                NativeWaterProjection.TryProjectPair(newer, pending) ||
+                NativeWaterProjection.TryProjectPair(lagging, pending))
+                failures.Add("Native water after-image must preserve newer state and drain superseded pairs without projecting any unready side.");
+        }
+
         internal static void Run(List<string> failures)
         {
             if (!NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: false, simulator: true, serverLive: true) ||
@@ -15,6 +34,16 @@ namespace ProtocolSmoke
                 NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: false, simulator: false, serverLive: false, serverVerifiedPair: true) ||
                 !NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: true, simulator: false, serverLive: false))
                 failures.Add("Native water endpoint authority does not distinguish confirmed simulator-authored items from unpublished ones.");
+            CheckReceiptProjection(failures);
+            var soupDetails = new ItemDetails { RecipeKind = 1, Water = 4f, Energy = 6f, UncookedEnergy = 1f };
+            var teaDetails = new ItemDetails { RecipeKind = 2, Water = 4f, TeaAmount = 1f };
+            if (!soupDetails.HasFiniteRecipeFields() || !teaDetails.HasFiniteRecipeFields())
+                failures.Add("Native water and item persistence disagreed on a valid recipe.");
+            soupDetails.Protein = float.PositiveInfinity;
+            teaDetails.CookedTeaAmount = float.NaN;
+            if (soupDetails.HasFiniteRecipeFields() || teaDetails.HasFiniteRecipeFields() ||
+                new ItemDetails { RecipeKind = 3, Water = 1f }.HasFiniteRecipeFields())
+                failures.Add("Persistence preconditions can select a recipe with invalid fields or unknown layout.");
             var scope = new NativeWaterProjection.Scope(100, 2, 8, 41);
             var source = new NativeWaterProjection.Endpoint(5, 200, 12, 4f);
             var target = new NativeWaterProjection.Endpoint(6, 201, 60, 9f);

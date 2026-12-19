@@ -875,7 +875,16 @@ namespace SailwindCoop.Sync
         }
 
         private static bool PreOakumAlt(ShipItemOakum __instance, out float __state)
-            => PreCaulk(CurrentBoatDamage(), __instance, out __state);
+        {
+            // Unsold oakum's native Alt input is a shop purchase, not a hull action.
+            // Keep it on the ordinary shop path; the hull button still refuses unsold material.
+            if (SessionGateway.IsDedicatedActive && __instance != null && !__instance.sold)
+            {
+                __state = float.NaN;
+                return SessionGateway.IsDedicatedPlaying && !InteractionContext.Suppressed;
+            }
+            return PreCaulk(CurrentBoatDamage(), __instance, out __state);
+        }
 
         private static void PostOakumAlt(ShipItemOakum __instance, float __state)
         {

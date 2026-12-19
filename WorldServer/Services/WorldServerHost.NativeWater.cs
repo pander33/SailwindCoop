@@ -132,7 +132,8 @@ namespace SailwindCoop.WorldServer
                 _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) && leader.ScopedGrantSent &&
                 TryGetNativeWaterEnds(intent, bubble, session, out _, out _, out _))
             {
-                if (_nativeWaterFlights.TryGetValue(session.NetId, out var old) && now < old.Until) return;
+                if (!IsNewNativeWaterOperation(session, intent.Operation) ||
+                    _nativeWaterFlights.TryGetValue(session.NetId, out var old) && now < old.Until) return;
                 _nativeWaterFlights[session.NetId] = new NativeWaterFlight
                 {
                     Intent = intent, ActorSession = session.SessionId, LeaderSession = leader.SessionId, Until = now + 5000,
@@ -151,7 +152,8 @@ namespace SailwindCoop.WorldServer
                 (proposal.Target.Prefab >= 382) != proposal.Heat.HasValue)
                 return;
             _nativeWaterFlights.Remove(proposal.Actor);
-            if (_pendingNativeWaterEchoes.Count >= 128 ||
+            ulong operationKey = NativeWaterKey(proposal.Actor, proposal.Operation);
+            if (!IsNewNativeWaterOperation(actor, proposal.Operation) || _pendingNativeWaterEchoes.Count >= 128 ||
                 _nativeWaterFences.TryGetValue(source.ItemId, out var oldSourceFence) && (oldSourceFence.Producer != 0 || oldSourceFence.AwaitingRoute) ||
                 _nativeWaterFences.TryGetValue(target.ItemId, out var oldTargetFence) && (oldTargetFence.Producer != 0 || oldTargetFence.AwaitingRoute))
                 return;
@@ -181,10 +183,20 @@ namespace SailwindCoop.WorldServer
             PatchNativeWaterPublicHand(target, proposal.Target.Revision, target: true, accepted.Heat);
             _nativeWaterFences[source.ItemId] = new NativeWaterFence { Endpoint = accepted.Source, Producer = session.SessionId, Actor = proposal.Actor, Operation = proposal.Operation };
             _nativeWaterFences[target.ItemId] = new NativeWaterFence { Endpoint = accepted.Target, Target = true, Heat = accepted.Heat, Producer = session.SessionId, Actor = proposal.Actor, Operation = proposal.Operation };
-            _pendingNativeWaterEchoes[NativeWaterKey(proposal.Actor, proposal.Operation)] = new NativeWaterEcho { Accepted = accepted, NextSend = now + 1000,
-                PairExpires = now + NativeWaterPairLifetimeMs };
+            actor.LastNativeWaterOperation = proposal.Operation;
+            _pendingNativeWaterEchoes.Add(operationKey, new NativeWaterEcho { Accepted = accepted, NextSend = now + 1000,
+                PairExpires = now + NativeWaterPairLifetimeMs });
             Sessions.BroadcastToBubble(current.BubbleId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
                 NativeWaterCommitWire.Pack(accepted));
+        }
+
+        private bool IsNewNativeWaterOperation(WorldClientSession actor, uint operation)
+        {
+            // The actor's reliable market lane uses one monotonically increasing
+            // request sequence for this session. Never overwrite another pair's
+            // outstanding receipt or re-accept an already settled operation.
+            return operation != 0 && !_pendingNativeWaterEchoes.ContainsKey(NativeWaterKey(actor.NetId, operation)) &&
+                (actor.LastNativeWaterOperation == 0 || unchecked((int)(operation - actor.LastNativeWaterOperation)) > 0);
         }
 
         private void PatchNativeWaterPublicHand(ItemRecord item, uint previous, bool target, float? heat)
@@ -427,8 +439,19 @@ namespace SailwindCoop.WorldServer
         {
             if (!_nativeWaterFences.TryGetValue(id, out var fence)) return false;
             if (revision < fence.Endpoint.Revision) return true;
+            float water = health;
+            if (details?.RecipeKind > 0)
+            {
+                // Use recipe water only when SaveItemDetails will persist that
+                // exact layout. Handovers without recipe details compare Health.
+                byte expectedRecipe = fence.Endpoint.Prefab >= 382 ? (byte)2 : (byte)1;
+                if (!fence.Target || details.RecipeKind != expectedRecipe || !details.HasFiniteRecipeFields())
+                    return true;
+                water = details.Water;
+            }
+            if (!IsFinite(water)) return true;
             if (revision > fence.Endpoint.Revision && fence.Producer == 0 && !fence.AwaitingRoute) return false;
-            return (fence.Target && details?.RecipeKind > 0 ? details.Water : health) != fence.Endpoint.Water;
+            return water != fence.Endpoint.Water;
         }
     }
 }

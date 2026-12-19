@@ -404,6 +404,7 @@ namespace ProtocolSmoke
         {
             var failures = new List<string>();
             NativeWaterProjectionTests.Run(failures);
+            DeckChartEditRetryTests.Run(failures);
             NativeShelfCheckoutWireTests.Run(failures);
             if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");

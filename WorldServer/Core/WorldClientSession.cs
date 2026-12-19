@@ -63,6 +63,7 @@ namespace SailwindCoop.WorldServer
         internal CaulkIntent PendingCaulkTarget;
         internal float PendingCaulkAmount, PendingCaulkStack;
         internal uint PendingCaulkItemRevision;
+        internal uint LastNativeWaterOperation;
         internal bool SupportsNativeConsumption;
         internal ulong ConsumeOperation;
         internal uint ConsumeSequence, ConsumeRequestSequence;

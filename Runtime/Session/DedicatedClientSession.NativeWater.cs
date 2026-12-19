@@ -8,12 +8,22 @@ namespace SailwindCoop.Runtime
     {
         internal bool DeckCharts { get; private set; }
         internal bool RequiresAtomicNativeWater { get; private set; }
+        private uint _nextNativeWaterOperation;
+
+        internal uint NextNativeWaterOperation()
+        {
+            // ItemSync may rebuild its registry during a live session. Keep
+            // this ordered request sequence with the connection instead.
+            if (++_nextNativeWaterOperation == 0) ++_nextNativeWaterOperation;
+            return _nextNativeWaterOperation;
+        }
         private readonly List<NativeWaterCommitWire.Detached> _pendingDetachedWater = new List<NativeWaterCommitWire.Detached>();
         private readonly List<NativeWaterProjection.Commit> _pendingNativeWaterCommits = new List<NativeWaterProjection.Commit>();
 
         private void ResetNativeWater()
         {
             DeckCharts = RequiresAtomicNativeWater = false;
+            _nextNativeWaterOperation = 0;
             _pendingNativeWaterCommits.Clear();
             _pendingDetachedWater.Clear();
         }

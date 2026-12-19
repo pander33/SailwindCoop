@@ -363,9 +363,7 @@ namespace SailwindCoop.WorldServer
             var extra = item.ExtraValues;
             if (details.RecipeKind == 1)
             {
-                if (!IsFinite(details.Water) || !IsFinite(details.Energy) || !IsFinite(details.UncookedEnergy) ||
-                    !IsFinite(details.SoupSpoiled) || !IsFinite(details.SoupSalted) ||
-                    !IsFinite(details.Vitamins) || !IsFinite(details.Protein)) return;
+                if (!details.HasFiniteRecipeFields()) return;
                 item.Health = details.Water;
                 item.Amount = details.Energy;
                 extra[0] = details.UncookedEnergy;
@@ -376,7 +374,7 @@ namespace SailwindCoop.WorldServer
             }
             else if (details.RecipeKind == 2)
             {
-                if (!IsFinite(details.Water) || !IsFinite(details.TeaAmount) || !IsFinite(details.CookedTeaAmount)) return;
+                if (!details.HasFiniteRecipeFields()) return;
                 item.Health = details.Water;
                 item.Amount = details.TeaType;
                 extra[0] = details.TeaAmount;

@@ -230,7 +230,7 @@ namespace SailwindCoop.WorldServer
                 {
                     ir.Health = si.Health;
                     if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
-                        ir.Amount = si.Amount;
+                        ir.Amount = CaulkStackAmountObservation(session, si.ItemId, ir.PrefabIndex, cp.Tick, si.ItemRevision, si.Amount);
                 }
             }
         }

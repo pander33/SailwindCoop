@@ -39,20 +39,36 @@ namespace SailwindCoop.WorldServer
 
         private readonly Dictionary<uint, CaulkProjectionFence> _caulkStacks = new Dictionary<uint, CaulkProjectionFence>();
 
+        // All ordinary item observations can lag the paired receipt on other streams.
+        // Keep only the accepted stack amount; otherwise valid placement may still advance.
+        private float CaulkStackAmountObservation(WorldClientSession leader, uint id, int prefab,
+            long tick, uint revision, float witnessed) =>
+            _caulkStacks.TryGetValue(id, out var fence) && fence.Session == leader.SessionId &&
+            fence.Receipt.CaulkTarget.Prefab == prefab &&
+            (!fence.Echoed || tick <= fence.ProjectionTick ||
+             unchecked((int)(revision - fence.Receipt.Changed[0].Revision)) <= 0) &&
+            Database.Items.TryGetValue(id, out var item) &&
+            item.PrefabIndex == prefab && item.Placement != ItemPlacementKind.Tombstone
+                ? item.Amount : witnessed;
+
         private bool FenceCaulkStackObservation(WorldClientSession leader, ItemStateMsg snapshot)
         {
-            if (snapshot.InstanceId > 0 && _caulkStacks.TryGetValue((uint)snapshot.InstanceId, out var fence) &&
-                    fence.Session == leader.SessionId && fence.Receipt.CaulkTarget.NamesItem(snapshot) &&
-                    (!fence.Echoed || snapshot.Tick <= fence.ProjectionTick ||
-                     unchecked((int)(snapshot.Revision - fence.Receipt.Changed[0].Revision)) <= 0) &&
-                    Database.Items.TryGetValue((uint)snapshot.InstanceId, out var item) &&
-                    item.PrefabIndex == snapshot.PrefabIndex && item.Placement != ItemPlacementKind.Tombstone &&
-                    !item.Amount.Equals(snapshot.Amount))
-                {
-                    snapshot.Amount = item.Amount;
-                    return true;
-                }
-            return false;
+            if (snapshot.InstanceId <= 0) return false;
+            float amount = CaulkStackAmountObservation(leader, (uint)snapshot.InstanceId, snapshot.PrefabIndex,
+                snapshot.Tick, snapshot.Revision, snapshot.Amount);
+            if (amount.Equals(snapshot.Amount)) return false;
+            snapshot.Amount = amount;
+            return true;
+        }
+
+        private bool FenceCaulkStackObservation(WorldClientSession leader, SpawnObjectMsg snapshot)
+        {
+            if (snapshot.Kind != (byte)NetObjKind.Item || snapshot.InstanceId <= 0) return false;
+            float amount = CaulkStackAmountObservation(leader, (uint)snapshot.InstanceId, snapshot.PrefabIndex,
+                snapshot.Tick, snapshot.Revision, snapshot.Amount);
+            if (amount.Equals(snapshot.Amount)) return false;
+            snapshot.Amount = amount;
+            return true;
         }
 
         private static bool NamesCaulkReceipt(CaulkProjectionFence fence, WorldClientSession leader, ItemOperationResultMsg receipt) =>

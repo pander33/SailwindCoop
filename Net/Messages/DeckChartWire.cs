@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using LiteNetLib.Utils;
 
 namespace SailwindCoop.Net
@@ -69,6 +70,14 @@ namespace SailwindCoop.Net
 			f = h; return true;
 		}
 		private static bool Finite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
+		internal static bool HasUniqueMarkIds(ChartMark[] marks)
+		{
+			var ids = new HashSet<ulong>();
+			foreach (var mark in marks)
+				if (!ids.Add(mark.Id)) return false;
+			return true;
+		}
+
 		internal static void SendRows(Frame f, ChartMark[] rows, Action<Frame> send)
 		{
 			if (rows == null || rows.Length > Rows * MaxChunks) return;

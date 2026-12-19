@@ -22,6 +22,7 @@
     <Compile Include="..\..\Net\Messages\NpcBoatRouting.cs" Link="Net\Messages\NpcBoatRouting.cs" />
     <Compile Include="..\..\Net\Messages\ItemDetails.cs" Link="Net\Messages\ItemDetails.cs" />
     <Compile Include="..\..\Net\Messages\DeckChartWire.cs" Link="Net\Messages\DeckChartWire.cs" />
+    <Compile Include="..\..\Sync\Items\DeckChartEditRetry.cs" Link="Sync\Items\DeckChartEditRetry.cs" />
     <Compile Include="..\..\Net\Messages\ChartMessages.cs" Link="Net\Messages\ChartMessages.cs" />
     <Compile Include="..\..\Net\Messages\DirtMessages.cs" Link="Net\Messages\DirtMessages.cs" />
     <Compile Include="..\..\Net\Messages\OrbMessages.cs" Link="Net\Messages\OrbMessages.cs" />

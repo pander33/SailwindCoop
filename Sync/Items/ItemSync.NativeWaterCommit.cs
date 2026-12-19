@@ -33,12 +33,11 @@ namespace SailwindCoop.Sync
             }
 
             var scope = dedicated.NativeWaterScope;
-            if (++_nextRequest == 0) ++_nextRequest;
             uint actor = SessionGateway.LocalNetId(_net);
             var from = pair[source];
             var into = pair[target];
-            var intent = new NativeWaterCommitWire.Intent(scope, actor, _nextRequest, (uint)from.InstanceId,
-                from.PrefabIndex, (uint)into.InstanceId, into.PrefabIndex);
+            var intent = new NativeWaterCommitWire.Intent(scope, actor, dedicated.NextNativeWaterOperation(),
+                (uint)from.InstanceId, from.PrefabIndex, (uint)into.InstanceId, into.PrefabIndex);
             if (intent.Valid) dedicated.SendMarketEnvelope(NativeWaterCommitWire.Pack(intent));
             return true;
         }
@@ -68,21 +67,32 @@ namespace SailwindCoop.Sync
                 out var from, out var into, out var source, out var soup, out var kettle, out var cook))
                 return false; // Bootstrap on scope change receives the server's canonical amounts.
             float water = soup != null ? soup.currentWater : kettle.currentWater;
-            if (source.health == commit.Source.Water && water == commit.Target.Water &&
-                from.Gate.Version >= commit.Source.Revision && into.Gate.Version >= commit.Target.Revision)
-                return true;
-            if (from.Gate.Version > commit.Source.Revision || into.Gate.Version > commit.Target.Revision ||
-                DeckAuthorityHeld(from) || DeckAuthorityHeld(into)) return false;
+            bool targetMatches = water == commit.Target.Water &&
+                (!commit.Heat.HasValue || (cook != null && cook.GetCurrentHeat() == commit.Heat.Value));
+            var sourceProjection = ProjectEndpoint(from.Gate.Version, commit.Source.Revision,
+                source.health == commit.Source.Water, DeckAuthorityHeld(from));
+            var targetProjection = ProjectEndpoint(into.Gate.Version, commit.Target.Revision,
+                targetMatches, DeckAuthorityHeld(into));
+            // Do not partially project a still-unready pair. A verified newer
+            // endpoint, on the other hand, is already resolved: preserve its
+            // water, heat and metadata, and catch up only the lagging side.
+            if (!TryProjectPair(sourceProjection, targetProjection)) return false;
 
-            // Both native scalars are written before any presentation callback.
-            source.health = commit.Source.Water;
-            if (soup != null) soup.currentWater = commit.Target.Water;
-            else kettle.currentWater = commit.Target.Water;
-            if (cook != null && commit.Heat.HasValue) ItemComponents.SetCookHeat(cook, commit.Heat.Value);
-            MarkWaterProjection(from, commit.Source.Revision, p.Actor);
-            MarkWaterProjection(into, commit.Target.Revision, p.Actor);
-            RefreshAtomicWaterContainer(source);
-            RefreshAtomicWaterContainer(into.Item);
+            if (sourceProjection == ReceiptProjection.Apply)
+            {
+                source.health = commit.Source.Water;
+                MarkWaterProjection(from, commit.Source.Revision, p.Actor);
+            }
+            if (targetProjection == ReceiptProjection.Apply)
+            {
+                if (soup != null) soup.currentWater = commit.Target.Water;
+                else kettle.currentWater = commit.Target.Water;
+                if (cook != null && commit.Heat.HasValue) ItemComponents.SetCookHeat(cook, commit.Heat.Value);
+                MarkWaterProjection(into, commit.Target.Revision, p.Actor);
+            }
+            // Write all required native scalars before presentation callbacks.
+            if (sourceProjection == ReceiptProjection.Apply) RefreshAtomicWaterContainer(source);
+            if (targetProjection == ReceiptProjection.Apply) RefreshAtomicWaterContainer(into.Item);
             return true;
         }
 

@@ -81,6 +81,10 @@ internal static partial class Program
             Send(leader, proposed);
             Assert(from.Health == 3f && into.Health == 5f && from.ItemRevision == 2 && into.ItemRevision == 2,
                 "proposal replay cannot repeat the transfer");
+            wire.Sent.Clear();
+            Send(actor, NativeWaterCommitWire.Pack(intent));
+            Assert(!wire.Sent.Any(x => x.Msg is WorldAdminEnvelopeMsg env && NativeWaterCommitWire.TryIntent(env, out _)),
+                "duplicate intent cannot replace the original pair while its acknowledgement is pending");
             var late = new ItemStateMsg { InstanceId = (int)intoId, PrefabIndex = into.PrefabIndex, Sold = true,
                 Revision = 3, Frame = CoordFrame.World, Pos = spot, Rot = Quaternion.identity, Details = new ItemDetails
                 { RecipeKind = 2, Water = 4f, HasCookable = true, CookHeat = .8f } };
@@ -221,6 +225,16 @@ internal static partial class Program
             host.Tick(host.ClockMs + (nominalNoAck ? 37000 : split ? 29000 : 1600));
             Assert(!wire.Sent.Any(x => x.Msg is WorldAdminEnvelopeMsg env && (NativeWaterCommitWire.TryCommit(env, out _) || NativeWaterCommitWire.TryDetached(env, out _))),
                 "exact ack terminates scoped receipt replay");
+            if (!split && !privateBelt && !noRoute && !nominalNoAck)
+            {
+                Send(actor, NativeWaterCommitWire.Pack(intent));
+                Assert(!wire.Sent.Any(x => x.Msg is WorldAdminEnvelopeMsg env && NativeWaterCommitWire.TryIntent(env, out _)),
+                    "the last accepted operation still cannot be repeated after the pair acknowledgement");
+                Send(actor, NativeWaterCommitWire.Pack(new NativeWaterCommitWire.Intent(scope, actor.NetId, operation + 1,
+                    fromId, from.PrefabIndex, intoId, into.PrefabIndex)));
+                Assert(wire.Sent.Any(x => x.Msg is WorldAdminEnvelopeMsg env && NativeWaterCommitWire.TryIntent(env, out var next) &&
+                    next.Operation == operation + 1), "a legitimate next request can use the settled pair");
+            }
             host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
         }
         using var reloaded = new WorldServerHost(world, new CapturingTransport(), cfg);

@@ -678,8 +678,9 @@ namespace SailwindCoop.WorldServer
                         else if (type == MsgType.SpawnObject)
                         {
                             var spReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                            if (!(Protocol.ReadBody(MsgType.SpawnObject, spReader) is SpawnObjectMsg spMsg) ||
-                                !HandleBubbleLeaderSpawnObject(stateBubble, session, spMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                            if (!(Protocol.ReadBody(MsgType.SpawnObject, spReader) is SpawnObjectMsg spMsg)) return;
+                            bool fenced = FenceCaulkStackObservation(session, spMsg);
+                            if (!HandleBubbleLeaderSpawnObject(stateBubble, session, spMsg, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
                             if (spMsg.Kind == (byte)NetObjKind.Item && spMsg.InstanceId > 0 &&
                                 (spMsg.IsSnapshot && spMsg.IsBaselineItem || PublicHandSnapshot.IsSnapshot(spMsg)))
@@ -694,11 +695,11 @@ namespace SailwindCoop.WorldServer
                                 spMsg.Serialize(relayWriter);
                                 payload = new ArraySegment<byte>(relayWriter.Data, 0, relayWriter.Length);
                             }
-                            else if (spMsg.Kind == (byte)NetObjKind.Item && NativeSoupSlice.IsPot(spMsg.PrefabIndex) &&
+                            else if (fenced || spMsg.Kind == (byte)NetObjKind.Item && NativeSoupSlice.IsPot(spMsg.PrefabIndex) &&
                                 Database.Items.TryGetValue((uint)spMsg.InstanceId, out var soup) &&
                                 soup.NativeConsumeRevision != 0 && spMsg.Revision <= soup.NativeConsumeRevision)
                             {
-                                // The validated pose can be relayed but not its post-consumption-stale recipe.
+                                // Relay the validated pose, not the pre-receipt stack or recipe.
                                 var writer = new NetDataWriter(); spMsg.Serialize(writer);
                                 payload = new ArraySegment<byte>(writer.CopyData());
                             }

@@ -57,6 +57,20 @@ namespace SailwindCoop.Net
             { Intent = intent; Source = source; Target = target; Heat = heat; }
         }
 
+        internal enum ReceiptProjection : byte { Wait, Preserve, Apply }
+
+        internal static ReceiptProjection ProjectEndpoint(uint revision, uint afterRevision, bool matches, bool placementPending)
+        {
+            // A newer accepted semantic state must never be rolled back, even
+            // when its water/heat are different from this committed receipt.
+            if (revision > afterRevision || (revision == afterRevision && matches))
+                return ReceiptProjection.Preserve;
+            return placementPending ? ReceiptProjection.Wait : ReceiptProjection.Apply;
+        }
+
+        internal static bool TryProjectPair(ReceiptProjection source, ReceiptProjection target) =>
+            source != ReceiptProjection.Wait && target != ReceiptProjection.Wait;
+
         // For an already validated local entry, the active simulator can
         // witness its own creation through the server-backed Dedicated ledger.
         internal static bool AcceptCanonicalEndpoint(bool peerKnown, bool simulator, bool serverLive, bool serverVerifiedPair = false) =>

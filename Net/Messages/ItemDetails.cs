@@ -47,6 +47,19 @@ namespace SailwindCoop.Net
         internal const int MaxVittlesData = 8192;
         internal byte[] Vittles;
         internal byte OvenDoor;
+        // Shared by native-water fencing and persistence: callers must not
+        // accept a recipe's Water scalar if the rest of that recipe cannot load.
+        internal bool HasFiniteRecipeFields()
+        {
+            if (!Finite(Water)) return false;
+            if (RecipeKind == 1)
+                return Finite(Energy) && Finite(UncookedEnergy) && Finite(SoupSpoiled) &&
+                    Finite(SoupSalted) && Finite(Vitamins) && Finite(Protein);
+            return RecipeKind == 2 && Finite(TeaAmount) && Finite(CookedTeaAmount);
+        }
+
+        private static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
+
         public void Reset()
         {
             HasFood = false; Dried = Smoked = Salted = Spoiled = 0f; InWater = false;

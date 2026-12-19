@@ -14,11 +14,12 @@ namespace SailwindCoop.Sync
 		private sealed class DeckRoute
 		{
 			internal Frame Accepted, Partial;
-			internal bool Requested;
+			internal bool Requested, ForceSnapshot;
 			internal ushort Next;
 			internal readonly List<ChartMark> Rows = new List<ChartMark>();
 			internal readonly Queue<KeyValuePair<ChartAction, ChartMark>> Edits = new Queue<KeyValuePair<ChartAction, ChartMark>>();
-			internal float QueryAt, RetryAt;
+			internal float QueryAt;
+			internal DeckChartEditRetry Retry;
 		}
 		private float _deckWaitNoticeAt;
 		private void DeckWaitNotice() { if (Time.unscaledTime >= _deckWaitNoticeAt) { _deckWaitNoticeAt = Time.unscaledTime + 2f; CoopBehaviour.Notice("Waiting for the server to confirm this public deck chart."); } }
@@ -53,12 +54,26 @@ namespace SailwindCoop.Sync
 			if (now >= st.QueryAt)
 			{
 				var query = (st.Accepted ?? current).Copy(Kind.Query);
+				if (st.ForceSnapshot) { query.Revision = 0; st.ForceSnapshot = false; }
 				query.Marks = Array.Empty<ChartMark>(); query.Chunk = 0; query.Chunks = 1;
 				st.QueryAt = now + (st.Accepted == null ? 1f : 5f); st.Requested = true; Emit(query);
 			}
-			if (st.Accepted == null || st.Edits.Count == 0 || now < st.RetryAt) return;
+			if (st.Accepted == null || st.Edits.Count == 0) return;
+			var retry = st.Retry.Next(now);
+			if (retry == DeckChartEditRetry.Step.Expired)
+			{
+				// Don't let an unconfirmed edit hold all later edits forever.
+				// Ask for canonical state rather than treating timeout as refusal.
+				st.Edits.Dequeue();
+				st.Retry = default;
+				st.ForceSnapshot = true;
+				st.QueryAt = now;
+				CoopBehaviour.Notice("A deck chart edit was not confirmed by the server.");
+				return;
+			}
+			if (retry != DeckChartEditRetry.Step.Send) return;
 			var edit = st.Edits.Peek(); var f = st.Accepted.Copy(current.Leader == SessionGateway.LocalNetId(_net) ? Kind.Propose : Kind.Edit);
-			f.Marks = new[] { edit.Value }; f.Remove = edit.Key == ChartAction.Remove; f.Chunk = 0; f.Chunks = 1; st.RetryAt = now + 1; Emit(f);
+			f.Marks = new[] { edit.Value }; f.Remove = edit.Key == ChartAction.Remove; f.Chunk = 0; f.Chunks = 1; Emit(f);
 		}
 		internal void ReceiveDeckChart(Frame f)
 		{
@@ -85,15 +100,22 @@ namespace SailwindCoop.Sync
 			st.Rows.AddRange(f.Marks);
 			if (++st.Next != f.Chunks) return;
 			var rows = st.Rows.ToArray(); st.Rows.Clear(); st.Partial = null;
-			if (st.Accepted != null && !f.Witness(st.Accepted)) st.Edits.Clear();
-			if (rows.Select(x => x.Id).Distinct().Count() != rows.Length) return;
+			if (!HasUniqueMarkIds(rows)) return;
+			if (st.Accepted != null && !f.Witness(st.Accepted))
+			{
+				st.Edits.Clear();
+				st.Retry = default;
+			}
 			st.Accepted = f.Copy(Kind.State); st.Accepted.Chunk = 0; st.Accepted.Chunks = 1; st.Accepted.Marks = Array.Empty<ChartMark>();
 			doc.Marks.Clear(); foreach (var row in rows) doc.Marks.Add(row.Id, row);
 			if (st.Edits.Count > 0)
 			{
 				var edit = st.Edits.Peek(); bool exists = doc.Marks.TryGetValue(edit.Value.Id, out var committed);
-				if (edit.Key == ChartAction.Remove ? !exists : exists && Same(edit.Value, committed)) st.Edits.Dequeue();
-				st.RetryAt = 0;
+				if (edit.Key == ChartAction.Remove ? !exists : exists && Same(edit.Value, committed))
+				{
+					st.Edits.Dequeue();
+					st.Retry = default;
+				}
 			}
 			Replace(doc, rows);
 			LastAction = "server chart " + doc.Id + " revision=" + f.Revision + " marks=" + rows.Length;

@@ -222,6 +222,33 @@ internal static partial class Program
         });
         Assert(oakum1.Amount == 8f && oakum1.Placement == ItemPlacementKind.WorldShore,
             "a stale stack sample may publish placement but cannot refund the consumed scalar after echo");
+
+        // A normal placement/spawn and periodic settled checkpoint can still carry the simulator's
+        // earlier stack image at this revision because they cross different streams.
+        tx.Sent.Clear();
+        SendModWireMsg(host, leaderSid, new SpawnObjectMsg
+        {
+            Kind = (byte)NetObjKind.Item, InstanceId = (int)oakum1.ItemId, PrefabIndex = oakum1.PrefabIndex, Sold = true,
+            Frame = CoordFrame.Boat, BoatIndex = vessel.BoatIndex, Pos = new Vector3(1f, 0f, 1f),
+            Rot = Quaternion.identity, Amount = 10f, Health = 100f, Tick = 11, Revision = oakum1.ItemRevision,
+        });
+        Assert(oakum1.Amount == 8f && oakum1.Placement == ItemPlacementKind.VesselDeck &&
+            tx.Sent.Any(p => p.SessionId == actorSid && p.Msg is SpawnObjectMsg spawn &&
+                spawn.InstanceId == (int)oakum1.ItemId && spawn.Amount == 8f && spawn.Frame == CoordFrame.Boat),
+            "placement remains usable while both the stored and relayed stack retain the accepted amount");
+        var deckPos = new Vector3(2f, 0f, 1f);
+        SendModWireMsg(host, leaderSid, new BubbleCheckpointMsg
+        {
+            BubbleId = Bubble().BubbleId, BubbleEpoch = Bubble().BubbleEpoch, Tick = 12,
+            SettledItems = new[] { new SettledItemPoseDto
+            {
+                ItemId = oakum1.ItemId, VesselId = vessel.VesselId, LocalPos = deckPos,
+                ItemRevision = oakum1.ItemRevision, Health = 95f, Amount = 10f,
+            }}
+        });
+        Assert(oakum1.Amount == 8f && oakum1.LocalPos.Equals(deckPos) && oakum1.Health == 95f,
+            "a settled checkpoint updates valid pose and unrelated health without undoing an accepted debit");
+
         oakum1.Placement = ItemPlacementKind.PlayerHand;
         oakum1.HolderPlayerId = first.PlayerId;
 

@@ -30,6 +30,22 @@ internal static partial class Program
             Assert(prefix.ReturnType.Name == "Boolean" && Calls(prefix, "PreCaulk"),
                 "both real controls can skip the native debit");
         }
+        var vanillaOakum = Get(native, "ShipItemOakum", "OnAltActivate");
+        var vanillaRetail = Get(native, "ShipItem", "OnAltActivate");
+        Assert(vanillaOakum.Body.Instructions.Any(i => i.OpCode == OpCodes.Call &&
+                i.Operand is MethodReference c && c.DeclaringType.Name == "ShipItem" && c.Name == "OnAltActivate") &&
+            Calls(vanillaRetail, "TryToSellItem"),
+            "the installed game's unsold oakum Alt input enters the same native shop as other items");
+        var oakumAlt = Get(plugin, "BoatDamagePatches", "PreOakumAlt");
+        var hullInput = Get(plugin, "BoatDamagePatches", "PreHullOakum");
+        Assert(At(oakumAlt, "get_IsDedicatedPlaying") >= 0 &&
+            At(oakumAlt, "get_IsDedicatedPlaying") < At(oakumAlt, "CurrentBoatDamage") &&
+            At(oakumAlt, "get_Suppressed") >= 0 && At(oakumAlt, "get_Suppressed") < At(oakumAlt, "PreCaulk") &&
+            oakumAlt.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "sold") &&
+            oakumAlt.Body.Instructions.Any(i => i.Operand is float state && float.IsNaN(state)) &&
+            !Calls(hullInput, "get_IsDedicatedPlaying") &&
+            hullInput.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "sold"),
+            "only actual local Dedicated Alt input can reach the unsold item shop, with no hull delta");
         var guard = Get(plugin, "BoatDamagePatches", "PreCaulk");
         Assert(Calls(guard, "get_IsDedicatedActive") && Calls(guard, "TakeDedicatedCaulkInput") &&
             Calls(Get(plugin, "BoatDamageSync", "TakeDedicatedCaulkInput"), "TryGetCaulkHeldKey") &&
