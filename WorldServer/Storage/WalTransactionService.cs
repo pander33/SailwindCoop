@@ -80,6 +80,7 @@ namespace SailwindCoop.WorldServer
             walTx.RegisterReplayHandler(new HandTransferWal(walTx));
             walTx.RegisterReplayHandler(new NativeConsumptionWal(walTx));
             walTx.RegisterReplayHandler(new NativeWaterWal(walTx));
+            walTx.RegisterReplayHandler(new DeckChartWal(walTx));
             if (economy != null)
                 economy.BindTransactionService(walTx);
             if (modApi != null)

@@ -8,6 +8,7 @@ namespace SailwindCoop.WorldServer
     {
         private readonly Guid _scopedRunId = Guid.NewGuid();
         private readonly bool _requireScopedAuthorityV1;
+        private readonly bool _requireAtomicNativeWater;
 
         internal bool RequiresScopedAuthorityV1 => _requireScopedAuthorityV1;
 

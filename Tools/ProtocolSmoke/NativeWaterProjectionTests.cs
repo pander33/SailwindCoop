@@ -8,6 +8,11 @@ namespace ProtocolSmoke
     {
         internal static void Run(List<string> failures)
         {
+            if (!NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: false, simulator: true, serverLive: true) ||
+                NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: false, simulator: true, serverLive: false) ||
+                NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: false, simulator: false, serverLive: true) ||
+                !NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: true, simulator: false, serverLive: false))
+                failures.Add("Native water endpoint authority does not distinguish confirmed simulator-authored items from unpublished ones.");
             var scope = new NativeWaterProjection.Scope(100, 2, 8, 41);
             var source = new NativeWaterProjection.Endpoint(5, 200, 12, 4f);
             var target = new NativeWaterProjection.Endpoint(6, 201, 60, 9f);

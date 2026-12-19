@@ -14,6 +14,7 @@ internal static partial class Program
         Test("Fresh standalone worlds automatically require native consumption; existing layouts are unchanged", () => TestStandardStandaloneConsumption(tempRoot));
         Test("Native consumption negotiation, exact vanilla recipes and stamped departure", TestNativeConsumptionWire);
         Test("Real loopback: either order of consume and departure preserves one atomic pair", () => TestNativeConsumptionUdp(tempRoot));
+        Test("Native food uses salting from the ordered operation result before consuming", () => TestNativeSaltBeforeEat(tempRoot));
         Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));
         Test("Native consumption WAL recovers both effects, including an uncheckpointed bottle", () => TestNativeConsumptionCrash(tempRoot));
     }
@@ -261,6 +262,57 @@ internal static partial class Program
         host.OnPacketReceived(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, env.Type,
             new ArraySegment<byte>(WriteBare(env)));
 
+    private static void TestNativeSaltBeforeEat(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("native-salted-consume");
+        var identity = IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), tx, cfg);
+        const uint sid = 31, id = 10049, op = 9;
+        var player = host.Database.GetOrCreatePlayer(identity.PlayerId, "Sailor", "");
+        var shore = WorldServerHost.GoldRockHandInCenter;
+        player.SupportPos = shore;
+        uint net = AuthenticateModClient(host, tx, sid, identity, "Sailor", null, out bool rejected,
+            gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!rejected && net != 0, "accepted native world");
+        host.Tick(host.ClockMs + 2000);
+        var source = HeldConsume(id, 31, identity.PlayerId, 1, 3);
+        host.Database.Items[id] = source;
+        var state = new ItemStateMsg
+        {
+            InstanceId = (int)id, PrefabIndex = source.PrefabIndex, Frame = CoordFrame.World, BoatIndex = ushort.MaxValue,
+            Pos = shore, Rot = Quaternion.identity, CargoPort = -1, InventorySlot = -1, HolderNetId = net,
+            Amount = source.Amount, Health = source.Health, Sold = true, Revision = 2,
+            Requester = net, RequestId = op, Details = new ItemDetails { HasFood = true, Salted = 1 }
+        };
+        var salt = new ItemOperationResultMsg { Actor = net, OperationId = op, Changed = new[] { state } };
+        void Send(byte channel = PeerExt.InteractiveChannel) =>
+            host.OnPacketReceived(sid, channel, DeliveryMethod.ReliableOrdered, salt.Type,
+                new ArraySegment<byte>(WriteBare(salt)));
+
+        salt.Status = ItemOperationBody.PartialFault;
+        Send();
+        salt.Status = ItemOperationBody.Applied;
+        state.HolderNetId = 0;
+        Send();
+        state.HolderNetId = net;
+        state.Health = 2;
+        Send();
+        state.Health = 3;
+        Send(PeerExt.MarketChannel);
+        Assert(source.ItemRevision == 1 && source.ExtraValues[2] == 0, "unconfirmed, wrong-lane, or custody-changing operations cannot advance salt");
+        Send();
+        Assert(source.ItemRevision == 2 && source.ExtraValues[2] == 1 && source.HolderPlayerId == identity.PlayerId,
+            "verified salt result advances canonical recipe without a later item stream sample");
+        state.Details.Salted = 0;
+        Send();
+        Assert(source.ExtraValues[2] == 1, "same-revision echo cannot revert the canonical salt amount");
+        ulong epoch = host.Database.WorldEpoch;
+        SendConsumeOnMock(host, sid, NativeConsumptionWire.EncodeSample(ConsumeSample(epoch, sid, 0, 1)));
+        SendConsumeOnMock(host, sid, ConsumeIntent(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 1, source)));
+        Assert(host.Database.Items[id].Placement == ItemPlacementKind.Tombstone && player.Food == 62.5f && player.Water == 20,
+            "Eat after salting uses both verified changes rather than buffering or eating the unsalted recipe");
+    }
     private static void TestFirstCoconutPickup(string tempRoot)
     {
         var cfg = NativeConsumeConfig("native-coconut-first-pickup");

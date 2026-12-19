@@ -6,13 +6,14 @@ namespace SailwindCoop.Runtime
 {
     public sealed partial class DedicatedClientSession
     {
+        internal bool DeckCharts { get; private set; }
         internal bool RequiresAtomicNativeWater { get; private set; }
         private readonly List<NativeWaterCommitWire.Detached> _pendingDetachedWater = new List<NativeWaterCommitWire.Detached>();
         private readonly List<NativeWaterProjection.Commit> _pendingNativeWaterCommits = new List<NativeWaterProjection.Commit>();
 
         private void ResetNativeWater()
         {
-            RequiresAtomicNativeWater = false;
+            DeckCharts = RequiresAtomicNativeWater = false;
             _pendingNativeWaterCommits.Clear();
             _pendingDetachedWater.Clear();
         }

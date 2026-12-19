@@ -5,7 +5,7 @@ using System.Text;
 namespace SailwindCoop.WorldServer
 {
     [Flags]
-    public enum DurableWorldFeatures : byte
+    public enum DurableWorldFeatures : ushort
     {
         None = 0,
         RescueV1 = 1,
@@ -15,6 +15,8 @@ namespace SailwindCoop.WorldServer
         HandTransfersV1 = 16,
         NativeConsumptionV1 = 32,
         NativeWaterV1 = 64,
+        DeckCharts = 128,
+        ScopedAuthorityV1 = 256,
     }
 
     /// <summary>
@@ -48,6 +50,8 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.HandTransfersV1, HandTransfers),
             new FeatureStamp(DurableWorldFeatures.NativeConsumptionV1, NativeConsumption),
             new FeatureStamp(DurableWorldFeatures.NativeWaterV1, "NATIVE-WATER-1\n"),
+            new FeatureStamp(DurableWorldFeatures.DeckCharts, "PUBLIC-DECK-CHARTS-1\n"),
+            new FeatureStamp(DurableWorldFeatures.ScopedAuthorityV1, "SCOPED-AUTHORITY-1\n"),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)

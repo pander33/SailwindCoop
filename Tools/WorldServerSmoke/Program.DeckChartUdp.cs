@@ -1,0 +1,153 @@
+using System;
+using System.IO;
+using System.Linq;
+using LiteNetLib;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+using static SailwindCoop.Net.DeckChartWire;
+
+internal static partial class Program
+{
+    private static void TestDeckChartUdp(string root)
+    {
+        string dir=Path.Combine(root,"deck-chart-udp");
+        var cfg=new ServerConfig {WorldId=Guid.NewGuid().ToString("N"),Port=0,UseRealStarterWorld=false,ShareMods=false};
+        var ia=IdentityCrypto.GenerateIdentity(); var ib=IdentityCrypto.GenerateIdentity();
+        const uint id=8817;
+        void Run(bool restart)
+        {
+            using var transport=new LiteNetLibWorldTransport(10,10000);
+            Assert(transport.Start("127.0.0.1",0,16),"bind");
+            using var host=new WorldServerHost(dir,transport,cfg,prelockedCheckpoints:null,standardStandaloneWorlds:true);
+            Assert((host.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts) != 0 &&
+                host.RequiresScopedAuthorityV1 && !cfg.RequireScopedAuthorityV1,
+                "fresh standalone world requires charts and scoped authority without flags");
+            var features = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+                HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.HandTransfersV1 |
+                HelloExtClientFeatures.ExactMoneyOffers;
+            using var a = new TestUdpClient(ia) { PendingDeckCharts = true, PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
+            using var b = new TestUdpClient(ib) { PendingDeckCharts = true, PendingGameBuild = "1.0.4", PendingCoreFeatures = features };
+            var v = restart ? host.Database.Vessels[host.Database.Items[id].VesselId] :
+                host.Database.AddStarterVessel(101, new Vector3(20, 0, 25000));
+            if(!restart)foreach(var c in new[]{a,b}) {
+                var player=host.Database.GetOrCreatePlayer(c.Identity.PlayerId,"Sailor","");
+                player.HasCompletedInitialSpawn=true;player.SupportKind=SupportAnchorKind.Vessel;player.SupportVesselId=v.VesselId;player.SupportBoatIndex=v.BoatIndex;player.SupportPos=v.RealPos;
+            }
+            void Wait(Func<bool> done,string reason) {
+                try{PumpUntilAll(done,6000,host,a,b);}catch(Exception e){throw new Exception("Chart UDP: "+reason,e);}
+            }
+            BubbleControlEnvelopeMsg[] Events(TestUdpClient client, ScopedAuthorityOp op) =>
+                client.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Where(e => e.SubType == (ushort)op).ToArray();
+            void Join(TestUdpClient client, string name)
+            {
+                client.Connect(transport.BoundPort, cfg.WorldId, name);
+                Wait(() => client.Peer?.ConnectionState == ConnectionState.Connected, name + " connect");
+                client.SendHello(cfg.WorldId, name, host.Checkpoints.TemplateSha256);
+                Wait(() => client.BootstrapEnds == 1 && Events(client, ScopedAuthorityOp.JoinBegin).Length == 1, name + " bootstrap");
+                Assert(client.ReceivedAll.OfType<HelloExtAckMsg>().Any(m => m.Mode == 1 && m.DeckCharts),
+                    "chart support must negotiate on the standard scoped join");
+                Assert(ScopedAuthorityWire.TryKey(Events(client, ScopedAuthorityOp.JoinBegin).Single(), out var key), "scope key");
+                client.Send(new ClientBootstrapReadyMsg { SessionId = key.Session, SceneLoadOk = true, AppliedBaselineTick = key.Tick });
+                Wait(() => client.CatchUpBarriers == 3 && Events(client, ScopedAuthorityOp.JoinFence).Length == 1, name + " join fence");
+                Assert(ScopedAuthorityWire.TryFence(Events(client, ScopedAuthorityOp.JoinFence).Single(), out var fence) &&
+                    key.Equals(fence.Key), "exact signed join key");
+                client.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+                Wait(() => Events(client, ScopedAuthorityOp.LiveGranted).Length != 0, name + " live grant");
+            }
+            ScopedLease Grant(TestUdpClient client, uint after = 0)
+            {
+                bool Match(BubbleControlEnvelopeMsg envelope) => ScopedAuthorityWire.TryLease(envelope, out var l) &&
+                    l.Boat == v.BoatIndex && l.Transfer > after;
+                Wait(() => Events(client, ScopedAuthorityOp.LeasePrepare).Any(Match), "vessel prepare");
+                ScopedAuthorityWire.TryLease(Events(client, ScopedAuthorityOp.LeasePrepare).Last(Match), out var lease);
+                Wait(() => client.ReceivedAll.OfType<VesselHandoverSnapshotMsg>().Any(lease.MatchesSnapshot), "vessel snapshot");
+                client.Send(ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+                Wait(() => Events(client, ScopedAuthorityOp.LeaseGranted).Any(e =>
+                    ScopedAuthorityWire.TryLease(e, out var current) && current.Equals(lease)), "vessel grant");
+                return lease;
+            }
+            var first = restart ? b : a;
+            var second = restart ? a : b;
+            Join(first, "First");
+            var original = Grant(first);
+            Join(second, "Second");
+            Wait(() => host.PlayingCount == 2 && a.LeaderNetId != 0 && a.LeaderNetId == b.LeaderNetId, "shared bubble");
+            VesselHandoverFreezeMsg[] Freezes() => first.ReceivedAll.OfType<VesselHandoverFreezeMsg>()
+                .Where(f => f.HandoverId > original.Transfer && f.BoatIndices.Contains(v.BoatIndex)).ToArray();
+            Wait(() => Freezes().Length != 0, "source freeze after roster change");
+            var freeze = Freezes().Last();
+            var target = freeze.NewLeaderNetId == a.AssignedNetId ? a : b;
+            first.Send(new VesselHandoverSnapshotMsg
+            {
+                HandoverId = freeze.HandoverId, NewEpoch = freeze.NewEpoch, Generation = v.Generation,
+                BoatIndex = v.BoatIndex, Tick = 20000, RealPos = v.RealPos, Rot = v.Rot
+            });
+            var currentLease = Grant(target, original.Transfer);
+            var bubble=host.Clusterer.CurrentBubbles.Values.Single(x=>x.SimulatedBoatIndices.Contains(v.BoatIndex));
+            var leader=bubble.LeaderNetId==a.AssignedNetId?a:b;var peer=leader==a?b:a;
+            var query=new Frame {Op=Kind.Query,World=host.Database.WorldEpoch,Bubble=bubble.BubbleId,Epoch=bubble.BubbleEpoch,Leader=bubble.LeaderNetId,Item=id,Prefab=116};
+            void Send(TestUdpClient c,Frame f) => c.Peer.Send(Protocol.WriteShared(f.Pack()),PeerExt.MarketChannel,DeliveryMethod.ReliableOrdered);
+            Frame Received(TestUdpClient c,Kind k,ulong rev=0) => c.ReceivedAll.OfType<WorldAdminEnvelopeMsg>()
+                .Select(x=>DeckChartWire.Read(x,out var f)?f:null).LastOrDefault(f=>f!=null && f.Op==k && f.Revision==rev);
+            if(restart) {
+                Send(leader,query);Send(peer,query);
+                Wait(()=>Received(leader,Kind.State,3)!=null && Received(peer,Kind.State,3)!=null,"recover canonical empty on new UDP sessions from checkpoint+WAL");
+                Assert(Received(peer,Kind.State,3).Marks.Length==0,"empty is committed, not absent");
+                return;
+            }
+            host.Database.Items[id]=new ItemRecord {ItemId=id,PrefabIndex=116,Placement=ItemPlacementKind.VesselDeck,VesselId=v.VesselId};
+            Send(peer,query);Wait(()=>Received(peer,Kind.Denied)!=null,"no guest authoring from absence");
+            Send(leader,query);Wait(()=>Received(leader,Kind.New)!=null,"exact fresh grant");
+            var seed=Received(leader,Kind.New).Copy(Kind.Seed);Send(leader,seed);
+            Wait(()=>Received(peer,Kind.State,1)!=null,"committed empty initialization");
+            var edit=Received(peer,Kind.State,1).Copy(Kind.Edit);
+            edit.Marks=new[]{new ChartMark{Id=91,Point=true,X=1.5f,Y=-2.6f}};Send(peer,edit);
+            Wait(()=>Received(leader,Kind.Edit,1)!=null,"member intent forwarded to current leader");
+            var proposal=Received(leader,Kind.Edit,1).Copy(Kind.Propose);
+            Send(peer,proposal);
+            var stale=proposal.Copy(Kind.Propose);stale.Generation++;Send(leader,stale);
+            PumpAllClients(host,new[]{a,b},5);
+            Assert(Received(peer,Kind.State,2)==null,"nonleader and stale vessel proposals refused");
+            Send(leader,proposal);
+            Wait(()=>Received(peer,Kind.State,2)!=null && Received(leader,Kind.State,2)!=null,"edit durably echoed to both");
+            Assert(Received(peer,Kind.State,2).Marks.Single().Y==-2.6f,"mark survived network");
+            var item=host.Database.Items[id];item.HolderPlayerId=peer.Identity.PlayerId;item.Placement=ItemPlacementKind.PlayerHand;
+            peer.ReceivedAll.Clear();Send(peer,query);Wait(()=>Received(peer,Kind.Denied)!=null,"held not readable");
+            Assert(!peer.ReceivedAll.OfType<WorldAdminEnvelopeMsg>().Any(x=>DeckChartWire.Read(x,out var f) && f.Marks.Length!=0),"no held marks");
+            item.HolderPlayerId=Guid.Empty;item.Placement=ItemPlacementKind.VesselDeck;item.ParentItemId=78;
+            peer.ReceivedAll.Clear();Send(peer,query);Wait(()=>Received(peer,Kind.Denied)!=null,"nested not readable");
+            item.ParentItemId=0;item.AccessMode=ItemAccessMode.Personal;
+            peer.ReceivedAll.Clear();Send(peer,query);Wait(()=>Received(peer,Kind.Denied)!=null,"private not readable");
+            item.AccessMode=ItemAccessMode.Public;
+            var cur = new ChartCursorMsg { DeckScope=Received(leader,Kind.State,2),InstanceId=(int)id,PrefabIndex=116,Flags=ChartCursorMsg.Active|ChartCursorMsg.OnPaper,X=.25f,Y=.5f };
+            leader.Send(cur); Wait(()=>peer.ReceivedAll.OfType<ChartCursorMsg>().Any(m=>m.ActorNetId==leader.AssignedNetId && m.Y==.5f),"scoped transient cursor");
+            peer.ReceivedAll.Clear(); item.AccessMode=ItemAccessMode.Personal;leader.Send(cur);PumpAllClients(host,new[]{a,b},5);
+            Assert(!peer.ReceivedAll.OfType<ChartCursorMsg>().Any(),"private cursor refused");item.AccessMode=ItemAccessMode.Public;
+            leader.Peer.Disconnect();
+            Wait(()=>host.PlayingCount==1 && peer.LeaderNetId==peer.AssignedNetId,"leader handover");
+            Grant(peer, currentLease.Transfer);
+            peer.ReceivedAll.Clear();query.Bubble=peer.BubbleId;query.Epoch=peer.BubbleEpoch;query.Leader=peer.AssignedNetId;Send(peer,query);
+            Wait(()=>Received(peer,Kind.State,2)!=null,"replacement leader receives committed mark before writing");
+            var clear=Received(peer,Kind.State,2).Copy(Kind.Propose);clear.Remove=true;Send(peer,clear);
+            Wait(()=>Received(peer,Kind.State,3)!=null,"last mark removed");
+            Assert(Received(peer,Kind.State,3).Marks.Length==0,"complete empty commit");
+            host.SimulateCrashDispose();
+        }
+        Run(false);Run(true);
+        foreach (bool wst8 in new[]{false,true}) {
+            var existing=new ServerConfig {WorldId=Guid.NewGuid().ToString("N"),Port=0,DurableCommandWorld=wst8,DurableNativeConsumptionV1=wst8};
+            var oldDir=Path.Combine(root,"existing-chart-layout-"+wst8);
+            using(var old=new WorldServerHost(oldDir,new NullTransport(),existing)) {
+                Assert((old.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)==0,"embedded / earlier world is unchanged");
+            }
+            using(var reopened=new WorldServerHost(oldDir,new NullTransport(),existing,null,standardStandaloneWorlds:true)) {
+                Assert((reopened.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)==0,"opening prior WST7 or WST8 does not migrate charts");
+            }
+        }
+        var named=new ServerConfig {WorldId="not-a-chart-uuid",Port=0};
+        using(var unsupported=new WorldServerHost(Path.Combine(root,"chart-named"),new NullTransport(),named,null,standardStandaloneWorlds:true)) {
+            Assert((unsupported.Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)==0,"do not promise a witness for an arbitrary non-UUID name");
+        }
+    }
+}

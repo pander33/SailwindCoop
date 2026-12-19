@@ -52,7 +52,7 @@ namespace SailwindCoop.WorldServer
             m.WorldId = SimpleJson.GetString(map, "WorldId", "");
             m.SchemaVersion = SimpleJson.GetInt(map, "SchemaVersion", WorldDatabase.CurrentSchemaVersion);
             int requiredFeatures = SimpleJson.GetInt(map, "RequiredDurableFeatures", 0);
-            if (requiredFeatures < 0 || requiredFeatures > byte.MaxValue) throw new InvalidDataException("Invalid checkpoint feature mask.");
+            if (requiredFeatures < 0 || requiredFeatures > ushort.MaxValue) throw new InvalidDataException("Invalid checkpoint feature mask.");
             m.RequiredDurableFeatures = (DurableWorldFeatures)requiredFeatures;
             m.Generation = SimpleJson.GetLong(map, "Generation", 0L);
             m.ServerTick = SimpleJson.GetLong(map, "ServerTick", 0L);

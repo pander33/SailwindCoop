@@ -28,6 +28,20 @@ namespace SailwindCoop.Sync
                     (actor == 0 || entry.HolderNetId == actor)) ||
                  (actor == 0 && SessionGateway.IsDedicatedActive && entry.InventorySlot >= 0 && !InPersonalInventory(item)));
 
+        internal bool IsPotentialDeckChart(ShipItem item) => item!=null && item.held==null && item.GetCurrentInventorySlot()<0 && item.currentActualBoat!=null;
+
+        internal bool TryPublicDeckChart(ShipItem item,int id,out ushort boat)
+        {
+            boat=0;
+            if (item==null || !item.sold || item.held!=null || item.GetCurrentInventorySlot()>=0 ||
+                !_byItem.TryGetValue(item,out var e) || e.InstanceId!=id || e.HolderNetId!=0 || e.InventorySlot>=0 ||
+                e.NativeContainerReplica || e.PendingDrop || CrateIdOf(e)!=0) return false;
+            var ledger=SailwindCoop.Runtime.CoopBehaviour.Instance?.Dedicated?.ItemLedger;
+            if(ledger==null || !ledger.TryGet((uint)id,out var row) || row.IsTombstone || row.ParentItemId!=0)return false;
+            boat=item.currentActualBoat!=null ? BoatLocator.IndexOf(item.currentActualBoat) : row.BoatIndex;
+            return boat!=0 && boat!=ushort.MaxValue;
+        }
+
         internal bool HookEndpointReady(ShipItem item) =>
             item != null && item.gameObject.activeInHierarchy && item.held == null &&
             _byItem.TryGetValue(item, out var entry) && entry.HolderNetId == 0 && entry.InventorySlot < 0 &&

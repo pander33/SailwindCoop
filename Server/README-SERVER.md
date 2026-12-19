@@ -30,6 +30,12 @@ Set `ItemOwnershipPolicy` in `server.config.json` before startup.
 
 Normal item interactions require the item to be available, not in somebody else's hand or belt. Putting a tracked item into a free slot of your belt does not change its market owner. The delivery contract and reward-recipient rules for mission goods are unchanged. Existing goods without ownership metadata load as public. New purchases follow the paying wallet.
 
+### Shared chart marks
+
+New standalone Dedicated worlds with the normal generated world ID save shared paper-chart marks automatically. There is no chart setting to enable. All players need Sailwind 1.0.4 and a Co-op build that supports this feature. Existing worlds keep their saved layout. A custom non-UUID world ID cannot identify a durable chart and keeps legacy behavior.
+
+Hold a native chart, choose **Make held item public** in Teams, and place it directly on your boat's deck. Once the crew can see the chart, draw or erase as usual. The server confirms edits before sharing them; reconnecting or replacing the current simulator restores the confirmed marks. Removing the last mark saves an empty chart. A private, held, nested, shore or modded chart is **not** shared by this feature; its local marks aren't the server's copy. Restoring marks is tied to the same chart and boat, not a transfer between boats. Cursor previews on eligible charts are transient and aren't saved.
+
 ## Quick Start
 
 ### Windows
@@ -122,7 +128,7 @@ Because `Server/Dockerfile` sets `CMD ["--world", "/world"]` without `--config`,
 
 On the first writable open of an older world, the server verifies and publishes a rollback copy of the manifests (including their fallback copies), template, checkpoints and operation journal in `<world>.before-v7-<id>`. Ensure the parent directory of the world is writable (for Docker or restricted systemd units, mount or allow writes to that parent during migration). Reserve space for the rollback copy and new checkpoints. If verification fails or the backup cannot be created, fix the listed error first. A directory ending in `.partial` is not a verified rollback copy.
 
-A new world created by the standalone server uses WST8 automatically. Existing worlds keep their saved layout and are not migrated to enable durable consumption. Do not mix files from different layouts. Automatic checkpoint ZIPs for WST8 include the required layout marker; restore the entire ZIP into a new directory. Older server builds cannot open these worlds.
+New standalone worlds use WST8 automatically and record vessel authority handovers, native water refills, hand-to-hand payments, and ordinary food and drink as required world features. Public deck charts are included in standard worlds with a UUID. No feature flags are needed. Existing worlds and imports keep their saved layout; enabling these defaults does not migrate them. Do not mix files from different layouts. Automatic checkpoint ZIPs for WST8 include the required layout marker; restore the entire ZIP into a new directory. Older server builds cannot open these worlds.
 
 **Eating and drinking are saved together with character needs in new standalone worlds.** No configuration flags are required. Every client must use a supported Sailwind 1.0.4 build and the matching co-op client. This covers ordinary vanilla food and drinks from bottles, mugs, barrels, and buckets. A lost client reply does not eat or drink twice; rejoin to see the last confirmed state. Soup, elixirs, strange mushrooms, and modded effects are not covered. The standalone server uses the saved world layout, not the old experimental configuration keys. Existing worlds, worlds imported from a World Pack, and Classic LAN / Steam are unchanged. Staged native rescue remains unavailable in production.
 
@@ -470,17 +476,14 @@ The initial adoption image is preserved rather than copied again at every PRO5 r
 
 The server log names the rollback folder. `COMPLETE.txt` records the snapshot UTC time, checkpoint and replay watermarks, and inventory checksum. It is not necessarily from the moment you first accepted a mission. A `.partial` or `.partial-*` directory is not a recovery image. On Linux the new copies preserve and verify ordinary permission bits, not ownership, ACLs or privileged execution bits. Before restoring an earlier byte-only image, check its permissions, especially on server configuration files. To roll back, **stop all hosts**, keep the current world separately, restore the complete `world/` into a clean directory, restore the matching external configuration with restrictive permissions, and use the matching binary and plugins. Progress after that backup is not included. An image taken from a world that already used PRO6 is not a PRO5 downgrade. Never mix a previous manifest, template or WAL from different images.
 
-### Experimental authoritative water refills
+### Authoritative water refills
 
-Set both `AtomicNativeWater: true` and `RequireScopedAuthorityV1: true` to opt a Dedicated world into
-the scoped refill adapter. Disabled by default and not active in Classic or single player.
-A new standalone WST8 world created with this option records each pair in one required WAL
-operation before notifying clients. Existing worlds are not migrated: if the saved layout
-does not require native water, the adapter still saves both quantities together at a checkpoint
-but an abrupt shutdown can discard an uncheckpointed refill. Opted-in worlds require updated Sailwind 1.0.4 clients and a
-successful capture-hook handshake. The three stock kettles and two stock soup pots use the
-verified Steam 27491577 prefab capacities; unknown or modified capacities are refused. The
-server commits both quantities before echoing the pair, followed by a strict scalar revision
-fence. The native kettle cooling calculation accompanies the live echo; heat is not a new
-persistent field. Keep the mode disabled in production until two-client in-game acceptance has
-covered disconnect and authority transfer during a refill.
+New standalone WST8 worlds require atomic native refills and scoped vessel authority.
+A refill saves both quantities in one journal operation before confirmation. The
+adapter covers the three vanilla kettles and two vanilla soup pots verified for
+Sailwind 1.0.4. Kettle heat is transient; it is not part of the stored water volume.
+
+For an existing world that previously opted in, retain its existing
+`AtomicNativeWater` and `RequireScopedAuthorityV1` settings. A legacy layout without
+the native-water feature may lose a whole uncheckpointed refill on abrupt shutdown;
+it does not adopt the new layout by editing a config or starting a newer binary.

@@ -83,8 +83,7 @@ namespace SailwindCoop.WorldServer
             if (!WorldServerHost.IsFiniteInternal(chartCursor.X) || !WorldServerHost.IsFiniteInternal(chartCursor.Y) ||
                 !WorldServerHost.IsFiniteInternal(chartCursor.StartX) || !WorldServerHost.IsFiniteInternal(chartCursor.StartY))
                 return;
-            chartCursor.ActorNetId = session.NetId;
-            _host.BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, method, chartCursor);
+            _host.RelayChartCursor(session,chartCursor,method);
         }
 
         private void HandleCrewNote(WorldClientSession session, CrewNoteMsg crewNote, DeliveryMethod method)

@@ -172,6 +172,7 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if (message.SubType == DeckChartWire.Subtype) { if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel) _host.HandleDeckChart(ctx.Session, message); return; }
                 if (message.SubType >= NativeWaterCommitWire.IntentSubtype && message.SubType <= NativeWaterCommitWire.DetachedSubtype)
                 {
                     if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel)

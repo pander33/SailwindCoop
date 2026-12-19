@@ -12,7 +12,7 @@ internal static partial class Program
 {
     private static void TestPortableAttachmentTransfer(string root)
     {
-        const DurableWorldFeatures features = DurableWorldFeatures.NativeWallsV1 | DurableWorldFeatures.NativeLampSocketsV1;
+        const DurableWorldFeatures features = DurableWorldFeatures.NativeWallsV1 | DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.ScopedAuthorityV1;
         string world = Path.Combine(root, "wall-transfer");
         var db = WorldDatabase.CreateDefault("wall-transfer");
         db.InitializeDurableCommandWorld(features);
@@ -188,7 +188,8 @@ internal static partial class Program
         Reject("\"PrefabIndex\":370", "\"PrefabIndex\":169");
         Reject("\"PrefabIndex\":370", "\"PrefabIndex\":800");
         Reject("\"GoodPrefabIndex\":10", "\"GoodPrefabIndex\":370");
-        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":128");
+        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":512"); // First unassigned feature bit.
+        Reject("\"requiredFeatures\":3", "\"requiredFeatures\":65536"); // Must not wrap the mask.
         Reject("\"sourceSchema\":8", "\"sourceSchema\":7");
         Reject("\"DeliveredGoods\":1", "\"DeliveredGoods\":0");
         Reject("\"ExtraValues\":[4,3,2,1,0]", "\"ExtraValues\":[4,3,2,1]");

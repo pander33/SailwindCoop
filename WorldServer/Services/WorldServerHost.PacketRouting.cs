@@ -42,6 +42,7 @@ namespace SailwindCoop.WorldServer
             else if (session.Routing.SupportsScopedItemStreams && ScopedItemStreams.IsStream(type))
                 return; // Do not fall back to unstamped traffic after negotiation.
 
+            if (DeckChartsEnabled && (type == MsgType.ChartRequest || type == MsgType.ChartState)) return;
             if (type == MsgType.Hello)
             {
                 RejectedByDirectionGateCount++;
@@ -670,6 +671,8 @@ namespace SailwindCoop.WorldServer
                                          (Database.Items.TryGetValue((uint)changed.InstanceId, out var collateral) &&
                                           changed.Amount < collateral.Amount))) return;
                             }
+                            if (channel == PeerExt.InteractiveChannel && method == DeliveryMethod.ReliableOrdered)
+                                ObserveNativeFoodOperation(stateBubble, session, result);
                             payload = PrepareItemOperationRelay(stateBubble, session, result, payload);
                         }
                         else if (type == MsgType.SpawnObject)

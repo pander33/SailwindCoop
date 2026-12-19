@@ -60,6 +60,7 @@ namespace SailwindCoop.Net
         public const byte ToolQuill = 8;
         public const byte ToolProtractor = 16;
 
+        internal DeckChartWire.Frame DeckScope;
         public uint ActorNetId;
         public int InstanceId;
         public int PrefabIndex;
@@ -87,6 +88,7 @@ namespace SailwindCoop.Net
                 w.Put(StartX);
                 w.Put(StartY);
             }
+            if(DeckScope!=null) { w.Put(0x31434344u); w.Put(DeckScope.World); w.Put(DeckScope.Bubble); w.Put(DeckScope.Epoch); w.Put(DeckScope.Leader); BubbleWire.PutGuid(w,DeckScope.Vessel); w.Put(DeckScope.Generation); w.Put(DeckScope.Life); }
         }
 
         public void Deserialize(NetDataReader r)
@@ -114,6 +116,11 @@ namespace SailwindCoop.Net
             {
                 StartX = 0f;
                 StartY = 0f;
+            }
+            DeckScope=null;
+            if(r.AvailableBytes!=0) {
+                if(r.AvailableBytes!=48 || r.GetUInt()!=0x31434344u || !DeckChartWire.Native(PrefabIndex)) throw new InvalidDataException("Invalid deck cursor scope.");
+                DeckScope=new DeckChartWire.Frame {Item=(uint)InstanceId,Prefab=PrefabIndex,World=r.GetULong(),Bubble=r.GetUInt(),Epoch=r.GetUInt(),Leader=r.GetUInt(),Vessel=BubbleWire.ReadGuid(r),Generation=r.GetUInt(),Life=r.GetUInt()};
             }
         }
 

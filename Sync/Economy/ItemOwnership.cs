@@ -260,6 +260,7 @@ namespace SailwindCoop.Sync
         internal static bool HasMissionAttribution(int id) =>
             id > 0 && (Records.ContainsKey((uint)id) || PublicOrdinary.Contains((uint)id));
 
+        internal static bool IsPublicOrdinary(int id) => id>0 && PublicOrdinary.Contains((uint)id);
         internal static bool HasRecord(int id) => id > 0 && Records.ContainsKey((uint)id);
 
 

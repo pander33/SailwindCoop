@@ -37,7 +37,7 @@ namespace SailwindCoop.WorldServer
 
         private void ReadV2()
         {
-            First("requiredFeatures"); RequiredFeatures = (DurableWorldFeatures)Int(0, 255);
+            First("requiredFeatures"); RequiredFeatures = (DurableWorldFeatures)Int(0, ushort.MaxValue);
             // Reject unknown capabilities and incomplete prerequisite masks before
             // accepting the projection. No durable world is created from this JSON.
             Require(DurableWorldLayout.Decode(DurableWorldLayout.Encode(RequiredFeatures)) == RequiredFeatures,

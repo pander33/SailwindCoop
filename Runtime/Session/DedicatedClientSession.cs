@@ -994,6 +994,7 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                if (msg is WorldAdminEnvelopeMsg chartMsg && chartMsg.SubType == DeckChartWire.Subtype) { if (DeckCharts && State == DedicatedClientState.Playing && _joinCommitted && channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered && DeckChartWire.Read(chartMsg,out var chart)) ChartSync.Instance?.ReceiveDeckChart(chart); return; }
                 if (msg is WorldAdminEnvelopeMsg yard && yard.SubType == ShipyardOrderWire.ReplySubtype)
                 {
                     if (SupportsAtomicNativeShipyard && channelNumber == PeerExt.MarketChannel &&

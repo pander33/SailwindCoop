@@ -24,7 +24,8 @@ namespace SailwindCoop.Sync
                 (target.GetType() != typeof(ShipItemKettle) && target.GetType() != typeof(ShipItemSoup)))
                 return false;
             var pair = CaptureOperationParticipants(source, target);
-            if (pair.Count == 0) return false;
+            // Once this scoped vanilla refill is identified, never run it
+            // locally while either endpoint still lacks a synchronized identity.
             if (pair.Count != 2 || DeckAuthorityHeld(source) || DeckAuthorityHeld(target))
             {
                 NotificationUi.instance?.ShowNotification("Both containers must sync before pouring.");
@@ -89,8 +90,7 @@ namespace SailwindCoop.Sync
         {
             var after = receipt.After;
             if (!_byInstanceId.TryGetValue(unchecked((int)after.Instance), out var entry) ||
-                !_hostIds.Contains(unchecked((int)after.Instance)) || entry?.Item == null ||
-                entry.PrefabIndex != after.Prefab || DeckAuthorityHeld(entry)) return false;
+                !IsTrackedNativeWaterEndpoint(entry, after.Prefab) || DeckAuthorityHeld(entry)) return false;
             if (entry.Gate.Version > after.Revision) return true;
             if (!receipt.Target && entry.Item is ShipItemBottle bottle) bottle.health = after.Water;
             else if (receipt.Target && entry.Item is ShipItemSoup soup) soup.currentWater = after.Water;
@@ -128,8 +128,19 @@ namespace SailwindCoop.Sync
             kettle = into?.Item as ShipItemKettle;
             cook = kettle != null ? kettle.GetComponent<CookableFood>() : null;
             return bottle != null && into?.Item != null && (soup != null || cook != null) &&
-                from.PrefabIndex == sourcePrefab && into.PrefabIndex == targetPrefab &&
-                _hostIds.Contains((int)source) && _hostIds.Contains((int)target);
+                IsTrackedNativeWaterEndpoint(from, sourcePrefab) && IsTrackedNativeWaterEndpoint(into, targetPrefab);
+        }
+
+        private bool IsTrackedNativeWaterEndpoint(ItemEntry entry, int prefab)
+        {
+            if (entry == null || entry.PrefabIndex != prefab || !IsCurrentItemEntry(entry) ||
+                _tombstones.Contains(entry.InstanceId)) return false;
+            bool peerKnown = _hostIds.Contains(entry.InstanceId);
+            // A simulator authors native purchases itself. Its server-confirmed
+            // item can be live in the Dedicated ledger without a replicated
+            // SpawnObject having populated the guest-oriented host-id set.
+            return AcceptCanonicalEndpoint(peerKnown, IsHostSession,
+                !peerKnown && ItemDedicatedBridge.IsAuthoritativeLiveItem(entry.InstanceId));
         }
 
         private static void RefreshAtomicWaterContainer(ShipItem item)

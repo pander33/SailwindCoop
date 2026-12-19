@@ -285,7 +285,8 @@ namespace SailwindCoop.WorldServer
                     AtomicStarterSetV1 = true,
                     DedicatedCaulkV1 = true,
                     NativeConsumptionV1 = Database.RequiresNativeConsumption,
-                    AtomicNativeWaterV1 = Config.AtomicNativeWater,
+                    DeckCharts = DeckChartsEnabled,
+                    AtomicNativeWaterV1 = _requireAtomicNativeWater,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -309,7 +310,13 @@ namespace SailwindCoop.WorldServer
             }
             session.ChallengeIssued = false;
 
-            if (Config.AtomicNativeWater &&
+            if (DeckChartsEnabled && (!hello.DeckCharts || !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild,SailwindBuildCapability.DeckCharts)))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch, "This world requires Sailwind 1.0.4 public deck chart support.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            if (_requireAtomicNativeWater &&
                 (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
@@ -1006,7 +1013,8 @@ namespace SailwindCoop.WorldServer
                 DedicatedCaulkV1 = session.SupportsDedicatedCaulk,
                 PreparedMissionHistory = session.SupportsPreparedMissionHistory,
                 NativeOnsenPurchaseV1 = session.SupportsNativeOnsenPurchase,
-                AtomicNativeWaterV1 = Config.AtomicNativeWater,
+                DeckCharts = DeckChartsEnabled,
+                AtomicNativeWaterV1 = _requireAtomicNativeWater,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

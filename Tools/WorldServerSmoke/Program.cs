@@ -80,6 +80,9 @@ internal static partial class Program
 
     private static void RunDedicatedParityTests(string tempRoot)
     {
+        Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
+        Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
+        Test("Two UDP sailors edit and recover the authoritative public deck chart", () => TestDeckChartUdp(tempRoot));
         RunScopedAuthorityTests(tempRoot);
         RunDedicatedCaulkSmoke(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
@@ -297,7 +300,7 @@ internal static partial class Program
         if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--crew-backup-only") &&
             !args.Contains("--mod-bonds-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
-            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !args.Contains("--chart-snapshot-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
@@ -308,6 +311,13 @@ internal static partial class Program
                 Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
                 Test("Verified crew backup restores players, treasury, cargo and mission state to a fresh directory", () => TestCrewBackupRestore(tempRoot));
                 Test("Pinned catalogs and offline hands survive standalone hot backup", () => TestPinnedBackupRecovery(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--chart-snapshot-only"))
+            {
+                Test("Durable public deck chart snapshot boundary", TestDurableChartSnapshot);
+                Test("Durable public deck chart actual checkpoint restart", () => TestDurableChartCheckpoint(tempRoot));
+                Test("Two UDP sailors edit and recover the authoritative public deck chart", () => TestDeckChartUdp(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--native-water-only"))
@@ -1674,6 +1684,7 @@ internal static partial class Program
         public bool AutoCompleteChallenge = true;
         public byte AuthRequestedMode = 1;
         public HelloExtClientFeatures PendingCoreFeatures;
+        public bool PendingDeckCharts;
         public string PendingGameBuild = "1.0-beta";
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
@@ -1790,6 +1801,7 @@ internal static partial class Program
                             ProtocolVersion = Protocol.Version,
                             RequestedMode = AuthRequestedMode,
                             CoreFeatures = PendingCoreFeatures,
+                            DeckCharts = ack.DeckCharts && PendingDeckCharts,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,

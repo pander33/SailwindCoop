@@ -360,9 +360,10 @@ internal static partial class Program
         string world = Path.Combine(tempRoot, cfg.WorldId);
         using var tx = new LiteNetLibWorldTransport(10, 10000);
         Assert(tx.Start("127.0.0.1", 0, 4), "bind isolated hand transfer UDP transport");
-        using var host = new WorldServerHost(world, tx, cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        cfg.DurableNativeConsumptionV1 = true;
+        using var host = new WorldServerHost(world, tx, cfg);
         Assert(host.Database.RequiresNativeConsumption && host.Database.RequiresHandTransfers && !host.RequiresScopedAuthorityV1,
-            "fresh standalone persists both enabled features without requiring scoped authority");
+            "explicit legacy WST8 persists both enabled features without requiring scoped authority");
         using var giver = new TestUdpClient { PendingCoreFeatures = HandFeatures | HelloExtClientFeatures.NativeConsumptionV1, PendingGameBuild = "1.0.4" };
         using var taker = new TestUdpClient { PendingCoreFeatures = HandFeatures | HelloExtClientFeatures.NativeConsumptionV1, PendingGameBuild = "1.0.4" };
         SpawnSelectMsg Pick(SpawnOptionsMsg _) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };

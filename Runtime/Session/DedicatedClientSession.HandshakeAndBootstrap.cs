@@ -525,6 +525,8 @@ namespace SailwindCoop.Runtime
                 }
                 if (_offeredNativeRescue) coreFeatures |= HelloExtClientFeatures.NativeRescueV2;
                 RequiresNativeOnsen = ack.NativeOnsenPurchaseV1;
+                DeckCharts = ack.DeckCharts && ChartPatches.DeckEditReady && NativeSailwindBuild.Supports(SailwindBuildCapability.DeckCharts);
+                if (ack.DeckCharts && !DeckCharts) { EndLink("chart-build-mismatch", "This world requires the verified Sailwind 1.0.4 chart adapter."); return; }
                 RequiresAtomicNativeWater = ack.AtomicNativeWaterV1;
                 if (RequiresAtomicNativeWater && !ItemOperationPatches.NativeWaterInterceptionReady)
                 {
@@ -604,6 +606,7 @@ namespace SailwindCoop.Runtime
                     ProtocolVersion = Protocol.Version,
                     RequestedMode = requestedMode,
                     CoreFeatures = coreFeatures,
+                    DeckCharts = DeckCharts,
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
@@ -631,6 +634,7 @@ namespace SailwindCoop.Runtime
                 EndLink("invalid-world-epoch", LastError);
                 return;
             }
+            if (ack.DeckCharts != DeckCharts) { EndLink("chart-grant-mismatch", "Chart support changed during join."); return; }
             if (ack.AtomicNativeWaterV1 != RequiresAtomicNativeWater)
             {
                 EndLink("native-water-grant-mismatch", "The server changed its native water requirements during join.");

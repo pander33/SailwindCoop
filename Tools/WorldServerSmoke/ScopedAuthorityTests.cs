@@ -640,17 +640,29 @@ internal static partial class Program
         // server logic deadlines; there is no wall-clock sleep for lease expiry.
         RunScopedUdpRecovery(root, loseFinal: true);
         RunScopedUdpRecovery(root, loseFinal: false);
+        RunScopedUdpRecovery(root, loseFinal: false, standardDefaults: true);
     }
 
-    private static void RunScopedUdpRecovery(string root, bool loseFinal)
+    private static void RunScopedUdpRecovery(string root, bool loseFinal, bool standardDefaults = false)
     {
-        var cfg = new ServerConfig { WorldId = loseFinal ? "udp-scoped-final" : "udp-scoped-ready",
-            Port = 0, RequireScopedAuthorityV1 = true, CrewMode = ServerConfig.CrewModeSingleCrew };
+        var cfg = new ServerConfig { WorldId = standardDefaults ? "udp-scoped-standard" : loseFinal ? "udp-scoped-final" : "udp-scoped-ready",
+            Port = 0, RequireScopedAuthorityV1 = !standardDefaults, CrewMode = ServerConfig.CrewModeSingleCrew };
         using var udp = new LiteNetLibWorldTransport(10, 10000);
         Assert(udp.Start("127.0.0.1", 0, 4), "scoped loopback server must bind an ephemeral port");
-        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), udp, cfg);
-        using var a = new TestUdpClient { PendingCoreFeatures = ScopedTestFeatures };
-        using var b = new TestUdpClient { PendingCoreFeatures = ScopedTestFeatures };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), udp, cfg,
+            prelockedCheckpoints: null, standardStandaloneWorlds: standardDefaults);
+        var features = ScopedTestFeatures;
+        string gameBuild = "";
+        if (standardDefaults)
+        {
+            features |= HelloExtClientFeatures.NativeConsumptionV1 | HelloExtClientFeatures.AtomicNativeWaterV1 |
+                HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.HandTransfersV1;
+            gameBuild = "1.0.4";
+            Assert(!cfg.RequireScopedAuthorityV1 && !cfg.AtomicNativeWater && cfg.DurableHandTransfersV1 == null,
+                "standard UDP fixture negotiates with no feature flags in config");
+        }
+        using var a = new TestUdpClient { PendingCoreFeatures = features, PendingGameBuild = gameBuild };
+        using var b = new TestUdpClient { PendingCoreFeatures = features, PendingGameBuild = gameBuild };
         var clients = new[] { a, b };
         // Isolate this vessel from seeded starter ports. A second unserved
         // hull would independently expire and legitimately elect a new leader.
@@ -685,6 +697,12 @@ internal static partial class Program
             Wait(() => client.Peer?.ConnectionState == ConnectionState.Connected, "connect");
             client.SendHello(cfg.WorldId, name, host.Checkpoints.TemplateSha256);
             Wait(() => client.BootstrapEnds == 1 && Events(client, ScopedAuthorityOp.JoinBegin).Length == 1, "bootstrap");
+            if (standardDefaults)
+            {
+                var ack = client.ReceivedAll.OfType<HelloExtAckMsg>().Single(m => m.Mode == 1);
+                Assert(ack.AtomicNativeWaterV1 && ack.NativeConsumptionV1 && ack.HandTransfersV1,
+                    "confirmed standard dedicated join negotiates all native modes");
+            }
             Assert(ScopedAuthorityWire.TryKey(Events(client, ScopedAuthorityOp.JoinBegin).Single(), out var key), "scope key");
             client.Send(new ClientBootstrapReadyMsg { SessionId = key.Session, SceneLoadOk = true, AppliedBaselineTick = key.Tick });
             Wait(() => client.CatchUpBarriers == 3 && Events(client, ScopedAuthorityOp.JoinFence).Length == 1, "fence");

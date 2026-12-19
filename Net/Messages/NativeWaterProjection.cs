@@ -57,6 +57,11 @@ namespace SailwindCoop.Net
             { Intent = intent; Source = source; Target = target; Heat = heat; }
         }
 
+        // For an already validated local entry, the active simulator can
+        // witness its own creation through the server-backed Dedicated ledger.
+        internal static bool AcceptCanonicalEndpoint(bool peerKnown, bool simulator, bool serverLive) =>
+            peerKnown || (simulator && serverLive);
+
         // The server calls under its world ordering fence and with the current
         // live records, after transfer/presence/custody and catalogue checks.
         internal static bool TryCommit(Proposal proposal, Scope current, Endpoint source, Endpoint target,

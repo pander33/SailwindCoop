@@ -11,13 +11,14 @@ using UnityEngine;
 namespace SailwindCoop.Sync
 {
     /// <summary>Committed chart data belongs to the host map instance; preview/camera stay local.</summary>
-    public sealed class ChartSync
+    public sealed partial class ChartSync
     {
         public static ChartSync Instance { get; private set; }
         private readonly CoopNet _net;
         private sealed class Document
         {
             internal MapChart Map;
+            internal DeckRoute Deck;
             internal int Id, Prefab;
             internal uint Revision = 1, DrawOrder;
             internal bool ProjectionPending, NeedsScopedBaseline;
@@ -113,7 +114,21 @@ namespace SailwindCoop.Sync
         private bool IsConnectedSession => SessionGateway.IsGameplayConnected(_net);
 
         public ChartSync(CoopNet net) { _net = net; Instance = this; }
-        internal void Prepare(MapChart map) { if (IsConnectedSession) Bind(map); }
+        internal bool Prepare(MapChart map) {
+            if (!IsConnectedSession) return true;
+            var doc=Bind(map);
+            if (!DeckMode) return true;
+            if (doc==null) {
+                var root=MapRootOf(map);
+                var save=root!=null ? root.Getsaveable() : null;
+                if(save==null || !ItemOwnership.IsPublicOrdinary(save.instanceId) || !ItemSync.Instance.IsPotentialDeckChart(root)) return true;
+                DeckWaitNotice(); return false;
+            }
+            if (!ItemOwnership.IsPublicOrdinary(doc.Id)) return true;
+            if (!LocalDeck(doc,out var f)) { if (!ItemSync.Instance.IsPotentialDeckChart(MapRootOf(doc.Map)))return true; DeckWaitNotice(); return false; }
+            if (doc.Deck?.Accepted!=null && LocalWitness(f,doc.Deck.Accepted)) return true;
+            PollDeck(doc); DeckWaitNotice(); return false;
+        }
         internal static Dictionary<object, ChartMark> Capture(MapChart map)
         {
             var result = new Dictionary<object, ChartMark>();
@@ -153,11 +168,12 @@ namespace SailwindCoop.Sync
                 }
                 existing.Map = map;
                 _byMap[map] = existing;
-                if (rebound || existing.ProjectionPending)
+                if (DeckMode && rebound) existing.Deck=null;
+                if (!DeckMode && (rebound || existing.ProjectionPending))
                     Replace(existing, existing.Marks.Values.OrderBy(m => m.Order).ToArray());
-                if (rebound && SessionGateway.IsBubbleMember(_net))
+                if (!DeckMode && rebound && SessionGateway.IsBubbleMember(_net))
                     RequestChartBaseline(existing);
-                else if (rebound && CanPublishRetainedChart(existing))
+                else if (!DeckMode && rebound && CanPublishRetainedChart(existing))
                     Send(existing, null);
                 return existing;
             }
@@ -170,6 +186,7 @@ namespace SailwindCoop.Sync
             }
             _documents[id] = doc;
             _byMap[map] = doc;
+            if (DeckMode) return doc;
             if (SessionGateway.IsBubbleLeader(_net))
             {
                 RememberLocalChartBaseline(doc);
@@ -211,6 +228,7 @@ namespace SailwindCoop.Sync
             _waitingInput.Clear();
             foreach (var doc in _documents.Values)
             {
+                doc.Deck=null;
                 if (producerChanged)
                 {
                     doc.Gate.Clear();
@@ -238,6 +256,7 @@ namespace SailwindCoop.Sync
             {
                 var map = _mapScratch[i];
                 var doc = Bind(map); if (doc == null) continue;
+                if (DeckMode) { PollDeck(doc); continue; }
                 if (doc.NeedsScopedBaseline && SessionGateway.IsBubbleMember(_net))
                 {
                     doc.NeedsScopedBaseline = false;
@@ -250,7 +269,7 @@ namespace SailwindCoop.Sync
             _mapScratch.Clear();
         }
         private ulong NewMark()
-        { if (++_nextMark == 0) ++_nextMark; return ((ulong)SessionGateway.LocalNetId(_net) << 32) | _nextMark; }
+        { if (DeckMode) { ulong id; do { id=BitConverter.ToUInt64(Guid.NewGuid().ToByteArray(),0); } while(id==0); return id; } if (++_nextMark == 0) ++_nextMark; return ((ulong)SessionGateway.LocalNetId(_net) << 32) | _nextMark; }
         internal void NotifyChanged(MapChart map, Dictionary<object, ChartMark> before)
         {
             if (InteractionContext.Suppressed || !IsConnectedSession || map == null || before == null) return;
@@ -271,12 +290,14 @@ namespace SailwindCoop.Sync
                 { Submit(doc, ChartAction.Remove, new ChartMark { Id = id }); changed = true; }
             if (changed)
             {
+                if (DeckMode && doc.Deck?.Accepted!=null) Replace(doc,doc.Marks.Values.OrderBy(x=>x.Order).ToArray());
                 LastAction = "out chart map=" + doc.Id;
                 PlayerActionSoundSync.Instance?.NotifyLocal(PlayerSoundKind.ChartWrite);
             }
         }
         private void Submit(Document doc, ChartAction action, ChartMark mark)
         {
+            if (DeckMode) { if (LocalDeck(doc,out var f) && doc.Deck?.Accepted!=null && LocalWitness(f,doc.Deck.Accepted) && doc.Deck.Edits.Count<128) { doc.Deck.Edits.Enqueue(new KeyValuePair<ChartAction,ChartMark>(action,mark)); PollDeck(doc); } return; }
             if (SessionGateway.IsBubbleLeader(_net))
             { Update(doc, action, mark); Send(doc, null); return; }
             if (!SessionGateway.IsBubbleMember(_net)) return;
@@ -450,6 +471,7 @@ namespace SailwindCoop.Sync
                 return;
             }
 
+            if (DeckMode && (msg.DeckScope==null || !_documents.TryGetValue(msg.InstanceId,out var target) || !LocalDeck(target,out var basis) || !LocalWitness(basis,msg.DeckScope) || target.Deck?.Accepted?.Witness(msg.DeckScope)!=true)) return;
             if (msg.ActorNetId == 0 || msg.ActorNetId == SessionGateway.LocalNetId(_net)) return;
             if ((msg.Flags & ChartCursorMsg.Active) == 0)
             {
@@ -748,13 +770,21 @@ namespace SailwindCoop.Sync
                 StartX = start.x,
                 StartY = start.y,
             };
-            SessionGateway.Send(_net, msg, becameActive || toolChanged ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
+            SendChartCursor(msg, becameActive || toolChanged ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
 
+        private void SendChartCursor(ChartCursorMsg msg, DeliveryMethod method)
+        {
+            if (DeckMode) {
+                if (!_documents.TryGetValue(msg.InstanceId,out var doc) || !LocalDeck(doc,out var basis) || doc.Deck?.Accepted==null || !LocalWitness(basis,doc.Deck.Accepted))return;
+                msg.DeckScope=doc.Deck.Accepted;
+            }
+            SessionGateway.Send(_net,msg,method);
+        }
         private void SendCursorOff()
         {
             _localCursorActive = false;
-            SessionGateway.Send(_net, new ChartCursorMsg
+            SendChartCursor(new ChartCursorMsg
             {
                 ActorNetId = SessionGateway.LocalNetId(_net),
                 InstanceId = _localCursorMapId,
@@ -810,6 +840,7 @@ namespace SailwindCoop.Sync
                 }
 
                 var doc = ResolveDocument(c.MapId);
+                if (DeckMode && (!LocalDeck(doc,out var live) || doc.Deck?.Accepted==null || !LocalWitness(live,doc.Deck.Accepted))) { (expired ?? (expired=new List<uint>())).Add(kv.Key); continue; }
                 var map = doc?.Map;
                 var mapRoot = MapRootOf(map);
                 bool showPaper = map != null && mapRoot != null && mapRoot.amount < 1f &&
@@ -1158,19 +1189,22 @@ namespace SailwindCoop.Sync
     }
     internal static class ChartPatches
     {
+        internal static bool DeckEditReady { get; private set; }
         internal static void Apply(Harmony harmony)
         {
             var hooks = new PatchHookCatalog();
             hooks.Install(typeof(MapChart), "OnActivate", new[] { typeof(Vector3) }, method => harmony.Patch(method,
                 prefix: Callback(nameof(PreEdit)), postfix: Callback(nameof(PostEdit))));
+            DeckEditReady = hooks.Installed == 1 && hooks.Ready == hooks.Total;
             PatchHealth.Report("Charts", hooks);
         }
         private static HarmonyMethod Callback(string name) => new HarmonyMethod(typeof(ChartPatches).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic));
         private static void Report(Exception error) { try { Plugin.Logger?.LogWarning("[ChartPatches] " + error); } catch { } }
-        private static void PreEdit(MapChart __instance, out Dictionary<object, ChartMark> __state)
+        private static bool PreEdit(MapChart __instance, out Dictionary<object, ChartMark> __state)
         {
             Dictionary<object, ChartMark> state = null;
-            PatchGuard.Run(() => { if (!InteractionContext.Suppressed) { ChartSync.Instance?.Prepare(__instance); state = ChartSync.Capture(__instance); } }, Report); __state = state;
+            bool allowed=true;
+            PatchGuard.Run(() => { if (!InteractionContext.Suppressed) { allowed=ChartSync.Instance?.Prepare(__instance)!=false; if(allowed) state=ChartSync.Capture(__instance); } }, Report); __state=state; return allowed;
         }
         private static void PostEdit(MapChart __instance, Dictionary<object, ChartMark> __state)
             => PatchGuard.Run(() => { if (__state != null && !InteractionContext.Suppressed) ChartSync.Instance?.NotifyChanged(__instance, __state); }, Report);

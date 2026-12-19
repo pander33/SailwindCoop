@@ -174,8 +174,6 @@ namespace SailwindCoop.WorldServer
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
                 _requireScopedAuthorityV1 = Config.RequireScopedAuthorityV1;
-                if (Config.AtomicNativeWater && !_requireScopedAuthorityV1)
-                    throw new InvalidDataException("AtomicNativeWater requires RequireScopedAuthorityV1.");
                 string accessPath = Config.ResolveSavePath(_worldDir);
                 _hasAccessConfig = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
                     || File.Exists(accessPath) || File.Exists(accessPath + ".bak");
@@ -207,6 +205,13 @@ namespace SailwindCoop.WorldServer
                 if (Checkpoints.TryLoadLatestValid(out WorldDatabase loadedDb, out checkpointReceipts, out GenerationManifest loadedManifest))
                 {
                     Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
+                    if (!standardStandaloneWorlds && !offlineMaintenanceMode && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0)
+                        throw new InvalidDataException("A public deck chart world requires the standalone Dedicated Server.");
+                    bool scopedLayout = (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.ScopedAuthorityV1) != 0;
+                    _requireScopedAuthorityV1 |= scopedLayout;
+                    _requireAtomicNativeWater = scopedLayout ? loadedDb.RequiresNativeWater : Config.AtomicNativeWater;
+                    if (_requireAtomicNativeWater && !_requireScopedAuthorityV1)
+                        throw new InvalidDataException("AtomicNativeWater requires scoped authority.");
                     if (loadedDb.RequiresNativeLampSockets && !offlineMaintenanceMode &&
                         (!_qualifiedNativeLampRuntime || !RequiresScopedAuthorityV1))
                         throw new InvalidDataException("This server can inspect native lamp socket worlds, but cannot host them yet.");
@@ -217,7 +222,7 @@ namespace SailwindCoop.WorldServer
                     if (!standardStandaloneWorlds && Config.DurableNativeConsumptionV1.HasValue &&
                         Config.DurableNativeConsumptionV1.Value != loadedDb.RequiresNativeConsumption)
                         throw new InvalidDataException("DurableNativeConsumptionV1 cannot be changed after world creation.");
-                    if (Config.DurableHandTransfersV1.HasValue && Config.DurableHandTransfersV1.Value != loadedDb.RequiresHandTransfers)
+                    if (!scopedLayout && Config.DurableHandTransfersV1.HasValue && Config.DurableHandTransfersV1.Value != loadedDb.RequiresHandTransfers)
                         throw new InvalidDataException("DurableHandTransfersV1 cannot be changed after world creation.");
                     if (Config.DurableRescueV1.HasValue &&
                         Config.DurableRescueV1.Value != ((loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0))
@@ -294,13 +299,22 @@ namespace SailwindCoop.WorldServer
                         // marker before the template, checkpoint or any gameplay WAL exists.
                         bool defaultConsumption = standardStandaloneWorlds && !offlineMaintenanceMode && Config.DurableRescueV1 != true;
                         bool durable = defaultConsumption || Config.DurableCommandWorld == true;
+                        _requireScopedAuthorityV1 |= defaultConsumption;
+                        _requireAtomicNativeWater = defaultConsumption || Config.AtomicNativeWater;
+                        if (_requireAtomicNativeWater && !_requireScopedAuthorityV1)
+                            throw new InvalidDataException("AtomicNativeWater requires scoped authority.");
                         DurableWorldFeatures required = Config.DurableRescueV1 == true ? DurableWorldFeatures.RescueV1 : DurableWorldFeatures.None;
                         if (defaultConsumption || Config.DurableNativeConsumptionV1 == true)
                             required |= DurableWorldFeatures.NativeConsumptionV1;
-                        if (Config.DurableHandTransfersV1 == true) required |= DurableWorldFeatures.HandTransfersV1;
+                        if (defaultConsumption) required |= DurableWorldFeatures.ScopedAuthorityV1;
+                        if (defaultConsumption || Config.DurableHandTransfersV1 == true) required |= DurableWorldFeatures.HandTransfersV1;
                         // Older worlds and raw imports keep their previous behavior: do not
                         // retrofit a required WAL kind onto an existing checkpoint lineage.
-                        if (durable && Config.AtomicNativeWater) required |= DurableWorldFeatures.NativeWaterV1;
+                        // Charts share the normal standalone-world policy, not the global vessel-authority switch.
+                        // A custom non-UUID world ID cannot form the durable document witness.
+                        if (defaultConsumption && Guid.TryParse(Config.WorldId,out var chartWorldId) && chartWorldId!=Guid.Empty)
+                            required |= DurableWorldFeatures.DeckCharts;
+                        if (durable && _requireAtomicNativeWater) required |= DurableWorldFeatures.NativeWaterV1;
                         if (durable)
                         {
                             if (offlineMaintenanceMode)
@@ -319,6 +333,7 @@ namespace SailwindCoop.WorldServer
                         Config.WorldId = Database.WorldId;
                 }
 
+                DeckChartsEnabled = (Database.RequiredDurableFeatures & DurableWorldFeatures.DeckCharts)!=0;
                 Economy = new EconomyEngine(Database, Wal, Receipts, Config.IsSingleCrewMode)
                 {
                     OwnershipPolicy = Config.ItemOwnershipPolicy,

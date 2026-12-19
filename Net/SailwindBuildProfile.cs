@@ -15,6 +15,7 @@ namespace SailwindCoop.Net
         EconomyMarketContinuation = 1 << 6,
         EconomyTraderFleet = 1 << 7,
         NativeConsumptionV1 = 1 << 8,
+        DeckCharts = 1 << 9,
     }
 
     /// <summary>Exact local game and data identities. Does not read the file system
@@ -44,7 +45,7 @@ namespace SailwindCoop.Net
             // Steam 27491577: verified for native consumption and native mission methods and positions/regions
             // of the 32 catalog ports (Laguna 22..25 still use region 1).
             new SailwindBuildProfile("1.0.4", "27491577", Assembly104, "29728ed1-14bb-4b0b-b0e3-692350a8edfd",
-                SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.NativeConsumptionV1,
+                SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.NativeConsumptionV1 | SailwindBuildCapability.DeckCharts,
                 "e33ed83881a4b80dd655e02f15930fbb6b1a9df382a37971d2c23e46a8543b55",
                 "3fe300a6466e58c3f89aed7ec2c83501df81356364490d511c8321cf03355b8a"),
         };

@@ -54,7 +54,7 @@ namespace SailwindCoop.WorldServer
         private bool TryGetNativeWaterMembers(WorldClientSession session, Scope scope, out ActiveBubble bubble, bool allowDrain = false)
         {
             bubble = null;
-            return Config.AtomicNativeWater && RequiresScopedAuthorityV1 && (!IsDraining || allowDrain) &&
+            return _requireAtomicNativeWater && RequiresScopedAuthorityV1 && (!IsDraining || allowDrain) &&
                 session.Stage == PeerJoinStage.Playing && session.ScopedGrantSent &&
                 Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out bubble) &&
                 bubble.MemberNetIds.Contains(session.NetId) && session.Routing.BubbleEpoch == bubble.BubbleEpoch &&

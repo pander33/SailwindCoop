@@ -191,6 +191,8 @@ namespace SailwindCoop.Net
         public const int MaxCapabilities = 128;
         public const int MaxPasscodeBytes = 2048;
         public const int MaxSteamTicketBytes = 2048;
+        internal bool DeckCharts;
+        private const uint DeckChartsTag = 0x31544344;
         public const int MaxClientModApis = 64;
         public const byte ModeFlagModCheck = 0x02;
         public const byte ModeFlagHorizonVisual = 0x08;
@@ -286,6 +288,7 @@ namespace SailwindCoop.Net
                 }
                 if ((CoreFeatures & HelloExtClientFeatures.DedicatedCaulkV1) != 0)
                     BubbleWire.PutBoundedString(w, NativeCaulkCatalogDigest, 64);
+                if (DeckCharts) w.Put(DeckChartsTag);
             }
         }
 
@@ -320,6 +323,7 @@ namespace SailwindCoop.Net
             }
             EoMarketSettings = "";
             NativeRescueGameAssembly = NativeRescueSceneDigest = NativeOnsenGameAssembly = NativeOnsenSceneDigest = "";
+            DeckCharts = false;
             NativeCaulkCatalogDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
@@ -347,6 +351,7 @@ namespace SailwindCoop.Net
                 }
                 if ((CoreFeatures & HelloExtClientFeatures.DedicatedCaulkV1) != 0 && r.AvailableBytes != 0)
                     NativeCaulkCatalogDigest = BubbleWire.ReadBoundedString(r, 64);
+                if (r.AvailableBytes == 4 && r.PeekUInt() == DeckChartsTag) DeckCharts = r.GetUInt() == DeckChartsTag;
             }
         }
     }
@@ -420,6 +425,7 @@ namespace SailwindCoop.Net
         internal bool NativeConsumptionV1;
         private const ushort AtomicNativeWaterCapability = 14;
         internal bool AtomicNativeWaterV1;
+        internal bool DeckCharts;
         private const ushort AtomicStarterSetCapability = 15;
         internal bool AtomicStarterSetV1;
 
@@ -458,12 +464,13 @@ namespace SailwindCoop.Net
             bool caulk = Mode <= 1 && DedicatedCaulkV1;
             bool onsen = Mode <= 1 && NativeOnsenPurchaseV1;
             bool water = Mode <= 1 && AtomicNativeWaterV1;
+            bool charts = Mode <= 1 && DeckCharts;
             bool starter = Mode <= 1 && AtomicStarterSetV1;
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter)
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water || starter || charts)
             {
                 w.Put(ServerCapabilitiesTag);
                 w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
-                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (starter ? 1 : 0)));
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0) + (starter ? 1 : 0) + (charts ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
@@ -475,6 +482,7 @@ namespace SailwindCoop.Net
                 if (ScopedItemStreamsV1) w.Put(ScopedItemStreamsCapability);
                 if (water) w.Put(AtomicNativeWaterCapability);
                 if (starter) w.Put(AtomicStarterSetCapability);
+                if (charts) w.Put((ushort)16);
             }
         }
 
@@ -506,7 +514,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            AtomicStarterSetV1 = false;
+            DeckCharts = AtomicStarterSetV1 = false;
             NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
@@ -529,6 +537,7 @@ namespace SailwindCoop.Net
                     if (id == AtomicNativeShipyardCapability) AtomicNativeShipyardV1 = true;
                     if (id == NativeOnsenPurchaseCapability) NativeOnsenPurchaseV1 = true;
                     if (id == ScopedItemStreamsCapability) ScopedItemStreamsV1 = true;
+                    if (id == 16) DeckCharts = true;
                     if (id == AtomicStarterSetCapability) AtomicStarterSetV1 = true;
                     if (id == DedicatedCaulkCapability) DedicatedCaulkV1 = true;
                     if (id == NativeConsumptionCapability) NativeConsumptionV1 = true;

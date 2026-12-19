@@ -476,7 +476,7 @@ namespace SailwindCoop.WorldServer
             bool existingDurableWorld = CheckpointWriter.HasDurableCommandLayoutIn(worldDirectory);
             if (!standardStandaloneWorlds && DurableNativeConsumptionV1 == true && DurableCommandWorld != true && !existingDurableWorld)
                 throw new InvalidDataException("DurableNativeConsumptionV1 requires a fresh, isolated durable command world.");
-            if (DurableHandTransfersV1 == true && DurableCommandWorld != true && !existingDurableWorld)
+            if (!standardStandaloneWorlds && DurableHandTransfersV1 == true && DurableCommandWorld != true && !existingDurableWorld)
                 throw new InvalidDataException("DurableHandTransfersV1 requires a fresh, isolated durable command world.");
             if (DurableRescueV1 == true && DurableCommandWorld != true && !existingDurableWorld)
                 throw new InvalidDataException("DurableRescueV1 requires a fresh, isolated durable command world.");

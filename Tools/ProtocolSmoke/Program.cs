@@ -187,19 +187,19 @@ namespace ProtocolSmoke
                 var ack = new HelloExtAckMsg
                 {
                     Mode = mode, WorldId = "dedicated-capabilities", ScopedItemStreamsV1 = true,
-                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true, AtomicStarterSetV1 = true,
+                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true, AtomicStarterSetV1 = true, DeckCharts = true,
                 };
                 byte[] frame = Protocol.Write(ack).CopyData();
                 var decoded = Protocol.ReadBody(MsgType.HelloExtAck,
                     new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
                 if (decoded == null || !decoded.ScopedItemStreamsV1 || !decoded.NativeConsumptionV1 ||
-                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1)
+                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1 || !decoded.DeckCharts)
                     failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
-                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
+                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.DeckCharts = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
                 frame = Protocol.Write(ack).CopyData();
                 var reset = Protocol.ReadBody(MsgType.HelloExtAck,
                     new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
-                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1 || reset.AtomicStarterSetV1)
+                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1 || reset.AtomicStarterSetV1 || reset.DeckCharts)
                     failures.Add("Existing acknowledgements must not enable an unadvertised Dedicated feature.");
             }
 

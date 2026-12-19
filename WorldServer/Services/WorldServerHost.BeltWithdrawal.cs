@@ -103,8 +103,20 @@ namespace SailwindCoop.WorldServer
 
         // A server-side LeaseGranted is not proof that the Unity body resumed.
         // The scoped client stamps a pose only after activating that exact lease.
-        private readonly Dictionary<ushort, (ScopedLease Lease, long Expires)> _scopedBeltAwaitingPose =
-            new Dictionary<ushort, (ScopedLease, long)>();
+        private readonly struct ScopedBeltPoseWait
+        {
+            internal readonly ScopedLease Lease;
+            internal readonly long Expires;
+
+            internal ScopedBeltPoseWait(ScopedLease lease, long expires)
+            {
+                Lease = lease;
+                Expires = expires;
+            }
+        }
+
+        private readonly Dictionary<ushort, ScopedBeltPoseWait> _scopedBeltAwaitingPose =
+            new Dictionary<ushort, ScopedBeltPoseWait>();
 
         private void AwaitScopedBeltPose(ScopedLease lease, PendingHandover transfer, ActiveBubble bubble, VesselRecord vessel)
         {
@@ -116,7 +128,7 @@ namespace SailwindCoop.WorldServer
                     q.Matches(transfer, vessel, item) && OwnsCanonicalBeltSlot(s, item))
                     expires = Math.Max(expires, q.Started + DeferredBeltWithdrawal.MaxAgeMs);
             if (expires > ClockMs)
-                _scopedBeltAwaitingPose[lease.Boat] = (lease, expires);
+                _scopedBeltAwaitingPose[lease.Boat] = new ScopedBeltPoseWait(lease, expires);
         }
 
         private void FlushScopedBeltAfterPose(ScopedPoseStamp stamp)

@@ -56,6 +56,59 @@ namespace SailwindCoop.WorldServer
                 BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, spawn);
         }
 
+        private void ObserveNativeFoodOperation(ActiveBubble bubble, WorldClientSession leader, ItemOperationResultMsg result)
+        {
+            if (!CanSendConsumeTransaction(leader) || !IsPlayingHandScope(leader, bubble) ||
+                result.Status != ItemOperationBody.Applied || result.OperationId == 0 || result.Actor == 0 ||
+                result.WorldEffects != 0 || result.Created.Length != 0 || result.Consumed.Length != 0 ||
+                !_sessionsByNetId.TryGetValue(result.Actor, out var actor) || !IsPlayingHandScope(actor, bubble))
+                return;
+
+            // Salting publishes a reliable result before anyone can eat the revised item.
+            // Retain only native recipe inputs with unchanged custody and ordinary scalars;
+            // this is not a second path for changing placement or creating food.
+            foreach (var state in result.Changed)
+            {
+                if (state.InstanceId <= 0 || state.Requester != result.Actor || state.RequestId != result.OperationId ||
+                    state.Revision == uint.MaxValue || state.Details == null || !state.Details.HasFood ||
+                    state.Details.RecipeKind != 0 || state.CrateId != 0 || state.CargoPort >= 0 ||
+                    state.InventorySlot >= 0 || state.Attached || state.Nailed || !state.Sold ||
+                    !Database.Items.TryGetValue((uint)state.InstanceId, out var item) || item == null ||
+                    item.PrefabIndex != state.PrefabIndex || item.ItemRevision >= state.Revision ||
+                    item.MissionIndex != -1 || !item.IsSold || item.Nailed || item.ParentItemId != 0 ||
+                    item.NativeSocket != NativeSocketKind.None || item.NativeWall.HasValue ||
+                    HasNonWorldSceneMetadata(item.SceneKey) || item.Amount != state.Amount || item.Health != state.Health ||
+                    !NativeConsumptionRules.TryFood(item.PrefabIndex, out _) ||
+                    IsManagedConsumablePrefab(leader, item.PrefabIndex) || !IsItemInBubbleScope(item, bubble) ||
+                    IsDeckAuthorityPending(itemId: item.ItemId))
+                    continue;
+
+                bool directLoose = item.Placement == ItemPlacementKind.WorldShore || item.Placement == ItemPlacementKind.VesselDeck;
+                if (directLoose
+                    ? item.HolderPlayerId != Guid.Empty || state.HolderNetId != 0
+                    : item.Placement != ItemPlacementKind.PlayerHand || item.HolderPlayerId != actor.PlayerId ||
+                      state.HolderNetId != actor.NetId)
+                    continue;
+                if (item.VesselId == Guid.Empty)
+                {
+                    if (state.Frame != CoordFrame.World || (state.BoatIndex != 0 && state.BoatIndex != ushort.MaxValue))
+                        continue;
+                }
+                else if (state.Frame != CoordFrame.Boat ||
+                    !Database.TryGetVesselByBoatIndex(state.BoatIndex, out var vessel) || vessel.VesselId != item.VesselId ||
+                    !bubble.SimulatedBoatIndices.Contains(state.BoatIndex) || !CanPublishScopedVessel(leader, state.BoatIndex))
+                    continue;
+
+                var details = state.Details;
+                if (!IsFinite(details.Dried) || !IsFinite(details.Smoked) ||
+                    !IsFinite(details.Salted) || !IsFinite(details.Spoiled) ||
+                    item.ExtraValues == null || item.ExtraValues.Length < 5 ||
+                    (item.ExtraValues[2] == details.Salted && item.ExtraValues[3] == details.Spoiled))
+                    continue;
+                SaveItemDetails(item, details);
+                item.ItemRevision = state.Revision;
+            }
+        }
         private bool TryHandleNativeConsumptionEnvelope(WorldClientSession session, byte channel, DeliveryMethod method,
             ArraySegment<byte> wire)
         {

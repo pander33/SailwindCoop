@@ -12,7 +12,8 @@ internal static partial class Program
             live.MissionSceneDigest.Length == 64 && live.MissionMetadataDigest.Length == 64,
             "the installed Steam cohort has independent assembly, scene and metadata identities");
         foreach (SailwindBuildCapability feature in Enum.GetValues(typeof(SailwindBuildCapability)))
-            Assert(live.Supports(feature) == (feature == SailwindBuildCapability.VanillaMissionScene || feature == SailwindBuildCapability.NativeConsumptionV1),
+            Assert(live.Supports(feature) == (feature == SailwindBuildCapability.VanillaMissionScene ||
+                feature == SailwindBuildCapability.NativeConsumptionV1 || feature == SailwindBuildCapability.DeckCharts),
                 "the exact 1.0.4 profile grants only independently verified capabilities: " + feature);
         var data = SailwindBuildCapability.VanillaWarehouse | SailwindBuildCapability.VanillaShelf |
             SailwindBuildCapability.VanillaMissionScene | SailwindBuildCapability.CarrierFees | SailwindBuildCapability.EconomyNativeQuotes |

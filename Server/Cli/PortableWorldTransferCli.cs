@@ -149,7 +149,7 @@ namespace SailwindCoop.Server
             };
             byte[] data = v2 ? JsonSerializer.SerializeToUtf8Bytes(new
             {
-                requiredFeatures = (byte)db.RequiredDurableFeatures,
+                requiredFeatures = (int)db.RequiredDurableFeatures,
                 world = payload,
                 owner = owner?.BuildMetadata(items),
             }, Json) : JsonSerializer.SerializeToUtf8Bytes(payload, Json);
