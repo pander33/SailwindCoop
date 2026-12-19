@@ -1395,6 +1395,27 @@ internal static partial class Program
                     Assert(types["ShipItemChipLog"].Fields.Any(f => f.Name == "thrown"), "chip-log deployed state absent");
                 }
             });
+            Test("scroll snapshots update held manuals and repair native visuals without taking the overlay slot", () => {
+                using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
+                var components = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ItemComponents");
+                var route = components.Methods.Single(m => m.Name == "ApplyInstruments").Body.Instructions.ToList();
+                int scroll = route.FindIndex(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Isinst &&
+                    i.Operand is TypeReference type && type.Name == "ShipItemScroll");
+                int apply = route.FindIndex(i => i.Operand is MethodReference method && method.Name == "ApplyNativeScroll");
+                Assert(scroll >= 0 && apply > scroll && !route.Skip(scroll).Take(apply - scroll)
+                    .Any(i => i.Operand is FieldReference field && field.Name == "held"),
+                    "the network snapshot must also reach the scroll in the local hand");
+                var native = components.Methods.Single(m => m.Name == "ApplyNativeScroll").Body.Instructions;
+                var calls = native.Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
+                Assert(calls.Contains("get_sharedMaterial") && calls.Contains("get_sharedMesh") &&
+                    calls.Contains("get_enabled") && calls.Contains("set_mainTexture"),
+                    "native visual reconciliation must compare actual renderer values");
+                Assert(!calls.Contains("SetPropertyBlock") && !calls.Contains("GetPropertyBlock"),
+                    "Co-op must not replace the independently owned Herald overlay");
+                var arrows = components.Methods.Single(m => m.Name == "SetArrow").Body.Instructions;
+                Assert(arrows.Any(i => i.Operand is MethodReference method && method.Name == "get_activeSelf"),
+                    "arrows must test actual visibility before setting it");
+            });
             Test("installed instrument targets and totem completion match typed adapters", () => {
                 using (var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
                 {

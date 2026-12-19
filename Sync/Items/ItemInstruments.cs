@@ -347,6 +347,46 @@ namespace SailwindCoop.Sync
             ApplyQuadrantRotation(quadrant, inspect);
         }
 
+        private static void ApplyNativeScroll(ShipItemScroll scroll, int incomingPage, bool open)
+        {
+            // Held manuals still consume the same authoritative page state. A
+            // local overlay owns its own presentation, not the native page index.
+            var pages = Read<Texture[]>(scroll, "pages");
+            int currentPage = Read<int>(scroll, "currentPage");
+            int count = pages?.Length ?? 0;
+            if (incomingPage >= 0 && incomingPage < count && incomingPage != currentPage)
+            {
+                Set(scroll, "currentPage", incomingPage);
+                currentPage = incomingPage;
+            }
+
+            bool validPage = currentPage >= 0 && currentPage < count;
+            var page = Read<Renderer>(scroll, "page");
+            if (page != null)
+            {
+                // Check the actual vanilla material, not the logical page alone.
+                // Do not touch the renderer property block leased by Herald.
+                var material = page.sharedMaterial;
+                if (validPage && material != null && material.mainTexture != pages[currentPage])
+                    page.material.mainTexture = pages[currentPage];
+                if (page.enabled != open) page.enabled = open;
+            }
+
+            var filter = Read<MeshFilter>(scroll, "filter");
+            var mesh = Read<Mesh>(scroll, open ? "openMesh" : "closedMesh");
+            if (filter != null && mesh != null && filter.sharedMesh != mesh)
+                filter.sharedMesh = mesh;
+
+            SetArrow(Read<GameObject>(scroll, "arrowUp"), open && validPage && currentPage > 0);
+            SetArrow(Read<GameObject>(scroll, "arrowDown"), open && validPage && currentPage < count - 1);
+        }
+
+        private static void SetArrow(GameObject arrow, bool active)
+        {
+            if (arrow != null && arrow.activeSelf != active)
+                arrow.SetActive(active);
+        }
+
         internal static void ApplyInstruments(ShipItem item, ItemDetails state)
         {
             if (state.HasClock && item is ShipItemClock clock)
@@ -358,15 +398,7 @@ namespace SailwindCoop.Sync
             if (state.HasQuadrant && item is ShipItemQuadrant quadrant)
                 ApplyQuadrantRotation(quadrant, state.QuadrantInspect);
             if (state.HasScroll && item is ShipItemScroll scroll)
-            {
-                var pages = Read<Texture[]>(scroll, "pages"); var page = Read<Renderer>(scroll, "page");
-                if (pages != null && state.ScrollPage >= 0 && state.ScrollPage < pages.Length)
-                { Set(scroll, "currentPage", state.ScrollPage); if (page != null) page.material.mainTexture = pages[state.ScrollPage]; }
-                if (page != null) page.enabled = state.ScrollOpen;
-                var filter = Read<MeshFilter>(scroll, "filter"); if (filter != null) filter.sharedMesh = Read<Mesh>(scroll, state.ScrollOpen ? "openMesh" : "closedMesh");
-                Read<GameObject>(scroll, "arrowUp")?.SetActive(state.ScrollOpen && state.ScrollPage > 0);
-                Read<GameObject>(scroll, "arrowDown")?.SetActive(state.ScrollOpen && pages != null && state.ScrollPage < pages.Length - 1);
-            }
+                ApplyNativeScroll(scroll, state.ScrollPage, state.ScrollOpen);
             if (state.HasTotem && item is ShipItemTotem totem && state.TotemSpent)
             {
                 Set(totem, "casting", false); Set(totem, "castingTime", 0f);
