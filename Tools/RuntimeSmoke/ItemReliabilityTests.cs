@@ -374,8 +374,8 @@ internal static class ItemReliabilityTests
         string candidate = Environment.GetEnvironmentVariable("SAILWINDCOOP_SMOKE_PLUGIN");
         if (!string.IsNullOrEmpty(candidate)) return Path.GetFullPath(candidate);
         var metadata = (AssemblyMetadataAttribute)Assembly.GetExecutingAssembly().GetCustomAttributes(typeof(AssemblyMetadataAttribute), false)
-            .First(value => ((AssemblyMetadataAttribute)value).Key == "GameDir");
-        return Path.Combine(metadata.Value, "BepInEx", "plugins", "SailwindCoop", "SailwindCoop.dll");
+            .First(value => ((AssemblyMetadataAttribute)value).Key == "PluginBuildPath");
+        return Path.GetFullPath(metadata.Value);
     }
     private static MethodDefinition Method(TypeDefinition type, string name) => type.Methods.Single(method => method.Name == name);
     private static bool Calls(MethodDefinition method, string name) => method.Body.Instructions.Any(instruction =>

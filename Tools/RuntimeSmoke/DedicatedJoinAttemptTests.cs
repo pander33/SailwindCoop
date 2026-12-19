@@ -9,12 +9,14 @@ internal static partial class Program
     private static void RunDedicatedJoinAttemptTests()
     {
         Test("D4a pre-scene deadline closes the attempt, preserving automatic and explicit retry", VerifyDedicatedPreSceneTimeout);
+        Test("Scoped SpawnGrant wait covers two slow predecessors, but cannot be renewed", VerifyScopedSpawnGrantTimeout);
         Test("D4a scene-created disconnect before the final barrier cannot reset the retry budget", VerifyDedicatedPreBarrierDrop);
         Test("D4a attempt fencing drops stale callbacks and reports one outcome through the native and transport entry points", VerifyDedicatedAttemptFencing);
         Test("D4c scoped post-projection grant is timed, exact and the sole route to native publication", VerifyDedicatedScopedLiveGrant);
         Test("D4c staged local hull excludes network interpolation while its lease is pending", VerifyScopedPendingPlaybackFence);
         Test("D4c scoped freeze relinquishes horizon physics before claiming the near body", VerifyScopedFarOwnershipTransfer);
         Test("Native rescue receipt is scoped to the current attempt, not replayed after a fresh bootstrap", VerifyNativeRescueClientAttempt);
+        Test("Native consumption fences the actual pointer drop and click before changing custody", VerifyNativeConsumeCustodyInput);
         Test("Native recovery interception stops the original entry before any fee or teleport", VerifyNativeRescueEntry);
     }
 
@@ -55,6 +57,21 @@ internal static partial class Program
         long manual = join.Begin();
         Assert(join.IsCurrent(manual) && manual != second, "manual Retry must start a fresh ticket after timeout/exhaustion");
         Assert(join.End(manual, DedicatedJoinOutcome.Cancelled, "cancelled").HasValue, "manual Retry can be cancelled");
+    }
+
+    private static void VerifyScopedSpawnGrantTimeout()
+    {
+        double clock = 0;
+        var attempt = new DedicatedJoinAttempt(() => clock);
+        attempt.Begin();
+        attempt.AwaitSpawnGrant(scoped: true);
+        clock = 60;
+        Assert(attempt.DeadlineFailure() == null, "two 30s scoped predecessors fit inside the client window");
+        attempt.AwaitSpawnGrant(scoped: true);
+        clock = 79.9;
+        Assert(attempt.DeadlineFailure() == null, "the server's 75s waiting budget has a little delivery margin");
+        clock = 80;
+        Assert(attempt.DeadlineFailure() != null, "a repeat cannot renew the original bounded queue wait");
     }
 
     private static void VerifyDedicatedPreBarrierDrop()

@@ -114,6 +114,7 @@ namespace SailwindCoop.Runtime
             _awaitConsume = default; _awaitConsumeItem = null;
             if (outcome == NativeConsumptionWire.Outcome.Refused)
             {
+                if (request.Kind == NativeEatDrinkKind.Soup) ResetSoupFrames();
                 NotifyConsumption("The item is not ready to use. Try again once it has synced.");
                 return true;
             }
@@ -131,6 +132,9 @@ namespace SailwindCoop.Runtime
                         NativeConsumptionPatches.PlayDisco.Invoke(e, null);
                     if (roll == 7 && Rainbow.instance != null) Rainbow.instance.ForceShowRainbow();
                 }
+                // Vanilla only saves the accumulated tobacco meters, not the gradual dose
+                // queued on this live PlayerTobacco. Do not replay a queued dose on rejoin:
+                // we cannot distinguish a partly applied dose from an undelivered result.
                 else if (request.Kind == NativeEatDrinkKind.StrangeMushroom && accepted.Prefab == 48 &&
                     SupportsCompleteNativeConsumption && accepted.Retired && PlayerTobacco.instance != null)
                     PlayerTobacco.instance.EatStrange(NativeConsumptionRules.StrangeDose(accepted.Amount));

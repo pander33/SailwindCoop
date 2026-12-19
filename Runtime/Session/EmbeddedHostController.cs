@@ -13,19 +13,15 @@ namespace SailwindCoop.Runtime
 {
     /// <summary>
     /// Lifecycle controller for an in-process <see cref="WorldServerHost"/> backed by
-    /// <see cref="LiteNetLibWorldTransport"/> and an optional Steam <see cref="DatagramTunnel"/>.
+    /// <see cref="LiteNetLibWorldTransport"/>.
     /// </summary>
     public sealed class EmbeddedHostController : IDisposable
     {
         private LiteNetLibWorldTransport _transport;
         private WorldServerHost _host;
-        private DatagramTunnel _tunnel;
         private Guid _ownerPlayerId;
         private bool _running;
-        private bool _steamRelayActive;
         private bool _steamFriendsOnly;
-        private bool _steamHooksOwned;
-        private bool _lastSteamAdvertised;
         private bool _syncedOnShutdown;
         private bool _disposed;
         private FixedTickCadence _realtimeCadence;
@@ -34,7 +30,7 @@ namespace SailwindCoop.Runtime
 
         public bool IsRunning => _running && _host != null && _transport != null;
         public int BoundPort => _transport != null ? _transport.BoundPort : 0;
-        public bool SteamRelayActive => _tunnel != null && _steamRelayActive;
+        public bool SteamRelayActive => false;
         public bool SteamFriendsOnly => _steamFriendsOnly;
         public bool AcceptingClients => IsRunning && !(_host?.IsSessionLocked ?? false);
         public string WorldDirectory { get; private set; } = "";
@@ -176,13 +172,13 @@ namespace SailwindCoop.Runtime
                 if (forceExportFromSave || expectedCheckpoint != null)
                     VerifySlotChoice(targetWorldDir, expectedCheckpoint);
                 bool standaloneFreshSeed = resetExistingWorld || (!hasSave && !hasCheckpoint);
-                ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, enableSteam, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
+                ServerConfig cfg = PrepareServerConfig(targetWorldDir, port, worldName, overrideConfig, ownerIdentity, standaloneFreshSeed, resetExistingWorld);
                 cfg.ValidateDurableCommandSource(targetWorldDir);
                 if ((resetExistingWorld || shouldReexport) && cfg.DurableCommandWorld == true)
                     throw new InvalidDataException("Create durable command worlds as fresh worlds, not by replacing a save.");
                 AdminToken = cfg.AdminToken ?? "";
 
-                _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: enableSteam ? 1150 : 0)
+                _transport = new LiteNetLibWorldTransport(updateTimeMs: 15, disconnectTimeoutMs: 45000, mtuOverride: 0)
                 {
                     LanHostProvider = () => BuildLanHostInfo(Plugin.Version),
                 };
@@ -254,15 +250,12 @@ namespace SailwindCoop.Runtime
                 if (_ownerPlayerId != Guid.Empty)
                     _host.Identity?.GrantAdmin(_ownerPlayerId.ToString("N"));
 
-                if (enableSteam)
-                    TryStartSteamHostRelay(cfg, steamFriendsOnly);
-
                 _realtimeCadence = new FixedTickCadence(Stopwatch.Frequency, cfg.TicksPerSecond,
                     Stopwatch.GetTimestamp(), immediate: false);
                 _running = true;
                 replacement?.Complete(_host.Database.WorldEpoch);
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Started in '" + targetWorldDir + "' on port " + BoundPort +
-                                       (SteamRelayActive ? " with Steam relay active" : ""));
+                                       ".");
                 return true;
             }
             catch (Exception e)
@@ -294,9 +287,6 @@ namespace SailwindCoop.Runtime
         {
             if (!IsRunning)
                 return;
-
-            if (_steamRelayActive)
-                TickSteamBookkeeping();
 
             _host.Tick(clockMs);
         }
@@ -437,17 +427,11 @@ namespace SailwindCoop.Runtime
         {
             if (!IsRunning || _host == null) return;
             _host.SetSessionLocked(!accepting);
-            UpdateSteamAdvertisement(force: true);
         }
 
         public void SetSteamFriendsOnly(bool friendsOnly)
         {
             _steamFriendsOnly = friendsOnly;
-            if (_steamRelayActive)
-            {
-                try { SteamLink.SetFriendsOnly(friendsOnly); }
-                catch (Exception e) { Plugin.Logger?.LogWarning("[EmbeddedHost] SetFriendsOnly error: " + e.Message); }
-            }
         }
 
         /// <summary>
@@ -540,7 +524,7 @@ namespace SailwindCoop.Runtime
 
         public void Stop()
         {
-            bool wasActive = _running || _host != null || _transport != null || _tunnel != null || _steamHooksOwned;
+            bool wasActive = _running || _host != null || _transport != null;
             _running = false;
             _realtimeCadence = default;
 
@@ -568,7 +552,6 @@ namespace SailwindCoop.Runtime
                 _transport = null;
             }
 
-            CleanupSteamRelay();
 
             if (wasActive && saved)
                 Plugin.Logger?.LogInfo("[EmbeddedHost] Stopped.");
@@ -598,99 +581,11 @@ namespace SailwindCoop.Runtime
                 try { _transport.Dispose(); } catch { }
                 _transport = null;
             }
-
-            CleanupSteamRelay();
-        }
-
-        private void TryStartSteamHostRelay(ServerConfig cfg, bool steamFriendsOnly)
-        {
-            IDatagramRelay relay = SteamLink.OpenHost(steamFriendsOnly, publishPresence: false,
-                rejectVerifiedAccount: _host.Identity.IsVerifiedSteamAccountBanned);
-            if (relay == null)
-            {
-                string err = SteamLink.Error;
-                SteamRelayNote = string.IsNullOrWhiteSpace(err)
-                    ? "Steam relay unavailable; hosting on UDP port only."
-                    : err + " Hosting on UDP port only.";
-                Plugin.Logger?.LogWarning("[EmbeddedHost] " + SteamRelayNote);
-                return;
-            }
-
-            IPAddress local = IPAddress.Loopback;
-            if (!string.IsNullOrWhiteSpace(cfg.BindAddress) &&
-                IPAddress.TryParse(cfg.BindAddress.Trim(), out IPAddress parsed) &&
-                parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork &&
-                !parsed.Equals(IPAddress.Any))
-            {
-                local = parsed;
-            }
-
-            _tunnel = new DatagramTunnel(relay);
-            _steamHooksOwned = true;
-            SteamLink.PeerClosed = id => _tunnel?.DropPeer(id);
-            SteamLink.PeerAdmitted = _tunnel.NotifyPeerAdmitted;
-            _tunnel.StartHost(new IPEndPoint(local, _transport.BoundPort));
-
-            _steamRelayActive = true;
-            _lastSteamAdvertised = false;
-            UpdateSteamAdvertisement();
-        }
-
-        private void TickSteamBookkeeping()
-        {
-            try { SteamLink.Tick(); } catch { }
-            UpdateSteamAdvertisement();
-        }
-
-        private void UpdateSteamAdvertisement(bool force = false)
-        {
-            if (!_steamRelayActive || _host == null)
-                return;
-
-            ServerConfig cfg = _host.Config;
-            int max = cfg != null ? Math.Max(1, cfg.MaxClients) : 16;
-            bool shouldAdvertise = !_host.IsDraining && !_host.IsSessionLocked && _host.PlayingCount < max;
-            if (!force && shouldAdvertise == _lastSteamAdvertised)
-                return;
-
-            ulong steamId = SteamLink.MyId;
-            if (shouldAdvertise && steamId == 0UL)
-                return;
-
-            _lastSteamAdvertised = shouldAdvertise;
-            int port = _transport != null ? _transport.BoundPort : (cfg != null ? cfg.Port : 7777);
-            try { SteamLink.PublishDedicatedServer(shouldAdvertise ? "steam:" + steamId : "", port, shouldAdvertise); } catch { }
-        }
-
-        private void CleanupSteamRelay()
-        {
-            _steamRelayActive = false;
-            _lastSteamAdvertised = false;
-
-            if (_steamHooksOwned)
-            {
-                SteamLink.PeerClosed = null;
-                SteamLink.PeerAdmitted = null;
-                try { SteamLink.PublishDedicatedServer("", 0, false); } catch { }
-            }
-
-            if (_tunnel != null)
-            {
-                try { _tunnel.Stop(); } catch { }
-                _tunnel = null;
-            }
-
-            if (_steamHooksOwned)
-            {
-                try { SteamLink.CloseRelay(); } catch { }
-                _steamHooksOwned = false;
-            }
         }
 
         private static ServerConfig PrepareServerConfig(
             string worldDir,
             int port,
-            bool enableSteam,
             string worldName,
             ServerConfig overrideConfig,
             ClientIdentity ownerIdentity,
@@ -754,7 +649,7 @@ namespace SailwindCoop.Runtime
                 cfg.BindAddress = "0.0.0.0";
 
             cfg.Port = port;
-            cfg.AllowSteamFriendJoin = enableSteam;
+            cfg.AllowSteamFriendJoin = false;
 
             if (string.IsNullOrWhiteSpace(cfg.AdminToken))
                 cfg.AdminToken = Guid.NewGuid().ToString("N");

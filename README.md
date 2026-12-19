@@ -56,8 +56,7 @@ Expect occasional bugs. Development focuses on vanilla multiplayer and the Co-op
   optional coin stakes.
 
 ### Menus, Reconnect & Modding
-- **Native 3D Co-op & Escape menus:** **Co-op** on the title screen joins via **Join by address /
-  ID**, live local games, `[Server]` dedicated worlds, Steam friends, and live-pinged bookmarks
+- **Native 3D Co-op & Escape menus:** **Co-op** on the title screen joins via **Join by address**, live local games, `[Server]` dedicated worlds, Steam friends, and live-pinged bookmarks
   (with automatic dedicated-server detection and inline passcode entry); **Escape** opens a native
   3D pause menu with **Pause world** / **Resume world**, **Co-op** and **Co-op Settings**
   (`General`, `Audio`, `Controls`).
@@ -73,7 +72,7 @@ The Dedicated server saves character progress, including needs, belt and money.
 ## Documentation
 
 - [Multiplayer Guide](https://github.com/pander33/SailwindCoop/blob/main/MULTIPLAYER_GUIDE.md) — gameplay, Steam invitations, teams, voice chat and deck dice.
-- [Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/main/Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
+- [Dedicated Server Guide](Server/README-SERVER.md) — Windows/Linux/Docker setup, `server.config.json`, backups, teams and admin commands.
 - [Mod Compatibility](https://github.com/pander33/SailwindCoop/blob/main/MOD_COMPATIBILITY.md) — supported third-party mods, out-of-the-box compatibility and shared settings.
 - [Mod Network API Guide](https://github.com/pander33/SailwindCoop/blob/main/docs/MOD_API_GUIDE.md) — building co-op native mods with `SailwindCoop.ModApi` and `.NET 10` server plugins.
 
@@ -115,16 +114,13 @@ Do not mix a manual install with a mod manager profile.
 
 **Dedicated Server:** run `SailwindCoop.Server` on Windows, Linux, or Docker for an always-on
 multi-ship world with WAL persistence, backups, teams and admin controls — see the
-[Dedicated Server Guide](https://github.com/pander33/SailwindCoop/blob/main/Server/README-SERVER.md).
+[Dedicated Server Guide](Server/README-SERVER.md).
 
 **Join:** on the title screen choose **Co-op**. Discovered local Dedicated servers,
-active Steam friends and saved bookmarks appear on the scroll; otherwise select **Join by address /
-ID**, enter an address (`ip`, `domain`, or `ip:port`), `srv:<host>[:port]`, `steam:<SteamID>[:port]`,
-or 17-digit Steam ID, and press **Enter** (the server prompts
-inline for **Passcode** if required). The host's world is sent to you and loaded into a dedicated
-hidden co-op save slot (`slot6.save` by default, so your single-player slots 1–6 stay untouched;
-vanilla slots 1–6 remain selectable in **Co-op -> Settings -> General**). Joining from a loaded
-world saves it first and asks before leaving.
+active Steam friends and saved bookmarks appear on the scroll; otherwise select **Join by address**, enter the server address (`IP`, `domain`, `IP:port`, `[IPv6]:port`, or `srv:<endpoint>`) and
+press **Enter**. The server prompts inline for a **Passcode** if required. The world is loaded into a
+hidden co-op save slot (`slot6.save`); ordinary single-player slots are not overwritten.
+Joining from a loaded world asks first and saves it before leaving.
 
 **Leave:** **Escape** -> **Co-op** -> **Disconnect**, or **F8** -> **Disconnect**.
 
@@ -132,7 +128,8 @@ The **Crew** section of the menu shows each player's state, ping and boat; the h
 the session or remove a guest. **Teleport to boat** puts you back on deck if you fell overboard.
 
 LAN servers are discovered automatically. For a remote server, use its public address, a bookmark,
-or a Steam link shared by a player on that server. A Dedicated process on your own computer can
+or a Steam link shared by a player on that server. Steam provides the address; game traffic goes
+directly to the server over UDP. A Dedicated process on your own computer can
 be joined at `127.0.0.1:7777`.
 
 ## Configuration

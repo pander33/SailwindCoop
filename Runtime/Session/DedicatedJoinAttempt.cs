@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using SailwindCoop.Net;
 
 namespace SailwindCoop.Runtime
 {
@@ -66,10 +67,10 @@ namespace SailwindCoop.Runtime
 
         internal bool IsCurrent(long ticket) => Pending && ticket == Ticket;
 
-        internal void AwaitSpawnGrant()
+        internal void AwaitSpawnGrant(bool scoped = false)
         {
             if (Pending && Phase == DedicatedJoinPhase.Connecting)
-                Enter(DedicatedJoinPhase.AwaitingSpawnGrant, 45);
+                Enter(DedicatedJoinPhase.AwaitingSpawnGrant, scoped ? ScopedJoinTiming.ClientSpawnGrantWaitSeconds : 45);
         }
 
         internal bool TryRequestScene()

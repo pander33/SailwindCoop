@@ -2,8 +2,7 @@
 
   <!--
     Sailwind LAN Co-op — BepInEx plugin.
-    Targets net46 (Unity 2019 Mono / .NET 4.x). The Full release build writes to the game’s
-    BepInEx/plugins/SailwindCoop folder. See DESIGN.md.
+    Targets net46 (Unity 2019 Mono / .NET 4.x). Builds never install into the game.
   -->
   <PropertyGroup>
     <TargetFramework>net46</TargetFramework>
@@ -20,18 +19,18 @@
     <GameDir>D:\SteamLibrary\steamapps\common\Sailwind</GameDir>
     <ManagedDir>$(GameDir)\Sailwind_Data\Managed</ManagedDir>
     <BepInExCore>$(GameDir)\BepInEx\core</BepInExCore>
-    <PluginDir>$(GameDir)\BepInEx\plugins\SailwindCoop</PluginDir>
 
-    <!-- Release builds go directly into the game’s plugin directory. -->
-    <OutputPath>$(PluginDir)\</OutputPath>
+
+    <!-- Build locally; installation is a separate, explicit action. -->
+    <OutputPath>$(MSBuildProjectDirectory)\bin\Full\</OutputPath>
     <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
 
     <!--
       Two editions from one source tree:
         Full         (default)  everything, including mod download from the host; published outside
-                                Thunderstore. Builds into the game's plugin folder.
+                                Thunderstore. Builds into bin/Full.
         Thunderstore            no mod download: no code that sends, receives or installs mod files
-                                is compiled (Thunderstore forbids it). The Steam transport is in.
+                                is compiled (Thunderstore forbids it). Steam friends and invitations are in.
                                 dotnet build SailwindCoop.csproj -c Release -p:Edition=Thunderstore
                                 Builds into bin\Thunderstore\.
       Both speak the same protocol and can play together.
@@ -220,4 +219,5 @@
     <Delete Files="@(_Strip)" />
   </Target>
 
+  <Import Project="Tools\SafePluginBuildOutput.targets" />
 </Project>

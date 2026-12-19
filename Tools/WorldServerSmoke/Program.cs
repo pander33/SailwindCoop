@@ -141,6 +141,8 @@ internal static partial class Program
         });
         Test("Dedicated pause and resume by token without AdminIds", () => TestDedicatedAdminTokenPause(tempRoot));
         Test("Access changes commit before permissions, roster and disconnects", () => TestAccessConfigTransaction(tempRoot));
+        Test("Live Dedicated admin commands ignore retired config keys without restoring stale operator settings",
+            () => TestDedicatedRetiredConfigAdmin(tempRoot));
         Test("Dedicated treasury export and retired routes", () => TestDedicatedTreasuryAndRetiredRoutes(tempRoot));
         Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
@@ -306,6 +308,13 @@ internal static partial class Program
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--dedicated-config-only"))
+            {
+                Test("Dedicated startup, retired keys, backup isolation and world overrides", () => TestDedicatedStartupReplacementGuard(tempRoot));
+                Test("Canonical Dedicated admin config and reload", () => TestDedicatedRetiredConfigAdmin(tempRoot));
+                Test("Current profile versus historical world and Rescue layouts", () => TestStandardStandaloneConsumption(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--crew-backup-only"))
             {
                 Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));

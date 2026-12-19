@@ -193,7 +193,7 @@ namespace SailwindCoop.Net
         public const int MaxSteamTicketBytes = 2048;
         internal bool DeckCharts, CompleteNativeConsumption;
         private const uint DeckChartsTag = 0x31544344;
-        private const uint CompleteNativeConsumptionTag = 0x31434e43; // CNC1
+        private const uint CompleteNativeConsumptionTag = 0x32434e43; // CNC2: bounded multi-frame soup intent
         public const int MaxClientModApis = 64;
         public const byte ModeFlagModCheck = 0x02;
         public const byte ModeFlagHorizonVisual = 0x08;
@@ -355,7 +355,8 @@ namespace SailwindCoop.Net
                     NativeCaulkCatalogDigest = BubbleWire.ReadBoundedString(r, 64);
                 if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == DeckChartsTag)
                     DeckCharts = r.GetUInt() == DeckChartsTag;
-                if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == CompleteNativeConsumptionTag)
+                if (r.AvailableBytes >= sizeof(uint) && (r.PeekUInt() == CompleteNativeConsumptionTag || r.PeekUInt() == 0x31434e43))
+                    // Consume retired CNC1 only to return an explicit version rejection, never as support.
                     CompleteNativeConsumption = r.GetUInt() == CompleteNativeConsumptionTag;
                 if (r.AvailableBytes != 0)
                     throw new InvalidDataException("Invalid trailing core client capability.");
@@ -433,7 +434,7 @@ namespace SailwindCoop.Net
         private const ushort AtomicNativeWaterCapability = 14;
         internal bool AtomicNativeWaterV1;
         internal bool DeckCharts, CompleteNativeConsumption;
-        private const ushort CompleteNativeConsumptionCapability = 17;
+        private const ushort CompleteNativeConsumptionCapability = 18;
         private const ushort AtomicStarterSetCapability = 15;
         internal bool AtomicStarterSetV1;
 

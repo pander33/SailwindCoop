@@ -115,7 +115,6 @@ namespace SailwindCoop
     /// <summary>Typed wrapper over the BepInEx config file.</summary>
     public sealed class CoopConfig
     {
-        public readonly ConfigEntry<string> ListenIp;
         public readonly ConfigEntry<int> Port;
         public readonly ConfigEntry<string> JoinIp;
         public readonly ConfigEntry<string> PlayerName;
@@ -125,7 +124,6 @@ namespace SailwindCoop
 
         // Server (host) tuning.
         public readonly ConfigEntry<int> MaxClients;
-        public readonly ConfigEntry<bool> AnnounceOnLan;
         public readonly ConfigEntry<int> DisconnectTimeoutMs;
         public readonly ConfigEntry<int> UpdateTimeMs;
         public readonly ConfigEntry<int> PingIntervalMs;
@@ -143,10 +141,8 @@ namespace SailwindCoop
 #endif
         public readonly ConfigEntry<string> ModSyncExclude;
 
-        // Steam transport (an alternative to typing an IP address; the LAN port keeps working).
+        // Steam friend discovery and invites. Game traffic still goes directly to the Dedicated server over UDP.
         public readonly ConfigEntry<bool> UseSteam;
-        public readonly ConfigEntry<bool> SteamFriendsOnly;
-        public readonly ConfigEntry<string> SteamJoinId;
         public readonly ConfigEntry<string> LastJoinAddress;
         public readonly ConfigEntry<string> LastJoinSteamId;
         public readonly ConfigEntry<int> LastJoinPort;
@@ -206,7 +202,6 @@ namespace SailwindCoop
             }
             catch (System.Exception) { }
             Port = c.Bind("Network", "Port", 7777, "Host UDP port.");
-            ListenIp = c.Bind("Network", "ListenIp", "0.0.0.0", "IP/interface the host listens on (0.0.0.0 = all interfaces). Applied when starting the host: a specific address accepts connections only on that interface.");
             JoinIp = c.Bind("Network", "JoinIp", "127.0.0.1", "Host for the client to join: an IP address or a host name, optionally with :port.");
             PlayerName = c.Bind("Network", "PlayerName", "Player", "Displayed player name.");
             SnapshotHz = c.Bind("Network", "SnapshotHz", 20, "State snapshot send rate (Hz), Stage 1+.");
@@ -215,7 +210,6 @@ namespace SailwindCoop
                 "Normalize food-debt refill and running and swimming costs to 60 FPS during co-op.");
 
             MaxClients = c.Bind("Server", "MaxClients", 10, "Maximum number of clients connected to the host at once (1 = single guest only). Applied on incoming connections.");
-            AnnounceOnLan = c.Bind("Server", "AnnounceOnLan", true, "The host answers players of the local network who look for a game, so it appears in their co-op menu. Off = the game is joined by address only. Applied when starting the host.");
             DisconnectTimeoutMs = c.Bind("Server", "DisconnectTimeoutMs", 5000, "Timeout (ms) without packets from a peer before it is considered disconnected.");
             UpdateTimeMs = c.Bind("Server", "UpdateTimeMs", 15, "Internal network manager update interval (ms). Lower = more frequent polling/sending, higher CPU load.");
             PingIntervalMs = c.Bind("Server", "PingIntervalMs", 1000, "Ping interval (ms) for latency estimation and connection keepalive.");
@@ -234,10 +228,8 @@ namespace SailwindCoop
             ModSyncExclude = c.Bind("Mods", "ModSyncExclude", "gravydevsupreme.xunity.autotranslator,gravydevsupreme.xunity.resourceredirector", "Comma-separated plugin GUIDs that are never listed, compared or shared (personal mods such as a UI translator, or mods only the host needs). A folder containing an excluded plugin is skipped whole. Applied on both host and client.");
 #endif
 
-            UseSteam = c.Bind("Steam", "UseSteam", false, "The co-op menu opens in Steam mode: host for Steam friends and join them without an IP address. Steam must be running and own Sailwind. Switch it in the co-op menu (F8 -> Connection). With Steam/FriendsOnly off a Steam host also accepts LAN clients on its UDP port.");
-            TransportChosen = c.Bind("UI", "TransportChosen", hadTransport, "A transport preference has been selected. Existing Steam/UseSteam configurations are respected.");
-            SteamFriendsOnly = c.Bind("Steam", "FriendsOnly", false, "Steam host: accept only players on your Steam friends list, and nobody through the LAN port. Off by default: anyone can join, by your Steam ID and on the LAN port. A host started in LAN mode is not affected. A config written by an earlier version keeps its saved value.");
-            SteamJoinId = c.Bind("Steam", "JoinId", "", "SteamID64 of the host joined last (17 digits). Filled in from the co-op menu.");
+            UseSteam = c.Bind("Steam", "UseSteam", false, "Show the Steam friends list instead of LAN discovery by default. The game still connects directly to the advertised Dedicated server.");
+            TransportChosen = c.Bind("UI", "TransportChosen", hadTransport, "A preferred server discovery list has been selected.");
             LastJoinAddress = c.Bind("Join", "LastAddress", "", "Last successfully joined LAN host (IP address or host name). Set by the mod only after the world is ready.");
             LastJoinSteamId = c.Bind("Join", "LastSteamId", "", "Steam ID of the last successfully joined host.");
             LastJoinPort = c.Bind("Join", "LastPort", 0, "Port of the last successfully joined LAN host.");

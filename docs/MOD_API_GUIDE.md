@@ -2,7 +2,7 @@
 
 **Development direction.** We are prioritizing the core and vanilla multiplayer. Existing integrations remain available. Once the core work is complete, we plan to expand the shared API. Mod authors will implement synchronization, validation and persistence for their own mechanics using these common services. The examples below describe the current API.
 
-`SailwindCoop.ModApi` ([current SDK and wire versions](mod-api/VERSIONS.md), wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK across **Solo**, **Legacy P2P**, **Embedded Bubble Host**, and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions.
+`SailwindCoop.ModApi` ([current SDK and wire versions](mod-api/VERSIONS.md), wire `MsgType 223..228`) gives third-party Sailwind mod authors a first-class, deterministic, topology-agnostic networking and persistent-state SDK in **Solo** and **Dedicated `SailwindCoop.Server` (`.NET 10`)** sessions. Legacy peer and embedded enum values remain for source compatibility; the current client does not start or join those modes.
 
 Both client distributions of `SailwindCoop.dll` (**Full** and **Thunderstore**) expose the **exact same public `SailwindCoop.ModApi` API surface and wire protocol**. Only state, lifecycle events, and verified non-executable media streams travel over the network — mods are never transferred between peers.
 
@@ -59,10 +59,10 @@ public sealed class MyBoatModPlugin : BaseUnityPlugin
 |---|---|
 | `ClientOptional` (`0`) | Joining clients do not need the mod installed. Packets with schema-match flags are routed only to compatible peers (`handle.HasActiveRemotePeer`, `handle.IsPeerCompatible(netId)`). Ideal for client HUDs, visual tweaks, optional audio. |
 | `SessionSymmetric` (`1`) | Active players in the session/cohort must match (`ModGuid`, `Requirement`, `SchemaVersion`, `ConfigFingerprint`, `PrefabFingerprint`). In dedicated worlds, requirements reset cleanly if all peers leave and a new cohort starts. |
-| `WorldCritical` (`2`) | Pinned into the world's `SMC3` compatibility record on first join (Dedicated Server) and enforced symmetrically on every future join (P2P and Dedicated). Even joining clients cannot add a *new* `WorldCritical` mod once a world was pinned without it. Ideal for mods adding persistent `ShipItem` prefabs or world-altering simulation state. |
+| `WorldCritical` (`2`) | Pinned into the world's `SMC3` compatibility record on first join (Dedicated Server) and enforced symmetrically on every future Dedicated join. Even joining clients cannot add a *new* `WorldCritical` mod once a world was pinned without it. Ideal for mods adding persistent `ShipItem` prefabs or world-altering simulation state. |
 
 ### `ModId` Derivation & Collision Guard
-`ModIdHasher.ComputeModId(modGuid)` normalizes the GUID (`Trim().ToLowerInvariant()`) and hashes via `Crc32` (remapping `0` to `1`). Both P2P (`ModSync`) and Dedicated Server (`ServerModCompatCoordinator`) verify `ModGuid` <-> `ModId` and reject sessions on hash collision.
+`ModIdHasher.ComputeModId(modGuid)` normalizes the GUID (`Trim().ToLowerInvariant()`) and hashes via `Crc32` (remapping `0` to `1`). The Dedicated server (`ServerModCompatCoordinator`) verifies `ModGuid` <-> `ModId` and reject sessions on hash collision.
 
 ---
 
@@ -72,10 +72,10 @@ For an opt-in Dedicated endpoint that fastens or releases an existing deck item,
 
 Use `handle.Authority` instead of hardcoding `Net.Role == Role.Host`! Under Multi-Bubble WorldServer, multiple bubble leaders run boat physics concurrently in different archipelagos:
 
-- `LocalNetId` / `LocalPlayerId`: current session IDs (`1u` for P2P host, server-assigned IDs in Dedicated/Embedded).
-- `IsWorldAuthority`: `true` in `Offline`/Solo, on P2P host, or on the embedded-host owner. Always `false` on remote dedicated clients (world truth lives in `WorldServerHost`).
-- `IsBubbleLeader`: `true` in `Offline`/Solo, on P2P host, or on the elected simulation leader of the local spatial bubble (`~900..1350 m` clustering hysteresis).
-- `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo, on P2P host, or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
+- `LocalNetId` / `LocalPlayerId`: current server-assigned session IDs.
+- `IsWorldAuthority`: `true` in `Offline`/Solo. Always `false` on remote dedicated clients (world truth lives in `WorldServerHost`).
+- `IsBubbleLeader`: `true` in `Offline`/Solo or on the elected simulation leader of the local spatial bubble (`~900..1350 m` clustering hysteresis).
+- `SimulatesBoat(ushort boatIndex)`: **the canonical physics gate**. Returns `true` in Solo or on the bubble leader currently assigned to `boatIndex`. Always `false` for slaved/puppet hulls.
 - `CanControlItem(uint itemId)`: returns `true` when the local client holds authority/ownership over the item.
 
 ### Session Lifecycle & Tick Order
@@ -102,7 +102,7 @@ In `CoopBehaviour`:
 |---|---|---|---|
 | `SendToWorldServer` (`223`) | `ReliableOrdered` | `16 384 B` | Delivered to a `.NET 10` server plugin (`IModNetworkService.RegisterEndpoint` / `RegisterRpcHandler` in API v4 or `RegisterModEndpoint` in v1–v3). Clients can check `handle.HasServerEndpoint` and `handle.ServerEndpointSchemaVersion` to detect whether the connected dedicated server hosts a matching companion plugin. |
 | `SendToBubbleLeader` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Forwarded to the bubble leader simulating the sender's bubble; loopbacks locally when the sender is already the bubble leader (or in `Offline`/Solo). |
-| `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | **Leader-only** (`IsBubbleLeader` / P2P host; packets from non-leaders are dropped). Relayed within current `BubbleId`; set `includeSelf: true` to loopback locally as well. |
+| `BroadcastToBubbleMembers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | **Leader-only** (`IsBubbleLeader`; packets from non-leaders are dropped). Relayed within current `BubbleId`; set `includeSelf: true` to loopback locally as well. |
 | `BroadcastToSessionPeers` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Relayed to every compatible peer across all bubbles; set `includeSelf: true` to include the sender. |
 | `BroadcastToBoatSimulators` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Targeted to `boatIndex` (`ScopeRef = boatIndex`): fans out to bubble members when sent by the bubble leader, and delivers **only to the bubble leader** when sent by a non-leader member. |
 | `SendToPlayer` (`223`/`224`) | `Reliable` or `Unreliable` | `16 KB` / `900 B` | Direct unicast (`targetNetId`). |
@@ -154,7 +154,7 @@ Instead of writing manual `Resync` baselines and save patches, mods can store ke
 ## 7. Non-Executable Media Streams (`IModStreamService`, `MsgType 228`)
 
 For custom paintings, chart overlays, or audio clips (`<= 1 MB`, `8 KB` chunks):
-- `SendMediaStream(uint targetNetId, ModMediaKind mediaKind, byte[] data)`: pass `targetNetId = 0u` to broadcast to compatible peers in your bubble (all compatible peers in P2P) or `targetNetId > 0u` to unicast to one peer. Returns a local `streamId` (`0u` if invalid or `Offline`). Call `AbortStream(streamId)` to cancel an active stream, and `RegisterStreamHandler(mediaKind, handler)` to receive completed payloads. Router allows at most `2` concurrent inbound streams per peer (`MaxInboundStreamsPerPeer`).
+- `SendMediaStream(uint targetNetId, ModMediaKind mediaKind, byte[] data)`: pass `targetNetId = 0u` to broadcast to compatible peers in your bubble or `targetNetId > 0u` to unicast to one peer. Returns a local `streamId` (`0u` if invalid or `Offline`). Call `AbortStream(streamId)` to cancel an active stream, and `RegisterStreamHandler(mediaKind, handler)` to receive completed payloads. Router allows at most `2` concurrent inbound streams per peer (`MaxInboundStreamsPerPeer`).
 - Allowed `ModMediaKind`: `Png` (`1`), `Jpeg` (`2`), `Webp` (`3`), `OggVorbis` (`4`), `Utf8Json` (`5`), `RawNonExec` (`6`).
 - On `Begin` and completion, sender, router (`ModApiRouter`), and receiver verify magic signatures (`PNG`/`JPEG`/`WebP`/`OggS`) or `Utf8Json` (no NUL bytes, strict UTF-8, starts with `{` or `[`), and **unconditionally abort** executable headers (`MZ`, `ELF`, Mach-O) and archive containers (`PK\x03\x04`, `Rar!`, `7z`, `GZip`, `XZ`, `BZ2`, `Zstd`, Unix `ar` `!<arch>`, `TAR`).
 - Incremental SHA-256 verification runs across the stream before `Action<ModStreamReceivedContext>` is invoked in memory.

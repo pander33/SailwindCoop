@@ -634,13 +634,18 @@ namespace SailwindCoop.WorldServer
                 : Path.Combine(fallbackWorldDir, "server.config.json");
         }
 
-        public string ResolveWorldDirectory(string baseDir)
+        public string ResolveWorldDirectory(string baseDir) => ResolveWorldDirectory(baseDir, WorldDirectory);
+
+        private static string ResolveWorldDirectory(string baseDir, string configuredDirectory)
         {
-            string raw = string.IsNullOrWhiteSpace(WorldDirectory) ? "world" : WorldDirectory.Trim();
+            string raw = string.IsNullOrWhiteSpace(configuredDirectory) ? "world" : configuredDirectory.Trim();
             return Path.IsPathRooted(raw)
                 ? Path.GetFullPath(raw)
                 : Path.GetFullPath(Path.Combine(baseDir, raw));
         }
+
+        // Runtime provenance only. Offline readers keep the original layout semantics.
+        internal bool CanonicalDedicatedGameplay;
 
         public string ToJson() => SimpleJson.SerializeObject(ToFields());
 
@@ -730,14 +735,23 @@ namespace SailwindCoop.WorldServer
             }
             if (ModApiMaxBytesPerMod != defaults.ModApiMaxBytesPerMod) dict["ModApiMaxBytesPerMod"] = ModApiMaxBytesPerMod;
             if (ModApiMaxTotalBytes != defaults.ModApiMaxTotalBytes) dict["ModApiMaxTotalBytes"] = ModApiMaxTotalBytes;
+            if (CanonicalDedicatedGameplay) DedicatedGameplayPolicy.RemoveRetiredKeys(dict);
 
             return dict;
         }
 
         public static ServerConfig FromJson(string json) => FromFields(SimpleJson.ParseObject(json));
 
-        private static ServerConfig FromFields(Dictionary<string, object> map)
+        private static ServerConfig FromFields(Dictionary<string, object> map, bool canonicalDedicated = false)
         {
+            if (canonicalDedicated)
+            {
+                // Keep the original raw map for transactional config edits.
+                // Retired values must not enter the typed reader, even if they
+                // were mis-typed, or a stale .bak could silently select a world.
+                map = new Dictionary<string, object>(map, map.Comparer);
+                DedicatedGameplayPolicy.RemoveRetiredKeys(map, checkCargoConflict: true);
+            }
             var cfg = new ServerConfig();
             cfg.WorldId = SimpleJson.GetString(map, "WorldId", cfg.WorldId);
             cfg.WorldName = SimpleJson.GetString(map, "WorldName", cfg.WorldName);
@@ -814,7 +828,8 @@ namespace SailwindCoop.WorldServer
                 Enum.IsDefined(typeof(ItemOwnershipPolicy), parsedPolicy))
                 cfg.ItemOwnershipPolicy = parsedPolicy;
             cfg.LockVesselsToCrew = SimpleJson.GetBool(map, "LockVesselsToCrew", cfg.LockVesselsToCrew);
-            if (map.TryGetValue("MissionTimerMode", out object timer)) cfg.MissionTimerMode = ParseMissionTimerMode(timer as string);
+            if (map.TryGetValue("MissionTimerMode", out object timer))
+                cfg.MissionTimerMode = ParseMissionTimerMode(timer as string);
             cfg.PauseWhenEmpty = SimpleJson.GetBool(map, "PauseWhenEmpty", cfg.PauseWhenEmpty);
             cfg.BackupIntervalMinutes = Math.Max(0, SimpleJson.GetInt(map, "BackupIntervalMinutes", cfg.BackupIntervalMinutes));
             cfg.BackupKeepCount = Math.Max(1, SimpleJson.GetInt(map, "BackupKeepCount", cfg.BackupKeepCount));
@@ -889,6 +904,21 @@ namespace SailwindCoop.WorldServer
         }
 
         public static bool TryLoadReadOnlyFromFile(string configFilePath, out ServerConfig config, out string error)
+            => TryLoadReadOnlyFromFile(configFilePath, out config, out error, canonicalDedicated: false);
+
+        internal static bool TryLoadReadOnlyFromFile(string configFilePath, out ServerConfig config, out string error,
+            bool canonicalDedicated)
+            => TryReadConfig(configFilePath, out config, out error, _ => canonicalDedicated);
+
+        internal static bool TryLoadReadOnlyForWorld(string configFilePath, string worldDirectory, string configDirectory,
+            out ServerConfig config, out string error)
+            => TryReadConfig(configFilePath, out config, out error, fields =>
+                DedicatedWorldProfile.HasCurrentMarker(!string.IsNullOrWhiteSpace(worldDirectory)
+                    ? worldDirectory
+                    : ResolveWorldDirectory(configDirectory, SimpleJson.GetString(fields, "WorldDirectory", "world"))));
+
+        private static bool TryReadConfig(string configFilePath, out ServerConfig config, out string error,
+            Func<Dictionary<string, object>, bool> usesDedicatedGrammar)
         {
             config = null;
             error = "";
@@ -903,7 +933,7 @@ namespace SailwindCoop.WorldServer
                 return false;
 
             // Explicit offline maintenance must fail closed on a broken primary. A backup
-            // may point at a different world; only running-server recovery can repair it.
+            // may point at a different world; do not silently select it for an explicit read.
             string pathToRead = hasPrimary ? fullPath : bakPath;
             try
             {
@@ -914,7 +944,14 @@ namespace SailwindCoop.WorldServer
                     text = r.ReadToEnd();
                 }
 
-                ServerConfig loaded = FromJson(text);
+                var fields = SimpleJson.ParseObject(text);
+                bool canonical = usesDedicatedGrammar(fields);
+                ServerConfig loaded = FromFields(fields, canonical);
+                if (canonical)
+                {
+                    loaded.ValidateCargoTradeModes();
+                    DedicatedGameplayPolicy.Apply(loaded);
+                }
                 loaded.UseRealStarterWorld = true;
                 loaded.ConfigFilePath = fullPath;
                 config = loaded;
@@ -932,7 +969,19 @@ namespace SailwindCoop.WorldServer
             => LoadOrCreateGuarded(configFilePath, out createdNew, defaultWorldDirectory, beforeWrite: null);
 
         internal static ServerConfig LoadOrCreateGuarded(string configFilePath, out bool createdNew,
-            string defaultWorldDirectory, Action<ServerConfig> beforeWrite)
+            string defaultWorldDirectory, Action<ServerConfig> beforeWrite, bool canonicalDedicated = false)
+        {
+            var cfg = PrepareLoadOrCreate(configFilePath, out createdNew, defaultWorldDirectory, beforeWrite,
+                out var publish, canonicalDedicated);
+            publish(cfg.WorldId);
+            return cfg;
+        }
+
+        // Capture the operator fields before CLI overrides. The live host can
+        // defer writing defaults/identity until checkpoint and WAL verification.
+        internal static ServerConfig PrepareLoadOrCreate(string configFilePath, out bool createdNew,
+            string defaultWorldDirectory, Action<ServerConfig> beforeWrite, out Action<string> publish,
+            bool canonicalDedicated = false)
         {
             if (string.IsNullOrWhiteSpace(configFilePath))
                 throw new ArgumentException("Config file path must not be empty.", nameof(configFilePath));
@@ -941,16 +990,20 @@ namespace SailwindCoop.WorldServer
 
             if (File.Exists(fullPath) || File.Exists(fullPath + ".bak"))
             {
-                var fields = ReadFields(fullPath, out ServerConfig loaded, out bool recovered);
+                var fields = ReadFields(fullPath, out ServerConfig loaded, out bool recovered, canonicalDedicated);
                 loaded.UseRealStarterWorld = true;
                 loaded.ConfigFilePath = fullPath;
+                string storedId = SimpleJson.GetString(fields, "WorldId", "");
+                bool missingId = IsPlaceholderOrEmptyWorldId(storedId);
+                if (missingId) loaded.WorldId = Guid.NewGuid().ToString("N");
                 beforeWrite?.Invoke(loaded);
-                if (IsPlaceholderOrEmptyWorldId(SimpleJson.GetString(fields, "WorldId", "")))
+                publish = authoritativeWorldId =>
                 {
-                    loaded.WorldId = Guid.NewGuid().ToString("N");
-                    fields["WorldId"] = loaded.WorldId;
-                    WriteFields(fullPath, fields, recovered);
-                }
+                    if (!missingId && (!canonicalDedicated || string.Equals(storedId, authoritativeWorldId, StringComparison.Ordinal)))
+                        return;
+                    fields["WorldId"] = authoritativeWorldId;
+                    WriteFields(fullPath, fields, recovered, loaded.CanonicalDedicatedGameplay);
+                };
                 createdNew = false;
                 return loaded;
             }
@@ -964,10 +1017,15 @@ namespace SailwindCoop.WorldServer
                 ConfigFilePath = fullPath,
             };
             beforeWrite?.Invoke(created);
-            string parentDir = Path.GetDirectoryName(fullPath);
-            if (!string.IsNullOrEmpty(parentDir))
-                Directory.CreateDirectory(parentDir);
-            created.Save(fullPath);
+            var defaults = created.ToFields();
+            publish = authoritativeWorldId =>
+            {
+                string parentDir = Path.GetDirectoryName(fullPath);
+                if (!string.IsNullOrEmpty(parentDir))
+                    Directory.CreateDirectory(parentDir);
+                defaults["WorldId"] = authoritativeWorldId;
+                WriteFields(fullPath, defaults, recovered: false);
+            };
             createdNew = true;
             return created;
         }
@@ -1012,7 +1070,8 @@ namespace SailwindCoop.WorldServer
         }
 
         // Parse inside Read so both JSON syntax and config conversion participate in recovery.
-        internal static Dictionary<string, object> ReadFields(string path, out ServerConfig config, out bool recovered)
+        internal static Dictionary<string, object> ReadFields(string path, out ServerConfig config, out bool recovered,
+            bool canonicalDedicated = false)
         {
             ServerConfig loaded = null;
             var fields = AtomicSaveFile.Read(path, stream =>
@@ -1020,7 +1079,7 @@ namespace SailwindCoop.WorldServer
                 using (var reader = new StreamReader(stream, Encoding.UTF8))
                 {
                     var map = SimpleJson.ParseObject(reader.ReadToEnd());
-                    loaded = FromFields(map);
+                    loaded = FromFields(map, canonicalDedicated);
                     return map;
                 }
             }, out recovered);
@@ -1028,23 +1087,25 @@ namespace SailwindCoop.WorldServer
             return fields;
         }
 
-        internal static void WriteFields(string path, Dictionary<string, object> fields, bool recovered)
+        internal static void WriteFields(string path, Dictionary<string, object> fields, bool recovered,
+            bool canonicalDedicated = false)
         {
+            if (canonicalDedicated) DedicatedGameplayPolicy.RemoveRetiredKeys(fields);
             byte[] bytes = Encoding.UTF8.GetBytes(SimpleJson.SerializeObject(fields));
             AtomicSaveFile.Write(path, s => s.Write(bytes, 0, bytes.Length), preserveBackup: recovered);
         }
 
         internal static void PreflightSave(string path)
         {
-            ReadExistingFields(path, out _, out _);
+            if (File.Exists(path) || File.Exists(path + ".bak")) ReadFields(path, out _, out _);
         }
 
-        private static Dictionary<string, object> ReadExistingFields(string path, out ServerConfig config, out bool recovered)
+        private Dictionary<string, object> ReadExistingFields(string path, out ServerConfig config, out bool recovered)
         {
             config = null;
             recovered = false;
             return File.Exists(path) || File.Exists(path + ".bak")
-                ? ReadFields(path, out config, out recovered)
+                ? ReadFields(path, out config, out recovered, CanonicalDedicatedGameplay)
                 : null;
         }
 
@@ -1065,7 +1126,7 @@ namespace SailwindCoop.WorldServer
                         fields[kv.Key] = kv.Value;
                 }
             }
-            WriteFields(path, fields, recovered);
+            WriteFields(path, fields, recovered, CanonicalDedicatedGameplay);
         }
     }
 }

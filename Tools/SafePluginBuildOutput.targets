@@ -1,0 +1,34 @@
+<Project>
+  <!-- Treat the installed game as a reference source, never as build or publish output. -->
+  <PropertyGroup>
+    <_InstalledPlugins>$([MSBuild]::NormalizeDirectory('$(GameDir)', 'BepInEx', 'plugins'))</_InstalledPlugins>
+    <_InstalledGame>$([MSBuild]::NormalizeDirectory('$(GameDir)'))</_InstalledGame>
+    <_BuildProjectRoot>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)'))</_BuildProjectRoot>
+  </PropertyGroup>
+  <Target Name="RejectLiveGamePluginBuild" BeforeTargets="PrepareForBuild;CopyFilesToOutputDirectory;StripFacades">
+    <PropertyGroup>
+      <_GuardOutputPath>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(OutputPath)'))</_GuardOutputPath>
+      <_GuardTargetDir>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(TargetDir)'))</_GuardTargetDir>
+      <_GuardBaseIntermediateOutputPath>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)'))</_GuardBaseIntermediateOutputPath>
+      <_GuardIntermediateOutputPath>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(IntermediateOutputPath)'))</_GuardIntermediateOutputPath>
+      <_GuardMSBuildProjectExtensionsPath>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(MSBuildProjectExtensionsPath)'))</_GuardMSBuildProjectExtensionsPath>
+    </PropertyGroup>
+    <Error Condition="$([System.String]::Copy('$(_GuardOutputPath)').StartsWith('$(_InstalledPlugins)', System.StringComparison.OrdinalIgnoreCase)) Or ($([System.String]::Copy('$(_GuardOutputPath)').StartsWith('$(_InstalledGame)', System.StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('$(_GuardOutputPath)').StartsWith('$(_BuildProjectRoot)', System.StringComparison.OrdinalIgnoreCase)))"
+           Text="Refusing to build into the installed game directory: $(_GuardOutputPath). Use a separate staging directory and install explicitly." />
+    <Error Condition="$([System.String]::Copy('$(_GuardTargetDir)').StartsWith('$(_InstalledPlugins)', System.StringComparison.OrdinalIgnoreCase)) Or ($([System.String]::Copy('$(_GuardTargetDir)').StartsWith('$(_InstalledGame)', System.StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('$(_GuardTargetDir)').StartsWith('$(_BuildProjectRoot)', System.StringComparison.OrdinalIgnoreCase)))"
+           Text="Refusing to build into the installed game directory: $(_GuardTargetDir). Use a separate staging directory and install explicitly." />
+    <Error Condition="$([System.String]::Copy('$(_GuardBaseIntermediateOutputPath)').StartsWith('$(_InstalledPlugins)', System.StringComparison.OrdinalIgnoreCase)) Or ($([System.String]::Copy('$(_GuardBaseIntermediateOutputPath)').StartsWith('$(_InstalledGame)', System.StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('$(_GuardBaseIntermediateOutputPath)').StartsWith('$(_BuildProjectRoot)', System.StringComparison.OrdinalIgnoreCase)))"
+           Text="Refusing to build into the installed game directory: $(_GuardBaseIntermediateOutputPath). Use a separate staging directory and install explicitly." />
+    <Error Condition="$([System.String]::Copy('$(_GuardIntermediateOutputPath)').StartsWith('$(_InstalledPlugins)', System.StringComparison.OrdinalIgnoreCase)) Or ($([System.String]::Copy('$(_GuardIntermediateOutputPath)').StartsWith('$(_InstalledGame)', System.StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('$(_GuardIntermediateOutputPath)').StartsWith('$(_BuildProjectRoot)', System.StringComparison.OrdinalIgnoreCase)))"
+           Text="Refusing to build into the installed game directory: $(_GuardIntermediateOutputPath). Use a separate staging directory and install explicitly." />
+    <Error Condition="$([System.String]::Copy('$(_GuardMSBuildProjectExtensionsPath)').StartsWith('$(_InstalledPlugins)', System.StringComparison.OrdinalIgnoreCase)) Or ($([System.String]::Copy('$(_GuardMSBuildProjectExtensionsPath)').StartsWith('$(_InstalledGame)', System.StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('$(_GuardMSBuildProjectExtensionsPath)').StartsWith('$(_BuildProjectRoot)', System.StringComparison.OrdinalIgnoreCase)))"
+           Text="Refusing to build into the installed game directory: $(_GuardMSBuildProjectExtensionsPath). Use a separate staging directory and install explicitly." />
+  </Target>
+  <Target Name="RejectLiveGamePluginPublish" BeforeTargets="PrepareForPublish;ComputeAndCopyFilesToPublishDirectory;CopyFilesToPublishDirectory" Condition="'$(PublishDir)' != ''">
+    <PropertyGroup>
+      <_PluginPublishDestination>$([MSBuild]::NormalizeDirectory('$(MSBuildProjectDirectory)', '$(PublishDir)'))</_PluginPublishDestination>
+    </PropertyGroup>
+    <Error Condition="$([System.String]::Copy('$(_PluginPublishDestination)').StartsWith('$(_InstalledPlugins)', System.StringComparison.OrdinalIgnoreCase)) Or ($([System.String]::Copy('$(_PluginPublishDestination)').StartsWith('$(_InstalledGame)', System.StringComparison.OrdinalIgnoreCase)) And !$([System.String]::Copy('$(_PluginPublishDestination)').StartsWith('$(_BuildProjectRoot)', System.StringComparison.OrdinalIgnoreCase)))"
+           Text="Refusing to publish into the installed game directory: $(_PluginPublishDestination). Use a separate staging directory and install explicitly." />
+  </Target>
+</Project>

@@ -21,16 +21,43 @@ namespace SailwindCoop.WorldServer
         // A missing marker is not a request to create a fresh world over existing data.
         internal static void Preflight(string directory, ServerConfig config)
         {
+            RejectRawImport(config);
             if (IsInitializedOrIncomplete(directory))
             {
-                if (!CheckpointWriter.HasDurableCommandLayoutIn(directory) ||
-                    DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(directory)) != RequiredFeatures ||
+                if (!HasCurrentMarker(directory) ||
                     !CheckpointWriter.TryLoadLatestValidReadOnly(directory, out var db, out _, out var manifest))
                     throw Incompatible();
                 RequirePlayableCheckpoint(db, manifest);
             }
-            else if (!ServerConfig.IsPlaceholderOrEmptyWorldId(config.WorldId))
-                RequireWorldId(config.WorldId);
+            else
+            {
+                if (!ServerConfig.IsPlaceholderOrEmptyWorldId(config.WorldId))
+                    RequireWorldId(config.WorldId);
+                RejectDroppedSave(directory, config);
+            }
+        }
+
+        // This only selects the config grammar. Opening/inspecting a world
+        // still requires validating the selected checkpoint and its marker.
+        internal static bool HasCurrentMarker(string directory) =>
+            CheckpointWriter.HasDurableCommandLayoutIn(directory) &&
+            DurableWorldLayout.Decode(CheckpointWriter.ReadVerifiedDurableCommandMarker(directory)) == RequiredFeatures;
+
+        private const string RawImportRefusal =
+            "Raw vanilla save import is disabled for Dedicated worlds. Use Sailwind's F8 > Settings > " +
+            "Export World Pack on a trusted local copy, then use a new world directory. The source save was not modified.";
+
+        internal static void RejectRawImport(ServerConfig config = null, string commandLinePath = null)
+        {
+            if (!string.IsNullOrWhiteSpace(commandLinePath) || !string.IsNullOrWhiteSpace(config?.ImportSave) ||
+                !string.IsNullOrWhiteSpace(config?.ImportSavePath))
+                throw new InvalidDataException(RawImportRefusal);
+        }
+
+        internal static void RejectDroppedSave(string directory, ServerConfig config)
+        {
+            if (VanillaSaveImporter.FindDroppedSaveFile(directory, null, config.SecondarySaveSearchDir) != null)
+                throw new InvalidDataException(RawImportRefusal);
         }
 
         // Do not mistake a partial copy of a world for a blank directory. Empty standard

@@ -195,6 +195,12 @@ namespace ProtocolSmoke
                 if (decoded == null || !decoded.ScopedItemStreamsV1 || !decoded.NativeConsumptionV1 ||
                     !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1 || !decoded.DeckCharts || !decoded.CompleteNativeConsumption)
                     failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
+                var oldAck = (byte[])frame.Clone();
+                oldAck[oldAck.Length - sizeof(ushort)] = 17;
+                var decodedOld = Protocol.ReadBody(MsgType.HelloExtAck,
+                    new NetDataReader(oldAck, 1, oldAck.Length)) as HelloExtAckMsg;
+                if (decodedOld == null || !decodedOld.NativeConsumptionV1 || decodedOld.CompleteNativeConsumption)
+                    failures.Add("The retired complete-consumption acknowledgement must not enable the expanded soup intent.");
                 ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.DeckCharts = ack.CompleteNativeConsumption = ack.AtomicNativeWaterV1 = ack.AtomicStarterSetV1 = false;
                 frame = Protocol.Write(ack).CopyData();
                 var reset = Protocol.ReadBody(MsgType.HelloExtAck,
@@ -214,6 +220,10 @@ namespace ProtocolSmoke
                 DecodeHello(baselineHello)?.CompleteNativeConsumption != false ||
                 DecodeHello(completeHello) is not HelloExtMsg decodedHello || !decodedHello.CompleteNativeConsumption || !decodedHello.DeckCharts)
                 failures.Add("Complete native consumption must coexist with the chart challenge trailer.");
+            var oldHello = (byte[])completeHello.Clone();
+            oldHello[oldHello.Length - 1] = (byte)'1';
+            if (DecodeHello(oldHello) is not HelloExtMsg legacyHello || legacyHello.CompleteNativeConsumption || !legacyHello.DeckCharts)
+                failures.Add("CNC1 must allow a version rejection without negotiating the expanded soup intent.");
             for (int end = baselineHello.Length + 1; end < completeHello.Length; end++)
                 if (DecodeHello(completeHello.Take(end).ToArray()) != null)
                     failures.Add("Truncated complete native consumption extension was accepted.");

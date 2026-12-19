@@ -8,8 +8,8 @@
 | Typed client API | 3 |
 | Source bridge runtime ABI | 3 |
 | Minimum ABI accepted by the source bridge | 1 |
-| Classic P2P wire protocol | 142 |
-| Dedicated / Embedded wire protocol | 143 |
+| Classic P2P wire protocol (retired) | 142 |
+| Dedicated wire protocol | 143 |
 | Dedicated server plugin API | 4 |
 | Dedicated server Contracts release | 0.20.0 |
 

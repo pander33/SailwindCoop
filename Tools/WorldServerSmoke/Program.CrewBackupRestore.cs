@@ -69,6 +69,15 @@ internal static partial class Program
             catch (Exception ex) when (ex is IOException || ex is InvalidDataException) { refused = true; }
             Assert(refused, "invalid or overlapping restore expected to fail");
         }
+        Assert(ServerCliOptions.TryParse(new[] { "--world", restored, "--name", "Temporary launch name",
+            "--port", "18776", "--bind", "127.0.0.1", "--smoke-boot", "--no-pause" }, out var launchOpts, out _) &&
+            DedicatedServerApp.Run(launchOpts, "0.20.0") == 0, "CLI boots a restored directory without any copied config");
+        string configPath = Path.Combine(restored, "server.config.json");
+        Assert(ServerConfig.TryLoadReadOnlyFromFile(configPath, out var generated, out _) &&
+            generated.WorldId == cfg.WorldId && generated.Port == 7777 &&
+            generated.WorldName == new ServerConfig().WorldName && !File.Exists(configPath + ".bak"),
+            "the first generated config uses the verified UUID in one write and does not persist run-only CLI overrides");
+
         byte[] current = File.ReadAllBytes(Path.Combine(restored, "current.manifest"));
         Refused(zip, restored);
         Refused(zip, Path.Combine(world, "nested-restore"));

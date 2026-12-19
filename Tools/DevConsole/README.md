@@ -6,14 +6,15 @@ without a rebuild. `devrun.ps1` / `devrun.sh` compiles a snippet and posts it to
 loads it and runs it on Unity's main thread.
 
 **It executes arbitrary code in the game process. Never ship it and never copy it to another
-player.** It builds into its own folder, `BepInEx/plugins/SailwindCoopDevConsole/`, so it is not part
-of the `SailwindCoop` plugin folder that gets packed. Delete that folder to remove it.
+player.** The build writes to the project output, not the installed game. For testing only,
+manually copy the DLL to an isolated game's `BepInEx/plugins/SailwindCoopDevConsole/` folder.
+Delete that folder to uninstall it. It is not packed with SailwindCoop.
 
 ## Build
 
 ```bash
 dotnet build Tools/DevConsole/DevConsole.csproj -c Release
-# Or build to an isolated directory without touching the game folder:
+# Or select a different staging directory:
 dotnet build Tools/DevConsole/DevConsole.csproj -c Release -p:OutputPath=bin\DevConsole\
 ```
 

@@ -1,15 +1,15 @@
 # Third-Party Mod Network API (`SailwindCoop.ModApi`) — Engineering Specification
 
-The current protocol is **143** for Dedicated / Embedded and **142** for Classic LAN / Steam (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
+The current protocol is **143** for standalone Dedicated (`.NET 10` `SailwindCoop.Server`, `net46` BepInEx plugin). This specification defines the **public, versioned networking and persistence SDK** for third-party Sailwind modders and future compatibility adapters.
 
-> **Implementation status:** Stages `M1`–`M5` are implemented and merged on `main`: `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
+> **Implementation status:** The Dedicated implementation includes `SailwindCoop.ModApi` contracts, `MsgType 223..228`, `WalOpKind.ModStateTransaction = 18`, and the `.NET 10` `ISailwindServerPlugin` host/loader are built and covered by automated smoke suites (see [docs/MOD_API_GUIDE.md](../MOD_API_GUIDE.md) and [Tools/ModApiSdk/README-MOD-API.md](../../Tools/ModApiSdk/README-MOD-API.md)).
 
 ## Specification Map
 
 | Document | Scope |
 |---|---|
 | [01. Registration & Wire Protocol](01-REGISTRATION-AND-WIRE-PROTOCOL.md) | `ModRegistrationSpec`, `ClientOptional` / `SessionSymmetric` / `WorldCritical` policies, `HelloExt` (`200`) integration, 6-byte `(uint ModId, ushort MessageId)` addressing, exact binary wire formats for `MsgType 223..228` |
-| [02. Authority, Bubbles & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) | Authority matrix (`Offline` / `P2P` / `EmbeddedBubble` / `Dedicated`), `Join` / `BubblePrewarm` / `VesselHandover` / `Leader Failover` / `Parked` catch-up transitions, 5 storage scopes, `SMA1` container (`Sidecars["modapi:v1"]`), `WalOpKind.ModStateTransaction = 18`, and 24/7 GC |
+| [02. Authority, Bubbles & State Store](02-AUTHORITY-BUBBLES-AND-STATE-STORE.md) | Authority matrix (`Offline` / `Dedicated`; historical enum values are reserved), `Join` / `BubblePrewarm` / `VesselHandover` / `Leader Failover` / `Parked` catch-up transitions, 5 storage scopes, `SMA1` container (`Sidecars["modapi:v1"]`), `WalOpKind.ModStateTransaction = 18`, and 24/7 GC |
 | [03. Client SDK, Entities, Coordinates & Zero-DLL Bridge](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md) | Public `namespace SailwindCoop.ModApi`, `CoordSpace` and `NetTransform` wrappers, dual-transform `ShipItem` safety, custom prefab registration, dynamic `ModBubbleLinkLease`, `CoopBehaviour` tick order, `RunGuarded` fault isolation, and single-file `CoopModBridge.cs` |
 | [04. .NET Server Plugins, Quotas, Fault Isolation & Thunderstore](04-SERVER-PLUGINS-SECURITY-AND-THUNDERSTORE.md) | Optional `ISailwindServerPlugin` SDK for the `.NET 10` daemon (`Server/`), session/economy/anti-grief hooks, router token buckets and `ModStateStore` quotas, `ModFaultTracker` circuit breaker, and **Thunderstore** / `Tools/scan-strings.ps1` compliance |
 | [05. Modder Cookbook & `Sync/Compat` Evolution](05-MODDER-COOKBOOK-AND-COMPAT-MAPPING.md) | 5 end-to-end C# examples (boat tint, brewing/cooking with `Parked` catch-up & WAL CAS, pet/grappling hook with `NetTransform` & `BubbleLink`, `Channel 3` PNG media streams, `.NET 10` server anti-grief guard) and freezing bespoke `MsgType` growth |
@@ -18,13 +18,12 @@ Related architecture docs: [docs/dedicated/README.md](../dedicated/README.md), [
 
 ---
 
-## Core Principle: Write Once for Solo, P2P, and Dedicated Bubbles
+## Core Principle: Write Once for Solo and Dedicated Bubbles
 
-Sailwind has no built-in multiplayer, and SailwindCoop runs across four distinct runtime topologies:
+Sailwind has no built-in multiplayer, and SailwindCoop supports solo and Dedicated multiplayer:
 1. **Offline (single-player):** `IsInSession == false`; the local player owns the world, all ships, and all items.
-2. **Legacy P2P / Embedded PeerHost:** 1-click co-op over LAN or Steam (classic `CoopNet` P2P or `EmbeddedWorldServer` inside the host game).
-3. **Dedicated Server (`.NET 10`) — `BubbleLeader`:** the dedicated server owns world persistence without running Unity/PhysX; boat physics inside a spatial bubble `(BubbleId, BubbleEpoch)` are simulated by the elected bubble leader.
-4. **Dedicated Server (`.NET 10`) — `BubbleMember`:** a client sailing near another leader receives kinematic/replicated boat and mod states relayed through `WorldServer`.
+2. **Dedicated Server (`.NET 10`) — `BubbleLeader`:** the dedicated server owns world persistence without running Unity/PhysX; boat physics inside a spatial bubble `(BubbleId, BubbleEpoch)` are simulated by the elected bubble leader.
+3. **Dedicated Server (`.NET 10`) — `BubbleMember`:** a client sailing near another leader receives kinematic/replicated boat and mod states relayed through `WorldServer`.
 
 ```text
 +-----------------------------------------------------------------------------+
@@ -47,7 +46,7 @@ Sailwind has no built-in multiplayer, and SailwindCoop runs across four distinct
               v                                                 v
   Direct local execution                          +----------------------------+
   (IsBubbleLeader == true,                        |   WorldServer (.NET)       |
-   SimulatesBoat == true)                         |   (Embedded or Dedicated)  |
+   SimulatesBoat == true)                         |   (standalone Dedicated)   |
                                                   |  - ModStateStore + WAL(18) |
                                                   |  - ModApiRouter + quotas   |
                                                   |  - Sidecar "modapi:v1"     |
@@ -63,6 +62,8 @@ Sailwind has no built-in multiplayer, and SailwindCoop runs across four distinct
 ```
 
 ---
+
+Historical peer and embedded mode names in the contracts are reserved; do not check for them as a way to enter multiplayer.
 
 ## Why `ModStateStore` Solves the Headless Dedicated Server Problem
 
@@ -96,4 +97,4 @@ The remaining ~5% of scenarios (public economy/RP rules, anti-grief enforcement,
 
 1. **Preserve `F1` & Protocol Reserves:** `MsgType` slots `173..199` remain reserved for upstream gameplay messages and slot `250` remains unassigned (enforced by `ProtocolSmoke`). All modder networking multiplexes over just **6 `MsgType` values (`223..228`)**.
 2. **Preserve `ModFeatures` Bits:** The 64-bit `ModFeatures` bitmask remains strictly for built-in `Sync/Compat/` adapters. Third-party mods are identified by 32-bit CRC hashes of normalized `ModGuid` strings and never require edits to `SailwindCoop` core.
-3. **BubbleAuthority & Anti-Spoof:** Client-to-peer traffic flows through `WorldServer` (or `EmbeddedHost` / P2P host relay), which stamps the true sender `NetId` from the authenticated session and validates `BubbleEpoch`, eliminating spoofing and split-brain races during `VesselHandover`.
+3. **BubbleAuthority & Anti-Spoof:** Client-to-peer traffic flows through `WorldServer`, which stamps the true sender `NetId` from the authenticated session and validates `BubbleEpoch`, eliminating spoofing and split-brain races during `VesselHandover`.

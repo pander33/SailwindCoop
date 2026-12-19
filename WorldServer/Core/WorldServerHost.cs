@@ -142,7 +142,8 @@ namespace SailwindCoop.WorldServer
         internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig,
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
             IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
-            bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false)
+            bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false,
+            Action<string> publishStartupConfig = null)
         {
             bool productionWorld = standardStandaloneWorlds && !offlineMaintenanceMode;
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
@@ -162,28 +163,32 @@ namespace SailwindCoop.WorldServer
 
                 if (prelockedCheckpoints == null)
                     CheckpointWriter.RequireNoPendingReplacement(_worldDir);
-                Config = overrideConfig ?? ServerConfig.LoadOrCreateGuarded(Path.Combine(_worldDir, "server.config.json"),
-                    out _, defaultWorldDirectory: ".", beforeWrite: candidate =>
-                    {
-                        if (productionWorld)
-                        {
-                            DedicatedWorldProfile.Preflight(_worldDir, candidate);
-                            DedicatedGameplayPolicy.Apply(candidate);
-                        }
-                        candidate.ValidateCargoTradeModes();
-                        candidate.ValidateDurableCommandSource(_worldDir, standardStandaloneWorlds: standardStandaloneWorlds);
-                        if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, candidate);
-                    });
-                if (productionWorld)
+                void ValidateStartupConfig(ServerConfig candidate)
                 {
-                    DedicatedWorldProfile.Preflight(_worldDir, Config);
-                    DedicatedGameplayPolicy.Apply(Config);
+                    // Reject conflicting ownership modes before letting a provider persist a pin.
+                    candidate.ValidateCargoTradeModes();
+                    if (productionWorld)
+                    {
+                        DedicatedWorldProfile.Preflight(_worldDir, candidate);
+                        DedicatedGameplayPolicy.Apply(candidate);
+                    }
+                    candidate.ValidateDurableCommandSource(_worldDir, standardStandaloneWorlds: standardStandaloneWorlds);
+                    if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, candidate);
                 }
-                Config.ValidateDurableCommandSource(_worldDir, standardStandaloneWorlds: standardStandaloneWorlds);
-                if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, Config);
-                // Reject conflicting ownership modes before opening storage or
-                // letting PrepareCargoTradeCatalog persist a provider pin.
-                Config.ValidateCargoTradeModes();
+
+                string defaultConfigPath = Path.Combine(_worldDir, "server.config.json");
+                if (overrideConfig != null)
+                {
+                    Config = overrideConfig;
+                    // The CLI supplied a deferred writer only after validating this config.
+                    // Never skip the checkpoint selection under the world lock below.
+                    if (publishStartupConfig == null) ValidateStartupConfig(Config);
+                }
+                else if (productionWorld)
+                    Config = ServerConfig.PrepareLoadOrCreate(defaultConfigPath, out _, ".", ValidateStartupConfig,
+                        out publishStartupConfig, canonicalDedicated: true);
+                else
+                    Config = ServerConfig.LoadOrCreateGuarded(defaultConfigPath, out _, ".", ValidateStartupConfig);
                 _requireScopedAuthorityV1 = Config.RequireScopedAuthorityV1;
                 string accessPath = Config.ResolveSavePath(_worldDir);
                 _hasAccessConfig = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
@@ -212,8 +217,16 @@ namespace SailwindCoop.WorldServer
                         Checkpoints.VerifyCommandLayoutOnOpen(loadedDb, loadedManifest);
                         DedicatedWorldProfile.RequirePlayableCheckpoint(loadedDb, loadedManifest);
                     }
-                    else if (DedicatedWorldProfile.IsInitializedOrIncomplete(_worldDir))
-                        throw new InvalidDataException("A verified current Dedicated checkpoint is required; incomplete world data was left in place.");
+                    else
+                    {
+                        if (DedicatedWorldProfile.IsInitializedOrIncomplete(_worldDir))
+                            throw new InvalidDataException("A verified current Dedicated checkpoint is required; incomplete world data was left in place.");
+                        DedicatedWorldProfile.RejectDroppedSave(_worldDir, Config);
+                        // If a fresh config is unwritable, do not leave a
+                        // marker-only world that would be refused on retry.
+                        publishStartupConfig?.Invoke(Config.WorldId);
+                        publishStartupConfig = null;
+                    }
                 }
                 Storage = new WorldStorageService(_worldDir, Config, Checkpoints, EmitLog);
                 Checkpoints = Storage.Checkpoints;
@@ -291,9 +304,9 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("Existing world checkpoints in '" + _worldDir + "' are corrupted or unreadable; refusing to overwrite with a blank world.");
                     }
 
-                    string droppedSave;
+                    string droppedSave = null;
                     string explicitSave = !string.IsNullOrWhiteSpace(Config.ImportSavePath) ? Config.ImportSavePath : Config.ImportSave;
-                    if (!string.IsNullOrWhiteSpace(explicitSave))
+                    if (!productionWorld && !string.IsNullOrWhiteSpace(explicitSave))
                     {
                         string candidate = explicitSave.Trim();
                         if (!Path.IsPathRooted(candidate))
@@ -310,7 +323,7 @@ namespace SailwindCoop.WorldServer
                             throw new InvalidDataException("Explicit import save file is not a valid Sailwind save: '" + resolvedExplicit + "'.");
                         droppedSave = resolvedExplicit;
                     }
-                    else
+                    else if (!productionWorld)
                     {
                         droppedSave = VanillaSaveImporter.FindDroppedSaveFile(_worldDir, null, Config.SecondarySaveSearchDir);
                     }
@@ -409,7 +422,9 @@ namespace SailwindCoop.WorldServer
                 Wal.OpenAfterStartupScan(walStartup);
                 if (fence) Checkpoints.FencePrivateProfileCheckpoint();
                 // Do not change the stored identity before validating the checkpoint and WAL.
-                if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
+                if (publishStartupConfig != null)
+                    publishStartupConfig(Database.WorldId);
+                else if (!offlineMaintenanceMode && _hasAccessConfig && Config.WorldId != originalConfigWorldId)
                     SaveConfigSafe();
                 Storage.BindLoadedState(Database, WorldBootstrapOrigin, ReplayedWalRecords);
 
@@ -590,7 +605,8 @@ namespace SailwindCoop.WorldServer
             ModSharing?.PumpUploads(_sessionsById, _transport, logicNowMs, _draining);
 #endif
             CheckLoadingDeadlines(logicNowMs);
-            PumpScopedInitialSpawn(logicNowMs);
+            PumpScopedSceneReadiness(logicNowMs);
+            PumpScopedPreBootstrap(logicNowMs);
             AdvanceDiceTables(logicNowMs);
             if (logicNowMs >= _nextDiceEscrowRetryMs)
             {

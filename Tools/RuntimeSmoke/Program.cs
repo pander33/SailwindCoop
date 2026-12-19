@@ -605,7 +605,7 @@ internal static partial class Program
                 foreach (string id in new[] { "", "123", "00000000000000000", "7656119800000000x" })
                     Assert(!JoinPreferences.TryParseSteam(id, "Player", out target), "accepted Steam id " + id);
             });
-            Test("universal join input handles IP, DNS, Steam IDs, srv/steam prefixes, and invite links", () => {
+            Test("universal join accepts UDP endpoints and server invites, never a Steam account as transport", () => {
                 JoinTarget t;
                 Assert(JoinPreferences.TryParseUniversal("", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "127.0.0.1" && t.Port == 7777 && t.IsDedicated, "blank defaults to local Dedicated");
@@ -615,10 +615,13 @@ internal static partial class Program
                     t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7777 && t.IsDedicated, "DNS default port");
                 Assert(JoinPreferences.TryParseUniversal("203.0.113.10:17777", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777 && t.IsDedicated, "IP:port dedicated");
-                Assert(JoinPreferences.TryParseUniversal("76561198000000000", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && t.IsDedicated && t.Port == 7777, "plain server relay SteamID");
-                Assert(JoinPreferences.TryParseUniversal("steam:76561198000000000:7780", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && t.Address == "76561198000000000" && t.Port == 7780 && t.IsDedicated, "steam:id:port");
+                foreach (string retired in new[] {
+                    "76561198000000000", "steam:76561198000000000", "steam:76561198000000000:7780",
+                    "srv:steam:76561198012345678:7778", "+sailwind_coop_join srv:steam:76561198012345678:7777",
+                    "+sailwind_coop_join srv:[steam:76561198012345678]:7777", "srv:76561198012345678:7777"
+                })
+                    Assert(!JoinPreferences.TryParseUniversal(retired, "7777", "Skipper", out _),
+                        "retired Steam relay routed as a server: " + retired);
                 Assert(JoinPreferences.TryParseUniversal("srv:play.sailwind.example:7790", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "play.sailwind.example" && t.Port == 7790 && t.IsDedicated, "srv:host:port");
                 Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:203.0.113.5:7777", "7777", "Skipper", out t) &&
@@ -627,12 +630,9 @@ internal static partial class Program
                     "retired peer invite cannot be used as a server endpoint");
                 Assert(JoinPreferences.TryParseUniversal("  \"203.0.113.10:17777\"\r\n  ", "7777", "Skipper", out t) &&
                     t.Transport == JoinTransport.Lan && t.Address == "203.0.113.10" && t.Port == 17777, "quoted CRLF universal");
-                Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:[steam:76561198012345678]:7777", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && t.IsDedicated && t.Address == "76561198012345678" && t.Port == 7777,
-                    "invite link srv:[steam:id]:port");
-                Assert(JoinPreferences.TryParseUniversal("srv:steam:76561198012345678:7778", "7777", "Skipper", out t) &&
-                    t.Transport == JoinTransport.Steam && t.IsDedicated && t.Address == "76561198012345678" && t.Port == 7778,
-                    "srv:steam:id:port");
+                Assert(JoinPreferences.TryParseUniversal("+sailwind_coop_join srv:[2001:db8::1]:7777", "7777", "Skipper", out t) &&
+                    t.Transport == JoinTransport.Lan && t.IsDedicated && t.Address == "2001:db8::1" && t.Port == 7777,
+                    "Steam invite can carry a UDP IPv6 endpoint");
                 Assert(!JoinPreferences.TryParseUniversal("srv:192.168.1:7777", "7777", "Skipper", out _),
                     "srv: malformed 3-octet IPv4 should be rejected");
                 Assert(!JoinPreferences.TryParseUniversal("srv:", "7777", "Skipper", out _) &&

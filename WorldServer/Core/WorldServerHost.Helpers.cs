@@ -177,13 +177,13 @@ namespace SailwindCoop.WorldServer
                 else
                 {
                     _hasAccessConfig = true;
-                    var map = ServerConfig.ReadFields(path, out var disk, out bool recovered);
+                    var map = ServerConfig.ReadFields(path, out var disk, out bool recovered, Config.CanonicalDedicatedGameplay);
                     var ids = Select(disk) ?? new List<string>();
                     bool diskChanged = UpdateAccessList(ids, id, add);
                     if (diskChanged || recovered)
                     {
                         map[field] = ids;
-                        ServerConfig.WriteFields(path, map, recovered);
+                        ServerConfig.WriteFields(path, map, recovered, Config.CanonicalDedicatedGameplay);
                     }
                     changed = diskChanged;
                 }
@@ -228,7 +228,7 @@ namespace SailwindCoop.WorldServer
 
                 if (hasExisting)
                 {
-                    var map = ServerConfig.ReadFields(savePath, out _, out bool recovered);
+                    var map = ServerConfig.ReadFields(savePath, out _, out bool recovered, Config.CanonicalDedicatedGameplay);
                     if (!string.IsNullOrEmpty(Config.WorldId))
                         map["WorldId"] = Config.WorldId;
                     if ((Config.AdminIds != null && Config.AdminIds.Count > 0) || map.ContainsKey("AdminIds"))
@@ -238,7 +238,7 @@ namespace SailwindCoop.WorldServer
                     if ((Config.BlacklistIds != null && Config.BlacklistIds.Count > 0) || map.ContainsKey("BlacklistIds"))
                         map["BlacklistIds"] = new List<string>(Config.BlacklistIds ?? new List<string>());
 
-                    ServerConfig.WriteFields(savePath, map, recovered);
+                    ServerConfig.WriteFields(savePath, map, recovered, Config.CanonicalDedicatedGameplay);
                 }
                 else
                 {

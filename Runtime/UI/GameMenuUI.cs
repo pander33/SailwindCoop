@@ -2250,7 +2250,7 @@ namespace SailwindCoop.Runtime
 #endif
             primary = _typing
                 ? new Entry("Join", JoinTyped, canJoin)
-                : new Entry("Join by address / ID", StartTyping, canJoin);
+                : new Entry("Join by address", StartTyping, canJoin);
             if (PatchHealth.Blocker != null)
             {
                 _serversSubPageOpen = false;
@@ -2272,7 +2272,7 @@ namespace SailwindCoop.Runtime
                 else
                 {
                     PaginateEntries(available, rows, ref _serversPageIndex, delta => { _serversPageIndex += delta; Refresh(); }, out int pageCount);
-                    primary = new Entry("Join by address / ID", StartTypingFromServers, canJoin);
+                    primary = new Entry("Join by address", StartTypingFromServers, canJoin);
                     return ServerListHeading(available.Count, unverifiedSavedCount) +
                            (pageCount > 1 ? " - page " + (_serversPageIndex + 1) + "/" + pageCount : "") + ":";
                 }
@@ -2302,11 +2302,11 @@ namespace SailwindCoop.Runtime
 
             string body;
             if (_typing)
-                body = "Type a server address (IP, domain, or IP:port) or 17-digit Steam ID, then press Enter. Leave blank for this PC.";
+                body = "Enter a server address (IP or domain, with optional port) or paste a Steam server invite. Leave blank for this PC.";
             else if (available != null && available.Count > 0)
                 body = ServerListHeading(available.Count, unverifiedSavedCount) + ":";
             else
-                body = "Looking for servers and friends... Use 'Join by address / ID' to connect to a remote server.";
+                body = "Looking for servers and friends... Use 'Join by address' to connect to a remote server.";
 
             if (!_typing && _window.ViewClientSlot > 0)
                 body = "[Client #" + (_window.ViewClientSlot + 1) + ": " + _coop.Net.PlayerName + "] " + body;
@@ -2435,12 +2435,7 @@ namespace SailwindCoop.Runtime
                 rows.Add(new Entry("Teams", OpenCrewSubPage, _window.ViewCrewRoster != null));
                 bool canCopy = (_window.ViewBubbleSteamRelay && _window.ViewBubbleSteamId != 0UL) || _window.ViewHostAddress.Length > 0;
                 rows.Add(new Entry(_window.ViewBubbleSteamRelay ? "Copy Steam address" : "Copy address", _window.CopyHostAddress, canCopy));
-                string accessLabel = !_window.ViewBubbleAcceptingClients
-                    ? "Access: Locked"
-                    : (_window.ViewBubbleSteamRelay
-                        ? (_window.SteamFriendsOnly ? "Access: Friends" : "Access: Open")
-                        : "Access: Open");
-                rows.Add(new Entry(accessLabel, _window.CycleBubbleAdmission));
+                rows.Add(new Entry(_window.ViewBubbleAcceptingClients ? "Access: Open" : "Access: Locked", _window.ToggleAccepting));
                 rows.Add(_window.ViewBubbleHasSourceSave
                     ? new Entry("Sync world to save", () => _coop.SyncEmbeddedBubbleWorldToSave())
                     : new Entry("Save checkpoint", () => _coop.SaveEmbeddedBubbleWorldCheckpoint()));
@@ -2455,7 +2450,6 @@ namespace SailwindCoop.Runtime
             rows.Add(new Entry(net.OverSteam ? "Copy my Steam ID" : "Copy address", _window.CopyHostAddress,
                                net.OverSteam || _window.ViewHostAddress.Length > 0));
             rows.Add(new Entry(net.AcceptingClients ? "Lock session" : "Open session", _window.ToggleAccepting));
-            if (net.OverSteam) rows.Add(WhoCanJoin());
             rows.Add(SettingsEntry());
             primary = new Entry("End session", RequestEndSessionConfirm);
             string where = !net.OverSteam ? "Address: " + _window.ViewHostAddress
@@ -2484,10 +2478,6 @@ namespace SailwindCoop.Runtime
         private Entry Network()
             => new Entry("Network: " + (_window.SteamMode ? "Steam" : "LAN"), () => _window.UseSteam(!_window.SteamMode),
                          _coop.Net.Role == Role.None && !_coop.IsDedicatedActive);
-
-        private Entry WhoCanJoin()
-            => new Entry("Who can join: " + (_window.SteamFriendsOnly ? "friends" : "anyone"),
-                         () => _window.FriendsOnly(!_window.SteamFriendsOnly));
 
         private Entry SettingsEntry() => new Entry("Settings", OpenSettings);
 

@@ -158,7 +158,8 @@ namespace SailwindCoop.Server
 
                 if (!string.IsNullOrWhiteSpace(configArg))
                 {
-                    if (!ServerConfig.TryLoadReadOnlyFromFile(configArg, out cfg, out string cfgErr))
+                    if (!ServerConfig.TryLoadReadOnlyForWorld(configArg, resolvedWorldDir,
+                        Path.GetDirectoryName(configArg) ?? baseDir, out cfg, out string cfgErr))
                     {
                         string msg = string.IsNullOrEmpty(cfgErr) ? ("Configuration file not found: " + configArg) : cfgErr;
                         Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
@@ -181,8 +182,8 @@ namespace SailwindCoop.Server
                     };
                     for (int i = 0; i < searchPaths.Length && cfg == null; i++)
                     {
-                        if (!ServerConfig.TryLoadReadOnlyFromFile(searchPaths[i], out cfg, out string candidateErr) &&
-                            !string.IsNullOrEmpty(candidateErr))
+                        if (!ServerConfig.TryLoadReadOnlyForWorld(searchPaths[i], resolvedWorldDir, baseDir,
+                            out cfg, out string candidateErr) && !string.IsNullOrEmpty(candidateErr))
                         {
                             Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
                             {
@@ -196,8 +197,8 @@ namespace SailwindCoop.Server
                 else
                 {
                     string effectiveConfigPath = Path.Combine(baseDir, "server.config.json");
-                    if (!ServerConfig.TryLoadReadOnlyFromFile(effectiveConfigPath, out cfg, out string baseCfgErr) &&
-                        !string.IsNullOrEmpty(baseCfgErr))
+                    if (!ServerConfig.TryLoadReadOnlyForWorld(effectiveConfigPath, null, baseDir,
+                        out cfg, out string baseCfgErr) && !string.IsNullOrEmpty(baseCfgErr))
                     {
                         Console.WriteLine(SimpleJson.SerializeObject(new Dictionary<string, object>(StringComparer.Ordinal)
                         {

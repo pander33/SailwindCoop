@@ -27,7 +27,6 @@ internal static partial class Program
             {
                 cfg.DurableCommandWorld = cfg.DurableNativeConsumptionV1 = cfg.DurableHandTransfersV1 = false;
                 cfg.NativeOnsenPurchases = cfg.VanillaWarehouseCheckout = cfg.AtomicNativeShipyard = true;
-                cfg.AuthoritativeCargoTrade = cfg.AuthoritativeCargoCarrierFees = cfg.OwnerBoundFinancedCargo = true;
                 cfg.VanillaShelfReservations = cfg.AllowCargoMarketReseed = true;
                 cfg.CrewMode = ServerConfig.CrewModeSingleCrew;
                 cfg.SpawnPolicy = ServerConfig.SpawnPolicyServerRegion;
@@ -50,6 +49,10 @@ internal static partial class Program
                     cfg.CrewMode == ServerConfig.CrewModeSoloTeams && cfg.SpawnPolicy == ServerConfig.SpawnPolicyPlayerChoice &&
                     cfg.MissionTimerMode == ServerConfig.WorldTime && cfg.AllowAllOnlineSleepFastForward,
                     "copied settings cannot select an alternative gameplay path");
+                string rendered = cfg.ToJson();
+                Assert(!rendered.Contains("CrewMode") && !rendered.Contains("MissionTimerMode") &&
+                    !rendered.Contains("SpawnPolicy") && !rendered.Contains("DurableNativeConsumptionV1") &&
+                    rendered.Contains("Port"), "current config output contains operator controls, not retired gameplay switches");
                 if (copiedOldSettings)
                     Assert(cfg.Port == 17777 && cfg.LockVesselsToCrew, "operator and access settings remain effective");
             }
@@ -179,7 +182,8 @@ internal static partial class Program
         var staged = ConfigFor("standard-consume-reject-rescue");
         staged.DurableCommandWorld = staged.DurableRescueV1 = true;
         string stagedPath = Path.Combine(tempRoot, staged.WorldId);
-        AssertLayoutRefused(() => { using var host = Open(stagedPath, staged); });
-        Assert(!CheckpointWriter.HasDurableCommandLayoutIn(stagedPath), "incompatible staged mode fails before writing a marker");
+        using (var host = Open(stagedPath, staged))
+            Assert(host.Database.RequiredDurableFeatures == standardFeatures && !staged.DurableRescueV1.HasValue,
+                "a retired recovery flag cannot select a second fresh-world profile");
     }
 }

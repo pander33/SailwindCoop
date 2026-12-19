@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Text;
+using SailwindCoop.Server;
 using SailwindCoop.WorldServer;
 
 internal static partial class Program
@@ -74,5 +75,42 @@ internal static partial class Program
         Assert(saved.AdminIds.Contains(id) && saved.AdminIds.Contains(old) && saved.AdminIds.Contains(keep)
             && saved.BlacklistIds.Contains(keep) && saved.Port == 7811 && saved.Passcode == "disk"
             && File.ReadAllText(path).Contains("CustomSetting"), "Operator settings overwritten");
+    }
+
+    private static void TestDedicatedRetiredConfigAdmin(string root)
+    {
+        string dir = Path.Combine(root, "dedicated-admin-retired");
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "server.config.json");
+        var disk = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), WorldDirectory = "current-world",
+            Port = 7811, ShareMods = false, Passcode = "current" };
+        disk.RequiredModGuids.Add("example.current");
+        var stale = new ServerConfig { WorldId = disk.WorldId, WorldDirectory = "stale-world",
+            Port = 7911, ShareMods = true, Passcode = "backup" };
+        stale.RequiredModGuids.Add("example.backup");
+        File.WriteAllText(path, disk.ToJson().Insert(1, "\"MissionTimerMode\":\"retired\",\"CustomSetting\":{\"nested\":42},"));
+        File.WriteAllText(path + ".bak", stale.ToJson());
+
+        var options = new ServerCliOptions { ConfigArg = path, BaseDir = dir };
+        var cfg = DedicatedServerApp.ResolveStartupConfig(options, out _, out _, out var world, out _, out var publishConfig);
+        Assert(world == Path.Combine(dir, disk.WorldDirectory), "canonical startup selects the primary operator directory");
+        cfg.RequiredModGuids.Clear();
+        cfg.ShareMods = true;
+        cfg.Port = 7999;
+        using var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: publishConfig);
+        Assert(host.ExecuteAdminCommand("reload-mods").StartsWith("Reloaded client mods", StringComparison.Ordinal) &&
+            !cfg.ShareMods && cfg.RequiredModGuids.Count == 1 && cfg.RequiredModGuids.Contains("example.current"),
+            "reload uses live Dedicated config grammar, not stale mod settings");
+
+        string granted = Guid.NewGuid().ToString("N");
+        Assert(host.ExecuteAdminCommand("op " + granted).StartsWith("Granted admin", StringComparison.Ordinal),
+            "real admin command can write through the obsolete setting");
+        string savedText = File.ReadAllText(path);
+        var saved = ServerConfig.FromJson(savedText);
+        Assert(saved.AdminIds.Contains(granted) && saved.Port == disk.Port && saved.WorldDirectory == disk.WorldDirectory &&
+            saved.Passcode == disk.Passcode && !saved.ShareMods && saved.RequiredModGuids.Contains("example.current") &&
+            savedText.Contains("CustomSetting") && savedText.Contains("nested") && !savedText.Contains("MissionTimerMode"),
+            "admin command keeps current operator fields/extensions, not backup values or CLI overrides");
     }
 }

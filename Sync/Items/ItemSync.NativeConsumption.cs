@@ -1,5 +1,7 @@
 using System;
 using System.Reflection;
+using BepInEx.Bootstrap;
+using UnityEngine;
 using HarmonyLib;
 using SailwindCoop.Net;
 using SailwindCoop.Runtime;
@@ -11,6 +13,7 @@ namespace SailwindCoop.Sync
     {
         private static readonly FieldInfo RawFoodMultiplier = AccessTools.Field(typeof(ShipItemFood), "rawEnergyMult");
         internal static bool Ready { get; private set; }
+        private static float _nextModdedSoupNotice;
         internal static bool SoupReady { get; private set; }
         internal static bool SpecialReady { get; private set; }
         internal static readonly MethodInfo PlayDisco = AccessTools.Method(typeof(ShipItemRandomElixir), "PlayTribalDisco", Type.EmptyTypes);
@@ -24,7 +27,7 @@ namespace SailwindCoop.Sync
             Hook(typeof(ShipItemFood), nameof(ShipItemFood.EatFood), nameof(BeforeEat));
             Hook(typeof(ShipItemBottle), nameof(ShipItemBottle.Drink), nameof(BeforeDrink));
             Hook(typeof(GoPointer), nameof(GoPointer.DropItem), nameof(BeforeDrop));
-            Ready = RawFoodMultiplier != null && hooks.Installed == 3;
+            Ready = RawFoodMultiplier != null && hooks.Installed == 3 && ItemPatches.NativeConsumeCustodyInputReady;
             Hook(typeof(ShipItemElixir), nameof(ShipItemElixir.OnAltActivate), nameof(BeforeElixir));
             Hook(typeof(ShipItemRandomElixir), nameof(ShipItemRandomElixir.OnAltActivate), nameof(BeforeElixir));
             SpecialReady = Ready && hooks.Installed == 5 && PlayDisco != null;
@@ -43,14 +46,27 @@ namespace SailwindCoop.Sync
         private static bool BeforeSoup(ShipItemSoup __instance, bool __0)
         {
             var session = CoopBehaviour.Instance?.Dedicated;
-            if (session?.SupportsCompleteNativeConsumption != true || BetterStovesCompat.IsInstalled || __instance == null ||
+            if (session?.SupportsCompleteNativeConsumption != true || __instance == null ||
                 __instance.GetType() != typeof(ShipItemSoup) ||
                 !NativeSoupSlice.IsPot(__instance.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1)) return true;
             if (__0) return !session.ConsumptionPending(__instance); // Never apply drinking effects to spills.
-            if (!InteractionContext.Suppressed && __instance.sold && __instance.currentWater > 0f)
-                session.QueueSoupFrame(__instance);
+            if (InteractionContext.Suppressed || !__instance.sold || __instance.currentWater <= 0f ||
+                CoopBehaviour.Instance?.Knockdown?.Down == true) return false;
+            if (ReshapesSoup(BetterStovesCompat.Guid) || ReshapesSoup(BetterStovesCompat.VittlesGuid))
+            {
+                if (Time.realtimeSinceStartup >= _nextModdedSoupNotice)
+                {
+                    _nextModdedSoupNotice = Time.realtimeSinceStartup + 4f;
+                    DedicatedClientSession.NotifyConsumption("Drinking from a vanilla pot is unavailable with Better Stoves or Vittles on this server.");
+                }
+                return false;
+            }
+            session.QueueSoupFrame(__instance);
             return false;
         }
+
+        private static bool ReshapesSoup(string guid) =>
+            Chainloader.PluginInfos.TryGetValue(guid, out var mod) && mod?.Instance != null && mod.Instance.enabled;
 
         private static bool BeforeDrop(GoPointer __instance) => !BlocksPendingItem(__instance?.GetHeldItem() as ShipItem);
         private static bool BeforeEat(ShipItemFood __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Eat);

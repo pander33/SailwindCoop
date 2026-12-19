@@ -351,11 +351,9 @@ namespace SailwindCoop.Runtime
                 SuppressClientGameplaySend = () => ClientAwaitingWorldSync,
                 FallbackNameResolver = netId => Dedicated != null ? Dedicated.ResolveOnlinePlayerName(netId) : null,
                 MaxClients = Plugin.Cfg.MaxClients.Value,
-                AnnounceOnLan = Plugin.Cfg.AnnounceOnLan.Value,
                 DisconnectTimeoutMs = Plugin.Cfg.DisconnectTimeoutMs.Value,
                 UpdateTimeMs = Plugin.Cfg.UpdateTimeMs.Value,
                 PingIntervalMs = Plugin.Cfg.PingIntervalMs.Value,
-                ListenIp = Plugin.Cfg.ListenIp.Value,
                 ConnectAttempts = Plugin.Cfg.ConnectAttempts.Value,
                 ReconnectDelayMs = Plugin.Cfg.ReconnectDelayMs.Value,
             };

@@ -42,6 +42,7 @@ namespace SailwindCoop.Sync
         private float _releasedUntil, _immuneUntil, _downAt, _suppressedUntil;
         private int _suppressedFrame = -1;
         private readonly HashSet<GoPointer> _releasedPointers = new HashSet<GoPointer>();
+        private readonly Dictionary<GoPointer, ShipItem> _releaseAfterConsume = new Dictionary<GoPointer, ShipItem>();
 
         private GameObject _body;
         private PhysicMaterial _bodyMaterial;
@@ -176,6 +177,7 @@ namespace SailwindCoop.Sync
         /// <summary>The session or the world is gone: get up where the body lies, and draw nothing more.</summary>
         public void Clear()
         {
+            _releaseAfterConsume.Clear();
             if (_body != null) GetUp(place: true);
             else ReleaseBodyMaterial();
             _tracks.Clear(); _held = null; _released = null;
@@ -384,14 +386,36 @@ namespace SailwindCoop.Sync
         /// once, and then points at nothing: true skips the game's pointer.</summary>
         internal bool HandlePointer(GoPointer pointer)
         {
+            if (RetryReleaseAfterConsume(pointer)) return true;
             if (_body == null) return false;
-            if (pointer != null && _releasedPointers.Add(pointer))
-                ReleasePointer(pointer);
+            ReleasePointerOnce(pointer);
             if (HelmVRCompat.TryGetHands(out var left, out var right))
+            { ReleasePointerOnce(left); ReleasePointerOnce(right); }
+            return true;
+        }
+
+        private void ReleasePointerOnce(GoPointer pointer)
+        {
+            if (pointer == null || RetryReleaseAfterConsume(pointer) || !_releasedPointers.Add(pointer)) return;
+            if (pointer.GetHeldItem() is ShipItem held && NativeConsumptionPatches.BlocksPendingItem(held))
             {
-                if (left != null && _releasedPointers.Add(left)) ReleasePointer(left);
-                if (right != null && _releasedPointers.Add(right)) ReleasePointer(right);
+                _releaseAfterConsume[pointer] = held;
+                InputScopePatches.ReleaseClick(pointer);
+                return;
             }
+            ReleasePointer(pointer);
+        }
+
+        private bool RetryReleaseAfterConsume(GoPointer pointer)
+        {
+            if (pointer == null || !_releaseAfterConsume.TryGetValue(pointer, out var held)) return false;
+            // The server might have retired the consumed item, or the pointer
+            // might already hold something else. Never drop a replacement.
+            if (held == null || pointer.GetHeldItem() != held)
+            { _releaseAfterConsume.Remove(pointer); return false; }
+            if (NativeConsumptionPatches.BlocksPendingItem(held)) return false;
+            _releaseAfterConsume.Remove(pointer);
+            ReleasePointer(pointer);
             return true;
         }
 

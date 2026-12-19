@@ -31,10 +31,24 @@ internal static partial class Program
             () => TestScopedConcurrentProfileCreation(tempRoot));
         Test("Dedicated UDP overlaps two first spawns without replacing the active scoped cut",
             () => TestScopedOverlappingFirstSpawn(tempRoot));
-        Test("Dedicated UDP waiting first spawn expires without mutating the active scoped cut",
-            () => TestScopedOverlappingFirstSpawn(tempRoot, timeout: true));
+        Test("Dedicated UDP keeps a first selection through a slow active fence without mutating its cut",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, slow: true));
+        Test("Three first selections survive two slow, progressing Dedicated UDP joins",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, three: true));
+        Test("A returning Dedicated UDP peer restores its stored boat behind an already queued first spawn",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, returning: true));
+        Test("An idle boat restore does not write ahead of an active Dedicated UDP baseline without a queued spawn",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, returning: true, activeCutOnly: true));
+        Test("An applicable owner import does not write ahead of an active Dedicated UDP baseline",
+            () => TestScopedOverlappingFirstSpawn(tempRoot, returning: true, activeCutOnly: true, importOwner: true));
         Test("Isolated scoped UDP fixture overlaps two automatic first spawns without replacing the active cut",
             () => TestScopedOverlappingFirstSpawn(tempRoot, automatic: true));
+        Test("Returning Dedicated UDP peers serialize final admission before changing the bubble epoch",
+            () => TestScopedOverlappingFinalFence(tempRoot));
+        Test("Three returning Dedicated UDP peers survive two slow final fences",
+            () => TestScopedOverlappingFinalFence(tempRoot, three: true));
+        Test("A queued Dedicated UDP ready has a separate finite budget that retries cannot extend",
+            () => TestScopedOverlappingFinalFence(tempRoot, expire: true));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
         Test("Scoped manifests distinguish an exact deck limit from an omitted tail row", () => TestScopedDeckLimit(tempRoot));
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);

@@ -319,7 +319,7 @@ namespace SailwindCoop.WorldServer
                 !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild, SailwindBuildCapability.NativeConsumptionV1)))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This Dedicated world requires the full Sailwind 1.0.4 native consumption adapter.");
+                    "This Dedicated world requires the updated Sailwind 1.0.4 native consumption adapter. Update SailwindCoop on the client.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -1133,13 +1133,8 @@ namespace SailwindCoop.WorldServer
 
         private void GateSpawnOrBeginBootstrap(WorldClientSession session, long logicNowMs, long wallNowMs)
         {
-            if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
-            {
-                BeginBootstrapForSession(session, logicNowMs);
-                return;
-            }
-
-            if (!pr.HasCompletedInitialSpawn)
+            if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr) &&
+                !pr.HasCompletedInitialSpawn)
             {
                 if (session.SupportsInteractiveSpawn &&
                     string.Equals(Config.NormalizedSpawnPolicy, ServerConfig.SpawnPolicyPlayerChoice, StringComparison.Ordinal))
@@ -1158,8 +1153,17 @@ namespace SailwindCoop.WorldServer
                 }
             }
 
-            RestoreStoredVesselsOnReconnect(session, pr, logicNowMs, wallNowMs);
-            EnsurePlayerSupportNotStored(session, pr);
+            if (!DeferScopedReturningBootstrap(session, logicNowMs))
+                BeginReturningBootstrap(session, logicNowMs, wallNowMs);
+        }
+
+        private void BeginReturningBootstrap(WorldClientSession session, long logicNowMs, long wallNowMs)
+        {
+            if (Database.Players.TryGetValue(session.PlayerId, out PlayerRecord pr))
+            {
+                RestoreStoredVesselsOnReconnect(session, pr, logicNowMs, wallNowMs);
+                EnsurePlayerSupportNotStored(session, pr);
+            }
             BeginBootstrapForSession(session, logicNowMs);
         }
 
@@ -1607,7 +1611,7 @@ namespace SailwindCoop.WorldServer
 
         private void HandleClientBootstrapReady(WorldClientSession session, ClientBootstrapReadyMsg ready, long nowMs)
         {
-            if (session.Stage != PeerJoinStage.LoadingBootstrap)
+            if (session.Stage != PeerJoinStage.LoadingBootstrap || session.DeferredScopedSceneReady.HasValue)
                 return;
 
             if (!ready.SceneLoadOk)
@@ -1617,8 +1621,12 @@ namespace SailwindCoop.WorldServer
                 return;
             }
 
-            if (!VerifyScopedBootstrapReady(session, ready)) return;
+            if (!VerifyScopedBootstrapReady(session, ready) || DeferScopedSceneReady(session, ready, nowMs)) return;
+            PublishReadyCatchUp(session, nowMs);
+        }
 
+        private void PublishReadyCatchUp(WorldClientSession session, long nowMs)
+        {
             // Assign bubble before emitting SpawnGrant so client knows authoritative leader/bubble
             session.LoadingStartedMs = nowMs;
             session.Stage = PeerJoinStage.WaitingCatchUpAck;
@@ -1754,7 +1762,12 @@ namespace SailwindCoop.WorldServer
                 else if (s.Stage == PeerJoinStage.WaitingSpawnChoice)
                 {
                     long startedMs = s.SpawnChoiceStartedMs > 0 ? s.SpawnChoiceStartedMs : s.ConnectedAtMs;
-                    if (startedMs > 0 && nowMs - startedMs > 300000L)
+                    if (startedMs > 0 && nowMs - startedMs > ScopedPreBootstrapWaitMs)
+                        timedOut.Add(s.SessionId);
+                }
+                else if (s.Stage == PeerJoinStage.WaitingScopedBootstrap)
+                {
+                    if (nowMs - s.DeferredReturningBootstrapAtMs > ScopedPreBootstrapWaitMs)
                         timedOut.Add(s.SessionId);
                 }
                 else if (s.Stage == PeerJoinStage.CheckingMods)
@@ -1771,6 +1784,12 @@ namespace SailwindCoop.WorldServer
                 {
                     long startedMs = s.TemplateStartedMs > 0 ? s.TemplateStartedMs : s.ConnectedAtMs;
                     if (startedMs > 0 && nowMs - startedMs > maxLoadMs)
+                        timedOut.Add(s.SessionId);
+                }
+                else if (s.Stage == PeerJoinStage.LoadingBootstrap &&
+                         s.DeferredScopedSceneReady is ScopedSceneReady ready)
+                {
+                    if (nowMs - ready.EnqueuedAtMs >= ScopedJoinTiming.ReadyQueueWaitMs)
                         timedOut.Add(s.SessionId);
                 }
                 else if ((s.Stage == PeerJoinStage.LoadingBootstrap || s.Stage == PeerJoinStage.WaitingCatchUpAck) &&

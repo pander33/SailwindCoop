@@ -42,7 +42,8 @@ namespace SailwindCoop.Server
             PanelRequest req = null;
             try
             {
-                if (string.IsNullOrEmpty(world) || !ServerConfig.TryLoadReadOnlyFromFile(config, out var cfg, out _)) return 2;
+                if (string.IsNullOrEmpty(world) || !ServerConfig.TryLoadReadOnlyFromFile(config, out var cfg, out _,
+                    canonicalDedicated: DedicatedWorldProfile.HasCurrentMarker(world))) return 2;
                 req = ReadRequest(config, id);
                 var result = WorldServerHost.OfflineVesselAdmin(world, cfg, req.Body);
                 PublishResponse(req, result);

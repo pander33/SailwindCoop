@@ -54,8 +54,8 @@ $table = @(
     "| Typed client API | $($versions.clientApi) |"
     "| Source bridge runtime ABI | $($versions.bridgeAbi) |"
     "| Minimum ABI accepted by the source bridge | $($versions.minimumBridgeAbi) |"
-    "| Classic P2P wire protocol | $($versions.classicWireProtocol) |"
-    "| Dedicated / Embedded wire protocol | $($versions.dedicatedWireProtocol) |"
+    "| Classic P2P wire protocol (retired) | $($versions.classicWireProtocol) |"
+    "| Dedicated wire protocol | $($versions.dedicatedWireProtocol) |"
     "| Dedicated server plugin API | $($versions.serverPluginApi) |"
     "| Dedicated server Contracts release | $($versions.serverContracts) |"
     ''

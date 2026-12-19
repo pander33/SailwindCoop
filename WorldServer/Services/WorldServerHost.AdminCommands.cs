@@ -461,7 +461,8 @@ namespace SailwindCoop.WorldServer
                     string cfgPath = Config.ResolveSavePath(_worldDir);
                     if (!string.IsNullOrWhiteSpace(cfgPath) && (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak")))
                     {
-                        if (ServerConfig.TryLoadReadOnlyFromFile(cfgPath, out ServerConfig diskCfg, out string loadErr) && diskCfg != null)
+                        if (ServerConfig.TryLoadReadOnlyFromFile(cfgPath, out ServerConfig diskCfg, out string loadErr,
+                            Config.CanonicalDedicatedGameplay) && diskCfg != null)
                         {
                             Config.RequiredModGuids = diskCfg.RequiredModGuids ?? new List<string>();
                             Config.PinFirstClientMods = diskCfg.PinFirstClientMods;

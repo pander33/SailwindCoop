@@ -465,13 +465,20 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private bool CanCompletePendingVanillaOwnerImportCore(Guid playerId) =>
+            _db.Players.TryGetValue(playerId, out var owner) && owner.HasCompletedInitialSpawn &&
+            _db.Crews.TryGetValue(owner.CrewId, out var crew) && VanillaOwnerImport.CanApply(_db, owner, crew);
+
+        internal bool CanCompletePendingVanillaOwnerImport(Guid playerId)
+        {
+            lock (_txLock) return CanCompletePendingVanillaOwnerImportCore(playerId);
+        }
+
         internal bool TryCompletePendingVanillaOwnerImport(Guid playerId, long nowUtcMs)
         {
             lock (_txLock)
             {
-                if (!_db.Players.TryGetValue(playerId, out var owner) || !owner.HasCompletedInitialSpawn ||
-                    !_db.Crews.TryGetValue(owner.CrewId, out var crew) || !VanillaOwnerImport.CanApply(_db, owner, crew))
-                    return false;
+                if (!CanCompletePendingVanillaOwnerImportCore(playerId)) return false;
                 CommitCrewMutation(playerId, CrewMutationSubOp.ClaimPendingVanillaOwnerImport, nowUtcMs,
                     bw => bw.Write(playerId.ToByteArray()), () => ApplyPendingVanillaOwnerImport(playerId));
                 return true;

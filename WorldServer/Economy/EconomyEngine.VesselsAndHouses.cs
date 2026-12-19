@@ -835,6 +835,24 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        private static bool IsStoredVesselRestorableBy(VesselRecord vessel, Guid playerId, Guid crewId) =>
+            vessel != null && vessel.StorageKind == 1 &&
+            ((crewId != Guid.Empty && vessel.OwnerCrewId == crewId) ||
+             (vessel.OwnerCrewId == Guid.Empty && vessel.OriginalOwnerPlayerId == playerId));
+
+        internal bool HasRestorableStoredVessel(Guid playerId)
+        {
+            if (playerId == Guid.Empty) return false;
+            lock (_txLock)
+            {
+                if (!_db.Players.TryGetValue(playerId, out var player) || player == null) return false;
+                foreach (var vessel in _db.Vessels.Values)
+                    if (IsStoredVesselRestorableBy(vessel, playerId, player.CrewId))
+                        return true;
+                return false;
+            }
+        }
+
         public bool RestoreStoredVesselsForPlayer(Guid playerId, long nowUtcMs, out List<VesselRecord> restoredVessels)
         {
             restoredVessels = new List<VesselRecord>();
@@ -847,10 +865,7 @@ namespace SailwindCoop.WorldServer
                 var toRestore = new List<VesselRecord>();
                 foreach (var v in _db.Vessels.Values)
                 {
-                    if (v == null || v.StorageKind != 1) continue;
-                    bool matchesOwner = (pr.CrewId != Guid.Empty && v.OwnerCrewId == pr.CrewId) ||
-                        (v.OwnerCrewId == Guid.Empty && v.OriginalOwnerPlayerId == playerId);
-                    if (matchesOwner)
+                    if (IsStoredVesselRestorableBy(v, playerId, pr.CrewId))
                         toRestore.Add(v);
                 }
                 if (toRestore.Count == 0)

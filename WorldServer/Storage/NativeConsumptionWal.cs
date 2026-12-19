@@ -75,11 +75,23 @@ namespace SailwindCoop.WorldServer
             using (var read = new BinaryReader(new MemoryStream(record.Facts, false)))
             {
                 byte version = read.ReadByte();
-                if (version != 1 && version != 2) throw Invalid();
-                int length = version == 2 ? read.ReadByte() : NativeConsumptionWire.IntentBytes;
+                // v2 soup rows used a 1-byte request length; preserve their original 16-frame limit.
+                int length;
+                switch (version)
+                {
+                    case 1: length = NativeConsumptionWire.IntentBytes; break;
+                    case 2:
+                        length = read.ReadByte();
+                        if (length > NativeConsumptionWire.IntentBytes + 16 * sizeof(float)) throw Invalid();
+                        break;
+                    case 3: length = read.ReadUInt16(); break;
+                    default: throw Invalid();
+                }
+                if (length < NativeConsumptionWire.IntentBytes || length > NativeConsumptionWire.MaxIntentBytes)
+                    throw Invalid();
                 byte[] original = read.ReadBytes(length);
                 if (!NativeConsumptionWire.TryRequest(original, out var request) ||
-                    (request.Kind == NativeEatDrinkKind.Soup) != (version == 2) ||
+                    (request.Kind == NativeEatDrinkKind.Soup) != (version >= 2) ||
                     ((byte)request.Kind > 2 && !db.RequiresCompleteNativeConsumption) ||
                     request.Epoch != db.WorldEpoch || request.Id != record.ClientRequestGuid ||
                     request.ObservedOperation >= record.OperationId) throw Invalid();
@@ -126,7 +138,7 @@ namespace SailwindCoop.WorldServer
             using (var stream = new MemoryStream(256))
             using (var writer = new BinaryWriter(stream))
             {
-                if (request[0] == (byte)NativeEatDrinkKind.Soup) { writer.Write((byte)2); writer.Write(checked((byte)request.Length)); }
+                if (request[0] == (byte)NativeEatDrinkKind.Soup) { writer.Write((byte)3); writer.Write(checked((ushort)request.Length)); }
                 else writer.Write((byte)1);
                 writer.Write(request);
                 WorldDatabase.WriteItem(writer, item, 7);

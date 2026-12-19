@@ -860,7 +860,7 @@ namespace SailwindCoop.Runtime
                 return;
             }
             State = DedicatedClientState.WaitingCatchUp;
-            _joinAttempt.AwaitSpawnGrant();
+            _joinAttempt.AwaitSpawnGrant(SupportsScopedAuthorityV1);
             TryCompleteCatchUp();
         }
 

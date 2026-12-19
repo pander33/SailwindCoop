@@ -49,9 +49,6 @@ namespace SailwindCoop.Net
         public static bool Ready { get; private set; }
         /// <summary>Why Steam is unavailable, in the player's terms; empty when it is ready.</summary>
         public static string Error { get; private set; } = "";
-        internal static Action<ulong> PeerClosed;
-        internal static Action<ulong> PeerAdmitted;
-
         /// <summary>Starts the Steam client API on first use. Safe to call again after a failure.</summary>
         public static bool EnsureReady()
         {
@@ -93,50 +90,13 @@ namespace SailwindCoop.Net
             return Ready ? Guarded(() => NameOfCore(steamId), "") : "";
         }
 
-        /// <summary>Host: accept Steam peers and optionally advertise the P2P session to friends. Null on failure.</summary>
-        public static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence = true)
-            => OpenHost(friendsOnly, publishPresence, rejectVerifiedAccount: null);
-
-        // A server-side rule for the Steam callback only. Never pass decoded game
-        // handshake data to it; the requester is supplied by the Steam API.
-        internal static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence, Func<ulong, bool> rejectVerifiedAccount)
-        {
-            if (!EnsureReady()) return null;
-            try { return OpenCore(0UL, friendsOnly, publishPresence, rejectVerifiedAccount); }
-            catch (Exception e) { Error = Explain(e); return null; }
-        }
-
-        /// <summary>Client: talk to one host. Null on failure.</summary>
-        public static IDatagramRelay OpenClient(ulong hostId)
-        {
-            if (!EnsureReady()) return null;
-            try { return OpenCore(hostId, false, false, rejectVerifiedAccount: null); }
-            catch (Exception e) { Error = Explain(e); return null; }
-        }
-
-        public static void CloseRelay()
-        {
-            if (!Ready) return;
-            try { CloseCore(); } catch { }
-        }
-
-        /// <summary>Host: change the admission rule of the open relay. Peers already in stay.</summary>
-        public static void SetFriendsOnly(bool friendsOnly)
-        {
-            if (Ready) Guarded(() => { SetFriendsOnlyCore(friendsOnly); return true; }, false);
-        }
-
-        /// <summary>Host: show or hide the session in friends' menus (hidden while locked or full).</summary>
-        public static void Advertise(bool open)
-        {
-            if (Ready) Guarded(() => { AdvertiseCore(open); return true; }, false);
-        }
-
-        /// <summary>Host: drop a peer and refuse it until this relay is closed.</summary>
-        public static void Block(ulong steamId)
-        {
-            if (Ready) Guarded(() => { BlockCore(steamId); return true; }, false);
-        }
+        // Retired public transport surface. Steam now supplies invitations only.
+        public static IDatagramRelay OpenHost(bool friendsOnly, bool publishPresence = true) => null;
+        public static IDatagramRelay OpenClient(ulong hostId) => null;
+        public static void CloseRelay() { }
+        public static void SetFriendsOnly(bool friendsOnly) { }
+        public static void Advertise(bool open) { }
+        public static void Block(ulong steamId) { }
 
         /// <summary>Opens the Steam friends overlay so the user can invite friends.</summary>
         public static bool OpenFriendsOverlay() => Ready && Guarded(OpenFriendsOverlayCore, false);
@@ -175,28 +135,11 @@ namespace SailwindCoop.Net
             return target.IsValid && target.Kind == JoinLinkTargetKind.DedicatedServer;
         }
 
-        private static readonly Func<bool> _failureIsFinal = FailureIsFinalCore;
-        private static readonly Func<ulong> _takeJoinRequest = TakeJoinRequestCore;
         private static readonly Func<JoinLinkTarget> _takeDedicatedJoinRequest = TakeDedicatedJoinRequestCore;
-        private static readonly Func<string> _takeFailure = TakeFailureCore;
 
-        /// <summary>Client: Steam has said the host cannot be reached at all, so waiting is pointless.</summary>
-        public static bool FailureIsFinal => Ready && Guarded(_failureIsFinal, false);
-
-        /// <summary>
-        /// The host the player asked to join through Steam itself ("Join Game" in the friends list or
-        /// an accepted invite), once; 0 when there is no request.
-        /// </summary>
-        public static ulong TakeJoinRequest()
-        {
-            return Ready ? Guarded(_takeJoinRequest, 0UL) : 0UL;
-        }
-
-        /// <summary>The last peer-to-peer failure Steam reported, once.</summary>
-        public static string TakeFailure()
-        {
-            return Ready ? Guarded(_takeFailure, null) : null;
-        }
+        public static bool FailureIsFinal => false;
+        public static ulong TakeJoinRequest() => 0UL;
+        public static string TakeFailure() => null;
 
         public static void Shutdown()
         {
@@ -235,18 +178,8 @@ namespace SailwindCoop.Net
         [MethodImpl(MethodImplOptions.NoInlining)] private static string MyNameCore() => SteamNative.MyName();
         [MethodImpl(MethodImplOptions.NoInlining)] private static SteamFriendInfo[] FriendsCore() => SteamNative.FriendsInGame();
         [MethodImpl(MethodImplOptions.NoInlining)] private static string NameOfCore(ulong id) => SteamNative.NameOf(id);
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        private static IDatagramRelay OpenCore(ulong host, bool friendsOnly, bool publishPresence, Func<ulong, bool> rejectVerifiedAccount)
-            => SteamNative.Open(host, friendsOnly, publishPresence, rejectVerifiedAccount);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void CloseCore() => SteamNative.Close();
-        [MethodImpl(MethodImplOptions.NoInlining)] private static string TakeFailureCore() => SteamNative.TakeFailure();
-        [MethodImpl(MethodImplOptions.NoInlining)] private static bool FailureIsFinalCore() => SteamNative.FailureIsFinal();
-        [MethodImpl(MethodImplOptions.NoInlining)] private static ulong TakeJoinRequestCore() => SteamNative.TakeJoinRequest();
         [MethodImpl(MethodImplOptions.NoInlining)] private static JoinLinkTarget TakeDedicatedJoinRequestCore() => SteamNative.TakeDedicatedJoinRequest();
         [MethodImpl(MethodImplOptions.NoInlining)] private static void PublishDedicatedCore(string host, int port, bool open) => SteamNative.PublishDedicated(host, port, open);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void SetFriendsOnlyCore(bool friendsOnly) => SteamNative.SetFriendsOnly(friendsOnly);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void AdvertiseCore(bool open) => SteamNative.Advertise(open);
-        [MethodImpl(MethodImplOptions.NoInlining)] private static void BlockCore(ulong id) => SteamNative.Block(id);
         [MethodImpl(MethodImplOptions.NoInlining)] private static void ShutdownCore() => SteamNative.Shutdown();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool OpenFriendsOverlayCore() => SteamNative.OpenFriendsOverlay();
         [MethodImpl(MethodImplOptions.NoInlining)] private static bool InviteAvailableCore() => SteamNative.IsInviteAvailable();
@@ -268,26 +201,14 @@ namespace SailwindCoop.Net
 
         private static bool _owned;     // we started the Steam client, so we shut it down
         private static bool _hooked;
-        private static SteamRelay _relay;
         /// <summary>Steam's reserved rich presence key: its value is handed to whoever joins through Steam.</summary>
         private const string ConnectKey = "connect";
-        private static ulong _joinRequest;
         private static JoinLinkTarget _dedicatedJoinRequest;
-        private static string _failure;
-        private static bool _failureFinal;
         // Peers whose refusal is already in the log: a refused peer asks again with every packet.
-        private static readonly HashSet<ulong> _refusalLogged = new HashSet<ulong>();
         private static readonly Runtime.DedicatedSteamPresenceLease _dedicatedPresence = new Runtime.DedicatedSteamPresenceLease();
         private static readonly System.Diagnostics.Stopwatch _dedicatedClearSince = new System.Diagnostics.Stopwatch();
         private const long DedicatedClearRetryMs = 5000;
         // How long a quitting game waits for Steam to send what is queued (the disconnect packets).
-        private const int QuitFlushMs = 300;
-        // Sessions of a relay that was just closed. Closing a Steam session discards what is still
-        // queued for it, and the last thing queued is LiteNetLib's disconnect packet.
-        private static readonly List<ulong> _closing = new List<ulong>();
-        private static readonly System.Diagnostics.Stopwatch _closingSince = new System.Diagnostics.Stopwatch();
-        private const long CloseDelayMs = 1000;
-
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibraryW(string path);
 
@@ -301,9 +222,6 @@ namespace SailwindCoop.Net
                 _owned = true;
             }
             if (_hooked) return;
-            SteamNetworking.AllowP2PPacketRelay(true);
-            SteamNetworking.OnP2PSessionRequest += OnSessionRequest;
-            SteamNetworking.OnP2PConnectionFailed += OnConnectionFailed;
             SteamFriends.OnGameRichPresenceJoinRequested += OnJoinRequested;
             _hooked = true;
         }
@@ -328,16 +246,8 @@ namespace SailwindCoop.Net
         public static void Tick()
         {
             SteamClient.RunCallbacks();
-            if (_closing.Count > 0 && _closingSince.ElapsedMilliseconds >= CloseDelayMs) FlushClosing();
             if (_dedicatedPresence.ClearPending && _dedicatedClearSince.ElapsedMilliseconds >= DedicatedClearRetryMs)
                 TryClearDedicatedPresence();
-        }
-
-        private static void FlushClosing()
-        {
-            foreach (ulong peer in _closing) SteamNetworking.CloseP2PSessionWithUser(peer);
-            _closing.Clear();
-            _closingSince.Reset();
         }
 
         public static ulong MyId() => SteamClient.SteamId;
@@ -378,68 +288,6 @@ namespace SailwindCoop.Net
             return list.ToArray();
         }
 
-        public static IDatagramRelay Open(ulong hostId, bool friendsOnly, bool publishPresence, Func<ulong, bool> rejectVerifiedAccount)
-        {
-            Close();
-            // A session left open would swallow the next request from that peer: Steam asks again only
-            // for a closed one.
-            FlushClosing();
-            _failure = null;
-            _failureFinal = false;
-            _refusalLogged.Clear();
-            _relay = new SteamRelay(hostId, friendsOnly, rejectVerifiedAccount);
-            if (hostId == 0UL && publishPresence) Publish(true);
-            return _relay;
-        }
-
-        public static void Close()
-        {
-            SteamRelay relay = _relay;
-            _relay = null;
-            if (relay == null) return;
-            if (relay.HostId == 0UL) Publish(false);
-            _closing.AddRange(relay.CloseAll());
-            _closingSince.Restart();
-        }
-
-        public static string TakeFailure()
-        {
-            string failure = _failure;
-            _failure = null;
-            _failureFinal = false;
-            return failure;
-        }
-
-        public static bool FailureIsFinal() => _failureFinal && _failure != null;
-
-        public static void SetFriendsOnly(bool friendsOnly)
-        {
-            SteamRelay relay = _relay;
-            if (relay == null || relay.HostId != 0UL) return;
-            relay.FriendsOnly = friendsOnly;
-            _refusalLogged.Clear();
-        }
-
-        public static void Advertise(bool open)
-        {
-            SteamRelay relay = _relay;
-            if (relay == null || relay.HostId != 0UL) return;
-            Publish(open);
-        }
-
-        /// <summary>
-        /// What friends see of a hosted session: our own key for the co-op menu, and Steam's reserved
-        /// <c>connect</c> key, which makes Steam offer "Join Game" and "Invite to Game" for this host.
-        /// </summary>
-        private static void Publish(bool open)
-        {
-            // The same Steam keys serve Classic and Dedicated. Never let a queued Dedicated
-            // disconnect clear the newer Classic advertisement.
-            _dedicatedPresence.Invalidate();
-            SteamFriends.SetRichPresence(PresenceKey, open ? Protocol.ClassicP2PVersion.ToString() : "");
-            SteamFriends.SetRichPresence(ConnectKey, open ? SteamJoinLink.Format(SteamClient.SteamId) : "");
-        }
-
         public static void PublishDedicated(string host, int port, bool open)
         {
             string connect = "";
@@ -462,7 +310,7 @@ namespace SailwindCoop.Net
 
         public static bool PublishOwnedDedicated(object owner, string connect)
         {
-            if (!IsInviteAvailable() || owner == null || string.IsNullOrEmpty(connect) || (_relay != null && _relay.HostId == 0UL))
+            if (!IsInviteAvailable() || owner == null || string.IsNullOrEmpty(connect))
                 return false;
             // Keep the owner even on partial publication: both keys must be cleaned on leave.
             _dedicatedPresence.Claim(owner);
@@ -508,13 +356,6 @@ namespace SailwindCoop.Net
             return friend.IsFriend && friend.InviteToGame(connect);
         }
 
-        public static ulong TakeJoinRequest()
-        {
-            ulong request = _joinRequest;
-            _joinRequest = 0UL;
-            return request;
-        }
-
         public static JoinLinkTarget TakeDedicatedJoinRequest()
         {
             JoinLinkTarget target = _dedicatedJoinRequest;
@@ -534,25 +375,9 @@ namespace SailwindCoop.Net
                     _dedicatedJoinRequest = parsed;
                     return;
                 }
-                if (parsed.Kind == JoinLinkTargetKind.SteamPeer && parsed.HostSteamId != 0UL)
-                {
-                    Plugin.Logger.LogInfo("[Steam] Join requested through Steam: " + friend.Name + " (" + (ulong)friend.Id + ")");
-                    _joinRequest = parsed.HostSteamId;
-                    return;
-                }
             }
             Plugin.Logger.LogInfo("[Steam] Join requested through Steam: " + friend.Name + " (" + (ulong)friend.Id +
                                   "), not a co-op session");
-        }
-
-        public static void Block(ulong id)
-        {
-            SteamRelay relay = _relay;
-            if (relay == null || relay.HostId != 0UL || id == 0UL) return;
-            relay.Block(id);
-            // The session is closed late for the same reason as in Close: the kick message is still queued.
-            _closing.Add(id);
-            _closingSince.Restart();
         }
 
         public static bool OpenFriendsOverlay()
@@ -563,28 +388,13 @@ namespace SailwindCoop.Net
 
         public static void Shutdown()
         {
-            Close();
             if (_dedicatedPresence.HasOwner)
             {
                 try { TryClearDedicatedPresence(); } catch { }
                 _dedicatedPresence.Invalidate();
             }
-            if (_closing.Count > 0)
-            {
-                // The game is quitting and Tick will not run again. Closing the sessions now would discard
-                // the disconnect packets, and the others would see this player freeze until the timeout.
-                var wait = System.Diagnostics.Stopwatch.StartNew();
-                while (wait.ElapsedMilliseconds < QuitFlushMs)
-                {
-                    SteamClient.RunCallbacks();
-                    System.Threading.Thread.Sleep(10);
-                }
-            }
-            FlushClosing();
             if (_hooked)
             {
-                SteamNetworking.OnP2PSessionRequest -= OnSessionRequest;
-                SteamNetworking.OnP2PConnectionFailed -= OnConnectionFailed;
                 SteamFriends.OnGameRichPresenceJoinRequested -= OnJoinRequested;
                 _hooked = false;
             }
@@ -592,159 +402,5 @@ namespace SailwindCoop.Net
             _owned = false;
         }
 
-        private static void OnSessionRequest(SteamId requester)
-        {
-            SteamRelay relay = _relay;
-            if (relay == null) return;   // no session: nobody is let in
-            ulong id = requester;
-            // Do not log account identifiers for blacklist denials. This check is
-            // before Admit/Accept, using only the identity provided by Steam.
-            var reject = relay.HostId == 0UL ? relay.RejectVerifiedAccount : null;
-            if (reject != null)
-            {
-                try
-                {
-                    if (reject(id)) return;
-                }
-                catch (Exception ex)
-                {
-                    Plugin.Logger?.LogWarning("[Steam] RejectVerifiedAccount callback failed: " + ex.Message);
-                    return;
-                }
-            }
-            bool blocked = relay.HostId == 0UL && relay.IsBlocked(id);
-            bool allowed = relay.HostId != 0UL
-                ? id == relay.HostId
-                : !blocked && (!relay.FriendsOnly || new Friend(requester).IsFriend);
-            if (!allowed)
-            {
-                if (_refusalLogged.Add(id))
-                    Plugin.Logger.LogWarning("[Steam] Refused a connection from " + id +
-                                             (relay.HostId != 0UL ? ": not the host"
-                                              : blocked ? ": removed from this session by the host"
-                                              : ": not a Steam friend (Steam/FriendsOnly)") +
-                                             "; further attempts are not logged");
-                return;
-            }
-            try { SteamLink.PeerAdmitted?.Invoke(id); } catch { }
-            relay.Admit(id);   // before the accept: the tunnel thread may read the first packet at once
-            SteamNetworking.AcceptP2PSessionWithUser(requester);
-            Plugin.Logger.LogInfo("[Steam] Accepted a connection from " + new Friend(requester).Name + " (" + id + ")");
-        }
-
-        private static void OnConnectionFailed(SteamId peer, P2PSessionError error)
-        {
-            SteamRelay relay = _relay;
-            if (relay == null) return;
-            ulong id = peer;
-            if (relay.HostId == 0UL)
-            {
-                // Revoking alone could leave the session half open: Steam asks again only for a closed
-                // one, and without a new request this peer would stay unadmitted until the next Host.
-                relay.Revoke(id);
-                SteamNetworking.CloseP2PSessionWithUser(peer);
-                try { SteamLink.PeerClosed?.Invoke(id); } catch { }
-            }
-            else
-            {
-                // A late report about the host of an earlier attempt must not end this one.
-                if (id != relay.HostId) return;
-                _failureFinal = error ==P2PSessionError.NotRunningApp ||
-                                error == P2PSessionError.NoRightsToApp ||
-                                error == P2PSessionError.DestinationNotLoggedIn;
-            }
-            _failure = "Steam could not reach " + id + ": " + Describe(error);
-            Plugin.Logger.LogWarning("[Steam] " + _failure);
-        }
-
-        private static string Describe(P2PSessionError error)
-        {
-            switch (error)
-            {
-                case P2PSessionError.NotRunningApp: return "that player is not in the game";
-                case P2PSessionError.NoRightsToApp: return "that account does not own Sailwind";
-                case P2PSessionError.DestinationNotLoggedIn: return "that player is not signed in to Steam";
-                case P2PSessionError.Timeout:
-                    return "no answer (not hosting over Steam, hosting for Steam friends only and you are not " +
-                           "on the host's friends list, or the connection is blocked)";
-                default: return error.ToString();
-            }
-        }
-    }
-
-    /// <summary>
-    /// Steam peer-to-peer datagrams on a channel of our own. Steam does the NAT traversal and falls back
-    /// to its relay servers. Steam sends unreliable packets. LiteNetLib handles retransmission for reliable channels.
-    /// Send/TryReceive/Close run on the tunnel thread; the native API is thread-safe, and these calls
-    /// avoid the wrapper's shared buffers.
-    /// </summary>
-    internal sealed class SteamRelay : IDatagramRelay
-    {
-        private const int Channel = 4703;
-
-        private readonly HashSet<ulong> _admitted = new HashSet<ulong>();
-
-        /// <summary>The host we talk to, or 0 when this side is the host.</summary>
-        public readonly ulong HostId;
-        internal readonly Func<ulong, bool> RejectVerifiedAccount;
-        /// <summary>Host: admit Steam friends only. Read when a session is requested, so it can change live.</summary>
-        public volatile bool FriendsOnly;
-        private readonly HashSet<ulong> _blocked = new HashSet<ulong>();   // under the _admitted lock
-
-        public SteamRelay(ulong hostId, bool friendsOnly, Func<ulong, bool> rejectVerifiedAccount)
-        {
-            HostId = hostId;
-            FriendsOnly = friendsOnly;
-            RejectVerifiedAccount = rejectVerifiedAccount;
-            if (hostId != 0UL) _admitted.Add(hostId);
-        }
-
-        public void Admit(ulong peer) { lock (_admitted) _admitted.Add(peer); }
-        public void Revoke(ulong peer) { lock (_admitted) _admitted.Remove(peer); }
-        /// <summary>Stops reading the peer's packets and refuses its next requests; sending still works.</summary>
-        public void Block(ulong peer) { lock (_admitted) { _admitted.Remove(peer); _blocked.Add(peer); } }
-        public bool IsBlocked(ulong peer) { lock (_admitted) return _blocked.Contains(peer); }
-
-        public ulong[] CloseAll()
-        {
-            lock (_admitted)
-            {
-                var peers = new ulong[_admitted.Count];
-                _admitted.CopyTo(peers);
-                _admitted.Clear();
-                return peers;
-            }
-        }
-
-        public bool Send(ulong peer, byte[] data, int length)
-        {
-            return SteamNetworking.SendP2PPacket(peer, data, length, Channel, P2PSend.Unreliable);
-        }
-
-        public bool TryReceive(byte[] buffer, out ulong peer, out int length)
-        {
-            peer = 0UL;
-            length = 0;
-            uint size = 0;
-            SteamId sender = default(SteamId);
-            while (SteamNetworking.IsP2PPacketAvailable(Channel))
-            {
-                if (!SteamNetworking.ReadP2PPacket(buffer, ref size, ref sender, Channel)) return false;
-                ulong id = sender;
-                bool admitted;
-                lock (_admitted) admitted = _admitted.Contains(id);
-                if (!admitted || size == 0 || size > buffer.Length) continue;
-                peer = id;
-                length = (int)size;
-                return true;
-            }
-            return false;
-        }
-
-        public void Close(ulong peer)
-        {
-            Revoke(peer);
-            SteamNetworking.CloseP2PSessionWithUser(peer);
-        }
     }
 }

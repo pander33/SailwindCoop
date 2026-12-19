@@ -44,6 +44,7 @@ namespace SailwindCoop.WorldServer
             s.ScopedCoveredOperation = s.ScopedJoin.OpId;
             s.ScopedCoveredRevision = s.ScopedJoin.DomainRevision;
             s.ScopedFence = null;
+            s.DeferredScopedSceneReady = null;
             s.ScopedGrantSent = false;
             s.ScopedResnapshotSent = false;
             s.ScopedQueueBytes = 0;
@@ -98,6 +99,7 @@ namespace SailwindCoop.WorldServer
         {
             if (s.ScopedResnapshotSent || s.ScopedGrantSent || !s.ScopedJoin.IsValid) return;
             s.ScopedResnapshotSent = true;
+            s.DeferredScopedSceneReady = null;
             EmitLog("[ScopedJoin] Resnapshot cause=" + cause + " phase=" + s.Stage +
                 " cut=" + s.ScopedCoveredOperation + "/" + s.ScopedCoveredRevision +
                 " head=" + Database.LastOperationId + "/" + Database.DomainRevision +

@@ -6,6 +6,9 @@ All notable user-facing changes are documented in this file.
 
 Target version **0.20.0**. Dedicated is the only supported multiplayer mode. Use Sailwind **1.0.4** and matching client and server builds (protocol **143**). New worlds use the current profile without gameplay switches; existing incompatible worlds are not changed or migrated.
 
+- Removed the retired client hosting settings `Network.ListenIp`, `Network.AnnounceOnLan` and `Steam.FriendsOnly`. Dedicated access is controlled by the server, not by a client Steam preference. Mods that accessed the retired public `CoopConfig` fields directly must drop that dependency; the documented Mod API is unchanged.
+- The current Dedicated server and client must be updated together. The complete native consumption adapter now batches soup input while one confirmation is pending. Eating a strange mushroom durably commits the item and nourishment; the separate temporary effect can be lost when a client disconnects before receiving the result or closes before the vanilla dose completes.
+
 - In first person, your sailor casts a shadow without drawing the character or belt over the camera. This uses the game's shadow settings in both solo and multiplayer.
 - Joining or reconnecting to a dedicated world restores nearby players' held items even if the holder keeps still. Private belt contents stay out of the shared item snapshot.
 - In multiplayer, the Debug panel requires the host or a dedicated server operator identity, plus local opt-in. The panel responds to operator grants and revocations during play.

@@ -33,7 +33,7 @@ namespace SailwindCoop.Server
                     throw new ArgumentException("--export-transfer cannot be combined with a server, import, or maintenance action.");
                 string configPath = options.ConfigArg ?? Path.Combine(options.WorldArg, "server.config.json");
                 if (!File.Exists(configPath) ||
-                    !ServerConfig.TryLoadReadOnlyFromFile(configPath, out ServerConfig config, out _))
+                    !ServerConfig.TryLoadReadOnlyForWorld(configPath, options.WorldArg, null, out ServerConfig config, out _))
                     throw new InvalidDataException("The effective source configuration is required. Pass --config if it is outside the world.");
                 WriteCopy(options.WorldArg, options.ExportTransferPath, config, options.TransferOwner);
                 Console.WriteLine(ownerMode

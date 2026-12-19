@@ -291,7 +291,7 @@ namespace SailwindCoop.Runtime
             LastRejectReason = RejectReason.None;
             LastDisconnectReason = "";
 
-            if (string.IsNullOrWhiteSpace(host) || port < 1 || port > 65535)
+            if (!JoinPreferences.TryNormalizeHost(host?.Trim(), out host) || port < 1 || port > 65535)
                 return ConnectFailed("invalid-address", "Enter a valid host address and port (1..65535).");
 
             return ConnectCore(
@@ -306,55 +306,9 @@ namespace SailwindCoop.Runtime
                 overSteam: false);
         }
 
+        // Kept as a compatibility surface; standalone servers listen on UDP, not Steam relay.
         public bool ConnectSteam(ulong hostSteamId, string playerName, string avatar, int coopSlot, string passcode = "")
-        {
-            Stop("reconnect", failed: false, preserveHouseScene: !IsActive);
-            LastRejectReason = RejectReason.None;
-            LastDisconnectReason = "";
-            _joinAttempt.Begin();
-
-            if (hostSteamId == 0UL)
-                return ConnectFailed("invalid-steam-id", "Enter a valid host Steam ID.");
-
-            IDatagramRelay relay;
-            try { relay = SteamLink.OpenClient(hostSteamId); }
-            catch (Exception e) { return ConnectFailed("steam-relay-error", "Could not open Steam relay: " + e.Message); }
-            if (relay == null)
-            {
-                string err = SteamLink.Error;
-                return ConnectFailed("steam-no-relay", string.IsNullOrEmpty(err) ? "Steam could not open a connection to the host." : err);
-            }
-
-            DatagramTunnel tunnel = null;
-            int loopbackPort = 0;
-            try
-            {
-                tunnel = new DatagramTunnel(relay);
-                loopbackPort = tunnel.StartClient(hostSteamId);
-                if (loopbackPort < 1 || loopbackPort > 65535)
-                    throw new InvalidOperationException("DatagramTunnel returned an invalid loopback port.");
-            }
-            catch (Exception e)
-            {
-                if (tunnel != null)
-                {
-                    try { tunnel.Stop(); } catch { }
-                }
-                try { SteamLink.CloseRelay(); } catch { }
-                return ConnectFailed("steam-tunnel-error", "Could not open Steam tunnel: " + e.Message);
-            }
-
-            return ConnectCore(
-                "127.0.0.1",
-                loopbackPort,
-                playerName,
-                avatar,
-                coopSlot,
-                passcode,
-                tunnel: tunnel,
-                steamHostId: hostSteamId,
-                overSteam: true);
-        }
+            => false;
 
         private bool ConnectCore(
             string host,

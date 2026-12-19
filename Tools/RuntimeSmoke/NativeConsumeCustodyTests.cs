@@ -1,0 +1,73 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using Mono.Cecil;
+using Mono.Cecil.Cil;
+
+internal static partial class Program
+{
+    private static void VerifyNativeConsumeCustodyInput()
+    {
+        using (var game = AssemblyDefinition.ReadAssembly(GameAssemblyPath()))
+        using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+        {
+            MethodDefinition Find(AssemblyDefinition asm, string type, string name) =>
+                asm.MainModule.Types.Single(t => t.Name == type).Methods.Single(m => m.Name == name);
+            int Call(MethodDefinition m, string target, int start = 0)
+            {
+                for (int i = start; i < m.Body.Instructions.Count; ++i)
+                    if (m.Body.Instructions[i].Operand is MethodReference call && call.Name == target) return i;
+                return -1;
+            }
+
+            var late = Find(game, "GoPointer", "LateUpdate");
+            int primary = Call(late, "MainButtonDown"), click = Call(late, "OnItemClick", primary);
+            int release = Call(late, "OnDrop"), clear = Call(late, "DropItem", release);
+            Assert(primary > clear && release >= 3 && clear == release + 2 && click > Call(late, "OnActivate", primary) &&
+                late.Body.Instructions[clear + 5].Operand is Instruction reset && reset.Next.Next.Operand is FieldReference field &&
+                field.Name == "currentThrowPower" && late.Body.Instructions[primary + 1].OpCode.FlowControl == FlowControl.Cond_Branch,
+                "Sailwind entry points must still expose the checked throw reset and pre-activation click guard sites");
+            var crate = game.MainModule.GetType("CrateInventoryButton").Methods.Single(m => m.Name == "OnActivate" && m.Parameters.Count == 1);
+            var belt = Find(game, "GPButtonInventorySlot", "OnItemClick");
+            Assert(Call(crate, "InsertItem") >= 0 && Call(crate, "OnDrop") > Call(crate, "InsertItem") && Call(belt, "InsertItem") >= 0,
+                "container clicks write custody before DropItem; a DropItem prefix alone cannot protect them");
+
+            MethodDefinition Patch(string type, string method) => Find(plugin, type, method);
+            var bind = Patch("ItemPatches", "BindNativeWallRelease");
+            var install = Patch("ItemPatches", "InstallNativeWallInputs");
+            Assert(bind.Body.Instructions.Any(i => i.Operand as string == "MainButtonDown") &&
+                bind.Body.Instructions.Any(i => i.Operand as string == "CheckedHeldItemInteraction") &&
+                Call(install, "TryPatch") >= 0 && Call(install, "TryPatch") < install.Body.Instructions.ToList().FindIndex(i =>
+                    i.Operand is FieldReference f && f.Name == "NativeWallUnityQualified") &&
+                Call(Patch("ItemPatches", "OnNativeWallRelease"), "BlocksPendingItem") >= 0 &&
+                Call(Patch("ItemPatches", "CheckedHeldItemInteraction"), "BlocksPendingItem") >= 0 &&
+                Call(Patch("NativeConsumptionPatches", "Apply"), "get_NativeConsumeCustodyInputReady") >= 0,
+                "vanilla release and activation fences must bind independently of wall placement and qualify native consume use");
+
+            var fall = Patch("PlayerKnockdown", "ReleasePointerOnce");
+            var retry = Patch("PlayerKnockdown", "RetryReleaseAfterConsume");
+            Assert(Call(fall, "BlocksPendingItem") >= 0 && Call(fall, "set_Item") > Call(fall, "BlocksPendingItem") &&
+                Call(retry, "GetHeldItem") >= 0 && Call(retry, "BlocksPendingItem") > Call(retry, "GetHeldItem") &&
+                Call(retry, "ReleasePointer") > Call(retry, "BlocksPendingItem") &&
+                Call(Patch("PlayerKnockdown", "HandlePointer"), "RetryReleaseAfterConsume") >= 0,
+                "knockdown remembers an exact pending held item and retries only after its custody fence clears");
+        }
+        WithRuntimeAssembly(plugin =>
+        {
+            const BindingFlags priv = BindingFlags.Static | BindingFlags.NonPublic;
+            var game = Assembly.LoadFrom(GameAssemblyPath());
+            var native = game.GetType("GoPointer", true).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic);
+            var hooks = plugin.GetType("SailwindCoop.Sync.ItemPatches", true);
+            var bind = hooks.GetMethod("BindNativeWallRelease", priv);
+            var code = PatchProcessor.GetOriginalInstructions(native);
+            var patched = ((IEnumerable<CodeInstruction>)bind.Invoke(null, new object[] {code})).ToList();
+            var inserted = patched.Where(i => i.operand is MethodInfo m && m.DeclaringType == hooks)
+                .Select(i => ((MethodInfo)i.operand).Name).ToArray();
+            Assert(inserted.SequenceEqual(new[]{"OnNativeWallRelease", "CheckedHeldItemInteraction"}) &&
+                (bool)hooks.GetProperty("NativeConsumeCustodyInputReady", priv).GetValue(null),
+                "actual IL from this exact installed game binds both guards without needing to start Unity");
+        });
+    }
+}

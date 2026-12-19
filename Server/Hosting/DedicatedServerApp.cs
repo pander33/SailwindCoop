@@ -14,7 +14,12 @@ namespace SailwindCoop.Server
     {
         internal static ServerConfig ResolveStartupConfig(ServerCliOptions opt, out string configPath,
             out string configDir, out string worldDir, out bool createdNewConfig)
+            => ResolveStartupConfig(opt, out configPath, out configDir, out worldDir, out createdNewConfig, out _);
+
+        internal static ServerConfig ResolveStartupConfig(ServerCliOptions opt, out string configPath,
+            out string configDir, out string worldDir, out bool createdNewConfig, out Action<string> publishStartupConfig)
         {
+            DedicatedWorldProfile.RejectRawImport(commandLinePath: opt.ImportSaveArg);
             string explicitWorld = opt.WorldArg;
             bool explicitConfig = !string.IsNullOrWhiteSpace(opt.ConfigArg);
             bool worldOnly = !explicitConfig && !string.IsNullOrWhiteSpace(explicitWorld);
@@ -31,20 +36,45 @@ namespace SailwindCoop.Server
             // backup recovery or new defaults) to resolve the world before writing.
             string baseDir = configDir;
             string resolvedWorld = explicitWorld;
-            ServerConfig config = ServerConfig.LoadOrCreateGuarded(configPath, out createdNewConfig,
+            bool unrelatedWorldOverride = false;
+            ServerConfig config = ServerConfig.PrepareLoadOrCreate(configPath, out createdNewConfig,
                 defaultWorldDirectory: worldOnly ? "." : "world",
                 beforeWrite: candidate =>
                 {
-                    if (string.IsNullOrWhiteSpace(explicitWorld)) resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
+                    candidate.SecondarySaveSearchDir = worldOnly ? "" : baseDir;
+                    if (string.IsNullOrWhiteSpace(explicitWorld))
+                        resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
+                    else if (explicitConfig)
+                    {
+                        try
+                        {
+                            unrelatedWorldOverride = !string.Equals(
+                                Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolvedWorld)),
+                                Path.TrimEndingDirectorySeparator(candidate.ResolveWorldDirectory(baseDir)),
+                                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+                        }
+                        catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
+                        {
+                            // A syntactically invalid default route cannot
+                            // stop an explicit --world or receive its UUID.
+                            unrelatedWorldOverride = true;
+                        }
+                        if (unrelatedWorldOverride) candidate.WorldId = Guid.NewGuid().ToString("N");
+                    }
                     CheckpointWriter.RequireNoPendingReplacement(resolvedWorld);
                     DedicatedWorldProfile.Preflight(resolvedWorld, candidate);
-                    DedicatedGameplayPolicy.Apply(candidate);
                     candidate.ValidateCargoTradeModes();
-                    candidate.ValidateDurableCommandSource(resolvedWorld, !string.IsNullOrWhiteSpace(opt.ImportSaveArg),
-                        standardStandaloneWorlds: true);
+                    DedicatedGameplayPolicy.Apply(candidate);
+                    candidate.ValidateDurableCommandSource(resolvedWorld, standardStandaloneWorlds: true);
                     WorldServerHost.RequireUnstagedRecoveryLayout(resolvedWorld, candidate);
-                });
-            config.SecondarySaveSearchDir = worldOnly ? "" : configDir;
+                }, out publishStartupConfig, canonicalDedicated: true);
+            if (unrelatedWorldOverride)
+            {
+                // --world overrides the route for this launch only. A UUID
+                // for this target must not be written into another world's config.
+                publishStartupConfig = _ => { };
+                createdNewConfig = false;
+            }
             worldDir = resolvedWorld;
             return config;
         }
@@ -56,9 +86,11 @@ namespace SailwindCoop.Server
             string worldDir;
             ServerConfig cfg;
             bool createdNewConfig;
+            Action<string> publishStartupConfig;
             try
             {
-                cfg = ResolveStartupConfig(opt, out configPath, out configDir, out worldDir, out createdNewConfig);
+                cfg = ResolveStartupConfig(opt, out configPath, out configDir, out worldDir, out createdNewConfig,
+                    out publishStartupConfig);
             }
             catch (Exception ex)
             {
@@ -72,56 +104,12 @@ namespace SailwindCoop.Server
 
             using (var logger = new ServerLogger(Path.Combine(configDir, "logs")))
             {
-                if (createdNewConfig)
-                    logger.Info("Created default server.config.json at \"" + configPath + "\"");
-
                 if (opt.PortOverride.HasValue) cfg.Port = opt.PortOverride.Value;
                 if (!string.IsNullOrEmpty(opt.BindOverride)) cfg.BindAddress = opt.BindOverride;
                 if (opt.MaxClientsOverride.HasValue) cfg.MaxClients = opt.MaxClientsOverride.Value;
                 if (!string.IsNullOrWhiteSpace(opt.NameOverride)) cfg.WorldName = opt.NameOverride.Trim();
                 if (opt.PasscodeOverride != null) cfg.Passcode = opt.PasscodeOverride;
                 if (opt.RegionOverride.HasValue) cfg.StartRegion = opt.RegionOverride.Value;
-
-                bool hasExistingWorld = File.Exists(Path.Combine(worldDir, "current.manifest")) ||
-                                        File.Exists(Path.Combine(worldDir, "previous.manifest")) ||
-                                        WorldServerHost.HasExistingCheckpointArtifacts(worldDir);
-                if (!string.IsNullOrWhiteSpace(opt.ImportSaveArg))
-                {
-                    if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(opt.ImportSaveArg))
-                    {
-                        logger.Error("Save file not found or not a valid Sailwind save: " + opt.ImportSaveArg);
-                        return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
-                    }
-                    cfg.ImportSavePath = opt.ImportSaveArg;
-                }
-                else if (!string.IsNullOrWhiteSpace(cfg.ImportSave))
-                {
-                    string rawImport = cfg.ImportSave.Trim();
-                    string resolvedImport;
-                    try
-                    {
-                        resolvedImport = Path.IsPathRooted(rawImport)
-                            ? Path.GetFullPath(rawImport)
-                            : Path.GetFullPath(Path.Combine(configDir, rawImport));
-                        if (!Path.IsPathRooted(rawImport) && !File.Exists(resolvedImport))
-                        {
-                            string worldRelative = Path.GetFullPath(Path.Combine(worldDir, rawImport));
-                            if (File.Exists(worldRelative))
-                                resolvedImport = worldRelative;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        logger.Error("Invalid ImportSave path in server.config.json: " + ex.Message);
-                        return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
-                    }
-                    if (!hasExistingWorld && !VanillaSaveImporter.LooksLikeNrbfSaveFile(resolvedImport))
-                    {
-                        logger.Error("ImportSave in server.config.json was not found or is not a valid Sailwind save: " + resolvedImport);
-                        return ServerCliOptions.ReturnError(2, opt.SmokeBoot, opt.NoPause);
-                    }
-                    cfg.ImportSavePath = resolvedImport;
-                }
 
                 using (var transport = new LiteNetLibWorldTransport(2, 45000))
                 {
@@ -158,8 +146,10 @@ namespace SailwindCoop.Server
                         var serverUptime = Stopwatch.StartNew();
                         using (var pluginLoader = new ServerPluginLoader())
                         using (var host = new WorldServerHost(worldDir, transport, cfg, prelockedCheckpoints: null,
-                            standardStandaloneWorlds: true))
+                            standardStandaloneWorlds: true, publishStartupConfig: publishStartupConfig))
                         {
+                            if (createdNewConfig)
+                                logger.Info("Created default server.config.json at \"" + configPath + "\"");
                             host.LogSink = logger.Info;
                             if (host.Checkpoints.StoppedProfileBackup != null)
                                 logger.Info("[Save] Verified stopped-world PRO6 rollback image: " + host.Checkpoints.StoppedProfileBackup +

@@ -6,6 +6,39 @@ using SailwindCoop.WorldServer;
 
 internal static partial class Program
 {
+    private static void TestStrangeMushroomLostResult(string tempRoot)
+    {
+        Guid actor = Guid.NewGuid();
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, ShareMods = false };
+        string world = Path.Combine(tempRoot, "lost-mushroom-result");
+        WorldServerHost Open() => new WorldServerHost(world, new NullTransport(), cfg,
+            prelockedCheckpoints: null, standardStandaloneWorlds: true);
+        var mushroom = HeldConsume(12108, 48, actor, 1, 3f);
+        using (var host = Open())
+        {
+            var player = host.Database.GetOrCreatePlayer(actor, "Mushroom", "");
+            player.TobaccoGreen = 4;
+            player.TobaccoBlack = 8;
+            host.Database.Items[mushroom.ItemId] = mushroom;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "before the player's use");
+            var request = EatDrink(NativeEatDrinkKind.StrangeMushroom, host.Database.WorldEpoch, 21, 0, 1, mushroom);
+            var store = new NativeConsumptionWal(host.WalTx);
+            Assert(store.TryCommit(actor, request, mushroom, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                out _, out _, out _, out _), "commit even though the result will not get to the player");
+            host.SimulateCrashDispose();
+        }
+        using (var host = Open())
+        {
+            var player = host.Database.Players[actor];
+            Assert(host.ReplayedWalRecords > 0 && host.Database.Items[mushroom.ItemId].Placement == ItemPlacementKind.Tombstone &&
+                player.Food == 49 && player.Protein == 52 && player.Vitamins == 53,
+                "the ordinary meal effects survive independently of result delivery");
+            // Vanilla saves these accumulated meters, not the live PlayerTobacco queue.
+            Assert(player.TobaccoGreen == 4 && player.TobaccoBlack == 8,
+                "recovering cannot apply a whole dose again after a partially observed live result");
+        }
+    }
+
     private static void TestNativeSpecialMeals(string tempRoot)
     {
         Guid actor = Guid.NewGuid();

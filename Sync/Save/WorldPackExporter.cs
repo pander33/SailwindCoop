@@ -135,7 +135,8 @@ namespace SailwindCoop.Sync
                 out _, defaultWorldDirectory: ".", beforeWrite: candidate =>
                 {
                     DedicatedWorldProfile.Preflight(targetWorldDir, candidate);
-                });
+                    DedicatedGameplayPolicy.Apply(candidate);
+                }, canonicalDedicated: true);
             DedicatedWorldProfile.RequireWorldId(cfg.WorldId);
             var db = WorldDatabase.CreateDefault(cfg.WorldId);
             db.InitializeDurableCommandWorld(DedicatedWorldProfile.RequiredFeatures);

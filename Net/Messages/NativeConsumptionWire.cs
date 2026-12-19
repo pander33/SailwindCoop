@@ -31,6 +31,9 @@ namespace SailwindCoop.Net
         internal const float FreshCoconutHealth = 3f;
         private const int PickupBytes = 4 * sizeof(uint) + 7 * sizeof(float);
         internal const int IntentBytes = 1 + 16 + 3 * sizeof(ulong) + 3 * sizeof(uint) + 8 * sizeof(float);
+        internal const int MaxIntentBytes = IntentBytes + NativeSoupSlice.MaxFrames * sizeof(float);
+        private const int SampleBytes = 3 * sizeof(ulong) + sizeof(uint) + PlayerCharacterStateMsg.WireBytes;
+        private const int EnvelopeHeaderBytes = sizeof(ushort) + sizeof(int);
         private const int PublicBytes = 2 * sizeof(ulong) + 2 * sizeof(uint) + sizeof(int) + 2 * sizeof(float) + 1;
         private const int ReceiptBytes = PublicBytes + 1 + 16 + sizeof(ulong) + 6 * sizeof(float);
 
@@ -103,7 +106,7 @@ namespace SailwindCoop.Net
         internal static bool TryRequest(byte[] raw, out Request request)
         {
             request = default;
-            if (raw == null || raw.Length < IntentBytes || raw.Length > IntentBytes + NativeSoupSlice.MaxFrames * sizeof(float)) return false;
+            if (raw == null || raw.Length < IntentBytes || raw.Length > MaxIntentBytes) return false;
             bool soup = raw[0] == (byte)NativeEatDrinkKind.Soup;
             int extra = raw.Length - IntentBytes;
             if (soup ? extra == 0 || extra % sizeof(float) != 0 : extra != 0) return false;
@@ -151,6 +154,26 @@ namespace SailwindCoop.Net
             int at = wire.Offset;
             int kind = wire.Array[at] | wire.Array[at + 1] << 8;
             return kind >= Intent && kind <= FirstCoconutPickup;
+        }
+
+        // Bound each inbound payload before the generic envelope decoder allocates.
+        // The large allowance is only for a soup intent, not ordinary consumption/samples.
+        internal static bool IsBoundedClientEnvelope(ArraySegment<byte> wire)
+        {
+            if (!IsEnvelope(wire) || wire.Count <= EnvelopeHeaderBytes) return false;
+            int at = wire.Offset;
+            int kind = wire.Array[at] | wire.Array[at + 1] << 8;
+            int payloadBytes = wire.Count - EnvelopeHeaderBytes;
+            switch (kind)
+            {
+                case FirstCoconutPickup: return payloadBytes == PickupBytes;
+                case Sample: return payloadBytes == SampleBytes || payloadBytes == SampleBytes + sizeof(ulong);
+                case Intent:
+                    return wire.Array[at + EnvelopeHeaderBytes] == (byte)NativeEatDrinkKind.Soup
+                        ? payloadBytes > IntentBytes && payloadBytes <= MaxIntentBytes
+                        : payloadBytes == IntentBytes;
+                default: return false;
+            }
         }
 
         // A leader can report a real first pickup on the same ordered lane as Eat.
@@ -234,9 +257,7 @@ namespace SailwindCoop.Net
         internal static bool TrySample(byte[] raw, out PlayerCharacterStateMsg state)
         {
             state = null;
-            int stampBytes = 3 * sizeof(ulong) + sizeof(uint);
-            if (raw == null || raw.Length != stampBytes + PlayerCharacterStateMsg.WireBytes &&
-                raw.Length != stampBytes + PlayerCharacterStateMsg.WireBytes + sizeof(ulong)) return false;
+            if (raw == null || raw.Length != SampleBytes && raw.Length != SampleBytes + sizeof(ulong)) return false;
             try
             {
                 var r = new NetDataReader(raw);

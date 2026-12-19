@@ -2,7 +2,7 @@
 
   <!--
     Development-only BepInEx plugin: a loopback HTTP endpoint that runs compiled C# snippets inside the running game.
-    Builds into its OWN plugin folder so it is never packed with SailwindCoop. Never ship it.
+    Builds locally. Install explicitly for testing and never ship it.
     See README.md next to this file.
   -->
   <PropertyGroup>
@@ -18,7 +18,7 @@
     <GameDir>D:\SteamLibrary\steamapps\common\Sailwind</GameDir>
     <ManagedDir>$(GameDir)\Sailwind_Data\Managed</ManagedDir>
     <BepInExCore>$(GameDir)\BepInEx\core</BepInExCore>
-    <OutputPath>$(GameDir)\BepInEx\plugins\SailwindCoopDevConsole\</OutputPath>
+    <OutputPath>$(MSBuildProjectDirectory)\bin\$(Configuration)\</OutputPath>
   </PropertyGroup>
 
   <ItemGroup>
@@ -48,4 +48,5 @@
     </Reference>
   </ItemGroup>
 
+  <Import Project="..\SafePluginBuildOutput.targets" />
 </Project>

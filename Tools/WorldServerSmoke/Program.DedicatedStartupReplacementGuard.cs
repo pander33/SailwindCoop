@@ -69,5 +69,91 @@ internal static partial class Program
         Assert(refusedModes && File.ReadAllText(mixedConfig) == mixedModes && !File.Exists(mixedConfig + ".bak") &&
             !Directory.Exists(Path.Combine(root, "mixed")),
             "mixed cargo modes fail during startup reading, before rewriting config or creating a world");
+
+        const string retiredFields = "\"MissionTimerMode\":\"retired-custom-rule\"," +
+            "\"DurableCommandWorld\":\"experimental\",\"DurableHandTransfersV1\":[],\"DurableNativeConsumptionV1\":{},\"DurableRescueV1\":true,";
+        const string ordinary = "{" + retiredFields + "\"WorldDirectory\":\"real-current\",\"WorldId\":\"\",\"Port\":18777}";
+        const string fallback = "{\"WorldDirectory\":\"stale-backup\",\"WorldId\":\"\",\"Port\":17777}";
+        string retiredConfig = Path.Combine(root, "retired.json");
+        File.WriteAllText(retiredConfig, ordinary);
+        File.WriteAllText(retiredConfig + ".bak", fallback);
+        var config = DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { BaseDir = root, ConfigArg = retiredConfig },
+            out _, out _, out var selected, out _);
+        Assert(selected == Path.Combine(root, "real-current") && config.Port == 18777 &&
+            config.MissionTimerMode == ServerConfig.WorldTime &&
+            File.ReadAllText(retiredConfig) == ordinary && File.ReadAllText(retiredConfig + ".bak") == fallback,
+            "a retired setting must not discard the current operator config or rewrite it during preflight");
+        bool offlineStillStrict = false;
+        try { ServerConfig.FromJson(ordinary); }
+        catch (InvalidDataException) { offlineStillStrict = true; }
+        Assert(offlineStillStrict, "offline config parsing keeps the historical validated rules");
+
+        var retiredOpts = new ServerCliOptions { BaseDir = root, ConfigArg = retiredConfig,
+            BindOverride = "127.0.0.1", SmokeBoot = true, NoPause = true };
+        Assert(DedicatedServerApp.Run(retiredOpts, "0.20.0") == 0, "fresh Dedicated CLI launch");
+        Assert(CheckpointWriter.TryLoadLatestValidReadOnly(selected, out var current, out _, out _) &&
+            current.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures &&
+            !Directory.Exists(Path.Combine(root, "stale-backup")), "malformed retired fields cannot reroute the first launch or activate Rescue");
+        string normalized = File.ReadAllText(retiredConfig);
+        string currentWithOldFields = normalized.Insert(1, retiredFields);
+        File.WriteAllText(retiredConfig, currentWithOldFields);
+        Assert(OfflineMaintenanceCli.InspectWorldDirectoryJson(null, retiredConfig, null, root, "0.20.0") == 0 &&
+            OfflineMaintenanceCli.InspectWorldDirectoryJson(selected, retiredConfig, null, root, "0.20.0") == 0,
+            "offline inspection selects the current Dedicated grammar, with and without an explicit world path");
+        string export = Path.Combine(root, "retired-settings-transfer.json");
+        Assert(PortableWorldTransferCli.Run(new ServerCliOptions { BaseDir = root, WorldArg = selected,
+            ConfigArg = retiredConfig, ExportTransferPath = export, TransferWorldOnly = true }) == 0 &&
+            File.Exists(export) && File.ReadAllText(retiredConfig) == currentWithOldFields,
+            "offline export uses the current grammar without touching the old config");
+        Assert(DedicatedServerApp.Run(retiredOpts, "0.20.0") == 0 &&
+            CheckpointWriter.TryLoadLatestValidReadOnly(selected, out var reopened, out _, out _) &&
+            reopened.WorldId == current.WorldId && reopened.RequiredDurableFeatures == DedicatedWorldProfile.RequiredFeatures,
+            "current world reopens on the same UUID and layout despite the retired fields");
+
+        string rawRoot = Path.Combine(root, "raw-save");
+        Directory.CreateDirectory(rawRoot);
+        string raw = Path.Combine(rawRoot, "slot0.save");
+        var bytes = new byte[24];
+        bytes[5] = bytes[6] = bytes[7] = bytes[8] = 0xff;
+        bytes[9] = 1;
+        File.WriteAllBytes(raw, bytes);
+        void RefuseRaw(ServerCliOptions opts)
+        {
+            bool refused = false;
+            try { DedicatedServerApp.ResolveStartupConfig(opts, out _, out _, out _, out _); }
+            catch (InvalidDataException e) { refused = e.Message.Contains("Export World Pack"); }
+            Assert(refused, "reject a raw vanilla save explicitly before writing any startup artifact");
+        }
+        RefuseRaw(new ServerCliOptions { BaseDir = rawRoot, WorldArg = rawRoot, ImportSaveArg = raw });
+        RefuseRaw(new ServerCliOptions { BaseDir = rawRoot, WorldArg = rawRoot });
+        RefuseRaw(new ServerCliOptions { BaseDir = rawRoot });
+        Assert(Directory.GetFileSystemEntries(rawRoot).Length == 1, "raw saves leave no generated config, logs or world storage");
+
+        string split = Path.Combine(root, "split");
+        Directory.CreateDirectory(split);
+        // A directory occupying the config file path causes the same atomic
+        // write failure as an unwritable mount, even on an elevated runner.
+        string blockedPath = Path.Combine(split, "blocked.json");
+        Directory.CreateDirectory(blockedPath);
+        var blockedOpts = new ServerCliOptions { BaseDir = split, ConfigArg = blockedPath,
+            BindOverride = "127.0.0.1", SmokeBoot = true, NoPause = true };
+        Assert(DedicatedServerApp.Run(blockedOpts, "0.20.0") == 4, "unwritable config refuses a fresh launch");
+        var blockedWorld = Path.Combine(split, "world");
+        Assert(!CheckpointWriter.HasDurableCommandLayoutIn(blockedWorld) &&
+            !Directory.Exists(Path.Combine(blockedWorld, "operations")) &&
+            !File.Exists(Path.Combine(blockedWorld, "template.save")), "a failed config write cannot strand a new world");
+
+        string otherConfig = Path.Combine(split, "other-world.json");
+        string original = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), WorldDirectory = "other-world" }.ToJson();
+        File.WriteAllText(otherConfig, original);
+        string explicitTarget = Path.Combine(split, "only-for-this-run");
+        var explicitOpts = new ServerCliOptions { BaseDir = split, ConfigArg = otherConfig, WorldArg = explicitTarget,
+            BindOverride = "127.0.0.1", SmokeBoot = true, NoPause = true };
+        Assert(DedicatedServerApp.Run(explicitOpts, "0.20.0") == 0 &&
+            DedicatedServerApp.Run(explicitOpts, "0.20.0") == 0 &&
+            CheckpointWriter.TryLoadLatestValidReadOnly(explicitTarget, out var overridden, out _, out _) &&
+            overridden.WorldId != ServerConfig.FromJson(original).WorldId &&
+            File.ReadAllText(otherConfig) == original && !File.Exists(otherConfig + ".bak"),
+            "a temporary --world override must not rewrite a config whose default target is another world");
     }
 }

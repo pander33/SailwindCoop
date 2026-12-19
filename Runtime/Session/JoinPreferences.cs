@@ -125,123 +125,31 @@ namespace SailwindCoop.Runtime
             return clean;
         }
 
-        /// <summary>
-        /// Universal single-field parser accepting IP, IP:port, DNS hostnames, 17-digit SteamID64,
-        /// <c>steam:&lt;id&gt;[:port]</c>, <c>srv:&lt;host&gt;[:port]</c>, or a pasted <c>+sailwind_coop_join ...</c> invite link.
-        /// </summary>
+        /// <summary>Parse the standalone server endpoint typed by a player or delivered by Steam.</summary>
         public static bool TryParseUniversal(string inputText, string defaultPortText, string playerName, out JoinTarget target)
         {
             target = null;
             string raw = StripQuotesAndLineBreaks(inputText);
-            string cleanPlayer = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
-            int fallbackPort = int.TryParse(defaultPortText, NumberStyles.None, CultureInfo.InvariantCulture, out int dp) && dp >= 1 && dp <= 65535
-                ? dp
-                : 7777;
+            if (raw.Equals("this PC", StringComparison.OrdinalIgnoreCase)) raw = "127.0.0.1";
+            string port = int.TryParse(defaultPortText, NumberStyles.None, CultureInfo.InvariantCulture, out int dp) &&
+                          dp > 0 && dp <= 65535 ? defaultPortText : "7777";
 
-            if (raw.Length == 0 || string.Equals(raw, "this PC", StringComparison.OrdinalIgnoreCase))
-                raw = "127.0.0.1";
-
-            // 1. Pasted Steam connect string (+sailwind_coop_join <id> or +sailwind_coop_join srv:<host>:<port>)
-            if (raw.IndexOf(SteamJoinLink.Token, StringComparison.OrdinalIgnoreCase) >= 0 &&
-                SteamJoinLink.TryParseTarget(raw, out JoinLinkTarget linkTarget) && linkTarget.IsValid)
+            if (raw.IndexOf(SteamJoinLink.Token, StringComparison.OrdinalIgnoreCase) >= 0)
             {
-                if (linkTarget.Kind == JoinLinkTargetKind.DedicatedServer)
-                {
-                    if (!string.IsNullOrEmpty(linkTarget.Host) &&
-                        linkTarget.Host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!TryParseSteam(linkTarget.Host.Substring(6), cleanPlayer, out JoinTarget steamLinkTarget))
-                            return false;
-                        target = new JoinTarget(JoinTransport.Steam, steamLinkTarget.Address, linkTarget.Port, cleanPlayer, "", isDedicated: true);
-                        return true;
-                    }
-                    if (!TryNormalizeHost(linkTarget.Host, out string normHost))
-                        return false;
-                    target = new JoinTarget(JoinTransport.Lan, normHost, linkTarget.Port, cleanPlayer, "", isDedicated: true);
-                    return true;
-                }
-                // Peer-only invites name a player, not the standalone server they are playing on.
-                return false;
+                if (!SteamJoinLink.TryParseTarget(raw, out JoinLinkTarget invitation) ||
+                    invitation.Kind != JoinLinkTargetKind.DedicatedServer) return false;
+                raw = FormatEndpoint(invitation.Host, invitation.Port);
+            }
+            else if (raw.StartsWith(SteamJoinLink.ServerPrefix, StringComparison.OrdinalIgnoreCase))
+            {
+                raw = StripQuotesAndLineBreaks(raw.Substring(SteamJoinLink.ServerPrefix.Length));
+                if (raw.Length == 0) return false;
             }
 
-            // 2. Explicit srv:<host>[:port] (including srv:steam:<id>[:port] / srv:[steam:<id>][:port])
-            if (raw.StartsWith(SteamJoinLink.ServerPrefix, StringComparison.OrdinalIgnoreCase))
-            {
-                string rest = StripQuotesAndLineBreaks(raw.Substring(SteamJoinLink.ServerPrefix.Length));
-                if (rest.Length == 0) return false;
-                if (rest.StartsWith("[", StringComparison.Ordinal))
-                {
-                    int closeBracket = rest.IndexOf(']');
-                    if (closeBracket <= 1) return false;
-                    string inner = rest.Substring(1, closeBracket - 1).Trim();
-                    string tail = rest.Substring(closeBracket + 1).Trim();
-                    int dedPort = fallbackPort;
-                    if (tail.Length > 0)
-                    {
-                        if (tail[0] != ':' || !int.TryParse(tail.Substring(1).Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out dedPort) || dedPort < 1 || dedPort > 65535)
-                            return false;
-                    }
-                    if (inner.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        if (!TryParseSteam(inner.Substring(6), cleanPlayer, out JoinTarget steamDed))
-                            return false;
-                        target = new JoinTarget(JoinTransport.Steam, steamDed.Address, dedPort, cleanPlayer, "", isDedicated: true);
-                        return true;
-                    }
-                }
-                else if (rest.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-                {
-                    string afterSteam = rest.Substring(6).Trim();
-                    int dedPort = fallbackPort;
-                    int colon = afterSteam.IndexOf(':');
-                    if (colon >= 0)
-                    {
-                        string portPart = afterSteam.Substring(colon + 1).Trim();
-                        afterSteam = afterSteam.Substring(0, colon).Trim();
-                        if (!int.TryParse(portPart, NumberStyles.None, CultureInfo.InvariantCulture, out dedPort) || dedPort < 1 || dedPort > 65535)
-                            return false;
-                    }
-                    if (!TryParseSteam(afterSteam, cleanPlayer, out JoinTarget steamDed))
-                        return false;
-                    target = new JoinTarget(JoinTransport.Steam, steamDed.Address, dedPort, cleanPlayer, "", isDedicated: true);
-                    return true;
-                }
-                if (!TryParseLan(rest, fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out JoinTarget srvLan))
-                    return false;
-                target = new JoinTarget(JoinTransport.Lan, srvLan.Address, srvLan.Port, cleanPlayer, "", isDedicated: true);
-                return true;
-            }
-
-            // 3. Explicit steam:<17-digit SteamID>[:port] dedicated / bubble host over Steam relay
-            if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-            {
-                string rest = raw.Substring(6).Trim();
-                int port = fallbackPort;
-                int colon = rest.IndexOf(':');
-                if (colon >= 0)
-                {
-                    string portPart = rest.Substring(colon + 1).Trim();
-                    rest = rest.Substring(0, colon).Trim();
-                    if (!int.TryParse(portPart, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port < 1 || port > 65535)
-                        return false;
-                }
-                if (!TryParseSteam(rest, cleanPlayer, out JoinTarget steamDed))
-                    return false;
-                target = new JoinTarget(JoinTransport.Steam, steamDed.Address, port, cleanPlayer, "", isDedicated: true);
-                return true;
-            }
-
-            // 4. A manually entered Steam ID is a server relay address, never a peer join.
-            if (TryParseSteam(raw, cleanPlayer, out JoinTarget steam))
-            {
-                target = new JoinTarget(JoinTransport.Steam, steam.Address, fallbackPort, cleanPlayer, "", isDedicated: true);
-                return true;
-            }
-
-            // 5. Standard IPv4, [IPv6], or DNS domain with optional :port (defaults to fallbackPort = 7777)
-            if (!TryParseLan(raw, fallbackPort.ToString(CultureInfo.InvariantCulture), cleanPlayer, out JoinTarget lan))
-                return false;
-            target = new JoinTarget(JoinTransport.Lan, lan.Address, lan.Port, cleanPlayer, "", isDedicated: true);
+            // Steam invites are an address source, not a transport to a Steam account.
+            if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) ||
+                !TryParseLan(raw, port, playerName, out JoinTarget server)) return false;
+            target = new JoinTarget(JoinTransport.Lan, server.Address, server.Port, server.PlayerName, isDedicated: true);
             return true;
         }
 

@@ -2,29 +2,27 @@
 
 [Architecture Overview](README.md) · [Protocol `223..228`](01-REGISTRATION-AND-WIRE-PROTOCOL.md) · [Client SDK](03-ENTITIES-COORDINATES-AND-CLIENT-SDK.md)
 
-This document defines the unified authority model across all four runtime topologies (`Offline`, `Legacy P2P`, `Embedded PeerHost`, `Dedicated Server`), bubble lifecycle transitions (`Join`, `BubblePrewarm`, `VesselHandover`, `Leader Failover`, `Parked` catch-up), and the persistent `ModStateStore` + `WalJournal` storage format.
+This document defines the unified authority model for `Offline` and standalone `Dedicated`, bubble lifecycle transitions (`Join`, `BubblePrewarm`, `VesselHandover`, `Leader Failover`, `Parked` catch-up), and the persistent `ModStateStore` + `WalJournal` storage format.
 
 ---
 
 ## 1. Unified Authority Matrix (`IModAuthorityView`)
 
-Mods should never branch manually between P2P host checks and dedicated-server roles. `IModAuthorityView` delegates to [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) and exposes consistent semantics across every topology:
+Use `IModAuthorityView` from [CoopSessionContext.cs](../../Sync/Bubbles/CoopSessionContext.cs) to check a current client's simulation authority. The Dedicated server owns world state even when a client leads a bubble.
 
-| Member | Offline (Solo) | Legacy P2P Host | Legacy P2P Client | Embedded / Dedicated `BubbleLeader` | Embedded / Dedicated `BubbleMember` |
-|---|---|---|---|---|---|
-| `IsInSession` | `false` | `true` | `true` | `true` | `true` |
-| `Topology` | `Offline` | `LegacyP2P` | `LegacyP2P` | `EmbeddedBubble` / `Dedicated` | `EmbeddedBubble` / `Dedicated` |
-| `IsWorldAuthority` | `true` | `true` | `false` | `Embedded` host owner: `true`, guest / `Dedicated`: `false` | `false` |
-| `IsBubbleLeader` | `true` | `true` | `false` | `true` | `false` |
+| Member | Offline (Solo) | Dedicated `BubbleLeader` | Dedicated `BubbleMember` |
+|---|---|---|---|
+| `IsInSession` | `false` | `true` | `true` |
+| `Topology` | `Offline` | `Dedicated` | `Dedicated` |
+| `IsWorldAuthority` | `true` | `false` | `false` |
+| `IsBubbleLeader` | `true` | `true` | `false` |
+| `SimulatesBoat(boatIdx)` | `true` | Active bubble's assigned boats | `false` |
+| `CanControlItem(itemId)` | `true` | Items on simulated boats and locally held items | Locally held items only |
+| `LocalNetId` | `0` | Server-assigned | Server-assigned |
+| `LocalPlayerId` | Local GUID | Local GUID | Local GUID |
+| `BubbleId` / `BubbleEpoch` | `0` / `0` | Current `BubbleId` / `Epoch` | Current `BubbleId` / `Epoch` |
 
-> **Embedded Host Note:** On the machine hosting an embedded bubble session (`CoopBehaviour.IsBubbleHosting`), `Topology` is `EmbeddedBubble` and `IsWorldAuthority` is `true`; remote peers joining that same world report `Topology == Dedicated` and `IsWorldAuthority == false`.
-| `SimulatesBoat(boatIdx)` | `true` | `true` | `false` | Active bubble's simulated boats | `false` |
-| `CanControlItem(itemId)` | `true` | `true` | Locally held items | Items on simulated boats + held items | Locally held items only |
-| `LocalNetId` | `0` | `1` | `>= 2` | `>= 2` | `>= 2` |
-| `LocalPlayerId` | Local GUID | Local GUID | Local GUID | Local GUID | Local GUID |
-| `BubbleId` / `BubbleEpoch` | `0` / `0` | `0` / `0` | `0` / `0` | Current `BubbleId` / `Epoch` | Current `BubbleId` / `Epoch` |
-
-> **Golden rule for modders:** Gating simulation with `if (Mod.Authority.SimulatesBoat(boatIdx))` instead of checking host status automatically supports single-player, LAN/Steam co-op hosts, and dynamic bubble leaders across dedicated ocean clusters.
+Gate vessel simulation with `SimulatesBoat(boatIdx)`, not by comparing a player to a host ID. Legacy enum values are reserved, not available hosting options.
 
 ---
 
@@ -49,7 +47,6 @@ Client                            WorldServer
   |    => ModApi: VesselSimulationAcquired(WorldJoin) for leader's simulated boats
 ```
 
-In Legacy P2P, `OnP2PClientJoined` defers `SessionStarted` until the host's `ModStateBaseline(WorldJoin)` populates `StateCache` (with a `0.5 s` fallback guard for older P2P peers), guaranteeing mods can read initial state immediately inside `SessionStarted`.
 
 ### 2.2. Horizon Approach & Prewarming at `2400 m` (`BubblePrewarm`)
 When two ships from distinct bubbles approach within `2400 m` (exit hysteresis `2800 m`), `WorldServerHost.EmitPrewarmNotifications` emits `BubblePrewarm` (`214`) followed by `ModStateBaseline(Reason = BubblePrewarm)`:
@@ -172,7 +169,7 @@ Clients cannot escalate or strip an existing key's `WritePolicy` or `Visibility`
 [uint32 Crc32OfBody]              // Crc32 over Body bytes starting at FormatVersion
 ```
 
-- Automatically covered by `CheckpointWriter` (`SidecarsSha256`) and backup fallbacks, preserving world portability across `EmbeddedWorldServer` and `SailwindCoop.Server`.
+- Automatically covered by `CheckpointWriter` (`SidecarsSha256`) and backup fallbacks, preserving current Dedicated world state in compatible checkpoint backups.
 
 ### 4.2. Idempotent WAL Transactions (`WalOpKind.ModStateTransaction = 18`)
 When a client submits `ModStateWriteMsg` with `WriteMode = DurableWalTransaction` (`1`) and a non-empty `ClientRequestGuid`:

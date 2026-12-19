@@ -189,52 +189,12 @@ namespace SailwindCoop.Net
             _listener.PeerDisconnectedEvent += OnPeerDisconnected;
             _listener.NetworkReceiveEvent += OnNetworkReceive;
             _listener.NetworkErrorEvent += OnNetworkError;
-            _listener.NetworkReceiveUnconnectedEvent += OnLanQuery;
         }
 
-        /// <summary>Host: answer machines of the local network that look for a game (config Server/AnnounceOnLan).</summary>
+        // Compatibility field; the standalone server owns LAN advertisement.
         public bool AnnounceOnLan = true;
-        private ulong _lanSessionId;
-        private long _lanWindowTick;
-        private int _lanReplies;
-        private const int LanRepliesPerSecond = 20;
-
-        /// <summary>
-        /// Host: a machine on the local network asks who hosts a game. The answer is what the join
-        /// screen shows: name, crew size, whether the session is open, and the protocol and mod
-        /// version, so a player with another build sees the host and why it cannot join. A host that
-        /// admits Steam friends only keeps its LAN port closed and does not answer.
-        /// </summary>
-        private void OnLanQuery(IPEndPoint remote, NetPacketReader reader, UnconnectedMessageType type)
-        {
-            try
-            {
-                if (Role != Role.Host || _net == null || !AnnounceOnLan || SteamFriendsOnly) return;
-                if (!LanBeacon.IsQuery(reader)) return;
-                // The port may be reachable from outside the LAN: never more than a few small answers.
-                long now = Clock.LocalTick;
-                if (now - _lanWindowTick >= 1000) { _lanWindowTick = now; _lanReplies = 0; }
-                if (++_lanReplies > LanRepliesPerSecond) return;
-                int players = 1;
-                foreach (PeerSession session in _sessions.Values) if (session.HandshakeDone) players++;
-                var w = new NetDataWriter();
-                LanBeacon.WriteReply(w, new LanHost
-                {
-                    SessionId = _lanSessionId,
-                    ProtocolVersion = Protocol.ClassicP2PVersion,
-                    ModVersion = ModVersion,
-                    HostName = PlayerName,
-                    Players = players,
-                    MaxPlayers = Math.Max(1, MaxClients) + 1,
-                    Accepting = AcceptingClients,
-                });
-                _net.SendUnconnectedMessage(w, remote);
-            }
-            catch (Exception e) { _log("[CoopNet] LAN query: " + e.Message); }
-        }
 
         public int PeerCount => _sessions.Count;
-        /// <summary>The session's datagrams also travel over Steam (host) or only over Steam (client).</summary>
         public bool OverSteam => _tunnel != null && _lag == null;
         /// <summary>Steam host: only Steam friends are admitted, and nobody through the LAN port.</summary>
         public bool SteamFriendsOnly => Role == Role.Host && OverSteam && _steamFriendsOnly;
@@ -429,148 +389,6 @@ namespace SailwindCoop.Net
 
         // Lifecycle
 
-        private void StartHost(int port)
-        {
-            RedirectToDedicated = false;
-            Stop();
-            NetTrafficStats.Reset();
-            _net = NewManager();
-            // Only a host hears datagrams from outside a connection: the search of the local network.
-            _net.UnconnectedMessagesEnabled = _net.BroadcastReceiveEnabled = AnnounceOnLan;
-            byte[] session = Guid.NewGuid().ToByteArray();
-            _lanSessionId = BitConverter.ToUInt64(session, 0) | 1UL;
-            // Honor ListenIp: a concrete address binds to that interface only; "0.0.0.0"/empty = all.
-            bool bindAll = string.IsNullOrEmpty(ListenIp) || ListenIp == "0.0.0.0";
-            bool started = bindAll ? _net.Start(port) : _net.Start(ListenIp, "::", port);
-            if (!started)
-            {
-                string error = "Failed to open UDP port " + port +
-                               (bindAll ? "" : " on interface " + ListenIp);
-                Stop();
-                State = LinkState.Failed;
-                LastError = error;
-                _log("[CoopNet] " + LastError);
-                return;
-            }
-            Role = Role.Host;
-            State = LinkState.Connected;   // host is "up" immediately; clients join later
-            AcceptingClients = true;
-            LastError = "";
-            LastDisconnectReason = "";
-            MyNetId = NetRegistry.HostPlayerNetId;
-            // Host registers its own player as NetId 1.
-            Registry.Register(NetRegistry.HostPlayerNetId, NetObjKind.Player, NetRegistry.HostPlayerNetId);
-            BroadcastRoster();
-            _log("[CoopNet] Host listening on " + (bindAll ? "all interfaces" : ListenIp) +
-                 " port " + port + " (protocol " + Protocol.ClassicP2PVersion + ")");
-        }
-
-        /// <summary>
-        /// Host over Steam as well as the LAN port: the same LiteNetLib host, plus a tunnel that feeds it
-        /// the datagrams of Steam peers through loopback. If Steam is unavailable the LAN host stays up.
-        /// </summary>
-        private void StartSteamHost(int port, bool friendsOnly)
-        {
-            StartHost(port);
-            if (Role != Role.Host) return;
-            IDatagramRelay relay = SteamLink.OpenHost(friendsOnly);
-            if (relay == null)
-            {
-                LastError = SteamLink.Error + " Hosting on the LAN port only.";
-                _log("[CoopNet] " + LastError);
-                return;
-            }
-            bool bindAll = string.IsNullOrEmpty(ListenIp) || ListenIp == "0.0.0.0";
-            IPAddress local = IPAddress.Loopback;
-            if (!bindAll && !IPAddress.TryParse(ListenIp, out local)) local = IPAddress.Loopback;
-            _net.MtuOverride = 1150;
-            _tunnel = new DatagramTunnel(relay);
-            SteamLink.PeerClosed = id =>
-            {
-                _tunnel?.DropPeer(id);
-                DisconnectSteamSessions(id);
-            };
-            SteamLink.PeerAdmitted = _tunnel.NotifyPeerAdmitted;
-            _tunnel.StartHost(new IPEndPoint(local, port));
-            _steamFriendsOnly = friendsOnly;
-            _steamAdvertised = true;
-            _net.DisconnectTimeout = Math.Max(_net.DisconnectTimeout, SteamDisconnectTimeoutMs);
-            _log("[CoopNet] Host also reachable over Steam as " + SteamLink.MyId +
-                 (friendsOnly ? " (Steam friends only, LAN port closed)" : ""));
-        }
-
-        /// <summary>Join a host by Steam id: LiteNetLib connects to a loopback tunnel instead of an address.</summary>
-        private void StartSteamClient(ulong hostSteamId)
-        {
-            Stop();
-            IDatagramRelay relay = hostSteamId == 0UL ? null : SteamLink.OpenClient(hostSteamId);
-            if (relay == null)
-            {
-                State = LinkState.Failed;
-                LastError = hostSteamId == 0UL ? "Invalid Steam ID" : SteamLink.Error;
-                _log("[CoopNet] " + LastError);
-                return;
-            }
-            _tunnel = new DatagramTunnel(relay);
-            int port = _tunnel.StartClient(hostSteamId);
-            string name = SteamLink.NameOf(hostSteamId);
-            // Steam may need many seconds to open a session through NAT or its relays.
-            int attempts = Math.Max(ConnectAttempts, 30000 / Math.Max(100, ReconnectDelayMs));
-            Connect("127.0.0.1", port, attempts, string.IsNullOrEmpty(name) ? "Steam " + hostSteamId : name);
-        }
-
-
-        private void StartClient(string ip, int port)
-        {
-            Stop();
-            if (LinkSimulation.Enabled)
-            {
-                // Development: put a delaying, lossy relay between this client and the host.
-                LagRelay lag = LagRelay.Open(ip, port, out string lagError);
-                if (lag != null)
-                {
-                    _lag = lag;
-                    _tunnel = new DatagramTunnel(lag);
-                    int local = _tunnel.StartClient(LagRelay.HostPeer);
-                    _log("[CoopNet] Link simulation on: " + ip + ":" + port + " through 127.0.0.1:" + local +
-                         " delay=" + LinkSimulation.DelayMs + "ms jitter=" + LinkSimulation.JitterMs +
-                         "ms loss=" + LinkSimulation.LossPercent + "%");
-                    Connect("127.0.0.1", local, ConnectAttempts, ip);
-                    return;
-                }
-                _log("[CoopNet] Link simulation not started (" + lagError + "), connecting directly");
-            }
-            Connect(ip, port, ConnectAttempts, ip);
-        }
-
-        private void Connect(string ip, int port, int attempts, string hostLabel)
-        {
-            RedirectToDedicated = false;
-            HostLabel = hostLabel ?? "";
-            NetTrafficStats.Reset();
-            _net = NewManager();
-            _net.MaxConnectAttempts = Math.Max(1, attempts);
-            if (OverSteam)
-            {
-                _net.MtuOverride = 1150;
-                _net.DisconnectTimeout = Math.Max(_net.DisconnectTimeout, SteamDisconnectTimeoutMs);
-            }
-            if (!_net.Start())
-            {
-                Stop();
-                State = LinkState.Failed;
-                LastError = "Failed to start network manager";
-                _log("[CoopNet] " + LastError);
-                return;
-            }
-            Role = Role.Client;
-            State = LinkState.Connecting;
-            LastError = "";
-            LastDisconnectReason = "";
-            _log("[CoopNet] Connecting to " + (OverSteam ? HostLabel + " over Steam" : ip + ":" + port) + " ...");
-            _net.Connect(ip, port, ConnKey);   // Hello is sent once the peer connects
-        }
-
         public void Stop()
         {
             PeerExt.ReliablePacketSent -= OnReliablePacketSent;
@@ -597,8 +415,6 @@ namespace SailwindCoop.Net
                 _net.Stop();
                 _net = null;
             }
-            SteamLink.PeerClosed = null;
-            SteamLink.PeerAdmitted = null;
             if (_tunnel != null)
             {
                 _tunnel.Stop();
@@ -648,25 +464,6 @@ namespace SailwindCoop.Net
             }
             if (Role == Role.Host && _sessions.TryGetValue(peer.Id, out var s) && ReferenceEquals(s.Peer, peer))
                 s.ReliablePacketsSent += segments;
-        }
-
-        private NetManager NewManager()
-        {
-            PeerExt.ReliablePacketSent -= OnReliablePacketSent;
-            PeerExt.ReliablePacketSent += OnReliablePacketSent;
-            return new NetManager(_listener)
-            {
-                AutoRecycle = true,
-                EnableStatistics = true,
-                UpdateTime = Math.Max(1, UpdateTimeMs),
-                DisconnectTimeout = Math.Max(1000, DisconnectTimeoutMs),
-                PingInterval = Math.Max(100, PingIntervalMs),
-                MaxConnectAttempts = Math.Max(1, ConnectAttempts),
-                ReconnectDelay = Math.Max(100, ReconnectDelayMs),
-                UnconnectedMessagesEnabled = false,
-                IPv6Enabled = false,
-                ChannelsCount = PeerExt.ChannelCount,
-            };
         }
 
         // Per-frame pump (F5: main thread only)

@@ -127,7 +127,7 @@ namespace SailwindCoop.WorldServer
         {
             if (!NativeConsumptionWire.IsEnvelope(wire)) return false;
             if (channel != PeerExt.InteractiveChannel || method != DeliveryMethod.ReliableOrdered ||
-                wire.Count > 160 || !CanSendConsumeTransaction(session))
+                !NativeConsumptionWire.IsBoundedClientEnvelope(wire) || !CanSendConsumeTransaction(session))
                 return true;
 
             var reader = new NetDataReader(wire.Array, wire.Offset, wire.Offset + wire.Count);

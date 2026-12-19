@@ -15,6 +15,7 @@ namespace SailwindCoop.WorldServer
         Playing = 5,
         WaitingSpawnChoice = 6,
         CheckingMods = 7,
+        WaitingScopedBootstrap = 8,
     }
 
     public sealed class WorldClientSession
@@ -42,6 +43,7 @@ namespace SailwindCoop.WorldServer
         internal ulong ScopedCoveredOperation;
         internal uint ScopedCoveredRevision;
         internal ScopedJoinFence? ScopedFence;
+        internal ScopedSceneReady? DeferredScopedSceneReady;
         internal bool ScopedGrantSent, ScopedResnapshotSent;
         internal bool SupportsNativeLampSocket, NativeLampModeConfirmed, NativeLampBaselineApplied;
         internal uint NativeLampSnapshotBubble, NativeLampSnapshotEpoch;
@@ -83,6 +85,8 @@ namespace SailwindCoop.WorldServer
         public long JoinedPlayingAtMs;
         public long SpawnChoiceStartedMs;
         internal ScopedInitialSpawn? DeferredInitialSpawn;
+        internal ulong DeferredReturningBootstrapOrder;
+        internal long DeferredReturningBootstrapAtMs;
         public bool SupportsInteractiveSpawn;
         public bool SupportsHorizonVisual;
         public bool SupportsCrestVisual;

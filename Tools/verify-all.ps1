@@ -3,7 +3,7 @@
     Runs the full local build and smoke-test verification pipeline for SailwindCoop.
 .DESCRIPTION
     Builds Debug (unless -SkipDebug), Thunderstore (+ scan-strings), Full Release
-    (always last so BepInEx/plugins holds the Full DLL), DevConsole, SailwindCoop.Server,
+    (into the checkout, without changing the installed game), DevConsole, SailwindCoop.Server,
     then runs ProtocolSmoke, RuntimeSmoke, WorldServerSmoke, CompatSmoke, and git diff --check.
     Note: smoke tests run on .NET Framework / stubs; gameplay still requires in-game Unity Mono verification.
 #>

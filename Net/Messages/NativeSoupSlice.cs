@@ -6,7 +6,7 @@ namespace SailwindCoop.Net
     // vanilla scales the remaining spoilage once per frame, not once per drink.
     internal static class NativeSoupSlice
     {
-        internal const int MaxFrames = 16;
+        internal const int MaxFrames = 256;
         internal const float MaxSeconds = .5f;
         internal static bool IsPot(int prefab) => prefab == 156 || prefab == 157;
         internal static bool ValidFrames(float[] frames)
@@ -82,5 +82,54 @@ namespace SailwindCoop.Net
             d.RecipeKind = 1; d.Energy = amount; d.Water = health; d.UncookedEnergy = extra[0];
             d.SoupSpoiled = extra[1]; d.SoupSalted = extra[2]; d.Vitamins = extra[3]; d.Protein = extra[4];
         }
+    }
+
+    // Queue only real native slices, including input while one commit is outstanding.
+    // Retry tails can use newly acknowledged item state without predicting revisions.
+    internal sealed class NativeSoupFrameBatch
+    {
+        private const float SubmitSeconds = .20f;
+        private const float MaxQueuedSeconds = 2 * NativeSoupSlice.MaxSeconds;
+        private readonly float[] _frames = new float[2 * NativeSoupSlice.MaxFrames];
+        private int _head, _count;
+        private double _duration;
+
+        internal bool HasFrames => _count != 0;
+        internal bool ShouldFlush(bool inputContinues) => HasFrames &&
+            (!inputContinues || _count >= NativeSoupSlice.MaxFrames || _duration >= SubmitSeconds);
+
+        internal bool TryAppend(float dt)
+        {
+            if (!(dt > 0 && dt <= NativeSoupSlice.MaxSeconds) ||
+                _count == _frames.Length || _duration + dt > MaxQueuedSeconds) return false;
+            _frames[(_head + _count++) % _frames.Length] = dt;
+            _duration += dt;
+            return true;
+        }
+
+        internal float[] Peek()
+        {
+            int length = 0;
+            float seconds = 0;
+            while (length < _count && length < NativeSoupSlice.MaxFrames)
+            {
+                float next = seconds + _frames[(_head + length) % _frames.Length];
+                if (next > NativeSoupSlice.MaxSeconds) break;
+                seconds = next; length++;
+            }
+            var frames = new float[length];
+            for (int i = 0; i < length; i++) frames[i] = _frames[(_head + i) % _frames.Length];
+            return frames;
+        }
+
+        internal void Remove(int count)
+        {
+            for (int i = 0; i < count; i++) _duration -= _frames[(_head + i) % _frames.Length];
+            _head = (_head + count) % _frames.Length;
+            _count -= count;
+            if (_count == 0) Clear();
+        }
+
+        internal void Clear() { _head = _count = 0; _duration = 0; }
     }
 }

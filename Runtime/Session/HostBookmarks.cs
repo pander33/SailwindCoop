@@ -37,6 +37,8 @@ namespace SailwindCoop.Runtime
             }
         }
 
+        internal bool IsDedicatedUdpEndpoint => HostBookmarks.IsDedicatedUdpEndpoint(Transport, IsDedicated, Address, Port);
+
         public string ShortEndpoint => Transport == JoinTransport.Steam
             ? Address
             : JoinPreferences.FormatEndpoint(Address, Port);
@@ -75,6 +77,10 @@ namespace SailwindCoop.Runtime
 
         // A saved remote server must not disappear just because its status probe is
         // pending or timed out. Its address remains joinable, but it is not shown as live.
+        internal static bool IsDedicatedUdpEndpoint(JoinTransport transport, bool dedicated, string address, int port)
+            => dedicated && transport == JoinTransport.Lan && port >= 1 && port <= 65535 &&
+               !string.IsNullOrWhiteSpace(address);
+
         internal static IEnumerable<SavedHostEntry> DedicatedWithoutLiveStatus(
             SavedHostEntry[] entries, Func<SavedHostEntry, bool> alreadyListed)
         {
@@ -82,8 +88,7 @@ namespace SailwindCoop.Runtime
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             foreach (SavedHostEntry entry in entries)
             {
-                if (entry == null || !entry.IsDedicated || entry.Transport != JoinTransport.Lan ||
-                    entry.Port < 1 || entry.Port > 65535 || string.IsNullOrWhiteSpace(entry.Address)) continue;
+                if (entry?.IsDedicatedUdpEndpoint != true) continue;
                 string key = JoinPreferences.FormatEndpoint(entry.Address.Trim(), entry.Port);
                 if (seen.Add(key) && !alreadyListed(entry)) yield return entry;
             }

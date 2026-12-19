@@ -23,7 +23,7 @@ for example `Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to
 - A standalone server runs the world and manages crews, inventories and saves. Nearby crews share
   a physics bubble; crews in different archipelagos can sail independently.
 - Open **Co-op**. Select a discovered Dedicated server, a bookmark, a friend on a public server,
-  or **Join by address / ID**. The game prompts for a passcode if the server needs one.
+  or **Join by address**. The game prompts for a passcode if the server needs one.
 - Joining from a loaded personal world asks for confirmation and saves that world first. The
   received template loads into the hidden Co-op slot, `slot6.save`. Ordinary save slots stay untouched.
 - Opening the pause menu does not pause a running server. **Co-op Settings** contains player,
@@ -381,7 +381,7 @@ Before a long session, make a normal backup of important Sailwind saves.
 On a Dedicated server configured with `AllowSteamFriendJoin = true` and a reachable public
 endpoint, players can share that server through Steam. Click **Join Game** for a friend on that
 server or accept an invitation. Steam is a way to find the same Dedicated server, not a way to
-host a different type of world. You can also enter the server address directly.
+host a different type of world. The game still connects directly to the advertised UDP endpoint.
 
 ## Dedicated WorldServer
 

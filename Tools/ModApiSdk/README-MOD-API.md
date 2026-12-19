@@ -20,7 +20,7 @@ writes. Never substitute a local action for a rejected or unavailable multiplaye
 ## Physical SignalFlares (optional API 3 extension)
 
 This is a fixed product contract, not an arbitrary currency or spawn API. Use matching
-SailwindCoop builds on the server, host and clients. Register
+SailwindCoop builds on the Dedicated server and clients. Register
 `com.pander33.sailwind.signalflares` version `1.1.0` as WorldCritical, wire schema 2, config fingerprint
 `0x53460208`. The bridge pins the layout fingerprint before prefabs exist. Call
 `RegisterConsumables(GameObject[])` when the prefab directory loads: four boxes
@@ -28,8 +28,7 @@ SailwindCoop builds on the server, host and clients. Register
 Localized display names are not part of this layout contract.
 
 Use `IsNetworkWorld` to avoid solo fallback during connection or teardown. Require
-`ConsumablesReady` before sending: the local item baseline and Classic world identity
-or dedicated capability flag 0x40 must be ready. If this extension is absent, do not
+`ConsumablesReady` before sending: the item baseline and Dedicated capability flag 0x40 must be ready. If this extension is absent, do not
 substitute solo actions in a multiplayer session.
 
 Call `RequestConsumable(requestId, op, sourceId, prefabIndex, expectedAmount, offerKey, completed)`
@@ -41,26 +40,17 @@ with a new GUID per action. A true return means submitted, not approved.
 - **2 Take:** box ID, box index, current count, empty offer key.
 - **3 Use:** single ID, single index, amount 1, empty offer key.
 
-The callback `(success, grantedId, remaining, reason)` can run synchronously on the
-host. Use grants no new ID. On successful Buy/Take, reuse an existing grant if
+The callback `(success, grantedId, remaining, reason)` reports the operation result. Use grants no new ID. On successful Buy/Take, reuse an existing grant if
 already projected; otherwise call `BindConsumable(grantedId, item)` once **inside**
 the callback. Do not separately debit or act before confirmation. On unknown
 outcome reconnect and inspect inventory instead of submitting another purchase.
-
-Classic host and shared wallets are charged by the host. Personal guest wallets
-remain trusted client profiles: the client reserves funds and saves the request
-before sending. On rejoin it queries the same world's receipt without replaying
-the purchase. This does not let the host independently verify a remote debit.
-Classic receipt and shelf records in `GameState.modData` share ordinary host save
-and rollback boundaries, not a crash-atomic transaction with the guest profile.
 
 ## Dedicated world content (new mods)
 
 For server-validated boxes and consumable items, follow the
 [LanternCrate example](../ModApiSamples/LanternCrate/README.md) and its
 [operator manifest](../ModApiSamples/LanternCrate/world-content.v1.json).
-It is a separate capability; the fixed SignalFlares layout and its Classic behavior
-are not the contract for new mods.
+It is a separate capability; the fixed SignalFlares layout is not the contract for new mods.
 
 
 ## Choose Your Integration Tier

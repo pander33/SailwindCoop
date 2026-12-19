@@ -11,8 +11,15 @@ internal static partial class Program
         Assert(SteamJoinLink.TryResolveFriend(true, true, true, FriendId, "game.example", 7777, out var server) &&
             server.Kind == JoinLinkTargetKind.DedicatedServer && server.Host == "game.example" && server.Port == 7777,
             "a compatible friend's Dedicated endpoint must never route through their Steam peer");
-        Assert(SteamJoinLink.TryResolveFriend(true, true, true, FriendId, "steam:76561198000000000", 7777, out var relay) &&
-            relay.Host == "steam:76561198000000000", "compatible relay endpoint must remain Dedicated");
+        foreach (string retired in new[] { "steam:76561198000000000", "76561198000000000", "[steam:76561198000000000]:7777" })
+        {
+            Assert(!SteamJoinLink.TryResolveFriend(true, true, true, FriendId, retired, 7777, out var relay) &&
+                !relay.IsValid, "Steam friends cannot publish a retired relay endpoint");
+            string relayInvite = SteamJoinLink.Token + " srv:[steam:76561198000000000]:7777";
+            Assert(!SteamJoinLink.TryParseTarget(relayInvite, out _) &&
+                !SteamJoinLink.TryParseTarget(relayInvite.Split(' '), out _),
+                "warm callback and cold-start argument both reject legacy relay");
+        }
         Assert(!SteamJoinLink.TryResolveFriend(true, true, false, FriendId, "", 0, out var local) && !local.IsValid,
             "a Classic friend must never be treated as a Dedicated server");
         Assert(!SteamJoinLink.TryResolveFriend(true, false, true, FriendId, "game.example", 7777, out var version) &&
@@ -27,11 +34,51 @@ internal static partial class Program
             142, 143, out _, out dedicated, out _) && dedicated,
             "a Dedicated tag must not fall through to Classic when its endpoint is malformed");
 
+        const string warmInvite = SteamJoinLink.Token + " srv:game.example:7779";
+        Assert(SteamJoinLink.TryParseTarget(warmInvite, out var warm) &&
+            SteamJoinLink.TryParseTarget(warmInvite.Split(' '), out var cold) &&
+            warm.Kind == JoinLinkTargetKind.DedicatedServer && cold.Kind == warm.Kind &&
+            warm.Host == "game.example" && cold.Host == warm.Host && warm.Port == 7779 && cold.Port == warm.Port,
+            "both Steam delivery paths must resolve the same Dedicated UDP endpoint");
+
+        var udpBookmark = new SavedHostEntry { Transport = JoinTransport.Lan, IsDedicated = true, Address = "game.example", Port = 7779 };
+        var classic = new SavedHostEntry { Transport = JoinTransport.Lan, Address = "old.example", Port = 7777 };
+        var relayBookmark = new SavedHostEntry { Transport = JoinTransport.Steam, IsDedicated = true, Address = FriendId.ToString(), Port = 7777 };
+        var invalidBookmark = new SavedHostEntry { Transport = JoinTransport.Lan, IsDedicated = true, Address = "old.example", Port = 0 };
+        Assert(udpBookmark.IsDedicatedUdpEndpoint && !classic.IsDedicatedUdpEndpoint &&
+            !relayBookmark.IsDedicatedUdpEndpoint && !invalidBookmark.IsDedicatedUdpEndpoint &&
+            HostBookmarks.DedicatedWithoutLiveStatus(new[] { classic, relayBookmark, null, udpBookmark, invalidBookmark }, _ => false).Single() == udpBookmark,
+            "show and probe Dedicated UDP bookmarks only; leave legacy bookmarks on disk");
+
         WithRuntimeAssembly(asm =>
         {
             const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic;
             // Exercise the real transport-independent gate, without opening Steam or LAN sockets.
             var netType = asm.GetType("SailwindCoop.Net.CoopNet", true);
+            var controllerType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
+            var tickRegistration = controllerType.GetMethod("TickSteamInviteRegistration", Hidden);
+            Assert(tickRegistration != null, "startup registration gate must exist in the production assembly");
+            int attempts = 0;
+            bool available = false, started = false;
+            System.Func<bool> ensureReceiver = () => { attempts++; return started = available; };
+            float nextAttempt = 0f;
+            void RegisterAt(float time, bool ready)
+            {
+                object[] args = { time, ready, ensureReceiver, nextAttempt };
+                tickRegistration.Invoke(null, args);
+                nextAttempt = (float)args[3];
+            }
+            RegisterAt(0f, false);
+            Assert(attempts == 1 && !started, "launch without Steam must try once without waiting for a tab");
+            for (float time = 0.25f; time < 15f; time += 0.25f) RegisterAt(time, false);
+            Assert(attempts == 1, "an unavailable Steam client must not be reinitialized on every frame");
+            available = true;
+            RegisterAt(15f, false);
+            Assert(attempts == 2 && started, "starting Steam after launch must register warm invites");
+            RegisterAt(60f, started);
+            nextAttempt = 0f;
+            RegisterAt(0f, true);
+            Assert(attempts == 2, "a ready shared Steam API must not be reinitialized even on first frame");
             var gateway = asm.GetType("SailwindCoop.Sync.SessionGateway", true);
             var tunnel = netType.GetField("_tunnel", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
             foreach (bool steam in new[] { false, true })
@@ -100,24 +147,47 @@ internal static partial class Program
             bool Calls(MethodDefinition m, string type, string name) =>
                 m.Body.Instructions.Any(i => i.Operand is MethodReference r && r.DeclaringType.Name == type && r.Name == name);
 
+            var tickSteam = Find("CoopBehaviour", "TickSteamJoin");
+            var tickInstructions = tickSteam.Body.Instructions.ToList();
+            int startup = tickInstructions.FindIndex(i => i.Operand is MethodReference r && r.Name == "TickSteamInviteRegistration");
+            int coldLaunch = tickInstructions.FindIndex(i => i.Operand is MethodReference r && r.Name == "GetCommandLineArgs");
+            Assert(startup >= 0 && coldLaunch > startup &&
+                Calls(tickSteam, "SteamLink", "get_Ready") &&
+                Calls(Find("CoopBehaviour", ".cctor"), "SteamLink", "EnsureReady") &&
+                !Calls(tickSteam, "SteamLink", "Shutdown") &&
+                !tickInstructions.Any(i => i.Operand is FieldReference f && f.Name == "UseSteam") &&
+                Calls(tickSteam, "SteamLink", "TakeDedicatedJoinRequest") &&
+                Calls(tickSteam, "CoopBehaviour", "StartDedicatedClientSession") &&
+                !Calls(tickSteam, "CoopBehaviour", "StartSteamClientSession"),
+                "register before the cold-launch timer and never depend on the discovery preference or dial a Steam peer");
+            var steamInit = Find("SteamNative", "Init");
+            Assert(Calls(steamInit, "SteamFriends", "add_OnGameRichPresenceJoinRequested") &&
+                Calls(steamInit, "SteamNative", "OnJoinRequested") &&
+                Find("SteamNative", "OnJoinRequested").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stsfld &&
+                    i.Operand is FieldReference f && f.Name == "_dedicatedJoinRequest"),
+                "the actual Steam client initializer must subscribe a callback that queues Dedicated endpoints");
+            var watchedEndpoints = Find("CoopBehaviour", "RefreshWatchedServerEndpoints");
+            Assert(Calls(watchedEndpoints, "HostBookmarks", "IsDedicatedUdpEndpoint") &&
+                Calls(watchedEndpoints, "SavedHostEntry", "get_IsDedicatedUdpEndpoint") &&
+                Calls(watchedEndpoints, "LanSearch", "WatchEndpoint"), "both last-join config and bookmarks must follow the Dedicated watch predicate");
+
             var controller = plugin.MainModule.Types.Single(t => t.Name == "CoopBehaviour");
             foreach (string start in new[] { "StartHostSession", "StartStandaloneBubbleWorldSession", "StartEmbeddedBubbleHostSession" })
                 Assert(Find("CoopBehaviour", start).Body.Instructions.Where(i => i.Operand is MethodReference)
                     .All(i => ((MethodReference)i.Operand).Name == "Notice"),
                     start + " must refuse without starting a transport or touching a save");
-            foreach (string start in new[] { "StartHost", "StartClient", "StartSteamHost", "StartSteamClient" })
-            {
-                Assert(Find("CoopNet", start).IsPrivate, "retired peer transport must not be a public session entry: " + start);
-                Assert(!controller.Methods.Any(m => m.HasBody && Calls(m, "CoopNet", start)),
-                    "the player session must not dial the peer transport: " + start);
-            }
+            var coopNet = plugin.MainModule.Types.Single(t => t.Name == "CoopNet");
+            foreach (string start in new[] { "StartHost", "StartClient", "StartSteamHost", "StartSteamClient", "NewManager" })
+                Assert(coopNet.Methods.All(m => m.Name != start),
+                    "retired peer transport must have no session starter: " + start);
             Assert(Calls(Find("CoopMenuUI", "JoinUniversal"), "CoopBehaviour", "StartDedicatedClientSession") &&
                 Calls(Find("CoopBehaviour", "ConnectReconnectDirect"), "CoopBehaviour", "StartDedicatedClientSessionCore") &&
                 Calls(Find("CoopBehaviour", "RetryJoin"), "CoopBehaviour", "StartDedicatedClientSession") &&
                 !Calls(Find("CoopBehaviour", "TickSteamJoin"), "CoopBehaviour", "StartSteamClientSession"),
                 "manual join, reconnect, failed retry and Steam invites have a single Dedicated route");
             var config = plugin.MainModule.Types.Single(t => t.Name == "CoopConfig");
-            foreach (string retired in new[] { "SharedWallet", "DiceStakes", "KnockdownByItems", "CatchThrownItems" })
+            foreach (string retired in new[] { "SharedWallet", "DiceStakes", "KnockdownByItems", "CatchThrownItems",
+                "ListenIp", "SteamFriendsOnly", "AnnounceOnLan" })
                 Assert(config.Fields.All(f => f.Name != retired), retired + " must not select a local multiplayer rule");
 
             var tiltPreference = config.Fields.Single(f => f.Name == "ReduceKnockdownCameraMotion");
@@ -134,6 +204,11 @@ internal static partial class Program
                 Calls(Find("CoopMenuUI", "Snapshot"), "WalletSync", "get_Shared") &&
                 controller.Methods.Where(m => m.HasBody).All(m => !Calls(m, "WalletSync", "OnWalletDelta")),
                 "Dedicated owns its wallet policy and the menu cannot change that policy locally");
+            var udp = Find("CoopBehaviour", "StartDedicatedClientSessionCore");
+            Assert(Calls(udp, "JoinPreferences", "TryNormalizeHost") && Calls(udp, "DedicatedClientSession", "Connect") &&
+                !Calls(udp, "DedicatedClientSession", "ConnectSteam") &&
+                !Calls(Find("DedicatedClientSession", "ConnectSteam"), "SteamLink", "OpenClient"),
+                "there is no player-facing or callable Dedicated Steam relay connection");
             Assert(Calls(Find("RecoveryPatches", "get_Client"), "SessionGateway", "IsP2PClientOrDedicated") &&
                 Calls(Find("RecoveryPatches", "get_HostWithCrew"), "SessionGateway", "IsP2PHost") &&
                 Calls(Find("RecoveryPatches", "get_InSession"), "SessionGateway", "IsGameplayConnected") &&

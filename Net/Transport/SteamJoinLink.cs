@@ -93,6 +93,7 @@ namespace SailwindCoop.Net
             target = default;
             if (string.IsNullOrWhiteSpace(endpoint)) return false;
             string host = endpoint.Trim(' ');
+            if (host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase)) return false;
             foreach (char c in host)
                 if (char.IsWhiteSpace(c) || char.IsControl(c) || c == '"' || c == '\'') return false;
 
@@ -103,13 +104,10 @@ namespace SailwindCoop.Net
                 int end = host.IndexOf(']');
                 if (end <= 1 || host.IndexOf('[', 1) >= 0) return false;
                 string inside = host.Substring(1, end - 1);
-                if (!inside.StartsWith("steam:", StringComparison.OrdinalIgnoreCase) &&
-                    (!IPAddress.TryParse(inside, out IPAddress bracketed) || bracketed.AddressFamily != AddressFamily.InterNetworkV6))
-                    return false;
+                if (!IPAddress.TryParse(inside, out IPAddress bracketed) ||
+                    bracketed.AddressFamily != AddressFamily.InterNetworkV6) return false;
                 raw = end == host.Length - 1 ? host + fallback : host;
             }
-            else if (host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-                raw = host.IndexOf(':') == host.LastIndexOf(':') ? host + fallback : host;
             else if (host.IndexOf(':') != host.LastIndexOf(':'))
                 raw = "[" + host + "]" + fallback;
             else
@@ -221,14 +219,6 @@ namespace SailwindCoop.Net
                 host = raw.Substring(1, closeBracket - 1);
                 portStr = raw.Substring(closeBracket + 2);
             }
-            else if (raw.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-            {
-                int colon = raw.LastIndexOf(':');
-                if (colon <= 6 || colon + 1 >= raw.Length)
-                    return false;
-                host = raw.Substring(0, colon);
-                portStr = raw.Substring(colon + 1);
-            }
             else
             {
                 int colon = raw.IndexOf(':');
@@ -247,17 +237,7 @@ namespace SailwindCoop.Net
                     return false;
             }
 
-            if (host.StartsWith("steam:", StringComparison.OrdinalIgnoreCase))
-            {
-                string rawId = host.Substring(6).Trim();
-                if (rawId.Length != 17 || !ulong.TryParse(rawId, NumberStyles.None, CultureInfo.InvariantCulture, out ulong sid) || sid == 0UL)
-                    return false;
-                host = "steam:" + rawId;
-            }
-            else if (!TryNormalizeLinkHost(ref host))
-            {
-                return false;
-            }
+            if (!TryNormalizeLinkHost(ref host)) return false;
 
             if (!int.TryParse(portStr.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out int port))
                 return false;

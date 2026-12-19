@@ -11,18 +11,23 @@ namespace SailwindCoop.Sync
     public static partial class ItemPatches
     {
         private static bool _wallPreviewBound, _wallReleaseBound, _wallInputsInstalled;
+        internal static bool NativeConsumeCustodyInputReady { get; private set; }
         internal static bool NativeWallHooksInstalled => _wallInputsInstalled && _wallPreviewBound && _wallReleaseBound;
 
         private static void InstallNativeWallInputs(Harmony harmony, PatchHookCatalog hooks)
         {
             _wallInputsInstalled = false;
+            NativeConsumeCustodyInputReady = false;
+            bool releaseInstalled = TryPatch(harmony, hooks, typeof(GoPointer), "LateUpdate", Type.EmptyTypes,
+                transpilerName: nameof(BindNativeWallRelease));
+            NativeConsumeCustodyInputReady &= releaseInstalled;
+            // The held-item fence is independent of whether native wall placement
+            // was qualified. Only the wall projection needs these additional hooks.
             if (!DedicatedClientSession.NativeWallUnityQualified || !NativeLampHooksInstalled ||
                 !NativeLampClientQualification.ValidatedInIsolatedNativeGame ||
                 !NativeLampClientQualification.MatchesPinnedAssembly()) return;
-            _wallInputsInstalled = TryPatch(harmony, hooks, typeof(ShipItem), "Update", Type.EmptyTypes,
-                transpilerName: nameof(BindNativeWallPreview)) && _wallPreviewBound &&
-                TryPatch(harmony, hooks, typeof(GoPointer), "LateUpdate", Type.EmptyTypes,
-                    transpilerName: nameof(BindNativeWallRelease)) && _wallReleaseBound;
+            _wallInputsInstalled = releaseInstalled && _wallReleaseBound && TryPatch(harmony, hooks, typeof(ShipItem), "Update", Type.EmptyTypes,
+                transpilerName: nameof(BindNativeWallPreview)) && _wallPreviewBound;
             if (!_wallInputsInstalled)
                 WarnPatch("[ItemPatches] Native wall input sites not verified. Wall capability unavailable.");
         }
@@ -59,6 +64,7 @@ namespace SailwindCoop.Sync
         private static IEnumerable<CodeInstruction> BindNativeWallRelease(IEnumerable<CodeInstruction> instructions)
         {
             _wallReleaseBound = false;
+            NativeConsumeCustodyInputReady = false;
             var code = new List<CodeInstruction>(instructions);
             var drop = AccessTools.DeclaredMethod(typeof(PickupableItem), "OnDrop", Type.EmptyTypes);
             var clear = AccessTools.DeclaredMethod(typeof(GoPointer), "DropItem", Type.EmptyTypes);
@@ -66,6 +72,8 @@ namespace SailwindCoop.Sync
             var power = AccessTools.DeclaredField(typeof(GoPointer), "currentThrowPower");
             var delay = AccessTools.DeclaredField(typeof(GoPointer), "throwDelay");
             var callback = AccessTools.DeclaredMethod(typeof(ItemPatches), nameof(OnNativeWallRelease));
+            var interact = AccessTools.DeclaredMethod(typeof(GoPointer), "MainButtonDown", Type.EmptyTypes);
+            var checkedInteract = AccessTools.DeclaredMethod(typeof(ItemPatches), nameof(CheckedHeldItemInteraction));
             if (drop == null || clear == null || held == null || power == null || delay == null || callback == null)
                 return code;
             int call = code.FindIndex(i => i.Calls(drop));
@@ -87,6 +95,17 @@ namespace SailwindCoop.Sync
             code.InsertRange(call - 2, new[] { new CodeInstruction(OpCodes.Ldarg_0),
                 new CodeInstruction(OpCodes.Call, callback), new CodeInstruction(OpCodes.Brtrue, reset) });
             _wallReleaseBound = true;
+            if (interact == null || checkedInteract == null || code.FindAll(i => i.Calls(interact)).Count != 1) return code;
+            int click = code.FindIndex(i => i.Calls(interact));
+            if (click + 1 >= code.Count || (code[click + 1].opcode != OpCodes.Brfalse_S &&
+                code[click + 1].opcode != OpCodes.Brfalse) || code[click + 1].labels.Count != 0 ||
+                code[click + 1].blocks.Count != 0) return code;
+            // Belt and crate writes occur inside OnItemClick and OnActivate,
+            // respectively. Gate before *either* dispatch, preserving AltHeld
+            // soup animation and the rest of the pointer.
+            code.InsertRange(click + 1, new[] { new CodeInstruction(OpCodes.Ldarg_0),
+                new CodeInstruction(OpCodes.Call, checkedInteract) });
+            NativeConsumeCustodyInputReady = true;
             return code;
         }
 
@@ -96,8 +115,13 @@ namespace SailwindCoop.Sync
             catch (Exception e) { WarnPatch("[ItemPatches] Wall preview unavailable: " + e.Message); }
         }
 
+        private static bool CheckedHeldItemInteraction(bool down, GoPointer pointer) =>
+            down && !NativeConsumptionPatches.BlocksPendingItem(pointer?.GetHeldItem() as ShipItem);
+
         private static bool OnNativeWallRelease(GoPointer pointer)
         {
+            if (NativeConsumptionPatches.BlocksPendingItem(pointer?.GetHeldItem() as ShipItem)) return true;
+            if (!_wallInputsInstalled) return false;
             try { return ItemSync.Instance?.TakeNativeWallRelease(pointer) == true; }
             catch (Exception e)
             {

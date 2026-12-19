@@ -264,21 +264,19 @@ internal static class DedicatedItemTests
                 "delayed parent replaced a newer attachment, claim or different prefab");
         });
 
-        test("D4-1 Embedded uses the Steam callback policy before relay admission", () =>
+        test("D4-1 Steam invites do not turn on peer networking; Dedicated still verifies Steam identity", () =>
         {
             using var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath());
             MethodDefinition Find(string type, string name) =>
                 plugin.MainModule.Types.Single(t => t.FullName == type).Methods.Single(m => m.Name == name);
-            var embedded = Find("SailwindCoop.Runtime.EmbeddedHostController", "TryStartSteamHostRelay").Body.Instructions;
-            Check(embedded.Any(i => i.Operand is MethodReference called && called.Name == "IsVerifiedSteamAccountBanned") &&
-                  embedded.Any(i => i.Operand is MethodReference called && called.Name == "OpenHost" && called.Parameters.Count == 3),
-                "Embedded relay was opened without the verified Steam admission policy");
-
-            var callback = Find("SailwindCoop.Net.SteamNative", "OnSessionRequest").Body.Instructions;
-            int policy = callback.IndexOf(callback.Single(i => i.Operand is FieldReference field && field.Name == "RejectVerifiedAccount"));
-            int admit = callback.IndexOf(callback.Single(i => i.Operand is MethodReference called && called.Name == "Admit"));
-            int accept = callback.IndexOf(callback.Single(i => i.Operand is MethodReference called && called.Name == "AcceptP2PSessionWithUser"));
-            Check(policy < admit && admit < accept, "Steam blacklist must run before native admission");
+            var steamNative = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Net.SteamNative");
+            Check(!steamNative.Methods.Where(m => m.HasBody).SelectMany(m => m.Body.Instructions)
+                    .Any(i => i.Operand is MethodReference called && called.DeclaringType.FullName == "Steamworks.SteamNetworking") &&
+                  plugin.MainModule.Types.All(t => t.FullName != "SailwindCoop.Net.SteamRelay"),
+                "the player client must not enable or handle Steam peer networking");
+            Check(Find("SailwindCoop.Net.SteamNative", "Init").Body.Instructions.Any(i =>
+                    i.Operand is MethodReference called && called.Name == "add_OnGameRichPresenceJoinRequested"),
+                "the Steam invite callback must still be registered");
             var auth = Find("SailwindCoop.WorldServer.IdentityStore", "AuthorizeJoin").Body.Instructions;
             int keyProof = auth.IndexOf(auth.Single(i => i.Operand is MethodReference called && called.Name == "Verify"));
             int resolve = auth.IndexOf(auth.Single(i => i.Operand is MethodReference called && called.Name == "TryResolveVerifiedSteamAccount"));

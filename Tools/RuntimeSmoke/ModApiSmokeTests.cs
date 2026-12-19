@@ -18,7 +18,7 @@ internal static class ModApiSmokeTests
     public static void Run(Action<string, Action> test, string tempRoot, Func<string> findRepoRoot, Func<string, string> resolveGameRoot)
     {
         test("ModFaultTracker circuit breaker trips >50 faults/5s, decays across windows, and resets cleanly", TestModFaultTracker);
-        test("Mono.Cecil ModApi audit: MsgType 223..228, Protocol 142, zero ServerPluginLoader, Full==Thunderstore parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
+        test("Mono.Cecil ModApi audit: MsgType 223..228, zero ServerPluginLoader, Full/Thunderstore API parity", () => TestCecilModApiParityAndIsolation(findRepoRoot));
         test("Mono.Cecil architecture guards: WorldServer Unity-free, ServerContracts zero external deps, Pure Core policies clean", () => TestArchitectureFitnessGuards(findRepoRoot));
         test("Dedicated Pure Core: BoatClonePolicy slot/generation/showcase rules and ClientItemLedger monotonic/tombstone/restore rules", TestDedicatedPureCorePolicies);
         test("DedicatedModuleRegistry: duplicate guard, packet router, fault isolation, and reverse teardown", () => TestDedicatedModuleRegistryLifecycleAndIsolation(tempRoot, findRepoRoot, resolveGameRoot));

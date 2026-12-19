@@ -65,12 +65,10 @@ namespace SailwindCoop.Runtime
         private bool _steamMode;
         private bool _steamInitTried;
         private bool _steamReady;
-        private bool _steamFriendsOnly;
         private bool _hostingOverSteam;
         private string _steamError = "";
         private string _steamSelf = "";
         private ulong _steamMyId;
-        private string _steamJoinId;
         private SteamFriendInfo[] _friends = new SteamFriendInfo[0];
         private float _friendsRefreshAt;
 
@@ -200,7 +198,6 @@ namespace SailwindCoop.Runtime
         private bool _viewCanJoin;
         private bool _viewSteamMode;
         private bool _viewSteamReady;
-        private bool _viewSteamUsable;
         private string _viewSteamError = "";
         private bool _viewLeavingWorld;
         private bool _viewSavingBeforeJoin;
@@ -290,10 +287,7 @@ namespace SailwindCoop.Runtime
             _playerName = _coop.ResolveCurrentSlotPlayerName();
             _lastSyncedPlayerName = _playerName;
             _steamModeWanted = Plugin.Cfg.UseSteam.Value;
-            _steamJoinId = Plugin.Cfg.SteamJoinId.Value ?? "";
-            _universalJoinInput = !string.IsNullOrWhiteSpace(_joinIp) && !string.Equals(_joinIp, "127.0.0.1", StringComparison.Ordinal)
-                ? _joinIp
-                : _steamJoinId;
+            _universalJoinInput = _joinIp ?? "";
         }
 
         public bool Visible
@@ -317,14 +311,8 @@ namespace SailwindCoop.Runtime
         /// <summary>The host joined last, as "Join again" names it; empty when there is none.</summary>
         private string SavedTargetLabel()
         {
-            if (!Plugin.Cfg.LastJoinWasDedicated.Value) return "";
+            if (!Plugin.Cfg.LastJoinWasDedicated.Value || Plugin.Cfg.LastJoinWasSteam.Value) return "";
             const string dedTag = " (dedicated)";
-            if (Plugin.Cfg.LastJoinWasSteam.Value)
-            {
-                if (!JoinPreferences.TryParseSteam(Plugin.Cfg.LastJoinSteamId.Value, _playerName, out JoinTarget steam)) return "";
-                string name = Plugin.Cfg.LastJoinPlayerName.Value;
-                return string.IsNullOrWhiteSpace(name) ? steam.Label + dedTag : name.Trim() + " (Steam" + (Plugin.Cfg.LastJoinWasDedicated.Value ? ", dedicated)" : ")");
-            }
             // An empty address is "never joined", not the local machine.
             if (string.IsNullOrWhiteSpace(Plugin.Cfg.LastJoinAddress.Value)) return "";
             if (!JoinPreferences.TryParseLan(Plugin.Cfg.LastJoinAddress.Value, Plugin.Cfg.LastJoinPort.Value.ToString(),
@@ -392,7 +380,7 @@ namespace SailwindCoop.Runtime
                 // The list is a convenience; the port line above it is always shown.
                 Plugin.Logger.LogWarning("[Coop] Network adapters not listed: " + e.Message);
             }
-            _viewHostAddress = JoinPreferences.HostAddress(Plugin.Cfg.ListenIp.Value, network, routed, adapters, port);
+            _viewHostAddress = JoinPreferences.HostAddress("", network, routed, adapters, port);
         }
 
         public void Toggle()
@@ -613,7 +601,6 @@ namespace SailwindCoop.Runtime
 #endif
             _viewSteamMode = _steamMode;
             _viewSteamReady = _steamReady;
-            _viewSteamUsable = !_steamMode || _steamReady;
             _viewSteamError = _steamError ?? "";
             if (_viewLeavingWorld)
                 _viewOfflineNotice = "Returning to the title screen to join...";
@@ -707,7 +694,7 @@ namespace SailwindCoop.Runtime
             }
 
             string diagState = _viewDedicatedFailed ? ("Dedicated:" + _coop.Dedicated.State) : _viewNetState.ToString();
-            string diagTransport = _viewDedicatedFailed ? "Dedicated UDP/Relay" : (_viewNetOverSteam ? "Steam" : "LAN");
+            string diagTransport = _viewDedicatedFailed ? "Dedicated UDP" : (_viewNetOverSteam ? "Steam" : "LAN");
             string diagHost = _viewDedicatedFailed ? _viewJoinDestination : _viewNetHostLabel;
             string diagDetail = _viewDedicatedFailed ? (_coop.Dedicated.LastError ?? "") : (_net.LastDisconnectReason ?? "");
             _viewFailDiagLine = "State: " + diagState + "    Transport: " + diagTransport +
@@ -727,7 +714,7 @@ namespace SailwindCoop.Runtime
             _viewPasscodeWrong = _coop.PasscodePromptWrongAttempt;
             _viewSavedTarget = SavedTargetLabel();
             _viewLanHosts = _coop.LanSearch.Running ? Array.FindAll(_coop.LanSearch.Hosts, h => h != null && h.IsDedicated) : Array.Empty<LanHost>();
-            _viewBookmarks = _coop.Bookmarks != null ? Array.FindAll(_coop.Bookmarks.Snapshot(), b => b != null && b.IsDedicated) : Array.Empty<SavedHostEntry>();
+            _viewBookmarks = _coop.Bookmarks != null ? Array.FindAll(_coop.Bookmarks.Snapshot(), b => b != null && b.IsDedicated && b.Transport == JoinTransport.Lan) : Array.Empty<SavedHostEntry>();
             _viewReconnectActive = _coop.Reconnect != null && _coop.Reconnect.Active;
             if (_viewReconnectActive)
             {
@@ -967,13 +954,12 @@ namespace SailwindCoop.Runtime
         private void DrawSessionOffline()
         {
             bool canJoin = _viewCanJoin;
-            bool steamUsable = _viewSteamUsable;
 
             GUILayout.BeginHorizontal();
             GUILayout.Label("CO-OP", _caption);
             GUILayout.FlexibleSpace();
             if (GUILayout.Button("LAN", _viewSteamMode ? _tab : _tabOn, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(false);
-            if (GUILayout.Button("Steam", _viewSteamMode ? _tabOn : _tab, GUILayout.Width(70f), GUILayout.Height(22f))) SetSteamMode(true);
+            if (GUILayout.Button("Steam friends", _viewSteamMode ? _tabOn : _tab, GUILayout.Width(106f), GUILayout.Height(22f))) SetSteamMode(true);
             GUILayout.EndHorizontal();
             GUILayout.Space(4f);
 
@@ -1067,34 +1053,22 @@ namespace SailwindCoop.Runtime
             {
                 DrawSteam(canJoin);
             }
-            else
-            {
-                DrawLanHosts(canJoin);
-                GUILayout.BeginHorizontal();
-                GUILayout.Label("Join", _muted, GUILayout.Width(CaptionWidth));
-                GUI.SetNextControlName("CoopMenuField_JoinIp");
-                string editedJoinIp = GUILayout.TextField(_joinIp, 128, _textField, GUILayout.Height(FieldHeight));
-                if (!string.Equals(editedJoinIp, _joinIp, StringComparison.Ordinal))
-                {
-                    _joinIp = editedJoinIp;
-                    _universalJoinInput = editedJoinIp;
-                }
-                GUI.enabled = canJoin;
-                if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(64f), GUILayout.Height(FieldHeight))) Join();
-                GUI.enabled = true;
-                GUILayout.EndHorizontal();
-                GUILayout.Label("Type host IP, blank for this PC, or steam:<SteamID> for Dedicated.", _muted);
-            }
-            // Enter triggers join only when focused on a join field (or unfocused), never inside other settings inputs.
-            string enterFocus = GUI.GetNameOfFocusedControl();
-            bool enterTargetsJoin = string.IsNullOrEmpty(enterFocus) ||
-                                    enterFocus == "CoopMenuField_JoinIp" ||
-                                    enterFocus == "CoopMenuField_SteamJoinId";
-            if (canJoin && steamUsable && enterTargetsJoin && !CoopKeybinds.IsCaptureSuppressing &&
+            else DrawLanHosts(canJoin);
+
+            GUILayout.BeginHorizontal();
+            GUILayout.Label("Join", _muted, GUILayout.Width(CaptionWidth));
+            GUI.SetNextControlName("CoopMenuField_JoinIp");
+            _joinIp = _universalJoinInput = GUILayout.TextField(_joinIp, 128, _textField, GUILayout.Height(FieldHeight));
+            GUI.enabled = canJoin;
+            if (GUILayout.Button("Join", _primaryButton, GUILayout.Width(64f), GUILayout.Height(FieldHeight))) JoinFromField();
+            GUI.enabled = true;
+            GUILayout.EndHorizontal();
+            GUILayout.Label("Enter a server address or Steam server invite. Leave blank for this PC.", _muted);
+            if (canJoin && GUI.GetNameOfFocusedControl() == "CoopMenuField_JoinIp" && !CoopKeybinds.IsCaptureSuppressing &&
                 Event.current.type == EventType.KeyDown &&
                 (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
             {
-                Join();
+                JoinFromField();
                 Event.current.Use();
             }
 
@@ -1282,7 +1256,6 @@ namespace SailwindCoop.Runtime
                     if (!SteamLink.OpenFriendsOverlay()) _status = "Steam overlay is unavailable";
                 }
                 GUILayout.EndHorizontal();
-                DrawSteamAdmission();
             }
             else
             {
@@ -1349,11 +1322,6 @@ namespace SailwindCoop.Runtime
             GUILayout.BeginHorizontal();
             if (GUILayout.Button(_viewBubbleAcceptingClients ? "Lock session" : "Open session", _smallButton, GUILayout.Width(116f), GUILayout.Height(22f)))
                 ToggleAccepting();
-            if (_viewBubbleSteamRelay)
-            {
-                if (GUILayout.Button(_steamFriendsOnly ? "Steam: Friends only" : "Steam: Anyone", _smallButton, GUILayout.Width(148f), GUILayout.Height(22f)))
-                    SetSteamFriendsOnly(!_steamFriendsOnly);
-            }
             GUILayout.FlexibleSpace();
             GUILayout.EndHorizontal();
             GUILayout.Space(4f);
@@ -1654,11 +1622,11 @@ namespace SailwindCoop.Runtime
             if (GUILayout.Button("Retry", _primaryButton, GUILayout.Width(Split(2)), GUILayout.Height(ButtonHeight))) _coop.RetryJoin();
             GUILayout.EndHorizontal();
             if (_viewFailureHint.SuggestSteam &&
-                GUILayout.Button("Switch to Steam", _button, GUILayout.Height(ButtonHeight)))
+                GUILayout.Button("Show Steam friends", _button, GUILayout.Height(ButtonHeight)))
             {
                 _coop.DismissJoinFailure();
                 SetSteamMode(true);
-                _status = "Switched to Steam mode";
+                _status = "Showing Steam friends";
             }
             if (GUILayout.Button(_viewAdvanced ? "Technical details (hide)" : "Technical details (show)", _ghostButton, GUILayout.Height(24f))) _technicalSettingsOpen = !_technicalSettingsOpen;
             if (_viewAdvanced)

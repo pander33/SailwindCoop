@@ -223,7 +223,8 @@ namespace SailwindCoop.Runtime
 
             string lastAddr = Plugin.Cfg.LastJoinAddress.Value;
             int lastPort = Plugin.Cfg.LastJoinPort.Value;
-            if (!Plugin.Cfg.LastJoinWasSteam.Value && !string.IsNullOrWhiteSpace(lastAddr) && lastPort > 0)
+            if (!Plugin.Cfg.LastJoinWasSteam.Value &&
+                HostBookmarks.IsDedicatedUdpEndpoint(JoinTransport.Lan, Plugin.Cfg.LastJoinWasDedicated.Value, lastAddr, lastPort))
                 LanSearch.WatchEndpoint(lastAddr, lastPort);
 
             if (Bookmarks != null)
@@ -232,7 +233,7 @@ namespace SailwindCoop.Runtime
                 for (int i = 0; i < entries.Length; i++)
                 {
                     SavedHostEntry e = entries[i];
-                    if (e != null && e.Transport == JoinTransport.Lan && !string.IsNullOrWhiteSpace(e.Address) && e.Port > 0)
+                    if (e?.IsDedicatedUdpEndpoint == true)
                         LanSearch.WatchEndpoint(e.Address, e.Port);
                 }
             }
@@ -726,9 +727,9 @@ namespace SailwindCoop.Runtime
 
         internal void JoinTargetDirect(JoinTarget target)
         {
-            if (target == null || !target.IsDedicated) return;
+            if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan) return;
             string pass = _retryJoinTarget != null && target.SameHost(_retryJoinTarget) ? _dedicatedPasscode : "";
-            StartDedicatedClientSession(target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address, target.Port, pass);
+            StartDedicatedClientSession(target.Address, target.Port, pass);
         }
 
         internal void TriggerReconnectNow()
@@ -748,7 +749,7 @@ namespace SailwindCoop.Runtime
         private void StartReconnectAttempt(JoinTarget target, long ticket)
         {
             if (!Reconnect.IsCurrentAttempt(ticket)) return;
-            if (target == null || SessionBlocked() || RestartPending())
+            if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan || SessionBlocked() || RestartPending())
             {
                 Reconnect.Cancel();
                 return;
@@ -774,9 +775,8 @@ namespace SailwindCoop.Runtime
         private void ConnectReconnectDirect(JoinTarget target, long ticket)
         {
             if (!Reconnect.IsCurrentAttempt(ticket) || target == null) return;
-            if (!target.IsDedicated) { Reconnect.Cancel(); return; }
-            string addr = target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address;
-            StartDedicatedClientSessionCore(addr, target.Port, _dedicatedPasscode, preserveReconnect: true);
+            if (!target.IsDedicated || target.Transport != JoinTransport.Lan) { Reconnect.Cancel(); return; }
+            StartDedicatedClientSessionCore(target.Address, target.Port, _dedicatedPasscode, preserveReconnect: true);
         }
 
         /// <summary>A join asked for while one is running. The same host again is a repeated click or
@@ -875,46 +875,46 @@ namespace SailwindCoop.Runtime
             JoinFailure = "";
         }
 
-        /// <summary>What a Steam join request needs before it becomes a join: Steam itself, the Steam
-        /// mode in the menu, and the persona name in place of an untouched default one.</summary>
-        private bool PrepareSteamRequest(ulong host)
+        // A Steam invite carries the public UDP endpoint; Steam only supplies an optional persona.
+        private void PrepareSteamRequest()
         {
-            if (!SteamLink.EnsureReady())
-            {
-                // A dedicated IP link only uses Steam for its optional persona.
-                if (host == 0UL) return true;
-                Notice("Cannot join through Steam: " + SteamLink.Error);
-                return false;
-            }
-            if (host != 0UL)
-            {
-                Plugin.Cfg.UseSteam.Value = true;
-                Plugin.Cfg.SteamJoinId.Value = host.ToString();
-            }
-            // The same rule as the menu's Join: an untouched default name becomes the Steam name.
+            if (!SteamLink.Ready) return;
             string persona = SteamLink.MyName;
             if (Net.PlayerName == "Player" && !string.IsNullOrWhiteSpace(persona)) Net.PlayerName = persona.Trim();
-            return true;
         }
 
-        // "Join Game" in the Steam friends list, or an accepted Steam invite. Steam gives the host's id
-        // to a running game through a callback, and to a game it starts as command line arguments.
+        // Steam hands the same endpoint to an already-running game or to a game launched with arguments.
         private const float SteamStartDelay = 3f;      // let the game finish its own start-up first
         private const float SteamJoinPatience = 120f;  // how long a request waits for the title screen
+        private const float SteamInviteRegistrationRetrySeconds = 15f;
+        private static readonly System.Func<bool> EnsureSteamInviteReceiver = SteamLink.EnsureReady;
+        private float _nextSteamInviteRegistrationAt;
         private bool _steamStartChecked;
         private JoinLinkTarget _steamDedicatedTarget;
         private float _steamJoinSince;
         private float _steamJoinNextTry;
         private CoopLog.Repeat _steamJoinFailures;
 
+        private static void TickSteamInviteRegistration(float now, bool steamReady, System.Func<bool> ensureReady,
+            ref float nextAttemptAt)
+        {
+            if (steamReady || now < nextAttemptAt) return;
+            nextAttemptAt = now + SteamInviteRegistrationRetrySeconds;
+            ensureReady();
+        }
+
         private void TickSteamJoin()
         {
             if (_returningToMainMenu) return;
             float now = Time.realtimeSinceStartup;
+            // Subscribe regardless of the discovery tab, even if Steam was offline
+            // when the game opened. This never delays the address/UDP join below.
+            TickSteamInviteRegistration(now, SteamLink.Ready, EnsureSteamInviteReceiver, ref _nextSteamInviteRegistrationAt);
             if (!_steamStartChecked && now >= SteamStartDelay)
             {
                 _steamStartChecked = true;
-                if (SteamJoinLink.TryParseTarget(System.Environment.GetCommandLineArgs(), out JoinLinkTarget cliTarget))
+                if (!_steamDedicatedTarget.IsValid &&
+                    SteamJoinLink.TryParseTarget(System.Environment.GetCommandLineArgs(), out JoinLinkTarget cliTarget))
                 {
                     if (cliTarget.Kind == JoinLinkTargetKind.DedicatedServer)
                     {
@@ -923,13 +923,8 @@ namespace SailwindCoop.Runtime
                         _steamJoinSince = now;
                     }
                 }
-                // Steam can deliver a join request only to a game that talks to it. A player who uses
-                // the Steam mode gets that from the start, not from the first opening of the menu.
-                if (_steamDedicatedTarget.IsValid || Plugin.Cfg.UseSteam.Value) SteamLink.EnsureReady();
             }
 
-            // A legacy peer invite does not identify a Dedicated server. Never dial the friend as a server.
-            SteamLink.TakeJoinRequest();
             if (SteamLink.TakeDedicatedJoinRequest(out JoinLinkTarget askedDedicated))
             {
                 _steamDedicatedTarget = askedDedicated;
@@ -937,7 +932,8 @@ namespace SailwindCoop.Runtime
                 _steamJoinNextTry = 0f;
             }
 
-            if (_steamDedicatedTarget.IsValid && _steamDedicatedTarget.Kind == JoinLinkTargetKind.DedicatedServer && now >= _steamJoinNextTry)
+            if (_steamStartChecked && _steamDedicatedTarget.IsValid &&
+                _steamDedicatedTarget.Kind == JoinLinkTargetKind.DedicatedServer && now >= _steamJoinNextTry)
             {
                 _steamJoinNextTry = now + 1f;
                 JoinLinkTarget ded = _steamDedicatedTarget;
@@ -951,7 +947,7 @@ namespace SailwindCoop.Runtime
                 {
                     _steamDedicatedTarget = default(JoinLinkTarget);
                     Plugin.Logger.LogInfo("[Coop] Joining dedicated server " + ded.Host + ":" + ded.Port + " on a request from Steam");
-                    PrepareSteamRequest(0UL);
+                    PrepareSteamRequest();
                     StartDedicatedClientSession(ded.Host, ded.Port);
                     if (_menuUI != null) _menuUI.Visible = true;
                     return;
@@ -967,8 +963,7 @@ namespace SailwindCoop.Runtime
 
         public void StartSteamClientSession(ulong hostSteamId)
         {
-            if (hostSteamId == 0UL) { Notice("Invalid server Steam ID."); return; }
-            StartDedicatedClientSession("steam:" + hostSteamId, 0);
+            Notice("Steam account IDs do not identify a standalone server. Enter its address or accept a server invite.");
         }
 
         private static readonly System.Reflection.FieldInfo DedicatedStartMenuAnimsField =
@@ -1157,37 +1152,13 @@ namespace SailwindCoop.Runtime
             }
 
             string trimmedHost = (host ?? "").Trim();
-            bool isSteamTarget = trimmedHost.StartsWith("steam:", System.StringComparison.OrdinalIgnoreCase);
-            ulong steamHostId = 0UL;
-            if (isSteamTarget)
+            if (trimmedHost.StartsWith("[", System.StringComparison.Ordinal) &&
+                trimmedHost.EndsWith("]", System.StringComparison.Ordinal) && trimmedHost.Length > 2)
+                trimmedHost = trimmedHost.Substring(1, trimmedHost.Length - 2).Trim();
+            if (!JoinPreferences.TryNormalizeHost(trimmedHost, out trimmedHost) || port < 1 || port > 65535)
             {
-                string rawId = trimmedHost.Substring(6).Trim();
-                if (rawId.Length != 17 || !ulong.TryParse(rawId, out steamHostId) || steamHostId == 0UL)
-                {
-                    CannotStart("Enter a valid 17-digit Steam host ID after steam:.");
-                    return;
-                }
-                if (port == 0)
-                    port = Plugin.Cfg.Port.Value > 0 ? Plugin.Cfg.Port.Value : DefaultPort;
-                else if (port < 1 || port > 65535)
-                {
-                    CannotStart("Enter a valid port (1..65535).");
-                    return;
-                }
-            }
-            else
-            {
-                if (trimmedHost.StartsWith("[", System.StringComparison.Ordinal) &&
-                    trimmedHost.EndsWith("]", System.StringComparison.Ordinal) &&
-                    trimmedHost.Length > 2)
-                {
-                    trimmedHost = trimmedHost.Substring(1, trimmedHost.Length - 2).Trim();
-                }
-                if (!JoinPreferences.TryNormalizeHost(trimmedHost, out trimmedHost) || port < 1 || port > 65535)
-                {
-                    CannotStart("Enter a valid dedicated server address and port (1..65535).");
-                    return;
-                }
+                CannotStart("Enter a valid Dedicated server address and port (1..65535), not a Steam account ID.");
+                return;
             }
             if (SessionBlocked() || RestartPending())
             {
@@ -1199,32 +1170,24 @@ namespace SailwindCoop.Runtime
             PasscodePromptWrongAttempt = false;
 
             string knownHostName = "";
-            if (!isSteamTarget && LanSearch != null &&
+            if (LanSearch != null &&
                 LanSearch.TryGetLiveHost(trimmedHost, port, out LanHost liveDedicated) &&
                 !string.IsNullOrWhiteSpace(liveDedicated.HostName))
             {
                 knownHostName = liveDedicated.HostName.Trim();
             }
-            else if (isSteamTarget && SteamLink.Ready)
-            {
-                string sName = SteamLink.NameOf(steamHostId);
-                if (!string.IsNullOrWhiteSpace(sName))
-                    knownHostName = sName.Trim();
-            }
             if (knownHostName.Length == 0 && Bookmarks != null)
             {
-                JoinTransport desiredTransport = isSteamTarget ? JoinTransport.Steam : JoinTransport.Lan;
-                string desiredAddress = isSteamTarget ? steamHostId.ToString() : trimmedHost;
                 SavedHostEntry[] entries = Bookmarks.Snapshot();
                 for (int i = 0; i < entries.Length; i++)
                 {
                     SavedHostEntry e = entries[i];
-                    if (e == null || e.Transport != desiredTransport || string.IsNullOrWhiteSpace(e.HostName))
+                    if (e == null || e.Transport != JoinTransport.Lan || string.IsNullOrWhiteSpace(e.HostName))
                         continue;
-                    if (!isSteamTarget && e.Port != port)
+                    if (e.Port != port)
                         continue;
-                    bool sameAddr = string.Equals(e.Address, desiredAddress, System.StringComparison.OrdinalIgnoreCase) ||
-                        (!isSteamTarget && LanHostList.IsLoopback(desiredAddress) && LanHostList.IsLoopback(e.Address));
+                    bool sameAddr = string.Equals(e.Address, trimmedHost, System.StringComparison.OrdinalIgnoreCase) ||
+                        (LanHostList.IsLoopback(trimmedHost) && LanHostList.IsLoopback(e.Address));
                     if (sameAddr)
                     {
                         knownHostName = e.HostName.Trim();
@@ -1233,11 +1196,8 @@ namespace SailwindCoop.Runtime
                 }
             }
 
-            if (!isSteamTarget && !string.IsNullOrWhiteSpace(trimmedHost) && port >= 1 && port <= 65535)
-                LanSearch?.WatchEndpoint(trimmedHost, port);
-            var target = isSteamTarget
-                ? new JoinTarget(JoinTransport.Steam, steamHostId.ToString(), port, Net.PlayerName, knownHostName, isDedicated: true)
-                : new JoinTarget(JoinTransport.Lan, trimmedHost, port, Net.PlayerName, knownHostName, isDedicated: true);
+            LanSearch?.WatchEndpoint(trimmedHost, port);
+            var target = new JoinTarget(JoinTransport.Lan, trimmedHost, port, Net.PlayerName, knownHostName, isDedicated: true);
             if (!preserveReconnect && AlreadyJoiningDedicated(target)) return;
             if (!preserveReconnect) Reconnect.Cancel();
             bool fastInPlace = CanFastReconnectTo(target);
@@ -1276,9 +1236,8 @@ namespace SailwindCoop.Runtime
                 Dedicated.IsLocalEmbeddedOwner = false;
             }
 
-            bool started = Dedicated != null && (isSteamTarget
-                ? Dedicated.ConnectSteam(steamHostId, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode)
-                : Dedicated.Connect(target.Address, target.Port, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode));
+            bool started = Dedicated != null &&
+                Dedicated.Connect(target.Address, target.Port, Net.PlayerName, avatar, coopSlot, _dedicatedPasscode);
             if (started && fastInPlace)
             {
                 Dedicated.ArmInPlaceReconnect(_loadedDedicatedWorldId, _loadedDedicatedPlayerId,
@@ -1482,12 +1441,10 @@ namespace SailwindCoop.Runtime
                 return;
             }
             var target = _retryJoinTarget;
-            if (target == null) return;
+            if (target == null || !target.IsDedicated || target.Transport != JoinTransport.Lan) return;
             string dedPass = _dedicatedPasscode;
             DisconnectSession("retry");
-            if (!target.IsDedicated) return;
-            string address = target.Transport == JoinTransport.Steam ? "steam:" + target.Address : target.Address;
-            StartDedicatedClientSession(address, target.Port, dedPass);
+            StartDedicatedClientSession(target.Address, target.Port, dedPass);
         }
 
         /// <summary>Back on the failure screen: the attempt is over and nothing is repeated.</summary>
