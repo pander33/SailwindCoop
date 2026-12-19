@@ -190,7 +190,8 @@ internal static partial class Program
     }
 
     private static ScopedJoinKey ScopedBegin(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
-        uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false, Action<PlayerRecord> prepare = null)
+        uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false, Action<PlayerRecord> prepare = null,
+        HelloExtClientFeatures extraFeatures = HelloExtClientFeatures.None)
     {
         var id = IdentityCrypto.GenerateIdentity();
         var p = host.Database.GetOrCreatePlayer(id.PlayerId, "Scoped test skipper", "npc:auto|scoped");
@@ -203,7 +204,7 @@ internal static partial class Program
         var features = nativeRescue ? ScopedTestFeatures | HelloExtClientFeatures.NativeRescueV2 : ScopedTestFeatures;
         if (cfg.AtomicNativeWater) features |= HelloExtClientFeatures.AtomicNativeWaterV1;
         if (cfg.AtomicNativeShipyard) features |= HelloExtClientFeatures.AtomicNativeShipyardV1;
-        ScopedHello(host, cfg, wire, sid, id, features, requiresScope: true,
+        ScopedHello(host, cfg, wire, sid, id, features | extraFeatures, requiresScope: true,
             gameVersion: cfg.AtomicNativeWater || cfg.AtomicNativeShipyard ? "1.0.4" : null);
         ScopedSend(host, sid, new TemplateRequestMsg
         {

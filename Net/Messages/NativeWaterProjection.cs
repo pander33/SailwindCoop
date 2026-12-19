@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace SailwindCoop.Net
 {
@@ -55,6 +56,73 @@ namespace SailwindCoop.Net
             internal readonly float? Heat;
             internal Commit(Proposal intent, Endpoint source, Endpoint target, float? heat)
             { Intent = intent; Source = source; Target = target; Heat = heat; }
+        }
+
+        // Non-simulators have no paired ACK obligation and may never materialize
+        // both ends. Retain at most the newest pending after-image per identity
+        // and scope; an absent old bottle must not block a visible kettle.
+        internal sealed class ObserverInbox
+        {
+            private const int MaxEndpoints = 256;
+            private readonly List<NativeWaterCommitWire.Detached> _endpoints = new List<NativeWaterCommitWire.Detached>();
+
+            internal void Enqueue(Commit commit)
+            {
+                var origin = commit.Intent;
+                Enqueue(new NativeWaterCommitWire.Detached(origin.Authority, origin.Actor, origin.Operation,
+                    commit.Source, target: false, heat: null));
+                Enqueue(new NativeWaterCommitWire.Detached(origin.Authority, origin.Actor, origin.Operation,
+                    commit.Target, target: true, heat: commit.Heat));
+            }
+
+            internal void Enqueue(NativeWaterCommitWire.Detached after)
+            {
+                for (int i = 0; i < _endpoints.Count; i++)
+                {
+                    var earlier = _endpoints[i];
+                    if (earlier.After.Instance != after.After.Instance || earlier.After.Prefab != after.After.Prefab ||
+                        !earlier.Authority.Matches(after.Authority)) continue;
+                    if (earlier.After.Revision >= after.After.Revision) return;
+                    _endpoints.RemoveAt(i);
+                    break;
+                }
+                if (_endpoints.Count >= MaxEndpoints) _endpoints.RemoveAt(0);
+                _endpoints.Add(after);
+            }
+
+            internal void Drain(Scope current, Func<NativeWaterCommitWire.Detached, bool> apply)
+            {
+                for (int i = 0; i < _endpoints.Count;)
+                {
+                    var after = _endpoints[i];
+                    if (!after.Authority.Matches(current) || apply(after)) _endpoints.RemoveAt(i);
+                    else i++;
+                }
+            }
+
+            internal void Clear() => _endpoints.Clear();
+        }
+
+        // A simulator awaiting the full pair still owns the immediate
+        // presentation of an item in its own hand or belt. Local catch-up
+        // never reports the missing pair as observed.
+        internal static bool ProjectForSimulator(Commit commit, Func<Commit, bool> applyPair, Action<Commit> catchUpOwn)
+        {
+            if (applyPair(commit)) return true;
+            catchUpOwn(commit);
+            return false;
+        }
+
+        internal static void ProjectOwnEndpoints<T>(Commit commit, T context, Func<T, Endpoint, bool> heldOrBelted,
+            Action<T, NativeWaterCommitWire.Detached> apply)
+        {
+            var p = commit.Intent;
+            if (heldOrBelted(context, commit.Source))
+                apply(context, new NativeWaterCommitWire.Detached(p.Authority, p.Actor, p.Operation,
+                    commit.Source, target: false, heat: null));
+            if (heldOrBelted(context, commit.Target))
+                apply(context, new NativeWaterCommitWire.Detached(p.Authority, p.Actor, p.Operation,
+                    commit.Target, target: true, heat: commit.Heat));
         }
 
         internal enum ReceiptProjection : byte { Wait, Preserve, Apply }

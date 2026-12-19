@@ -175,7 +175,11 @@ namespace SailwindCoop.WorldServer
                 if (message.SubType == DeckChartWire.Subtype) { if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel) _host.HandleDeckChart(ctx.Session, message); return; }
                 if (message.SubType >= NativeWaterCommitWire.IntentSubtype && message.SubType <= NativeWaterCommitWire.DetachedSubtype)
                 {
-                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel)
+                    // Client echoes of independent public endpoints close the
+                    // same reliable order as previously queued item snapshots.
+                    byte lane = message.SubType == NativeWaterCommitWire.DetachedSubtype
+                        ? PeerExt.InteractiveChannel : PeerExt.MarketChannel;
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == lane)
                         _host.HandleNativeWater(ctx.Session, message);
                     return;
                 }

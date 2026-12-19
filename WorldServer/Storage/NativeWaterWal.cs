@@ -20,7 +20,7 @@ namespace SailwindCoop.WorldServer
         internal static float Capacity(int prefab) =>
             prefab == 156 ? 10f : prefab == 157 ? 20f : prefab >= 382 && prefab <= 384 ? 5f : 0f;
 
-        private static bool Bottle(int prefab) => prefab >= 10 && prefab <= 13 || prefab == 40 ||
+        internal static bool Bottle(int prefab) => prefab >= 10 && prefab <= 13 || prefab == 40 ||
             prefab >= 55 && prefab <= 58 || prefab == 70 || prefab >= 100 && prefab <= 103 || prefab == 206 || prefab == 228;
 
         private static bool Public(ItemRecord item) => item.Placement == ItemPlacementKind.WorldShore ||

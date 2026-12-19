@@ -20,8 +20,24 @@ namespace SailwindCoop.WorldServer
             internal Endpoint Endpoint;
             internal bool Target;
             internal uint Producer, Actor, Operation;
-            internal bool AwaitingRoute;
+            internal bool AwaitingRoute, OrderedBeltCut;
             internal float? Heat;
+            internal uint PrivateBeltRevision;
+
+        }
+
+        internal struct WaterBeltIntent
+        {
+            internal uint ActorSession, LeaderSession, Bubble, Epoch, Request, Item;
+            internal int Slot, Prefab;
+            internal long Until;
+
+            internal bool Matches(WorldClientSession holder, WorldClientSession leader, ActiveBubble bubble,
+                ItemStateMsg state, long now) => Request != 0 && Until > now &&
+                ActorSession == holder.SessionId && LeaderSession == leader.SessionId &&
+                Bubble == bubble.BubbleId && Epoch == bubble.BubbleEpoch && holder.Routing.BubbleEpoch == Epoch &&
+                state.Requester == holder.NetId && state.RequestId == Request && state.InventorySlot == Slot &&
+                unchecked((uint)state.InstanceId) == Item && state.PrefabIndex == Prefab;
         }
 
         private sealed class NativeWaterEcho
@@ -81,16 +97,15 @@ namespace SailwindCoop.WorldServer
                 ulong key = NativeWaterKey(detached.Actor, detached.Operation);
                 if (!TryGetNativeWaterMembers(session, detached.Authority, out var ackBubble, allowDrain: true) ||
                     ackBubble.LeaderNetId != session.NetId) return;
-                if (!_pendingNativeWaterEchoes.TryGetValue(key, out var echo))
-                {
-                    if (_parkedNativeWater.Contains(detached.After.Instance) &&
-                        _nativeWaterFences.TryGetValue(detached.After.Instance, out var parked) &&
-                        parked.Target == detached.Target && parked.Heat == detached.Heat &&
-                        Database.Items.TryGetValue(detached.After.Instance, out var currentItem) &&
-                        IsPublicNativeWaterPlacement(currentItem) && IsItemInBubbleScope(currentItem, ackBubble))
-                        ReleaseNativeWaterFence(detached.After, session.SessionId, detached.Actor, detached.Operation);
+                if (_parkedNativeWater.Contains(detached.After.Instance) &&
+                    _nativeWaterFences.TryGetValue(detached.After.Instance, out var parked) && parked.AwaitingRoute &&
+                    parked.Target == detached.Target && parked.Heat == detached.Heat &&
+                    Database.Items.TryGetValue(detached.After.Instance, out var currentItem) &&
+                    currentItem.PrefabIndex == detached.After.Prefab && currentItem.Health == detached.After.Water &&
+                    IsPublicNativeWaterPlacement(currentItem) && IsItemInBubbleScope(currentItem, ackBubble) &&
+                    ReleaseNativeWaterFence(detached.After, session.SessionId, detached.Actor, detached.Operation))
                     return;
-                }
+                if (!_pendingNativeWaterEchoes.TryGetValue(key, out var echo)) return;
                 var after = detached.Target ? echo.Accepted.Target : echo.Accepted.Source;
                 if (!after.Matches(detached.After) ||
                     (detached.Target ? echo.Accepted.Heat : null) != detached.Heat ||
@@ -377,7 +392,8 @@ namespace SailwindCoop.WorldServer
             {
                 if (!_nativeWaterFences.TryGetValue(id, out var fence) || !fence.AwaitingRoute)
                 { _parkedNativeWater.Remove(id); continue; }
-                if (!Database.Items.TryGetValue(id, out var item) || item.Placement == ItemPlacementKind.Tombstone)
+                if (!Database.Items.TryGetValue(id, out var item) || item.Placement == ItemPlacementKind.Tombstone ||
+                    item.PrefabIndex != fence.Endpoint.Prefab || item.Health != fence.Endpoint.Water)
                 { _parkedNativeWater.Remove(id); _nativeWaterFences.Remove(id); continue; }
                 if (!IsPublicNativeWaterPlacement(item))
                 {
@@ -442,7 +458,132 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private bool ConflictsNativeWaterFence(uint id, uint revision, float health, ItemDetails details, uint producer)
+        // Retain a guest's ordinary Inventory request only after the router
+        // forwarded it. An echoed requester field alone is not that witness.
+        private void ObserveNativeWaterBeltIntent(WorldClientSession actor, ActiveBubble bubble, ItemRequestMsg request,
+            byte channel, DeliveryMethod delivery)
+        {
+            if (!_requireAtomicNativeWater || request?.Action != ItemAction.Inventory || request.RequestId == 0 ||
+                request.InventorySlot < -1 || request.InventorySlot >= 5 ||
+                channel != PeerExt.ChannelFor(request.Type) || delivery != DeliveryMethod.ReliableOrdered ||
+                actor.Routing.BubbleEpoch != bubble.BubbleEpoch || !bubble.MemberNetIds.Contains(actor.NetId) ||
+                !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
+                leader.Routing.BubbleEpoch != bubble.BubbleEpoch ||
+                !Database.Items.TryGetValue(unchecked((uint)request.InstanceId), out var item) ||
+                item.PrefabIndex != request.PrefabIndex || item.HolderPlayerId != actor.PlayerId ||
+                !NativeWaterWal.Bottle(item.PrefabIndex) && NativeWaterWal.Capacity(item.PrefabIndex) == 0f ||
+                item.Placement != ItemPlacementKind.PlayerHand &&
+                    (request.InventorySlot >= 0 || item.Placement != ItemPlacementKind.PlayerBelt))
+                return;
+            long now = CurrentLogicMs();
+            var intents = actor.WaterBeltIntents ?? (actor.WaterBeltIntents = new List<WaterBeltIntent>(8));
+            // Request and commit use different lanes: the placement request can
+            // already be forwarded before its matching water fence is created.
+            intents.RemoveAll(intent => intent.Until <= now || intent.Bubble != bubble.BubbleId ||
+                intent.Epoch != bubble.BubbleEpoch || intent.LeaderSession != leader.SessionId ||
+                intent.Item == item.ItemId && intent.Slot == request.InventorySlot && intent.Request == request.RequestId);
+            if (intents.Count >= 8) intents.RemoveAt(0);
+            intents.Add(new WaterBeltIntent { ActorSession = actor.SessionId, LeaderSession = leader.SessionId,
+                Bubble = bubble.BubbleId, Epoch = bubble.BubbleEpoch, Request = request.RequestId,
+                Item = item.ItemId, Prefab = item.PrefabIndex, Slot = request.InventorySlot, Until = now + 5000 });
+        }
+
+        // A reliable, otherwise legal belt transition may precede the
+        // independently ordered water receipt. Placement can advance without
+        // accepting its older liquid. Normal socket/scope/slot gates still run.
+        private bool IsNativeWaterBeltAfterImage(ItemRecord item, WorldClientSession leader, WorldClientSession holder,
+            ActiveBubble bubble, ItemStateMsg state, bool orderedItemState, out NativeWaterFence fence)
+        {
+            fence = default;
+            if (!orderedItemState || holder == null || !_requireAtomicNativeWater ||
+                !state.Sold || state.CrateId != 0 || state.CargoPort >= 0 || item == null ||
+                item.HolderPlayerId != holder.PlayerId || item.PrefabIndex != state.PrefabIndex ||
+                item.NativeSocket != NativeSocketKind.None || item.ParentItemId != 0 ||
+                !_nativeWaterFences.TryGetValue(item.ItemId, out fence) || fence.Endpoint.Prefab != item.PrefabIndex ||
+                item.Health != fence.Endpoint.Water || (fence.Producer != 0 && fence.Producer != leader.SessionId))
+                return false;
+            bool stow = state.InventorySlot >= 0 && state.InventorySlot < 5 && item.Placement == ItemPlacementKind.PlayerHand &&
+                item.ItemRevision == fence.Endpoint.Revision && state.Revision != 0 &&
+                state.Revision >= fence.Endpoint.Revision - 1;
+            bool withdraw = state.InventorySlot == -1 && item.Placement == ItemPlacementKind.PlayerBelt &&
+                fence.PrivateBeltRevision == item.ItemRevision && state.Revision > item.ItemRevision;
+            if (!stow && !withdraw) return false;
+            if (holder == leader) return true;
+            if (holder.WaterBeltIntents == null) return false;
+            long now = CurrentLogicMs();
+            foreach (var intent in holder.WaterBeltIntents)
+                if (intent.Matches(holder, leader, bubble, state, now)) return true;
+            return false;
+        }
+
+        private void FinishNativeWaterBeltMove(ItemRecord item, ItemStateMsg state, WorldClientSession holder, NativeWaterFence fence)
+        {
+            holder.WaterBeltIntents?.RemoveAll(intent => intent.Item == item.ItemId &&
+                intent.Request == state.RequestId && intent.Slot == state.InventorySlot);
+            if (item.Placement == ItemPlacementKind.PlayerBelt)
+            {
+                // Retire only old retries to the now-private item. Do not send
+                // its canonical state or ask for an ACK on the public lane.
+                if (_pendingNativeWaterEchoes.TryGetValue(NativeWaterKey(fence.Actor, fence.Operation), out var echo))
+                {
+                    if (fence.Target) echo.TargetObserved = true; else echo.SourceObserved = true;
+                }
+                fence.PrivateBeltRevision = item.ItemRevision;
+                fence.OrderedBeltCut = false;
+                fence.AwaitingRoute = false;
+                _parkedNativeWater.Remove(item.ItemId);
+            }
+            else
+            {
+                // The bottle is public again. Reuse scoped detached replay,
+                // re-stamped at accepted withdrawal so old pair ACKs cannot
+                // discharge this new cut. Until observed, a newer numeric
+                // revision alone does not permit a stale scalar snapshot.
+                fence.Endpoint = new Endpoint(item.ItemId, item.PrefabIndex, item.ItemRevision, item.Health);
+                fence.PrivateBeltRevision = 0;
+                fence.AwaitingRoute = true;
+                fence.OrderedBeltCut = true;
+                _parkedNativeWater.Add(item.ItemId);
+            }
+            fence.Producer = 0;
+            _nativeWaterFences[item.ItemId] = fence;
+        }
+
+        private static void PreserveNativeWaterOnBelt(ItemStateMsg state, ItemRecord item, NativeWaterFence fence)
+        {
+            // No new semantics from this snapshot besides validated placement.
+            // Rewrite the relayed body as well so other viewers never restore
+            // the stale liquid from the accepted belt movement.
+            state.Revision = Math.Max(state.Revision, item.ItemRevision);
+            state.Amount = item.Amount;
+            state.Health = item.Health;
+            state.Nailed = item.Nailed;
+            state.Extras = (float[])item.ExtraValues.Clone();
+            var d = state.Details ?? (state.Details = new ItemDetails());
+            if (fence.Target && NativeSoupSlice.IsPot(item.PrefabIndex))
+                NativeSoupSlice.CopyRecipe(d, item.Amount, item.Health, item.ExtraValues);
+            else if (fence.Target)
+            {
+                bool observedCurrentWater = d.RecipeKind == 2 && d.Water == item.Health &&
+                    d.HasCookable && IsFinite(d.CookHeat);
+                d.RecipeKind = 2; d.Water = item.Health; d.TeaType = (int)item.Amount;
+                d.TeaAmount = item.ExtraValues[0]; d.CookedTeaAmount = item.ExtraValues[1];
+                // An in-sync kettle may already be cooling normally.
+                if (fence.Heat.HasValue && !observedCurrentWater)
+                { d.HasCookable = true; d.CookHeat = fence.Heat.Value; }
+            }
+            else d.RecipeKind = 0;
+        }
+
+        private void ObserveOrderedNativeWaterChange(ItemRecord item)
+        {
+            if (_nativeWaterFences.TryGetValue(item.ItemId, out var fence) && fence.OrderedBeltCut &&
+                item.ItemRevision > fence.Endpoint.Revision && item.Health != fence.Endpoint.Water)
+                _nativeWaterFences.Remove(item.ItemId);
+        }
+
+        private bool ConflictsNativeWaterFence(uint id, uint revision, float health, ItemDetails details, uint producer,
+            bool orderedItemState = false)
         {
             if (!_nativeWaterFences.TryGetValue(id, out var fence)) return false;
             if (revision < fence.Endpoint.Revision) return true;
@@ -457,7 +598,12 @@ namespace SailwindCoop.WorldServer
                 water = details.Water;
             }
             if (!IsFinite(water)) return true;
-            if (revision > fence.Endpoint.Revision && fence.Producer == 0 && !fence.AwaitingRoute) return false;
+            // An Unreliable pose (including a bulk-upgraded one) can overtake
+            // the Interactive ACK. Only the ordered ItemState lane may advance
+            // liquid across a withdrawal cut; its accepted higher revision
+            // then supersedes earlier poses. Same-liquid poses still flow.
+            if (revision > fence.Endpoint.Revision && fence.Producer == 0 && !fence.AwaitingRoute &&
+                (!fence.OrderedBeltCut || orderedItemState)) return false;
             return water != fence.Endpoint.Water;
         }
     }

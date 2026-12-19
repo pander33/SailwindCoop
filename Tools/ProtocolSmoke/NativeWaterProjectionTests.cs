@@ -39,6 +39,55 @@ namespace ProtocolSmoke
                 failures.Add("A genuinely projected newer native state must supersede an older receipt.");
         }
 
+        private static void CheckObserverInbox(List<string> failures)
+        {
+            var scope = new NativeWaterProjection.Scope(1, 7, 2, 4);
+            var oldSource = new NativeWaterProjection.Endpoint(11, 55, 1, 1);
+            var liveSource = new NativeWaterProjection.Endpoint(12, 55, 1, 2);
+            var pot = new NativeWaterProjection.Endpoint(20, 382, 1, 0);
+            var opening = new NativeWaterProjection.Proposal(scope, 5, 1, oldSource, pot, 5, 1f);
+            if (!NativeWaterProjection.TryCommit(opening, scope, oldSource, pot, 5, false, out var first))
+            { failures.Add("Observer test first normal pour could not be committed."); return; }
+            var later = new NativeWaterProjection.Proposal(scope, 5, 2, liveSource, first.Target, 5, first.Heat);
+            if (!NativeWaterProjection.TryCommit(later, scope, liveSource, first.Target, 5, false, out var next))
+            { failures.Add("Observer test second normal pour could not be committed."); return; }
+
+            var inbox = new NativeWaterProjection.ObserverInbox();
+            var installed = new List<NativeWaterCommitWire.Detached>();
+            bool Loadable(NativeWaterCommitWire.Detached row)
+            {
+                if (row.After.Instance == oldSource.Instance) return false;
+                installed.Add(row); return true;
+            }
+            inbox.Enqueue(first);
+            inbox.Drain(scope, Loadable);
+            if (installed.Count != 1 || !installed[0].After.Matches(first.Target))
+                failures.Add("A leader-acknowledged first pair must project its visible pot without a detached retry.");
+            inbox.Enqueue(first); // a paired retry already queued before the leader's ACK
+            inbox.Enqueue(next);
+            inbox.Enqueue(first); // a reordered older pair cannot replace the newest unprojected pot
+            inbox.Drain(scope, Loadable);
+            if (installed.Count != 3 || !installed[1].After.Matches(next.Source) ||
+                !installed[2].After.Matches(next.Target) || installed[2].Heat != next.Heat)
+                failures.Add("An absent older bottle cannot block the pot's later after-image or its heat.");
+            inbox.Drain(new NativeWaterProjection.Scope(1, 7, 3, 4), _ => throw new InvalidOperationException("old route leaked"));
+            inbox.Drain(scope, _ => throw new InvalidOperationException("retired observer row leaked on return"));
+
+            // The simulator's exact owner-local copy can update while its
+            // paired recipient remains unavailable. This is not a pair ACK.
+            installed.Clear();
+            if (NativeWaterProjection.ProjectForSimulator(first, _ => false,
+                pair => NativeWaterProjection.ProjectOwnEndpoints(pair, oldSource.Instance,
+                    static (ours, end) => ours == end.Instance && end.Prefab == 55,
+                    (_, local) => installed.Add(local))) ||
+                installed.Count != 1 || !installed[0].After.Matches(first.Source) ||
+                installed[0].Target || !installed[0].Authority.Matches(scope))
+                failures.Add("Private hand/belt catch-up must install only the exact owner-local after-image without enabling a pair ACK.");
+            if (!NativeWaterProjection.ProjectForSimulator(first, _ => true,
+                _ => throw new InvalidOperationException("complete pair already installed both endpoints")))
+                failures.Add("Complete simulator pair should still be eligible for its ordinary ACK.");
+        }
+
         internal static void Run(List<string> failures)
         {
             if (!NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: false, simulator: true, serverLive: true) ||
@@ -49,6 +98,7 @@ namespace ProtocolSmoke
                 !NativeWaterProjection.AcceptCanonicalEndpoint(peerKnown: true, simulator: false, serverLive: false))
                 failures.Add("Native water endpoint authority does not distinguish confirmed simulator-authored items from unpublished ones.");
             CheckReceiptProjection(failures);
+            CheckObserverInbox(failures);
             var soupDetails = new ItemDetails { RecipeKind = 1, Water = 4f, Energy = 6f, UncookedEnergy = 1f };
             var teaDetails = new ItemDetails { RecipeKind = 2, Water = 4f, TeaAmount = 1f };
             if (!soupDetails.HasFiniteRecipeFields() || !teaDetails.HasFiniteRecipeFields())

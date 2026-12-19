@@ -208,6 +208,7 @@ namespace SailwindCoop.WorldServer
                 if (session.Stage == PeerJoinStage.Playing &&
                     Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble dualBubble))
                 {
+                    ItemRequestMsg waterBeltRequest = null;
                     // Ownership applies to market/contract settlement below, not physical use.
                     // Keep scope and live custody checks separate from the item's economic owner.
                     if (type == MsgType.ItemRequest && (!session.Routing.IsBubbleLeader ||
@@ -244,12 +245,14 @@ namespace SailwindCoop.WorldServer
                                 RestoreBeltReplicaForWithdrawal(dualBubble, session, item);
                             if (action.Action == ItemAction.Drop && item.MissionIndex >= 0)
                                 ObserveMissionRelease(session, dualBubble, item, action);
+                            if (action.Action == ItemAction.Inventory) waterBeltRequest = action;
                         }
                     }
                     if (session.Routing.IsBubbleLeader)
                         Router.RelayBubbleBroadcast(session.Routing, dualBubble, _routingByNetId, type, payload, method);
-                    else
-                        Router.ForwardToBubbleLeader(session.Routing, dualBubble, _routingByNetId, type, payload, method);
+                    else if (Router.ForwardToBubbleLeader(session.Routing, dualBubble, _routingByNetId, type, payload, method) &&
+                        waterBeltRequest != null)
+                        ObserveNativeWaterBeltIntent(session, dualBubble, waterBeltRequest, channel, method);
                 }
                 return;
             }
@@ -718,9 +721,9 @@ namespace SailwindCoop.WorldServer
                             var isReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                             if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg)) return;
                             bool fenced = FenceCaulkStackObservation(session, isMsg);
-                            if (!HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
-                                return;
-                            if (fenced || NativeSoupSlice.IsPot(isMsg.PrefabIndex) &&
+                            if (!HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, channel, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
+                                out bool waterBeltCorrected)) return;
+                            if (fenced || waterBeltCorrected || NativeSoupSlice.IsPot(isMsg.PrefabIndex) &&
                                 Database.Items.TryGetValue((uint)isMsg.InstanceId, out var soup) &&
                                 soup.NativeConsumeRevision != 0 && isMsg.Revision <= soup.NativeConsumeRevision)
                             {

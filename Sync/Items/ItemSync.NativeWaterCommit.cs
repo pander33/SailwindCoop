@@ -98,6 +98,17 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal void ProjectOwnNativeWater(Commit commit) => ProjectOwnEndpoints(commit, this,
+            static (items, endpoint) => items.IsOwnNativeWaterEndpoint(endpoint),
+            static (items, after) => items.ApplyDetachedNativeWater(after));
+
+        private bool IsOwnNativeWaterEndpoint(Endpoint endpoint)
+        {
+            return _byInstanceId.TryGetValue(unchecked((int)endpoint.Instance), out var entry) &&
+                IsTrackedNativeWaterEndpoint(entry, endpoint.Prefab, serverVerifiedPair: true) &&
+                (LocalHand(entry.Item) || PersonalInventorySlotOf(entry.Item) >= 0);
+        }
+
         internal bool ApplyDetachedNativeWater(NativeWaterCommitWire.Detached receipt)
         {
             var after = receipt.After;

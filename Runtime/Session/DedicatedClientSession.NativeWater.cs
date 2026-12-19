@@ -1,3 +1,4 @@
+using System;
 using SailwindCoop.Net;
 using System.Collections.Generic;
 using SailwindCoop.Sync;
@@ -17,6 +18,8 @@ namespace SailwindCoop.Runtime
             if (++_nextNativeWaterOperation == 0) ++_nextNativeWaterOperation;
             return _nextNativeWaterOperation;
         }
+        private Func<NativeWaterCommitWire.Detached, bool> _projectObservedWater;
+        private readonly NativeWaterProjection.ObserverInbox _nativeWaterObserverInbox = new NativeWaterProjection.ObserverInbox();
         private readonly List<NativeWaterCommitWire.Detached> _pendingDetachedWater = new List<NativeWaterCommitWire.Detached>();
         private readonly List<NativeWaterProjection.Commit> _pendingNativeWaterCommits = new List<NativeWaterProjection.Commit>();
 
@@ -24,12 +27,14 @@ namespace SailwindCoop.Runtime
         {
             DeckCharts = RequiresAtomicNativeWater = false;
             _nextNativeWaterOperation = 0;
+            _nativeWaterObserverInbox.Clear();
             _pendingNativeWaterCommits.Clear();
             _pendingDetachedWater.Clear();
         }
 
         private void TickNativeWater()
         {
+            _nativeWaterObserverInbox.Drain(NativeWaterScope, _projectObservedWater ??= ProjectObservedNativeWater);
             for (int i = 0; i < _pendingDetachedWater.Count;)
             {
                 var detached = _pendingDetachedWater[i];
@@ -37,11 +42,19 @@ namespace SailwindCoop.Runtime
                 { _pendingDetachedWater.RemoveAt(i); continue; }
                 if (ItemSync.Instance?.ApplyDetachedNativeWater(detached) != true) { ++i; continue; }
                 if (AssignedNetId == detached.Authority.Leader)
-                    SendMarketEnvelope(NativeWaterCommitWire.Pack(detached));
+                    Send(NativeWaterCommitWire.Pack(detached)); // default ReliableOrdered on Interactive
                 // When the server switches this operation to independent delivery,
                 // the other endpoint may no longer be present in this scene. The
                 // old paired row must not hold subsequent work for this live end.
-                _pendingNativeWaterCommits.RemoveAll(commit => detached.Matches(commit));
+                _pendingNativeWaterCommits.RemoveAll(commit =>
+                {
+                    if (!detached.Matches(commit)) return false;
+                    // The server intentionally no longer sends the private
+                    // sibling to the bubble. This copy had already authenticated
+                    // the pair; install only a still-local hand/belt sibling.
+                    ItemSync.Instance?.ProjectOwnNativeWater(commit);
+                    return true;
+                });
                 _pendingDetachedWater.RemoveAt(i);
             }
             if (_pendingNativeWaterCommits.Count == 0) return;
@@ -51,8 +64,17 @@ namespace SailwindCoop.Runtime
                 var commit = _pendingNativeWaterCommits[i];
                 if (!commit.Intent.Authority.Matches(NativeWaterScope))
                 { _pendingNativeWaterCommits.RemoveAt(i); continue; }
-                if (blocked.Contains(commit.Source.Instance) || blocked.Contains(commit.Target.Instance) ||
-                    ItemSync.Instance?.ApplyNativeWaterCommit(commit) != true)
+                if (blocked.Contains(commit.Source.Instance) || blocked.Contains(commit.Target.Instance))
+                {
+                    ItemSync.Instance?.ProjectOwnNativeWater(commit);
+                    blocked.Add(commit.Source.Instance);
+                    blocked.Add(commit.Target.Instance);
+                    ++i;
+                    continue;
+                }
+                if (!NativeWaterProjection.ProjectForSimulator(commit,
+                        static pair => ItemSync.Instance?.ApplyNativeWaterCommit(pair) == true,
+                        static pair => ItemSync.Instance?.ProjectOwnNativeWater(pair)))
                 {
                     blocked.Add(commit.Source.Instance);
                     blocked.Add(commit.Target.Instance);
@@ -64,6 +86,9 @@ namespace SailwindCoop.Runtime
                 _pendingNativeWaterCommits.RemoveAt(i);
             }
         }
+
+        private bool ProjectObservedNativeWater(NativeWaterCommitWire.Detached endpoint) =>
+            ItemLedger.IsTombstoned(endpoint.After.Instance) || ItemSync.Instance?.ApplyDetachedNativeWater(endpoint) == true;
 
         internal NativeWaterProjection.Scope NativeWaterScope =>
             new NativeWaterProjection.Scope(WorldEpoch, _authority.ActiveBubbleId, _authority.ActiveBubbleEpoch, _authority.LeaderNetId);
@@ -79,7 +104,9 @@ namespace SailwindCoop.Runtime
             else if (NativeWaterCommitWire.TryDetached(message, out var detached) &&
                 detached.Authority.Matches(NativeWaterScope))
             {
-                if (_pendingDetachedWater.Count < 256 && !_pendingDetachedWater.Exists(x =>
+                if (AssignedNetId != detached.Authority.Leader)
+                    _nativeWaterObserverInbox.Enqueue(detached);
+                else if (_pendingDetachedWater.Count < 256 && !_pendingDetachedWater.Exists(x =>
                     x.Actor == detached.Actor && x.Operation == detached.Operation && x.Target == detached.Target &&
                     x.Authority.Matches(detached.Authority)))
                     _pendingDetachedWater.Add(detached);
@@ -88,7 +115,9 @@ namespace SailwindCoop.Runtime
             else if (NativeWaterCommitWire.TryCommit(message, out var commit) &&
                 commit.Intent.Authority.Matches(NativeWaterScope))
             {
-                if (_pendingNativeWaterCommits.Count < 128 && !_pendingNativeWaterCommits.Exists(x =>
+                if (AssignedNetId != commit.Intent.Authority.Leader)
+                    _nativeWaterObserverInbox.Enqueue(commit);
+                else if (_pendingNativeWaterCommits.Count < 128 && !_pendingNativeWaterCommits.Exists(x =>
                     x.Intent.Actor == commit.Intent.Actor && x.Intent.Operation == commit.Intent.Operation &&
                     x.Intent.Authority.Matches(commit.Intent.Authority)))
                     _pendingNativeWaterCommits.Add(commit);

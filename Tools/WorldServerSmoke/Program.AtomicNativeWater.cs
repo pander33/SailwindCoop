@@ -1,4 +1,6 @@
 using System.IO;
+using LiteNetLib;
+using System;
 using System.Linq;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
@@ -15,11 +17,23 @@ internal static partial class Program
         Test("Native water receipt cannot disclose an endpoint moved to a private belt", () => TestAtomicNativeWater(root, privateBelt: true));
         Test("Native water parks long-unrouted endpoints and reprojects on return", () => TestAtomicNativeWater(root, noRoute: true));
         Test("Native water retires unacknowledged paired slot with a live route", () => TestAtomicNativeWater(root, nominalNoAck: true));
+        Test("Leader and guest belt moves preserve canonical water across both ordered lanes", () =>
+        {
+            TestAtomicNativeWater(root, fastStow: true);
+            TestAtomicNativeWater(root, fastStow: true, acknowledgeFirst: true);
+            TestAtomicNativeWater(root, fastStow: true, guestBelt: true);
+            TestAtomicNativeWater(root, fastStow: true, acknowledgeFirst: true, guestBelt: true);
+        });
     }
 
-    private static void TestAtomicNativeWater(string root, bool split = false, bool privateBelt = false, bool noRoute = false, bool nominalNoAck = false)
+    private static void TestAtomicNativeWater(string root, bool split = false, bool privateBelt = false,
+        bool noRoute = false, bool nominalNoAck = false, bool fastStow = false, bool acknowledgeFirst = false,
+        bool guestBelt = false)
     {
-        var cfg = new ServerConfig { WorldId = split ? "atomic-native-water-split" : privateBelt ? "atomic-native-water-private" : noRoute ? "atomic-native-water-no-route" : nominalNoAck ? "atomic-native-water-unacked" : "atomic-native-water", Port = 0, RequireScopedAuthorityV1 = true, AtomicNativeWater = true };
+        var cfg = new ServerConfig { WorldId = fastStow ? "atomic-native-water-stow-" + acknowledgeFirst + "-" + guestBelt :
+            split ? "atomic-native-water-split" : privateBelt ? "atomic-native-water-private" :
+            noRoute ? "atomic-native-water-no-route" : nominalNoAck ? "atomic-native-water-unacked" : "atomic-native-water",
+            Port = 0, RequireScopedAuthorityV1 = true, AtomicNativeWater = true };
         var wire = new CapturingTransport();
         uint fromId, intoId;
         string world = Path.Combine(root, cfg.WorldId);
@@ -28,11 +42,14 @@ internal static partial class Program
             Vector3 spot = host.Database.DefaultSpawnPos;
             WorldClientSession Join(uint sid)
             {
-                var key = ScopedBegin(host, cfg, wire, sid, spot);
+                var key = ScopedBegin(host, cfg, wire, sid, spot, extraFeatures: fastStow
+                    ? HelloExtClientFeatures.ScopedItemStreamsV1 : HelloExtClientFeatures.None);
                 ScopedSceneReady(host, key);
                 ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));
                 var session = host.Sessions.ById[sid];
-                Assert(session.Stage == PeerJoinStage.Playing, "fully admitted water participant");
+                Assert(session.Stage == PeerJoinStage.Playing &&
+                    session.Routing.SupportsScopedItemStreams == fastStow,
+                    "fully admitted water participant negotiated the expected item lane");
                 return session;
             }
 
@@ -41,7 +58,8 @@ internal static partial class Program
             host.Tick(host.ClockMs + 500);
             var active = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(a.NetId) && x.MemberNetIds.Contains(b.NetId));
             var leader = a.NetId == active.LeaderNetId ? a : b;
-            var actor = leader == a ? b : a;
+            var observer = leader == a ? b : a;
+            var actor = fastStow && !guestBelt ? leader : observer;
             var scope = new Scope(host.Database.WorldEpoch, active.BubbleId, active.BubbleEpoch, active.LeaderNetId);
             fromId = host.Database.AllocateItemId();
             intoId = host.Database.AllocateItemId();
@@ -61,20 +79,49 @@ internal static partial class Program
                         HolderNetId = actor.NetId, Frame = CoordFrame.World, Pos = spot, Rot = Quaternion.identity },
                 },
             };
+            // Ordinary ItemRequest/ItemState are not among the six optional
+            // instrument/orb/chart streams. Client sends the body directly;
+            // the server stamps the guest request when routing to the leader.
+            void ItemStream(WorldClientSession sender, INetMessage item, byte lane = PeerExt.InteractiveChannel) =>
+                ScopedSend(host, sender.SessionId, item, lane);
+
+            void Inventory(uint sequence, int slot)
+            {
+                if (!guestBelt) return;
+                int n = wire.Sent.Count;
+                ItemStream(actor, new ItemRequestMsg
+                {
+                    Action = ItemAction.Inventory, InstanceId = (int)fromId, PrefabIndex = from.PrefabIndex,
+                    InventorySlot = slot, RequestId = sequence, KnownRevision = from.ItemRevision, Sold = true,
+                    Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = spot, Rot = Quaternion.identity,
+                });
+                Assert(wire.Sent.Skip(n).Any(x => x.SessionId == leader.SessionId &&
+                    x.Channel == PeerExt.InteractiveChannel && x.Method == DeliveryMethod.ReliableOrdered &&
+                    x.Msg is RelayStampedEnvelopeMsg relay && relay.BubbleId == active.BubbleId &&
+                    relay.BubbleEpoch == active.BubbleEpoch && relay.InnerMsgType == MsgType.ItemRequest &&
+                    relay.TrueSenderNetId == actor.NetId),
+                    "ordinary guest inventory request actually forwarded to current simulator");
+            }
+
             const uint operation = 18;
             var intent = new NativeWaterCommitWire.Intent(scope, actor.NetId, operation, fromId, from.PrefabIndex, intoId, into.PrefabIndex);
             var proposal = new Proposal(scope, actor.NetId, operation,
                 new Endpoint(fromId, from.PrefabIndex, from.ItemRevision, from.Health),
                 new Endpoint(intoId, into.PrefabIndex, into.ItemRevision, into.Health), 5f, .8f);
             var proposed = NativeWaterCommitWire.Pack(proposal);
-            void Send(WorldClientSession s, WorldAdminEnvelopeMsg msg) => ScopedSend(host, s.SessionId, msg, PeerExt.MarketChannel);
+            void Send(WorldClientSession s, WorldAdminEnvelopeMsg msg) => ScopedSend(host, s.SessionId, msg,
+                msg.SubType == NativeWaterCommitWire.DetachedSubtype ? PeerExt.InteractiveChannel : PeerExt.MarketChannel);
             Send(actor, NativeWaterCommitWire.Pack(intent));
             Assert(wire.Sent.Any(x => x.SessionId == leader.SessionId && x.Msg is WorldAdminEnvelopeMsg env &&
                 NativeWaterCommitWire.TryIntent(env, out var got) && got.Matches(proposal) &&
                 x.Channel == PeerExt.MarketChannel), "authenticated intent reaches the exact leader");
             Assert(from.Health == 4f && into.Health == 4f, "forwarding cannot alter either endpoint");
-            Send(actor, proposed);
-            Assert(from.Health == 4f && into.Health == 4f, "non-leader proposal refused");
+            if (!fastStow)
+            {
+                Send(actor, proposed);
+                Assert(from.Health == 4f && into.Health == 4f, "non-leader proposal refused");
+            }
+            if (guestBelt && !acknowledgeFirst) Inventory(21, 0); // item request can reach the server before water proposal
             wire.Sent.Clear();
             Send(leader, proposed);
             Assert(from.Health == 3f && into.Health == 5f && from.ItemRevision == 2 && into.ItemRevision == 2,
@@ -86,8 +133,98 @@ internal static partial class Program
                 NativeWaterCommitWire.TryCommit(env, out var receipt) && receipt.Source.Water == 3f && receipt.Target.Water == 5f &&
                 receipt.Heat.GetValueOrDefault() < .8f).ToArray();
             Assert(receipts.Length == 2 && receipts.Any(x => x.SessionId == leader.SessionId) &&
-                receipts.Any(x => x.SessionId == actor.SessionId) && receipts.All(x => x.Channel == PeerExt.MarketChannel),
-                "same accepted pair reaches proposer and other playing member on one ordered lane");
+                receipts.Any(x => x.SessionId == observer.SessionId) && receipts.All(x => x.Channel == PeerExt.MarketChannel),
+                "same accepted pair reaches simulator and other playing member on one ordered lane");
+            if (fastStow)
+            {
+                var ack = (WorldAdminEnvelopeMsg)receipts.Single(x => x.SessionId == leader.SessionId).Msg;
+                if (acknowledgeFirst) Send(leader, ack); // market lane can overtake clothing/placement lane
+                wire.Sent.Clear();
+                if (acknowledgeFirst) Inventory(21, 0);
+                ItemStateMsg BeltSnapshot(uint revision, int slot, uint sequence, float water) => new ItemStateMsg
+                {
+                    InstanceId = (int)fromId, PrefabIndex = from.PrefabIndex, Revision = revision,
+                    HolderNetId = actor.NetId, InventorySlot = slot, Sold = true, Amount = 1f, Health = water,
+                    Requester = guestBelt ? actor.NetId : 0u, RequestId = guestBelt ? sequence : 0u,
+                    Frame = CoordFrame.World, BoatIndex = ushort.MaxValue, Pos = spot, Rot = Quaternion.identity,
+                };
+                ItemStream(leader, BeltSnapshot(1, 0, 21, 4f));
+                var relayed = wire.Sent.Where(x => x.Msg is ItemStateMsg row && row.InstanceId == (int)fromId).ToArray();
+                Assert(relayed.Length == 1 && relayed[0].SessionId == observer.SessionId &&
+                    relayed[0].Channel == PeerExt.InteractiveChannel && relayed[0].Method == DeliveryMethod.ReliableOrdered &&
+                    relayed[0].Msg is ItemStateMsg corrected && corrected.Health == 3f && corrected.Revision == 2 &&
+                    corrected.InventorySlot == 0 && corrected.HolderNetId == actor.NetId,
+                    "ordinary corrected placement relays canonical water to the other peer, never as an owner-only private echo");
+                Assert(from.Placement == ItemPlacementKind.PlayerBelt &&
+                    host.Database.Players[actor.PlayerId].BeltItemIds[0] == fromId &&
+                    from.ItemRevision == 2 && from.Health == 3f && into.Health == 5f,
+                    "local or correlated guest stow updates the exact owner's belt without restoring pre-pour water");
+                var saved = host.Checkpoints.WriteCheckpoint(host.Database.CloneSnapshot(), host.Receipts.Snapshot());
+                Assert(saved != null && CheckpointWriter.TryLoadLatestValidReadOnly(world, out var reopened, out _, out _) &&
+                    reopened.Players[actor.PlayerId].BeltItemIds[0] == fromId &&
+                    reopened.Items[fromId].Placement == ItemPlacementKind.PlayerBelt &&
+                    reopened.Items[fromId].HolderPlayerId == actor.PlayerId && reopened.Items[fromId].Health == 3f,
+                    "verified checkpoint retains the stowed bottle and the committed quantity for rejoin");
+
+                host.Tick(host.ClockMs + 1600);
+                Assert(!wire.Sent.Any(x => x.Msg is WorldAdminEnvelopeMsg env &&
+                    NativeWaterCommitWire.TryDetached(env, out var part) && part.After.Instance == fromId),
+                    "no private belt scalar is broadcast while its owner has it stowed");
+                Inventory(22, -1);
+                ItemStream(leader, BeltSnapshot(3, -1, 22, 4f));
+                Assert(from.Placement == ItemPlacementKind.PlayerHand && from.HolderPlayerId == actor.PlayerId &&
+                    host.Database.Players[actor.PlayerId].BeltItemIds[0] == 0 &&
+                    from.ItemRevision == 3 && from.Health == 3f,
+                    "same-session withdrawal keeps both legal new custody and the committed scalar");
+
+                if (!acknowledgeFirst) Send(leader, ack);
+                ItemStream(leader, BeltSnapshot(4, -1, 22, 4f));
+                Assert(from.ItemRevision == 3 && from.Health == 3f,
+                    "unfinished public withdrawal replay cannot be unfenced by the old pair ACK or a larger revision");
+                CapturingTransport.CapturedPacket MarketCutAfterTick()
+                {
+                    wire.Sent.Clear();
+                    // ClockMs is wall elapsed time; previous fixture Tick calls
+                    // already advanced the host's monotonic logical offset.
+                    host.Tick(host.CurrentLogicMsExternal() + 1600);
+                    var live = host.Clusterer.CurrentBubbles[actor.Routing.BubbleId];
+                    var current = new Scope(host.Database.WorldEpoch, live.BubbleId, live.BubbleEpoch, live.LeaderNetId);
+                    var cut = wire.Sent.Single(x => x.SessionId == leader.SessionId && x.Msg is WorldAdminEnvelopeMsg env &&
+                        NativeWaterCommitWire.TryDetached(env, out var part) && part.After.Instance == fromId &&
+                        part.After.Revision == 3 && part.After.Water == 3f);
+                    NativeWaterCommitWire.TryDetached((WorldAdminEnvelopeMsg)cut.Msg, out var exact);
+                    Assert(cut.Channel == PeerExt.MarketChannel && cut.Method == DeliveryMethod.ReliableOrdered,
+                        $"withdrawal cut uses ordered market lane (got channel={cut.Channel}, method={cut.Method})");
+                    Assert(exact.Actor == actor.NetId && exact.Operation == operation && exact.After.Prefab == from.PrefabIndex,
+                        $"withdrawal cut binds exact actor, operation and prefab (got {exact.Actor}/{exact.Operation}/{exact.After.Prefab}, expected {actor.NetId}/{operation}/{from.PrefabIndex})");
+                    Assert(exact.Authority.Matches(current), $"withdrawal cut scope current (got {exact.Authority.Bubble}:{exact.Authority.Epoch}/{exact.Authority.Leader}, expected {current.Bubble}:{current.Epoch}/{current.Leader})");
+                    Assert(from.Placement == ItemPlacementKind.PlayerHand && from.VesselId == Guid.Empty &&
+                        from.HolderPlayerId == actor.PlayerId && from.Health == 3f,
+                        "the exact public shore-held owner and committed volume survive replay routing");
+                    return cut;
+                }
+
+                var firstCut = MarketCutAfterTick();
+                var cut = MarketCutAfterTick(); // simulate still waiting for the first observation
+                Assert(((WorldAdminEnvelopeMsg)firstCut.Msg).Payload.SequenceEqual(((WorldAdminEnvelopeMsg)cut.Msg).Payload),
+                    "unobserved public shore-held withdrawal retries the exact same scoped after-image");
+                ScopedSend(host, leader.SessionId, cut.Msg, PeerExt.MarketChannel);
+                ItemStream(leader, BeltSnapshot(4, -1, 22, 4f));
+                Assert(from.ItemRevision == 3 && from.Health == 3f,
+                    "an ACK on the independently ordered market lane cannot release a custody cut");
+                Send(leader, (WorldAdminEnvelopeMsg)cut.Msg);
+
+                ItemStream(leader, BeltSnapshot(3, -1, 22, 4f));
+                Assert(from.ItemRevision == 3 && from.Health == 3f,
+                    "an equal-cut delayed snapshot cannot overwrite the acknowledged public quantity");
+                ItemStream(leader, BeltSnapshot(4, -1, 22, 4f), PeerExt.BulkStateChannel);
+                Assert(from.ItemRevision == 3 && from.Health == 3f,
+                    "an earlier semantic snapshot detached from Interactive ordering cannot advance the scalar after ACK");
+                ItemStream(leader, BeltSnapshot(5, -1, 22, 2f));
+                Assert(from.ItemRevision == 5 && from.Health == 2f,
+                    "an observed withdrawal does not permanently block later native water changes");
+                return;
+            }
             Send(leader, proposed);
             Assert(from.Health == 3f && into.Health == 5f && from.ItemRevision == 2 && into.ItemRevision == 2,
                 "proposal replay cannot repeat the transfer");
