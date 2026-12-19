@@ -71,6 +71,39 @@ namespace SailwindCoop.Net
         internal static bool TryProjectPair(ReceiptProjection source, ReceiptProjection target) =>
             source != ReceiptProjection.Wait && target != ReceiptProjection.Wait;
 
+        // ItemStateGate orders placement and metadata too. A holder-report echo
+        // can advance that gate without installing any authoritative liquid.
+        internal struct ReceiptWitness
+        {
+            private uint _applied, _withoutScalars, _received;
+
+            private uint AppliedAt(uint gate) =>
+                gate == _withoutScalars ? _applied : Math.Max(_applied, gate);
+
+            internal void ObserveWithoutScalars(uint previousGate, uint revision)
+            {
+                _applied = AppliedAt(previousGate);
+                _withoutScalars = revision;
+            }
+
+            internal void ObserveScalars(uint revision)
+            {
+                _applied = Math.Max(_applied, revision);
+                if (revision >= _withoutScalars) _withoutScalars = 0;
+            }
+
+            internal ReceiptProjection Select(uint gate, uint afterRevision, bool matches, bool placementPending) =>
+                _received != 0 && _received >= afterRevision
+                    ? ReceiptProjection.Preserve
+                    : ProjectEndpoint(AppliedAt(gate), afterRevision, matches, placementPending);
+
+            internal void ObserveReceipt(uint revision)
+            {
+                ObserveScalars(revision);
+                _received = Math.Max(_received, revision);
+            }
+        }
+
         // For an already validated local entry, the active simulator can
         // witness its own creation through the server-backed Dedicated ledger.
         internal static bool AcceptCanonicalEndpoint(bool peerKnown, bool simulator, bool serverLive, bool serverVerifiedPair = false) =>

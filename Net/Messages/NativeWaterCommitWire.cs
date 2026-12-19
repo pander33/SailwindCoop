@@ -87,6 +87,11 @@ namespace SailwindCoop.Net
             internal readonly float? Heat;
             internal Detached(Scope scope, uint actor, uint operation, Endpoint after, bool target, float? heat)
             { Authority = scope; Actor = actor; Operation = operation; After = after; Target = target; Heat = heat; }
+
+            internal bool Matches(Commit commit) => Authority.Matches(commit.Intent.Authority) &&
+                Actor == commit.Intent.Actor && Operation == commit.Intent.Operation &&
+                After.Matches(Target ? commit.Target : commit.Source) &&
+                Heat == (Target ? commit.Heat : null);
         }
 
         internal static WorldAdminEnvelopeMsg Pack(Detached d)

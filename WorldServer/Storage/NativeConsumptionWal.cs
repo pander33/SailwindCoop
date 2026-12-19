@@ -93,7 +93,9 @@ namespace SailwindCoop.WorldServer
                     writer.Write(green); writer.Write(black); writer.Write(sleep);
                     facts = stream.ToArray();
                 }
-                var committed = _tx.CommitAndReceiptLocked(OpKind, actor, Guid.NewGuid(), utcMs, facts, Array.Empty<byte>(),
+                // This is a private server fact, not a client request. Its
+                // watermark advances normally but it has no idempotency receipt.
+                var committed = _tx.CommitAndReceiptLocked(OpKind, actor, Guid.Empty, utcMs, facts, Array.Empty<byte>(),
                     _ => ApplyProgress(db, player, next, green, black, sleep));
                 progressOperation = committed.OperationId;
                 return true;
@@ -117,6 +119,11 @@ namespace SailwindCoop.WorldServer
             player.TobaccoGreen = green; player.TobaccoBlack = black; player.Sleep = sleep;
         }
 
+        internal static bool IsInternalProgressRecord(WalRecord record) =>
+            record.OpKind == (ushort)WalOpKind.NativeConsumptionV1 &&
+            record.Facts?.Length == 1 + sizeof(ulong) + 4 * sizeof(float) &&
+            (record.Facts[0] == 5 || record.Facts[0] == 7) && record.Receipt?.Length == 0;
+
         public void ApplyReplay(WalRecord record)
         {
             var db = _tx.Database;
@@ -131,7 +138,7 @@ namespace SailwindCoop.WorldServer
                 if (version == 5 || version == 7)
                 {
                     if (!db.RequiresMushroomDelivery || record.Facts.Length != 1 + sizeof(ulong) + 4 * sizeof(float) ||
-                        record.ClientRequestGuid == Guid.Empty || record.Receipt == null || record.Receipt.Length != 0)
+                        record.Receipt == null || record.Receipt.Length != 0)
                         throw Invalid();
                     ulong operation = read.ReadUInt64();
                     float remaining = read.ReadSingle(), greenProgress = read.ReadSingle(), blackProgress = read.ReadSingle(), sleep = read.ReadSingle();
@@ -206,6 +213,14 @@ namespace SailwindCoop.WorldServer
 
         private static void Apply(WorldDatabase db, PlayerRecord player, ItemRecord item, ConsumeVitals vitals, NativeMushroomDose dose, float green, float black)
         {
+            // A withdrawal may only have existed after the last checkpoint.
+            // Applying the exact confirmed hand/tombstone cannot leave the old
+            // private slot referring to that item (including a previous holder).
+            if (db.Items.TryGetValue(item.ItemId, out var older) &&
+                older.Placement == ItemPlacementKind.PlayerBelt && older.HolderPlayerId != player.PlayerId &&
+                db.Players.TryGetValue(older.HolderPlayerId, out var previousHolder))
+                ClearBeltReference(previousHolder, item.ItemId);
+            ClearBeltReference(player, item.ItemId);
             db.Items[item.ItemId] = item;
             if (dose.IsActive)
             {
@@ -219,6 +234,13 @@ namespace SailwindCoop.WorldServer
             // These are the only fields the typed action owns.
             player.Food = vitals.Food; player.Water = vitals.Water; player.Sleep = vitals.Sleep;
             player.Protein = vitals.Protein; player.Vitamins = vitals.Vitamins; player.Alcohol = vitals.Alcohol;
+        }
+
+        private static void ClearBeltReference(PlayerRecord player, uint itemId)
+        {
+            if (player.BeltItemIds == null) return;
+            for (int i = 0; i < player.BeltItemIds.Length; ++i)
+                if (player.BeltItemIds[i] == itemId) player.BeltItemIds[i] = 0;
         }
 
         internal static NativeConsumptionWire.ItemProjection Project(ulong epoch, ulong operation, ItemRecord item) =>

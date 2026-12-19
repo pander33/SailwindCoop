@@ -407,8 +407,8 @@ namespace SailwindCoop.Runtime
 
         public void PollAndTick(float dt)
         {
-            PollNativeConsumption();
             if (_disposed) return;
+            PollNativeConsumption();
 
             _linkProbes.BeginPoll(_clock?.LocalTick ?? 0L, JoinTicket, SessionId,
                 _clock != null && _joinCommitted && State == DedicatedClientState.Playing && IsConnected &&
@@ -507,7 +507,7 @@ namespace SailwindCoop.Runtime
                     if (SupportsNativeConsumption)
                     {
                         if (SendNativeConsumptionEnvelope(NativeConsumptionWire.EncodeSample(msg)))
-                            _mushroomCadence.Sent(msg.MushroomOperation, msg.MushroomRemaining, Time.realtimeSinceStartup);
+                            ObserveMushroomSampleSent(msg);
                     }
                     else Send(msg, DeliveryMethod.ReliableOrdered);
                 }
@@ -550,7 +550,7 @@ namespace SailwindCoop.Runtime
         private PlayerCharacterStateMsg CaptureCharacterState(bool force)
         {
             if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing ||
-                GameState.currentlyLoading || _nativeRecoveryHeld)
+                GameState.currentlyLoading || _nativeRecoveryHeld || _pendingMushroomOperation != 0)
                 return null;
             if (!force && GameState.recovering)
                 return null;

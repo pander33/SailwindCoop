@@ -91,6 +91,7 @@ internal static partial class Program
 
             var progress = ConsumeSample(host.Database.WorldEpoch, 23, 0, 1);
             ulong unobservedHead = host.Database.LastOperationId;
+            int playerReceipts = host.Receipts.Count;
             Assert(!host.AcceptMushroomProgress(actor, progress, now) && !host.Database.ReadMushroomDose(actor).HasBeenObserved,
                 "a snapshot without the authenticated dose id cannot expire or acknowledge an undelivered operation");
             progress.MushroomOperation = committed + 1;
@@ -118,7 +119,8 @@ internal static partial class Program
             Assert(host.AcceptMushroomProgress(actor, decoded, now + 2000) &&
                 host.Database.LastOperationId == before + 1 &&
                 host.AcceptMushroomProgress(actor, decoded, now + 2010) &&
-                host.Database.LastOperationId == before + 1, "same progress commits a private queue+meter row only once");
+                host.Database.LastOperationId == before + 1 && host.Receipts.Count == playerReceipts,
+                "same progress commits a private queue+meter row only once without evicting gameplay receipts");
             Assert(host.Economy.TryAdvanceScopedPrivateJoinCut(Guid.NewGuid(), ref before, ref revision),
                 "accepted progress does not invalidate another actor's immutable bootstrap");
             Assert(host.Database.CloneSnapshot().ReadMushroomDose(actor).Remaining == 49,
@@ -136,6 +138,9 @@ internal static partial class Program
                 partial.MushroomDose.RecoverUntilUtcMs == now + NativeMushroomDose.RecoveryGraceMs + 6900 &&
                 partial.MushroomDose.RecoverUntilUtcMs == again.MushroomDose.RecoverUntilUtcMs,
                 "rejoins only replace the remaining queue and never renew its fixed deadline");
+            Assert(host.Receipts.Snapshot().Count(r => r.OpKind == (ushort)WalOpKind.NativeConsumptionV1) == 1 &&
+                host.Receipts.TryGet(actor, request.Id, now, out _),
+                "replaying server progress retains only the original client-facing receipt");
             Assert(host.WriteEmbeddedCheckpoint() != null &&
                 CheckpointWriter.TryLoadLatestValidReadOnly(world, out var saved, out _, out _) &&
                 saved.ReadMushroomDose(actor).Remaining == 49 && saved.Players[actor].TobaccoGreen == 23,
@@ -163,6 +168,7 @@ internal static partial class Program
             Assert(playing.CharStatesApplied == 0 && host.Database.ReadMushroomDose(actor).Remaining == 49,
                 "ordinary character traffic remains throttled");
             forged.ConsumeSequence = 2;
+            forged.Sleep = -.01f; forged.TobaccoGreen = 201.25f; forged.TobaccoBlack = float.NaN;
             host.HandlePlayerCharacterStateExternal(playing, forged, 5100L, now + 8000);
             forged.ConsumeSequence++;
             host.HandlePlayerCharacterStateExternal(playing, forged, 5101L, now + 8001);
@@ -170,6 +176,59 @@ internal static partial class Program
                 !host.Database.ReadMushroomDose(actor).IsActive &&
                 !JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(actor, 103)).MushroomDose.IsActive,
                 "only a matching final zero can bypass a bunched ordinary sample, and only once");
+            var owner = host.Database.Players[actor];
+            Assert(owner.Sleep == 0f && owner.TobaccoGreen == 200f && owner.TobaccoBlack == 27f,
+                "matching progress journals the same clamped values as the ordinary needs path instead of dropping the whole sample");
+            ordinary.ConsumeSequence = 4;
+            ordinary.Food = 77;
+            host.HandlePlayerCharacterStateExternal(playing, ordinary, 6500L, now + 9000);
+            Assert(playing.CharStatesApplied == 2 && owner.Food == 77,
+                "after the ordered final zero ordinary needs are accepted without a completed operation stamp");
+        }
+    }
+
+    private static void TestStackedMushroomReplay(string tempRoot)
+    {
+        Guid actor = Guid.NewGuid();
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, ShareMods = false };
+        string world = Path.Combine(tempRoot, "stacked-native-mushroom");
+        WorldServerHost Open() => new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+            offlineMaintenanceMode: false, standardStandaloneWorlds: true);
+        var first = HeldConsume(12128, 48, actor, 1, 3f);
+        var second = HeldConsume(12129, 48, actor, .875f, 3f);
+        long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ulong previousOp = 0, stackedOp = 0;
+        NativeConsumptionWire.Request stackedRequest = default;
+        using (var host = Open())
+        {
+            host.Database.GetOrCreatePlayer(actor, "Mushroom", "");
+            host.Database.Items[first.ItemId] = first;
+            host.Database.Items[second.ItemId] = second;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "checkpoint predates both mushroom uses");
+            var store = new NativeConsumptionWal(host.WalTx);
+            var input = EatDrink(NativeEatDrinkKind.StrangeMushroom, host.Database.WorldEpoch, 21, 0, 1, first);
+            Assert(store.TryCommit(actor, input, first, now, out previousOp, out _, out _, out var initial) &&
+                NativeConsumptionWire.GetMushroomChange(initial) == 2, "first receipt starts the queue");
+            var progress = ConsumeSample(host.Database.WorldEpoch, 21, previousOp, 1);
+            progress.MushroomOperation = previousOp; progress.MushroomRemaining = 49;
+            progress.TobaccoGreen = 23; progress.TobaccoBlack = 27; progress.Sleep = 39;
+            Assert(host.AcceptMushroomProgress(actor, progress, now + 2000), "first dose partially applied");
+            stackedRequest = EatDrink(NativeEatDrinkKind.StrangeMushroom, host.Database.WorldEpoch, 21, previousOp, 2, second);
+            Assert(store.TryCommit(actor, stackedRequest, second, now + 2100, out stackedOp, out _, out _, out var stacked) &&
+                NativeConsumptionWire.GetMushroomChange(stacked) == 1 &&
+                host.Database.ReadMushroomDose(actor).Remaining == 83.5f,
+                "second receipt adds 34.5 to the explicitly witnessed remaining 49, not to the full 69");
+            Assert(!host.AcceptMushroomProgress(actor, progress, now + 2200), "the previous operation cannot reduce the new stacked dose");
+            host.SimulateCrashDispose();
+        }
+        using (var host = Open())
+        {
+            var dose = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(actor, 100)).MushroomDose;
+            Assert(host.ReplayedWalRecords == 3 && dose.Operation == stackedOp && dose.Remaining == 83.5f &&
+                !dose.HasBeenObserved && host.Receipts.TryGet(actor, stackedRequest.Id, now + 3000, out var saved) &&
+                NativeConsumptionWal.TryRecall(saved, stackedRequest, out var replay) &&
+                NativeConsumptionWire.GetMushroomChange(replay) == 1,
+                "v6 replay validates the prior observation and reconstructs the exact stacked dose and live receipt");
         }
     }
 
@@ -216,13 +275,14 @@ internal static partial class Program
         string world = Path.Combine(tempRoot, "special-native-" + cfg.WorldId);
         WorldServerHost Open() => new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
             offlineMaintenanceMode: false, standardStandaloneWorlds: true);
+        NativeConsumptionWire.Request input = default;
         using (var host = Open())
         {
             host.Database.GetOrCreatePlayer(actor, "Tester", "");
             host.Database.Items[random.ItemId] = random;
             Assert(host.WriteEmbeddedCheckpoint() != null, "before special consume");
             var store = new NativeConsumptionWal(host.WalTx, () => 6);
-            var input = EatDrink(NativeEatDrinkKind.Elixir, host.Database.WorldEpoch, 21, 0, 1, random);
+            input = EatDrink(NativeEatDrinkKind.Elixir, host.Database.WorldEpoch, 21, 0, 1, random);
             long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
             Assert(store.TryCommit(actor, input, random, now, out _, out _, out _, out var reply) && reply[reply.Length - 1] == 6 &&
                 host.Receipts.TryGet(actor, input.Id, now, out var cached) && NativeConsumptionWal.TryRecall(cached, input, out var recalled) &&
@@ -232,6 +292,8 @@ internal static partial class Program
         }
         using (var host = Open())
             Assert(host.ReplayedWalRecords > 0 && host.Database.Items[random.ItemId].Placement == ItemPlacementKind.Tombstone &&
-                host.Database.Players[actor].Water == 40, "WAL replay validates the selected roll without running another random draw");
+                host.Database.Players[actor].Water == 40 && host.Receipts.TryGet(actor, input.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out var cached) &&
+                NativeConsumptionWal.TryRecall(cached, input, out var recovered) && recovered[recovered.Length - 1] == 6,
+                "WAL restores the exact roll-six receipt even though several rolls have the same hydration");
     }
 }

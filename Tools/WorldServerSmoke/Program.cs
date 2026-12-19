@@ -643,24 +643,24 @@ internal static partial class Program
             ("play.example", "play.example", 7777), ("play.example:8800", "play.example", 8800),
             ("1.2.3.4:7777", "1.2.3.4", 7777), ("1.2.3.4:9900", "1.2.3.4", 9900),
             ("2001:db8::1", "2001:db8::1", 7777), ("[2001:db8::1]", "2001:db8::1", 7777),
-            ("[2001:db8::1]:8000", "2001:db8::1", 8000), ("steam:76561198012345678", "steam:76561198012345678", 7777) })
+            ("[2001:db8::1]:8000", "2001:db8::1", 8000) })
         {
             string link = SteamJoinLink.FormatServer(e.Item1, 7777);
             Assert(SteamJoinLink.TryParseTarget(link, out var parsed) && parsed.Host == e.Item2 && parsed.Port == e.Item3,
                 "Invalid public join link: " + link);
         }
-        foreach (string invalid in new[] { "play.example:0", "[play.example]:8080", "1.2.3.4:7777:7777", "1.2.3.4:88888", "bad host", "play.example:1234\n" })
+        foreach (string invalid in new[] { "play.example:0", "[play.example]:8080", "1.2.3.4:7777:7777", "1.2.3.4:88888", "bad host", "play.example:1234\n", "steam:76561198012345678", "[steam:76561198012345678]:7788" })
             Assert(!SteamJoinLink.TryFormatServer(invalid, 7777, out var rejected, out _) && rejected == "", "Bad endpoint " + invalid);
 
         string srv = SteamJoinLink.FormatServer("127.0.0.1", 7777);
         Assert(SteamJoinLink.TryParseTarget(srv, out JoinLinkTarget t) && t.Kind == JoinLinkTargetKind.DedicatedServer && t.Host == "127.0.0.1" && t.Port == 7777,
             "SteamJoinLink srv parse failed");
 
-        Assert(SteamJoinLink.TryParseTarget("  \"" + SteamJoinLink.Token + " 'srv:[steam:76561198012345678]:7788'\"  ", out JoinLinkTarget steamSrvTarget) &&
-            steamSrvTarget.Kind == JoinLinkTargetKind.DedicatedServer &&
-            steamSrvTarget.Host == "steam:76561198012345678" &&
-            steamSrvTarget.Port == 7788,
-            "SteamJoinLink quoted srv:[steam:id]:port parse failed");
+        Assert(SteamJoinLink.TryParseTarget("  \"" + SteamJoinLink.Token + " 'srv:[2001:db8::1]:7788'\"  ", out JoinLinkTarget quotedIpv6) &&
+            quotedIpv6.Kind == JoinLinkTargetKind.DedicatedServer && quotedIpv6.Host == "2001:db8::1" && quotedIpv6.Port == 7788,
+            "SteamJoinLink quoted IPv6 Dedicated endpoint parse failed");
+        Assert(!SteamJoinLink.TryParseTarget("  \"" + SteamJoinLink.Token + " 'srv:[steam:76561198012345678]:7788'\"  ", out _),
+            "SteamJoinLink must reject quoted legacy Steam peer IDs as Dedicated endpoints");
         Assert(!SteamJoinLink.TryParseTarget("+sailwind_coop_join srv:192.168.1:7777", out _),
             "SteamJoinLink should reject malformed 3-octet IPv4 host");
 

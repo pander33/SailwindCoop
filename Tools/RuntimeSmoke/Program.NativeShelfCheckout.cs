@@ -11,10 +11,18 @@ internal static partial class Program
     {
         WithRuntimeAssembly(assembly =>
         {
+            const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
+            var client = assembly.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
+            var wire = assembly.GetType("SailwindCoop.Net.NativeShelfCheckoutWire", true);
+            int attempts = (int)client.GetField("ShelfStatusAttempts", Hidden).GetRawConstantValue();
+            int period = (int)client.GetField("ShelfStatusSeconds", Hidden).GetRawConstantValue();
+            int lease = (int)wire.GetField("PreparedQuoteLeaseSeconds", Hidden).GetRawConstantValue();
+            Assert((attempts - 1) * period > lease && attempts <= 8,
+                "even an immediate reconnect status leaves a bounded read-only check after the server quote lease");
+
             var journal = assembly.GetType("SailwindCoop.Sync.NativeShelfPurchaseJournal", true);
             var pendingType = journal.GetNestedType("Pending", BindingFlags.NonPublic);
             var pendingCtor = pendingType.GetConstructors(BindingFlags.Instance | BindingFlags.NonPublic).Single();
-            const BindingFlags Hidden = BindingFlags.Static | BindingFlags.NonPublic;
             var write = journal.GetMethod("WriteNew", Hidden);
             var read = journal.GetMethod("Read", Hidden);
             var acquire = journal.GetMethod("Lock", Hidden);

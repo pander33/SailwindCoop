@@ -9,6 +9,7 @@ namespace SailwindCoop.Net
     {
         internal const uint QuoteRevision = uint.MaxValue;
         internal const uint StatusRevision = uint.MaxValue - 1;
+        internal const int PreparedQuoteLeaseSeconds = 15;
         internal const ModFeatures ConflictingMods =
             ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.SharedMarkets;
         private const uint ProjectionTag = 0x3150534eu; // NSP1

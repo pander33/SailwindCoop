@@ -38,6 +38,9 @@ internal static partial class Program
         var quote = new NativeShelfPreparedQuote(issued, Offer(100), 12, 1000);
         NativeShelfCheckoutWire.Intent Confirm(Guid id, uint scope, uint revision) =>
             new NativeShelfCheckoutWire.Intent(id, site, 7, scope, revision);
+        long deadline = 1000 + NativeShelfCheckoutWire.PreparedQuoteLeaseSeconds * 1000L;
+        Assert(quote.CanStillCommit(request, site, deadline) && !quote.CanStillCommit(request, site, deadline + 1),
+            "an exact status can remain pending at the quote deadline, but the lease is not renewable");
         Assert(quote.CanUse(Confirm(request, 4, 12), Offer(100), 15999) &&
             !quote.CanUse(Confirm(request, 4, 12), Offer(101), 15999) &&
             !quote.CanUse(Confirm(request, 4, 12), Offer(100), 15999, Guid.NewGuid()) &&

@@ -18,7 +18,10 @@ namespace SailwindCoop.Runtime
         private float _consumeTimeout;
         private bool _consumeWarned;
         private ulong _lastElixirRainbow;
-        private ulong _mushroomOperation;
+        private ulong _mushroomOperation, _pendingMushroomOperation;
+        private float _pendingMushroomAmount;
+        private bool _replaceMushroomQueue;
+        private PlayerRecord _pendingMushroomBootstrapMeters;
         private NativeMushroomSampleCadence _mushroomCadence;
 
         internal bool ConsumptionPending(ShipItem item) => HasQueuedSoup(item) ||
@@ -27,7 +30,8 @@ namespace SailwindCoop.Runtime
         internal bool TryBeginNativeConsumption(ShipItem item, NativeEatDrinkKind kind, uint id, uint revision, float[] soupFrames = null)
         {
             if (!SupportsNativeConsumption || !_joinCommitted || State != DedicatedClientState.Playing ||
-                !GameState.playing || GameState.currentlyLoading || GameState.recovering || _awaitConsume.Id != Guid.Empty)
+                !GameState.playing || GameState.currentlyLoading || GameState.recovering || _awaitConsume.Id != Guid.Empty ||
+                (kind == NativeEatDrinkKind.StrangeMushroom && _pendingMushroomOperation != 0))
                 return false;
             var basis = new ConsumeVitals(NativeConsumptionRules.NativeRange(PlayerNeeds.food),
                 NativeConsumptionRules.NativeRange(PlayerNeeds.water), NativeConsumptionRules.NativeRange(PlayerNeeds.sleep),
@@ -83,8 +87,20 @@ namespace SailwindCoop.Runtime
             Math.Max(0f, Math.Min(PlayerTobacco.instance.queuedGreen, PlayerTobacco.instance.queuedBlack));
 
         private bool TryPlanMushroomSample() =>
-            _mushroomOperation != 0 && _awaitConsume.Id == Guid.Empty && PlayerTobacco.instance != null &&
+            _mushroomOperation != 0 && _pendingMushroomOperation == 0 &&
+            _awaitConsume.Id == Guid.Empty && PlayerTobacco.instance != null &&
             _mushroomCadence.TryPlan(_mushroomOperation, ReadMushroomRemaining(), Time.realtimeSinceStartup);
+
+        private void ObserveMushroomSampleSent(PlayerCharacterStateMsg state)
+        {
+            _mushroomCadence.Sent(state.MushroomOperation, state.MushroomRemaining, Time.realtimeSinceStartup);
+            // Reliable ordered send precedes any subsequent ordinary sample or
+            // consumption request. Don't interpret unrelated future vanilla
+            // queue activity as a new positive remainder for a completed dose.
+            if (state.MushroomOperation != 0 && state.MushroomOperation == _mushroomOperation &&
+                state.MushroomRemaining == 0f)
+                _mushroomOperation = 0;
+        }
 
         private bool HandleNativeConsumptionPacket(INetMessage msg, NetPeer peer, byte channel, DeliveryMethod method)
         {
@@ -147,18 +163,21 @@ namespace SailwindCoop.Runtime
                     if (roll == 7 && Rainbow.instance != null) Rainbow.instance.ForceShowRainbow();
                 }
                 else if (request.Kind == NativeEatDrinkKind.StrangeMushroom && accepted.Prefab == 48 &&
-                    SupportsCompleteNativeConsumption && accepted.Retired && PlayerTobacco.instance != null)
+                    SupportsCompleteNativeConsumption && accepted.Retired)
                 {
                     byte change = NativeConsumptionWire.GetMushroomChange(env.Payload);
-                    if (change == 2) PlayerTobacco.instance.queuedGreen = PlayerTobacco.instance.queuedBlack = 0f;
-                    // A matching live receipt adds just the newly committed dose.
-                    // Publish its observation only after native application succeeds.
-                    PlayerTobacco.instance.EatStrange(NativeConsumptionRules.StrangeDose(accepted.Amount));
-                    if (change != 0) _mushroomOperation = accepted.Operation;
+                    if (change != 0)
+                    {
+                        _pendingMushroomOperation = accepted.Operation;
+                        _pendingMushroomAmount = NativeConsumptionRules.StrangeDose(accepted.Amount);
+                        _replaceMushroomQueue = change == 2;
+                        ApplyPendingMushroom();
+                    }
                 }
             }
             catch (Exception ex) { Plugin.Logger?.LogWarning("[Consumption] Native cosmetic projection failed: " + ex.Message); }
             try { ItemSync.Instance?.ProjectNativeConsumption(accepted); }
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Consumption] Could not project the committed item locally: " + ex.Message); }
             finally
             {
                 // Add only the canonical effect. A normal local survival tick
@@ -212,6 +231,7 @@ namespace SailwindCoop.Runtime
 
         private void PollNativeConsumption()
         {
+            ApplyPendingMushroom();
             FlushSoupFrames();
             if (_awaitConsume.Id != Guid.Empty && Time.realtimeSinceStartup >= _consumeTimeout)
                 WarnUnknownConsumption();
@@ -221,25 +241,58 @@ namespace SailwindCoop.Runtime
 
         private void RestoreBootstrapMushroom()
         {
-            if (!SupportsCompleteNativeConsumption || PlayerTobacco.instance == null ||
-                Bootstrap.LastBootstrap == null) return;
-            NativeMushroomDose dose = Bootstrap.LastBootstrap.MushroomDose;
-            if (!dose.IsActive) return;
-            // Bootstrap has already installed saved green/black/sleep. Restore the
-            // queue absolutely, never by adding the whole previous mushroom again.
-            PlayerTobacco.instance.queuedGreen = PlayerTobacco.instance.queuedBlack = dose.Remaining;
-            _mushroomOperation = dose.Operation;
+            var bootstrap = Bootstrap.LastBootstrap;
+            if (!SupportsCompleteNativeConsumption || bootstrap == null || !bootstrap.MushroomDose.IsActive) return;
+            NativeMushroomDose dose = bootstrap.MushroomDose;
+            _pendingMushroomOperation = dose.Operation;
+            _pendingMushroomAmount = dose.Remaining;
+            _replaceMushroomQueue = true;
+            // If the native object has not awakened, its saved meters also
+            // could not have been installed by the ordinary bootstrap.
+            _pendingMushroomBootstrapMeters = PlayerTobacco.instance == null ? bootstrap.Player : null;
+            ApplyPendingMushroom();
+        }
+
+        private void ApplyPendingMushroom()
+        {
+            if (_pendingMushroomOperation == 0 || !IsConnected || !_joinCommitted ||
+                State != DedicatedClientState.Playing || !GameState.playing || GameState.currentlyLoading) return;
+
+            var tobacco = PlayerTobacco.instance;
+            if (tobacco == null) return; // Hold the exact confirmed dose in this session until native Awake.
+            if (_pendingMushroomBootstrapMeters != null)
+            {
+                var player = _pendingMushroomBootstrapMeters;
+                tobacco.white = SanitizeNeed(player.Tobacco, tobacco.white, 0f, 100f);
+                tobacco.green = SanitizeNeed(player.TobaccoGreen, tobacco.green, 0f, 100f);
+                tobacco.black = SanitizeNeed(player.TobaccoBlack, tobacco.black, 0f, 100f);
+                tobacco.brown = SanitizeNeed(player.TobaccoBrown, tobacco.brown, 0f, 100f);
+            }
+
+            // Vanilla EatStrange only adds these two fields. Publish them as an
+            // absolute update so the pending grant cannot be added twice.
+            float green = (_replaceMushroomQueue ? 0f : tobacco.queuedGreen) + _pendingMushroomAmount;
+            float black = (_replaceMushroomQueue ? 0f : tobacco.queuedBlack) + _pendingMushroomAmount;
+            tobacco.queuedGreen = green;
+            tobacco.queuedBlack = black;
+            _mushroomOperation = _pendingMushroomOperation;
+            _pendingMushroomOperation = 0;
+            _pendingMushroomBootstrapMeters = null;
         }
 
         private void ResetNativeConsumption()
         {
-            _offeredNativeConsumption = SupportsNativeConsumption = false;
+            _offeredNativeConsumption = _offeredCompleteNativeConsumption = SupportsNativeConsumption = false;
             ResetSoupFrames();
             _lastElixirRainbow = 0;
             if (_mushroomOperation != 0 && PlayerTobacco.instance != null)
                 PlayerTobacco.instance.queuedGreen = PlayerTobacco.instance.queuedBlack = 0f;
             _mushroomOperation = 0;
             _mushroomCadence = default;
+            _pendingMushroomOperation = 0;
+            _pendingMushroomAmount = 0f;
+            _replaceMushroomQueue = false;
+            _pendingMushroomBootstrapMeters = null;
             _consumeOperation = 0; _consumeSequence = _consumeRequestSequence = 0;
             _awaitConsume = default; _awaitConsumeItem = null; _consumeWarned = false;
         }

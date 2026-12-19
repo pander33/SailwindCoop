@@ -18,6 +18,7 @@ internal static partial class Program
         Test("Soup replays the original 16-frame WAL and rejects a wide v2 row", () => TestLegacySoupWal(tempRoot));
         Test("Strange mushroom lost reply, partial restart, private projection and fixed expiry", () => TestStrangeMushroomLostResult(tempRoot));
         Test("Strange mushroom sampling is bounded, change-driven and submits its final zero", TestMushroomSampleCadence);
+        Test("A second mushroom replies with the increment and replays its exact typed preimage", () => TestStackedMushroomReplay(tempRoot));
         Test("Soup uses verified per-frame vanilla effects, bounded recipe wire and no side effects on refusal", TestSoupRules);
         Test("Native consumption negotiation, exact vanilla recipes and stamped departure", TestNativeConsumptionWire);
         Test("Vanilla strange mushroom and elixirs: pinned recipes, seven outcomes, receipt and replay", () => TestNativeSpecialMeals(tempRoot));
@@ -25,6 +26,7 @@ internal static partial class Program
         Test("Native food uses salting from the ordered operation result before consuming", () => TestNativeSaltBeforeEat(tempRoot));
         Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));
         Test("Native consumption WAL recovers both effects, including an uncheckpointed bottle", () => TestNativeConsumptionCrash(tempRoot));
+        Test("Native consumption replay clears the exact stale belt slot for food and a surviving bottle", () => TestNativeConsumeBeltReplay(tempRoot));
     }
 
     private static readonly ConsumeVitals NativeConsumeBefore = new ConsumeVitals(40, 35, 40, 50, 50, 0);
@@ -365,6 +367,60 @@ internal static partial class Program
         float remaining = host.Database.Items[id].Health;
         Pickup(id, bubble.BubbleEpoch, shore);
         Assert(host.Database.Items[id].Health == remaining, "duplicate adoption cannot refill or resurrect a coconut");
+    }
+
+    private static void TestNativeConsumeBeltReplay(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("native-consumption-belt-crash");
+        var world = Path.Combine(tempRoot, cfg.WorldId);
+        Guid actor = Guid.NewGuid(), priorOwner = Guid.NewGuid();
+        const uint breadId = 10948, bottleId = 10949, anotherItem = 10950;
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            var player = host.Database.GetOrCreatePlayer(actor, "Sailor", "");
+            var other = host.Database.GetOrCreatePlayer(priorOwner, "Other sailor", "");
+            var bread = HeldConsume(breadId, 43, priorOwner, 1, 2);
+            var bottle = HeldConsume(bottleId, 55, actor, 1, 2);
+            var remaining = HeldConsume(anotherItem, 55, actor, 1, 2);
+            bread.Placement = bottle.Placement = remaining.Placement = ItemPlacementKind.PlayerBelt;
+            other.BeltItemIds[0] = breadId; bread.SlotKey = 0;
+            player.BeltItemIds[0] = bottleId; bottle.SlotKey = 0;
+            player.BeltItemIds[1] = anotherItem; remaining.SlotKey = 1;
+            host.Database.Items[breadId] = bread;
+            host.Database.Items[bottleId] = bottle;
+            host.Database.Items[anotherItem] = remaining;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "save exact private belt preimages");
+            bread.Placement = bottle.Placement = ItemPlacementKind.PlayerHand;
+            bread.HolderPlayerId = actor; bread.OwnerPlayerId = actor;
+            bread.SlotKey = bottle.SlotKey = 0;
+            other.BeltItemIds[0] = player.BeltItemIds[0] = 0;
+
+            var store = new NativeConsumptionWal(host.WalTx);
+            long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            var eat = EatDrink(NativeEatDrinkKind.Eat, host.Database.WorldEpoch, 21, 0, 1, bread);
+            Assert(store.TryCommit(actor, eat, bread, now, out ulong eaten, out _, out _, out _), "commit food after unsaved trade and withdrawal");
+            var drink = EatDrink(NativeEatDrinkKind.Drink, host.Database.WorldEpoch, 21, eaten, 2, bottle);
+            Assert(store.TryCommit(actor, drink, bottle, now + 1, out _, out _, out _, out _), "commit one sip while owning the bottle in hand");
+            host.SimulateCrashDispose();
+        }
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg,
+            prelockedCheckpoints: null, offlineMaintenanceMode: true))
+        {
+            Assert(host.ReplayedWalRecords == 2 &&
+                host.Database.Players[actor].BeltItemIds[0] == 0 && host.Database.Players[priorOwner].BeltItemIds[0] == 0 &&
+                host.Database.Players[actor].BeltItemIds[1] == anotherItem &&
+                host.Database.Items[breadId].Placement == ItemPlacementKind.Tombstone &&
+                host.Database.Items[bottleId].Placement == ItemPlacementKind.PlayerHand &&
+                host.Database.Items[bottleId].HolderPlayerId == actor && host.Database.Items[bottleId].Health == 1,
+                "replay changes only references to the consumed and still-held item, not unrelated belt cargo");
+        }
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            Assert(host.Database.Players[actor].BeltItemIds[0] == 0 &&
+                host.Database.Items[bottleId].Placement == ItemPlacementKind.WorldShore &&
+                host.Database.Items[bottleId].HolderPlayerId == Guid.Empty && host.Database.Items[bottleId].Health == 1,
+                "normal startup releases the offline hand at the last confirmed shore position without recreating a belt bottle");
+        }
     }
 
     private static void TestNativeConsumptionCrash(string tempRoot)

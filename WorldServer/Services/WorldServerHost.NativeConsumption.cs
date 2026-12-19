@@ -49,9 +49,15 @@ namespace SailwindCoop.WorldServer
                 if (prior.HasBeenObserved && state.MushroomRemaining == prior.Remaining) return true;
                 try
                 {
+                    if (!Database.Players.TryGetValue(player, out var owner)) return false;
+                    // Match the ordinary character save bounds before journaling;
+                    // a vanilla meter can briefly overshoot (e.g. negative sleep).
+                    float green = ClampFiniteNeed(state.TobaccoGreen, 0f, 200f, owner.TobaccoGreen);
+                    float black = ClampFiniteNeed(state.TobaccoBlack, 0f, 200f, owner.TobaccoBlack);
+                    float sleep = ClampFiniteNeed(state.Sleep, 0f, 200f, owner.Sleep);
                     var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx));
                     if (!store.TryCommitProgress(player, state.MushroomOperation, state.MushroomRemaining,
-                        state.TobaccoGreen, state.TobaccoBlack, state.Sleep, utcMs, out ulong operation)) return false;
+                        green, black, sleep, utcMs, out ulong operation)) return false;
                     Economy.ObservePrivateMushroomProgress(operation, player);
                     return true;
                 }
@@ -67,16 +73,15 @@ namespace SailwindCoop.WorldServer
                 state.MushroomOperation == 0 && state.MushroomRemaining == 0;
         }
 
-        private static bool SpendSoupBudget(WorldClientSession session, float[] frames, long monotonicMs)
+        private static bool TryComputeSoupBudget(WorldClientSession session, float[] frames, long monotonicMs,
+            out double budgetAfter)
         {
             double elapsed = session.LastSoupSampleMs == 0 ? 1 :
                 Math.Max(0, monotonicMs - session.LastSoupSampleMs) / 1000d;
-            session.LastSoupSampleMs = Math.Max(1L, monotonicMs);
-            session.SoupBudgetSeconds = Math.Min(1d, session.SoupBudgetSeconds + elapsed);
+            double available = Math.Min(1d, session.SoupBudgetSeconds + elapsed);
             double duration = 0; foreach (float dt in frames) duration += dt;
-            if (duration > session.SoupBudgetSeconds + 1e-6) return false;
-            session.SoupBudgetSeconds = Math.Max(0, session.SoupBudgetSeconds - duration);
-            return true;
+            budgetAfter = Math.Max(0, available - duration);
+            return duration <= available + 1e-6;
         }
 
         private void AcceptFirstNativeCoconutPickup(WorldClientSession session, byte[] payload)
@@ -208,18 +213,22 @@ namespace SailwindCoop.WorldServer
             // never turn into a live action on a later duplicate.
             session.ConsumeRequestSequence = request.Sequence;
             uint bubbleId = session.Routing.BubbleId;
+            bool soup = request.Kind == NativeEatDrinkKind.Soup;
+            long logicMs = CurrentLogicMs();
+            double soupBudgetAfter = 0d;
             if (request.ObservedOperation < session.ConsumeOperation)
                 return true; // An old reliable retry cannot change a confirmed outcome after cache eviction.
             if (request.ObservedOperation != session.ConsumeOperation || IsPaused || IsDraining ||
-                request.Kind == NativeEatDrinkKind.Soup && (!CompleteNativeConsumptionEnabled ||
-                    (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0 || !SpendSoupBudget(session, request.SoupFrames, CurrentLogicMs())) ||
+                (byte)request.Kind > (byte)NativeEatDrinkKind.Drink && !CompleteNativeConsumptionEnabled ||
+                soup && (session.ModFeatures & (ModFeatures.BetterStoves | ModFeatures.VittlesSoup)) != 0 ||
                 !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || !IsPlayingHandScope(session, bubble) ||
                 !bubble.MemberNetIds.Contains(session.NetId) || session.PendingTeleportVesselId != Guid.Empty ||
                 session.PendingTeleportGuardUntilMs > CurrentLogicMs() ||
                 !Database.Items.TryGetValue(request.Item, out var source) || source == null ||
                 !IsItemInBubbleScope(source, bubble) || IsDeckAuthorityPending(itemId: request.Item) ||
                 BlocksNativeLampPlacement(request.Item) || IsManagedCarrierItem((int)request.Item) ||
-                IsManagedConsumablePrefab(session, source.PrefabIndex) || Economy.IsBoundFreightItem(source))
+                IsManagedConsumablePrefab(session, source.PrefabIndex) || Economy.IsBoundFreightItem(source) ||
+                soup && !TryComputeSoupBudget(session, request.SoupFrames, logicMs, out soupBudgetAfter))
             {
                 Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused));
                 return true;
@@ -244,6 +253,13 @@ namespace SailwindCoop.WorldServer
                 return true;
             }
 
+            if (soup)
+            {
+                // Refused or stale intents do not spend a legit player's
+                // allowance. Charge only the successfully committed batch.
+                session.LastSoupSampleMs = Math.Max(1L, logicMs);
+                session.SoupBudgetSeconds = soupBudgetAfter;
+            }
             session.ConsumeOperation = operation;
             Reply(NativeConsumptionWire.Wrap(NativeConsumptionWire.Result, payload));
 
@@ -260,7 +276,10 @@ namespace SailwindCoop.WorldServer
                         sample.State.Health = after.Health;
                         sample.State.Amount = after.Amount;
                         if (request.Kind == NativeEatDrinkKind.Soup)
+                        {
+                            if (sample.State.Details == null) sample.State.Details = new ItemDetails();
                             NativeSoupSlice.CopyRecipe(sample.State.Details, after.Amount, after.Health, after.ExtraValues);
+                        }
                     }
             }
 

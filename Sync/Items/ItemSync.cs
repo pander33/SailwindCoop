@@ -172,6 +172,7 @@ namespace SailwindCoop.Sync
             public readonly ItemStateGate Gate = new ItemStateGate();
             public readonly ItemRequestOrder Requests = new ItemRequestOrder();
             public ItemContentEpoch ContentEpoch;
+            public NativeWaterProjection.ReceiptWitness WaterReceipt;
             public StoveFuel Fuel;
             public bool FuelResolved;
             public SaveablePrefab Saveable;

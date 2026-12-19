@@ -69,9 +69,9 @@ namespace SailwindCoop.Sync
             float water = soup != null ? soup.currentWater : kettle.currentWater;
             bool targetMatches = water == commit.Target.Water &&
                 (!commit.Heat.HasValue || (cook != null && cook.GetCurrentHeat() == commit.Heat.Value));
-            var sourceProjection = ProjectEndpoint(from.Gate.Version, commit.Source.Revision,
+            var sourceProjection = from.WaterReceipt.Select(from.Gate.Version, commit.Source.Revision,
                 source.health == commit.Source.Water, DeckAuthorityHeld(from));
-            var targetProjection = ProjectEndpoint(into.Gate.Version, commit.Target.Revision,
+            var targetProjection = into.WaterReceipt.Select(into.Gate.Version, commit.Target.Revision,
                 targetMatches, DeckAuthorityHeld(into));
             // Do not partially project a still-unready pair. A verified newer
             // endpoint, on the other hand, is already resolved: preserve its
@@ -90,6 +90,8 @@ namespace SailwindCoop.Sync
                 if (cook != null && commit.Heat.HasValue) ItemComponents.SetCookHeat(cook, commit.Heat.Value);
                 MarkWaterProjection(into, commit.Target.Revision, p.Actor);
             }
+            from.WaterReceipt.ObserveReceipt(commit.Source.Revision);
+            into.WaterReceipt.ObserveReceipt(commit.Target.Revision);
             // Write all required native scalars before presentation callbacks.
             if (sourceProjection == ReceiptProjection.Apply) RefreshAtomicWaterContainer(source);
             if (targetProjection == ReceiptProjection.Apply) RefreshAtomicWaterContainer(into.Item);
@@ -100,21 +102,47 @@ namespace SailwindCoop.Sync
         {
             var after = receipt.After;
             if (!_byInstanceId.TryGetValue(unchecked((int)after.Instance), out var entry) ||
-                !IsTrackedNativeWaterEndpoint(entry, after.Prefab, serverVerifiedPair: true) || DeckAuthorityHeld(entry)) return false;
-            if (entry.Gate.Version > after.Revision) return true;
-            if (!receipt.Target && entry.Item is ShipItemBottle bottle) bottle.health = after.Water;
-            else if (receipt.Target && entry.Item is ShipItemSoup soup) soup.currentWater = after.Water;
-            else if (receipt.Target && entry.Item is ShipItemKettle kettle)
+                !IsTrackedNativeWaterEndpoint(entry, after.Prefab, serverVerifiedPair: true)) return false;
+            var bottle = receipt.Target ? null : entry.Item as ShipItemBottle;
+            var soup = receipt.Target ? entry.Item as ShipItemSoup : null;
+            var kettle = receipt.Target ? entry.Item as ShipItemKettle : null;
+            var cook = kettle != null ? kettle.GetComponent<CookableFood>() : null;
+            if (bottle == null && soup == null && (cook == null || !receipt.Heat.HasValue)) return false;
+            float water = bottle != null ? bottle.health : (soup != null ? soup.currentWater : kettle.currentWater);
+            bool matches = water == after.Water &&
+                (!receipt.Heat.HasValue || (cook != null && cook.GetCurrentHeat() == receipt.Heat.Value));
+            var projection = entry.WaterReceipt.Select(entry.Gate.Version, after.Revision, matches, DeckAuthorityHeld(entry));
+            if (projection == ReceiptProjection.Wait) return false;
+            if (projection == ReceiptProjection.Apply)
             {
-                var cook = kettle.GetComponent<CookableFood>();
-                if (cook == null || !receipt.Heat.HasValue) return false;
-                kettle.currentWater = after.Water;
-                ItemComponents.SetCookHeat(cook, receipt.Heat.Value);
+                if (bottle != null) bottle.health = after.Water;
+                else if (soup != null) soup.currentWater = after.Water;
+                else
+                {
+                    kettle.currentWater = after.Water;
+                    ItemComponents.SetCookHeat(cook, receipt.Heat.Value);
+                }
+                MarkWaterProjection(entry, after.Revision, receipt.Actor);
             }
-            else return false;
-            MarkWaterProjection(entry, after.Revision, receipt.Actor);
-            RefreshAtomicWaterContainer(entry.Item);
+            entry.WaterReceipt.ObserveReceipt(after.Revision);
+            if (projection == ReceiptProjection.Apply) RefreshAtomicWaterContainer(entry.Item);
             return true;
+        }
+
+        private static void ObserveNativeWaterItemState(ItemEntry entry, ItemStateMsg state, bool appliedScalars)
+        {
+            if (CoopBehaviour.Instance?.Dedicated?.RequiresAtomicNativeWater != true) return;
+            bool bottle = entry.Item is ShipItemBottle;
+            bool soup = entry.Item is ShipItemSoup;
+            bool kettle = entry.Item is ShipItemKettle;
+            if (!bottle && !soup && !kettle) return;
+
+            var details = state.Details;
+            bool complete = bottle ? !float.IsNaN(state.Health) && !float.IsInfinity(state.Health) :
+                details != null && details.RecipeKind == (soup ? 1 : 2) && details.HasFiniteRecipeFields() &&
+                (!kettle || (details.HasCookable && !float.IsNaN(details.CookHeat) && !float.IsInfinity(details.CookHeat)));
+            if (appliedScalars && complete) entry.WaterReceipt.ObserveScalars(state.Revision);
+            else entry.WaterReceipt.ObserveWithoutScalars(entry.Gate.Version, state.Revision);
         }
 
         private void MarkWaterProjection(ItemEntry entry, uint revision, uint actor)

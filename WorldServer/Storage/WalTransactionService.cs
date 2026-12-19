@@ -204,7 +204,7 @@ namespace SailwindCoop.WorldServer
 
         private void RestoreReceiptIfMissing(WalRecord rec, uint domainRevision)
         {
-            if (rec.ClientRequestGuid == Guid.Empty ||
+            if (rec.ClientRequestGuid == Guid.Empty || NativeConsumptionWal.IsInternalProgressRecord(rec) ||
                 _receipts.HasReceiptAtLeast(rec.PlayerId, rec.ClientRequestGuid, rec.OperationId)) return;
             _receipts.Add(new OperationReceiptRecord
             {

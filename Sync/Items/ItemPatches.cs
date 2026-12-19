@@ -458,14 +458,14 @@ namespace SailwindCoop.Sync
             catch { return false; }
         }
 
-        // Runs just before vanilla EatFood. EatFood only consumes when the eat cooldown is clear;
-        // if it will consume, the item is destroyed this call, so forward the consume first (while the
-        // item still resolves). Client-only inside NotifyConsume; the host eats locally via vanilla.
-        private static void PreEatFood(ShipItemFood __instance)
+        // Legacy fallback only. Harmony can still invoke this void prefix after
+        // the authoritative prefix suppressed vanilla, including when it refused.
+        // Never send the destructive legacy request for a durable food route.
+        private static void PreEatFood(ShipItemFood __instance, bool __runOriginal)
         {
             try
             {
-                if (__instance == null || NativeConsumptionPatches.OwnsNativeMushroom(__instance)) return;
+                if (!__runOriginal || __instance == null || NativeConsumptionPatches.OwnsNativeFood(__instance)) return;
                 if (PlayerNeeds.instance != null && PlayerNeeds.instance.eatCooldown > 0f) return; // won't eat this call
                 ItemSync.Instance?.NotifyConsume(__instance);
             }

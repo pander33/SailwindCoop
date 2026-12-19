@@ -181,7 +181,13 @@ namespace SailwindCoop.Sync
                 if (applyRepair)
                 {
                     var damage = hull.Custom.GetComponent<BoatDamage>();
-                    if (damage != null) { damage.hullDamage = 0f; damage.waterLevel = 0f; }
+                    if (damage != null)
+                    {
+                        damage.hullDamage = 0f;
+                        damage.waterLevel = 0f;
+                        // A follower's interpolation must not reintroduce pre-repair bilge water.
+                        BoatDamageSync.Instance?.ResetRemoteWaterLevel(reply.Boat);
+                    }
                 }
                 BoatGenerationBook.Session.Set(reply.Boat, reply.Generation);
                 hull.Committed = Capture(hull);

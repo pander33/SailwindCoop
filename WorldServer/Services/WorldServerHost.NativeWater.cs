@@ -28,7 +28,7 @@ namespace SailwindCoop.WorldServer
         {
             internal Commit Accepted;
             internal long NextSend, PairExpires;
-            internal bool SourceObserved, TargetObserved;
+            internal bool SourceObserved, TargetObserved, DetachedDelivery;
             internal long SourceNoRouteSince, TargetNoRouteSince;
         }
 
@@ -275,7 +275,7 @@ namespace SailwindCoop.WorldServer
                 }
 
                 bool sentTogether = false;
-                if (!echo.SourceObserved && !echo.TargetObserved &&
+                if (!echo.DetachedDelivery && !echo.SourceObserved && !echo.TargetObserved &&
                     !IsDeckAuthorityPending(itemId: source.ItemId) && !IsDeckAuthorityPending(itemId: target.ItemId))
                 foreach (var bubble in Clusterer.CurrentBubbles.Values)
                 {
@@ -299,10 +299,10 @@ namespace SailwindCoop.WorldServer
 
                 if (!echo.SourceObserved)
                     echo.SourceObserved = ReplayOrParkNativeWater(accepted, source, target: false, now,
-                        ref echo.SourceNoRouteSince);
+                        ref echo.SourceNoRouteSince, ref echo.DetachedDelivery);
                 if (!echo.TargetObserved)
                     echo.TargetObserved = ReplayOrParkNativeWater(accepted, target, target: true, now,
-                        ref echo.TargetNoRouteSince);
+                        ref echo.TargetNoRouteSince, ref echo.DetachedDelivery);
                 if (echo.SourceObserved && echo.TargetObserved) _retiredNativeWaterEchoes.Add(queued.Key);
             }
             foreach (ulong key in _retiredNativeWaterEchoes) _pendingNativeWaterEchoes.Remove(key);
@@ -327,7 +327,8 @@ namespace SailwindCoop.WorldServer
             return false;
         }
 
-        private bool ReplayOrParkNativeWater(Commit accepted, ItemRecord item, bool target, long now, ref long absentSince)
+        private bool ReplayOrParkNativeWater(Commit accepted, ItemRecord item, bool target, long now,
+            ref long absentSince, ref bool detachedDelivery)
         {
             var endpoint = target ? accepted.Target : accepted.Source;
             if (TryNativeWaterRoute(item, out var scope, out uint producer))
@@ -335,8 +336,14 @@ namespace SailwindCoop.WorldServer
                 // A pending handover with a live route does not count as absent.
                 absentSince = 0;
                 if (!IsDeckAuthorityPending(itemId: item.ItemId))
+                {
+                    // Once the exact independent after-image is sent, the old
+                    // paired receiver may retire it. Do not retry a combined
+                    // receipt if both routes reappear before the ACK.
+                    detachedDelivery = true;
                     PublishDetachedNativeWater(scope, producer, endpoint, accepted.Intent.Actor,
                         accepted.Intent.Operation, target, target ? accepted.Heat : null);
+                }
                 return false;
             }
             if (absentSince == 0) absentSince = now;

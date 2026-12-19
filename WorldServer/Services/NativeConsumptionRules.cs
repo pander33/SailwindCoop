@@ -90,6 +90,11 @@ namespace SailwindCoop.WorldServer
         { 10, 11, 12, 13, 40, 55, 56, 57, 58, 59, 70, 100, 101, 102, 103, 206, 228 };
 
         internal static bool TryFood(int prefab, out FoodRecipe recipe) => Foods.TryGetValue(prefab, out recipe);
+
+        // Route by the pinned prefab before validating the component, custody or
+        // coefficients. A refusal still belongs to the one durable path.
+        internal static bool ClaimsEatFood(bool native, bool complete, int prefab) =>
+            native && (prefab != 48 || complete) && Foods.ContainsKey(prefab);
         internal static bool IsBottle(int prefab) => Bottles.Contains(prefab);
         internal static bool IsLiquid(float amount) => amount >= 1 && amount <= 13 && amount == (int)amount;
 

@@ -84,8 +84,18 @@ internal static partial class Program
         var pot = HeldConsume(12156, 156, actor.PlayerId, 2, 4);
         pot.ExtraValues = new float[] { 2, .5f, .1f, 4, 8 };
         host.Database.Items[pot.ItemId] = pot;
+        var lastPublicCopy = new ItemStateMsg { InstanceId = (int)pot.ItemId, Revision = 1, Details = null };
+        if (actor.PublicHands == null) actor.PublicHands = new System.Collections.Generic.List<PublicHandSample>();
+        actor.PublicHands.Add(new PublicHandSample { State = lastPublicCopy });
+        var stale = new NativeConsumptionWire.Request(NativeEatDrinkKind.Soup, Guid.NewGuid(), host.Database.WorldEpoch,
+            actor.SessionId, 0, 1, pot.ItemId, 2, 2, 4, NativeConsumeBefore, new[] { .5f });
+        eater.Peer.Send(Protocol.WriteShared(ConsumeIntent(stale)), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+        Wait(() => ReadConsumeReceipt(eater, stale.Id, out _, out _));
+        Assert(ReadConsumeReceipt(eater, stale.Id, out var refused, out _) &&
+            refused == NativeConsumptionWire.Outcome.Refused && actor.LastSoupSampleMs == 0,
+            "a stale-revision soup request does not reserve the player's legitimate input budget");
         var intent = new NativeConsumptionWire.Request(NativeEatDrinkKind.Soup, Guid.NewGuid(), host.Database.WorldEpoch,
-            actor.SessionId, 0, 1, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
+            actor.SessionId, 0, 2, pot.ItemId, 1, 2, 4, NativeConsumeBefore,
             Enumerable.Repeat(1f / 1024, NativeSoupSlice.MaxFrames).ToArray());
         var envelope = ConsumeIntent(intent);
         eater.Peer.Send(Protocol.WriteShared(envelope), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
@@ -93,7 +103,10 @@ internal static partial class Program
         Assert(ReadConsumeReceipt(eater, intent.Id, out var status, out ulong op) &&
             status == NativeConsumptionWire.Outcome.Applied && op != 0 &&
             host.Database.Items[pot.ItemId].ItemRevision == 2 && host.Database.Items[pot.ItemId].Health == 3.5f &&
-            player.Water == 40f, "a maximum-frame soup intent commits once over the real numbered lane");
+            player.Water == 40f && actor.LastSoupSampleMs != 0 && actor.SoupBudgetSeconds == .75,
+            "a maximum-frame soup intent commits once and charges only the confirmed batch over the real numbered lane");
+        Assert(lastPublicCopy.Revision == 2 && lastPublicCopy.Details?.RecipeKind == 1 && lastPublicCopy.Details.Water == 3.5f,
+            "a reconnecting observer's public hand retains the canonical soup ingredients even without an older details extension");
     }
 
     private static void TestSoupFrameBatch()

@@ -196,7 +196,6 @@ namespace ProtocolSmoke
                     !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1 || !decoded.AtomicStarterSetV1 || !decoded.DeckCharts || !decoded.CompleteNativeConsumption)
                     failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
                 var oldAck = (byte[])frame.Clone();
-                oldAck[oldAck.Length - sizeof(ushort)] = 17;
                 foreach (byte previous in new byte[] { 17, 18 })
                 {
                     oldAck[oldAck.Length - sizeof(ushort)] = previous;

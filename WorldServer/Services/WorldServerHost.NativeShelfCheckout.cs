@@ -18,7 +18,8 @@ namespace SailwindCoop.WorldServer
         internal NativeShelfPreparedQuote(NativeShelfCheckoutWire.Intent intent, NativeShelfOffer offer, uint revision, long now,
             Guid treasury = default)
         {
-            Intent = intent; Offer = offer; Revision = revision; Treasury = treasury; ExpiresAtLogicMs = now + 15_000L;
+            Intent = intent; Offer = offer; Revision = revision; Treasury = treasury;
+            ExpiresAtLogicMs = now + NativeShelfCheckoutWire.PreparedQuoteLeaseSeconds * 1000L;
         }
 
         internal bool Identifies(NativeShelfCheckoutWire.Intent purchase) =>

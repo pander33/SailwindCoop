@@ -223,7 +223,8 @@ internal static partial class Program
         File.WriteAllText(fullConfig, original);
         var options = new ServerCliOptions { ConfigArg = fullConfig, BaseDir = baseDir, NoPause = true };
         var startup = DedicatedServerApp.ResolveStartupConfig(options, out _, out _, out var selected, out _, out var publish);
-        Assert(selected == world, "prepare the intended new world beside the configuration file");
+        Assert(string.Equals(Path.GetFullPath(selected), Path.GetFullPath(world), OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal),
+            $"prepare the intended new world beside the configuration file: expected {world}, got {selected}");
         using (var host = new WorldServerHost(world, new NullTransport(), startup, prelockedCheckpoints: null,
             standardStandaloneWorlds: true, publishStartupConfig: publish))
         {

@@ -46,35 +46,52 @@ namespace SailwindCoop.Sync
         private static bool BeforeSoup(ShipItemSoup __instance, bool __0)
         {
             var session = CoopBehaviour.Instance?.Dedicated;
-            if (session?.SupportsCompleteNativeConsumption != true || __instance == null ||
-                __instance.GetType() != typeof(ShipItemSoup) ||
-                !NativeSoupSlice.IsPot(__instance.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1)) return true;
-            if (__0) return !session.ConsumptionPending(__instance); // Never apply drinking effects to spills.
-            if (InteractionContext.Suppressed || !__instance.sold || __instance.currentWater <= 0f ||
-                CoopBehaviour.Instance?.Knockdown?.Down == true) return false;
-            if (ReshapesSoup(BetterStovesCompat.Guid) || ReshapesSoup(BetterStovesCompat.VittlesGuid))
+            if (session?.SupportsCompleteNativeConsumption != true) return true;
+            try
             {
-                if (Time.realtimeSinceStartup >= _nextModdedSoupNotice)
+                if (__instance == null || __instance.GetType() != typeof(ShipItemSoup) ||
+                    !NativeSoupSlice.IsPot(__instance.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1)) return true;
+                if (__0) return !session.ConsumptionPending(__instance); // Never apply drinking effects to spills.
+                if (InteractionContext.Suppressed || !__instance.sold || __instance.currentWater <= 0f ||
+                    CoopBehaviour.Instance?.Knockdown?.Down == true) return false;
+                if (ReshapesSoup(BetterStovesCompat.Guid) || ReshapesSoup(BetterStovesCompat.VittlesGuid))
                 {
-                    _nextModdedSoupNotice = Time.realtimeSinceStartup + 4f;
-                    DedicatedClientSession.NotifyConsumption("Drinking from a vanilla pot is unavailable with Better Stoves or Vittles on this server.");
+                    if (Time.realtimeSinceStartup >= _nextModdedSoupNotice)
+                    {
+                        _nextModdedSoupNotice = Time.realtimeSinceStartup + 4f;
+                        DedicatedClientSession.NotifyConsumption("Drinking from a vanilla pot is unavailable with Better Stoves or Vittles on this server.");
+                    }
+                    return false;
                 }
-                return false;
+                session.QueueSoupFrame(__instance);
             }
-            session.QueueSoupFrame(__instance);
+            catch (Exception ex) { Plugin.Logger?.LogWarning("[Consumption] Could not queue the native soup drink: " + ex.Message); }
             return false;
         }
 
         private static bool ReshapesSoup(string guid) =>
             Chainloader.PluginInfos.TryGetValue(guid, out var mod) && mod?.Instance != null && mod.Instance.enabled;
 
-        private static bool BeforeDrop(GoPointer __instance) => !BlocksPendingItem(__instance?.GetHeldItem() as ShipItem);
+        private static bool BeforeDrop(GoPointer __instance)
+        {
+            if (CoopBehaviour.Instance?.Dedicated?.SupportsNativeConsumption != true) return true;
+            try { return !BlocksPendingItem(__instance?.GetHeldItem() as ShipItem); }
+            catch (Exception ex)
+            {
+                Plugin.Logger?.LogWarning("[Consumption] Could not verify custody before native drop: " + ex.Message);
+                return false;
+            }
+        }
         private static bool BeforeEat(ShipItemFood __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Eat);
         private static bool BeforeElixir(ShipItem __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Elixir);
         // Harmony's void prefixes without ref/out still run after another prefix skips the original.
-        internal static bool OwnsNativeMushroom(ShipItemFood f) =>
-            CoopBehaviour.Instance?.Dedicated?.SupportsCompleteNativeConsumption == true &&
-            f != null && f.GetType() == typeof(ShipItemFood) && f.GetComponent<SaveablePrefab>()?.prefabIndex == 48;
+        internal static bool OwnsNativeFood(ShipItemFood food)
+        {
+            var session = CoopBehaviour.Instance?.Dedicated;
+            return food != null && session?.SupportsNativeConsumption == true &&
+                NativeConsumptionRules.ClaimsEatFood(true, session.SupportsCompleteNativeConsumption,
+                    food.GetComponent<SaveablePrefab>()?.prefabIndex ?? -1);
+        }
 
         private static bool BeforeDrink(ShipItemBottle __instance) => BeforeConsume(__instance, NativeEatDrinkKind.Drink);
 
@@ -90,9 +107,9 @@ namespace SailwindCoop.Sync
                 int prefab = saveable.prefabIndex;
                 if (kind == NativeEatDrinkKind.Eat)
                 {
+                    if (!NativeConsumptionRules.ClaimsEatFood(true, session.SupportsCompleteNativeConsumption, prefab)) return true;
                     if (prefab == 48)
                     {
-                        if (!session.SupportsCompleteNativeConsumption) return true;
                         kind = NativeEatDrinkKind.StrangeMushroom;
                         if (PlayerTobacco.instance == null) return false;
                     }
@@ -227,10 +244,12 @@ namespace SailwindCoop.Sync
                     var x = projection.SoupExtras;
                     pot.currentUncookedEnergy = x[0]; pot.currentSpoiled = x[1]; pot.currentSalted = x[2];
                     pot.currentVitamins = x[3]; pot.currentProtein = x[4];
+                    entry.WaterReceipt.ObserveScalars(projection.Revision);
                     pot.UpdateLookText(); if (pot.itemRigidbodyC != null) pot.itemRigidbodyC.UpdateMass();
                 }
                 if (entry.Item is ShipItemBottle bottle)
                 {
+                    entry.WaterReceipt.ObserveScalars(projection.Revision);
                     bottle.UpdateLookText();
                     if (bottle.itemRigidbodyC != null) bottle.itemRigidbodyC.UpdateMass();
                 }

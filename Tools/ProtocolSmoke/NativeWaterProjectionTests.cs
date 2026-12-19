@@ -23,6 +23,20 @@ namespace ProtocolSmoke
                 NativeWaterProjection.TryProjectPair(newer, pending) ||
                 NativeWaterProjection.TryProjectPair(lagging, pending))
                 failures.Add("Native water after-image must preserve newer state and drain superseded pairs without projecting any unready side.");
+
+            var witness = new NativeWaterProjection.ReceiptWitness();
+            witness.ObserveWithoutScalars(previousGate: 2, revision: 4); // own hand report echoed; only metadata applied
+            witness.ObserveWithoutScalars(previousGate: 4, revision: 5);
+            if (witness.Select(5, 3, matches: false, placementPending: false) != NativeWaterProjection.ReceiptProjection.Apply ||
+                witness.Select(5, 3, matches: false, placementPending: true) != NativeWaterProjection.ReceiptProjection.Wait)
+                failures.Add("Metadata-only hand echo must not supersede a later-installed liquid receipt.");
+            witness.ObserveReceipt(3);
+            if (witness.Select(5, 3, matches: false, placementPending: false) != NativeWaterProjection.ReceiptProjection.Preserve ||
+                witness.Select(5, 4, matches: false, placementPending: false) != NativeWaterProjection.ReceiptProjection.Apply)
+                failures.Add("Same receipt must not undo newer native spill/heat; different missing receipt must still apply.");
+            witness.ObserveScalars(5);
+            if (witness.Select(5, 4, matches: false, placementPending: true) != NativeWaterProjection.ReceiptProjection.Preserve)
+                failures.Add("A genuinely projected newer native state must supersede an older receipt.");
         }
 
         internal static void Run(List<string> failures)
@@ -52,6 +66,16 @@ namespace ProtocolSmoke
                 first.Source.Water != 3f || first.Target.Water != 10f ||
                 Math.Abs(first.Heat.GetValueOrDefault() - 0.675f) > 0.00001f)
                 failures.Add("Native water 9/10 refill lost conservation or native kettle cooling");
+            var wrongAuthority = new NativeWaterProjection.Scope(100, 2, 9, 41);
+            if (!new NativeWaterCommitWire.Detached(scope, 43, 7, first.Target, true, first.Heat).Matches(first) ||
+                !new NativeWaterCommitWire.Detached(scope, 43, 7, first.Source, false, null).Matches(first) ||
+                new NativeWaterCommitWire.Detached(scope, 43, 7, first.Source, true, first.Heat).Matches(first) ||
+                new NativeWaterCommitWire.Detached(wrongAuthority, 43, 7, first.Target, true, first.Heat).Matches(first) ||
+                new NativeWaterCommitWire.Detached(scope, 44, 7, first.Target, true, first.Heat).Matches(first) ||
+                new NativeWaterCommitWire.Detached(scope, 43, 8, first.Target, true, first.Heat).Matches(first) ||
+                new NativeWaterCommitWire.Detached(scope, 43, 7, first.Target, true, .5f).Matches(first) ||
+                new NativeWaterCommitWire.Detached(scope, 43, 7, first.Target.Advance(first.Target.Water), true, first.Heat).Matches(first))
+                failures.Add("Independent native water receipt may retire only its exact paired scope, operation and after-image.");
             if (NativeWaterProjection.TryCommit(plan, scope, first.Source, first.Target, 10f, false, out _))
                 failures.Add("Native water accepted a delayed/replayed stale pair");
             if (NativeWaterProjection.TryCommit(plan, scope, source, target, 10f, true, out _) ||

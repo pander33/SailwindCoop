@@ -1022,6 +1022,7 @@ namespace SailwindCoop.Sync
             e.AppliedRemoteState = ownReport || locallyHeld || maskedConsumption ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
+            ObserveNativeWaterItemState(e, msg, appliedScalars: !ownReport && !maskedConsumption);
             e.Gate.Commit(accepted);
             if (acceptLeaderHandSnapshot && !locallyHeld)
                 StartLeaderHandPlayback(e, msg);

@@ -46,8 +46,34 @@ internal static partial class Program
                 Call(Patch("NativeConsumptionPatches", "Apply"), "get_NativeConsumeCustodyInputReady") >= 0,
                 "vanilla release and activation fences must bind independently of wall placement and qualify native consume use");
 
+            var eat = Patch("ItemPatches", "PreEatFood");
+            var ownership = Patch("NativeConsumptionPatches", "OwnsNativeFood");
+            Assert(eat.Parameters.Any(p => p.Name == "__runOriginal" && p.ParameterType.Name == "Boolean") &&
+                Call(eat, "OwnsNativeFood") >= 0 && Call(eat, "NotifyConsume") > Call(eat, "OwnsNativeFood") &&
+                Call(ownership, "ClaimsEatFood") >= 0 &&
+                Call(Patch("NativeConsumptionPatches", "BeforeConsume"), "TryBeginNativeConsumption") >
+                    Call(Patch("NativeConsumptionPatches", "BeforeConsume"), "ClaimsEatFood"),
+                "ownership precedes all native eligibility checks and blocks a second destructive request after an accepted or refused intent");
+            var sent = Patch("DedicatedClientSession", "ObserveMushroomSampleSent");
+            var projection = Patch("DedicatedClientSession", "ApplyPendingMushroom");
+            Assert(Call(Patch("DedicatedClientSession", "SendCharacterStateAndReturn"), "ObserveMushroomSampleSent") >
+                Call(Patch("DedicatedClientSession", "SendCharacterStateAndReturn"), "SendNativeConsumptionEnvelope") &&
+                Call(Patch("DedicatedClientSession", "PollNativeConsumption"), "ApplyPendingMushroom") >= 0 &&
+                projection.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_mushroomOperation") &&
+                sent.Body.Instructions.Any(i => i.OpCode.Code == Code.Stfld && i.Operand is FieldReference f && f.Name == "_mushroomOperation"),
+                "confirmed presentation resumes after native Awake; sample retirement follows the reliable send");
+
             var fall = Patch("PlayerKnockdown", "ReleasePointerOnce");
             var retry = Patch("PlayerKnockdown", "RetryReleaseAfterConsume");
+            var handle = Patch("PlayerKnockdown", "HandlePointer");
+            var getUp = Patch("PlayerKnockdown", "GetUp");
+            bool ReadsField(Instruction i, string name) =>
+                i.OpCode.Code == Code.Ldfld && i.Operand is FieldReference f && f.Name == name;
+            int downCheck = handle.Body.Instructions.ToList().FindIndex(i => ReadsField(i, "_body"));
+            Assert(downCheck >= 0 && downCheck < Call(handle, "RetryReleaseAfterConsume") &&
+                getUp.Body.Instructions.Any(i => ReadsField(i, "_releaseAfterConsume") &&
+                    i.Next.Operand is MethodReference method && method.Name == "Clear"),
+                "standing cancels a stale drop instead of serving it after the drink settles");
             Assert(Call(fall, "BlocksPendingItem") >= 0 && Call(fall, "set_Item") > Call(fall, "BlocksPendingItem") &&
                 Call(retry, "GetHeldItem") >= 0 && Call(retry, "BlocksPendingItem") > Call(retry, "GetHeldItem") &&
                 Call(retry, "ReleasePointer") > Call(retry, "BlocksPendingItem") &&
@@ -57,6 +83,16 @@ internal static partial class Program
         WithRuntimeAssembly(plugin =>
         {
             const BindingFlags priv = BindingFlags.Static | BindingFlags.NonPublic;
+            var route = plugin.GetType("SailwindCoop.WorldServer.NativeConsumptionRules", true).GetMethod("ClaimsEatFood", priv);
+            bool Owns(bool native, bool complete, int prefab) =>
+                (bool)route.Invoke(null, new object[] { native, complete, prefab });
+            foreach (int prefab in new[] { 31, 43, 342 })
+                Assert(Owns(true, false, prefab) && Owns(true, true, prefab) && !Owns(false, false, prefab),
+                    "ordinary pinned food stays on the native path regardless of receipt readiness; no durable capability leaves vanilla");
+            Assert(Owns(true, true, 48) && !Owns(true, false, 48) &&
+                !Owns(true, true, 156) && !Owns(true, true, -1) && !Owns(true, true, 9000),
+                "negotiated mushroom, soup, unknown and modded prefab routes stay distinct");
+
             var game = Assembly.LoadFrom(GameAssemblyPath());
             var native = game.GetType("GoPointer", true).GetMethod("LateUpdate", BindingFlags.Instance | BindingFlags.NonPublic);
             var hooks = plugin.GetType("SailwindCoop.Sync.ItemPatches", true);

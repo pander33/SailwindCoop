@@ -38,6 +38,10 @@ namespace SailwindCoop.Runtime
                 if (ItemSync.Instance?.ApplyDetachedNativeWater(detached) != true) { ++i; continue; }
                 if (AssignedNetId == detached.Authority.Leader)
                     SendMarketEnvelope(NativeWaterCommitWire.Pack(detached));
+                // When the server switches this operation to independent delivery,
+                // the other endpoint may no longer be present in this scene. The
+                // old paired row must not hold subsequent work for this live end.
+                _pendingNativeWaterCommits.RemoveAll(commit => detached.Matches(commit));
                 _pendingDetachedWater.RemoveAt(i);
             }
             if (_pendingNativeWaterCommits.Count == 0) return;

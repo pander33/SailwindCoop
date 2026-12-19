@@ -145,7 +145,19 @@ internal static partial class Program
                 host.Tick(host.ClockMs + 5000);
                 var publicEcho = wire.Sent.Where(x => x.SessionId == leader.SessionId).Select(x => x.Msg)
                     .OfType<WorldAdminEnvelopeMsg>().Single(e => NativeWaterCommitWire.TryDetached(e, out var d) && d.Target);
+                // Both routes can briefly return before an independently delivered receipt is acknowledged.
+                var far = from.LocalPos;
+                from.LocalPos = spot;
+                wire.Sent.Clear();
+                host.Tick(host.ClockMs + 6900);
+                Assert(!wire.Sent.Any(x => x.Msg is WorldAdminEnvelopeMsg e &&
+                        NativeWaterCommitWire.TryCommit(e, out _)) &&
+                    wire.Sent.Count(x => x.SessionId == leader.SessionId && x.Msg is WorldAdminEnvelopeMsg e &&
+                        NativeWaterCommitWire.TryDetached(e, out _)) == 2,
+                    "an independently delivered endpoint cannot be reblocked by a combined retry");
+                from.LocalPos = far;
                 Send(leader, publicEcho);
+                host.Tick(host.ClockMs + 8600);
 
                 wire.Sent.Clear();
                 host.Tick(host.ClockMs + 25000);

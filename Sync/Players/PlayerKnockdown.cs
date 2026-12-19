@@ -353,6 +353,7 @@ namespace SailwindCoop.Sync
             ReleaseBodyMaterial();
             _immuneUntil = Time.time + ImmuneSeconds;
             _releasedPointers.Clear();
+            _releaseAfterConsume.Clear();
             try
             {
                 var coop = CoopBehaviour.Instance;
@@ -386,8 +387,8 @@ namespace SailwindCoop.Sync
         /// once, and then points at nothing: true skips the game's pointer.</summary>
         internal bool HandlePointer(GoPointer pointer)
         {
-            if (RetryReleaseAfterConsume(pointer)) return true;
             if (_body == null) return false;
+            if (RetryReleaseAfterConsume(pointer)) return true;
             ReleasePointerOnce(pointer);
             if (HelmVRCompat.TryGetHands(out var left, out var right))
             { ReleasePointerOnce(left); ReleasePointerOnce(right); }

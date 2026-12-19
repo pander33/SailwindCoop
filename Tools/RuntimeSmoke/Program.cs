@@ -184,6 +184,12 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Contains("--native-consume-custody-only"))
+        {
+            Test("Native food ownership and knockdown fences at the exact Sailwind input entry points", VerifyNativeConsumeCustodyInput);
+            Console.WriteLine("Runtime native consume custody: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
         if (args.Contains("--prepared-mission-history-only"))
         {
             Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
@@ -5099,6 +5105,10 @@ internal static partial class Program
             }
 
             var shipyardSync = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.ShipyardSync");
+            var applyRepair = shipyardSync.Methods.Single(m => m.Name == "ApplyAtomicShipyard");
+            Assert(applyRepair.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
+                    mr.DeclaringType.FullName == "SailwindCoop.Sync.BoatDamageSync" && mr.Name == "ResetRemoteWaterLevel"),
+                "Atomic shipyard repair resets the same per-hull smoothing state as native bilge projections");
             var shipyardDefer = shipyardSync.Methods.Single(m => m.Name == "Defer");
             Assert(shipyardDefer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsReceivingUnreliable"),

@@ -18,8 +18,12 @@ namespace SailwindCoop.Runtime
         private static readonly System.Reflection.FieldInfo ShelfKeeperRegion = AccessTools.Field(typeof(Shopkeeper), "parentRegion");
         internal static bool NativeShelfCheckoutFieldsReady => ShelfFieldsReady && ShelfKeeperRegion != null;
 
-        private const float ShelfQuoteSeconds = 4f, ShelfStatusSeconds = 3f;
-        private const int ShelfStatusAttempts = 5;
+        private const float ShelfQuoteSeconds = 4f;
+        private const int ShelfStatusSeconds = 3;
+        // First status may be immediate after reconnect. The final scheduled
+        // read-only probe must still occur strictly after the server lease.
+        private const int ShelfStatusAttempts =
+            NativeShelfCheckoutWire.PreparedQuoteLeaseSeconds / ShelfStatusSeconds + 2;
 
         private sealed class NativeShelfClick
         {

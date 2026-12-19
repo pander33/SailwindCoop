@@ -36,7 +36,8 @@ for example `Sailwind Co-op 0.20.0 (Thunderstore)`. Sections below that apply to
 ## Economy
 
 New Dedicated worlds start with personal wallets. When creating a team in **Teams**, choose
-**Personal wallets** or **Shared treasury**. There is no host wallet toggle in F8.
+**Personal wallets** or **Shared treasury**. Team leaders can change that choice in **Teams**;
+there is no host wallet toggle on the F8 Session card.
 
 **Shared treasury.** The server keeps team funds separately from each player's personal reserves.
 Actions paid from that treasury affect the team balance, not another player's personal wallet.
@@ -65,7 +66,7 @@ The Dedicated server keeps the authoritative mission journal for each team, incl
 
 - Clients open the native mission UI. Mission offers need not share one local offer index.
 - Supported freight deliveries resolve the matched crate, journal progress, payout and reputation on the server.
-- The payout goes to the mission's designated personal wallet or team treasury. It is not automatically divided between everyone online.
+- With a shared treasury, the payout goes into the team's treasury. In personal-wallet mode, eligible online teammates share the payout, with any rounding remainder going to the player reporting the delivery. Players in other teams do not share it.
 
 If the local mission UI disagrees with the server, use the journal returned by the Dedicated server.
 

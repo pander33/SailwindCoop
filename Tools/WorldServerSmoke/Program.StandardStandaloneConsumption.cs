@@ -93,6 +93,10 @@ internal static partial class Program
             writer.EnsureTemplate();
             writer.WriteCheckpoint(db, Array.Empty<OperationReceiptRecord>());
         }
+        using (var older = new WorldServerHost(partial, new NullTransport(), oldConfig,
+            prelockedCheckpoints: null, offlineMaintenanceMode: true))
+            Assert(older.Database.RequiresCompleteNativeConsumption && !older.Database.RequiresMushroomDelivery &&
+                !older.CompleteNativeConsumptionEnabled, "an older readable layout does not advertise CNC3 recovery");
         var original = Witness(partial);
         AssertLayoutRefused(() => { using var unsupported = Open(partial, oldConfig); });
         Assert(original == Witness(partial), "previous Dedicated profile is not opened, upgraded or overwritten");
