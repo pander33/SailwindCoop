@@ -347,6 +347,13 @@ namespace SailwindCoop.WorldServer
                     _sessionsById.Remove(session.SessionId);
                     return;
                 }
+                if (NativeShelfCheckoutWire.HasConflictingMods(hello.Capabilities))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This native shelf checkout pilot requires unmodified vanilla shop rules.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
                 session.SupportsNativeShelfCheckout = true;
             }
             if (Config.NativeOnsenPurchases)

@@ -23,7 +23,11 @@ namespace SailwindCoop.Sync
             { Id = id; Site = site; Revision = revision; Prefab = prefab; Currency = currency; Debit = debit; }
 
             internal bool Valid => Id != Guid.Empty && Site != 0 && Revision < NativeShelfCheckoutWire.StatusRevision &&
-                Prefab > 0 && Prefab < 390 && Currency >= 0 && Currency <= 3 && Debit >= 0;
+                NativeShelfCheckoutWire.ValidTerms(Prefab, Currency, Debit);
+
+            internal bool SameTicket(Pending other) => Valid && other.Valid && Id == other.Id &&
+                Site == other.Site && Revision == other.Revision && Prefab == other.Prefab &&
+                Currency == other.Currency && Debit == other.Debit;
 
             internal bool Matches(NativeShelfCheckoutWire.Projection projection) => Valid &&
                 projection.Site == Site && projection.PrefabIndex == Prefab && projection.Currency == Currency &&
@@ -47,6 +51,17 @@ namespace SailwindCoop.Sync
                 return result;
             }
             catch (FileNotFoundException) { return default; }
+        }
+
+        // Caller holds the same lease used by WriteNew. Preserve unresolved
+        // evidence in a non-active file; never overwrite another checkout.
+        internal static string ArchiveUnknown(string path, Pending value)
+        {
+            if (!value.SameTicket(Read(path)))
+                throw new IOException("The shelf purchase ticket changed before archival.");
+            string archive = path + ".unconfirmed-" + value.Id.ToString("N");
+            File.Move(path, archive);
+            return archive;
         }
 
         internal static void WriteNew(string path, Pending value)

@@ -25,6 +25,9 @@ namespace SailwindCoop.WorldServer
             Intent.Id == purchase.Id && Intent.Site == purchase.Site && Revision == purchase.ExpectedRevision &&
             Intent.Bubble == purchase.Bubble && Intent.Epoch == purchase.Epoch;
 
+        internal bool CanStillCommit(Guid id, ushort site, long now) =>
+            Intent.Id == id && Intent.Site == site && now <= ExpiresAtLogicMs;
+
         internal bool CanUse(NativeShelfCheckoutWire.Intent purchase, NativeShelfOffer current, long now,
             Guid treasury = default) => Matches(purchase, current, purchase.ExpectedRevision, now, treasury);
 
@@ -47,7 +50,7 @@ namespace SailwindCoop.WorldServer
         private bool TryQualifiedNativeShelf(WorldClientSession session, ushort site, out NativeShelfOffer offer)
         {
             offer = null;
-            if ((session.ModFeatures & (ModFeatures.EconomyOverhaul | ModFeatures.BetterTradeBook | ModFeatures.SharedMarkets)) != 0 ||
+            if ((session.ModFeatures & NativeShelfCheckoutWire.ConflictingMods) != 0 ||
                 ResolveQualifiedNativeShelfOffer == null ||
                 !VanillaShelfSites.IsNativeCheckoutSite(site) ||
                 !VanillaShelfSites.TryGet(site, out int prefab, out Vector3 anchor) ||
@@ -111,7 +114,9 @@ namespace SailwindCoop.WorldServer
                     () => CanActAtNativeShelf(session, intent, offer) &&
                           (quote || session.PreparedNativeShelfQuote?.CanUse(intent, offer, logicNow,
                               CurrentNativeShelfTreasury(session.PlayerId)) == true),
-                    out committed, originalQuoteKnown: session.PreparedNativeShelfQuote?.Identifies(intent) == true);
+                    out committed, originalQuoteKnown: session.PreparedNativeShelfQuote?.Identifies(intent) == true,
+                    quoteStillActive: statusLookup && session.PreparedNativeShelfQuote?.CanStillCommit(
+                        intent.Id, intent.Site, logicNow) == true);
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidDataException)
             {
@@ -193,9 +198,17 @@ namespace SailwindCoop.WorldServer
             }
         }
 
-        internal bool BlocksUntrustedNativeShelfTaken(ShopTakenMsg message) =>
-            NativeShelfCheckoutWal.IsEnabled(Database) &&
-            VanillaShelfSites.Resolve(message.PrefabIndex, message.Pos, out ushort site, out _) &&
-            VanillaShelfSites.IsNativeCheckoutSite(site);
+        internal bool BlocksUntrustedNativeShelfTaken(ShopTakenMsg message)
+        {
+            if (!NativeShelfCheckoutWal.IsEnabled(Database)) return false;
+            // Do not publish a legacy sight for a catalogue item anywhere it
+            // could affect server-owned pilot stock on an ordinary client.
+            // Match all candidates, even when strict quote geometry is ambiguous.
+            foreach (ushort site in VanillaShelfSites.NativeCheckoutSites)
+                if (VanillaShelfSites.TryGet(site, out int prefab, out Vector3 anchor) &&
+                    prefab == message.PrefabIndex && NativeShelfGeometry.MayAffectLegacyShelf(message.Pos, anchor))
+                    return true;
+            return false;
+        }
     }
 }

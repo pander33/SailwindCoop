@@ -27,12 +27,14 @@ namespace SailwindCoop.WorldServer
         }
 
         internal bool IsValid => Site != 0 && Port >= 0 && Port <= ushort.MaxValue &&
-            Prefab >= 0 && Prefab < 390 && Currency >= 0 && Currency < 4 && Debit > 0 &&
+            NativeShelfCheckoutWire.ValidTerms(Prefab, Currency, Debit) &&
             ValidPose(Anchor, Rotation) && !string.IsNullOrWhiteSpace(Scene) &&
             Encoding.UTF8.GetByteCount(Scene) <= 128 && Finite(Health) && Health >= 0f && Finite(Amount) && Amount >= 0f;
 
         // Sailwind 1.0.4 Sun.Update derives local solar time from the
         // player's globe X, not the shelf X; ShopItemSpawner accepts 07 and 18.
+        // Match native Sun.Update's single positive wrap. Normalizing a
+        // negative hour would open some western shops while vanilla is closed.
         internal bool IsOpenAt(float globalTime, float playerRealX)
         {
             if (!DayOnly) return true;

@@ -542,7 +542,8 @@ namespace SailwindCoop.Runtime
                 {
                     if (Application.version != "1.0.4" || !ShopPatches.NativeShelfCheckoutReady ||
                         !NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene) ||
-                        EconomyOverhaulCompat.Present || BetterTradeBookCompat.Present)
+                        EconomyOverhaulCompat.Present || BetterTradeBookCompat.Present ||
+                        NativeShelfCheckoutWire.HasConflictingMods(GetLocalCapabilities()))
                     {
                         EndLink("native-shelf-build-mismatch", "This world requires verified Sailwind 1.0.4 native shelf checkout and unmodified vanilla shop rules.");
                         return;

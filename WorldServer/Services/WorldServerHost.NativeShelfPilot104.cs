@@ -8,11 +8,9 @@ namespace SailwindCoop.WorldServer
     {
         // Sailwind 1.0.4 (Steam build 27491577), compiled separately from the
         // geometry-only spawner index. No prices or poses come from purchase intents.
-        private static readonly ushort[] ShelfPilotSites = { 355, 1082, 1107, 1482, 1589, 1754 };
-
         partial void ConfigureNativeShelfPilot()
         {
-            QualifiedNativeShelfSites = Array.AsReadOnly(ShelfPilotSites);
+            QualifiedNativeShelfSites = VanillaShelfSites.NativeCheckoutSites;
             ResolveQualifiedNativeShelfOffer = ResolveShelfPilotOffer;
         }
 

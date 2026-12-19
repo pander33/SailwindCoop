@@ -7,7 +7,7 @@ namespace SailwindCoop.Sync
 {
     internal sealed class ShelfPurchaseReplay
     {
-        internal const float PositionTolerance = 0.15f;
+        internal const float PositionTolerance = NativeShelfGeometry.LegacyShelfPositionTolerance;
         private readonly List<Entry> _entries = new List<Entry>();
 
         private struct Entry

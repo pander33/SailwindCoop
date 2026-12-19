@@ -18,6 +18,7 @@ internal static partial class Program
             var write = journal.GetMethod("WriteNew", Hidden);
             var read = journal.GetMethod("Read", Hidden);
             var acquire = journal.GetMethod("Lock", Hidden);
+            var archive = journal.GetMethod("ArchiveUnknown", Hidden);
             var id = pendingType.GetField("Id", BindingFlags.Instance | BindingFlags.NonPublic);
             string ticket = Path.Combine(smokeRoot, "native-shelf-ticket.bin");
             Guid original = Guid.NewGuid(), newRequest = Guid.NewGuid();
@@ -25,6 +26,10 @@ internal static partial class Program
             using ((IDisposable)acquire.Invoke(null, new object[] { ticket }))
             {
                 write.Invoke(null, new[] { ticket, NewTicket(original) });
+                bool leaseRefused = false;
+                try { ((IDisposable)acquire.Invoke(null, new object[] { ticket })).Dispose(); }
+                catch (TargetInvocationException e) when (e.InnerException is IOException) { leaseRefused = true; }
+                Assert(leaseRefused, "overlapping local sessions must not both hold the checkout-file lease");
                 bool refused = false;
                 try { write.Invoke(null, new[] { ticket, NewTicket(newRequest) }); }
                 catch (TargetInvocationException e) when (e.InnerException is IOException) { refused = true; }
@@ -44,6 +49,22 @@ internal static partial class Program
                 !Match(355, 918, 80, 1, 120, 5) && !Match(355, 918, 80, 0, 121, 5) &&
                 !Match(355, 918, 80, 0, 120, 4) && !Match(355, 918, 80, 0, 120, 6),
                 "read-only receipt matching must be exact for slot, terms, item, and next shelf revision");
+            using ((IDisposable)acquire.Invoke(null, new object[] { ticket }))
+            {
+                bool exactRequired = false;
+                try { archive.Invoke(null, new[] { ticket, NewTicket(newRequest) }); }
+                catch (TargetInvocationException e) when (e.InnerException is IOException) { exactRequired = true; }
+                Assert(exactRequired && (Guid)id.GetValue(read.Invoke(null, new object[] { ticket })) == original,
+                    "an outdated result cannot archive another player's active ticket");
+                string archived = (string)archive.Invoke(null, new[] { ticket, restored });
+                Assert((Guid)id.GetValue(read.Invoke(null, new object[] { archived })) == original &&
+                    (Guid)id.GetValue(read.Invoke(null, new object[] { ticket })) == Guid.Empty,
+                    "unknown historic outcome preserves evidence without locking the next intentional purchase");
+                write.Invoke(null, new[] { ticket, NewTicket(newRequest) });
+                Assert((Guid)id.GetValue(read.Invoke(null, new object[] { ticket })) == newRequest,
+                    "fresh checkout is independent of the preserved old attempt");
+            }
+
             File.WriteAllBytes(ticket, new byte[38]);
             bool corrupt = false;
             try { read.Invoke(null, new object[] { ticket }); }
@@ -83,6 +104,10 @@ internal static partial class Program
                 !receive.Body.Instructions.Any(i => i.OpCode == OpCodes.Stsfld && i.Operand is FieldReference f &&
                     f.DeclaringType.Name == "PlayerGold"),
                 "only accepted authoritative item and wallet streams may produce purchase side effects");
+            Assert(Calls(receive, "NativeShelfCheckoutWire", "IsArchivedStatus") &&
+                Calls(Find("DedicatedClientSession", "RetireNativeShelfPending"), "NativeShelfPurchaseJournal", "ArchiveUnknown") &&
+                !Calls(receive, "DedicatedClientSession", "RequestNativeShelfCheckout"),
+                "exact historical status may archive a ticket, never starts a replacement purchase");
             Assert(!receive.Body.Instructions.Any(i => i.Operand is FieldReference f && f.Name == "DomainRevision"),
                 "the receipt's global world revision is not the typed shelf revision");
             var stock = Find("DedicatedClientSession", "ProjectNativeShelfStock");

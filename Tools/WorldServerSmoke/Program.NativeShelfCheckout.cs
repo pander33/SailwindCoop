@@ -30,8 +30,9 @@ internal static partial class Program
             anchor, Quaternion.identity, "ShelfFixture", 100, 1, dayOnly: true);
         Assert(!Offer(100).IsOpenAt(7.999f, -135000f) && Offer(100).IsOpenAt(8, -135000f) &&
             Offer(100).IsOpenAt(19f, -135000f) && !Offer(100).IsOpenAt(19.001f, -135000f) &&
-            !Offer(100).IsOpenAt(23f, 270000f),
-            "day-only pilot shelf follows native longitude, inclusive opening hours and midnight wrap");
+            !Offer(100).IsOpenAt(23f, 270000f) && Offer(100).IsOpenAt(23.95f, 999000f) &&
+            !Offer(100).IsOpenAt(0f, -999000f),
+            "day-only pilot shelf follows native longitude, inclusive hours and one-way midnight wrap");
         Guid request = Guid.NewGuid();
         var issued = new NativeShelfCheckoutWire.Intent(request, site, 7, 4, NativeShelfCheckoutWire.QuoteRevision);
         var quote = new NativeShelfPreparedQuote(issued, Offer(100), 12, 1000);
@@ -129,6 +130,9 @@ internal static partial class Program
         var firstQuote = Send(Intent(request, NativeShelfCheckoutWire.QuoteRevision));
         Assert(NativeShelfCheckoutWire.TryProjection(firstQuote.ResultPayload, out var oldPrice) && oldPrice.Debit == 50,
             "show server retail quote before ledger debit");
+        var firstStatus = new NativeShelfCheckoutWire.Intent(request, site, 0, 0, NativeShelfCheckoutWire.StatusRevision);
+        Assert(!NativeShelfCheckoutWire.IsArchivedStatus(Send(firstStatus), request, site),
+            "status cannot archive a checkout while its matching quote can still commit");
         retail = 51;
         Assert(Send(Intent(request, NativeShelfCheckoutWire.QuoteRevision)).Status == (byte)OperationReceiptStatus.Conflict &&
             Send(Intent(request, 0)).Status == (byte)OperationReceiptStatus.Rejected &&
@@ -159,7 +163,12 @@ internal static partial class Program
                 NativeShelfCheckoutWire.TryStock(env, out var stock) && stock.RestockUnixMs == paid.RestockUnixMs &&
                 stock.ServerUnixMs > 0), "status refreshes stock using current server time without reissuing a historical item");
 
-        // A forged legacy sale notice cannot change or publish authoritative stock.
+        ulong afterSale = host.Database.LastOperationId;
+        Assert(NativeShelfCheckoutWire.IsArchivedStatus(Send(firstStatus), request, site) &&
+            host.Database.LastOperationId == afterSale && host.Database.Players[buyer.PlayerId].Currencies[0] == 49,
+            "superseded checkout can be archived after stock advances without duplicating or denying an earlier debit");
+
+        // Legacy sale notices never publish stock for the verified pilot.
         wire.Sent.Clear();
         ScopedSend(host, buyer.SessionId, new ShopTakenMsg { PrefabIndex = prefab, Pos = anchor });
         Assert(wire.Sent.All(p => !(p.Msg is ShopTakenMsg)) &&
@@ -240,6 +249,10 @@ internal static partial class Program
                 ExpectWalFence(() => engine.NativeShelfCheckout(buyerId, purchase, offer, utc, () => true, out _, originalQuoteKnown: true));
                 Assert(db.LastOperationId == 0 && db.Items.Count == 0 && Balance(db) == 100 &&
                     NativeShelfCheckoutWal.ReadStock(db, site).Revision == 0, "uncertain ahead-of-apply cannot publish a success");
+                var unclear = engine.NativeShelfCheckout(buyerId, status, null, utc, null, out _, quoteStillActive: false);
+                Assert(unclear.Status == (byte)OperationReceiptStatus.Conflict &&
+                    !NativeShelfCheckoutWire.IsArchivedStatus(unclear, id, site),
+                    "an uncertain WAL cannot seal an unresolved receipt");
             }
             else
             {
@@ -288,6 +301,10 @@ internal static partial class Program
         Assert(engineAfter.NativeShelfCheckout(buyerId, purchase, offer, later, () => true, out _).Status ==
             (byte)OperationReceiptStatus.Conflict && reopened.LastOperationId == 1,
             "expired receipt cannot reissue an unchanged request at a replenished shelf");
+        var lostHistory = engineAfter.NativeShelfCheckout(buyerId, status, null, later, null, out _, quoteStillActive: false);
+        Assert(NativeShelfCheckoutWire.IsArchivedStatus(lostHistory, id, site) && reopened.LastOperationId == 1 &&
+            Balance(recoveredDb) == 50 && recoveredDb.Items.Count == 1,
+            "aged-out successful receipt can release the client gate without refunding or replaying the prior purchase");
         var expensive = new NativeShelfOffer(site, 0, 80, 0, 81, offer.Anchor, offer.Rotation, offer.Scene, 100, 1);
         Assert(engineAfter.NativeShelfCheckout(secondId, newPurchase, expensive, later, () => true, out _, originalQuoteKnown: true).Status ==
             (byte)OperationReceiptStatus.Rejected && reopened.LastOperationId == 1 && recoveredDb.Players[secondId].Currencies[0] == 80,

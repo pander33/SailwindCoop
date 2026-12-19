@@ -37,9 +37,10 @@ internal static class NativeShelfCheckoutWireTests
             Require(!NativeShelfCheckoutWire.TryIntent(intent, out _), "reject trailing request bytes");
         }
 
-        var quote = new NativeShelfCheckoutWire.Projection(19, 0, 80, 2, 60, 400, 34, 0);
+        var virgin = new NativeShelfCheckoutWire.Projection(19, 0, 80, 2, 60, 400, 0, 0);
+        var quote = new NativeShelfCheckoutWire.Projection(19, 0, 80, 2, 60, 400, 34, 1234000);
         var bought = new NativeShelfCheckoutWire.Projection(19, 9001, 80, 2, 60, 340, 35, 1234567);
-        foreach (var projection in new[] { quote, bought })
+        foreach (var projection in new[] { virgin, quote, bought })
         {
             var bytes = NativeShelfCheckoutWire.EncodeProjection(projection);
             ulong op = projection.ItemId == 0 ? 0UL : 200UL;
@@ -61,6 +62,29 @@ internal static class NativeShelfCheckoutWireTests
             bytes[0] ^= 0x80;
             Require(!NativeShelfCheckoutWire.TryProjection(bytes, out _), "reject receipt from a different domain");
         }
+
+        bool ValidProjection(uint item, int prefab, int debit, int balance, uint revision, long restock) =>
+            NativeShelfCheckoutWire.TryProjection(NativeShelfCheckoutWire.EncodeProjection(
+                new NativeShelfCheckoutWire.Projection(19, item, prefab, 2, debit, balance, revision, restock)), out _);
+        Require(!ValidProjection(0, 0, 60, 400, 0, 0) && !ValidProjection(0, 80, 0, 400, 0, 0) &&
+            !ValidProjection(0, 80, 60, -1, 0, 0) && !ValidProjection(0, 80, 60, 400, 2, 0) &&
+            !ValidProjection(0, 80, 60, 400, 0, 1234000) && !ValidProjection(9001, 80, 60, 340, 0, 0) &&
+            ValidProjection(9001, 80, 60, 0, 1, 1234000),
+            "quote, journal and committed projection use the same paid-catalogue and stock invariants");
+        Require(!NativeShelfCheckoutWire.HasConflictingMods(null) &&
+            NativeShelfCheckoutWire.HasConflictingMods(new[] { new ModCapabilityEntry
+            {
+                Guid = "DogEggz.EconomyOverhaul", FeatureFlags = (ulong)ModFeatures.SharedMarkets
+            } }), "admission does not negotiate native shelves with a known competing market adapter");
+
+        var lookup = new NativeShelfCheckoutWire.Intent(request, 19, 0, 0, NativeShelfCheckoutWire.StatusRevision);
+        var archivedPacket = NativeShelfCheckoutWire.EncodeResult(NativeShelfCheckoutWire.ArchivedStatus(lookup));
+        Require(NativeShelfCheckoutWire.TryResult(archivedPacket, out var archived) &&
+            archived.Status == (byte)OperationReceiptStatus.Conflict && archived.OperationId == 0 &&
+            NativeShelfCheckoutWire.IsArchivedStatus(archived, request, 19) &&
+            !NativeShelfCheckoutWire.IsArchivedStatus(archived, request, 20) &&
+            !NativeShelfCheckoutWire.IsArchivedStatus(archived, Guid.NewGuid(), 19),
+            "unknown settled outcome stays a backwards-readable Conflict and matches the exact pending ID and site");
 
         var stock = NativeShelfCheckoutWire.EncodeStock(new NativeShelfCheckoutWire.Stock(19, 35, 1234567, 1200000));
         Require(NativeShelfCheckoutWire.TryStock(stock, out var sale) &&

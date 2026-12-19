@@ -30,21 +30,37 @@ namespace SailwindCoop.WorldServer
         }
 
         internal OperationReceiptMsg NativeShelfCheckout(Guid actor, NativeShelfCheckoutWire.Intent intent,
-            NativeShelfOffer offer, long now, Func<bool> scopeAllows, out ItemRecord committed, bool originalQuoteKnown = false)
+            NativeShelfOffer offer, long now, Func<bool> scopeAllows, out ItemRecord committed,
+            bool originalQuoteKnown = false, bool quoteStillActive = true)
         {
             committed = null;
             lock (_txLock)
             {
                 var disabled = "Native shelf checkout unavailable.";
-                if (!NativeShelfCheckoutWal.IsEnabled(_db) || intent.Id == Guid.Empty || actor == Guid.Empty ||
-                    !_db.Players.TryGetValue(actor, out var payer))
-                    return RejectedReceipt(intent.Id, OperationReceiptStatus.Rejected, disabled);
-
                 bool status = intent.ExpectedRevision == NativeShelfCheckoutWire.StatusRevision;
                 bool quote = intent.ExpectedRevision == NativeShelfCheckoutWire.QuoteRevision;
+                if (!NativeShelfCheckoutWal.IsEnabled(_db) || intent.Id == Guid.Empty || actor == Guid.Empty ||
+                    !_db.Players.TryGetValue(actor, out var payer))
+                    return RejectedReceipt(intent.Id, status ? OperationReceiptStatus.Conflict : OperationReceiptStatus.Rejected, disabled);
+
                 if (!quote && TryGetNativeShelfReceipt(actor, intent, now, out var previous)) return previous;
+                var wal = WalTx.Wal;
+                bool healthy = !WalTx.IsReadOnly && wal?.CanWriteDurableFeature(DurableWorldFeatures.NativeShelfCheckoutV1) == true &&
+                    wal.RecoveryFailure == WalRecoveryFailure.None && wal.LastOperationId == _db.LastOperationId;
                 if (status)
-                    return RejectedReceipt(intent.Id, OperationReceiptStatus.Conflict, "No retained receipt. Status unknown; do not retry as a new purchase.");
+                {
+                    // Requests are handled in reliable Market order. An old peer
+                    // for this identity is evicted at authentication; a commit can
+                    // only use the current session's matching unexpired quote.
+                    // Without that quote and with no WAL recovery outstanding, the
+                    // attempt cannot subsequently commit here. Cache absence alone
+                    // does not establish whether it already paid.
+                    if (healthy && !quoteStillActive && VanillaShelfSites.IsNativeCheckoutSite(intent.Site))
+                        return NativeShelfCheckoutWire.ArchivedStatus(intent);
+                    return RejectedReceipt(intent.Id, OperationReceiptStatus.Conflict, "Purchase status is still unavailable.");
+                }
+                if (!healthy)
+                    return RejectedReceipt(intent.Id, quote ? OperationReceiptStatus.Rejected : OperationReceiptStatus.Conflict, disabled);
                 // Without the original quote or an existing receipt this may
                 // be a retry from an earlier connection after receipt expiry.
                 // Only a known original uncommitted quote permits a terminal denial.
@@ -58,7 +74,7 @@ namespace SailwindCoop.WorldServer
                 if (quote)
                 {
                     var quoteWallet = ResolveActiveWallet(payer, out var quoteTreasury);
-                    if (quoteWallet?.Length != 4 ||
+                    if (quoteWallet?.Length != 4 || quoteWallet[offer.Currency] < 0 ||
                         (quoteTreasury != null && !quoteTreasury.MemberPlayerIds.Contains(actor)))
                         return RejectedReceipt(intent.Id, OperationReceiptStatus.Rejected, disabled);
                     return new OperationReceiptMsg

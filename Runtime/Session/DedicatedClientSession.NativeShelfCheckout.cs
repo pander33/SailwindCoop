@@ -45,7 +45,7 @@ namespace SailwindCoop.Runtime
         private NativeShelfClick _nativeShelfQuote, _nativeShelfPurchasedPanel;
         private NativeShelfPurchaseJournal.Pending _nativeShelfPending;
         private string _nativeShelfJournalPath;
-        private bool _nativeShelfJournalRead;
+        private bool _nativeShelfJournalRead, _nativeShelfJournalCorrupt;
         private float _nativeShelfNextStatus, _lastNativeShelfCooldown;
         private int _nativeShelfStatusChecks;
         private readonly Dictionary<ushort, NativeShelfCooldown> _nativeShelfCooldowns =
@@ -60,7 +60,7 @@ namespace SailwindCoop.Runtime
             _nativeShelfQuote = _nativeShelfPurchasedPanel = null;
             _nativeShelfPending = default;
             _nativeShelfJournalPath = null;
-            _nativeShelfJournalRead = false;
+            _nativeShelfJournalRead = _nativeShelfJournalCorrupt = false;
             _nativeShelfNextStatus = _lastNativeShelfCooldown = 0f;
             _nativeShelfStatusChecks = 0;
             _nativeShelfCooldowns.Clear();
@@ -86,7 +86,7 @@ namespace SailwindCoop.Runtime
 
             if (!ReadNativeShelfJournal())
             {
-                ShelfNotice("Cannot check the previous shelf purchase. Nothing was charged.");
+                ShelfNotice("Cannot check the previous shelf purchase. No new charge was sent.");
                 return;
             }
 
@@ -141,7 +141,7 @@ namespace SailwindCoop.Runtime
             prefab = save.prefabIndex;
             currency = (int)region.portRegion;
             debit = keeper.GetLocalPrice(item);
-            return currency >= 0 && currency <= 3 && debit >= 0;
+            return NativeShelfCheckoutWire.ValidTerms(prefab, currency, debit);
         }
 
         private bool IsCurrentNativeShelfClick(NativeShelfClick click)
@@ -220,6 +220,12 @@ namespace SailwindCoop.Runtime
             }
 
             if (!_nativeShelfPending.Valid || receipt.ClientRequestGuid != _nativeShelfPending.Id) return;
+            if (NativeShelfCheckoutWire.IsArchivedStatus(receipt, _nativeShelfPending.Id, _nativeShelfPending.Site))
+            {
+                if (RetireNativeShelfPending(archiveUnknown: true))
+                    ShelfNotice("The old purchase can no longer go through, but its result is unknown. Check your wallet before buying again.");
+                return;
+            }
             if (receipt.Status == (byte)OperationReceiptStatus.Rejected && receipt.OperationId == 0)
             {
                 if (RetireNativeShelfPending())
@@ -234,11 +240,19 @@ namespace SailwindCoop.Runtime
             // authoritative server streams. A historical receipt is UI-only.
             var boughtClick = _nativeShelfPurchasedPanel;
             if (!RetireNativeShelfPending()) return; // do not repeat purchase feedback while a journal is unreadable
-            if (boughtClick?.Panel == true && AtBuyPanel(boughtClick.Keeper, boughtClick.Item))
-                BuyItemUI.instance.DeactivateUI();
-            UISoundPlayer.instance?.PlayGoldSound();
-            MoneyNotification.instance?.PlayNotif(-bought.Debit, bought.Currency);
-            ShelfNotice("Purchase confirmed. Pick up your item by the shelf.");
+            if (boughtClick != null)
+            {
+                var panel = BuyItemUI.instance;
+                if (panel != null && boughtClick.Panel && AtBuyPanel(boughtClick.Keeper, boughtClick.Item))
+                    panel.DeactivateUI();
+                var sound = UISoundPlayer.instance;
+                if (sound != null) sound.PlayGoldSound();
+                var money = MoneyNotification.instance;
+                if (money != null) money.PlayNotif(-bought.Debit, bought.Currency);
+                ShelfNotice("Purchase confirmed. Pick up your item by the shelf.");
+            }
+            else
+                ShelfNotice("The server confirmed your earlier shelf purchase.");
         }
 
         private void CommitNativeShelfQuote(NativeShelfClick click, NativeShelfCheckoutWire.Projection quote)
@@ -282,6 +296,7 @@ namespace SailwindCoop.Runtime
         private bool ReadNativeShelfJournal()
         {
             if (_nativeShelfJournalRead) return true;
+            if (_nativeShelfJournalCorrupt) return false;
             if (!Guid.TryParse(WorldId, out Guid world) || world == Guid.Empty || WorldEpoch == 0 || PlayerId == Guid.Empty)
                 return false;
             try
@@ -297,19 +312,26 @@ namespace SailwindCoop.Runtime
             }
             catch (Exception e)
             {
+                // Invalid content is not a missing file. Stop rereading or
+                // logging it every tick; reconnect allows a repaired ticket.
+                if (e is InvalidDataException) _nativeShelfJournalCorrupt = true;
                 Plugin.Logger?.LogWarning("[Shelf] Could not read checkout ticket: " + e.Message);
                 return false;
             }
         }
 
-        private bool RetireNativeShelfPending()
+        private bool RetireNativeShelfPending(bool archiveUnknown = false)
         {
             try
             {
                 using var handle = NativeShelfPurchaseJournal.Lock(_nativeShelfJournalPath);
                 var onDisk = NativeShelfPurchaseJournal.Read(_nativeShelfJournalPath);
-                bool sameTicket = onDisk.Id == _nativeShelfPending.Id;
-                if (sameTicket) File.Delete(_nativeShelfJournalPath);
+                bool sameTicket = _nativeShelfPending.SameTicket(onDisk);
+                if (sameTicket)
+                {
+                    if (archiveUnknown) NativeShelfPurchaseJournal.ArchiveUnknown(_nativeShelfJournalPath, onDisk);
+                    else File.Delete(_nativeShelfJournalPath);
+                }
                 _nativeShelfPending = sameTicket ? default : onDisk;
                 _nativeShelfPurchasedPanel = null;
                 _nativeShelfNextStatus = Time.realtimeSinceStartup;
@@ -341,7 +363,7 @@ namespace SailwindCoop.Runtime
             if (!_nativeShelfPending.Valid || _nativeShelfStatusChecks > ShelfStatusAttempts) return;
             if (++_nativeShelfStatusChecks > ShelfStatusAttempts)
             {
-                ShelfNotice("Purchase status unknown. Rejoin to check, or retry the quote at the same shelf.");
+                ShelfNotice("Purchase status not available yet. Rejoin to check, or ask for a quote at the same shelf.");
                 return;
             }
 
