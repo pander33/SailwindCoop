@@ -4745,17 +4745,17 @@ internal static partial class Program
 
     private sealed class CapturingTransport : IWorldServerTransport
     {
-        public struct CapturedPacket { public uint SessionId; public byte Channel; public INetMessage Msg; }
+        public struct CapturedPacket { public uint SessionId; public byte Channel; public DeliveryMethod Method; public INetMessage Msg; }
         public readonly List<CapturedPacket> Sent = new List<CapturedPacket>();
 
         public void SendToPeer(uint peerSessionId, byte channel, DeliveryMethod method, INetMessage msg)
-            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Msg = msg });
+            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = msg });
 
         public void SendRawEnvelope(uint peerSessionId, byte channel, DeliveryMethod method, uint bubbleId, uint bubbleEpoch, uint senderNetId, MsgType innerType, ArraySegment<byte> innerPayload)
-            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Msg = new RelayStampedEnvelopeMsg { BubbleId = bubbleId, BubbleEpoch = bubbleEpoch, TrueSenderNetId = senderNetId, InnerMsgType = innerType } });
+            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = new RelayStampedEnvelopeMsg { BubbleId = bubbleId, BubbleEpoch = bubbleEpoch, TrueSenderNetId = senderNetId, InnerMsgType = innerType } });
 
         public void SendRawDirect(uint peerSessionId, byte channel, DeliveryMethod method, MsgType msgType, ArraySegment<byte> payload)
-            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Msg = Protocol.ReadBody(msgType, new NetDataReader(payload.Array ?? Array.Empty<byte>(), payload.Offset, payload.Offset + payload.Count)) });
+            => Sent.Add(new CapturedPacket { SessionId = peerSessionId, Channel = channel, Method = method, Msg = Protocol.ReadBody(msgType, new NetDataReader(payload.Array ?? Array.Empty<byte>(), payload.Offset, payload.Offset + payload.Count)) });
 
         public void DisconnectPeer(uint peerSessionId, RejectReason reason, string detail) { }
     }

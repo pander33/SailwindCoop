@@ -14,6 +14,7 @@ using System.Runtime.CompilerServices;
 using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.Sync;
+using SailwindCoop.Runtime;
 using UnityEngine;
 namespace UnityEngine {
  public static class Time { public static float unscaledTime, time, realtimeSinceStartup; }
@@ -196,6 +197,8 @@ namespace SailwindCoop.Sync {
  }
  internal static class InteractionContext { internal static bool Suppressed; internal static bool HasInput=>false; }
  internal static class DedicatedCargoTradeModule { internal static bool PayoffModifier; }
+}
+namespace SailwindCoop.Runtime {
  internal sealed class CoopBehaviour {
   internal static CoopBehaviour Instance;
   internal CoopNet Net;
@@ -203,6 +206,9 @@ namespace SailwindCoop.Sync {
   internal sealed class DedicatedCargoPilotStub {
    internal bool SupportsCargoPriceGrid, SupportsNativeCargoQuotes, SupportsCreditPayoff;
    internal CargoTradeStub CargoTrade;
+   internal bool HasNativeShelfCooldown => false;
+   internal bool NativeShelfIsCooling(int prefabIndex, Vector3 realPos) => throw new InvalidOperationException("The market fixture does not negotiate native shelf cooldowns");
+   internal void CancelShelfPanel() {}
   }
   internal sealed class CargoTradeStub {
    internal int PayoffRequests;
@@ -211,6 +217,8 @@ namespace SailwindCoop.Sync {
    internal void Select(EconomyUI ui, bool buy, bool economyOverhaul, bool borrow = false, int quantity = 1) => throw new InvalidOperationException("The legacy fixture must not call the Dedicated cargo pilot");
   }
  }
+}
+namespace SailwindCoop.Sync {
  public static class ItemOwnership {
     public static bool Allowed(Good item) => true;
     public static bool CanUseLocal(object item, string deny = null) => true;

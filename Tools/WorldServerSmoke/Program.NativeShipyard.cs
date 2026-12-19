@@ -17,6 +17,7 @@ internal static partial class Program
             () => TestNativeShipyardIngress(root));
         Test("1.0.4 shipyard pending quote survives a shared-wallet recovery and server drain without charging",
             () => TestNativeShipyardIngress(root, shared: true));
+        Test("Scoped shipyard pays once and keeps the exact moving vessel lease through paint", () => TestNativeShipyardScopedLease(root));
         Test("Shipyard WAL-only replay and uncertain append keep wallet, paint and repair atomic",
             () => TestNativeShipyardWal(root));
         Test("A structural refit invalidates old rope lengths live and on WAL replay",
@@ -33,12 +34,28 @@ internal static partial class Program
         ack.Serialize(w);
         var decoded = Protocol.ReadBody(ack.Type, new NetDataReader(w.CopyData())) as HelloExtAckMsg;
         Assert(decoded?.AtomicNativeShipyardV1 == true && decoded.NativeRescueV2 && decoded.PreparedMissionHistory &&
-            decoded.WorldEpoch == 5, "shipyard capability preserves sorted neighboring CAP1 IDs");
+            decoded.WorldEpoch == 5 && !decoded.NativeShipyardLeaseContinuity, "legacy opt-in capability preserves sorted neighboring CAP1 IDs");
+        ack.NativeShipyardLeaseContinuity = true;
+        w.Reset();
+        ack.Serialize(w);
+        var extended = w.CopyData();
+        decoded = Protocol.ReadBody(ack.Type, new NetDataReader(extended)) as HelloExtAckMsg;
+        Assert(decoded?.AtomicNativeShipyardV1 == true && decoded.NativeShipyardLeaseContinuity &&
+            extended[^4] == 7 && extended[^3] == 0 && extended[^2] == 21 && extended[^1] == 0,
+            "scoped opt-in replaces old CAP1 ID 8 with 21 rather than silently admitting legacy clients");
         Assert(ShipyardOrderWire.ProjectionMode(GenerationOrder.Future, false) == ShipyardProjectionMode.AppearanceAndRepair &&
             ShipyardOrderWire.ProjectionMode(GenerationOrder.Current, false) == ShipyardProjectionMode.AppearanceOnly &&
             ShipyardOrderWire.ProjectionMode(GenerationOrder.Future, true) == ShipyardProjectionMode.Wait &&
             ShipyardOrderWire.ProjectionMode(GenerationOrder.Past, true) == ShipyardProjectionMode.Ignore,
             "a same-generation manifest or a handover cannot be overwritten by delayed repair effects");
+        Assert(ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Future, false, true, true) ==
+                ShipyardProjectionMode.AppearanceAndRepair &&
+            ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Future, true, true, true) == ShipyardProjectionMode.Wait &&
+            ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Future, false, false, true) == ShipyardProjectionMode.Wait &&
+            ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Future, false, true, false) == ShipyardProjectionMode.Wait &&
+            ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Current, false, true, true) == ShipyardProjectionMode.AppearanceOnly &&
+            ShipyardOrderWire.ClosedPreviewCutMode(GenerationOrder.Past, false, true, true) == ShipyardProjectionMode.Ignore,
+            "only a closed, exact body settle permits an early paid cut; real holds and stale repair remain fenced");
         Assert(!new ServerConfig().AtomicNativeShipyard &&
             ServerConfig.FromJson("{\"AtomicNativeShipyard\":true}").AtomicNativeShipyard, "strict checkout remains explicit opt-in");
 
@@ -203,6 +220,172 @@ internal static partial class Program
         });
         Assert(vessel.Generation == gen + 1 && vessel.HullColors[1] == 0,
             "legacy leader refit cannot bypass authoritatively paid checkout in strict mode");
+    }
+
+    private static void TestNativeShipyardScopedLease(string root)
+    {
+        string world = Path.Combine(root, "native-shipyard-scoped");
+        var cfg = new ServerConfig { WorldId = "native-shipyard-scoped", UseRealStarterWorld = false, CrewMode = ServerConfig.CrewModeSoloTeams,
+            RequireScopedAuthorityV1 = true, AtomicNativeShipyard = true };
+        var wire = new CapturingTransport();
+        using var host = new WorldServerHost(world, wire, cfg);
+        host.Tick(50);
+        Assert(WorldPortCatalog.TryGetPort(0, out var port), "native shipyard port");
+        var pier = new Vector3(port.X, 0, port.Z);
+        var vessel = host.Database.AddStarterVessel(20, pier);
+        vessel.PrefabIndex = 20;
+        vessel.RopeLengths = new[] { .2f, .6f };
+        vessel.HullDamage = .04f;
+        vessel.WaterLevel = .12f;
+        vessel.Oakum = .5f;
+
+        WorldClientSession Join(uint sid, Action<PlayerRecord> prepare)
+        {
+            var key = ScopedBegin(host, cfg, wire, sid, pier, prepare: prepare);
+            ScopedSceneReady(host, key);
+            ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, ScopedFence(wire, key)));
+            Assert(host.Sessions.TryGetBySessionId(sid, out var peer) && peer.Stage == PeerJoinStage.Playing &&
+                wire.Sent.Where(x => x.SessionId == sid).Select(x => x.Msg).OfType<HelloExtAckMsg>()
+                    .Where(x => x.Mode <= 1).All(x => x.NativeShipyardLeaseContinuity), "both signed phases negotiate scoped shipyard");
+            return peer;
+        }
+
+        CrewRecord crew = null;
+        var a = Join(76, profile =>
+        {
+            crew = host.Database.Crews[profile.CrewId];
+            vessel.OwnerCrewId = crew.CrewId;
+            vessel.OriginalOwnerPlayerId = profile.PlayerId;
+            vessel.PrivateControls = false;
+            crew.OwnedVesselIds.Add(vessel.VesselId);
+            profile.Currencies[0] = 4000;
+        });
+        var b = Join(77, profile =>
+        {
+            profile.CrewId = crew.CrewId;
+            crew.MemberPlayerIds.Add(profile.PlayerId);
+            profile.Currencies[0] = 4000;
+        });
+        host.StepClustering(host.CurrentLogicMsExternal(), forceRun: true);
+        Assert(a.Routing.BubbleId != 0 && a.Routing.BubbleId == b.Routing.BubbleId, "real signed peers share the shop's scope");
+        var holder = a.Routing.IsBubbleLeader ? a : b;
+        var buyer = ReferenceEquals(holder, a) ? b : a;
+        var wallet = host.Database.Players[buyer.PlayerId].Currencies;
+        var holderWallet = host.Database.Players[holder.PlayerId].Currencies;
+        uint gen = vessel.Generation;
+
+        ShipyardOrderWire.Order Order(int paint, bool repair = false) => new ShipyardOrderWire.Order
+        {
+            Epoch = host.Database.WorldEpoch, Id = Guid.NewGuid(), Step = ShipyardOrderStep.Quote,
+            Boat = vessel.BoatIndex, Generation = vessel.Generation, Repair = repair,
+            Colors = new[] { -1, paint, -1, -1, -1 },
+        };
+        void Send(WorldClientSession session, ShipyardOrderWire.Order order) =>
+            ScopedSend(host, session.SessionId, ShipyardOrderWire.Pack(order), PeerExt.MarketChannel);
+        ShipyardOrderWire.Reply Last(WorldClientSession session, Guid id) =>
+            wire.Sent.Where(x => x.SessionId == session.SessionId && x.Channel == PeerExt.MarketChannel &&
+                    x.Method == DeliveryMethod.ReliableOrdered).Select(x => x.Msg).OfType<WorldAdminEnvelopeMsg>()
+                .Select(x => ShipyardOrderWire.TryReply(x, out var result) ? result : null).Last(x => x?.Id == id);
+
+        var order = Order(2, repair: true);
+        ulong unpaid = host.Database.LastOperationId;
+        Send(buyer, order);
+        Assert(!host.CanPublishScopedVessel(holder, vessel.BoatIndex) &&
+            Last(buyer, order.Id).Result == ShipyardOrderResult.Refused && wallet[0] == 4000 &&
+            host.Database.LastOperationId == unpaid, "without a vessel grant the signed scope still cannot accept payment");
+
+        host.Tick(100);
+        var offered = ScopedSent(wire, holder.SessionId, ScopedAuthorityOp.LeasePrepare).LastOrDefault();
+        Assert(ScopedAuthorityWire.TryLease(offered, out var lease) && lease.Vessel == vessel.VesselId,
+            "prepare references the exact paid hull");
+        ScopedSend(host, holder.SessionId, ScopedAuthorityWire.Lease(ScopedAuthorityOp.LeaseReady, lease));
+        Assert(host.CanPublishScopedVessel(holder, vessel.BoatIndex) && !host.CanPublishScopedVessel(buyer, vessel.BoatIndex),
+            "buyer and simulator really are distinct");
+
+        BubbleCheckpointMsg Sample(ScopedLease scope, float offset, long tick) => new BubbleCheckpointMsg
+        {
+            BubbleId = scope.Bubble, BubbleEpoch = scope.Epoch, Tick = Math.Max(scope.SampleTick, 100000L) + tick,
+            Vessels = new[] { new VesselCheckpointDto
+            {
+                VesselId = scope.Vessel, BoatIndex = scope.Boat, Generation = scope.Generation,
+                RealPos = pier + new Vector3(offset, 0, 0), Rot = Quaternion.identity, LinearVel = new Vector3(.4f, 0, 0),
+                RopeLengths = new[] { .2f, .6f },
+                Damage = new BoatDamageDto { HullDamage = vessel.HullDamage, WaterLevel = vessel.WaterLevel, Oakum = .5f },
+            } },
+        };
+        ScopedSend(host, holder.SessionId, Sample(lease, 2, 1), stamps: new[] { new ScopedPoseStamp(lease) });
+        Assert(vessel.RealPos.x == pier.x + 2 && vessel.LinearVel.x == .4f, "an unsaved moving hull sample is current");
+
+        order = Order(2, repair: true);
+        Send(buyer, order);
+        var quote = Last(buyer, order.Id);
+        Assert(quote.Result == ShipyardOrderResult.Quote, "the native base price and repair produce a genuine quote");
+        order.Step = ShipyardOrderStep.Confirm;
+        order.Ticket = quote.Ticket;
+        Send(buyer, order);
+        var paid = Last(buyer, order.Id);
+        var observer = wire.Sent.Where(x => x.SessionId == holder.SessionId && x.Channel == PeerExt.MarketChannel &&
+                x.Method == DeliveryMethod.ReliableOrdered).Select(x => x.Msg).OfType<WorldAdminEnvelopeMsg>()
+            .Select(x => ShipyardOrderWire.TryReply(x, out var result) ? result : null)
+            .Single(x => x?.Result == ShipyardOrderResult.Projection);
+        (int Index, ShipyardOrderWire.Reply Result) HolderAuthority(ulong operation) =>
+            wire.Sent.Select((packet, index) => (packet, index))
+                .Where(x => x.packet.SessionId == holder.SessionId && x.packet.Channel == PeerExt.InteractiveChannel &&
+                    x.packet.Method == DeliveryMethod.ReliableOrdered && x.packet.Msg is WorldAdminEnvelopeMsg)
+                .Select(x => (Index: x.index, Result: ShipyardOrderWire.TryReply((WorldAdminEnvelopeMsg)x.packet.Msg, out var r) ? r : null))
+                .Single(x => x.Result?.Result == ShipyardOrderResult.Projection && x.Result.Op == operation);
+        Assert(paid.Result == ShipyardOrderResult.Committed && paid.Op == observer.Op && paid.Generation == gen + 1 &&
+            observer.Generation == paid.Generation && observer.Repair && wallet[0] == 4000 - quote.Cost && holderWallet[0] == 4000 &&
+            HolderAuthority(paid.Op).Result.Generation == paid.Generation &&
+            !wire.Sent.Any(x => x.SessionId == buyer.SessionId && x.Channel == PeerExt.InteractiveChannel &&
+                x.Msg is WorldAdminEnvelopeMsg m && ShipyardOrderWire.TryReply(m, out var pr) && pr.Op == paid.Op),
+            "payer is debited once; only the real holder gets the extra interactive authority projection");
+        Assert(vessel.Generation == gen + 1 && vessel.HullColors[1] == 2 && vessel.HullDamage == 0f && vessel.WaterLevel == 0f &&
+            vessel.Oakum == .5f && vessel.RealPos.x == pier.x + 2 && vessel.LinearVel.x == .4f &&
+            vessel.RopeLengths.SequenceEqual(new[] { .2f, .6f }), "paid paint and bilge/damage repair leave physical rig and pose intact");
+
+        host.StepClustering(200, forceRun: true);
+        Assert(host.CanPublishScopedVessel(holder, vessel.BoatIndex) &&
+            !host.Handovers.HasActiveHandover(vessel.BoatIndex), "same scoped lease is not a cold handover after repaint");
+        var successor = new ScopedLease(lease.Holder, lease.Vessel, lease.Boat, gen + 1,
+            lease.Bubble, lease.Epoch, lease.Transfer, lease.SampleTick);
+        ScopedSend(host, holder.SessionId, Sample(lease, 3, 2), stamps: new[] { new ScopedPoseStamp(lease) });
+        Assert(vessel.RealPos.x == pier.x + 2, "stale exact previous generation is immediately fenced");
+        ScopedSend(host, holder.SessionId, Sample(successor, 4, 3), stamps: new[] { new ScopedPoseStamp(successor) });
+        Assert(vessel.RealPos.x == pier.x + 4, "same authenticated transfer accepts successor poses");
+
+        Send(buyer, order);
+        Assert(Last(buyer, order.Id).Op == paid.Op && wallet[0] == 4000 - quote.Cost,
+            "an exact receipt retry does not debit or renew again");
+        var self = Order(3);
+        Send(holder, self);
+        var selfQuote = Last(holder, self.Id);
+        Assert(selfQuote.Result == ShipyardOrderResult.Quote, "holder can buy its own paint");
+        self.Step = ShipyardOrderStep.Confirm;
+        self.Ticket = selfQuote.Ticket;
+        Send(holder, self);
+        var ownPaid = Last(holder, self.Id);
+        var ownProjection = HolderAuthority(ownPaid.Op);
+        var paidLease = new ScopedLease(lease.Holder, lease.Vessel, lease.Boat, gen + 2,
+            lease.Bubble, lease.Epoch, lease.Transfer, lease.SampleTick);
+        Assert(ownPaid.Result == ShipyardOrderResult.Committed && ownProjection.Result.Generation == gen + 2 &&
+            holderWallet[0] == 4000 - selfQuote.Cost && vessel.HullColors[1] == 3,
+            "initiating holder gets an independent authority packet even if its order UI no longer accepts the normal receipt");
+        var lost = Order(4);
+        Send(holder, lost);
+        var beforeTurnover = Last(holder, lost.Id);
+        Assert(beforeTurnover.Result == ShipyardOrderResult.Quote, "a second quote exists before losing the exact route");
+        host.OnPeerDisconnected(buyer.SessionId, "lose a member");
+        Assert(host.Handovers.TryGetActive(vessel.BoatIndex, out var changing) && changing.ScopedContinuingSource.HasValue &&
+            changing.ScopedContinuingSource.Value.Equals(paidLease), "a later genuine route change freezes the live paid-generation source");
+        int freeze = wire.Sent.FindIndex(x => x.SessionId == holder.SessionId && x.Channel == PeerExt.InteractiveChannel &&
+            x.Msg is VesselHandoverFreezeMsg f && f.HandoverId == changing.HandoverId);
+        Assert(ownProjection.Index < freeze, "paid source projection is ordered ahead of Freeze on the same reliable lane");
+        lost.Step = ShipyardOrderStep.Confirm;
+        lost.Ticket = beforeTurnover.Ticket;
+        Send(holder, lost);
+        Assert(Last(holder, lost.Id).Result == ShipyardOrderResult.Refused && holderWallet[0] == 4000 - selfQuote.Cost &&
+            vessel.Generation == gen + 2 && vessel.HullColors[1] == 3, "pending handover refuses old quotes before any charge");
     }
 
     private static void TestNativeShipyardWal(string root)

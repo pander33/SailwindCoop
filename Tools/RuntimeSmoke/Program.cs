@@ -5109,6 +5109,17 @@ internal static partial class Program
             Assert(applyRepair.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.BoatDamageSync" && mr.Name == "ResetRemoteWaterLevel"),
                 "Atomic shipyard repair resets the same per-hull smoothing state as native bilge projections");
+            var paidPreviewCut = shipyardSync.Methods.Single(m => m.Name == "TryInstallPaidCutDuringClosedPreview");
+            var cutCalls = paidPreviewCut.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().ToArray();
+            Assert(cutCalls.Any(m => m.Name == "TryAdvancePaidShipyardLease") &&
+                cutCalls.Any(m => m.Name == "Set" && m.DeclaringType.Name == "BoatGenerationBook") &&
+                cutCalls.Any(m => m.Name == "SetPaidRepairScalars") &&
+                !cutCalls.Any(m => m.Name == "Bind" || m.Name == "ApplyColors" || m.Name == "Capture" || m.Name == "ScheduleRebuild"),
+                "closed-preview paid cut installs only authenticated generation and repair before Final, not layout or appearance");
+            Assert(AllMethods(shipyardSync).Any(m => m.HasBody &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "TryInstallPaidCutDuringClosedPreview") &&
+                m.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "StageShipyardProjection")),
+                "interactive paid ingress separates immediate cut from deferred visual projection");
             var shipyardDefer = shipyardSync.Methods.Single(m => m.Name == "Defer");
             Assert(shipyardDefer.Body.Instructions.Any(i => i.Operand is MethodReference mr &&
                     mr.DeclaringType.FullName == "SailwindCoop.Sync.SessionGateway" && mr.Name == "IsReceivingUnreliable"),

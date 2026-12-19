@@ -514,6 +514,7 @@ namespace SailwindCoop.Runtime
                     }
                     coreFeatures |= HelloExtClientFeatures.AtomicNativeShipyardV1;
                     _offeredAtomicNativeShipyard = true;
+                    _offeredNativeShipyardLeaseContinuity = ack.NativeShipyardLeaseContinuity;
                 }
                 string nativeRescueGame = "", nativeRescueScene = "";
                 // A server advertises the independent adapter only after opt-in.
@@ -740,12 +741,15 @@ namespace SailwindCoop.Runtime
             SupportsBoundMissionCargo = MissionPatches.BoundFreightReady && SupportsCrewPreparedMissionDelivery &&
                 SupportsPreparedMissionReputationFence && (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
             SupportsCanonicalMissionAcceptV1 = SupportsBoundMissionCargo && ack.CanonicalMissionAcceptV1;
-            if (ack.AtomicNativeShipyardV1 != _offeredAtomicNativeShipyard)
+            if (ack.AtomicNativeShipyardV1 != _offeredAtomicNativeShipyard ||
+                ack.NativeShipyardLeaseContinuity != _offeredNativeShipyardLeaseContinuity ||
+                ack.NativeShipyardLeaseContinuity && (ack.ServerFlags & (uint)HelloExtServerFlags.ScopedAuthorityV1) == 0)
             {
                 EndLink("native-shipyard-admission-mismatch", "The server did not confirm the requested shipyard checkout mode.");
                 return;
             }
             SupportsAtomicNativeShipyard = ack.AtomicNativeShipyardV1;
+            _nativeShipyardLeaseContinuity = ack.NativeShipyardLeaseContinuity;
             SupportsDedicatedCaulk = BoatDamagePatches.DedicatedCaulkReady && ack.DedicatedCaulkV1 &&
                 NativeSailwindBuild.CaulkCatalogIdentity.Length != 0;
             SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;

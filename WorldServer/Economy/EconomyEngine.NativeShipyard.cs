@@ -94,12 +94,13 @@ namespace SailwindCoop.WorldServer
             return (treasury?.CrewId ?? Guid.Empty) == terms.Treasury && wallet[terms.Currency] >= terms.Cost;
         }
 
-        internal OperationReceiptMsg CommitNativeShipyard(NativeShipyardTerms plan, long now)
+        internal OperationReceiptMsg CommitNativeShipyard(NativeShipyardTerms plan, long now,
+            Func<bool> scopeStillValid = null, Action<OperationReceiptMsg> applied = null)
         {
             lock (_txLock)
             {
                 if (TryGetCachedReceipt(plan.Player, plan.Request, now, out var cached)) return cached;
-                if (!CanCommitNativeShipyard(plan))
+                if (!CanCommitNativeShipyard(plan) || scopeStillValid?.Invoke() == false)
                     return RejectedReceipt(plan.Request, OperationReceiptStatus.Conflict, "The shipyard order changed. Nothing was charged.");
                 if (PluginHooks != null)
                 {
@@ -111,7 +112,7 @@ namespace SailwindCoop.WorldServer
                     });
                     if (verdict.IsDenied)
                         return RejectedReceipt(plan.Request, OperationReceiptStatus.Rejected, verdict.Reason);
-                    if (!CanCommitNativeShipyard(plan))
+                    if (!CanCommitNativeShipyard(plan) || scopeStillValid?.Invoke() == false)
                         return RejectedReceipt(plan.Request, OperationReceiptStatus.Conflict, "The shipyard order changed. Nothing was charged.");
                 }
 
@@ -128,6 +129,7 @@ namespace SailwindCoop.WorldServer
                 });
                 var receipt = CommitAndReceipt(WalOpKind.ShipyardRefit, plan.Player, plan.Request, now, facts, projection,
                     op => ApplyNativeShipyard(plan.Player, plan.Vessel, plan.Treasury, projection, op));
+                applied?.Invoke(receipt); // writer lock still held, and before notifying mods
                 NotifyCommittedEconomyOp(receipt, WalOpKind.ShipyardRefit, plan.Player, plan.Port,
                     -plan.Cost, plan.Currency, 0, plan.Boat, now);
                 return receipt;

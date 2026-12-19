@@ -50,6 +50,10 @@ namespace SailwindCoop.Net
                 ShipyardProjectionMode.AppearanceOnly;
         }
 
+        internal static ShipyardProjectionMode ClosedPreviewCutMode(GenerationOrder generation, bool frozen,
+            bool closedPreviewSettling, bool sameBody) =>
+            closedPreviewSettling && sameBody ? ProjectionMode(generation, frozen) : ShipyardProjectionMode.Wait;
+
         internal static bool ValidColors(int[] colors)
         {
             if (colors == null || colors.Length != RefitBody.HullColorSlots) return false;

@@ -102,6 +102,15 @@ namespace SailwindCoop.Sync
         internal bool IsScopedLeasePending(ushort boat) => _requiresScopedLeases &&
             _simulatedBoats.Contains(boat) && !TryGetActiveScopedLease(boat, out _);
 
+        internal bool TryAdvancePaidShipyardLease(ushort boat, Guid vessel, uint successor)
+        {
+            if (vessel == Guid.Empty || successor <= 1 || !TryGetActiveScopedLease(boat, out var witness) ||
+                witness.Vessel != vessel || witness.Generation != successor - 1u) return false;
+            _activeScopedLeases[boat] = new LocalScopedVesselLease(vessel, boat, successor,
+                witness.Bubble, witness.Epoch, witness.Transfer, witness.SampleTick);
+            return true;
+        }
+
         internal void RecordActivatedScopedLease(LocalScopedVesselLease lease)
         {
             if (_requiresScopedLeases && IsBubbleLeader && _simulatedBoats.Contains(lease.Boat) &&

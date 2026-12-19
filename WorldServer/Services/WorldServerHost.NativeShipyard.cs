@@ -94,7 +94,40 @@ namespace SailwindCoop.WorldServer
                     RefuseShipyard(session, request, "The quote expired or the boat changed. No new payment was made.");
                     return;
                 }
-                var receipt = Economy.CommitNativeShipyard(prepared, utc);
+                if (!TryReadShipyardLease(vessel, prepared, out var liveLease))
+                {
+                    RefuseShipyard(session, request, "Vessel authority is changing. No new payment was made.");
+                    return;
+                }
+                bool LeaseStillValid() => !_offlineMaintenanceMode && !IsDraining &&
+                    session.Stage == PeerJoinStage.Playing &&
+                    _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint stillBound) && stillBound == session.SessionId &&
+                    session.NativeRescue?.HoldingWallet != true && session.NativeRescue?.WaitingForShore != true &&
+                    !IsSharedCheckoutWalletRecovering(session.PlayerId) &&
+                    TryGetShipyardSite(session, request, out _, out var currentVessel, out var currentPort) &&
+                    ReferenceEquals(vessel, currentVessel) && currentPort.PortIndex == prepared.Port &&
+                    TryReadShipyardLease(vessel, prepared, out var current) && current.Equals(liveLease);
+                var receipt = Economy.CommitNativeShipyard(prepared, utc, LeaseStillValid, paid =>
+                {
+                    if (RequiresScopedAuthorityV1)
+                    {
+                        // Paint and repair preserve the rig, physical body and holder. Rebind
+                        // the identical authenticated transfer to the paid generation before
+                        // clustering can interpret the old generation as a lost source.
+                        _scopedLeases[vessel.BoatIndex] = new ScopedLease(liveLease.Holder, liveLease.Vessel,
+                            liveLease.Boat, vessel.Generation, liveLease.Bubble, liveLease.Epoch,
+                            liveLease.Transfer, liveLease.SampleTick);
+                        InvalidateRefitLeasesForBoat(vessel.BoatIndex);
+                        if (TryMakeShipyardReceipt(request, paid.OperationId, paid.ResultPayload, out var updated))
+                        {
+                            // A later freeze uses the interactive lane. The holder must install
+                            // the paid successor first, even if a Market receipt is delayed or
+                            // its own pending confirm UI was closed after sending the order.
+                            _transport.SendToPeer(liveLease.Holder.Session, PeerExt.InteractiveChannel,
+                                DeliveryMethod.ReliableOrdered, ShipyardOrderWire.Pack(ShipyardProjection(updated)));
+                        }
+                    }
+                });
                 if (receipt == null || !TryMakeShipyardReceipt(request, receipt.OperationId, receipt.ResultPayload, out var committed))
                 {
                     RefuseShipyard(session, request, "The order was refused. Nothing was charged.");
@@ -105,16 +138,30 @@ namespace SailwindCoop.WorldServer
                 SendPersonalWalletSnapshot(session);
                 BroadcastWalletStateToCrew(actor.PlayerId, session.SessionId);
                 SendShipyardReply(session, committed);
-                var projection = new ShipyardOrderWire.Reply
-                {
-                    Result = ShipyardOrderResult.Projection, Epoch = committed.Epoch, Op = committed.Op,
-                    Boat = committed.Boat, Generation = committed.Generation, Repair = committed.Repair,
-                    Colors = committed.Colors, Currency = committed.Currency, Cost = committed.Cost,
-                };
                 Sessions.BroadcastToBubble(prepared.Bubble, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
-                    ShipyardOrderWire.Pack(projection), excludeSessionId: session.SessionId);
+                    ShipyardOrderWire.Pack(ShipyardProjection(committed)), excludeSessionId: session.SessionId);
                 PublishVesselLifecycleEvent("shipyard", vessel);
             }
+        }
+
+        private static ShipyardOrderWire.Reply ShipyardProjection(ShipyardOrderWire.Reply committed) =>
+            new ShipyardOrderWire.Reply
+            {
+                Result = ShipyardOrderResult.Projection, Epoch = committed.Epoch, Op = committed.Op,
+                Boat = committed.Boat, Generation = committed.Generation, Repair = committed.Repair,
+                Colors = committed.Colors, Currency = committed.Currency, Cost = committed.Cost,
+            };
+
+        private bool TryReadShipyardLease(VesselRecord vessel, EconomyEngine.NativeShipyardTerms terms, out ScopedLease lease)
+        {
+            lease = default;
+            if (!RequiresScopedAuthorityV1) return true;
+            return vessel != null && vessel.Generation == terms.Generation &&
+                !_scopedBeltAwaitingPose.ContainsKey(terms.Boat) &&
+                Database.TryGetVesselByBoatIndex(terms.Boat, out var live) && ReferenceEquals(vessel, live) &&
+                Clusterer.CurrentBubbles.TryGetValue(terms.Bubble, out var bubble) && bubble.BubbleEpoch == terms.BubbleEpoch &&
+                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var holder) &&
+                CanPublishScopedVessel(holder, terms.Boat) && _scopedLeases.TryGetValue(terms.Boat, out lease);
         }
 
         private bool TryGetShipyardSite(WorldClientSession session, ShipyardOrderWire.Order order,

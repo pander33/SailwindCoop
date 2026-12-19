@@ -21,6 +21,7 @@ namespace SailwindCoop.Sync
             internal Shipyard Editor;
             internal bool Editing;
             internal int ReadyFrame;
+            internal Rigidbody SettlingClosedPreviewBody;
             internal readonly ItemStateGate Gate = new ItemStateGate();
             internal readonly List<KeyValuePair<Rigidbody, bool>> Frozen = new List<KeyValuePair<Rigidbody, bool>>();
         }
@@ -281,7 +282,7 @@ namespace SailwindCoop.Sync
             if (_pierHull == hull) ReleasePier();
             hull.Editing = false;
             hull.Editor = null;
-            ScheduleRebuild(hull);
+            ScheduleRebuild(hull, closedPreview: true);
         }
         internal void EndPreview(Shipyard editor)
         {
@@ -342,8 +343,11 @@ namespace SailwindCoop.Sync
                 state = WithoutModRig(state);
             SessionGateway.Send(_net, peer, state, DeliveryMethod.ReliableOrdered);
         }
-        private void ScheduleRebuild(Hull hull)
+        private void ScheduleRebuild(Hull hull, bool closedPreview = false)
         {
+            // Only a preview close can authorize the paid scalar cut during
+            // settle. Any subsequent structural work revokes this body witness.
+            hull.SettlingClosedPreviewBody = closedPreview ? BoatSync.FindBody(hull.Boat) : null;
             hull.ReadyFrame = Time.frameCount + 2; RebuildHull?.Invoke(hull.Id);
             Thaw(hull);
             foreach (var body in hull.Custom.GetComponentsInChildren<Rigidbody>(true))

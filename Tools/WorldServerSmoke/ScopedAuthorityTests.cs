@@ -104,6 +104,18 @@ internal static partial class Program
         ctx.RecordActivatedScopedLease(local);
         Assign(3, Array.Empty<ushort>());
         Assert(ctx.SimulatesBoat(19) && !ctx.DrivesRemoteBoat(19), "only consumed exact Grant opens physics");
+        Assert(!ctx.TryAdvancePaidShipyardLease(19, Guid.NewGuid(), lease.Generation + 1) &&
+            !ctx.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 2) &&
+            ctx.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 1) &&
+            ctx.TryGetActiveScopedLease(19, out var current) && current.Transfer == lease.Transfer &&
+            current.SampleTick == lease.SampleTick && current.Generation == lease.Generation + 1 && ctx.SimulatesBoat(19) &&
+            !ctx.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 1),
+            "paid successor advances an exact live client grant once, with the original physical transfer");
+        var follower = new CoopSessionContext();
+        follower.ApplyBubbleAssign(1, 3, 7, 8, Array.Empty<ushort>(), new ushort[] { 19 }, true);
+        follower.ConfigureScopedLeases(true, Array.Empty<ushort>());
+        Assert(!follower.TryAdvancePaidShipyardLease(19, lease.Vessel, lease.Generation + 1),
+            "the same paid generation cannot silently grant authority to a follower");
         Assign(4, Array.Empty<ushort>());
         ctx.RecordActivatedScopedLease(local);
         Assert(!ctx.SimulatesBoat(19), "same holder and hull, stale epoch cannot reopen physics");
@@ -162,7 +174,9 @@ internal static partial class Program
         prepare?.Invoke(p);
         var features = nativeRescue ? ScopedTestFeatures | HelloExtClientFeatures.NativeRescueV2 : ScopedTestFeatures;
         if (cfg.AtomicNativeWater) features |= HelloExtClientFeatures.AtomicNativeWaterV1;
-        ScopedHello(host, cfg, wire, sid, id, features, requiresScope: true, gameVersion: cfg.AtomicNativeWater ? "1.0.4" : null);
+        if (cfg.AtomicNativeShipyard) features |= HelloExtClientFeatures.AtomicNativeShipyardV1;
+        ScopedHello(host, cfg, wire, sid, id, features, requiresScope: true,
+            gameVersion: cfg.AtomicNativeWater || cfg.AtomicNativeShipyard ? "1.0.4" : null);
         ScopedSend(host, sid, new TemplateRequestMsg
         {
             TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1,

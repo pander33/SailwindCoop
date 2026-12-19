@@ -178,7 +178,8 @@ namespace SailwindCoop.Runtime
         internal bool SupportsBoundMissionCargo { get; private set; }
         internal bool SupportsCanonicalMissionAcceptV1 { get; private set; }
         internal bool SupportsAtomicNativeShipyard { get; private set; }
-        private bool _offeredAtomicNativeShipyard;
+        private bool _offeredAtomicNativeShipyard, _offeredNativeShipyardLeaseContinuity;
+        private bool _nativeShipyardLeaseContinuity;
         internal bool SupportsDedicatedCaulk { get; private set; }
         private ulong? _preparedMissionPortMask;
         internal bool HasMissionPortPolicy => _preparedMissionPortMask.HasValue;
@@ -902,10 +903,18 @@ namespace SailwindCoop.Runtime
                 }
                 if (msg is WorldAdminEnvelopeMsg yard && yard.SubType == ShipyardOrderWire.ReplySubtype)
                 {
-                    if (SupportsAtomicNativeShipyard && channelNumber == PeerExt.MarketChannel &&
-                        deliveryMethod == DeliveryMethod.ReliableOrdered &&
+                    if (SupportsAtomicNativeShipyard && deliveryMethod == DeliveryMethod.ReliableOrdered &&
                         ShipyardOrderWire.TryReply(yard, out var projection) && projection.Epoch == WorldEpoch)
-                        ShipyardSync.Instance?.OnAtomicShipyardReply(projection);
+                    {
+                        if (channelNumber == PeerExt.MarketChannel)
+                            ShipyardSync.Instance?.OnAtomicShipyardReply(projection);
+                        else if (_nativeShipyardLeaseContinuity && _joinCommitted &&
+                            State == DedicatedClientState.Playing && channelNumber == PeerExt.InteractiveChannel &&
+                            projection.Result == ShipyardOrderResult.Projection &&
+                            _authority.TryGetActiveScopedLease(projection.Boat, out var paidHolder) &&
+                            (paidHolder.Generation == projection.Generation || paidHolder.Generation == projection.Generation - 1u))
+                            ShipyardSync.Instance?.OnAtomicShipyardAuthorityProjection(projection);
+                    }
                     return;
                 }
                 if (msg is WorldAdminEnvelopeMsg history && history.SubType == (ushort)WorldAdminSubType.PreparedMissionHistory)

@@ -424,6 +424,8 @@ namespace SailwindCoop.Net
         private const ushort CanonicalMissionAcceptCapability = 3;
         private const ushort PreparedMissionHistoryCapability = 7;
         private const ushort AtomicNativeShipyardCapability = 8;
+        private const ushort NativeShipyardLeaseContinuityCapability = 21;
+        internal bool NativeShipyardLeaseContinuity;
         internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1, PreparedMissionHistory, AtomicNativeShipyardV1;
         private const ushort NativeOnsenPurchaseCapability = 10;
         private const ushort ScopedItemStreamsCapability = 13;
@@ -489,7 +491,9 @@ namespace SailwindCoop.Net
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
                 if (history) w.Put(PreparedMissionHistoryCapability);
-                if (AtomicNativeShipyardV1) w.Put(AtomicNativeShipyardCapability);
+                // New scoped hosts advertise 21 instead of 8. A V1-only client then
+                // cannot offer checkout support and is rejected before bootstrap.
+                if (AtomicNativeShipyardV1 && !NativeShipyardLeaseContinuity) w.Put(AtomicNativeShipyardCapability);
                 if (onsen) w.Put(NativeOnsenPurchaseCapability);
                 if (caulk) w.Put(DedicatedCaulkCapability);
                 if (NativeConsumptionV1) w.Put(NativeConsumptionCapability);
@@ -499,6 +503,7 @@ namespace SailwindCoop.Net
                 if (charts) w.Put((ushort)16);
                 if (shelfCheckout) w.Put(NativeShelfCheckoutCapability);
                 if (completeConsumption) w.Put(CompleteNativeConsumptionCapability);
+                if (AtomicNativeShipyardV1 && NativeShipyardLeaseContinuity) w.Put(NativeShipyardLeaseContinuityCapability);
             }
         }
 
@@ -531,7 +536,7 @@ namespace SailwindCoop.Net
                 PreparedMissionPortMask = r.GetULong();
             }
             DeckCharts = CompleteNativeConsumption = AtomicStarterSetV1 = NativeShelfCheckoutV1 = false;
-            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = false;
+            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = NativeShipyardLeaseContinuity = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
                 r.GetUInt();
@@ -551,6 +556,8 @@ namespace SailwindCoop.Net
                     if (id == CanonicalMissionAcceptCapability && Mode == 1) CanonicalMissionAcceptV1 = true;
                     if (id == PreparedMissionHistoryCapability && Mode == 1) PreparedMissionHistory = true;
                     if (id == AtomicNativeShipyardCapability) AtomicNativeShipyardV1 = true;
+                    if (id == NativeShipyardLeaseContinuityCapability)
+                        AtomicNativeShipyardV1 = NativeShipyardLeaseContinuity = true;
                     if (id == NativeOnsenPurchaseCapability) NativeOnsenPurchaseV1 = true;
                     if (id == ScopedItemStreamsCapability) ScopedItemStreamsV1 = true;
                     if (id == 16) DeckCharts = true;
