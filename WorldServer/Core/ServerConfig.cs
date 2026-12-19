@@ -491,6 +491,7 @@ namespace SailwindCoop.WorldServer
         public bool RequireScopedAuthorityV1;
         public bool AllowSteamFriendJoin = true;
         public bool AllowAllOnlineSleepFastForward = true;
+        public bool NativeOnsenPurchases;
         public string CrewMode = CrewModeSoloTeams;
         public bool SharedCrewWalletDefault;
         public string SpawnPolicy = SpawnPolicyPlayerChoice;
@@ -540,6 +541,8 @@ namespace SailwindCoop.WorldServer
         public bool AuthoritativeCargoTrade;
         // Opt-in checkout against the elected vanilla writer, never the static pilot ledger.
         public bool VanillaWarehouseCheckout;
+        // Experimental; requires the verified 1.0.4 client adapter everywhere in this world.
+        public bool AtomicNativeShipyard;
         public bool AuthoritativeCargoCarrierFees;
         // Opt-in physical shelf contention guard, not an authoritative economic settlement.
         public bool VanillaShelfReservations;
@@ -674,6 +677,8 @@ namespace SailwindCoop.WorldServer
             if (PinFirstClientMods != defaults.PinFirstClientMods) dict["PinFirstClientMods"] = PinFirstClientMods;
             if (AddSignalFlaresConsumablesToWorld) dict["AddSignalFlaresConsumablesToWorld"] = true;
             if (VanillaWarehouseCheckout) dict["VanillaWarehouseCheckout"] = true;
+            if (AtomicNativeShipyard) dict["AtomicNativeShipyard"] = true;
+            if (NativeOnsenPurchases) dict["NativeOnsenPurchases"] = true;
             if (AuthoritativeCargoTrade) dict["AuthoritativeCargoTrade"] = true;
             if (AuthoritativeCargoCarrierFees) dict["AuthoritativeCargoCarrierFees"] = true;
             if (VanillaShelfReservations) dict["VanillaShelfReservations"] = true;
@@ -818,6 +823,8 @@ namespace SailwindCoop.WorldServer
             cfg.PinFirstClientMods = SimpleJson.GetBool(map, "PinFirstClientMods", cfg.PinFirstClientMods);
             cfg.AddSignalFlaresConsumablesToWorld = SimpleJson.GetBool(map, "AddSignalFlaresConsumablesToWorld", false);
             cfg.VanillaWarehouseCheckout = SimpleJson.GetBool(map, "VanillaWarehouseCheckout", false);
+            cfg.AtomicNativeShipyard = SimpleJson.GetBool(map, "AtomicNativeShipyard", false);
+            cfg.NativeOnsenPurchases = SimpleJson.GetBool(map, "NativeOnsenPurchases", false);
             cfg.AuthoritativeCargoTrade = SimpleJson.GetBool(map, "AuthoritativeCargoTrade", false);
             cfg.AuthoritativeCargoCarrierFees = SimpleJson.GetBool(map, "AuthoritativeCargoCarrierFees", false);
             cfg.VanillaShelfReservations = SimpleJson.GetBool(map, "VanillaShelfReservations", false);

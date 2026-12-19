@@ -40,6 +40,7 @@ namespace SailwindCoop.Sync
             return true;
         }
         private static bool _pierHooksReady;
+        internal static bool AtomicConfirmHookReady { get; private set; }
         private static BoatMooringRopes _admittingRopes;
         internal static void Apply(Harmony harmony)
         {
@@ -53,7 +54,7 @@ namespace SailwindCoop.Sync
                 m => harmony.Patch(m, prefix: Hook(nameof(PreAdmit)), finalizer: Hook(nameof(EndAdmit))));
             hooks.Install(typeof(Shipyard), "CancelOrder", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreCancel)), postfix: Hook(nameof(PostCancel))));
             _pierHooksReady &= hooks.Install(typeof(Shipyard), "DischargeShip", Type.EmptyTypes, m => harmony.Patch(m, postfix: Hook(nameof(PostExit))));
-            hooks.Install(typeof(Shipyard), "ConfirmOrder", Type.EmptyTypes, m => harmony.Patch(m,
+            AtomicConfirmHookReady = hooks.Install(typeof(Shipyard), "ConfirmOrder", Type.EmptyTypes, m => harmony.Patch(m,
                 prefix: Hook(nameof(PreOrder), Priority.First), postfix: Hook(nameof(EndOrder), Priority.Last), finalizer: Hook(nameof(EndFault), Priority.Last)));
             hooks.Install(typeof(ShipyardSailInstaller), "InstallSails", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreInstall))));
             hooks.Install(typeof(Shipyard), "ResetOrder", Type.EmptyTypes, m => harmony.Patch(m, prefix: Hook(nameof(PreResetOrder))));
@@ -176,11 +177,18 @@ namespace SailwindCoop.Sync
                     DedicatedBoatAccess.ShowRefitNotice(true, "Wait for boat control transfer to finish.");
                     return;
                 }
+                var dedicated = CoopBehaviour.Instance?.Dedicated;
+                if (dedicated?.SupportsAtomicNativeShipyard == true)
+                {
+                    // Strict worlds never execute the native debit, including a suppressed caller.
+                    if (!InteractionContext.Suppressed && sync != null && currentBoat != null &&
+                        DedicatedBoatAccess.CanRefitBoat(currentBoat.transform))
+                        sync.RequestAtomicShipyard(__instance, dedicated);
+                    return;
+                }
                 if (sync == null || InteractionContext.Suppressed) { allowed = true; return; }
                 if (currentBoat != null && !DedicatedBoatAccess.CanRefitBoat(currentBoat.transform)) return;
-                // ConfirmOrder charges the player before CommitLocal sends a
-                // request. Leave the unpaid editor and cancellation available.
-                var dedicated = CoopBehaviour.Instance?.Dedicated;
+                // Legacy ConfirmOrder charges the player before CommitLocal sends a request.
                 if (dedicated?.UsesNativeLampSockets == true)
                 {
                     ushort boat = currentBoat == null ? BoatLocator.NoBoat : ShipyardSync.ResolveHull(currentBoat.transform);

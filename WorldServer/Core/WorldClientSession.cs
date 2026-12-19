@@ -61,6 +61,7 @@ namespace SailwindCoop.WorldServer
         internal ushort RequestedRosterBoat;
         internal long NextVesselRosterRequestMs;
         public uint LastOnsenRequestId;
+        internal bool SupportsNativeOnsenPurchase;
         internal long NextOfficeWagesRequestMs;
         public readonly Queue<KeyValuePair<byte, INetMessage>> CatchUpQueue = new Queue<KeyValuePair<byte, INetMessage>>();
 

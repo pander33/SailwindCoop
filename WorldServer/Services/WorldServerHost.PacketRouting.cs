@@ -278,6 +278,9 @@ namespace SailwindCoop.WorldServer
                     }
                     if (type == MsgType.RefitRequest)
                     {
+                        // Strict worlds bootstrap all rigs from the server manifest; a peer cannot
+                        // supply a competing layout, even if it labels it a read-only baseline.
+                        if (Config.AtomicNativeShipyard) return;
                         var refitReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
                         if (!(Protocol.ReadBody(MsgType.RefitRequest, refitReader) is RefitRequestMsg refitReq) ||
                             refitReq.BoatIndex == 0 ||
@@ -562,10 +565,10 @@ namespace SailwindCoop.WorldServer
                         }
                         else if (type == MsgType.RefitState)
                         {
+                            if (Config.AtomicNativeShipyard) return;
                             var refitReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                            if (Protocol.ReadBody(MsgType.RefitState, refitReader) is RefitStateMsg refitMsg &&
-                                !refitMsg.Baseline &&
-                                refitMsg.Outcome == RefitOutcome.Applied)
+                            if (!(Protocol.ReadBody(MsgType.RefitState, refitReader) is RefitStateMsg refitMsg)) return;
+                            if (!refitMsg.Baseline && refitMsg.Outcome == RefitOutcome.Applied)
                             {
                                 if (!stateBubble.SimulatedBoatIndices.Contains(refitMsg.BoatIndex) ||
                                     !CanPublishScopedVessel(session, refitMsg.BoatIndex) ||

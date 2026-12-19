@@ -208,6 +208,19 @@ namespace SailwindCoop.Sync
         internal bool TryGetKnownVesselState(ushort boatIndex, out VesselManifestDto state)
             => _knownVesselStates.TryGetValue(boatIndex, out state);
 
+        internal void RememberShipyardOrder(ShipyardOrderWire.Reply applied, bool repair)
+        {
+            if (!_knownVesselStates.TryGetValue(applied.Boat, out var state) || state == null ||
+                state.Generation > applied.Generation) return;
+            state.Generation = applied.Generation;
+            state.HullColors = (int[])applied.Colors.Clone();
+            if (repair && state.Damage != null)
+            {
+                state.Damage.HullDamage = 0f;
+                state.Damage.WaterLevel = 0f;
+            }
+        }
+
         internal void ApplyBootstrapSailState()
         {
             foreach (ushort boatIndex in _slavedBoats)

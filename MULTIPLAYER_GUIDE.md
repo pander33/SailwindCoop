@@ -223,7 +223,7 @@ Any player can pause or resume the shared world from Escape or F8. During a paus
 open the menu to resume. A brief automatic pause can also occur while a new player receives the
 host's world.
 
-Hot springs (onsen) entrances are also shared: once any player pays to open an entrance, it opens
+Hot springs (onsen) entrances are shared. On a Dedicated server with native 1.0.4 payments enabled, the server charges the first confirmed payer only. Once any player pays to open an entrance, it opens
 for the whole crew (including late joiners) and displays **Open** to prevent double payment.
 
 ## Sea, Waves, And Weather

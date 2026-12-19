@@ -279,6 +279,8 @@ namespace SailwindCoop.WorldServer
                 {
                     Mode = 0,
                     NativeRescueV2 = NativeRescueAdapterActive,
+                    AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
+                    NativeOnsenPurchaseV1 = Config.NativeOnsenPurchases,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -301,6 +303,19 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             session.ChallengeIssued = false;
+
+            if (Config.NativeOnsenPurchases)
+            {
+                if ((hello.CoreFeatures & HelloExtClientFeatures.NativeOnsenPurchaseV1) == 0 ||
+                    !NativeOnsen104.Matches(hello.GameBuild, hello.NativeOnsenGameAssembly, hello.NativeOnsenSceneDigest))
+                {
+                    _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                        "This world requires Sailwind 1.0.4 and a Co-op client with verified hot springs purchases.");
+                    _sessionsById.Remove(session.SessionId);
+                    return;
+                }
+                session.SupportsNativeOnsenPurchase = true;
+            }
 
             const HelloExtClientFeatures scoped = HelloExtClientFeatures.ScopedAuthorityV1 | HelloExtClientFeatures.DeckHandoverFence;
             if (RequiresScopedAuthorityV1 && (hello.CoreFeatures & scoped) != scoped)
@@ -657,6 +672,14 @@ namespace SailwindCoop.WorldServer
                 session.NativeRescue = new NativeRescuePeer();
             }
 
+            if (Config.AtomicNativeShipyard && !AllowsNativeShipyardClient(hello))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This experimental world requires the verified vanilla Sailwind 1.0.4 shipyard adapter. Update Sailwind Co-op and verify the vanilla game files.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+
             if (_warehouseProfile != null)
             {
                 string incompatible = null;
@@ -946,9 +969,11 @@ namespace SailwindCoop.WorldServer
             {
                 Mode = 1,
                 NativeRescueV2 = session.NativeRescue != null,
+                AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 HandTransfersV1 = session.SupportsHandTransfers,
                 CanonicalMissionAcceptV1 = session.SupportsCanonicalMissionAcceptV1,
                 PreparedMissionHistory = session.SupportsPreparedMissionHistory,
+                NativeOnsenPurchaseV1 = session.SupportsNativeOnsenPurchase,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

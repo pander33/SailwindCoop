@@ -11,6 +11,21 @@ internal static class ItemReliabilityTests
 {
     internal static void Run(Action<string, Action> test)
     {
+        test("legacy candle receipt waits for the paper lantern projection before advancing its gate", () => {
+            using var asm = AssemblyDefinition.ReadAssembly(PluginPath());
+            var itemSync = asm.MainModule.GetType("SailwindCoop.Sync.ItemSync");
+            var code = itemSync.Methods.Single(m => m.Name == "ApplyLegacyRefuelAfterImage").Body.Instructions.ToList();
+            int apply = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "ApplyState");
+            int pending = code.FindIndex(apply + 1, i => i.Operand is MethodReference m && m.Name == "HasPendingProjection");
+            int commit = code.FindIndex(i => i.Operand is MethodReference m && m.Name == "Commit");
+            Assert(apply >= 0 && pending > apply && commit > pending + 3 &&
+                code[pending + 1].OpCode.FlowControl == Mono.Cecil.Cil.FlowControl.Cond_Branch &&
+                code[pending + 2].OpCode.Code == Mono.Cecil.Cil.Code.Ldc_I4_0 &&
+                code[pending + 3].OpCode.Code == Mono.Cecil.Cil.Code.Ret,
+                "queued native projection must return incomplete before the revision is committed");
+            Assert(code.Take(apply).Count(i => i.Operand is MethodReference m && m.Name == "HasPendingProjection") == 1,
+                "a newer revision must not allow candle retirement while its native projection is still pending");
+        });
         test("ordinary cargo keeps the sender pending until a delayed cart can load", () => {
             var order = new ItemRequestOrder();
             var ack = new ItemStateGate();

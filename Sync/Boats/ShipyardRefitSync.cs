@@ -276,6 +276,8 @@ namespace SailwindCoop.Sync
         private void CloseHullPreview(Hull hull)
         {
             if (hull == null) return;
+            if (_paidYardEditor == hull.Editor) _paidYardEditor = null;
+            if (_shipyardOrderEditor == hull.Editor && _shipyardOrder?.Step == ShipyardOrderStep.Quote) ClearShipyardOrder();
             if (_pierHull == hull) ReleasePier();
             hull.Editing = false;
             hull.Editor = null;
@@ -682,6 +684,7 @@ namespace SailwindCoop.Sync
             TickOwnership(dt);
             TickClassicRental();
             if (!RefitWorldReady) return;
+            DrainShipyardProjection();
             if (_pendingRefitStates.Count > 0) DrainRefitStates();
             if (_refitWaiting.Count > 0)
             {
@@ -769,6 +772,9 @@ namespace SailwindCoop.Sync
         {
             ClearOwnership();
             ClearClassicRental();
+            ClearShipyardOrder();
+            _paidYardEditor = null;
+            _shipyardProjection.Clear();
             if (_pierHull != null)
             {
                 if (GameState.playing && !GameState.currentlyLoading && PierEditor != null)

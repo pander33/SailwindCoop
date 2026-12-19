@@ -260,6 +260,7 @@ namespace SailwindCoop.WorldServer
             if (_db.Vessels.TryGetValue(vesselId, out VesselRecord v))
             {
                 v.Generation = generation;
+                v.RopeLengths = Array.Empty<float>();
                 v.PartLayout = (int[])parts.Clone();
                 v.HullColors = (int[])colors.Clone();
                 v.ActiveYardVisitId = Guid.Empty;
@@ -1539,6 +1540,9 @@ namespace SailwindCoop.WorldServer
             if (!_db.TryGetVesselByBoatIndex(boatIndex, out VesselRecord vr) || vr == null)
                 return;
             vr.Generation++;
+            // The rope array is indexed by the old rig, not by stable control IDs.
+            // Live commits and WAL replay both pass here: wait for a checkpoint of the new rig.
+            vr.RopeLengths = Array.Empty<float>();
             vr.HasCustomRig = true;
             vr.PartLayout = (int[])(parts ?? Array.Empty<int>()).Clone();
             vr.HullColors = (int[])(colors ?? Array.Empty<int>()).Clone();

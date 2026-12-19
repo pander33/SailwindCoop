@@ -65,13 +65,20 @@ namespace SailwindCoop.Sync
             if (!_hostIds.Contains(row.InstanceId) || !_byInstanceId.TryGetValue(row.InstanceId, out var entry) ||
                 entry.Item == null || entry.PrefabIndex != row.PrefabIndex) return false;
             var accepted = entry.Gate.CaptureSnapshot();
+            bool isLamp = row.InstanceId == flight.LampId;
             if (accepted.HaveState && unchecked((int)(row.Revision - accepted.Revision)) < 0)
-                return true; // An actually applied authoritative state, not merely a newer local request.
+                // Do not replay older contents over the newer pending projection, but wait for it.
+                return !isLamp || !LightSync.HasPendingProjection(entry.Item as ShipItemLight);
 
             // Refueling does not predict placement. Project confirmed contents even if a later
             // Pick/Drop is pending, but never touch that placement, its pose, or its request gate.
-            if (row.InstanceId == flight.LampId && entry.Item is ShipItemLight lamp)
+            if (isLamp && entry.Item is ShipItemLight lamp)
+            {
                 LightSync.ApplyState(lamp, row.LightOn, row.Health);
+                // A paper lantern waiting for native OnLoad has only queued this state.
+                // Keep the receipt retryable and the matching candle alive until it applies.
+                if (LightSync.HasPendingProjection(lamp)) return false;
+            }
             else if (row.InstanceId == flight.FuelId && entry.Item is ShipItemLanternFuel oil && oil.oilBottle)
             {
                 oil.health = row.Health;

@@ -107,6 +107,7 @@ internal static partial class Program
         Test("Concurrent native board selections reserve one active route per crew",
             () => TestCanonicalCrewBoardRace(tempRoot));
         RunPro6ProfileUpgradeTests(tempRoot);
+        RunNativeOnsenTests(tempRoot);
         Test("Private freight profiles migrate real legacy checkpoint files and remain bounded after restart",
             () => TestPrivateFreightProfileMigration(tempRoot));
         Test("Exact freight projection distinguishes plain, unknown, foreign and stale cargo", TestExactMissionCargoProjection);
@@ -228,6 +229,13 @@ internal static partial class Program
         Test("Embedded owner reset protection preserves allowed guest resets", () => TestEmbeddedOwnerResetProtection(tempRoot));
     }
 
+    private static void RunNativeOnsenTests(string tempRoot)
+    {
+        Test("Native onsen handshake, private receipt and exact personal WAL replay", () => TestNativeOnsenTransaction(tempRoot, false));
+        Test("Native onsen shared wallet settles one payer and one opening", () => TestNativeOnsenTransaction(tempRoot, true));
+        Test("Native onsen opening recorded before upgrade never creates a historical debit", () => TestNativeOnsenLegacyOpening(tempRoot));
+    }
+
     private static void RunPro6ProfileUpgradeTests(string tempRoot)
     {
         Test("PRO6 cold backups exclude only runtime artifacts and retain modes, retry bounds and the reader fence",
@@ -262,6 +270,8 @@ internal static partial class Program
 
     private static int Main(string[] args)
     {
+        if (args.Length == 2 && args[0] == "--make-native-onsen-fixture")
+            return MakeNativeOnsenRollbackFixture(args[1]);
         if (args.Length == 2 && args[0] == "--cargo-catalog-only")
         {
             var catalog = CargoTradeCatalog.Read(args[1]);
@@ -279,18 +289,31 @@ internal static partial class Program
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") &&
-            !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+            !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
+            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--native-shipyard-only"))
+            {
+                RunNativeShipyardTests(tempRoot);
+                Console.WriteLine("Native shipyard: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
             if (vesselPricesOnly)
             {
                 Test("Pinned vessel and house prices, operator overrides and legacy #252 reservation", () => TestNativeVesselPrices(tempRoot));
                 Test("Dedicated purchase and resale use server-authored prices", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
                 Test("Server-priced house and hull charges survive crew-mode change and WAL replay", () => TestCycle1DedicatedGameplayHardening(tempRoot));
                 Console.WriteLine("WorldServer vessel prices: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--native-onsen-only"))
+            {
+                RunNativeOnsenTests(tempRoot);
+                Console.WriteLine("Native onsen: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (args.Contains("--pro6-only"))
@@ -496,6 +519,7 @@ internal static partial class Program
                 () => TestPanelV2OfflineResetAndWorldInspect(tempRoot));
             Test("Panel v2 Wave 2: WorldMapPlugin v3 cargo aggregation, cycle/belt guards, adaptive tracks.json, crew observer, and API v2 fallback",
                 () => TestPanelV2WorldMapV3CargoTracksAndAbiFallback(tempRoot));
+            RunNativeShipyardTests(tempRoot);
             Test("Pinned vessel and house prices, operator overrides and legacy #252 reservation", () => TestNativeVesselPrices(tempRoot));
             Test("Dedicated ships, StarterSet, 50% sell, shipyard refit WST3, exclusive houses, and PRO3 needs", () => TestDedicatedShipsHousesStarterSetAndRefit(tempRoot));
             Test("Three unmoored sleepers join from AFK and keep 9x for at least two game hours",

@@ -176,6 +176,8 @@ namespace SailwindCoop.Net
         MissionPortPolicy = 1u << 19,
         NativeRescueV2 = 1u << 15,
         CanonicalMissionAcceptV1 = 1u << 23,
+        AtomicNativeShipyardV1 = 1u << 24,
+        NativeOnsenPurchaseV1 = 1u << 26,
         PreparedMissionHistory = 1u << 27,
     }
 
@@ -215,6 +217,7 @@ namespace SailwindCoop.Net
         public string EoMarketSettings = "";
         public string CarrierGameAssembly = "", CarrierEoAssembly = "", CarrierEoSettings = "";
         public string NativeRescueGameAssembly = "", NativeRescueSceneDigest = "";
+        public string NativeOnsenGameAssembly = "", NativeOnsenSceneDigest = "";
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -270,6 +273,11 @@ namespace SailwindCoop.Net
                     BubbleWire.PutBoundedString(w, NativeRescueGameAssembly, 64);
                     BubbleWire.PutBoundedString(w, NativeRescueSceneDigest, 64);
                 }
+                if ((CoreFeatures & HelloExtClientFeatures.NativeOnsenPurchaseV1) != 0)
+                {
+                    BubbleWire.PutBoundedString(w, NativeOnsenGameAssembly, 64);
+                    BubbleWire.PutBoundedString(w, NativeOnsenSceneDigest, 64);
+                }
             }
         }
 
@@ -303,7 +311,7 @@ namespace SailwindCoop.Net
                 CargoProviderSettings = BubbleWire.ReadBoundedString(r, 64);
             }
             EoMarketSettings = "";
-            NativeRescueGameAssembly = NativeRescueSceneDigest = "";
+            NativeRescueGameAssembly = NativeRescueSceneDigest = NativeOnsenGameAssembly = NativeOnsenSceneDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
             {
@@ -322,6 +330,11 @@ namespace SailwindCoop.Net
                 {
                     NativeRescueGameAssembly = BubbleWire.ReadBoundedString(r, 64);
                     NativeRescueSceneDigest = BubbleWire.ReadBoundedString(r, 64);
+                }
+                if ((CoreFeatures & HelloExtClientFeatures.NativeOnsenPurchaseV1) != 0)
+                {
+                    NativeOnsenGameAssembly = BubbleWire.ReadBoundedString(r, 64);
+                    NativeOnsenSceneDigest = BubbleWire.ReadBoundedString(r, 64);
                 }
             }
         }
@@ -385,7 +398,10 @@ namespace SailwindCoop.Net
         private const ushort HandTransfersCapability = 2;
         private const ushort CanonicalMissionAcceptCapability = 3;
         private const ushort PreparedMissionHistoryCapability = 7;
-        internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1, PreparedMissionHistory;
+        private const ushort AtomicNativeShipyardCapability = 8;
+        internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1, PreparedMissionHistory, AtomicNativeShipyardV1;
+        private const ushort NativeOnsenPurchaseCapability = 10;
+        internal bool NativeOnsenPurchaseV1;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -419,15 +435,18 @@ namespace SailwindCoop.Net
                 }
             }
             bool history = Mode == 1 && PreparedMissionHistory;
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history)
+            bool onsen = Mode <= 1 && NativeOnsenPurchaseV1;
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen)
             {
                 w.Put(ServerCapabilitiesTag);
                 w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
-                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0)));
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
                 if (history) w.Put(PreparedMissionHistoryCapability);
+                if (AtomicNativeShipyardV1) w.Put(AtomicNativeShipyardCapability);
+                if (onsen) w.Put(NativeOnsenPurchaseCapability);
             }
         }
 
@@ -459,7 +478,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = false;
+            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
                 r.GetUInt();
@@ -478,6 +497,8 @@ namespace SailwindCoop.Net
                     if (id == HandTransfersCapability) HandTransfersV1 = true;
                     if (id == CanonicalMissionAcceptCapability && Mode == 1) CanonicalMissionAcceptV1 = true;
                     if (id == PreparedMissionHistoryCapability && Mode == 1) PreparedMissionHistory = true;
+                    if (id == AtomicNativeShipyardCapability) AtomicNativeShipyardV1 = true;
+                    if (id == NativeOnsenPurchaseCapability) NativeOnsenPurchaseV1 = true;
                 }
             }
         }
@@ -1928,6 +1949,8 @@ namespace SailwindCoop.Net
         CanonicalMissionAcceptV1 = 164,
         CanonicalMissionAcceptResultV1 = 165,
         PreparedMissionHistory = 168,
+        NativeOnsenPurchaseV1 = 174,
+        NativeOnsenPurchaseResultV1 = 175,
     }
 
     public sealed class WorldAdminEnvelopeMsg : INetMessage

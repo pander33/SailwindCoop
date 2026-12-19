@@ -11,7 +11,7 @@ namespace SailwindCoop.Runtime
     {
         private static SailwindBuildProfile _profile;
         private static bool _attempted;
-        private static bool _missionSceneVerified, _recoverySceneVerified;
+        private static bool _missionSceneVerified, _recoverySceneVerified, _onsenSceneVerified;
 
         // Called once from the plugin startup, before Harmony. Feature checks
         // never read the native DLL, even when a patch is rebuilt or a peer joins.
@@ -32,6 +32,7 @@ namespace SailwindCoop.Runtime
                         _profile = found;
                         VerifyMissionScene(found);
                         VerifyRecoveryScene(found);
+                        VerifyOnsenScene(found);
                         return;
                     }
                 }
@@ -84,6 +85,35 @@ namespace SailwindCoop.Runtime
             if (!_recoverySceneVerified || _profile == null) return false;
             assembly = _profile.AssemblySha256;
             scene = NativeRecoveryCatalog.GameSceneDigest;
+            return true;
+        }
+
+        private static void VerifyOnsenScene(SailwindBuildProfile profile)
+        {
+            // An exact binary profile is necessary, but it does not grant hot springs by itself.
+            // Verify the exact scene independently of the general mission build grant.
+            if (!NativeOnsen104.Matches(profile.GameVersion, profile.AssemblySha256, NativeOnsen104.SceneDigest)) return;
+            try
+            {
+                _onsenSceneVerified = MatchFile("level39", NativeOnsen104.SceneDigest) &&
+                    MatchFile("globalgamemanagers", NativeOnsen104.SceneNamesDigest) &&
+                    MatchFile("globalgamemanagers.assets", profile.MissionMetadataDigest);
+                if (!_onsenSceneVerified)
+                    Plugin.Logger?.LogWarning("[GameBuild] Native hot springs scene does not match.");
+            }
+            catch (Exception error)
+            {
+                Plugin.Logger?.LogWarning("[GameBuild] Could not verify the hot springs scene (" +
+                    error.GetType().Name + ").");
+            }
+        }
+
+        internal static bool TryOnsenIdentity(out string assembly, out string scene)
+        {
+            assembly = scene = "";
+            if (!_onsenSceneVerified || _profile == null) return false;
+            assembly = _profile.AssemblySha256;
+            scene = NativeOnsen104.SceneDigest;
             return true;
         }
 

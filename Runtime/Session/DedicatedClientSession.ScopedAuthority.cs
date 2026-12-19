@@ -10,6 +10,7 @@ namespace SailwindCoop.Runtime
     public sealed partial class DedicatedClientSession
     {
         internal bool SupportsScopedAuthorityV1 { get; private set; }
+        internal bool HasScopedVesselHold(ushort boat) => _authority.IsScopedLeasePending(boat);
         private ScopedJoinKey _scopedJoin;
         private ScopedJoinFence? _scopedFence;
         private readonly ScopedJoinBarrierLatch _scopedBarriers = new ScopedJoinBarrierLatch();
@@ -24,6 +25,7 @@ namespace SailwindCoop.Runtime
         {
             ResetNativeLampMode();
             SupportsScopedAuthorityV1 = false;
+            SupportsAtomicNativeShipyard = _offeredAtomicNativeShipyard = false;
             _scopedJoin = default;
             _scopedFence = null;
             _scopedBarriers.Clear();

@@ -418,7 +418,8 @@ internal static class FastReconnectTests
                 GatesAwaitingWorldSync(Method(controls, "NotifyLocalWinchChanged")) &&
                 GatesAwaitingWorldSync(Method(mooring, "NotifyLocal")) &&
                 GatesAwaitingWorldSync(Method(interactions, "NotifyLocalInteract")) &&
-                Calls(Method(windTotem, "Clear"), "Reset"),
+                Calls(Method(windTotem, "Clear"), "ResetWindInputStream") &&
+                Calls(Method(windTotem, "ResetWindInputStream"), "Reset"),
                 "Gameplay Harmony hooks must stay gated during ClientAwaitingWorldSync and WindTotemSync.Clear must reset stream");
             Assert(Calls(Method(gameMenuPause, "get_InSession"), "get_ClientAwaitingWorldSync") &&
                 Calls(Method(coop, "HandleFastResumeCompleted"), "HandOffToSession"),

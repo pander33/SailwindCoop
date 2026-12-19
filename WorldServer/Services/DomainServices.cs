@@ -172,13 +172,28 @@ namespace SailwindCoop.WorldServer
             dispatcher.RegisterDecoded(MsgType.WorldAdminEnvelope, (in PacketDispatchContext ctx) =>
             {
                 var message = (WorldAdminEnvelopeMsg)ctx.Message;
+                if (message.SubType == ShipyardOrderWire.RequestSubtype)
+                {
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel)
+                        _host.HandleNativeShipyard(ctx.Session, message, ctx.WallNowMs);
+                    return;
+                }
+                if (message.SubType == ShipyardOrderWire.ReplySubtype) return;
                 if (message.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptV1)
                 {
                     if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.InteractiveChannel)
                         _host.HandleCanonicalMissionAccept(ctx.Session, message, ctx.WallNowMs);
                     return;
                 }
-                if (message.SubType != (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1)
+                if (message.SubType == (ushort)WorldAdminSubType.NativeOnsenPurchaseV1)
+                {
+                    // Purchases and preceding wallet deltas share reliable market ordering.
+                    if (ctx.Method == DeliveryMethod.ReliableOrdered && ctx.Channel == PeerExt.MarketChannel)
+                        _host.HandleNativeOnsenPurchase(ctx.Session, message, ctx.WallNowMs);
+                    return;
+                }
+                if (message.SubType != (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1 &&
+                    message.SubType != (ushort)WorldAdminSubType.NativeOnsenPurchaseResultV1)
                     _host.HandleAdminEnvelopeExternal(ctx.Session, message);
             });
         }

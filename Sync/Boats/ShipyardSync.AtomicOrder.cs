@@ -1,0 +1,207 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using UnityEngine;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ShipyardSync
+    {
+        private static readonly MethodInfo ResetNativeOrder = AccessTools.DeclaredMethod(typeof(Shipyard), "ResetOrder", Type.EmptyTypes);
+        private static readonly FieldInfo RepairChecked = AccessTools.DeclaredField(typeof(Shipyard), "currentOrderIncludesRepair");
+        private static readonly FieldInfo NativeSailError = AccessTools.DeclaredField(typeof(Shipyard), "installError");
+        private static readonly FieldInfo NativeSailObstructed = AccessTools.DeclaredField(typeof(Shipyard), "installedSailObstructedError");
+
+        internal static bool AtomicShipyardHooksReady => ResetNativeOrder != null && RepairChecked != null &&
+            NativeSailError != null && NativeSailObstructed != null && ShipyardRefitPatches.AtomicConfirmHookReady;
+
+        private ShipyardOrderWire.Order _shipyardOrder;
+        private ShipyardOrderWire.Reply _shipyardQuote;
+        private Shipyard _shipyardOrderEditor, _paidYardEditor;
+        private float _shipyardOrderAt;
+        private readonly List<ShipyardOrderWire.Reply> _shipyardProjection = new List<ShipyardOrderWire.Reply>();
+
+        internal void RequestAtomicShipyard(Shipyard editor, DedicatedClientSession dedicated)
+        {
+            void Notice(string why) => DedicatedBoatAccess.ShowRefitNotice(true, why);
+            if (!AtomicShipyardHooksReady || dedicated == null || _pierHull == null || editor == null)
+            { Notice("Safe shipyard checkout is unavailable."); return; }
+            if (dedicated.HoldsNativeRescueWallet)
+            { Notice("Finish recovery before using the shipyard."); return; }
+            if (_paidYardEditor == editor)
+            { Notice("This order is already paid. Exit the shipyard and re-enter for another order."); return; }
+
+            if (_shipyardOrder?.Step == ShipyardOrderStep.Confirm || _shipyardOrder?.Step == ShipyardOrderStep.Status)
+            {
+                if (Time.unscaledTime - _shipyardOrderAt > 4f)
+                {
+                    _shipyardOrder.Step = ShipyardOrderStep.Status;
+                    _shipyardOrderAt = Time.unscaledTime;
+                    dedicated.SendMarketEnvelope(ShipyardOrderWire.Pack(_shipyardOrder));
+                }
+                Notice("Waiting for the server's receipt. No new order was sent.");
+                return;
+            }
+
+            var before = _pierHull.Committed;
+            var preview = Capture(_pierHull);
+            var unfiltered = Actual(_pierHull);
+            var partOrder = editor.partsInstaller?.GetCurrentOrder();
+            // The preview may keep committed part indexes while native colliders already show ordered parts.
+            // Compare the staged order independently, and reject even an uninstalled preview sail.
+            if (before == null || preview.Generation != before.Generation || editor.IncludeHullCleaning() ||
+                partOrder == null || partOrder.orderedOptions == null || !partOrder.orderedOptions.SequenceEqual(before.Parts) ||
+                unfiltered.sails.Count != preview.Sails.Length || !SameLayout(before, preview) ||
+                !string.IsNullOrEmpty(preview.ModRig) || !ShipyardOrderWire.ValidColors(preview.CustomColors) ||
+                (bool)NativeSailError.GetValue(editor) || (bool)NativeSailObstructed.GetValue(editor) ||
+                editor.partsInstaller.GetOrderError())
+            { Notice("This server can confirm hull paint and repair only. Cancel other changes or reopen the shipyard."); return; }
+            if (_shipyardOrder != null && _shipyardOrderEditor == editor &&
+                _shipyardOrder.Boat == preview.BoatIndex && _shipyardOrder.Generation == preview.Generation &&
+                _shipyardOrder.Repair == editor.IncludeRepair() &&
+                ShipyardOrderWire.SameColors(_shipyardOrder.Colors, preview.CustomColors) &&
+                Time.unscaledTime - _shipyardOrderAt < 12f)
+            {
+                if (_shipyardQuote == null) { Notice("Waiting for a server price."); return; }
+                _shipyardOrder.Step = ShipyardOrderStep.Confirm;
+                _shipyardOrder.Ticket = _shipyardQuote.Ticket;
+            }
+            else
+            {
+                _shipyardQuote = null;
+                _shipyardOrderEditor = editor;
+                _shipyardOrder = new ShipyardOrderWire.Order
+                {
+                    Step = ShipyardOrderStep.Quote, Epoch = dedicated.WorldEpoch, Id = Guid.NewGuid(),
+                    Boat = preview.BoatIndex, Generation = preview.Generation, Repair = editor.IncludeRepair(),
+                    Colors = (int[])preview.CustomColors.Clone(),
+                };
+            }
+            _shipyardOrderAt = Time.unscaledTime;
+            WalletSync.Instance?.FlushDedicatedDelta();
+            if (!dedicated.SendMarketEnvelope(ShipyardOrderWire.Pack(_shipyardOrder)))
+            {
+                ClearShipyardOrder();
+                Notice("The shipyard order could not be sent.");
+            }
+        }
+
+        internal void OnAtomicShipyardReply(ShipyardOrderWire.Reply reply)
+        {
+            if (reply.Result == ShipyardOrderResult.Projection)
+            {
+                StageShipyardProjection(reply);
+                return;
+            }
+            if (_shipyardOrder == null || _shipyardOrder.Id != reply.Id || _shipyardOrder.Epoch != reply.Epoch ||
+                _shipyardOrder.Boat != reply.Boat) return;
+
+            if (reply.Result == ShipyardOrderResult.Quote)
+            {
+                if (_shipyardOrder.Step != ShipyardOrderStep.Quote || _shipyardOrder.Generation != reply.Generation ||
+                    _shipyardOrder.Repair != reply.Repair || !ShipyardOrderWire.SameColors(_shipyardOrder.Colors, reply.Colors))
+                    return;
+                _shipyardQuote = reply;
+                DedicatedBoatAccess.ShowRefitNotice(true, "Server price: " + reply.Cost + " " +
+                    PlayerGold.GetCurrencyName(reply.Currency) + ". Press Confirm again to pay.");
+                return;
+            }
+            if (reply.Result == ShipyardOrderResult.Committed && reply.Generation == _shipyardOrder.Generation + 1u &&
+                reply.Ticket == _shipyardOrder.Ticket)
+            {
+                if (_pierHull?.Id == reply.Boat && _pierHull.Editor == _shipyardOrderEditor) _paidYardEditor = _shipyardOrderEditor;
+                StageShipyardProjection(reply);
+                DedicatedBoatAccess.ShowRefitNotice(true, "Shipyard order paid: " + reply.Cost + " " +
+                    PlayerGold.GetCurrencyName(reply.Currency) + ".");
+            }
+            else if (reply.Result == ShipyardOrderResult.Refused)
+                DedicatedBoatAccess.ShowRefitNotice(true, reply.Notice);
+            ClearShipyardOrder();
+        }
+
+        private void StageShipyardProjection(ShipyardOrderWire.Reply reply)
+        {
+            // Ordered server generations; retain the exact sequence across a short loading/bind delay.
+            if (_shipyardProjection.Count < 256) _shipyardProjection.Add(reply);
+        }
+
+        private void DrainShipyardProjection()
+        {
+            if (_shipyardProjection.Count == 0) return;
+            var blocked = new HashSet<ushort>();
+            for (int i = 0; i < _shipyardProjection.Count;)
+            {
+                var reply = _shipyardProjection[i];
+                if (blocked.Contains(reply.Boat)) { ++i; continue; }
+                bool done = false;
+                PatchGuard.Run(() => done = ApplyAtomicShipyard(reply), e => { Report("atomic shipyard projection", e); done = true; });
+                if (done) _shipyardProjection.RemoveAt(i);
+                else { blocked.Add(reply.Boat); ++i; }
+            }
+        }
+
+        private bool ApplyAtomicShipyard(ShipyardOrderWire.Reply reply)
+        {
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            bool frozen = dedicated?.Handovers?.IsHandoverAwaitingSnapshot(reply.Boat) == true ||
+                dedicated?.HasScopedVesselHold(reply.Boat) == true;
+            var mode = ShipyardOrderWire.ProjectionMode(BoatGenerationBook.Session.Compare(reply.Boat, reply.Generation), frozen);
+            if (mode == ShipyardProjectionMode.Ignore) return true;
+            if (mode == ShipyardProjectionMode.Wait) return false;
+            var hull = Bind(reply.Boat);
+            if (hull == null || hull.ReadyFrame > Time.frameCount) return false;
+            bool applyRepair = reply.Repair && mode == ShipyardProjectionMode.AppearanceAndRepair;
+            if (mode == ShipyardProjectionMode.AppearanceOnly && hull.Committed?.Generation == reply.Generation &&
+                ShipyardOrderWire.SameColors(hull.Committed.CustomColors, reply.Colors))
+            {
+                dedicated?.Bubbles?.RememberShipyardOrder(reply, repair: false);
+                return true;
+            }
+            using (InteractionContext.Begin(InteractionSource.RemoteApply))
+            {
+                var editor = hull.Editor;
+                if (hull.Editing)
+                {
+                    // A preview can change after Confirm (or belong to another crew member).
+                    // Never promote its local parts or sails to the paid baseline.
+                    if (editor == null) return false;
+                    var live = Capture(hull);
+                    var actual = Actual(hull);
+                    var options = editor.partsInstaller?.GetCurrentOrder()?.orderedOptions;
+                    if (!SameLayout(hull.Committed, live) || actual.sails.Count != live.Sails.Length ||
+                        options == null || !options.SequenceEqual(hull.Committed.Parts)) editor.CancelOrder();
+                    _shipyardQuote = null;
+                }
+
+                ApplyColors(hull, reply.Colors);
+                if (applyRepair)
+                {
+                    var damage = hull.Custom.GetComponent<BoatDamage>();
+                    if (damage != null) { damage.hullDamage = 0f; damage.waterLevel = 0f; }
+                }
+                BoatGenerationBook.Session.Set(reply.Boat, reply.Generation);
+                hull.Committed = Capture(hull);
+                dedicated?.Bubbles?.RememberShipyardOrder(reply, applyRepair);
+                if (editor != null)
+                {
+                    // Reset native originalData to the exact authoritative colors. Our GetData
+                    // postfix sees the same committed snapshot, so no unpaid state is captured.
+                    ResetNativeOrder.Invoke(editor, null);
+                    editor.UpdateOrder();
+                }
+                // Paint and damage don't change the physical rig. Invalidate nothing here;
+                // a cancelled structural preview, if any, already schedules its own rebuild.
+            }
+            return true;
+        }
+
+        private void ClearShipyardOrder()
+        {
+            _shipyardOrder = null; _shipyardQuote = null; _shipyardOrderEditor = null; _shipyardOrderAt = 0f;
+        }
+    }
+}

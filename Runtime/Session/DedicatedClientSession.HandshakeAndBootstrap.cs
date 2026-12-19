@@ -486,6 +486,17 @@ namespace SailwindCoop.Runtime
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0)
                     coreFeatures |= HelloExtClientFeatures.MissionPortPolicy | HelloExtClientFeatures.CanonicalMissionAcceptV1;
                 bool nativeMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
+                if (ack.AtomicNativeShipyardV1)
+                {
+                    if (Application.version != SailwindCoop.WorldServer.NativeShipyard104.GameVersion ||
+                        !nativeMissionScene || !ShipyardSync.AtomicShipyardHooksReady || ShipyardExpansionRig.Present)
+                    {
+                        EndLink("native-shipyard-build-mismatch", "This world requires the verified vanilla Sailwind 1.0.4 shipyard adapter.");
+                        return;
+                    }
+                    coreFeatures |= HelloExtClientFeatures.AtomicNativeShipyardV1;
+                    _offeredAtomicNativeShipyard = true;
+                }
                 string nativeRescueGame = "", nativeRescueScene = "";
                 // A server advertises the independent adapter only after opt-in.
                 _offeredHandTransfers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
@@ -498,6 +509,17 @@ namespace SailwindCoop.Runtime
                     return;
                 }
                 if (_offeredNativeRescue) coreFeatures |= HelloExtClientFeatures.NativeRescueV2;
+                RequiresNativeOnsen = ack.NativeOnsenPurchaseV1;
+                string onsenGame = "", onsenScene = "";
+                if (RequiresNativeOnsen)
+                {
+                    if (!SleepPatches.NativeOnsenGuardReady || !NativeSailwindBuild.TryOnsenIdentity(out onsenGame, out onsenScene))
+                    {
+                        EndLink("native-onsen-build-mismatch", "This world requires verified Sailwind 1.0.4 hot springs support.");
+                        return;
+                    }
+                    coreFeatures |= HelloExtClientFeatures.NativeOnsenPurchaseV1;
+                }
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0)
                     coreFeatures |= HelloExtClientFeatures.ExactMoneyOffers;
                 if ((requestedMode & HelloExtMsg.ModeFlagCrestVisual) != 0 &&
@@ -563,6 +585,7 @@ namespace SailwindCoop.Runtime
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
+                    NativeOnsenGameAssembly = onsenGame, NativeOnsenSceneDigest = onsenScene,
                     WorldId = ack.WorldId,
                     PlayerName = _playerName,
                     Avatar = _avatar,
@@ -583,6 +606,11 @@ namespace SailwindCoop.Runtime
             {
                 LastError = "Dedicated server returned an invalid world epoch.";
                 EndLink("invalid-world-epoch", LastError);
+                return;
+            }
+            if (ack.NativeOnsenPurchaseV1 != RequiresNativeOnsen)
+            {
+                EndLink("native-onsen-grant-mismatch", "The server changed its hot springs compatibility requirements during join.");
                 return;
             }
             WorldId = ack.WorldId ?? "";
@@ -627,6 +655,12 @@ namespace SailwindCoop.Runtime
             SupportsBoundMissionCargo = MissionPatches.BoundFreightReady && SupportsCrewPreparedMissionDelivery &&
                 SupportsPreparedMissionReputationFence && (ack.ServerFlags & (uint)HelloExtServerFlags.BoundMissionCargo) != 0;
             SupportsCanonicalMissionAcceptV1 = SupportsBoundMissionCargo && ack.CanonicalMissionAcceptV1;
+            if (ack.AtomicNativeShipyardV1 != _offeredAtomicNativeShipyard)
+            {
+                EndLink("native-shipyard-admission-mismatch", "The server did not confirm the requested shipyard checkout mode.");
+                return;
+            }
+            SupportsAtomicNativeShipyard = ack.AtomicNativeShipyardV1;
             SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;
             SupportsVanillaWarehouseStockFence = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseStockFence) != 0;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
@@ -788,6 +822,11 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if (adminReply.SubType == (ushort)WorldAdminSubType.NativeOnsenPurchaseResultV1)
+            {
+                ReceiveNativeOnsenReply(adminReply);
+                return;
+            }
             if (adminReply.SubType == (ushort)WorldAdminSubType.CanonicalMissionAcceptResultV1)
             {
                 MissionSync.Instance?.ReceiveCanonicalMissionAcceptReceipt(adminReply);

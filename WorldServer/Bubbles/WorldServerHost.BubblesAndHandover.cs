@@ -140,7 +140,7 @@ namespace SailwindCoop.WorldServer
                     continue;
                 if (vr.AssignedBubbleId != cp.BubbleId || !bubble.SimulatedBoatIndices.Contains(vr.BoatIndex))
                     continue;
-                if (dto.Generation != 0u && vr.Generation != 0u && dto.Generation != vr.Generation)
+                if ((Config.AtomicNativeShipyard || dto.Generation != 0u) && vr.Generation != 0u && dto.Generation != vr.Generation)
                     continue;
                 if (logicNowMs < vr.SuppressPoseUpdatesUntilLogicMs)
                 {
@@ -152,7 +152,8 @@ namespace SailwindCoop.WorldServer
                     dto.RealPos, dto.Rot, dto.LinearVel, dto.AngularVel);
                 if (applied != VesselPosePart.None) bubbleVesselIds.Add(vr.VesselId);
                 if ((applied & VesselPosePart.Details) == 0) continue;
-                vr.RopeLengths = (float[])(dto.RopeLengths ?? Array.Empty<float>()).Clone();
+                if ((!vr.HasCustomRig && vr.PartLayout.Length == 0) || dto.Generation == vr.Generation)
+                    vr.RopeLengths = (float[])(dto.RopeLengths ?? Array.Empty<float>()).Clone();
                 vr.RudderInput = dto.RudderInput;
                 vr.WheelLocked = dto.WheelLocked;
                 vr.AnchorSet = dto.Anchor.Set;
@@ -260,7 +261,7 @@ namespace SailwindCoop.WorldServer
                 !AreMooringsFinite(snap.Moorings) ||
                 !Database.TryGetVesselByBoatIndex(snap.BoatIndex, out VesselRecord vr))
                 return false;
-            if (vr.IsStored || (snap.Generation != 0 && vr.Generation != snap.Generation) ||
+            if (vr.IsStored || ((Config.AtomicNativeShipyard || snap.Generation != 0) && vr.Generation != snap.Generation) ||
                 CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || !CanUseFinalVesselPose(vr, producer, snap))
                 return false;
 
@@ -268,7 +269,8 @@ namespace SailwindCoop.WorldServer
             {
                 ApplyVesselPoseSample(vr, producer, snap.Tick, VesselPoseSource.Final,
                     snap.RealPos, snap.Rot, snap.LinearVel, snap.AngularVel);
-                vr.RopeLengths = (float[])(snap.RopeLengths ?? Array.Empty<float>()).Clone();
+                if ((!vr.HasCustomRig && vr.PartLayout.Length == 0) || snap.Generation == vr.Generation)
+                    vr.RopeLengths = (float[])(snap.RopeLengths ?? Array.Empty<float>()).Clone();
                 vr.RudderInput = snap.RudderInput;
                 vr.WheelLocked = snap.WheelLocked;
                 vr.AnchorSet = snap.Anchor.Set;

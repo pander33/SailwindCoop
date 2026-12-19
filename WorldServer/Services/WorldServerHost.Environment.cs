@@ -29,7 +29,9 @@ namespace SailwindCoop.WorldServer
                 unchecked((int)(req.RequestId - session.LastOnsenRequestId)) > 0;
             if (newRequest)
                 session.LastOnsenRequestId = req.RequestId;
-            bool unlockedHere = newRequest &&
+            // Protected worlds only project existing legacy entrances here.
+            // A legacy notification is not a payment or permission to open a new door.
+            bool unlockedHere = !Config.NativeOnsenPurchases && newRequest &&
                 Economy.RecordOnsenUnlock(session.PlayerId, path, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
             if (unlockedHere)
                 _unlockedOnsenPaths.Add(path);
@@ -64,6 +66,8 @@ namespace SailwindCoop.WorldServer
 
         private void LoadUnlockedOnsenSidecar()
         {
+            if (Config.NativeOnsenPurchases || Database.Sidecars.ContainsKey(EconomyEngine.NativeOnsenAuditKey))
+                Economy.ValidateNativeOnsenState();
             _unlockedOnsenPaths.Clear();
             if (!Database.Sidecars.TryGetValue(OnsenSidecarKey, out byte[] bytes) || bytes == null || bytes.Length < 4)
                 return;

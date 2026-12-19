@@ -10,6 +10,7 @@ namespace SailwindCoop.Sync
     public static class SleepPatches
     {
         private static SleepAddress _input;
+        internal static bool NativeOnsenGuardReady { get; private set; }
 
         public static void Apply(Harmony harmony)
         {
@@ -22,8 +23,9 @@ namespace SailwindCoop.Sync
             Install(harmony, hooks, typeof(StartMenu), "GameToSettings", Type.EmptyTypes, nameof(PreOpenGameMenu), null);
             hooks.Install(typeof(Tavern), "ClickSleepButton", Type.EmptyTypes, target => harmony.Patch(target,
                 prefix: Callback(nameof(PreTavern)), postfix: Callback(nameof(PostInput)), finalizer: Callback(nameof(FinishInput))));
-            Install(harmony, hooks, typeof(GPButtonOnsenEntrance), "OnActivate", Type.EmptyTypes, nameof(PreEntrance), nameof(PostEntrance));
-            Install(harmony, hooks, typeof(OnsenExitTrigger), "OnTriggerEnter", new[] { typeof(Collider) }, nameof(PreOnsenExit), nameof(PostOnsenExit));
+            bool entrance = Install(harmony, hooks, typeof(GPButtonOnsenEntrance), "OnActivate", Type.EmptyTypes, nameof(PreEntrance), nameof(PostEntrance));
+            bool exit = Install(harmony, hooks, typeof(OnsenExitTrigger), "OnTriggerEnter", new[] { typeof(Collider) }, nameof(PreOnsenExit), nameof(PostOnsenExit));
+            NativeOnsenGuardReady = entrance && exit;
             Install(harmony, hooks, typeof(PlayerNeeds), "LateUpdate", Type.EmptyTypes, nameof(PreNeeds), nameof(PostNeeds));
             hooks.Install(typeof(PlayerNeedsUI), "PlayWarning", new[] { typeof(Transform), typeof(bool) }, target => harmony.Patch(target,
                 prefix: Callback(nameof(PreNeedsWarning)), finalizer: Callback(nameof(EndNeedsWarning))));
@@ -36,10 +38,10 @@ namespace SailwindCoop.Sync
             Plugin.Logger.LogInfo("[SleepPatches] " + hooks.Detail);
         }
 
-        private static void Install(Harmony harmony, PatchHookCatalog hooks, Type type, string method,
+        private static bool Install(Harmony harmony, PatchHookCatalog hooks, Type type, string method,
             Type[] args, string prefix, string postfix)
         {
-            hooks.Install(type, method, args, target => harmony.Patch(target,
+            return hooks.Install(type, method, args, target => harmony.Patch(target,
                 prefix: prefix == null ? null : Callback(prefix), postfix: postfix == null ? null : Callback(postfix)));
         }
 
@@ -196,8 +198,18 @@ namespace SailwindCoop.Sync
         private static bool PreEntrance(GPButtonOnsenEntrance __instance, out bool __state)
         {
             __state = false;
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            bool serverOwned = SessionGateway.IsDedicatedActive && dedicated?.RequiresNativeOnsen == true;
             try
             {
+                if (serverOwned)
+                {
+                    if (__instance?.cols != null && !__instance.cols.activeSelf)
+                        NotificationUi.instance?.ShowNotification("Hot springs are already open.");
+                    else
+                        dedicated.RequestNativeOnsen(__instance);
+                    return false;
+                }
                 if (Active && __instance != null && __instance.cols != null)
                 {
                     if (!__instance.cols.activeSelf)
@@ -211,7 +223,7 @@ namespace SailwindCoop.Sync
                 }
             }
             catch (Exception error) { Warn(nameof(PreEntrance), error); }
-            return true;
+            return !serverOwned;
         }
 
         private static void PostEntrance(GPButtonOnsenEntrance __instance, bool __state, bool __runOriginal)
@@ -236,6 +248,10 @@ namespace SailwindCoop.Sync
         {
             try
             {
+                // Native local egress remains safe but may not turn into a
+                // free worldwide purchase on an authoritative Dedicated world.
+                if (SessionGateway.IsDedicatedActive && CoopBehaviour.Instance?.Dedicated?.RequiresNativeOnsen == true)
+                    return;
                 if (Active && __state && __instance != null && __instance.cols != null && !__instance.cols.activeSelf)
                     SleepSync.Instance.EntranceCommittedByCols(__instance.cols);
             }

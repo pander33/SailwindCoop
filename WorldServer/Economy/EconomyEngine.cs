@@ -341,6 +341,16 @@ namespace SailwindCoop.WorldServer
                             ReplayCrewMissionMutation(br, record.OperationId);
                             break;
                         }
+                        case NativeShipyardFacts:
+                        {
+                            ReplayNativeShipyard(br, record);
+                            break;
+                        }
+                        case NativeOnsenFactsV1:
+                        {
+                            ReplayNativeOnsenPurchase(record, br);
+                            break;
+                        }
                         case CanonicalAcceptFactsV1:
                         {
                             if (kind != WalOpKind.MissionAccept)

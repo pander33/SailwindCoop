@@ -190,6 +190,19 @@ namespace SailwindCoop.WorldServer
             });
         }
 
+        private bool IsSharedCheckoutWalletRecovering(Guid playerId)
+        {
+            if (!Database.Players.TryGetValue(playerId, out var player)) return false;
+            Economy.ResolveActiveWallet(player, out var sharedCrew);
+            if (sharedCrew == null) return false;
+            foreach (var member in sharedCrew.MemberPlayerIds)
+                if (member != playerId && _onlineSessionByPlayerId.TryGetValue(member, out uint id) &&
+                    _sessionsById.TryGetValue(id, out var session) && session.Stage == PeerJoinStage.Playing &&
+                    (session.NativeRescue?.HoldingWallet == true || session.NativeRescue?.WaitingForShore == true))
+                    return true;
+            return false;
+        }
+
         private void BroadcastWalletStateToCrew(Guid playerId, uint excludeSessionId = 0u)
         {
             if (!Database.Players.TryGetValue(playerId, out PlayerRecord pr))

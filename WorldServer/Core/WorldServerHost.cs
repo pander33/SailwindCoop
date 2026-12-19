@@ -404,6 +404,9 @@ namespace SailwindCoop.WorldServer
                     CargoCreditActive = _cargoTradeCatalog?.Credit != null,
                     PairedMarketJournal = offlineMaintenanceMode ? null : new PairedMarketWal(WalTx),
                 };
+                if (!offlineMaintenanceMode && Config.AtomicNativeShipyard &&
+                    (!ModCompat.SupportsVanillaWarehouseStockFence || Config.AuthoritativeCargoTrade || Config.OwnerBoundFinancedCargo))
+                    throw new InvalidDataException("AtomicNativeShipyard requires a vanilla world without alternate economy rules.");
                 if (!offlineMaintenanceMode && Config.VanillaWarehouseCheckout)
                 {
                     if (!ModCompat.SupportsVanillaWarehouseStockFence)

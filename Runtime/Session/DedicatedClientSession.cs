@@ -178,6 +178,8 @@ namespace SailwindCoop.Runtime
         internal bool NoMissionDeadline { get; private set; }
         internal bool SupportsBoundMissionCargo { get; private set; }
         internal bool SupportsCanonicalMissionAcceptV1 { get; private set; }
+        internal bool SupportsAtomicNativeShipyard { get; private set; }
+        private bool _offeredAtomicNativeShipyard;
         private ulong? _preparedMissionPortMask;
         internal bool HasMissionPortPolicy => _preparedMissionPortMask.HasValue;
         internal bool CanPrepareMissionPorts(int origin, int destination) =>
@@ -414,6 +416,7 @@ namespace SailwindCoop.Runtime
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
             SupportsExactMoneyOffers = SupportsHandTransfers = false;
             _pendingExchange = null;
+            ResetNativeOnsen();
             ResetShelfReservations();
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
@@ -518,6 +521,7 @@ namespace SailwindCoop.Runtime
 
                 if (State == DedicatedClientState.Playing)
                 {
+                    TickNativeOnsenPurchase(dt);
                     _timeSyncTimer += dt;
                     if (_timeSyncTimer >= 1f)
                     {
@@ -750,6 +754,7 @@ namespace SailwindCoop.Runtime
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
                 SupportsExactMoneyOffers = SupportsHandTransfers = false;
                 _pendingExchange = null;
+                ResetNativeOnsen();
                 ResetShelfReservations();
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
@@ -971,6 +976,14 @@ namespace SailwindCoop.Runtime
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
                 if (msg == null) return;
+                if (msg is WorldAdminEnvelopeMsg yard && yard.SubType == ShipyardOrderWire.ReplySubtype)
+                {
+                    if (SupportsAtomicNativeShipyard && channelNumber == PeerExt.MarketChannel &&
+                        deliveryMethod == DeliveryMethod.ReliableOrdered &&
+                        ShipyardOrderWire.TryReply(yard, out var projection) && projection.Epoch == WorldEpoch)
+                        ShipyardSync.Instance?.OnAtomicShipyardReply(projection);
+                    return;
+                }
                 if (msg is WorldAdminEnvelopeMsg history && history.SubType == (ushort)WorldAdminSubType.PreparedMissionHistory)
                 {
                     if (channelNumber == PeerExt.MarketChannel && deliveryMethod == DeliveryMethod.ReliableOrdered)
