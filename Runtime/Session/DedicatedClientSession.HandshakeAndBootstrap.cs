@@ -136,6 +136,8 @@ namespace SailwindCoop.Runtime
                         if (ownership.ItemId > 0u)
                             ItemLedger.TryUpdateOwnership(ownership.ItemId, ownership.Owner, ownership.Mode);
                     }
+                    else if (IsNativeConsumptionItem(b.Message))
+                        ReplayNativeConsumptionItem(b.Message);
                     else if (b.Type != MsgType.ModStateBaseline && b.Type != MsgType.ModStateDelta)
                     {
                         if (b.Message is SpawnObjectMsg spPending && spPending.Kind == (byte)NetObjKind.Item && spPending.InstanceId > 0)
@@ -481,6 +483,10 @@ namespace SailwindCoop.Runtime
                     (ack.ServerFlags & (uint)HelloExtServerFlags.AuthoritativeCargoCarrierFees) != 0 &&
                     EconomyOverhaulCompat.TryCarrierFeeIdentity(out carrierGame, out carrierEo, out carrierSettings);
                 var coreFeatures = cargoAge ? HelloExtClientFeatures.CargoStorageAge : HelloExtClientFeatures.None;
+                _offeredScopedItemStreams = ack.ScopedItemStreamsV1;
+                if (_offeredScopedItemStreams) coreFeatures |= HelloExtClientFeatures.ScopedItemStreamsV1;
+                string caulkCatalog = ack.DedicatedCaulkV1 && BoatDamagePatches.DedicatedCaulkReady ? NativeSailwindBuild.CaulkCatalogIdentity : "";
+                if (caulkCatalog.Length != 0) coreFeatures |= HelloExtClientFeatures.DedicatedCaulkV1;
                 // Older protocol-143 challenges without the SCF1 extension
                 // still receive their original featureless response.
                 if ((ack.ServerFlags & (uint)HelloExtServerFlags.CrewPreparedMissionDelivery) != 0)
@@ -501,6 +507,14 @@ namespace SailwindCoop.Runtime
                 // A server advertises the independent adapter only after opt-in.
                 _offeredHandTransfers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
                 if (_offeredHandTransfers) coreFeatures |= HelloExtClientFeatures.HandTransfersV1;
+                _offeredNativeConsumption = ack.NativeConsumptionV1 && NativeConsumptionPatches.Ready &&
+                    NativeSailwindBuild.Supports(SailwindBuildCapability.NativeConsumptionV1);
+                if (ack.NativeConsumptionV1 && !_offeredNativeConsumption)
+                {
+                    EndLink("native-consume-build-mismatch", "This world requires Sailwind 1.0.4 with the native consumption adapter.");
+                    return;
+                }
+                if (_offeredNativeConsumption) coreFeatures |= HelloExtClientFeatures.NativeConsumptionV1;
                 bool serverNeedsNativeRescue = ack.NativeRescueV2;
                 _offeredNativeRescue = serverNeedsNativeRescue && TryGetNativeRescueGameIdentity(out nativeRescueGame, out nativeRescueScene);
                 if (serverNeedsNativeRescue && !_offeredNativeRescue)
@@ -510,6 +524,13 @@ namespace SailwindCoop.Runtime
                 }
                 if (_offeredNativeRescue) coreFeatures |= HelloExtClientFeatures.NativeRescueV2;
                 RequiresNativeOnsen = ack.NativeOnsenPurchaseV1;
+                RequiresAtomicNativeWater = ack.AtomicNativeWaterV1;
+                if (RequiresAtomicNativeWater && !ItemOperationPatches.NativeWaterInterceptionReady)
+                {
+                    EndLink("native-water-hook-mismatch", "Native water capture is not available in this game build.");
+                    return;
+                }
+                if (RequiresAtomicNativeWater) coreFeatures |= HelloExtClientFeatures.AtomicNativeWaterV1;
                 string onsenGame = "", onsenScene = "";
                 if (RequiresNativeOnsen)
                 {
@@ -586,6 +607,7 @@ namespace SailwindCoop.Runtime
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
                     NativeOnsenGameAssembly = onsenGame, NativeOnsenSceneDigest = onsenScene,
+                    NativeCaulkCatalogDigest = caulkCatalog,
                     WorldId = ack.WorldId,
                     PlayerName = _playerName,
                     Avatar = _avatar,
@@ -606,6 +628,11 @@ namespace SailwindCoop.Runtime
             {
                 LastError = "Dedicated server returned an invalid world epoch.";
                 EndLink("invalid-world-epoch", LastError);
+                return;
+            }
+            if (ack.AtomicNativeWaterV1 != RequiresAtomicNativeWater)
+            {
+                EndLink("native-water-grant-mismatch", "The server changed its native water requirements during join.");
                 return;
             }
             if (ack.NativeOnsenPurchaseV1 != RequiresNativeOnsen)
@@ -640,6 +667,13 @@ namespace SailwindCoop.Runtime
             SupportsVanillaExchange = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaExchange) != 0;
             SupportsExactMoneyOffers = (ack.ServerFlags & (uint)HelloExtServerFlags.ExactMoneyOffers) != 0;
             SupportsHandTransfers = _offeredHandTransfers && SupportsExactMoneyOffers && ack.HandTransfersV1;
+            SupportsScopedItemStreams = _offeredScopedItemStreams && ack.ScopedItemStreamsV1;
+            if (ack.NativeConsumptionV1 != _offeredNativeConsumption)
+            {
+                EndLink("native-consume-negotiation-changed", "The consumption capability changed during join.");
+                return;
+            }
+            SupportsNativeConsumption = _offeredNativeConsumption;
             _preparedMissionPortMask = ack.PreparedMissionPortMask;
             bool verifiedMissionScene = NativeSailwindBuild.Supports(SailwindBuildCapability.VanillaMissionScene);
             SupportsCrewPreparedMissionDelivery = verifiedMissionScene && !WorldContentCompat.HasBetterPorts &&
@@ -661,6 +695,8 @@ namespace SailwindCoop.Runtime
                 return;
             }
             SupportsAtomicNativeShipyard = ack.AtomicNativeShipyardV1;
+            SupportsDedicatedCaulk = BoatDamagePatches.DedicatedCaulkReady && ack.DedicatedCaulkV1 &&
+                NativeSailwindBuild.CaulkCatalogIdentity.Length != 0;
             SupportsVanillaWarehouseCheckout = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseCheckout) != 0;
             SupportsVanillaWarehouseStockFence = (ack.ServerFlags & (uint)HelloExtServerFlags.VanillaWarehouseStockFence) != 0;
             SupportsTradeBookQuotes = (ack.ServerFlags & (uint)HelloExtServerFlags.TradeBookQuotes) != 0;
@@ -822,6 +858,11 @@ namespace SailwindCoop.Runtime
 
         private void HandleWorldAdminReply(WorldAdminEnvelopeMsg adminReply)
         {
+            if (adminReply.SubType >= NativeWaterCommitWire.IntentSubtype && adminReply.SubType <= NativeWaterCommitWire.DetachedSubtype)
+            {
+                ReceiveNativeWater(adminReply);
+                return;
+            }
             if (adminReply.SubType == (ushort)WorldAdminSubType.NativeOnsenPurchaseResultV1)
             {
                 ReceiveNativeOnsenReply(adminReply);
@@ -898,7 +939,8 @@ namespace SailwindCoop.Runtime
         {
             if ((State == DedicatedClientState.LoadingBootstrap ||
                  State == DedicatedClientState.WaitingCatchUp) &&
-                (ServerModCompatCoordinator.IsHandledMsgType(type) ||
+                (IsNativeConsumptionItem(msg) ||
+                 ServerModCompatCoordinator.IsHandledMsgType(type) ||
                  type == MsgType.SpawnObject ||
                  msg is ItemOwnershipMsg ||
                  type == MsgType.DespawnObject ||

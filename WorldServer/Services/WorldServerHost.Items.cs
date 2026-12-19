@@ -431,7 +431,8 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (sp.Kind != (byte)NetObjKind.Item || sp.InstanceId <= 0 || sp.PrefabIndex <= 0)
                 return true;
-            if (BlocksNativeLampPlacement((uint)sp.InstanceId)) return false;
+            if (BlocksNativeLampPlacement((uint)sp.InstanceId) ||
+                ConflictsNativeWaterFence((uint)sp.InstanceId, sp.Revision, sp.Health, sp.Details, leaderSess.SessionId)) return false;
             if (IsDeckAuthorityPending(sp.Frame == CoordFrame.Boat ? sp.BoatIndex : (ushort)0,
                 (uint)sp.InstanceId, (uint)Math.Max(0, sp.CrateId)) ||
                 !CanPlaceInCrate(stateBubble, sp.InstanceId, sp.CrateId)) return false;
@@ -445,6 +446,8 @@ namespace SailwindCoop.WorldServer
                  Math.Max(1u, sp.Revision) < existing.ItemRevision ||
                  existing.Placement == ItemPlacementKind.PlayerBelt || Database.IsItemAnchoredToStoredVessel(existing)))
                 return false;
+            if (existing?.NativeConsumeRevision > 0 && sp.Revision <= existing.NativeConsumeRevision &&
+                (sp.Amount != existing.Amount || sp.Health != existing.Health || sp.Details?.RecipeKind > 0)) return false;
             if (existing?.NativeSocketReleaseRevision > 0 && sp.Revision <= existing.NativeSocketReleaseRevision &&
                 (sp.CrateId != 0 || sp.CargoPort >= 0 || sp.InventorySlot >= 0 || sp.Attached ||
                  sp.HolderNetId == 0 || !_sessionsByNetId.TryGetValue(sp.HolderNetId, out var releasedHolder) ||
@@ -775,7 +778,8 @@ namespace SailwindCoop.WorldServer
         private bool HandleBubbleLeaderItemState(ActiveBubble stateBubble, WorldClientSession leaderSess, ItemStateMsg st,
             DeliveryMethod delivery, long wallNowMs)
         {
-            if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0 || IsHandoverItemState(st))
+            if (st == null || st.InstanceId <= 0 || st.PrefabIndex <= 0 || IsHandoverItemState(st) ||
+                ConflictsNativeWaterFence((uint)st.InstanceId, st.Revision, st.Health, st.Details, leaderSess.SessionId))
                 return false;
             if (!IsFinite(st.Pos) || !IsFinite(st.Rot) || !IsFinite(st.Vel))
                 return false;
@@ -809,6 +813,8 @@ namespace SailwindCoop.WorldServer
                 return false;
             if (!IsItemInBubbleScope(rec, stateBubble))
                 return false;
+            if (rec.NativeConsumeRevision != 0 && st.Revision <= rec.NativeConsumeRevision &&
+                (st.Amount != rec.Amount || st.Health != rec.Health || st.Details?.RecipeKind > 0)) return false;
             if (rec.NativeSocketReleaseRevision != 0 && st.Revision <= rec.NativeSocketReleaseRevision &&
                 (st.CrateId != 0 || st.CargoPort >= 0 || st.InventorySlot >= 0 || st.Attached ||
                  holderSess == null || holderSess.PlayerId != rec.HolderPlayerId))

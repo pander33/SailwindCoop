@@ -127,6 +127,7 @@ internal static partial class Program
         Test("Native PortDude sends a negotiated leader hand-in without destroying the crate", VerifyPreparedCrewMissionTrigger);
         Test("Dedicated mission board, cold item registry and guarded journal wiring", VerifyMissionClientReview);
         RunLegacyBoatCargoTests();
+        Test("Both native controls use the authorized Dedicated caulk action", VerifyDedicatedCaulkNativeEntries);
         Test("Prepared freight day details survive midnight and a clock rewind without blocking history", VerifyPreparedMissionDays);
         Test("Negotiated freight captures asynchronous native goods and requests cancellation", VerifyBoundFreight);
         Test("Prepared zero payout writes both native logs without grants", VerifyPreparedZeroPayoutLog);
@@ -241,6 +242,12 @@ internal static partial class Program
         {
             RunLegacyBoatCargoTests();
             Console.WriteLine("Legacy boat cargo: " + _passed + " passed, " + _failed + " failed");
+            return _failed == 0 ? 0 : 1;
+        }
+        if (args.Contains("--dedicated-caulk-only"))
+        {
+            Test("Both native controls use the authorized Dedicated caulk action", VerifyDedicatedCaulkNativeEntries);
+            Console.WriteLine("Dedicated caulk runtime: " + _passed + " passed, " + _failed + " failed");
             return _failed == 0 ? 0 : 1;
         }
         if (args.Contains("--classic-rental-only"))

@@ -147,6 +147,16 @@ namespace SailwindCoop.Runtime
                     _session.WaveSlewer.Clear();
                 _session.PruneScopedOffers();
                 _session.FarBoats.OnAssignment();
+                bool itemProducerChanged = oldBubble != authority.ActiveBubbleId || oldLeader != authority.LeaderNetId;
+                if (_session.SupportsScopedItemStreams && authority.HasBubbleAssignment &&
+                    (itemProducerChanged || oldEpoch != authority.ActiveBubbleEpoch))
+                {
+                    var coop = CoopBehaviour.Instance;
+                    coop?.Items?.OnScopedInstrumentRouteChanged(itemProducerChanged);
+                    coop?.WindTotem?.OnScopedOrbRouteChanged(itemProducerChanged, authority.IsBubbleLeader);
+                    coop?.Charts?.OnScopedChartRouteChanged(itemProducerChanged, authority.IsBubbleLeader,
+                        oldBubble, oldEpoch, authority.ActiveBubbleId, authority.ActiveBubbleEpoch);
+                }
                 if (NpcBoatRouting.ProducerChanged(oldBubble, oldLeader, authority.ActiveBubbleId, authority.LeaderNetId))
                 {
                     CoopBehaviour.Instance?.NpcBoats?.OnDedicatedProducerChanged();
@@ -182,6 +192,22 @@ namespace SailwindCoop.Runtime
             router.Register(MsgType.RelayStampedEnvelope, (msg, peer) =>
             {
                 var env = (RelayStampedEnvelopeMsg)msg;
+                if (ScopedItemStreams.IsState(env.InnerMsgType))
+                {
+                    var authority = _session.AuthorityInternal;
+                    if (!_session.SupportsScopedItemStreams || !_session.IsServerPeer(peer) ||
+                        _session.State != DedicatedClientState.Playing || !authority.HasBubbleAssignment ||
+                        authority.IsBubbleLeader || !ScopedItemStreams.IsCurrentState(env, authority.ActiveBubbleId,
+                            authority.ActiveBubbleEpoch, authority.LeaderNetId))
+                        return;
+                    byte[] bytes = env.InnerPayload;
+                    var reader = new LiteNetLib.Utils.NetDataReader(bytes, 0, bytes.Length);
+                    var itemState = Protocol.ReadBody(env.InnerMsgType, reader);
+                    if (itemState != null && reader.AvailableBytes == 0)
+                        _session.Bubbles.RunWithEnvelopeSender(env.TrueSenderNetId,
+                            () => _session.RaiseGameMessageInternal(env.InnerMsgType, itemState, peer));
+                    return;
+                }
                 if (CrestWaveRouting.IsLegacyStream(env.InnerMsgType))
                 {
                     var authority = _session.AuthorityInternal;

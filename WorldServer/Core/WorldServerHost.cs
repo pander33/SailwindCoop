@@ -142,7 +142,7 @@ namespace SailwindCoop.WorldServer
         internal WorldServerHost(string worldDir, IWorldServerTransport transport, ServerConfig overrideConfig,
             CheckpointWriter prelockedCheckpoints, bool offlineMaintenanceMode = false, bool deferModSharingScan = false,
             IVerifiedSteamAccountResolver steamResolver = null, bool qualifyStagedRescueLayoutForTests = false,
-            bool qualifyNativeLampLayoutForTests = false)
+            bool qualifyNativeLampLayoutForTests = false, bool standardStandaloneWorlds = false)
         {
             bool allowRescueLayout = offlineMaintenanceMode || qualifyStagedRescueLayoutForTests;
             _qualifiedNativeLampRuntime = qualifyNativeLampLayoutForTests && !offlineMaintenanceMode;
@@ -165,15 +165,17 @@ namespace SailwindCoop.WorldServer
                     out _, defaultWorldDirectory: ".", beforeWrite: candidate =>
                     {
                         candidate.ValidateCargoTradeModes();
-                        candidate.ValidateDurableCommandSource(_worldDir);
+                        candidate.ValidateDurableCommandSource(_worldDir, standardStandaloneWorlds: standardStandaloneWorlds);
                         if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, candidate);
                     });
-                Config.ValidateDurableCommandSource(_worldDir);
+                Config.ValidateDurableCommandSource(_worldDir, standardStandaloneWorlds: standardStandaloneWorlds);
                 if (!allowRescueLayout) RequireUnstagedRecoveryLayout(_worldDir, Config);
                 // Reject conflicting ownership modes before opening storage or
                 // letting PrepareCargoTradeCatalog persist a provider pin.
                 Config.ValidateCargoTradeModes();
                 _requireScopedAuthorityV1 = Config.RequireScopedAuthorityV1;
+                if (Config.AtomicNativeWater && !_requireScopedAuthorityV1)
+                    throw new InvalidDataException("AtomicNativeWater requires RequireScopedAuthorityV1.");
                 string accessPath = Config.ResolveSavePath(_worldDir);
                 _hasAccessConfig = !string.IsNullOrWhiteSpace(Config.ConfigFilePath)
                     || File.Exists(accessPath) || File.Exists(accessPath + ".bak");
@@ -210,12 +212,18 @@ namespace SailwindCoop.WorldServer
                         throw new InvalidDataException("This server can inspect native lamp socket worlds, but cannot host them yet.");
                     if (!allowRescueLayout && (loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0)
                         throw new InvalidDataException(StagedRescueLayoutRefusal);
+                    // Standalone startup follows the verified checkpoint and marker. Old
+                    // experimental config keys cannot switch an already-created world.
+                    if (!standardStandaloneWorlds && Config.DurableNativeConsumptionV1.HasValue &&
+                        Config.DurableNativeConsumptionV1.Value != loadedDb.RequiresNativeConsumption)
+                        throw new InvalidDataException("DurableNativeConsumptionV1 cannot be changed after world creation.");
                     if (Config.DurableHandTransfersV1.HasValue && Config.DurableHandTransfersV1.Value != loadedDb.RequiresHandTransfers)
                         throw new InvalidDataException("DurableHandTransfersV1 cannot be changed after world creation.");
                     if (Config.DurableRescueV1.HasValue &&
                         Config.DurableRescueV1.Value != ((loadedDb.RequiredDurableFeatures & DurableWorldFeatures.RescueV1) != 0))
                         throw new InvalidDataException("DurableRescueV1 cannot be changed after world creation.");
-                    if (Config.DurableCommandWorld.HasValue && Config.DurableCommandWorld.Value != loadedDb.IsDurableCommandWorld)
+                    if (!standardStandaloneWorlds && Config.DurableCommandWorld.HasValue &&
+                        Config.DurableCommandWorld.Value != loadedDb.IsDurableCommandWorld)
                         throw new InvalidDataException(loadedDb.IsDurableCommandWorld
                             ? "Durable command mode cannot be disabled on this WST8 world."
                             : "Durable command mode requires a new, isolated WST8 world directory. Existing worlds are not migrated in place.");
@@ -281,9 +289,16 @@ namespace SailwindCoop.WorldServer
                     }
                     else
                     {
+                        // This is reached only for a new world, after existing checkpoint
+                        // artifacts and raw imports have been ruled out. Create the required
+                        // marker before the template, checkpoint or any gameplay WAL exists.
+                        bool defaultConsumption = standardStandaloneWorlds && !offlineMaintenanceMode && Config.DurableRescueV1 != true;
+                        bool durable = defaultConsumption || Config.DurableCommandWorld == true;
                         DurableWorldFeatures required = Config.DurableRescueV1 == true ? DurableWorldFeatures.RescueV1 : DurableWorldFeatures.None;
+                        if (defaultConsumption || Config.DurableNativeConsumptionV1 == true)
+                            required |= DurableWorldFeatures.NativeConsumptionV1;
                         if (Config.DurableHandTransfersV1 == true) required |= DurableWorldFeatures.HandTransfersV1;
-                        if (Config.DurableCommandWorld == true)
+                        if (durable)
                         {
                             if (offlineMaintenanceMode)
                                 throw new InvalidDataException("Offline maintenance cannot initialize a durable command world.");
@@ -293,7 +308,7 @@ namespace SailwindCoop.WorldServer
                         Database = Config.UseRealStarterWorld
                             ? WorldDatabase.CreateStarterWorld(Config.WorldId, Config.StartRegion)
                             : WorldDatabase.CreateDefault(Config.WorldId);
-                        if (Config.DurableCommandWorld == true)
+                        if (durable)
                             Database.InitializeDurableCommandWorld(required);
                         WorldBootstrapOrigin = "new-world";
                     }
@@ -549,6 +564,8 @@ namespace SailwindCoop.WorldServer
                 if (_pendingCrewInvites.Count > 0) RefreshPendingCrewInvites(DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
                 StepClustering(logicNowMs, forceRun: false);
             }
+
+            ReplayNativeWaterEchoes(logicNowMs);
 
             if (Config.StoreIdleStarterBoatAfterDays > 0 &&
                 (_lastIdleStarterSweepMs == 0L || logicNowMs - _lastIdleStarterSweepMs >= IdleStarterSweepIntervalMs))

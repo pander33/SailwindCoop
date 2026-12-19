@@ -281,6 +281,10 @@ namespace SailwindCoop.WorldServer
                     NativeRescueV2 = NativeRescueAdapterActive,
                     AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                     NativeOnsenPurchaseV1 = Config.NativeOnsenPurchases,
+                    ScopedItemStreamsV1 = true,
+                    DedicatedCaulkV1 = true,
+                    NativeConsumptionV1 = Database.RequiresNativeConsumption,
+                    AtomicNativeWaterV1 = Config.AtomicNativeWater,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -304,6 +308,14 @@ namespace SailwindCoop.WorldServer
             }
             session.ChallengeIssued = false;
 
+            if (Config.AtomicNativeWater &&
+                (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This world requires Sailwind 1.0.4 atomic native water support.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
             if (Config.NativeOnsenPurchases)
             {
                 if ((hello.CoreFeatures & HelloExtClientFeatures.NativeOnsenPurchaseV1) == 0 ||
@@ -752,6 +764,17 @@ namespace SailwindCoop.WorldServer
                 flags |= (uint)HelloExtServerFlags.VanillaShelfReservations;
             }
 
+            if (Database.RequiresNativeConsumption &&
+                ((hello.CoreFeatures & HelloExtClientFeatures.NativeConsumptionV1) == 0 ||
+                 !SailwindBuildProfile.SupportsClaimedVersion(hello.GameBuild, SailwindBuildCapability.NativeConsumptionV1)))
+            {
+                _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
+                    "This world requires Sailwind 1.0.4 with the native consumption adapter.");
+                _sessionsById.Remove(session.SessionId);
+                return;
+            }
+            session.SupportsNativeConsumption = Database.RequiresNativeConsumption;
+
             if (ModCompat != null && !ModCompat.EvaluateClientModApis(
                     playerId, hello.ClientModApis, Config, PluginHost, commitSessionPins: false,
                     out RejectReason modApiReject, out string modApiDetail, out _))
@@ -872,7 +895,7 @@ namespace SailwindCoop.WorldServer
             session.EffectiveModApis = effectiveModApis ?? Array.Empty<NegotiatedModApiEntry>();
 
             bool willDeferStarterGrant = Database.IsNewWorld || hello.SupportsInteractiveSpawn;
-            PlayerRecord pr = Economy.EnsurePlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.IsSingleCrewMode, deferStarterGrant: willDeferStarterGrant);
+            PlayerRecord pr = Economy.EnsureAuthenticatedPlayerCreated(playerId, hello.PlayerName, hello.Avatar, wallNowMs, Config.IsSingleCrewMode, deferStarterGrant: willDeferStarterGrant);
             if (Config.IsSingleCrewMode)
                 Economy.ReconcilePlayerForSingleCrewMode(playerId, wallNowMs);
             uint netId = Sessions.AllocateNetId();
@@ -938,8 +961,11 @@ namespace SailwindCoop.WorldServer
             if (session.SupportsBoundMissionCargo) flags |= (uint)HelloExtServerFlags.BoundMissionCargo;
             session.UnderstandsExactMissionCargo = (hello.CoreFeatures & HelloExtClientFeatures.CanonicalMissionAcceptV1) != 0;
             session.SupportsCanonicalMissionAcceptV1 = session.UnderstandsExactMissionCargo && session.SupportsBoundMissionCargo;
+            session.SupportsDedicatedCaulk = (hello.CoreFeatures & HelloExtClientFeatures.DedicatedCaulkV1) != 0 &&
+                NativeCaulkCatalog.Matches(hello.GameBuild, hello.NativeCaulkCatalogDigest);
             session.SupportsDeckHandoverFence = (hello.CoreFeatures & HelloExtClientFeatures.DeckHandoverFence) != 0;
             if (session.SupportsDeckHandoverFence) flags |= (uint)HelloExtServerFlags.DeckHandoverFence;
+            session.Routing.SupportsScopedItemStreams = (hello.CoreFeatures & HelloExtClientFeatures.ScopedItemStreamsV1) != 0;
             session.SupportsBubbleModProducers = (hello.CoreFeatures & HelloExtClientFeatures.BubbleModProducers) != 0;
             if (session.SupportsBubbleModProducers) flags |= (uint)HelloExtServerFlags.BubbleModProducers;
             session.SupportsStampedNpcBoats = (hello.RequestedMode & HelloExtMsg.ModeFlagStampedNpcBoats) != 0;
@@ -971,9 +997,13 @@ namespace SailwindCoop.WorldServer
                 NativeRescueV2 = session.NativeRescue != null,
                 AtomicNativeShipyardV1 = Config.AtomicNativeShipyard,
                 HandTransfersV1 = session.SupportsHandTransfers,
+                ScopedItemStreamsV1 = session.Routing.SupportsScopedItemStreams,
+                NativeConsumptionV1 = session.SupportsNativeConsumption,
                 CanonicalMissionAcceptV1 = session.SupportsCanonicalMissionAcceptV1,
+                DedicatedCaulkV1 = session.SupportsDedicatedCaulk,
                 PreparedMissionHistory = session.SupportsPreparedMissionHistory,
                 NativeOnsenPurchaseV1 = session.SupportsNativeOnsenPurchase,
+                AtomicNativeWaterV1 = Config.AtomicNativeWater,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

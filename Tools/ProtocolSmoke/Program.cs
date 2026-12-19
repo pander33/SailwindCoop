@@ -180,6 +180,30 @@ namespace ProtocolSmoke
             }
         }
 
+        private static void TestDedicatedRiskCapabilities(List<string> failures)
+        {
+            foreach (byte mode in new byte[] { 0, 1 })
+            {
+                var ack = new HelloExtAckMsg
+                {
+                    Mode = mode, WorldId = "dedicated-capabilities", ScopedItemStreamsV1 = true,
+                    NativeConsumptionV1 = true, DedicatedCaulkV1 = true, AtomicNativeWaterV1 = true,
+                };
+                byte[] frame = Protocol.Write(ack).CopyData();
+                var decoded = Protocol.ReadBody(MsgType.HelloExtAck,
+                    new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
+                if (decoded == null || !decoded.ScopedItemStreamsV1 || !decoded.NativeConsumptionV1 ||
+                    !decoded.DedicatedCaulkV1 || !decoded.AtomicNativeWaterV1)
+                    failures.Add("Dedicated item, consumption and caulk capabilities must coexist with their original mode gates.");
+                ack.ScopedItemStreamsV1 = ack.NativeConsumptionV1 = ack.DedicatedCaulkV1 = ack.AtomicNativeWaterV1 = false;
+                frame = Protocol.Write(ack).CopyData();
+                var reset = Protocol.ReadBody(MsgType.HelloExtAck,
+                    new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
+                if (reset == null || reset.ScopedItemStreamsV1 || reset.NativeConsumptionV1 || reset.DedicatedCaulkV1 || reset.AtomicNativeWaterV1)
+                    failures.Add("Existing acknowledgements must not enable an unadvertised Dedicated feature.");
+            }
+        }
+
         private static void TestCargoAgeNegotiationWire(List<string> failures)
         {
             var hello = new HelloExtMsg { ProtocolVersion = Protocol.Version, RequestedMode = 1 };
@@ -329,6 +353,7 @@ namespace ProtocolSmoke
         private static int Main(string[] args)
         {
             var failures = new List<string>();
+            NativeWaterProjectionTests.Run(failures);
             if (Protocol.Version != 143 || Protocol.VersionForHost(true) != 143 || Protocol.VersionForHost(false) != 142)
                 failures.Add("Dedicated 143 and Classic 142 must remain separate protocols");
             DedicatedProtocol143Tests.Run(failures);
@@ -352,6 +377,7 @@ namespace ProtocolSmoke
             TestPayoffWire(failures);
             TestCargoAgeNegotiationWire(failures);
             TestMissionPortPolicyAcknowledgement(failures);
+            TestDedicatedRiskCapabilities(failures);
             TestCargoAgeReplica(failures);
             TestCargoAgeRetirement(failures);
             if (args.Contains("--dedicated-parity-only"))
@@ -599,6 +625,16 @@ namespace ProtocolSmoke
                     Market = new[] { new TradeMarketEffect { Port = 2, Good = 7, Supply = -1, Traded = -1 } },
                     SharedWallet = new[] { 0, -17, -2 },
                     PersonalWallet = new[] { 0, 0, 3 },
+                },
+                new ItemOperationRequestMsg
+                {
+                    OperationId = 44, WorldEffects = ItemOperationBody.Caulk, CaulkAmount = 2,
+                    CaulkTarget = new CaulkIntent(2, 3, 4, 5, 6, 789, 11, 12),
+                },
+                new ItemOperationResultMsg
+                {
+                    Actor = 10, OperationId = 44, WorldEffects = ItemOperationBody.Caulk, CaulkLease = 13,
+                    CaulkTarget = new CaulkIntent(2, 3, 4, 5, 6, 789, 11, 12), Status = ItemOperationBody.MissingTarget,
                 },
                 new ItemOperationResultMsg { Actor = 10, OperationId = 41, Status = ItemOperationBody.WaitingTarget },
                 new ItemOperationResultMsg { Actor = 10, OperationId = 41, Status = ItemOperationBody.PartialFault,

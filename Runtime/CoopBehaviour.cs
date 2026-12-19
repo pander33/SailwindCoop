@@ -540,7 +540,7 @@ namespace SailwindCoop.Runtime
             Dedicated.Bubbles.OnLeaderChanged = isLeader =>
             {
                 Items?.OnBubbleAuthorityChanged(isLeader);
-                WindTotem?.OnBubbleAuthorityChanged(isLeader);
+                if (!Dedicated.SupportsScopedItemStreams) WindTotem?.OnBubbleAuthorityChanged(isLeader);
                 ThrowingHooksCompat.OnAuthorityChanged();
                 ClimateCompat.OnAuthorityChanged();
                 SailDamageCompat.OnAuthorityChanged();
@@ -622,6 +622,7 @@ namespace SailwindCoop.Runtime
             PatchHealth.Install("Item registry", () => ShipItemRegistry.Apply(_harmony), patchFault);
             PatchHealth.Install("Items", () => ItemPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Item results", () => ItemOperationPatches.Apply(_harmony), patchFault);
+            PatchHealth.Install("Native consumption", () => NativeConsumptionPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Item simulation", () => ItemSimulationPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Shop", () => ShopPatches.Apply(_harmony), patchFault);
             PatchHealth.Install("Markets", () => MarketPatches.Apply(_harmony), patchFault);

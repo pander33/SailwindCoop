@@ -1156,9 +1156,9 @@ namespace SailwindCoop.WorldServer
                 }, () => ApplySyncPlayerReputation(playerId, normalized));
                 // No wallet, mission, plugin callback or visibility change is part
                 // of this operation. Record only the exact, already-applied WAL cut.
-                if (authenticatedPrivate && _scopedPrivateReputation != null && !_replayingWal &&
+                if (authenticatedPrivate && _scopedPrivateJoin != null && !_replayingWal &&
                     string.IsNullOrEmpty(AmbientPluginGuid) && _db.LastOperationId == op)
-                    _scopedPrivateReputation.Record(op, _db.DomainRevision, playerId);
+                    _scopedPrivateJoin.Record(op, _db.DomainRevision, playerId);
                 return true;
             }
         }

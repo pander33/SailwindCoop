@@ -52,7 +52,7 @@ internal static partial class Program
                     BubbleEpoch = bubbleEpoch,
                     TrueSenderNetId = senderNetId,
                     InnerMsgType = innerType,
-                    InnerPayload = innerPayload.Array != null ? innerPayload.Skip(innerPayload.Offset).Take(innerPayload.Count).ToArray() : Array.Empty<byte>(),
+                    InnerPayload = innerPayload.Array != null ? innerPayload.ToArray() : Array.Empty<byte>(),
                 },
             });
         }
@@ -90,7 +90,7 @@ internal static partial class Program
         ModCapabilityEntry[] capabilities = null, byte extraMode = 0, string gameVersion = "",
         string cargoAssembly = "", string cargoSettings = "", HelloExtClientFeatures coreFeatures = HelloExtClientFeatures.None,
         string carrierGame = "", string carrierEo = "", string carrierSettings = "", Action beforeCatchUpAck = null,
-        string nativeRescueGame = "", string nativeRescueScene = "", string nativeOnsenGame = "", string nativeOnsenScene = "")
+        string nativeRescueGame = "", string nativeRescueScene = "", string nativeOnsenGame = "", string nativeOnsenScene = "", string nativeCaulkCatalog = "")
     {
         host.OnPeerConnected(sid, "203.0.113." + sid + ":5000");
         SendModWireMsg(host, sid, new HelloExtMsg
@@ -113,6 +113,7 @@ internal static partial class Program
             CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
             NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
             NativeOnsenGameAssembly = nativeOnsenGame, NativeOnsenSceneDigest = nativeOnsenScene,
+            NativeCaulkCatalogDigest = nativeCaulkCatalog,
             WorldId = host.Config.WorldId,
             PlayerName = name,
             GameBuild = gameVersion,

@@ -733,6 +733,7 @@ namespace SailwindCoop.Sync
             }
 
             bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
+                NativeConsumptionWire.CanApplyHolderScalars(e.NativeConsumeRevision, msg.KnownRevision) &&
                 !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision) && !IsConsumableItem(e.Item, e.PrefabIndex);
             // A vanilla lamp burns/refuels only on the authority. Old clients send a
             // generic State immediately after LoadFuel; it must not bypass the paired commit.
@@ -863,6 +864,7 @@ namespace SailwindCoop.Sync
                 e = TryMaterializeDeferredState(msg);
             if (e == null || e.Item == null) return WaitForItemState(msg, "item identity");
             if (e.PrefabIndex != msg.PrefabIndex) return WaitForItemState(msg, "prefab mismatch");
+
             if (acceptLeaderHandSnapshot && (e.Revision > msg.Revision || LocalHand(e.Item) || InPersonalInventory(e.Item)))
                 return ItemApplyStatus.Applied;
             if (PlacementPending(e))
@@ -960,15 +962,20 @@ namespace SailwindCoop.Sync
                 (msg.Details.CookSlot == ItemComponents.VittlesPanSlot || msg.Details.CookSlot <= ItemComponents.VittlesSoakSlotBase) &&
                 LocalHand(e.Item))
                 e.Item.held.DropItem();
-            if (ownReport) ApplyWorldOwned(e, msg);
+            float amount = msg.Amount, health = msg.Health;
+            bool maskedConsumption = NativeConsumptionWire.MaskReplicaScalars(e.NativeConsumeRevision,
+                msg.Revision, e.Item.amount, e.Item.health, ref amount, ref health);
+            if (ownReport)
+            {
+                if (!maskedConsumption) ApplyWorldOwned(e, msg);
+            }
             else
             {
                 // A server-approved Take may arrive before an older bubble pose for this
                 // same box. Units never go back in; a later purchase has a different ID.
-                float amount = msg.Amount;
                 if (amount > e.Item.amount && ConsumableBoxCapacity(e.PrefabIndex) > 0 &&
                     IsConsumableItem(e.Item, e.PrefabIndex)) amount = e.Item.amount;
-                ApplyScalarState(e.Item, amount, msg.Health, msg.Sold, msg.Nailed, msg.LightOn);
+                ApplyScalarState(e.Item, amount, health, msg.Sold, msg.Nailed, msg.LightOn);
                 ItemComponents.Apply(e.Item, msg.Details, stoveTargets);
             }
             if (!locallyHeld)
@@ -1004,7 +1011,7 @@ namespace SailwindCoop.Sync
             }
             EconomyOverhaulCompat.ReceiveCondition(e.InstanceId, e.PrefabIndex, msg.Extras, e.Item);
             if (PlacementPending(e)) _pendingDedicatedBootstrapSpawns.Remove(msg.InstanceId);
-            e.AppliedRemoteState = ownReport || locallyHeld ? null : msg;
+            e.AppliedRemoteState = ownReport || locallyHeld || maskedConsumption ? null : msg;
             e.AppliedLocalRequest = e.LastLocalRequest;
             _pendingBootstrapMemberships.Remove(msg.InstanceId);
             e.Gate.Commit(accepted);

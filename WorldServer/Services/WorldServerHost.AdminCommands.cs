@@ -1332,7 +1332,7 @@ namespace SailwindCoop.WorldServer
                     errorMessage = "This server can inspect native lamp socket worlds, but cannot modify them yet.";
                     return 2;
                 }
-                host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints, offlineMaintenanceMode: true);
+                host = new WorldServerHost(worldDir, new OfflineNoOpTransport(), cfg, lockedCheckpoints, offlineMaintenanceMode: true, standardStandaloneWorlds: true);
                 if (!host.Database.Players.TryGetValue(targetPid, out PlayerRecord existingPlayer) || existingPlayer == null)
                 {
                     errorMessage = "Player record not found in world database: " + targetPid.ToString("N");

@@ -1,0 +1,348 @@
+using System;
+using System.IO;
+using System.Linq;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+using SailwindCoop.WorldServer;
+using UnityEngine;
+
+internal static partial class Program
+{
+    private static void RunNativeConsumptionTests(string tempRoot)
+    {
+        Test("Fresh standalone worlds automatically require native consumption; existing layouts are unchanged", () => TestStandardStandaloneConsumption(tempRoot));
+        Test("Native consumption negotiation, exact vanilla recipes and stamped departure", TestNativeConsumptionWire);
+        Test("Real loopback: either order of consume and departure preserves one atomic pair", () => TestNativeConsumptionUdp(tempRoot));
+        Test("Native coconut must be registered before Eat; stale and duplicate pickups never replace items", () => TestFirstCoconutPickup(tempRoot));
+        Test("Native consumption WAL recovers both effects, including an uncheckpointed bottle", () => TestNativeConsumptionCrash(tempRoot));
+    }
+
+    private static readonly ConsumeVitals NativeConsumeBefore = new ConsumeVitals(40, 35, 40, 50, 50, 0);
+
+    private static ServerConfig NativeConsumeConfig(string world) => new ServerConfig
+    {
+        WorldId = world, Port = 0, UseRealStarterWorld = false, ShareMods = false,
+        DurableCommandWorld = true, DurableNativeConsumptionV1 = true, CheckpointIntervalSeconds = 600,
+    };
+
+    private static NativeConsumptionWire.Request EatDrink(NativeEatDrinkKind kind, ulong epoch,
+        ulong session, ulong observed, uint seq, ItemRecord item) =>
+        new NativeConsumptionWire.Request(kind, Guid.NewGuid(), epoch, session, observed, seq,
+            item.ItemId, item.ItemRevision, item.Amount, item.Health, NativeConsumeBefore);
+
+    private static ItemRecord HeldConsume(uint id, int prefab, Guid actor, float amount, float health) => new ItemRecord
+    {
+        ItemId = id, PrefabIndex = prefab, HolderPlayerId = actor, Placement = ItemPlacementKind.PlayerHand, IsSold = true,
+        AccessMode = ItemAccessMode.Personal, OwnerPlayerId = actor, Amount = amount, Health = health,
+        LocalPos = WorldServerHost.GoldRockHandInCenter, LastConfirmedPos = WorldServerHost.GoldRockHandInCenter,
+    };
+
+    private static PlayerCharacterStateMsg ConsumeSample(ulong world, uint session, ulong op, uint seq,
+        float food = 40, float water = 35) => new PlayerCharacterStateMsg
+    {
+        ConsumeEpoch = world, ConsumeSession = session, ConsumeOperation = op, ConsumeSequence = seq,
+        Food = food, Water = water, Sleep = 40, Protein = 50, Vitamins = 50, ReputationGeneration = 42,
+    };
+
+    private static BubbleControlEnvelopeMsg ConsumeIntent(NativeConsumptionWire.Request req) =>
+        NativeConsumptionWire.Wrap(NativeConsumptionWire.Intent, req.Encode());
+
+    private static void TestNativeConsumptionWire()
+    {
+        AssertLayoutRefused(() => DurableWorldLayout.Encode(DurableWorldFeatures.RescueV1 | DurableWorldFeatures.NativeConsumptionV1));
+        byte[] marker = DurableWorldLayout.Encode(DurableWorldFeatures.NativeConsumptionV1);
+        Assert(System.Text.Encoding.ASCII.GetString(marker) == "WST8\nNATIVE-CONSUMPTION-1\n" &&
+            DurableWorldLayout.Decode(marker) == DurableWorldFeatures.NativeConsumptionV1 &&
+            WalJournal.RequiredFeatureFor(WalOpKind.NativeConsumptionV1) == DurableWorldFeatures.NativeConsumptionV1,
+            "required WAL kind cannot be written against a legacy or featureless WST8 marker");
+        foreach (byte mode in new byte[] { 0, 1 })
+        {
+            var ack = new HelloExtAckMsg { Mode = mode, WorldEpoch = 1, NativeConsumptionV1 = true, HandTransfersV1 = true };
+            Assert(Protocol.ReadBody(MsgType.HelloExtAck, new NetDataReader(WriteBare(ack))) is HelloExtAckMsg parsed &&
+                parsed.NativeConsumptionV1 && parsed.HandTransfersV1,
+                "CAP1 announces support in the challenge and confirms it in the authenticated acknowledgement");
+        }
+
+        Assert(NativeConsumptionWire.CanApplyHolderScalars(0, 0) &&
+            !NativeConsumptionWire.CanApplyHolderScalars(2, 0) &&
+            !NativeConsumptionWire.CanApplyHolderScalars(2, 1) &&
+            NativeConsumptionWire.CanApplyHolderScalars(2, 2) &&
+            NativeConsumptionWire.CanApplyHolderScalars(2, 3),
+            "legacy State/Drop scalar gate requires the server's consume revision without fencing placement");
+        float dropAmount = 10f, dropHealth = 1f;
+        Assert(NativeConsumptionWire.MaskReplicaScalars(2, 2, 0f, 0f, ref dropAmount, ref dropHealth) &&
+            dropAmount == 0f && dropHealth == 0f,
+            "an equal-revision Drop preserves the emptied cup while normal item ordering can still confirm placement");
+        dropAmount = 1f; dropHealth = 3f;
+        Assert(!NativeConsumptionWire.MaskReplicaScalars(2, 3, 0f, 0f, ref dropAmount, ref dropHealth) &&
+            dropAmount == 1f && dropHealth == 3f, "a genuinely newer refill can update cup scalars again");
+        Guid actor = Guid.NewGuid();
+        var bread = HeldConsume(10120, 43, actor, 1f, 2f);
+        var eat = EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 1, bread);
+        byte[] bytes = eat.Encode();
+        Assert(NativeConsumptionWire.TryRequest(bytes, out var decoded) && decoded.Id == eat.Id &&
+            !NativeConsumptionWire.TryRequest(bytes.Take(bytes.Length - 1).ToArray(), out _) &&
+            !NativeConsumptionWire.TryRequest(bytes.Concat(new byte[] { 0 }).ToArray(), out _),
+            "native input has exact bounded wire length");
+        Assert(NativeConsumptionRules.TrySettle(decoded, actor, bread, out var gone, out var afterMeal) &&
+            gone.Placement == ItemPlacementKind.Tombstone && gone.ItemRevision == 2 && afterMeal.Food == 67 &&
+            afterMeal.Water == 35 && bread.Health == 2 && bread.Placement == ItemPlacementKind.PlayerHand,
+            "bread native calories and retirement are planned without side effects");
+        var salted = HeldConsume(10121, 31, actor, 1f, 2f);
+        salted.ExtraValues[2] = 1;
+        Assert(NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 2, salted), actor, salted,
+            out _, out var fish) && fish.Food == 62.5f && fish.Protein == 62 && fish.Water == 20,
+            "fish and salt use the verified native coefficients");
+
+        var cup = HeldConsume(10122, 101, actor, 10f, 1f);
+        Assert(NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Drink, 1, 21, 0, 3, cup), actor, cup,
+            out var empty, out var coffee) && empty.Amount == 0 && empty.Health == 0 && coffee.Water == 45 &&
+            coffee.Sleep == 50 && empty.Placement == ItemPlacementKind.PlayerHand, "last coffee unit empties rather than retires cup");
+        // Exact hydration, wakefulness and alcohol effects from Sailwind 1.0.4 Liquids.
+        (int Water, int Sleep, int Alcohol)[] liquidEffects =
+        {
+            (10, 0, 0), (4, 0, 18), (6, 0, 12), (6, 0, 12), (6, 0, 12),
+            (8, 0, 6), (8, 0, 6), (8, 0, 6), (-10, 0, 0),
+            (10, 10, 0), (10, 4, 0), (10, 6, 0), (10, -4, 0),
+        };
+        for (int liquid = 1; liquid <= liquidEffects.Length; liquid++)
+        {
+            var bottle = HeldConsume((uint)(10200 + liquid), 101, actor, liquid, 2f);
+            var expected = liquidEffects[liquid - 1];
+            Assert(NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Drink, 1, 21, 3, 4, bottle),
+                    actor, bottle, out var remaining, out var hydrated) &&
+                remaining.Health == 1 && remaining.Amount == liquid && remaining.HolderPlayerId == actor &&
+                hydrated.Food == NativeConsumeBefore.Food &&
+                hydrated.Water == NativeConsumeBefore.Water + expected.Water &&
+                hydrated.Sleep == NativeConsumeBefore.Sleep + expected.Sleep &&
+                hydrated.Alcohol == NativeConsumeBefore.Alcohol + expected.Alcohol,
+                "one serving of vanilla liquid " + liquid + " keeps its flavour and the exact native effects");
+        }
+        var mushroom = HeldConsume(10123, 48, actor, 1, 2);
+        Assert(!NativeConsumptionRules.TrySettle(EatDrink(NativeEatDrinkKind.Eat, 1, 21, 0, 4, mushroom), actor, mushroom,
+            out _, out _), "strange mushroom's tobacco effect is not guessed");
+        var terminal = ConsumeSample(1, 21, 72, 12);
+        Assert(CharacterDepartureWire.TryRead(new NetDataReader(CharacterDepartureWire.Write(terminal)), out var departure) &&
+            departure.ConsumeEpoch == 1 && departure.ConsumeSession == 21 && departure.ConsumeOperation == 72 &&
+            departure.ConsumeSequence == 12 && departure.RecoveryEpoch == 0 && departure.ReputationGeneration == 0,
+            "terminal wire preserves only the typed needs fence, not a reputation override");
+        Assert(NativeConsumptionWire.TrySample(NativeConsumptionWire.EncodeSample(terminal).Payload, out var periodic) &&
+            periodic.ReputationGeneration == 42 && periodic.ConsumeOperation == 72,
+            "periodic fence preserves existing reputation generation");
+    }
+
+    private static byte[] WriteBare(INetMessage msg)
+    {
+        var writer = new NetDataWriter();
+        msg.Serialize(writer);
+        return writer.CopyData();
+    }
+
+    private static void TestNativeConsumptionUdp(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("native-consumption-udp");
+        string world = Path.Combine(tempRoot, cfg.WorldId);
+        using var tx = new LiteNetLibWorldTransport(10, 10000);
+        Assert(tx.Start("127.0.0.1", 0, 4), "bind isolated native consumption UDP");
+        using var host = new WorldServerHost(world, tx, cfg);
+        using var consumer = NewConsumer();
+        using var observer = NewConsumer();
+        SpawnSelectMsg Pick(SpawnOptionsMsg _) => new SpawnSelectMsg { OptionId = 0, Kind = 0, Region = 0 };
+        JoinInteractiveClient(host, tx.BoundPort, cfg, consumer, "Eater", Pick);
+        JoinInteractiveClient(host, tx.BoundPort, cfg, observer, "Observer", Pick, consumer);
+        PumpUntilAll(() => host.PlayingCount == 2 &&
+            host.Clusterer.CurrentBubbles.Values.Any(b => b.MemberNetIds.Count == 2), 5000, host, consumer, observer);
+        Assert(consumer.ReceivedAll.OfType<HelloExtAckMsg>().Count(a => a.NativeConsumptionV1) == 2,
+            "real 1.0.4 capability negotiation completes");
+        WorldClientSession Actor() => host.Sessions.ById.Values.Single(p => p.PlayerId == consumer.Identity.PlayerId);
+        var actor = Actor();
+        var record = host.Database.Players[actor.PlayerId];
+        ulong epoch = host.Database.WorldEpoch;
+        var bread = HeldConsume(10940, 43, record.PlayerId, 1f, 2f);
+        host.Database.Items[bread.ItemId] = bread;
+
+        void Send(TestUdpClient client, INetMessage msg) =>
+            client.Peer.Send(Protocol.WriteShared(msg), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+        void Depart(TestUdpClient c, PlayerCharacterStateMsg terminal)
+        {
+            c.Peer.Disconnect(CharacterDepartureWire.Write(terminal));
+            c.Net.Stop(sendDisconnectMessages: false);
+        }
+
+        // Periodic sample and terminal both arrive before the (now orphaned) intent.
+        var lost = EatDrink(NativeEatDrinkKind.Eat, epoch, actor.SessionId, 0, 1, bread);
+        Send(consumer, NativeConsumptionWire.EncodeSample(ConsumeSample(epoch, actor.SessionId, 0, 1)));
+        PumpUntilAll(() => record.Food == 40, 2000, host, consumer, observer);
+        uint firstSession = actor.SessionId;
+        Depart(consumer, ConsumeSample(epoch, firstSession, 0, 2, 39, 34));
+        PumpUntilAll(() => host.PlayingCount == 1, 5000, host, observer);
+        SendConsumeOnMock(host, firstSession, ConsumeIntent(lost));
+        Assert(record.Food == 39 && record.Water == 34 && bread.Health == 2 &&
+            bread.Placement != ItemPlacementKind.Tombstone && !host.Receipts.TryGet(actor.PlayerId, lost.Id, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), out _),
+            "departed pre-action snapshot retained, with no phantom eaten food");
+
+        using var resumed = NewConsumer(consumer.Identity);
+        JoinReturningClient(host, tx.BoundPort, cfg, resumed, "Eater", observer);
+        PumpUntilAll(() => host.PlayingCount == 2 &&
+            host.Clusterer.CurrentBubbles.Values.Any(b => b.MemberNetIds.Count == 2), 5000, host, resumed, observer);
+        actor = Actor();
+        bread.Placement = ItemPlacementKind.PlayerHand;
+        bread.HolderPlayerId = record.PlayerId;
+        var committed = EatDrink(NativeEatDrinkKind.Eat, epoch, actor.SessionId, 0, 1, bread);
+        var stale = ConsumeSample(epoch, actor.SessionId, 0, 1, 40, 35);
+        Send(resumed, ConsumeIntent(committed));
+        Send(resumed, NativeConsumptionWire.EncodeSample(stale));
+        PumpUntilAll(() => host.Database.Items[bread.ItemId].Placement == ItemPlacementKind.Tombstone &&
+            ReadConsumeReceipt(resumed, committed.Id, out _, out _), 5000, host, resumed, observer);
+        Assert(ReadConsumeReceipt(resumed, committed.Id, out var status, out ulong op) &&
+            status == NativeConsumptionWire.Outcome.Applied && op != 0 && record.Food == 67 && record.Water == 35,
+            "the late pre-action periodic packet cannot undo either side of one commit");
+        PumpUntilAll(() => observer.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Any(e =>
+            e.SubType == NativeConsumptionWire.PublicItem && NativeConsumptionWire.TryItem(e.Payload, out var item) &&
+            item.Item == bread.ItemId && item.Retired), 3000, host, resumed, observer);
+        Assert(observer.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().All(e => e.SubType != NativeConsumptionWire.Result),
+            "observers receive only the scoped item delta");
+        ulong after = host.Database.LastOperationId;
+        int previous = resumed.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Count(e => e.SubType == NativeConsumptionWire.Result);
+        Send(resumed, ConsumeIntent(committed));
+        PumpUntilAll(() => resumed.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Count(e => e.SubType == NativeConsumptionWire.Result) > previous,
+            5000, host, resumed, observer);
+        Assert(host.Database.LastOperationId == after && record.Food == 67, "an exact duplicate returns the receipt, never another effect");
+
+        // A terminal with the pre-receipt fence can travel after the consume
+        // frame even if the Unity thread never projected its acknowledgement.
+        Depart(resumed, ConsumeSample(epoch, actor.SessionId, 0, 2));
+        PumpUntilAll(() => host.PlayingCount == 1, 5000, host, observer);
+        Assert(record.Food == 67 && host.Database.Items[bread.ItemId].Placement == ItemPlacementKind.Tombstone,
+            "commit precedes terminal; disconnect must retain both effects");
+        host.DrainAndSave();
+        host.Dispose();
+        using var restart = new WorldServerHost(world, new NullTransport(), cfg);
+        Assert(restart.Database.RequiresNativeConsumption && restart.Database.Players[record.PlayerId].Food == 67 &&
+            restart.Database.Items[bread.ItemId].Placement == ItemPlacementKind.Tombstone,
+            "restart after a stale terminal reads the paired outcome");
+    }
+
+    private static TestUdpClient NewConsumer(ClientIdentity identity = null) =>
+        new TestUdpClient(identity) { PendingCoreFeatures = HelloExtClientFeatures.NativeConsumptionV1, PendingGameBuild = "1.0.4" };
+
+    private static bool ReadConsumeReceipt(TestUdpClient client, Guid id, out NativeConsumptionWire.Outcome status, out ulong op)
+    {
+        foreach (var e in client.ReceivedAll.OfType<BubbleControlEnvelopeMsg>().Where(e => e.SubType == NativeConsumptionWire.Result))
+            if (NativeConsumptionWire.TryResult(e.Payload, out Guid read, out _, out status, out var item, out _) && read == id)
+            { op = item.Operation; return true; }
+        status = default; op = 0; return false;
+    }
+
+    private static void SendConsumeOnMock(WorldServerHost host, uint session, BubbleControlEnvelopeMsg env) =>
+        host.OnPacketReceived(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, env.Type,
+            new ArraySegment<byte>(WriteBare(env)));
+
+    private static void TestFirstCoconutPickup(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("native-coconut-first-pickup");
+        var identity = IdentityCrypto.GenerateIdentity();
+        var tx = new ModApiSmokeTransport();
+        using var host = new WorldServerHost(Path.Combine(tempRoot, cfg.WorldId), tx, cfg);
+        const uint sid = 31, id = 10049, other = 10050, rev = 5;
+        var player = host.Database.GetOrCreatePlayer(identity.PlayerId, "Sailor", "");
+        var shore = WorldServerHost.GoldRockHandInCenter;
+        player.SupportPos = shore;
+        uint net = AuthenticateModClient(host, tx, sid, identity, "Sailor", null, out bool rejected,
+            gameVersion: "1.0.4", coreFeatures: HelloExtClientFeatures.NativeConsumptionV1);
+        Assert(!rejected && net != 0, "accepted native world");
+        host.Tick(host.ClockMs + 2000);
+        var bubble = host.Clusterer.CurrentBubbles.Values.Single(x => x.MemberNetIds.Contains(net));
+        Assert(bubble.LeaderNetId == net, "the native publisher is the current leader");
+        ulong epoch = host.Database.WorldEpoch;
+        SendConsumeOnMock(host, sid, NativeConsumptionWire.EncodeSample(ConsumeSample(epoch, sid, 0, 1)));
+        var source = HeldConsume(id, 49, identity.PlayerId, 0, 3);
+        source.ItemRevision = rev;
+        SendConsumeOnMock(host, sid, ConsumeIntent(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 1, source)));
+        Assert(!host.Database.Items.ContainsKey(id) && player.Food == 40, "eat alone cannot create a missing source");
+
+        void Pickup(uint item, uint bubbleEpoch, Vector3 pos) => SendConsumeOnMock(host, sid,
+            NativeConsumptionWire.EncodeCoconutPickup(bubble.BubbleId, bubbleEpoch, item, rev, pos, Quaternion.identity));
+        Pickup(id, bubble.BubbleEpoch + 1, shore);
+        Pickup(id, bubble.BubbleEpoch, shore + new Vector3(30, 0, 0));
+        Assert(!host.Database.Items.ContainsKey(id), "stale and far-away adoption cannot create a record");
+        var foreign = HeldConsume(other, 49, Guid.NewGuid(), 0, 2);
+        host.Database.Items[other] = foreign;
+        Pickup(other, bubble.BubbleEpoch, shore);
+        Assert(ReferenceEquals(host.Database.Items[other], foreign) && foreign.Health == 2,
+            "a known coconut's holder and scalars are never overwritten");
+
+        Pickup(id, bubble.BubbleEpoch, shore);
+        Assert(host.Database.Items.TryGetValue(id, out var adopted) && adopted.PrefabIndex == 49 &&
+            adopted.Placement == ItemPlacementKind.PlayerHand && adopted.HolderPlayerId == identity.PlayerId &&
+            adopted.ItemRevision == rev && adopted.Health == 3, "the exact pickup creates a canonical held coconut");
+        SendConsumeOnMock(host, sid, ConsumeIntent(EatDrink(NativeEatDrinkKind.Eat, epoch, sid, 0, 2, source)));
+        Assert(host.Database.Items[id].Health < 3 && player.Food > 40,
+            "native settlement accepts the actual pickup and changes both item and food");
+        float remaining = host.Database.Items[id].Health;
+        Pickup(id, bubble.BubbleEpoch, shore);
+        Assert(host.Database.Items[id].Health == remaining, "duplicate adoption cannot refill or resurrect a coconut");
+    }
+
+    private static void TestNativeConsumptionCrash(string tempRoot)
+    {
+        var cfg = NativeConsumeConfig("native-consumption-crash");
+        var supports = HelloExtClientFeatures.NativeConsumptionV1;
+        string world = Path.Combine(tempRoot, cfg.WorldId);
+        var identity = IdentityCrypto.GenerateIdentity();
+        const uint sid = 31, bottleId = 10941, uncommittedFoodId = 10942;
+        var tx = new ModApiSmokeTransport();
+        using (var host = new WorldServerHost(world, tx, cfg))
+        {
+            AuthenticateModClient(host, tx, 30, IdentityCrypto.GenerateIdentity(), "Old", null, out bool rejected, gameVersion: "1.0.4");
+            Assert(rejected, "legacy consumers cannot mutate a required-feature world");
+            AuthenticateModClient(host, tx, 29, IdentityCrypto.GenerateIdentity(), "Old game", null, out rejected,
+                gameVersion: "1.0.3", coreFeatures: supports);
+            Assert(rejected, "a known but different native game does not qualify");
+            var player = host.Database.GetOrCreatePlayer(identity.PlayerId, "Sailor", "");
+            player.SupportPos = WorldServerHost.GoldRockHandInCenter;
+            uint netId = AuthenticateModClient(host, tx, sid, identity, "Sailor", null, out rejected,
+                gameVersion: "1.0.4", coreFeatures: supports);
+            Assert(!rejected && netId != 0, "qualify the new typed feature");
+            host.Tick(host.ClockMs + 2000);
+            ulong worldEpoch = host.Database.WorldEpoch;
+            SendConsumeOnMock(host, sid, NativeConsumptionWire.EncodeSample(ConsumeSample(worldEpoch, sid, 0, 1)));
+            Assert(player.Water == 35 && player.Food == 40, "baseline notes have no pending item effect");
+
+            var uncommitted = HeldConsume(uncommittedFoodId, 43, identity.PlayerId, 1, 2);
+            uncommitted.HolderPlayerId = Guid.Empty;
+            uncommitted.Placement = ItemPlacementKind.WorldShore;
+            host.Database.Items[uncommittedFoodId] = uncommitted;
+            Assert(host.WriteEmbeddedCheckpoint() != null, "save the detached baseline before the bottle pickup");
+            var refused = EatDrink(NativeEatDrinkKind.Eat, worldEpoch, sid, 0, 1, uncommitted);
+            SendConsumeOnMock(host, sid, ConsumeIntent(refused));
+            uncommitted.HolderPlayerId = identity.PlayerId;
+            uncommitted.Placement = ItemPlacementKind.PlayerHand;
+            SendConsumeOnMock(host, sid, ConsumeIntent(refused));
+            Assert(player.Food == 40 && host.Database.Items[uncommittedFoodId].Health == 2,
+                "the reliable retry of a refused action cannot eat after its placement later changes");
+
+            var bottle = HeldConsume(bottleId, 55, identity.PlayerId, 1, 2);
+            host.Database.Items[bottleId] = bottle; // This valid runtime pickup is newer than the checkpoint.
+            var drink = EatDrink(NativeEatDrinkKind.Drink, worldEpoch, sid, 0, 2, bottle);
+            host.Wal.AfterFrameFlushForTest = () => throw new IOException("injected termination before in-memory consume apply");
+            SendConsumeOnMock(host, sid, ConsumeIntent(drink));
+            Assert(host.RequiresStorageRecovery && player.Water == 35 && host.Database.Items[bottleId].Health == 2,
+                "one flushed frame has not published either effect in memory");
+            host.SimulateCrashDispose();
+        }
+        using (var restored = new WorldServerHost(world, new NullTransport(), cfg))
+        {
+            Assert(restored.ReplayedWalRecords > 0 && restored.Database.Players[identity.PlayerId].Water == 45 &&
+                restored.Database.Items[bottleId].Health == 1 && restored.Database.Items[bottleId].Amount == 1 &&
+                restored.Database.Items[uncommittedFoodId].Health == 2 && restored.Database.Players[identity.PlayerId].Food == 40,
+                "replay restores only both confirmed effects, including an item absent from the previous checkpoint");
+        }
+        AssertLayoutRefused(() =>
+        {
+            using var invalid = new WorldServerHost(world, new NullTransport(), new ServerConfig
+                { WorldId = cfg.WorldId, DurableNativeConsumptionV1 = false, UseRealStarterWorld = false });
+        });
+    }
+}

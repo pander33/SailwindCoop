@@ -11,7 +11,7 @@ namespace SailwindCoop.Runtime
     {
         private static SailwindBuildProfile _profile;
         private static bool _attempted;
-        private static bool _missionSceneVerified, _recoverySceneVerified, _onsenSceneVerified;
+        private static bool _missionSceneVerified, _recoverySceneVerified, _onsenSceneVerified, _caulkVerified;
 
         // Called once from the plugin startup, before Harmony. Feature checks
         // never read the native DLL, even when a patch is rebuilt or a peer joins.
@@ -33,6 +33,7 @@ namespace SailwindCoop.Runtime
                         VerifyMissionScene(found);
                         VerifyRecoveryScene(found);
                         VerifyOnsenScene(found);
+                        VerifyCaulkCatalog(found);
                         return;
                     }
                 }
@@ -116,6 +117,21 @@ namespace SailwindCoop.Runtime
             scene = NativeOnsen104.SceneDigest;
             return true;
         }
+
+        private static void VerifyCaulkCatalog(SailwindBuildProfile profile)
+        {
+            // The profile and mission scene verify the native assembly, prefab directory
+            // and MonoScript metadata. Qualify oakum separately from other native features.
+            if (!_missionSceneVerified || profile.GameVersion != NativeCaulkCatalog.GameVersion ||
+                profile.AssemblySha256 != SailwindBuildProfile.Assembly104) return;
+            try { _caulkVerified = MatchFile("sharedassets1.assets", NativeCaulkCatalog.PrefabAssetDigest); }
+            catch (Exception error)
+            {
+                Plugin.Logger?.LogWarning("[GameBuild] Could not verify oakum assets (" + error.GetType().Name + ").");
+            }
+        }
+
+        internal static string CaulkCatalogIdentity => _caulkVerified ? NativeCaulkCatalog.CatalogDigest : "";
 
         private static bool MatchFile(string name, string expected)
         {

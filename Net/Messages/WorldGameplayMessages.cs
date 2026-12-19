@@ -101,6 +101,8 @@ namespace SailwindCoop.Net
         // fallback. The ordinary PlayerCharacterState wire stays byte-for-byte unchanged.
         internal ulong RecoveryEpoch, RecoverySession, RecoveryOperation;
         internal uint RecoverySequence;
+        internal ulong ConsumeEpoch, ConsumeSession, ConsumeOperation;
+        internal uint ConsumeSequence;
 
         public MsgType Type => MsgType.PlayerCharacterState;
 
@@ -135,6 +137,8 @@ namespace SailwindCoop.Net
         {
             RecoveryEpoch = RecoverySession = RecoveryOperation = 0;
             RecoverySequence = 0;
+            ConsumeEpoch = ConsumeSession = ConsumeOperation = 0;
+            ConsumeSequence = 0;
             if (r.AvailableBytes < WireBytes)
                 throw new InvalidDataException("Truncated PlayerCharacterStateMsg");
 

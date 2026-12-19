@@ -258,6 +258,7 @@ namespace SailwindCoop.WorldServer
             {
                 case WalOpKind.DurableRescueV1: return DurableWorldFeatures.RescueV1;
                 case WalOpKind.NativeLampSocketV1: return DurableWorldFeatures.NativeLampSocketsV1;
+                case WalOpKind.NativeConsumptionV1: return DurableWorldFeatures.NativeConsumptionV1;
                 case WalOpKind.HandTransferV1: return DurableWorldFeatures.HandTransfersV1;
                 case WalOpKind.NativeWallV1: return DurableWorldFeatures.NativeLampSocketsV1 | DurableWorldFeatures.NativeWallsV1;
                 default: return DurableWorldFeatures.None;

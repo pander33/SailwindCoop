@@ -16,7 +16,15 @@ namespace SailwindCoop.WorldServer
             string avatar,
             long nowUtcMs,
             bool sharedTreasuryDefault = false,
-            bool deferStarterGrant = false)
+            bool deferStarterGrant = false) =>
+            EnsurePlayerCreatedCore(playerId, name, avatar, nowUtcMs, sharedTreasuryDefault, deferStarterGrant, false);
+
+        internal PlayerRecord EnsureAuthenticatedPlayerCreated(Guid playerId, string name, string avatar,
+            long nowUtcMs, bool sharedTreasuryDefault, bool deferStarterGrant) =>
+            EnsurePlayerCreatedCore(playerId, name, avatar, nowUtcMs, sharedTreasuryDefault, deferStarterGrant, true);
+
+        private PlayerRecord EnsurePlayerCreatedCore(Guid playerId, string name, string avatar, long nowUtcMs,
+            bool sharedTreasuryDefault, bool deferStarterGrant, bool authenticated)
         {
             PlayerRecord created;
             PlayerCrewChangedContext crewChange = null;
@@ -44,6 +52,14 @@ namespace SailwindCoop.WorldServer
                 if (deterministicCrewId == Guid.Empty)
                     deterministicCrewId = Guid.NewGuid();
 
+                // A fresh one-player crew owns nothing; no other receiver sees its
+                // deferred profile before admission. Shared crew membership, any
+                // starter currency, or a plugin observer is not this private edit.
+                bool privateDeferredProfile = authenticated && playerId != Guid.Empty && deferStarterGrant &&
+                    !IsSingleCrewMode && !sharedTreasuryDefault && !_db.Crews.ContainsKey(deterministicCrewId) &&
+                    !_replayingWal && string.IsNullOrEmpty(AmbientPluginGuid) &&
+                    PluginHooks?.HasPlayerCrewChangeObservers != true;
+
                 ulong nextOpId = Math.Max(_wal.LastOperationId, _db.LastOperationId) + 1;
                 byte[] facts = EncodeFacts(bw =>
                 {
@@ -69,6 +85,8 @@ namespace SailwindCoop.WorldServer
                     created = _db.GetOrCreatePlayerWithOptions(playerId, name, avatar, sharedTreasuryDefault, deferStarterGrant, deterministicCrewId);
                     AdvanceOp(op);
                 });
+                if (privateDeferredProfile && created?.CrewId == deterministicCrewId && _db.LastOperationId == nextOpId)
+                    _scopedPrivateJoin?.Record(nextOpId, _db.DomainRevision, playerId);
                 if (created != null && created.CrewId != Guid.Empty)
                 {
                     crewChange = BuildCrewChangedContext(playerId, created.Name ?? name, Guid.Empty, "", created.CrewId, "player_created");

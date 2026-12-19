@@ -179,6 +179,10 @@ namespace SailwindCoop.Net
         AtomicNativeShipyardV1 = 1u << 24,
         NativeOnsenPurchaseV1 = 1u << 26,
         PreparedMissionHistory = 1u << 27,
+        ScopedItemStreamsV1 = 1u << 30,
+        DedicatedCaulkV1 = 1u << 28,
+        NativeConsumptionV1 = 1u << 29,
+        AtomicNativeWaterV1 = 1u << 31,
     }
 
     public sealed class HelloExtMsg : INetMessage
@@ -218,6 +222,7 @@ namespace SailwindCoop.Net
         public string CarrierGameAssembly = "", CarrierEoAssembly = "", CarrierEoSettings = "";
         public string NativeRescueGameAssembly = "", NativeRescueSceneDigest = "";
         public string NativeOnsenGameAssembly = "", NativeOnsenSceneDigest = "";
+        public string NativeCaulkCatalogDigest = "";
 
         public MsgType Type => MsgType.HelloExt;
 
@@ -278,6 +283,8 @@ namespace SailwindCoop.Net
                     BubbleWire.PutBoundedString(w, NativeOnsenGameAssembly, 64);
                     BubbleWire.PutBoundedString(w, NativeOnsenSceneDigest, 64);
                 }
+                if ((CoreFeatures & HelloExtClientFeatures.DedicatedCaulkV1) != 0)
+                    BubbleWire.PutBoundedString(w, NativeCaulkCatalogDigest, 64);
             }
         }
 
@@ -312,6 +319,7 @@ namespace SailwindCoop.Net
             }
             EoMarketSettings = "";
             NativeRescueGameAssembly = NativeRescueSceneDigest = NativeOnsenGameAssembly = NativeOnsenSceneDigest = "";
+            NativeCaulkCatalogDigest = "";
             CoreFeatures = HelloExtClientFeatures.None;
             if (r.AvailableBytes != 0)
             {
@@ -336,6 +344,8 @@ namespace SailwindCoop.Net
                     NativeOnsenGameAssembly = BubbleWire.ReadBoundedString(r, 64);
                     NativeOnsenSceneDigest = BubbleWire.ReadBoundedString(r, 64);
                 }
+                if ((CoreFeatures & HelloExtClientFeatures.DedicatedCaulkV1) != 0 && r.AvailableBytes != 0)
+                    NativeCaulkCatalogDigest = BubbleWire.ReadBoundedString(r, 64);
             }
         }
     }
@@ -401,7 +411,14 @@ namespace SailwindCoop.Net
         private const ushort AtomicNativeShipyardCapability = 8;
         internal bool NativeRescueV2, HandTransfersV1, CanonicalMissionAcceptV1, PreparedMissionHistory, AtomicNativeShipyardV1;
         private const ushort NativeOnsenPurchaseCapability = 10;
-        internal bool NativeOnsenPurchaseV1;
+        private const ushort ScopedItemStreamsCapability = 13;
+        internal bool NativeOnsenPurchaseV1, ScopedItemStreamsV1;
+        private const ushort DedicatedCaulkCapability = 11;
+        internal bool DedicatedCaulkV1;
+        private const ushort NativeConsumptionCapability = 12;
+        internal bool NativeConsumptionV1;
+        private const ushort AtomicNativeWaterCapability = 14;
+        internal bool AtomicNativeWaterV1;
 
         public MsgType Type => MsgType.HelloExtAck;
 
@@ -435,18 +452,24 @@ namespace SailwindCoop.Net
                 }
             }
             bool history = Mode == 1 && PreparedMissionHistory;
+            bool caulk = Mode <= 1 && DedicatedCaulkV1;
             bool onsen = Mode <= 1 && NativeOnsenPurchaseV1;
-            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen)
+            bool water = Mode <= 1 && AtomicNativeWaterV1;
+            if (NativeRescueV2 || HandTransfersV1 || CanonicalMissionAcceptV1 || history || AtomicNativeShipyardV1 || onsen || caulk || ScopedItemStreamsV1 || NativeConsumptionV1 || water)
             {
                 w.Put(ServerCapabilitiesTag);
                 w.Put((ushort)((NativeRescueV2 ? 1 : 0) + (HandTransfersV1 ? 1 : 0) +
-                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0)));
+                    (CanonicalMissionAcceptV1 ? 1 : 0) + (history ? 1 : 0) + (AtomicNativeShipyardV1 ? 1 : 0) + (onsen ? 1 : 0) + (caulk ? 1 : 0) + (ScopedItemStreamsV1 ? 1 : 0) + (NativeConsumptionV1 ? 1 : 0) + (water ? 1 : 0)));
                 if (NativeRescueV2) w.Put(NativeRescueCapability);
                 if (HandTransfersV1) w.Put(HandTransfersCapability);
                 if (CanonicalMissionAcceptV1) w.Put(CanonicalMissionAcceptCapability);
                 if (history) w.Put(PreparedMissionHistoryCapability);
                 if (AtomicNativeShipyardV1) w.Put(AtomicNativeShipyardCapability);
                 if (onsen) w.Put(NativeOnsenPurchaseCapability);
+                if (caulk) w.Put(DedicatedCaulkCapability);
+                if (NativeConsumptionV1) w.Put(NativeConsumptionCapability);
+                if (ScopedItemStreamsV1) w.Put(ScopedItemStreamsCapability);
+                if (water) w.Put(AtomicNativeWaterCapability);
             }
         }
 
@@ -478,7 +501,7 @@ namespace SailwindCoop.Net
                 if (r.AvailableBytes < sizeof(ulong)) throw new InvalidDataException("Incomplete mission port policy.");
                 PreparedMissionPortMask = r.GetULong();
             }
-            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = false;
+            NativeRescueV2 = HandTransfersV1 = CanonicalMissionAcceptV1 = PreparedMissionHistory = AtomicNativeShipyardV1 = NativeOnsenPurchaseV1 = ScopedItemStreamsV1 = DedicatedCaulkV1 = NativeConsumptionV1 = AtomicNativeWaterV1 = false;
             if (r.AvailableBytes >= sizeof(uint) && r.PeekUInt() == ServerCapabilitiesTag)
             {
                 r.GetUInt();
@@ -499,6 +522,10 @@ namespace SailwindCoop.Net
                     if (id == PreparedMissionHistoryCapability && Mode == 1) PreparedMissionHistory = true;
                     if (id == AtomicNativeShipyardCapability) AtomicNativeShipyardV1 = true;
                     if (id == NativeOnsenPurchaseCapability) NativeOnsenPurchaseV1 = true;
+                    if (id == ScopedItemStreamsCapability) ScopedItemStreamsV1 = true;
+                    if (id == DedicatedCaulkCapability) DedicatedCaulkV1 = true;
+                    if (id == NativeConsumptionCapability) NativeConsumptionV1 = true;
+                    if (id == AtomicNativeWaterCapability) AtomicNativeWaterV1 = true;
                 }
             }
         }

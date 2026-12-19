@@ -366,6 +366,10 @@ namespace SailwindCoop.Sync
             if ((msg.WorldEffects & ItemOperationBody.SealCrate) != 0 &&
                 (msg.Changes.Length != 0 || msg.SealNailsId == 0 || msg.Created.Length != 1 || msg.Consumed.Length < 2)) return;
             msg.Actor = actor; // never trust a packet's claimed author.
+            if (msg.HasCaulk) { ApplyDedicatedCaulk(msg); return; }
+            // Do not debit a source from an older post-mutation request without a paired live hull intent.
+            if (SessionGateway.IsDedicatedActive && Array.Exists(msg.Damage, d => d.Action == DamageAction.AddOakum))
+            { FinishMissingTarget(msg, ((ulong)actor << 32) | msg.OperationId, "Dedicated caulk requires a paired intent"); return; }
             ApplyOperation(msg, peer);
         }
         private void ApplyOperation(ItemOperationRequestMsg msg, LiteNetLib.NetPeer peer, bool refreshItems = true)
@@ -893,6 +897,16 @@ namespace SailwindCoop.Sync
         }
         public void OnOperationResult(ItemOperationResultMsg msg, LiteNetLib.NetPeer peer)
         {
+            if (msg.HasCaulk)
+            {
+                if (!CanReceiveDedicatedCaulk(msg, peer)) return;
+                if (SessionGateway.IsBubbleLeader(_net))
+                {
+                    ProjectDedicatedCaulk(msg);
+                    if (msg.Status != ItemOperationBody.Applied) ShowDedicatedCaulk(msg);
+                    return;
+                }
+            }
             if (!SessionGateway.IsBubbleMember(_net) || BlocksNativeLampLegacyResult(msg)) return;
             if (msg.Status == ItemOperationBody.WaitingTarget) return;
             foreach (var creation in msg.Created)
@@ -920,6 +934,13 @@ namespace SailwindCoop.Sync
             Action<Exception> fault = error => Plugin.Logger.LogWarning("[ItemSync] Result apply actor=" + msg.Actor + " id=" + msg.OperationId + ": " + error);
             try
             {
+                // A previously deferred result cannot finish against a different hull authority.
+                if (msg.HasCaulk)
+                {
+                    if (!BoatDamageSync.CurrentCaulkScope(msg.CaulkTarget)) { finished = true; return; }
+                    if (msg.Status == ItemOperationBody.Applied &&
+                        !OperationHullReady(msg.CaulkTarget.Boat, msg.CaulkTarget.Generation)) return;
+                }
                 using (InteractionContext.Begin(InteractionSource.RemoteApply))
                 {
                     Dictionary<int, ShipItem> local = null;
@@ -1029,6 +1050,7 @@ namespace SailwindCoop.Sync
                             foreach (var entry in _items) entry.Gate.Cancel(msg.Actor, msg.OperationId, myNetId);
                     }
                     finished = complete;
+                    if (finished && msg.HasCaulk) ShowDedicatedCaulk(msg);
                 }
             }
             finally
@@ -1088,6 +1110,7 @@ namespace SailwindCoop.Sync
         private void TickOperations(float dt)
         {
             ExpireLegacyRefuelFlights();
+            RetryDedicatedCaulkProjections();
             if (SessionGateway.IsBubbleMember(_net))
             {
                 TickDrain();
@@ -1169,6 +1192,8 @@ namespace SailwindCoop.Sync
             _drainItem = null; _lastDrainSent = 0f; _operationApplying = false; _operationResults.Clear(); _waitingOperations.Clear(); _waitingOperationScratch.Clear(); _nextOperationRetry = 0f; _localOperations.Clear();
             _receivedOperations.Clear(); _completedOperationResults.Clear(); _completedOperationOrder.Clear(); _unfinishedResults.Clear(); _destroyingItems.Clear();
             ClearLegacyRefuelFlights();
+            _caulkReplies.Clear();
+            _caulkAwaiting.Clear();
             ItemOperationCapture.Clear();
         }
     }

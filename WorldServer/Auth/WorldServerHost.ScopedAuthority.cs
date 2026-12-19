@@ -11,9 +11,35 @@ namespace SailwindCoop.WorldServer
 
         internal bool RequiresScopedAuthorityV1 => _requireScopedAuthorityV1;
 
+        private const long ScopedStarterSetHoldMs = 30_000;
+
+        private bool ShouldDeferScopedStarterSet(VesselRecord vessel, long nowMs)
+        {
+            if (!RequiresScopedAuthorityV1 ||
+                (vessel.ScopedStarterSetHoldUntilMs != 0 && nowMs >= vessel.ScopedStarterSetHoldUntilMs))
+                return false;
+
+            // The grant changes the vessel manifest and makes the simulator spawn shared
+            // items. It is not a private WAL entry we can skip when checking a join cut.
+            // Delay this automatic request, not the join; clients already retry it.
+            foreach (var s in _sessionsById.Values)
+            {
+                if (!s.ScopedJoin.IsValid || s.ScopedResnapshotSent || s.ScopedGrantSent ||
+                    (s.Stage != PeerJoinStage.LoadingBootstrap && s.Stage != PeerJoinStage.WaitingCatchUpAck))
+                    continue;
+
+                // One bounded window per pending vessel. Overlapping joins cannot keep
+                // extending it, and failed/finished joins release it immediately.
+                if (vessel.ScopedStarterSetHoldUntilMs == 0)
+                    vessel.ScopedStarterSetHoldUntilMs = nowMs + ScopedStarterSetHoldMs;
+                return true;
+            }
+            return false;
+        }
+
         private void BeginScopedJoin(WorldClientSession s, long baselineTick)
         {
-            Economy.ObserveScopedPrivateReputation();
+            Economy.ObserveScopedPrivateJoin();
             s.ScopedJoin = new ScopedJoinKey(_scopedRunId, s.SessionId, s.SubscriptionId,
                 Database.WorldEpoch, baselineTick, Database.LastOperationId, Database.DomainRevision);
             s.ScopedCoveredOperation = s.ScopedJoin.OpId;
@@ -31,7 +57,7 @@ namespace SailwindCoop.WorldServer
         private bool VerifyScopedJoinCut(WorldClientSession s) => RequiresScopedAuthorityV1 &&
             s.ScopedJoin.IsValid && s.ScopedJoin.Run == _scopedRunId && s.ScopedJoin.Session == s.SessionId &&
             s.ScopedJoin.Subscription == s.SubscriptionId && s.ScopedJoin.WorldEpoch == Database.WorldEpoch &&
-            Economy.TryAdvanceScopedReputationCut(s.PlayerId, ref s.ScopedCoveredOperation, ref s.ScopedCoveredRevision);
+            Economy.TryAdvanceScopedPrivateJoinCut(s.PlayerId, ref s.ScopedCoveredOperation, ref s.ScopedCoveredRevision);
 
         private bool VerifyScopedBootstrapReady(WorldClientSession s, ClientBootstrapReadyMsg ready)
         {

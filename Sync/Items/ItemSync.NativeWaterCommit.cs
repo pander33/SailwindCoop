@@ -1,0 +1,141 @@
+using SailwindCoop.Net;
+using SailwindCoop.Runtime;
+using static SailwindCoop.Net.NativeWaterProjection;
+
+namespace SailwindCoop.Sync
+{
+    public sealed partial class ItemSync
+    {
+        internal bool RequestAtomicNativeWater(ShipItem clicked, ShipItem held)
+        {
+            var dedicated = CoopBehaviour.Instance?.Dedicated;
+            if (!SessionGateway.IsDedicatedPlaying || dedicated?.RequiresAtomicNativeWater != true)
+                return false;
+            var source = held as ShipItemBottle;
+            var target = clicked;
+            if (clicked is ShipItemBottle bottle && held is ShipItemSoup &&
+                (!(bottle.GetComponent<Good>() is Good good) || good.GetMissionIndex() < 0))
+            {
+                source = bottle;
+                target = held;
+            }
+
+            if (source == null || target == null || source.amount != 1f || !source.sold || !target.sold ||
+                (target.GetType() != typeof(ShipItemKettle) && target.GetType() != typeof(ShipItemSoup)))
+                return false;
+            var pair = CaptureOperationParticipants(source, target);
+            if (pair.Count == 0) return false;
+            if (pair.Count != 2 || DeckAuthorityHeld(source) || DeckAuthorityHeld(target))
+            {
+                NotificationUi.instance?.ShowNotification("Both containers must sync before pouring.");
+                return true;
+            }
+
+            var scope = dedicated.NativeWaterScope;
+            if (++_nextRequest == 0) ++_nextRequest;
+            uint actor = SessionGateway.LocalNetId(_net);
+            var from = pair[source];
+            var into = pair[target];
+            var intent = new NativeWaterCommitWire.Intent(scope, actor, _nextRequest, (uint)from.InstanceId,
+                from.PrefabIndex, (uint)into.InstanceId, into.PrefabIndex);
+            if (intent.Valid) dedicated.SendMarketEnvelope(NativeWaterCommitWire.Pack(intent));
+            return true;
+        }
+
+        internal bool TryPrepareNativeWater(NativeWaterCommitWire.Intent intent, out Proposal proposal)
+        {
+            proposal = default;
+            if (!IsHostSession || !TryResolveNativeWater(intent.Source, intent.SourcePrefab, intent.Target, intent.TargetPrefab,
+                    out var from, out var into, out var source, out var soup, out var kettle, out var cook) ||
+                source.amount != 1f || !source.sold || !into.Item.sold ||
+                DeckAuthorityHeld(from) || DeckAuthorityHeld(into)) return false;
+            float water = soup != null ? soup.currentWater : kettle.currentWater;
+            float capacity = soup != null ? soup.GetCapacity() : kettle.GetCapacity();
+            var fromState = BuildState(from, _net.Clock.ServerTick);
+            var intoState = BuildState(into, _net.Clock.ServerTick);
+            proposal = new Proposal(intent.Authority, intent.Actor, intent.Operation,
+                new Endpoint(intent.Source, intent.SourcePrefab, fromState.Revision, source.health),
+                new Endpoint(intent.Target, intent.TargetPrefab, intoState.Revision, water),
+                capacity, cook != null ? (float?)cook.GetCurrentHeat() : null);
+            return TryCommit(proposal, intent.Authority, proposal.Source, proposal.Target, capacity, false, out _);
+        }
+
+        internal bool ApplyNativeWaterCommit(Commit commit)
+        {
+            var p = commit.Intent;
+            if (!TryResolveNativeWater(p.Source.Instance, p.Source.Prefab, p.Target.Instance, p.Target.Prefab,
+                out var from, out var into, out var source, out var soup, out var kettle, out var cook))
+                return false; // Bootstrap on scope change receives the server's canonical amounts.
+            float water = soup != null ? soup.currentWater : kettle.currentWater;
+            if (source.health == commit.Source.Water && water == commit.Target.Water &&
+                from.Gate.Version >= commit.Source.Revision && into.Gate.Version >= commit.Target.Revision)
+                return true;
+            if (from.Gate.Version > commit.Source.Revision || into.Gate.Version > commit.Target.Revision ||
+                DeckAuthorityHeld(from) || DeckAuthorityHeld(into)) return false;
+
+            // Both native scalars are written before any presentation callback.
+            source.health = commit.Source.Water;
+            if (soup != null) soup.currentWater = commit.Target.Water;
+            else kettle.currentWater = commit.Target.Water;
+            if (cook != null && commit.Heat.HasValue) ItemComponents.SetCookHeat(cook, commit.Heat.Value);
+            MarkWaterProjection(from, commit.Source.Revision, p.Actor);
+            MarkWaterProjection(into, commit.Target.Revision, p.Actor);
+            RefreshAtomicWaterContainer(source);
+            RefreshAtomicWaterContainer(into.Item);
+            return true;
+        }
+
+        internal bool ApplyDetachedNativeWater(NativeWaterCommitWire.Detached receipt)
+        {
+            var after = receipt.After;
+            if (!_byInstanceId.TryGetValue(unchecked((int)after.Instance), out var entry) ||
+                !_hostIds.Contains(unchecked((int)after.Instance)) || entry?.Item == null ||
+                entry.PrefabIndex != after.Prefab || DeckAuthorityHeld(entry)) return false;
+            if (entry.Gate.Version > after.Revision) return true;
+            if (!receipt.Target && entry.Item is ShipItemBottle bottle) bottle.health = after.Water;
+            else if (receipt.Target && entry.Item is ShipItemSoup soup) soup.currentWater = after.Water;
+            else if (receipt.Target && entry.Item is ShipItemKettle kettle)
+            {
+                var cook = kettle.GetComponent<CookableFood>();
+                if (cook == null || !receipt.Heat.HasValue) return false;
+                kettle.currentWater = after.Water;
+                ItemComponents.SetCookHeat(cook, receipt.Heat.Value);
+            }
+            else return false;
+            MarkWaterProjection(entry, after.Revision, receipt.Actor);
+            RefreshAtomicWaterContainer(entry.Item);
+            return true;
+        }
+
+        private void MarkWaterProjection(ItemEntry entry, uint revision, uint actor)
+        {
+            var snapshot = entry.Gate.CaptureSnapshot();
+            snapshot.Revision = System.Math.Max(snapshot.Revision, revision);
+            snapshot.HaveState = true;
+            entry.Gate.Commit(snapshot);
+            entry.Revision = System.Math.Max(entry.Revision, revision);
+            entry.ContentEpoch.Record(revision, actor, strict: true);
+        }
+
+        private bool TryResolveNativeWater(uint source, int sourcePrefab, uint target, int targetPrefab,
+            out ItemEntry from, out ItemEntry into, out ShipItemBottle bottle, out ShipItemSoup soup,
+            out ShipItemKettle kettle, out CookableFood cook)
+        {
+            _byInstanceId.TryGetValue(unchecked((int)source), out from);
+            _byInstanceId.TryGetValue(unchecked((int)target), out into);
+            bottle = from?.Item as ShipItemBottle;
+            soup = into?.Item as ShipItemSoup;
+            kettle = into?.Item as ShipItemKettle;
+            cook = kettle != null ? kettle.GetComponent<CookableFood>() : null;
+            return bottle != null && into?.Item != null && (soup != null || cook != null) &&
+                from.PrefabIndex == sourcePrefab && into.PrefabIndex == targetPrefab &&
+                _hostIds.Contains((int)source) && _hostIds.Contains((int)target);
+        }
+
+        private static void RefreshAtomicWaterContainer(ShipItem item)
+        {
+            PatchGuard.Run(() => item.UpdateLookText(), e => Plugin.Logger.LogWarning("[Native water] " + e.Message));
+            PatchGuard.Run(() => item.itemRigidbodyC?.UpdateMass(), e => Plugin.Logger.LogWarning("[Native water] " + e.Message));
+        }
+    }
+}

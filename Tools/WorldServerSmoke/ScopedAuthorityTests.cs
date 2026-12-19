@@ -21,6 +21,10 @@ internal static partial class Program
         Test("Scoped private-reputation journal checks startup, bounded continuity, revision and viewer", TestScopedPrivateReputationWindow);
         Test("Scoped joins absorb real steady private reputation traffic but resnapshot related or unknown durable writes",
             () => TestScopedSlowCut(tempRoot));
+        Test("Scoped interactive spawn admits a second sailor before the live simulator claims starter supplies",
+            () => TestScopedStarterSetDuringInteractiveJoin(tempRoot));
+        Test("Scoped join crosses only an authenticated deferred solo profile with identical projected state",
+            () => TestScopedConcurrentProfileCreation(tempRoot));
         Test("Scoped lease preparation retries once, then expires without enabling a writer", TestScopedPrepareTimeout);
         Test("Scoped continuing transfer has a hard Final deadline and a finite fresh recovery", TestScopedFinalDeadline);
         Test("Scoped UDP handover fences controls and stale pose across reacquisition and source disconnect",
@@ -94,7 +98,7 @@ internal static partial class Program
     }
 
     private static void ScopedHello(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
-        uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null)
+        uint sid, ClientIdentity identity, HelloExtClientFeatures features, bool requiresScope, string gameVersion = null, bool interactiveSpawn = false)
     {
         host.OnPeerConnected(sid, "127.0.0.1:" + (8000 + sid));
         ScopedSend(host, sid, new HelloExtMsg
@@ -110,6 +114,7 @@ internal static partial class Program
             ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = cfg.WorldId,
             PlayerName = "Scoped test skipper", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
             CoreFeatures = features,
+            SupportsInteractiveSpawn = interactiveSpawn,
             GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
             NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
             NativeRescueSceneDigest = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameSceneDigest : "",
@@ -120,7 +125,7 @@ internal static partial class Program
     }
 
     private static ScopedJoinKey ScopedBegin(WorldServerHost host, ServerConfig cfg, CapturingTransport wire,
-        uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false)
+        uint sid, Vector3 pos, VesselRecord ship = null, bool nativeRescue = false, Action<PlayerRecord> prepare = null)
     {
         var id = IdentityCrypto.GenerateIdentity();
         var p = host.Database.GetOrCreatePlayer(id.PlayerId, "Scoped test skipper", "npc:auto|scoped");
@@ -129,8 +134,10 @@ internal static partial class Program
         p.SupportVesselId = ship?.VesselId ?? Guid.Empty;
         p.SupportBoatIndex = ship?.BoatIndex ?? (ushort)0;
         p.HasCompletedInitialSpawn = true;
+        prepare?.Invoke(p);
         var features = nativeRescue ? ScopedTestFeatures | HelloExtClientFeatures.NativeRescueV2 : ScopedTestFeatures;
-        ScopedHello(host, cfg, wire, sid, id, features, requiresScope: true);
+        if (cfg.AtomicNativeWater) features |= HelloExtClientFeatures.AtomicNativeWaterV1;
+        ScopedHello(host, cfg, wire, sid, id, features, requiresScope: true, gameVersion: cfg.AtomicNativeWater ? "1.0.4" : null);
         ScopedSend(host, sid, new TemplateRequestMsg
         {
             TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1,
@@ -314,9 +321,153 @@ internal static partial class Program
         Assert(ship.RealPos.x == 25, "only new transfer owns the same vessel");
     }
 
+    private static void TestScopedStarterSetDuringInteractiveJoin(string root)
+    {
+        var wire = new CapturingTransport();
+        var cfg = new ServerConfig
+        {
+            WorldId = "scoped-starter-claim", Port = 0, RequireScopedAuthorityV1 = true,
+            UseRealStarterWorld = true, SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+        };
+        using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+        host.Tick(50);
+
+        ScopedJoinKey SelectSpawn(uint sid)
+        {
+            ScopedHello(host, cfg, wire, sid, IdentityCrypto.GenerateIdentity(), ScopedTestFeatures,
+                requiresScope: true, interactiveSpawn: true);
+            ScopedSend(host, sid, new TemplateRequestMsg
+            { TemplateSha256 = host.Checkpoints.TemplateSha256, ResumeChunkIndex = -1 });
+            var opt = wire.Sent.Where(p => p.SessionId == sid).Select(p => p.Msg).OfType<SpawnOptionsMsg>()
+                .Single().Options.First(o => o.Kind == 0 && o.Region == 0);
+            ScopedSend(host, sid, new SpawnSelectMsg
+            { OptionId = opt.OptionId, Kind = opt.Kind, Region = opt.Region, VesselId = opt.VesselId });
+            var begin = ScopedSent(wire, sid, ScopedAuthorityOp.JoinBegin).Single();
+            Assert(ScopedAuthorityWire.TryKey(begin, out var key), "spawn choice has opened an exact scoped cut");
+            return key;
+        }
+
+        void ApplyJoin(ScopedJoinKey key)
+        {
+            var fence = ScopedFence(wire, key);
+            ScopedSend(host, key.Session, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            Assert(host.Sessions.TryGetBySessionId(key.Session, out var peer) && peer.Stage == PeerJoinStage.Playing &&
+                ScopedSent(wire, key.Session, ScopedAuthorityOp.LiveGranted).Length == 1,
+                "exact grant promotes the staged player without skipping fences");
+        }
+
+        var first = SelectSpawn(56);
+        ScopedSceneReady(host, first);
+        ApplyJoin(first);
+        var starter = host.Database.Vessels.Values.Single(v => v.StarterSetPending);
+        var claim = new CrewActionRequestMsg
+        { Action = CrewActionKind.ClaimStarterSet, TargetVesselId = starter.VesselId, TargetBoatIndex = starter.BoatIndex };
+
+        var second = SelectSpawn(57);
+        Assert(host.Database.LastOperationId == second.OpId, "second spawn is committed before the cut");
+        int Grants() => wire.Sent.Where(p => p.SessionId == first.Session).Select(p => p.Msg)
+            .OfType<VesselLifecycleStateMsg>().Count(m => m.Kind == VesselLifecycleStateMsg.KindStarterSetGranted);
+        void AssertDeferred()
+        {
+            ScopedSend(host, first.Session, claim);
+            Assert(starter.StarterSetPending && host.Database.LastOperationId == second.OpId && Grants() == 0 &&
+                ScopedSent(wire, second.Session, ScopedAuthorityOp.Resnapshot).Length == 0,
+                "automatic request must neither alter the manifest nor grant supplies during the join cut");
+        }
+        AssertDeferred(); // Exact live ordering: select spawn, then earlier joiner's automatic request.
+        ScopedSceneReady(host, second);
+        AssertDeferred(); // The cut remains guarded while waiting for JoinApplied as well.
+        ApplyJoin(second);
+        ScopedSend(host, first.Session, claim);
+        Assert(!starter.StarterSetPending && host.Database.LastOperationId == second.OpId + 1 && Grants() == 1,
+            "existing simulator retry claims after admission, exactly once");
+        ScopedSend(host, first.Session, claim);
+        Assert(Grants() == 1 && host.Database.LastOperationId == second.OpId + 1,
+            "duplicate claim cannot grant another set");
+    }
+
+    private static void TestScopedConcurrentProfileCreation(string root)
+    {
+        void Run(string mode, bool observeCrews, bool bypassAuthentication, bool allow)
+        {
+            var wire = new CapturingTransport();
+            var cfg = new ServerConfig
+            {
+                WorldId = "scoped-profile-" + mode + "-" + observeCrews + "-" + bypassAuthentication, Port = 0,
+                RequireScopedAuthorityV1 = true, CrewMode = mode, UseRealStarterWorld = true,
+                SpawnPolicy = ServerConfig.SpawnPolicyPlayerChoice,
+            };
+            using var host = new WorldServerHost(Path.Combine(root, cfg.WorldId), wire, cfg);
+            host.Tick(50);
+            var first = ScopedBegin(host, cfg, wire, 61, host.Database.DefaultSpawnPos, prepare: p =>
+            {
+                var ship = host.Database.Vessels.Values.Single();
+                var belt = host.Database.AllocateItemId();
+                host.Database.Items[belt] = new ItemRecord
+                { ItemId = belt, PrefabIndex = 54, Placement = ItemPlacementKind.PlayerBelt, HolderPlayerId = p.PlayerId };
+                var deck = host.Database.AllocateItemId();
+                host.Database.Items[deck] = new ItemRecord
+                { ItemId = deck, PrefabIndex = 54, Placement = ItemPlacementKind.VesselDeck, VesselId = ship.VesselId };
+                host.Database.OwnedHouses[201] = p.CrewId;
+            });
+            Assert(host.Sessions.TryGetBySessionId(first.Session, out var viewer), "viewer identity is authenticated");
+            byte[] Snapshot()
+            {
+                var bootstrap = JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(viewer.PlayerId, first.Tick));
+                Assert(bootstrap.Items.Count == 2 && bootstrap.Vessels.Count == 1 &&
+                    bootstrap.AllPurchasedHouses.Contains((ushort)201), "fixture exercises populated belt, deck, vessel and house state");
+                bootstrap.DomainRevision = first.DomainRevision; // compare domain content, not the monotonic counter
+                return JoinBootstrapCodec.Encode(bootstrap);
+            }
+            byte[] Roster() => Protocol.WriteShared(host.BuildCrewRosterStateMsg(viewer.PlayerId)).CopyData();
+
+            var before = Snapshot();
+            var roster = Roster();
+            var id = IdentityCrypto.GenerateIdentity();
+            int callbacks = 0;
+            using var observer = observeCrews
+                ? host.Events.Subscribe<SailwindCoop.Server.Contracts.PlayerCrewChangedEvent>(_ => callbacks++)
+                : null;
+            if (bypassAuthentication)
+                host.Economy.EnsurePlayerCreated(id.PlayerId, "direct profile", "", 1000, deferStarterGrant: true);
+            else
+                ScopedHello(host, cfg, wire, 62, id, ScopedTestFeatures, requiresScope: true, interactiveSpawn: true);
+
+            Assert(host.Database.LastOperationId == first.OpId + 1 &&
+                host.Database.Players.TryGetValue(id.PlayerId, out var created) && !created.HasCompletedInitialSpawn &&
+                !created.StarterBoatGranted && created.Currencies.All(c => c == 0),
+                "exactly one zero-funded profile operation, before any spawn selection");
+            if (observeCrews) Assert(callbacks == 1, "the server observer ran and the operation is not private");
+            if (mode == ServerConfig.CrewModeSoloTeams)
+                Assert(Snapshot().SequenceEqual(before) && Roster().SequenceEqual(roster),
+                    "the existing recipient sees identical serialized wallet, crew roster, and complete vessel, house and item projection");
+            else
+                Assert(!Roster().SequenceEqual(roster), "a new member of the global roster is not invisible");
+
+            ScopedSceneReady(host, first);
+            if (!allow)
+            {
+                Assert(ScopedSent(wire, first.Session, ScopedAuthorityOp.Resnapshot).Length == 1 &&
+                    ScopedSent(wire, first.Session, ScopedAuthorityOp.LiveGranted).Length == 0,
+                    "shared, plugin-visible or direct profile edits must still reject the old cut");
+                return;
+            }
+            var fence = ScopedFence(wire, first);
+            ScopedSend(host, first.Session, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            Assert(ScopedSent(wire, first.Session, ScopedAuthorityOp.Resnapshot).Length == 0 &&
+                ScopedSent(wire, first.Session, ScopedAuthorityOp.LiveGranted).Length == 1,
+                "the unchanged cut admits the first player despite the second player's authenticated private profile");
+        }
+
+        Run(ServerConfig.CrewModeSoloTeams, observeCrews: false, bypassAuthentication: false, allow: true);
+        Run(ServerConfig.CrewModeSingleCrew, observeCrews: false, bypassAuthentication: false, allow: false);
+        Run(ServerConfig.CrewModeSoloTeams, observeCrews: true, bypassAuthentication: false, allow: false);
+        Run(ServerConfig.CrewModeSoloTeams, observeCrews: false, bypassAuthentication: true, allow: false);
+    }
+
     private static void TestScopedPrivateReputationWindow()
     {
-        var recent = new ScopedPrivateReputationJournal();
+        var recent = new ScopedPrivateJoinJournal();
         var viewer = Guid.NewGuid();
         var other = Guid.NewGuid();
         Assert(recent.CanAdvance(viewer, 0, 1, 0, 1) &&
@@ -328,7 +479,7 @@ internal static partial class Program
 
         ulong baseOp = 5000;
         uint baseRev = 400;
-        var cap = ScopedPrivateReputationJournal.Capacity;
+        var cap = ScopedPrivateJoinJournal.Capacity;
         for (int i = 1; i <= cap; i++)
             recent.Record(baseOp + (ulong)i, baseRev + (uint)i, other);
         Assert(recent.CanAdvance(viewer, baseOp, baseRev, baseOp + (ulong)cap, baseRev + (uint)cap),
@@ -341,7 +492,7 @@ internal static partial class Program
         Assert(!recent.CanAdvance(viewer, baseOp + 1, baseRev + 2, baseOp + 2, baseRev + 3),
             "matching operation alone cannot stand in for matching domain revision");
 
-        var mixed = new ScopedPrivateReputationJournal();
+        var mixed = new ScopedPrivateJoinJournal();
         mixed.Record(11, 11, other);
         mixed.Record(13, 13, other);
         Assert(!mixed.CanAdvance(viewer, 10, 10, 13, 13), "an unknown gap is never skipped");

@@ -632,6 +632,8 @@ namespace SailwindCoop.WorldServer
                     if (!Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out ActiveBubble stBubble) ||
                         !stBubble.SimulatedBoatIndices.Contains(cvr.BoatIndex))
                         return;
+                    if (ShouldDeferScopedStarterSet(cvr, logicNowMs))
+                        return;
                     if (!Economy.ClaimStarterSet(session.PlayerId, cvr.VesselId, wallNowMs))
                         return;
 

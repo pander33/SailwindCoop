@@ -55,7 +55,14 @@ namespace SailwindCoop.WorldServer
         public uint LastWalletDeltaSeq;
         internal NativeRescuePeer NativeRescue;
         internal bool SupportsVanillaExchange;
-        internal bool SupportsExactMoneyOffers, SupportsHandTransfers;
+        internal bool SupportsExactMoneyOffers, SupportsHandTransfers, SupportsDedicatedCaulk;
+        internal uint LastCaulkOperation, PendingCaulkOperation, PendingCaulkLife, PendingCaulkLeader, PendingCaulkTransfer;
+        internal CaulkIntent PendingCaulkTarget;
+        internal float PendingCaulkAmount, PendingCaulkStack;
+        internal uint PendingCaulkItemRevision;
+        internal bool SupportsNativeConsumption;
+        internal ulong ConsumeOperation;
+        internal uint ConsumeSequence, ConsumeRequestSequence;
         internal bool SupportsShelfReservations;
         internal int LastShelfRequest;
         internal ushort RequestedRosterBoat;

@@ -848,6 +848,19 @@ namespace SailwindCoop.WorldServer
             _crewObservers.Add(new RegisteredCrewObserver { Owner = owner, Observer = observer });
         }
 
+        internal bool HasPlayerCrewChangeObservers
+        {
+            get
+            {
+                if (_crewObservers.Count != 0 || EventBus?.HasSubscribers<PlayerCrewChangedEvent>() == true)
+                    return true;
+                for (int i = 0; i < _plugins.Count; i++)
+                    if (_plugins[i].Instance is ISailwindServerCrewObserver)
+                        return true;
+                return false;
+            }
+        }
+
         public void NotifyPlayerCrewChanged(PlayerCrewChangedContext change)
         {
             if (change == null) return;

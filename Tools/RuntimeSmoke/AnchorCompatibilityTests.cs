@@ -82,12 +82,13 @@ internal static partial class Program
         var run = new R.DynamicMethod("AnchorBranchRun", typeof(void), new[] { fixture }, typeof(Program), true);
         var emitter = run.GetILGenerator();
         var continuation = emitter.DefineLabel();
+        var noYardContinuation = emitter.DefineLabel();
         var local = emitter.DeclareLocal(typeof(float));
         var branch = new[]
         {
             new C(R.OpCodes.Ldsfld, yard),
             new C(R.OpCodes.Call, Method(nameof(AnchorBranchFixture.IsPresent))),
-            new C(R.OpCodes.Brfalse_S, continuation),
+            new C(R.OpCodes.Brfalse_S, noYardContinuation),
             new C(R.OpCodes.Ldarg_0),
             new C(R.OpCodes.Ldfld, fixture.GetField(nameof(AnchorBranchFixture.Limit), members)),
             new C(R.OpCodes.Callvirt, Method(nameof(AnchorBranchFixture.ReadLimit))),
@@ -106,7 +107,9 @@ internal static partial class Program
             new C(R.OpCodes.Call, log),
             new C(R.OpCodes.Ret)
         };
+        // HarmonyX's Prepare allocates labels per branch even for the same Cecil target.
         branch[15].labels.Add(continuation);
+        branch[15].labels.Add(noYardContinuation);
         var changed = AnchorShipyardBranch.AddGate(branch, yard, log, reset, allow);
         Assert(changed.Count == branch.Length + 3 &&
                changed.Where((instruction, index) => index < 11 || index > 13).SequenceEqual(branch),
@@ -157,6 +160,9 @@ internal static partial class Program
         var wrongTarget = (C[])branch.Clone();
         wrongTarget[10] = new C(R.OpCodes.Ble_Un_S, emitter.DefineLabel());
         ExpectRejected(wrongTarget);
+        var wrongYardTarget = (C[])branch.Clone();
+        wrongYardTarget[2] = new C(R.OpCodes.Brfalse_S, emitter.DefineLabel());
+        ExpectRejected(wrongYardTarget);
         var extraReset = branch.Concat(new[] { new C(R.OpCodes.Call, reset) }).ToArray();
         ExpectRejected(extraReset);
     }

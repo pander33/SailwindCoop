@@ -464,14 +464,18 @@ namespace SailwindCoop.WorldServer
         public int CheckpointIntervalSeconds = 60;
         /// <summary>Maximum checkpoint generations retained during automatic pruning (0 = keep all; positive values clamped to >= 3).</summary>
         public int CheckpointKeepGenerations = 10;
-        // null: create a legacy world by default, or keep the persisted mode of an existing world.
+        // Legacy layout hints for fixture/embedded initialization. Standalone uses its new-world policy and the saved layout.
         public bool? DurableCommandWorld;
         public bool? DurableRescueV1;
         public bool? DurableHandTransfersV1;
+        public bool? DurableNativeConsumptionV1;
 
-        internal void ValidateDurableCommandSource(string worldDirectory, bool importOnCommandLine = false)
+        internal void ValidateDurableCommandSource(string worldDirectory, bool importOnCommandLine = false,
+            bool standardStandaloneWorlds = false)
         {
             bool existingDurableWorld = CheckpointWriter.HasDurableCommandLayoutIn(worldDirectory);
+            if (!standardStandaloneWorlds && DurableNativeConsumptionV1 == true && DurableCommandWorld != true && !existingDurableWorld)
+                throw new InvalidDataException("DurableNativeConsumptionV1 requires a fresh, isolated durable command world.");
             if (DurableHandTransfersV1 == true && DurableCommandWorld != true && !existingDurableWorld)
                 throw new InvalidDataException("DurableHandTransfersV1 requires a fresh, isolated durable command world.");
             if (DurableRescueV1 == true && DurableCommandWorld != true && !existingDurableWorld)
@@ -492,6 +496,7 @@ namespace SailwindCoop.WorldServer
         public bool AllowSteamFriendJoin = true;
         public bool AllowAllOnlineSleepFastForward = true;
         public bool NativeOnsenPurchases;
+        public bool AtomicNativeWater;
         public string CrewMode = CrewModeSoloTeams;
         public bool SharedCrewWalletDefault;
         public string SpawnPolicy = SpawnPolicyPlayerChoice;
@@ -679,6 +684,7 @@ namespace SailwindCoop.WorldServer
             if (VanillaWarehouseCheckout) dict["VanillaWarehouseCheckout"] = true;
             if (AtomicNativeShipyard) dict["AtomicNativeShipyard"] = true;
             if (NativeOnsenPurchases) dict["NativeOnsenPurchases"] = true;
+            if (AtomicNativeWater) dict["AtomicNativeWater"] = true;
             if (AuthoritativeCargoTrade) dict["AuthoritativeCargoTrade"] = true;
             if (AuthoritativeCargoCarrierFees) dict["AuthoritativeCargoCarrierFees"] = true;
             if (VanillaShelfReservations) dict["VanillaShelfReservations"] = true;
@@ -694,6 +700,7 @@ namespace SailwindCoop.WorldServer
             if (CheckpointKeepGenerations != defaults.CheckpointKeepGenerations) dict["CheckpointKeepGenerations"] = CheckpointKeepGenerations;
             if (DurableCommandWorld.HasValue) dict["DurableCommandWorld"] = DurableCommandWorld.Value;
             if (DurableRescueV1.HasValue) dict["DurableRescueV1"] = DurableRescueV1.Value;
+            if (DurableNativeConsumptionV1.HasValue) dict["DurableNativeConsumptionV1"] = DurableNativeConsumptionV1.Value;
             if (DurableHandTransfersV1.HasValue) dict["DurableHandTransfersV1"] = DurableHandTransfersV1.Value;
             if (BubbleCheckpointIntervalMs != defaults.BubbleCheckpointIntervalMs) dict["BubbleCheckpointIntervalMs"] = BubbleCheckpointIntervalMs;
             if (HandoverTimeoutMs != defaults.HandoverTimeoutMs) dict["HandoverTimeoutMs"] = HandoverTimeoutMs;
@@ -758,6 +765,12 @@ namespace SailwindCoop.WorldServer
                 if (!(durableMode is bool enabled))
                     throw new InvalidDataException("DurableCommandWorld must be true or false when specified.");
                 cfg.DurableCommandWorld = enabled;
+            }
+            if (map.TryGetValue("DurableNativeConsumptionV1", out object consumeMode))
+            {
+                if (!(consumeMode is bool enabled))
+                    throw new InvalidDataException("DurableNativeConsumptionV1 must be true or false when specified.");
+                cfg.DurableNativeConsumptionV1 = enabled;
             }
             if (map.TryGetValue("DurableHandTransfersV1", out object transferMode))
             {
@@ -825,6 +838,7 @@ namespace SailwindCoop.WorldServer
             cfg.VanillaWarehouseCheckout = SimpleJson.GetBool(map, "VanillaWarehouseCheckout", false);
             cfg.AtomicNativeShipyard = SimpleJson.GetBool(map, "AtomicNativeShipyard", false);
             cfg.NativeOnsenPurchases = SimpleJson.GetBool(map, "NativeOnsenPurchases", false);
+            cfg.AtomicNativeWater = SimpleJson.GetBool(map, "AtomicNativeWater", false);
             cfg.AuthoritativeCargoTrade = SimpleJson.GetBool(map, "AuthoritativeCargoTrade", false);
             cfg.AuthoritativeCargoCarrierFees = SimpleJson.GetBool(map, "AuthoritativeCargoCarrierFees", false);
             cfg.VanillaShelfReservations = SimpleJson.GetBool(map, "VanillaShelfReservations", false);

@@ -180,6 +180,7 @@ namespace SailwindCoop.Runtime
         internal bool SupportsCanonicalMissionAcceptV1 { get; private set; }
         internal bool SupportsAtomicNativeShipyard { get; private set; }
         private bool _offeredAtomicNativeShipyard;
+        internal bool SupportsDedicatedCaulk { get; private set; }
         private ulong? _preparedMissionPortMask;
         internal bool HasMissionPortPolicy => _preparedMissionPortMask.HasValue;
         internal bool CanPrepareMissionPorts(int origin, int destination) =>
@@ -403,6 +404,7 @@ namespace SailwindCoop.Runtime
             WorldEpoch = 0UL;
             SessionId = 0UL;
             AssignedNetId = 0u;
+            ResetScopedItemStreams();
             ServerTick = 0L;
             SupportsCrestAtomicFollowerClock = false;
             SupportsTradeBookQuotes = false;
@@ -414,9 +416,11 @@ namespace SailwindCoop.Runtime
             SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
             SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
             SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
-            SupportsExactMoneyOffers = SupportsHandTransfers = false;
+            SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
+            ResetNativeConsumption();
             _pendingExchange = null;
             ResetNativeOnsen();
+            ResetNativeWater();
             ResetShelfReservations();
             SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
             SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
@@ -481,6 +485,7 @@ namespace SailwindCoop.Runtime
 
         public void PollAndTick(float dt)
         {
+            PollNativeConsumption();
             if (_disposed) return;
 
             if (OverSteam)
@@ -522,6 +527,7 @@ namespace SailwindCoop.Runtime
                 if (State == DedicatedClientState.Playing)
                 {
                     TickNativeOnsenPurchase(dt);
+                    TickNativeWater();
                     _timeSyncTimer += dt;
                     if (_timeSyncTimer >= 1f)
                     {
@@ -585,7 +591,11 @@ namespace SailwindCoop.Runtime
             var msg = CaptureCharacterState(force);
             try
             {
-                if (msg != null) Send(msg, DeliveryMethod.ReliableOrdered);
+                if (msg != null)
+                {
+                    if (SupportsNativeConsumption) SendNativeConsumptionEnvelope(NativeConsumptionWire.EncodeSample(msg));
+                    else Send(msg, DeliveryMethod.ReliableOrdered);
+                }
                 return msg;
             }
             catch { return null; }
@@ -656,6 +666,7 @@ namespace SailwindCoop.Runtime
                     if (SupportsPreparedMissionReputationFence && rep.Length == CrewMissionStateMsg.NativeReputationRegions)
                         msg.ReputationGeneration = _appliedMissionReputationGeneration;
                 }
+                StampNativeConsumption(msg);
                 return msg;
             }
             catch { return null; }
@@ -665,7 +676,7 @@ namespace SailwindCoop.Runtime
         {
             if (msg == null || _serverPeer == null || _serverPeer.ConnectionState != ConnectionState.Connected ||
                 !CanSendScopedMessage(msg) || ItemSync.Instance?.BlockHandoverItemMessage(msg) == true) return;
-            if (TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
+            if (TrySendScopedItemStream(msg, method) || TrySendNativeRescueSample(msg, method) || TrySendScopedPose(msg, method)) return;
             PeerExt.Send(_serverPeer, msg, method);
             // The one-shot handshake uses a different message, so it remains
             // an RTT sample without entering the gameplay reply window.
@@ -752,9 +763,10 @@ namespace SailwindCoop.Runtime
                 SupportsReleasedMissionDelivery = SupportsCrewPreparedMissionDelivery = false;
                 SupportsVanillaWarehouseStockFence = SupportsVanillaWarehouseCheckout = false;
                 SupportsVerifiedCargoCondition = SupportsStampedNpcBoats = SupportsDeckHandoverFence = SupportsBubbleModProducers = SupportsVanillaExchange = false;
-                SupportsExactMoneyOffers = SupportsHandTransfers = false;
+                SupportsExactMoneyOffers = SupportsHandTransfers = SupportsDedicatedCaulk = false;
                 _pendingExchange = null;
                 ResetNativeOnsen();
+            ResetNativeWater();
                 ResetShelfReservations();
                 SupportsAuthoritativeCargoCarrierFees = SupportsCargoStorageAge = false;
                 SupportsAtomicCargoCredit = SupportsCargoPriceGrid = SupportsNativeCargoQuotes = false;
@@ -796,6 +808,8 @@ namespace SailwindCoop.Runtime
                 }
                 ResetNativeRescueClient();
                 ResetHandTransfer();
+                ResetScopedItemStreams();
+                ResetNativeConsumption();
                 _characterOnDisconnect = false;
                 _joinCommitted = false;
                 _linkProbes.Reset();
@@ -972,6 +986,7 @@ namespace SailwindCoop.Runtime
             {
                 if (_stopping || !IsActive || !IsServerPeer(peer) || reader.AvailableBytes < 1) return;
                 MsgType type = Protocol.PeekType(reader);
+                if (SupportsScopedItemStreams && ScopedItemStreams.IsStream(type)) return;
                 int packetBytes = reader.AvailableBytes + 1;
                 NetTrafficStats.RecordRecv(type, packetBytes);
                 INetMessage msg = Protocol.ReadBody(type, reader);
@@ -992,7 +1007,8 @@ namespace SailwindCoop.Runtime
                 }
                 if (msg is ModStateDeltaMsg modDelta)
                     ObserveMissionPortPolicy(modDelta, peer, channelNumber, deliveryMethod);
-                if (!HandleHandTransferPacket(msg, peer, channelNumber, deliveryMethod) &&
+                if (!HandleNativeConsumptionPacket(msg, peer, channelNumber, deliveryMethod) &&
+                    !HandleHandTransferPacket(msg, peer, channelNumber, deliveryMethod) &&
                     !HandleNativeRescuePacket(msg, peer, channelNumber, deliveryMethod) &&
                     !HandleScopedPacket(type, msg, peer, channelNumber, deliveryMethod, packetBytes))
                     HandleMessage(type, msg, peer);

@@ -38,7 +38,8 @@ namespace SailwindCoop.Server
                     if (string.IsNullOrWhiteSpace(explicitWorld)) resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
                     CheckpointWriter.RequireNoPendingReplacement(resolvedWorld);
                     candidate.ValidateCargoTradeModes();
-                    candidate.ValidateDurableCommandSource(resolvedWorld, !string.IsNullOrWhiteSpace(opt.ImportSaveArg));
+                    candidate.ValidateDurableCommandSource(resolvedWorld, !string.IsNullOrWhiteSpace(opt.ImportSaveArg),
+                        standardStandaloneWorlds: true);
                     WorldServerHost.RequireUnstagedRecoveryLayout(resolvedWorld, candidate);
                 });
             config.SecondarySaveSearchDir = worldOnly ? "" : configDir;
@@ -154,7 +155,8 @@ namespace SailwindCoop.Server
                     {
                         var serverUptime = Stopwatch.StartNew();
                         using (var pluginLoader = new ServerPluginLoader())
-                        using (var host = new WorldServerHost(worldDir, transport, cfg))
+                        using (var host = new WorldServerHost(worldDir, transport, cfg, prelockedCheckpoints: null,
+                            standardStandaloneWorlds: true))
                         {
                             host.LogSink = logger.Info;
                             if (host.Checkpoints.StoppedProfileBackup != null)

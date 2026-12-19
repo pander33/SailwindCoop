@@ -141,6 +141,7 @@ namespace SailwindCoop.Sync
             public bool PendingDropHandover;
             public Vector3 PendingDropHandoverWorld;
             public uint Revision, LastLocalRequest, AckRequester, AckRequest;
+            public uint NativeConsumeRevision;
             public uint ReleasedCargoRevision;
             public float ReleasedCargoUntil;
             public LocalCargoWithdrawalIntent CargoWithdrawal;

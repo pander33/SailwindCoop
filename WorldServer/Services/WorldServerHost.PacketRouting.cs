@@ -21,6 +21,27 @@ namespace SailwindCoop.WorldServer
             if (!_sessionsById.TryGetValue(sessionId, out WorldClientSession session))
                 return;
 
+            // Accept only the negotiated item family in the client-to-server
+            // form of this envelope. The actual connection, never a claimed
+            // sender or stale bubble lease, supplies its authority.
+            if (type == MsgType.RelayStampedEnvelope && ScopedItemStreams.ClaimsStream(payload))
+            {
+                if (!session.Routing.SupportsScopedItemStreams || session.Stage != PeerJoinStage.Playing ||
+                    (method != DeliveryMethod.ReliableOrdered && method != DeliveryMethod.Unreliable) ||
+                    (channel != PeerExt.InteractiveChannel && !(channel == PeerExt.BulkStateChannel && method == DeliveryMethod.ReliableOrdered)) ||
+                    !ScopedItemStreams.TryUnwrap(payload, out uint itemScopeBubble, out uint itemScopeEpoch, out uint itemScopeSender,
+                        out MsgType itemStreamKind, out var itemStreamBody) ||
+                    itemScopeBubble != session.Routing.BubbleId || itemScopeEpoch != session.Routing.BubbleEpoch ||
+                    itemScopeSender != session.NetId || !Clusterer.CurrentBubbles.TryGetValue(itemScopeBubble, out var itemStreamBubble) ||
+                    itemStreamBubble.BubbleEpoch != itemScopeEpoch || !itemStreamBubble.MemberNetIds.Contains(itemScopeSender) ||
+                    ScopedItemStreams.IsState(itemStreamKind) != (itemStreamBubble.LeaderNetId == itemScopeSender))
+                    return;
+                type = itemStreamKind;
+                payload = itemStreamBody;
+            }
+            else if (session.Routing.SupportsScopedItemStreams && ScopedItemStreams.IsStream(type))
+                return; // Do not fall back to unstamped traffic after negotiation.
+
             if (type == MsgType.Hello)
             {
                 RejectedByDirectionGateCount++;
@@ -50,6 +71,7 @@ namespace SailwindCoop.WorldServer
                     HandleNativeLampSocketPacket(session, channel, method, payload);
                     return;
                 }
+                if (TryHandleNativeConsumptionEnvelope(session, channel, method, payload)) return;
                 if (TryHandleHandTransferEnvelope(session, channel, method, payload)) return;
                 if (TryHandleNativeRescueEnvelope(session, channel, method, payload)) return;
                 if (TryHandleScopedAuthorityPacket(session, channel, method, payload)) return;
@@ -349,12 +371,20 @@ namespace SailwindCoop.WorldServer
                             ModCompat?.RecordPetPurchaseRequester(session.Routing.BubbleId, new Guid(purchaseBytes), session.SessionId, session.NetId);
                         }
                     }
-                    if (type == MsgType.ItemOperationRequest &&
-                        (_carrierFeeCatalog != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1))
+                    if (type == MsgType.DamageRequest)
+                    {
+                        var damageReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                        if (!(Protocol.ReadBody(type, damageReader) is DamageRequestMsg damage) ||
+                            damage.Action == DamageAction.AddOakum) return;
+                    }
+                    if (type == MsgType.ItemOperationRequest)
                     {
                         var opReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                        if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op) ||
-                            BlocksLegacyManagedOperation(op) || BlocksNativeLampOperation(op)) return;
+                        if (!(Protocol.ReadBody(type, opReader) is ItemOperationRequestMsg op)) return;
+                        if (op.HasCaulk) { AdmitCaulkRequest(session, reqBubble, op, payload, method); return; }
+                        if (Array.Exists(op.Damage, damage => damage.Action == DamageAction.AddOakum)) return;
+                        if ((_carrierFeeCatalog != null || Handovers.ActiveCount != 0 || RequiresScopedAuthorityV1) &&
+                            (BlocksLegacyManagedOperation(op) || BlocksNativeLampOperation(op))) return;
                         if (Handovers.ActiveCount != 0)
                         {
                             foreach (var change in op.Changes)
@@ -600,11 +630,23 @@ namespace SailwindCoop.WorldServer
                                     return;
                             }
                         }
+                        else if (type == MsgType.BoatDamageState && _caulkProjection.Count != 0)
+                        {
+                            var damageReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+                            if (!(Protocol.ReadBody(type, damageReader) is BoatDamageStateMsg damage)) return;
+                            if (FenceCaulkHullObservation(session, damage))
+                            {
+                                var corrected = new NetDataWriter();
+                                damage.Serialize(corrected);
+                                payload = new ArraySegment<byte>(corrected.CopyData());
+                            }
+                        }
                         else if (type == MsgType.ItemOperationResult)
                         {
                             var operationReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                            if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result) ||
-                                BlocksLegacyManagedOperation(result) || BlocksNativeLampOperation(result)) return;
+                            if (!(Protocol.ReadBody(type, operationReader) is ItemOperationResultMsg result)) return;
+                            if (result.HasCaulk) { CommitCaulkResult(session, stateBubble, result, method); return; }
+                            if (BlocksLegacyManagedOperation(result) || BlocksNativeLampOperation(result)) return;
                             if (Handovers.ActiveCount != 0)
                             {
                                 foreach (var changed in result.Changed)
@@ -658,9 +700,16 @@ namespace SailwindCoop.WorldServer
                         else if (type == MsgType.ItemState)
                         {
                             var isReader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
-                            if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg) ||
-                                !HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                            if (!(Protocol.ReadBody(MsgType.ItemState, isReader) is ItemStateMsg isMsg)) return;
+                            bool fenced = FenceCaulkStackObservation(session, isMsg);
+                            if (!HandleBubbleLeaderItemState(stateBubble, session, isMsg, method, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
                                 return;
+                            if (fenced)
+                            {
+                                var corrected = new NetDataWriter();
+                                isMsg.Serialize(corrected);
+                                payload = new ArraySegment<byte>(corrected.CopyData());
+                            }
                             ObserveHorizonLamp(stateBubble, session, isMsg);
                         }
                         else if (type == MsgType.ItemExtra)
@@ -674,6 +723,9 @@ namespace SailwindCoop.WorldServer
                     if (CrestWaveRouting.IsLegacyStream(type))
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
                             method, excludeNetId: 0u, stampFor: UsesScopedCrestFallback);
+                    else if (ScopedItemStreams.IsState(type))
+                        Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload,
+                            method, excludeNetId: 0u, stampFor: static peer => peer.SupportsScopedItemStreams);
                     else
                         Router.RelayBubbleBroadcast(session.Routing, stateBubble, _routingByNetId, type, payload, method);
                 }

@@ -13,6 +13,7 @@ namespace SailwindCoop.WorldServer
         RescueNativeEffectsV1 = 4,
         NativeWallsV1 = 8,
         HandTransfersV1 = 16,
+        NativeConsumptionV1 = 32,
     }
 
     /// <summary>
@@ -29,6 +30,7 @@ namespace SailwindCoop.WorldServer
         private const string RescueEffects = "DURABLE-RESCUE-NATIVE-EFFECTS-1\n";
         private const string NativeWalls = "NATIVE-WALLS-1\n";
         private const string HandTransfers = "HAND-TRANSFERS-1\n";
+        private const string NativeConsumption = "NATIVE-CONSUMPTION-1\n";
         private readonly struct FeatureStamp
         {
             internal readonly DurableWorldFeatures Feature;
@@ -43,6 +45,7 @@ namespace SailwindCoop.WorldServer
             new FeatureStamp(DurableWorldFeatures.RescueNativeEffectsV1, RescueEffects),
             new FeatureStamp(DurableWorldFeatures.NativeWallsV1, NativeWalls),
             new FeatureStamp(DurableWorldFeatures.HandTransfersV1, HandTransfers),
+            new FeatureStamp(DurableWorldFeatures.NativeConsumptionV1, NativeConsumption),
         };
 
         internal static byte[] Encode(DurableWorldFeatures features)
@@ -52,6 +55,8 @@ namespace SailwindCoop.WorldServer
                 (features & DurableWorldFeatures.RescueNativeEffectsV1) != 0 &&
                     (features & DurableWorldFeatures.RescueV1) == 0)
                 throw new InvalidDataException("Incomplete required durable world feature.");
+            if ((features & DurableWorldFeatures.NativeConsumptionV1) != 0 && (features & DurableWorldFeatures.RescueV1) != 0)
+                throw new InvalidDataException("Native consumption and staged Native Rescue cannot share a character stream.");
             var stamp = new StringBuilder(Baseline);
             foreach (var marker in Markers)
             {

@@ -118,9 +118,14 @@ namespace SailwindCoop.Sync
             Install(harmony, hooks, typeof(BoatDamageWaterButton), "OnItemClick", new[] { typeof(PickupableItem) });
             Install(harmony, hooks, typeof(ShipItemLight), "LoadFuel", new[] { typeof(ShipItemLanternFuel) });
             Install(harmony, hooks, typeof(ShipItemLight), "OnAltActivate", Type.EmptyTypes);
+            NativeWaterInterceptionReady = true;
             foreach (var type in new[] { typeof(ShipItemBottle), typeof(ShipItemSoup), typeof(ShipItemKettle),
                 typeof(ShipItemPipe), typeof(ShipItemSalt), typeof(ShipItemStove) })
-                Install(harmony, hooks, type, "OnItemClick", new[] { typeof(PickupableItem) });
+            {
+                bool installed = Install(harmony, hooks, type, "OnItemClick", new[] { typeof(PickupableItem) });
+                if (type == typeof(ShipItemBottle) || type == typeof(ShipItemSoup) || type == typeof(ShipItemKettle))
+                    NativeWaterInterceptionReady &= installed;
+            }
             Install(harmony, hooks, typeof(ShipItemBottle), "Drink", Type.EmptyTypes);
             Install(harmony, hooks, typeof(ShipItemFood), "EatFood", Type.EmptyTypes);
             hooks.Install(typeof(ShipItemSoup), "DrinkOrSpill", new[] { typeof(bool) }, m => harmony.Patch(m,
@@ -134,7 +139,8 @@ namespace SailwindCoop.Sync
             PatchHealth.Report("Item results", hooks);
             Plugin.Logger.LogInfo("[ItemOperationPatches] " + hooks.Detail);
         }
-        private static void Install(Harmony harmony, PatchHookCatalog hooks, Type type, string name, Type[] args)
+        internal static bool NativeWaterInterceptionReady { get; private set; }
+        private static bool Install(Harmony harmony, PatchHookCatalog hooks, Type type, string name, Type[] args)
             => hooks.Install(type, name, args, m => harmony.Patch(m,
                 prefix: Callback(nameof(PreOperation), Priority.First),
                 postfix: Callback(nameof(FinishOperation), Priority.Last), finalizer: Callback(nameof(FinishOperation), Priority.Last)));
@@ -147,6 +153,9 @@ namespace SailwindCoop.Sync
             bool run = true;
             PatchGuard.Run(() => {
                 string name = __originalMethod.Name;
+                if (NativeConsumptionPatches.BlocksPendingItem(__instance as ShipItem)) { run = false; return; }
+                for (int i = 0; __args != null && i < __args.Length; ++i)
+                    if (NativeConsumptionPatches.BlocksPendingItem(__args[i] as ShipItem)) { run = false; return; }
                 // The alternative action on an item that is still for sale is its purchase
                 // (ShipItem.OnAltActivate -> Shopkeeper.TryToSellItem), not the item's own operation.
                 // A capture opened here would absorb the report of the bought item, and the host
@@ -203,6 +212,10 @@ namespace SailwindCoop.Sync
                       type == typeof(ShipItemElixir) || type == typeof(ShipItemRandomElixir)) && name == "OnAltActivate"))
                     first = __instance as ShipItem;
 
+                if (name == "OnItemClick" && first != null && second != null && !ItemOperationCapture.Absorb() &&
+                    InteractionContext.HasInput && !InteractionContext.Suppressed &&
+                    ItemSync.Instance?.RequestAtomicNativeWater(first, second) == true)
+                { run = false; return; }
                 if (name == "LoadFuel" && !ItemOperationCapture.Absorb() && InteractionContext.HasInput &&
                     !InteractionContext.Suppressed && first is ShipItemLight lamp && second is ShipItemLanternFuel fuel &&
                     ItemSync.Instance?.RequestLegacyLampFuel(lamp, fuel) == true)

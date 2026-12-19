@@ -28,6 +28,7 @@ namespace SailwindCoop.WorldServer
         public uint BubbleEpoch;
         public bool IsPlaying;
         public bool IsBubbleLeader;
+        internal bool SupportsScopedItemStreams;
         public Vector3 RealPos;
         public readonly HashSet<ushort> HorizonBoats = new HashSet<ushort>();
     }

@@ -553,6 +553,8 @@ namespace SailwindCoop.Sync
                 // bought waits for its host id). A vanilla unseal here would author the contents
                 // with ids of this client only, and every later crate action would name items and a
                 // crate the host has never seen. Skip the unseal; it works once the id has arrived.
+                if (Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsNativeConsumption == true)
+                    Runtime.DedicatedClientSession.NotifyConsumption("Waiting for this crate to sync. Try again shortly.");
                 Remember("hold unseal crate id=" + sv.instanceId + " (no host id yet)");
                 return true;
             }

@@ -1,0 +1,432 @@
+using System.Collections.Generic;
+using LiteNetLib;
+using SailwindCoop.Net;
+using static SailwindCoop.Net.NativeWaterProjection;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private struct NativeWaterFlight
+        {
+            internal NativeWaterCommitWire.Intent Intent;
+            internal uint ActorSession, LeaderSession;
+            internal long Until;
+        }
+
+        private struct NativeWaterFence
+        {
+            internal Endpoint Endpoint;
+            internal bool Target;
+            internal uint Producer, Actor, Operation;
+            internal bool AwaitingRoute;
+            internal float? Heat;
+        }
+
+        private sealed class NativeWaterEcho
+        {
+            internal Commit Accepted;
+            internal long NextSend, PairExpires;
+            internal bool SourceObserved, TargetObserved;
+            internal long SourceNoRouteSince, TargetNoRouteSince;
+        }
+
+        private const long NativeWaterNoRouteGraceMs = 15000;
+        private const long NativeWaterPairLifetimeMs = 30000;
+        private readonly HashSet<uint> _parkedNativeWater = new HashSet<uint>();
+        private readonly List<uint> _parkedNativeWaterScratch = new List<uint>();
+        private long _nextParkedWaterCheck;
+        private readonly Dictionary<ulong, NativeWaterEcho> _pendingNativeWaterEchoes = new Dictionary<ulong, NativeWaterEcho>();
+        private readonly List<ulong> _retiredNativeWaterEchoes = new List<ulong>();
+        private static ulong NativeWaterKey(uint actor, uint operation) => ((ulong)actor << 32) | operation;
+
+        private readonly Dictionary<uint, NativeWaterFlight> _nativeWaterFlights = new Dictionary<uint, NativeWaterFlight>();
+        private readonly Dictionary<uint, NativeWaterFence> _nativeWaterFences = new Dictionary<uint, NativeWaterFence>();
+
+        // Vanilla Steam 27491577: level24 PrefabsDirectory, prefab component
+        // fields in sharedassets1, sharedassets9 and sharedassets15; not CLR defaults.
+        private static float NativeWaterCapacity(int prefab) =>
+            prefab == 156 ? 10f : prefab == 157 ? 20f : prefab >= 382 && prefab <= 384 ? 5f : 0f;
+
+        private static bool NativeWaterBottle(int prefab) => prefab >= 10 && prefab <= 13 || prefab == 40 ||
+            prefab >= 55 && prefab <= 58 || prefab == 70 || prefab >= 100 && prefab <= 103 || prefab == 206 || prefab == 228;
+
+        // Being in a bubble does not imply public visibility (notably PlayerBelt).
+        private static bool IsPublicNativeWaterPlacement(ItemRecord item) =>
+            item != null && (item.Placement == ItemPlacementKind.WorldShore ||
+                item.Placement == ItemPlacementKind.VesselDeck || item.Placement == ItemPlacementKind.PlayerHand);
+
+        private bool TryGetNativeWaterMembers(WorldClientSession session, Scope scope, out ActiveBubble bubble, bool allowDrain = false)
+        {
+            bubble = null;
+            return Config.AtomicNativeWater && RequiresScopedAuthorityV1 && (!IsDraining || allowDrain) &&
+                session.Stage == PeerJoinStage.Playing && session.ScopedGrantSent &&
+                Clusterer.CurrentBubbles.TryGetValue(session.Routing.BubbleId, out bubble) &&
+                bubble.MemberNetIds.Contains(session.NetId) && session.Routing.BubbleEpoch == bubble.BubbleEpoch &&
+                _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint bound) && bound == session.SessionId &&
+                scope.Matches(new Scope(Database.WorldEpoch, bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId));
+        }
+
+        private bool TryGetNativeWaterEnds(NativeWaterCommitWire.Intent intent, ActiveBubble bubble, WorldClientSession actor,
+            out ItemRecord source, out ItemRecord target, out float capacity)
+        {
+            source = target = null;
+            capacity = NativeWaterCapacity(intent.TargetPrefab);
+            if (capacity <= 0f || !NativeWaterBottle(intent.SourcePrefab) ||
+                !Database.Items.TryGetValue(intent.Source, out source) || source.PrefabIndex != intent.SourcePrefab ||
+                !Database.Items.TryGetValue(intent.Target, out target) || target.PrefabIndex != intent.TargetPrefab ||
+                !source.IsSold || !target.IsSold || source.Amount != 1f ||
+                !IsPublicNativeWaterPlacement(source) || !IsPublicNativeWaterPlacement(target) ||
+                !IsItemInBubbleScope(source, bubble) || !IsItemInBubbleScope(target, bubble) ||
+                IsDeckAuthorityPending(itemId: intent.Source) || IsDeckAuthorityPending(itemId: intent.Target)) return false;
+            if (source.Placement == ItemPlacementKind.PlayerHand && source.HolderPlayerId == actor.PlayerId) return true;
+            return intent.TargetPrefab <= 157 && target.Placement == ItemPlacementKind.PlayerHand &&
+                target.HolderPlayerId == actor.PlayerId && source.MissionIndex < 0;
+        }
+
+        internal void HandleNativeWater(WorldClientSession session, WorldAdminEnvelopeMsg message)
+        {
+            if (NativeWaterCommitWire.TryDetached(message, out var detached))
+            {
+                ulong key = NativeWaterKey(detached.Actor, detached.Operation);
+                if (!TryGetNativeWaterMembers(session, detached.Authority, out var ackBubble, allowDrain: true) ||
+                    ackBubble.LeaderNetId != session.NetId) return;
+                if (!_pendingNativeWaterEchoes.TryGetValue(key, out var echo))
+                {
+                    if (_parkedNativeWater.Contains(detached.After.Instance) &&
+                        _nativeWaterFences.TryGetValue(detached.After.Instance, out var parked) &&
+                        parked.Target == detached.Target && parked.Heat == detached.Heat &&
+                        Database.Items.TryGetValue(detached.After.Instance, out var currentItem) &&
+                        IsPublicNativeWaterPlacement(currentItem) && IsItemInBubbleScope(currentItem, ackBubble))
+                        ReleaseNativeWaterFence(detached.After, session.SessionId, detached.Actor, detached.Operation);
+                    return;
+                }
+                var after = detached.Target ? echo.Accepted.Target : echo.Accepted.Source;
+                if (!after.Matches(detached.After) ||
+                    (detached.Target ? echo.Accepted.Heat : null) != detached.Heat ||
+                    !Database.Items.TryGetValue(after.Instance, out var item) || !IsPublicNativeWaterPlacement(item) || !IsItemInBubbleScope(item, ackBubble) ||
+                    !ReleaseNativeWaterFence(after, session.SessionId, detached.Actor, detached.Operation)) return;
+                if (detached.Target) echo.TargetObserved = true; else echo.SourceObserved = true;
+                if (echo.SourceObserved && echo.TargetObserved) _pendingNativeWaterEchoes.Remove(key);
+                return;
+            }
+            if (NativeWaterCommitWire.TryCommit(message, out var observed))
+            {
+                var p = observed.Intent;
+                if (TryGetNativeWaterMembers(session, p.Authority, out var b, allowDrain: true) && b.LeaderNetId == session.NetId)
+                {
+
+                    ulong key = NativeWaterKey(p.Actor, p.Operation);
+                    if (_pendingNativeWaterEchoes.TryGetValue(key, out var echo) &&
+                        p.Authority.Matches(echo.Accepted.Intent.Authority) &&
+                        echo.Accepted.Source.Matches(observed.Source) && echo.Accepted.Target.Matches(observed.Target))
+                    {
+                        echo.SourceObserved |= ReleaseNativeWaterFence(observed.Source, session.SessionId, p.Actor, p.Operation);
+                        echo.TargetObserved |= ReleaseNativeWaterFence(observed.Target, session.SessionId, p.Actor, p.Operation);
+                        if (echo.SourceObserved && echo.TargetObserved) _pendingNativeWaterEchoes.Remove(key);
+                    }
+                }
+                return;
+            }
+            long now = CurrentLogicMs();
+            if (_nativeWaterFlights.Count > 128)
+            {
+                var expired = new List<uint>();
+                foreach (var pair in _nativeWaterFlights)
+                    if (pair.Value.Until <= now) expired.Add(pair.Key);
+                foreach (uint actorId in expired) _nativeWaterFlights.Remove(actorId);
+            }
+            if (_nativeWaterFlights.Count > 128 && message.SubType == NativeWaterCommitWire.IntentSubtype) return;
+            if (NativeWaterCommitWire.TryIntent(message, out var intent) && intent.Actor == session.NetId &&
+                TryGetNativeWaterMembers(session, intent.Authority, out var bubble) &&
+                _sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) && leader.ScopedGrantSent &&
+                TryGetNativeWaterEnds(intent, bubble, session, out _, out _, out _))
+            {
+                if (_nativeWaterFlights.TryGetValue(session.NetId, out var old) && now < old.Until) return;
+                _nativeWaterFlights[session.NetId] = new NativeWaterFlight
+                {
+                    Intent = intent, ActorSession = session.SessionId, LeaderSession = leader.SessionId, Until = now + 5000,
+                };
+                _transport.SendToPeer(leader.SessionId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered, message);
+                return;
+            }
+
+            if (!NativeWaterCommitWire.TryProposal(message, out var proposal) ||
+                !TryGetNativeWaterMembers(session, proposal.Authority, out var current) || current.LeaderNetId != session.NetId ||
+                !_nativeWaterFlights.TryGetValue(proposal.Actor, out var flight) || flight.LeaderSession != session.SessionId ||
+                !flight.Intent.Matches(proposal) || now >= flight.Until ||
+                !_sessionsByNetId.TryGetValue(proposal.Actor, out var actor) || actor.SessionId != flight.ActorSession ||
+                !TryGetNativeWaterMembers(actor, proposal.Authority, out _) ||
+                !TryGetNativeWaterEnds(flight.Intent, current, actor, out var source, out var target, out float capacity) ||
+                (proposal.Target.Prefab >= 382) != proposal.Heat.HasValue)
+                return;
+            _nativeWaterFlights.Remove(proposal.Actor);
+            if (_pendingNativeWaterEchoes.Count >= 128 ||
+                _nativeWaterFences.TryGetValue(source.ItemId, out var oldSourceFence) && (oldSourceFence.Producer != 0 || oldSourceFence.AwaitingRoute) ||
+                _nativeWaterFences.TryGetValue(target.ItemId, out var oldTargetFence) && (oldTargetFence.Producer != 0 || oldTargetFence.AwaitingRoute))
+                return;
+            if (!TryCommit(proposal, proposal.Authority,
+                    new Endpoint(source.ItemId, source.PrefabIndex, source.ItemRevision, source.Health),
+                    new Endpoint(target.ItemId, target.PrefabIndex, target.ItemRevision, target.Health),
+                    capacity, false, out var accepted)) return;
+
+            // Both records are changed on the world thread before any echo.
+            source.Health = accepted.Source.Water;
+            target.Health = accepted.Target.Water;
+            source.ItemRevision = accepted.Source.Revision;
+            target.ItemRevision = accepted.Target.Revision;
+            PatchNativeWaterPublicHand(source, proposal.Source.Revision, target: false, null);
+            PatchNativeWaterPublicHand(target, proposal.Target.Revision, target: true, accepted.Heat);
+            _nativeWaterFences[source.ItemId] = new NativeWaterFence { Endpoint = accepted.Source, Producer = session.SessionId, Actor = proposal.Actor, Operation = proposal.Operation };
+            _nativeWaterFences[target.ItemId] = new NativeWaterFence { Endpoint = accepted.Target, Target = true, Heat = accepted.Heat, Producer = session.SessionId, Actor = proposal.Actor, Operation = proposal.Operation };
+            _pendingNativeWaterEchoes[NativeWaterKey(proposal.Actor, proposal.Operation)] = new NativeWaterEcho { Accepted = accepted, NextSend = now + 1000,
+                PairExpires = now + NativeWaterPairLifetimeMs };
+            Sessions.BroadcastToBubble(current.BubbleId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                NativeWaterCommitWire.Pack(accepted));
+        }
+
+        private void PatchNativeWaterPublicHand(ItemRecord item, uint previous, bool target, float? heat)
+        {
+            if (item.Placement != ItemPlacementKind.PlayerHand ||
+                !_onlineSessionByPlayerId.TryGetValue(item.HolderPlayerId, out uint sid) ||
+                !_sessionsById.TryGetValue(sid, out var holder) || holder.PublicHands == null) return;
+            foreach (var sample in holder.PublicHands)
+            {
+                var state = sample.State;
+                if (state.InstanceId != item.ItemId || state.PrefabIndex != item.PrefabIndex ||
+                    state.Revision != previous || state.HolderNetId != holder.NetId || sample.VesselId != item.VesselId)
+                    continue;
+                state.Revision = item.ItemRevision;
+                state.Health = item.Health;
+                if (target)
+                {
+                    if (state.Details == null) state.Details = new ItemDetails();
+                    state.Details.RecipeKind = item.PrefabIndex >= 382 ? (byte)2 : (byte)1;
+                    state.Details.Water = item.Health;
+                    if (heat.HasValue) { state.Details.HasCookable = true; state.Details.CookHeat = heat.Value; }
+                }
+            }
+        }
+
+        private void ReplayNativeWaterEchoes(long now)
+        {
+            ReplayParkedNativeWater(now);
+            if (_pendingNativeWaterEchoes.Count == 0) return;
+            _retiredNativeWaterEchoes.Clear();
+            foreach (var queued in _pendingNativeWaterEchoes)
+            {
+                var echo = queued.Value;
+                if (now < echo.NextSend) continue;
+                echo.NextSend = now + 1000;
+                var accepted = echo.Accepted;
+                Database.Items.TryGetValue(accepted.Source.Instance, out var source);
+                Database.Items.TryGetValue(accepted.Target.Instance, out var target);
+                if (!echo.SourceObserved && (source == null || source.Placement == ItemPlacementKind.Tombstone ||
+                    source.Health != accepted.Source.Water))
+                {
+                    echo.SourceObserved = true;
+                    RetireNativeWaterFence(accepted.Source, accepted.Intent.Actor, accepted.Intent.Operation);
+                }
+                if (!echo.TargetObserved && (target == null || target.Placement == ItemPlacementKind.Tombstone ||
+                    target.Health != accepted.Target.Water))
+                {
+                    echo.TargetObserved = true;
+                    RetireNativeWaterFence(accepted.Target, accepted.Intent.Actor, accepted.Intent.Operation);
+                }
+                // A public echo may have been accepted on the old placement.
+                // Keep the accepted record, but stop public retries. Owner-only
+                // belt/bootstrap paths already read the canonical saved value.
+                if (!echo.SourceObserved && !IsPublicNativeWaterPlacement(source))
+                {
+                    echo.SourceObserved = true;
+                    ParkNativeWaterFence(accepted.Source, accepted.Intent.Actor, accepted.Intent.Operation);
+                }
+                if (!echo.TargetObserved && !IsPublicNativeWaterPlacement(target))
+                {
+                    echo.TargetObserved = true;
+                    ParkNativeWaterFence(accepted.Target, accepted.Intent.Actor, accepted.Intent.Operation);
+                }
+                if (echo.SourceObserved && echo.TargetObserved)
+                { _retiredNativeWaterEchoes.Add(queued.Key); continue; }
+                // A geographic scope can remain eligible while Unity never
+                // loads the actual item. Cap paired receipt lifetime anyway.
+                // Demote only unacknowledged endpoints to strict item fences;
+                // never expire contents or perform another transfer.
+                if (now >= echo.PairExpires)
+                {
+                    if (!echo.SourceObserved) DemoteNativeWaterEcho(accepted, accepted.Source);
+                    if (!echo.TargetObserved) DemoteNativeWaterEcho(accepted, accepted.Target);
+                    _retiredNativeWaterEchoes.Add(queued.Key);
+                    continue;
+                }
+
+                bool sentTogether = false;
+                if (!echo.SourceObserved && !echo.TargetObserved &&
+                    !IsDeckAuthorityPending(itemId: source.ItemId) && !IsDeckAuthorityPending(itemId: target.ItemId))
+                foreach (var bubble in Clusterer.CurrentBubbles.Values)
+                {
+                    var p = accepted.Intent;
+                    var scope = new Scope(Database.WorldEpoch, bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId);
+                    if (!_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) ||
+                        !TryGetNativeWaterMembers(leader, scope, out _, allowDrain: true) ||
+                        !IsItemInBubbleScope(source, bubble) || !IsItemInBubbleScope(target, bubble)) continue;
+                    // Rebind the already-committed after-image, never run another transfer.
+                    var rebound = new Proposal(scope, p.Actor, p.Operation, p.Source, p.Target, p.Capacity, p.Heat);
+                    echo.Accepted = new Commit(rebound, accepted.Source, accepted.Target, accepted.Heat);
+                    RetargetNativeWaterFence(accepted.Source.Instance, leader.SessionId);
+                    RetargetNativeWaterFence(accepted.Target.Instance, leader.SessionId);
+                    Sessions.BroadcastToBubble(bubble.BubbleId, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                        NativeWaterCommitWire.Pack(echo.Accepted));
+                    sentTogether = true;
+                    break;
+                }
+                if (sentTogether)
+                { echo.SourceNoRouteSince = echo.TargetNoRouteSince = 0; continue; }
+
+                if (!echo.SourceObserved)
+                    echo.SourceObserved = ReplayOrParkNativeWater(accepted, source, target: false, now,
+                        ref echo.SourceNoRouteSince);
+                if (!echo.TargetObserved)
+                    echo.TargetObserved = ReplayOrParkNativeWater(accepted, target, target: true, now,
+                        ref echo.TargetNoRouteSince);
+                if (echo.SourceObserved && echo.TargetObserved) _retiredNativeWaterEchoes.Add(queued.Key);
+            }
+            foreach (ulong key in _retiredNativeWaterEchoes) _pendingNativeWaterEchoes.Remove(key);
+            _retiredNativeWaterEchoes.Clear();
+        }
+
+        private bool TryNativeWaterRoute(ItemRecord item, out Scope route, out uint writer)
+        {
+            route = default;
+            writer = 0;
+            if (!IsPublicNativeWaterPlacement(item)) return false;
+            foreach (var bubble in Clusterer.CurrentBubbles.Values)
+            {
+                if (!IsItemInBubbleScope(item, bubble) ||
+                    !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader)) continue;
+                var scope = new Scope(Database.WorldEpoch, bubble.BubbleId, bubble.BubbleEpoch, bubble.LeaderNetId);
+                if (!TryGetNativeWaterMembers(leader, scope, out _, allowDrain: true)) continue;
+                route = scope;
+                writer = leader.SessionId;
+                return true;
+            }
+            return false;
+        }
+
+        private bool ReplayOrParkNativeWater(Commit accepted, ItemRecord item, bool target, long now, ref long absentSince)
+        {
+            var endpoint = target ? accepted.Target : accepted.Source;
+            if (TryNativeWaterRoute(item, out var scope, out uint producer))
+            {
+                // A pending handover with a live route does not count as absent.
+                absentSince = 0;
+                if (!IsDeckAuthorityPending(itemId: item.ItemId))
+                    PublishDetachedNativeWater(scope, producer, endpoint, accepted.Intent.Actor,
+                        accepted.Intent.Operation, target, target ? accepted.Heat : null);
+                return false;
+            }
+            if (absentSince == 0) absentSince = now;
+            if (now - absentSince < NativeWaterNoRouteGraceMs) return false;
+            DemoteNativeWaterEcho(accepted, endpoint);
+            return true;
+        }
+
+        private void DemoteNativeWaterEcho(Commit accepted, Endpoint endpoint)
+        {
+            if (_nativeWaterFences.TryGetValue(endpoint.Instance, out var fence) &&
+                fence.Actor == accepted.Intent.Actor && fence.Operation == accepted.Intent.Operation &&
+                fence.Endpoint.Matches(endpoint))
+            {
+                // Retire the paired retry slot, not the canonical scalar. The
+                // next playing route can replay one accepted absolute endpoint.
+                fence.Producer = 0;
+                fence.AwaitingRoute = true;
+                _nativeWaterFences[endpoint.Instance] = fence;
+                _parkedNativeWater.Add(endpoint.Instance);
+            }
+        }
+
+        private void ReplayParkedNativeWater(long now)
+        {
+            if (_parkedNativeWater.Count == 0 || now < _nextParkedWaterCheck) return;
+            _nextParkedWaterCheck = now + 1000;
+            _parkedNativeWaterScratch.Clear();
+            _parkedNativeWaterScratch.AddRange(_parkedNativeWater);
+            foreach (uint id in _parkedNativeWaterScratch)
+            {
+                if (!_nativeWaterFences.TryGetValue(id, out var fence) || !fence.AwaitingRoute)
+                { _parkedNativeWater.Remove(id); continue; }
+                if (!Database.Items.TryGetValue(id, out var item) || item.Placement == ItemPlacementKind.Tombstone)
+                { _parkedNativeWater.Remove(id); _nativeWaterFences.Remove(id); continue; }
+                if (!IsPublicNativeWaterPlacement(item))
+                {
+                    fence.Producer = 0;
+                    fence.AwaitingRoute = false;
+                    _nativeWaterFences[id] = fence;
+                    _parkedNativeWater.Remove(id);
+                    continue;
+                }
+                if (IsDeckAuthorityPending(itemId: id) || !TryNativeWaterRoute(item, out var scope, out uint producer))
+                    continue;
+                PublishDetachedNativeWater(scope, producer, fence.Endpoint, fence.Actor, fence.Operation, fence.Target, fence.Heat);
+            }
+            _parkedNativeWaterScratch.Clear();
+        }
+
+        private void PublishDetachedNativeWater(Scope scope, uint producer, Endpoint after, uint actor, uint operation,
+            bool target, float? heat)
+        {
+            RetargetNativeWaterFence(after.Instance, producer);
+            Sessions.BroadcastToBubble(scope.Bubble, PeerExt.MarketChannel, DeliveryMethod.ReliableOrdered,
+                NativeWaterCommitWire.Pack(new NativeWaterCommitWire.Detached(scope, actor, operation, after, target, heat)));
+        }
+        private void RetargetNativeWaterFence(uint id, uint session)
+        {
+            if (!_nativeWaterFences.TryGetValue(id, out var fence)) return;
+            fence.Producer = session;
+            _nativeWaterFences[id] = fence;
+        }
+
+        private void ParkNativeWaterFence(Endpoint accepted, uint actor, uint operation)
+        {
+            if (_nativeWaterFences.TryGetValue(accepted.Instance, out var fence) &&
+                fence.Actor == actor && fence.Operation == operation && fence.Endpoint.Matches(accepted))
+            {
+                // Older revisions are still stale; equal versions must match
+                // accepted content. A subsequent real owner action may advance.
+                fence.Producer = 0;
+                _nativeWaterFences[accepted.Instance] = fence;
+            }
+        }
+
+        private void RetireNativeWaterFence(Endpoint accepted, uint actor, uint operation)
+        {
+            if (_nativeWaterFences.TryGetValue(accepted.Instance, out var fence) &&
+                fence.Actor == actor && fence.Operation == operation && fence.Endpoint.Matches(accepted))
+                _nativeWaterFences.Remove(accepted.Instance);
+        }
+
+        private bool ReleaseNativeWaterFence(Endpoint accepted, uint producer, uint actor, uint operation)
+        {
+            if (_nativeWaterFences.TryGetValue(accepted.Instance, out var fence) &&
+                fence.Producer == producer && fence.Actor == actor && fence.Operation == operation &&
+                fence.Endpoint.Matches(accepted))
+            {
+                fence.Producer = 0;
+                fence.AwaitingRoute = false;
+                _parkedNativeWater.Remove(accepted.Instance);
+                _nativeWaterFences[accepted.Instance] = fence;
+                return true;
+            }
+            return false;
+        }
+
+        private bool ConflictsNativeWaterFence(uint id, uint revision, float health, ItemDetails details, uint producer)
+        {
+            if (!_nativeWaterFences.TryGetValue(id, out var fence)) return false;
+            if (revision < fence.Endpoint.Revision) return true;
+            if (revision > fence.Endpoint.Revision && fence.Producer == 0 && !fence.AwaitingRoute) return false;
+            return (fence.Target && details?.RecipeKind > 0 ? details.Water : health) != fence.Endpoint.Water;
+        }
+    }
+}

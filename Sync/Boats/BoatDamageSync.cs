@@ -11,7 +11,7 @@ namespace SailwindCoop.Sync
     /// The local game still owns its normal simulation on the host. Clients receive scalar
     /// snapshots and write them onto their local <c>BoatDamage</c>.
     /// </summary>
-    public sealed class BoatDamageSync
+    public sealed partial class BoatDamageSync
     {
         public static BoatDamageSync Instance { get; private set; }
 
@@ -301,6 +301,7 @@ namespace SailwindCoop.Sync
 
             if (msg.Action == DamageAction.AddOakum)
             {
+                if (SessionGateway.IsDedicatedActive) return; // requires a paired oakum source
                 _damage.oakum += msg.Amount;
                 RememberRepair("in oakum +" + msg.Amount.ToString("0.000"));
             }
@@ -403,7 +404,7 @@ namespace SailwindCoop.Sync
             if (_fleet != null && ShipyardSync.Instance?.DeferEmbedded(msg, () => ApplyOperationDamage(msg)) == true) return;
             if (_fleet != null) { _fleet.Get(msg.BoatIndex)?.ApplyOperationDamage(msg); return; }
             RefreshBoat(); if (_damage == null) return;
-            if (msg.Action == DamageAction.AddOakum) _damage.oakum += msg.Amount;
+            if (msg.Action == DamageAction.AddOakum && !SessionGateway.IsDedicatedActive) _damage.oakum += msg.Amount;
             if (msg.Action == DamageAction.BailWater && !_damage.sunk) _damage.waterLevel = Mathf.Max(0f, _damage.waterLevel - msg.Amount);
             if (msg.Action == DamageAction.RepairHull || msg.Action == DamageAction.RemoveOakum) ApplyModRepair(_damage, msg);
         }
@@ -652,6 +653,7 @@ namespace SailwindCoop.Sync
     /// </summary>
     public static class BoatDamagePatches
     {
+        internal static bool DedicatedCaulkReady { get; private set; }
         private static void WarnPatch(string text) { try { Plugin.Logger?.LogWarning(text); } catch { } }
         public static void Apply(Harmony harmony)
         {
@@ -662,6 +664,7 @@ namespace SailwindCoop.Sync
             bool oakumAlt = TryPatch(harmony, typeof(ShipItemOakum), "OnAltActivate", System.Type.EmptyTypes,
                 nameof(PreOakumAlt), nameof(PostOakumAlt));
 
+            DedicatedCaulkReady = hull && oakumAlt;
             bool impact = TryPatch(harmony, typeof(BoatDamage), "Impact", new[] { typeof(Collider), typeof(float) }, nameof(PreClientImpact), null);
             bool overflow = TryPatch(harmony, typeof(BoatDamage), "Overflow", new[] { typeof(float) }, nameof(PreClientOverflow), null);
             bool update = TryPatch(harmony, typeof(BoatDamage), "Update", System.Type.EmptyTypes, nameof(PreClientUpdate), nameof(PostClientUpdate));
@@ -790,9 +793,26 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void PreHullOakum(HullDamageButton __instance, out float __state)
+        private static bool PreHullOakum(HullDamageButton __instance, PickupableItem __0, out float __state)
         {
-            __state = ReadOakum(GetHullDamage(__instance));
+            if (SessionGateway.IsDedicatedActive && __0 is ShipItemOakum oakum && !oakum.sold)
+            { __state = float.NaN; return false; }
+            return PreCaulk(GetHullDamage(__instance), __0 as ShipItemOakum, out __state);
+        }
+
+        private static bool PreCaulk(BoatDamage damage, ShipItemOakum oakum, out float before)
+        {
+            before = ReadOakum(damage);
+            if (!SessionGateway.IsDedicatedActive || oakum == null) return true;
+            if (!oakum.sold) { before = float.NaN; return false; }
+            try
+            {
+                if (!InteractionContext.Suppressed && SessionGateway.IsDedicatedPlaying)
+                    BoatDamageSync.Instance?.TakeDedicatedCaulkInput(damage, oakum);
+            }
+            catch (System.Exception e) { WarnPatch("[BoatDamagePatches] PreCaulk: " + e.Message); }
+            before = float.NaN; // no native action, no amount or damage delta to publish
+            return false;
         }
 
         private static void PostHullOakum(HullDamageButton __instance, float __state)
@@ -854,10 +874,8 @@ namespace SailwindCoop.Sync
             catch (System.Exception e) { WarnPatch("[BoatDamagePatches] PostWaterBail: " + e.Message); }
         }
 
-        private static void PreOakumAlt(ShipItemOakum __instance, out float __state)
-        {
-            __state = ReadOakum(CurrentBoatDamage());
-        }
+        private static bool PreOakumAlt(ShipItemOakum __instance, out float __state)
+            => PreCaulk(CurrentBoatDamage(), __instance, out __state);
 
         private static void PostOakumAlt(ShipItemOakum __instance, float __state)
         {

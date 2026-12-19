@@ -9,6 +9,7 @@ namespace SailwindCoop.Net
     {
         private const uint MagicV1 = 0x31524453;
         private const uint MagicV2 = 0x32524453; // SDR2: only after native recovery negotiation.
+        private const uint MagicV3 = 0x33524453; // SDR3: only after native consumption negotiation.
         private const int Bytes = sizeof(uint) + PlayerCharacterStateMsg.WireBytes;
         private const int StampedBytes = Bytes + 3 * sizeof(ulong) + sizeof(uint);
 
@@ -25,6 +26,14 @@ namespace SailwindCoop.Net
                 writer.Put(state.RecoveryOperation);
                 writer.Put(state.RecoverySequence);
             }
+            else if (state.ConsumeEpoch != 0)
+            {
+                if (state.ConsumeSession == 0 || state.ConsumeSequence == 0)
+                    throw new InvalidDataException("Missing terminal consumption stamp.");
+                writer.Put(MagicV3);
+                writer.Put(state.ConsumeEpoch); writer.Put(state.ConsumeSession);
+                writer.Put(state.ConsumeOperation); writer.Put(state.ConsumeSequence);
+            }
             else writer.Put(MagicV1);
             state.SerializeCore(writer); // The fixed terminal profile never reports reputation acknowledgements.
             return writer.CopyData();
@@ -35,8 +44,9 @@ namespace SailwindCoop.Net
             state = null;
             if (reader == null) return false;
             bool stamped = reader.AvailableBytes == StampedBytes;
-            if (!stamped && reader.AvailableBytes != Bytes || reader.GetUInt() != (stamped ? MagicV2 : MagicV1))
-                return false;
+            if (!stamped && reader.AvailableBytes != Bytes) return false;
+            uint magic = reader.GetUInt();
+            if (stamped ? magic != MagicV2 && magic != MagicV3 : magic != MagicV1) return false;
             try
             {
                 ulong epoch = 0, session = 0, operation = 0;
@@ -51,10 +61,16 @@ namespace SailwindCoop.Net
                 }
                 var parsed = new PlayerCharacterStateMsg();
                 parsed.Deserialize(reader);
-                parsed.RecoveryEpoch = epoch;
-                parsed.RecoverySession = session;
-                parsed.RecoveryOperation = operation;
-                parsed.RecoverySequence = sequence;
+                if (magic == MagicV3)
+                {
+                    parsed.ConsumeEpoch = epoch; parsed.ConsumeSession = session;
+                    parsed.ConsumeOperation = operation; parsed.ConsumeSequence = sequence;
+                }
+                else
+                {
+                    parsed.RecoveryEpoch = epoch; parsed.RecoverySession = session;
+                    parsed.RecoveryOperation = operation; parsed.RecoverySequence = sequence;
+                }
                 state = parsed;
                 return true;
             }

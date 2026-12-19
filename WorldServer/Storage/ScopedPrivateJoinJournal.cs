@@ -2,11 +2,10 @@ using System;
 
 namespace SailwindCoop.WorldServer
 {
-    // One explicit allowlist, not a reconstruction of arbitrary WAL effects.
-    // JBOT contains the recipient's profile; no crew, market, or world snapshot
-    // consumes another player's reputation. Only the authenticated character
-    // path records a witness, and only after its single private WAL op applies.
-    internal sealed class ScopedPrivateReputationJournal
+    // Witnesses are created by exact authenticated commit sites, not inferred
+    // from WAL kind. Other players' private reputation and first-time, unfunded
+    // solo profiles have no effect on a recipient's bootstrap or crew roster.
+    internal sealed class ScopedPrivateJoinJournal
     {
         internal const int Capacity = 512;
 
@@ -51,23 +50,23 @@ namespace SailwindCoop.WorldServer
 
     public sealed partial class EconomyEngine
     {
-        private ScopedPrivateReputationJournal _scopedPrivateReputation;
+        private ScopedPrivateJoinJournal _scopedPrivateJoin;
 
-        internal void ObserveScopedPrivateReputation()
+        internal void ObserveScopedPrivateJoin()
         {
             lock (_txLock)
-                if (_scopedPrivateReputation == null) _scopedPrivateReputation = new ScopedPrivateReputationJournal();
+                if (_scopedPrivateJoin == null) _scopedPrivateJoin = new ScopedPrivateJoinJournal();
         }
 
-        internal bool TryAdvanceScopedReputationCut(Guid viewer, ref ulong coveredOperation, ref uint coveredRevision)
+        internal bool TryAdvanceScopedPrivateJoinCut(Guid viewer, ref ulong coveredOperation, ref uint coveredRevision)
         {
             lock (_txLock)
             {
                 ulong headOperation = _db.LastOperationId;
                 uint headRevision = _db.DomainRevision;
                 if (_wal == null || _wal.RecoveryFailure != WalRecoveryFailure.None ||
-                    _wal.LastOperationId != headOperation || _scopedPrivateReputation == null ||
-                    !_scopedPrivateReputation.CanAdvance(viewer, coveredOperation, coveredRevision, headOperation, headRevision))
+                    _wal.LastOperationId != headOperation || _scopedPrivateJoin == null ||
+                    !_scopedPrivateJoin.CanAdvance(viewer, coveredOperation, coveredRevision, headOperation, headRevision))
                     return false;
                 coveredOperation = headOperation;
                 coveredRevision = headRevision;

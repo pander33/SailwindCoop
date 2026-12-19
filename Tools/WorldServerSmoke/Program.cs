@@ -81,6 +81,7 @@ internal static partial class Program
     private static void RunDedicatedParityTests(string tempRoot)
     {
         RunScopedAuthorityTests(tempRoot);
+        RunDedicatedCaulkSmoke(tempRoot);
         Test("Atomic vanilla exchange with competing crew expense, legacy observer and crash", () => TestVanillaExchange(tempRoot));
         Test("Vanilla warehouse live FX, competing last unit, stale owner, sale, and crash recovery", () => TestLiveWarehouse(tempRoot));
         Test("Sailwind 1.0.3 checkout spawns above the tilted market without moving saved cargo", () => TestLiveWarehouseNativeSpawn(tempRoot));
@@ -88,6 +89,7 @@ internal static partial class Program
         Test("Wallet receipts across restart, duplicate acknowledgements and returned transfers", () => TestWalletRestart(tempRoot));
         Test("Exact hand offers stay private to negotiated players without settling money", () => TestExactHandOfferRelay(tempRoot));
         RunHandTransferTests(tempRoot);
+        RunNativeConsumptionTests(tempRoot);
         Test("Dedicated wallet transfer revalidates balances and accounts after plugin policy", () => TestWalletTransferAfterPolicy(tempRoot));
         Test("Dedicated native wallet changes and transfers share one reliable UDP stream", () => TestDedicatedWalletTransferOrder(tempRoot));
         Test("Combined vanilla warehouse and shelf protections negotiate independently", () => TestCombinedVanillaTradeAdmission(tempRoot));
@@ -145,6 +147,7 @@ internal static partial class Program
         Test("Dedicated vessel motion is ordered across Far, checkpoint and handover", () => TestVesselPoseOrder(tempRoot));
         Test("Dedicated prewarm chooses one wave source across active neighbors", () => TestSingleWavePrewarmSource(tempRoot));
         Test("Dedicated atomic Crest clock reaches only current opted-in followers", () => TestAtomicFollowerCrestRouting(tempRoot));
+        Test("Scoped instrument streams preserve final delivery across negotiated route changes", () => TestScopedItemStreamRouting(tempRoot));
         Test("Dedicated telemetry retains a bounded tick window independent of lifetime peaks", TestTickWindowTelemetry);
         Test("Managed carrier fee profile exact native rounding, pin and admission", () => TestCarrierFeeProfile(tempRoot));
         Test("Dedicated carrier ages agree in warm state, cold bootstrap and restart", () => TestCanonicalCargoAge(tempRoot));
@@ -284,22 +287,37 @@ internal static partial class Program
         if (args.Contains("--load-perf-acceptance")) return RunLoadPerf(acceptanceProfile: true);
         if (args.Contains("--load-perf")) return RunLoadPerf(args.Contains("--vps"));
         bool vesselPricesOnly = args.Contains("--vessel-prices-only");
+        bool nativeConsumptionOnly = args.Contains("--native-consumption-only");
         bool networkPerf = args.Contains("--network-perf");
         bool auditOnly = args.Contains("--audit-only");
         bool parityOnly = args.Contains("--dedicated-parity-only");
         bool economyOverhaulOnly = args.Contains("--economy-overhaul-only");
         if (!auditOnly && !parityOnly && !networkPerf && !economyOverhaulOnly && !args.Contains("--mod-bonds-only") &&
             !args.Contains("--embedded-menu-exit-only") && !args.Contains("--pro6-only") &&
-            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !vesselPricesOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
+            !args.Contains("--native-shipyard-only") && !args.Contains("--native-onsen-only") && !vesselPricesOnly && !nativeConsumptionOnly) Test("Trade book export, FX, availability and legacy quotes", TestTradeBookQuotes);
         if (!auditOnly && !parityOnly && !networkPerf && args.Contains("--trade-book-only")) return _failed == 0 ? 0 : 1;
         string tempRoot = Path.Combine(Path.GetTempPath(), "sailwind-worldserver-smoke-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tempRoot);
         try
         {
+            if (args.Contains("--native-water-only"))
+            {
+                Test("Native water exact scoped proposal, commit before playing peers' echo", () => TestAtomicNativeWater(tempRoot));
+                Test("Native water accepted endpoints converge after splitting scopes", () => TestAtomicNativeWater(tempRoot, split: true));
+                Test("Native water receipt cannot disclose an endpoint moved to a private belt", () => TestAtomicNativeWater(tempRoot, privateBelt: true));
+                Test("Native water parks long-unrouted endpoints and reprojects on return", () => TestAtomicNativeWater(tempRoot, noRoute: true));
+                Test("Native water retires unacknowledged paired slot with a live route", () => TestAtomicNativeWater(tempRoot, nominalNoAck: true));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--native-shipyard-only"))
             {
                 RunNativeShipyardTests(tempRoot);
                 Console.WriteLine("Native shipyard: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (nativeConsumptionOnly)
+            {
+                RunNativeConsumptionTests(tempRoot);
                 return _failed == 0 ? 0 : 1;
             }
             if (vesselPricesOnly)
@@ -365,6 +383,11 @@ internal static partial class Program
                 Test("Durable feature combinations", TestDurableLayoutCombination);
                 return _failed == 0 ? 0 : 1;
             }
+            if (args.Contains("--scoped-item-streams-only"))
+            {
+                Test("Scoped instrument streams preserve final delivery across negotiated route changes", () => TestScopedItemStreamRouting(tempRoot));
+                return _failed == 0 ? 0 : 1;
+            }
             if (args.Contains("--scoped-authority-only"))
             {
                 RunScopedAuthorityTests(tempRoot);
@@ -427,6 +450,12 @@ internal static partial class Program
         Test("EO dedicated rental offer, confirmation, clock and observer projection", () => TestRentalCheckout(tempRoot));
                 Test("Crew-scoped 5-slot missions isolation, cargo reward, and restart persistence", () => TestCrewScopedMissionsPersistenceAndIsolation(tempRoot));
                 Console.WriteLine("Economy Overhaul server smoke: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+            if (args.Contains("--dedicated-caulk-only"))
+            {
+                RunDedicatedCaulkSmoke(tempRoot);
+                Console.WriteLine("Dedicated caulk: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
             if (parityOnly)
@@ -1634,6 +1663,7 @@ internal static partial class Program
         public bool AutoCompleteChallenge = true;
         public byte AuthRequestedMode = 1;
         public HelloExtClientFeatures PendingCoreFeatures;
+        public string PendingGameBuild = "1.0-beta";
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
         public RejectReason LastRejectReason;
@@ -1692,7 +1722,7 @@ internal static partial class Program
                 IdentityPubKey = Identity.PublicKey,
                 Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
                 ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
-                GameBuild = "1.0-beta",
+                GameBuild = PendingGameBuild,
                 SupportsInteractiveSpawn = SupportsInteractiveSpawn,
             });
         }
@@ -1756,7 +1786,7 @@ internal static partial class Program
                             CachedTemplateSha256 = PendingCachedSha,
                             Capabilities = PendingCapabilities ?? Array.Empty<ModCapabilityEntry>(),
                             ClientModApis = PendingClientModApis ?? Array.Empty<ModRegistrationRecord>(),
-                            GameBuild = "1.0-beta",
+                            GameBuild = PendingGameBuild,
                             SupportsInteractiveSpawn = SupportsInteractiveSpawn,
                         });
                     }

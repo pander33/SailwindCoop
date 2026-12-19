@@ -51,7 +51,13 @@ namespace SailwindCoop.Sync
             if (SessionGateway.IsP2PHost(_net) || SessionGateway.IsBubbleLeader(_net)) _hostTakenSpots.Add(spawner);
             SessionGateway.Send(_net, new ForageTakenMsg { Spawner = spawner, Cooldown = cooldown },
                            LiteNetLib.DeliveryMethod.ReliableOrdered);
-            if (item != null) ItemSync.Instance?.NotifyClientAuthored(item);
+            if (item != null)
+            {
+                // The native Update has assigned the forage item's save identity. Publish a
+                // first held coconut before the next Eat, never synthesize it from Eat itself.
+                ItemSync.Instance?.NotifyFirstNativeCoconutPickup(item);
+                ItemSync.Instance?.NotifyClientAuthored(item);
+            }
             Log("took spot=" + spawner + " cooldown=" + cooldown.ToString("0") +
                 (item != null ? " '" + item.name + "'" : ""));
         }

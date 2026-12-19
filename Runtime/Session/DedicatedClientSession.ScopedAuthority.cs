@@ -260,7 +260,10 @@ namespace SailwindCoop.Runtime
                     }
                     continue;
                 }
-                HandleMessage(entry.Type, entry.Message, entry.Peer);
+                if (IsNativeConsumptionItem(entry.Message))
+                    ReplayNativeConsumptionItem(entry.Message);
+                else
+                    HandleMessage(entry.Type, entry.Message, entry.Peer);
             }
             queue.Clear();
             return IsCurrentJoin(ticket);

@@ -20,7 +20,7 @@ namespace SailwindCoop.Sync
             internal MapChart Map;
             internal int Id, Prefab;
             internal uint Revision = 1, DrawOrder;
-            internal bool ProjectionPending;
+            internal bool ProjectionPending, NeedsScopedBaseline;
             internal bool LocallyAuthored;
             internal ulong AuthorSession;
             internal uint AuthorBubble, AuthorEpoch;
@@ -172,15 +172,20 @@ namespace SailwindCoop.Sync
             _byMap[map] = doc;
             if (SessionGateway.IsBubbleLeader(_net))
             {
-                var coop = CoopBehaviour.Instance;
-                doc.LocallyAuthored = true;
-                doc.AuthorSession = SessionGateway.IsDedicatedActive ? coop?.Dedicated?.SessionId ?? 0UL : 0UL;
-                doc.AuthorBubble = coop?.Authority?.ActiveBubbleId ?? 0u;
-                doc.AuthorEpoch = coop?.Authority?.ActiveBubbleEpoch ?? 0u;
+                RememberLocalChartBaseline(doc);
                 Send(doc, null);
             }
             else if (SessionGateway.IsBubbleMember(_net)) RequestChartBaseline(doc);
             return doc;
+        }
+
+        private static void RememberLocalChartBaseline(Document doc)
+        {
+            var coop = CoopBehaviour.Instance;
+            doc.LocallyAuthored = true;
+            doc.AuthorSession = SessionGateway.IsDedicatedActive ? coop?.Dedicated?.SessionId ?? 0UL : 0UL;
+            doc.AuthorBubble = coop?.Authority?.ActiveBubbleId ?? 0u;
+            doc.AuthorEpoch = coop?.Authority?.ActiveBubbleEpoch ?? 0u;
         }
 
         private bool CanPublishRetainedChart(Document doc)
@@ -199,6 +204,29 @@ namespace SailwindCoop.Sync
             InstanceId = doc.Id, PrefabIndex = doc.Prefab, Action = ChartAction.Baseline,
         }, DeliveryMethod.ReliableOrdered);
 
+        internal void OnScopedChartRouteChanged(bool producerChanged, bool isLeader,
+            uint oldBubble, uint oldEpoch, uint newBubble, uint newEpoch)
+        {
+            _incoming.Clear();
+            _waitingInput.Clear();
+            foreach (var doc in _documents.Values)
+            {
+                if (producerChanged)
+                {
+                    doc.Gate.Clear();
+                    doc.Operations.Clear();
+                }
+                else
+                {
+                    uint me = SessionGateway.LocalNetId(_net);
+                    doc.Gate.Cancel(me, doc.Gate.PendingRequest, me);
+                    if (isLeader && doc.LocallyAuthored && doc.AuthorBubble == oldBubble && doc.AuthorEpoch == oldEpoch)
+                        doc.AuthorEpoch = newEpoch;
+                }
+                doc.NeedsScopedBaseline = !isLeader;
+            }
+        }
+
         public void Tick(float dt)
         {
             if (!IsConnectedSession || !GameState.playing || GameState.currentlyLoading) return;
@@ -210,6 +238,11 @@ namespace SailwindCoop.Sync
             {
                 var map = _mapScratch[i];
                 var doc = Bind(map); if (doc == null) continue;
+                if (doc.NeedsScopedBaseline && SessionGateway.IsBubbleMember(_net))
+                {
+                    doc.NeedsScopedBaseline = false;
+                    RequestChartBaseline(doc);
+                }
                 if (_waitingInput.TryGetValue(map, out var before)) { _waitingInput.Remove(map); NotifyChanged(map, before); }
                 if (_incoming.TryGetValue(doc.Id, out var incoming) && incoming.Ready != null)
                 { Apply(doc, incoming.Header, incoming.Ready); _incoming.Remove(doc.Id); }

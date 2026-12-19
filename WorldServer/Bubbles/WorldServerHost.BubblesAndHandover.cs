@@ -34,6 +34,7 @@ namespace SailwindCoop.WorldServer
             if (!Database.Players.TryGetValue(session.PlayerId, out PlayerRecord charPr) || charPr == null)
                 return false;
 
+            if (!AcceptConsumeCharacterSample(session, charState)) return false;
             session.LastCharStateLogicMs = logicNowMs;
             charPr.Food = ClampFiniteNeed(charState.Food, 0f, 200f, charPr.Food);
             charPr.FoodDebt = ClampFiniteNeed(charState.FoodDebt, 0f, 200f, charPr.FoodDebt);
@@ -161,7 +162,7 @@ namespace SailwindCoop.WorldServer
                 vr.AnchorLength = dto.Anchor.CurrentLength;
                 vr.HullDamage = dto.Damage.HullDamage;
                 vr.WaterLevel = dto.Damage.WaterLevel;
-                vr.Oakum = dto.Damage.Oakum;
+                vr.Oakum = CaulkOakumObservation(vr, session.NetId, cp.Tick, dto.Damage.Oakum);
                 vr.Moorings.Clear();
                 vr.Moorings.AddRange(FilterStoredMoorings(dto.Moorings));
                 if (vr.NeedsInitialDockMooring &&
@@ -209,10 +210,11 @@ namespace SailwindCoop.WorldServer
 
                 // SettledItems is another producer of loose poses. Its reliable
                 // checkpoint may overtake motion or arrive after newer motion.
-                uint revision = Math.Max(1u, si.ItemRevision);
+                bool waterFence = ConflictsNativeWaterFence(si.ItemId, si.ItemRevision, si.Health, null, session.SessionId);
+                uint revision = Math.Max(1u, waterFence ? ir.ItemRevision : si.ItemRevision);
                 bool sameStream = ir.LastLoosePose.Matches(cp.BubbleId, cp.BubbleEpoch, session.NetId, revision);
                 if (sameStream && cp.Tick < ir.LastLoosePose.SampleTick) continue;
-                ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, si.ItemRevision);
+                ApplyDeckPose(ir, effectiveVesselId, si.LocalPos, si.LocalRot, revision);
                 if (cp.Tick > 0 && (!sameStream || cp.Tick > ir.LastLoosePose.SampleTick))
                     ir.LastLoosePose = new ItemRecord.LoosePoseClock
                     {
@@ -221,9 +223,14 @@ namespace SailwindCoop.WorldServer
                         Attached = sameStream && ir.LastLoosePose.Attached
                     };
                 ir.Nailed = si.Nailed;
-                ir.Health = si.Health;
-                if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
-                    ir.Amount = si.Amount;
+                // A settled pose may confirm placement at the exact commit
+                // revision, but it does not author a newer consumption scalar.
+                if (!waterFence && (ir.NativeConsumeRevision == 0 || si.ItemRevision > ir.NativeConsumeRevision))
+                {
+                    ir.Health = si.Health;
+                    if (!IsManagedConsumablePrefab(session, ir.PrefabIndex))
+                        ir.Amount = si.Amount;
+                }
             }
         }
 
@@ -265,6 +272,7 @@ namespace SailwindCoop.WorldServer
                 CurrentLogicMs() < vr.SuppressPoseUpdatesUntilLogicMs || !CanUseFinalVesselPose(vr, producer, snap))
                 return false;
 
+            snap.Damage.Oakum = CaulkOakumObservation(vr, producer, snap.Tick, snap.Damage.Oakum);
             if (commit)
             {
                 ApplyVesselPoseSample(vr, producer, snap.Tick, VesselPoseSource.Final,

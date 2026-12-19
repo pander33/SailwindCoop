@@ -88,7 +88,7 @@ namespace SailwindCoop.WorldServer
                     return AdminError("nativeLampSocketsReadOnly");
                 var read = InspectWorldOfflineObject(world, cfg, "", request);
                 if (!read.ContainsKey("ready")) return read;
-                using (var host = new WorldServerHost(world, new OfflineNoOpTransport(), cfg, writer, offlineMaintenanceMode: true))
+                using (var host = new WorldServerHost(world, new OfflineNoOpTransport(), cfg, writer, offlineMaintenanceMode: true, standardStandaloneWorlds: true))
                 {
                     host._skipShutdownCheckpoint = true;
                     var result = DispatchBuiltInAdminRpc(host.Database, host, host.Config, request);

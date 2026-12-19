@@ -24,9 +24,9 @@ namespace SailwindCoop.Sync
                 start = i;
             }
 
-            // Sailwind 1.0.3: both the currentShipyard and positive rope-limit tests
-            // jump to the same instruction just after the adjacent log and private reset.
-            // Reuse that verified continuation and do not touch any original instruction.
+            // Both the currentShipyard and rope-limit tests skip the adjacent log and reset.
+            // Harmony may assign different labels to branches with the same destination;
+            // require both labels on the exact continuation, not equal label tokens.
             if (yard == null || log == null || reset == null || allow == null ||
                 start < 11 || start + 4 >= body.Count || resetCalls != 1 ||
                 body[start - 11].opcode != OpCodes.Ldsfld || !Equals(body[start - 11].operand, yard) ||
@@ -34,7 +34,8 @@ namespace SailwindCoop.Sync
                 body[start - 2].opcode != OpCodes.Ldc_R4 || !Equals(body[start - 2].operand, 0.01f) ||
                 !IsBranch(body[start - 1], OpCodes.Ble_Un, OpCodes.Ble_Un_S) ||
                 !(body[start - 1].operand is Label continuation) ||
-                !Equals(body[start - 9].operand, continuation) ||
+                !(body[start - 9].operand is Label noYardContinuation) ||
+                !body[start + 4].labels.Contains(noYardContinuation) ||
                 !body[start + 4].labels.Contains(continuation) ||
                 body[start + 1].opcode != OpCodes.Call || !Equals(body[start + 1].operand, log) ||
                 body[start + 2].opcode != OpCodes.Ldarg_0 ||

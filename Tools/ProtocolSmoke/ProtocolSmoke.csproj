@@ -26,6 +26,9 @@
     <Compile Include="..\..\Net\Messages\OrbMessages.cs" Link="Net\Messages\OrbMessages.cs" />
     <Compile Include="..\..\Net\Messages\InstrumentMessages.cs" Link="Net\Messages\InstrumentMessages.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationMessages.cs" Link="Net\Messages\ItemOperationMessages.cs" />
+    <Compile Include="..\..\Net\Messages\DedicatedCaulk.cs" Link="Net\Messages\DedicatedCaulk.cs" />
+    <Compile Include="..\..\Net\Messages\NativeWaterProjection.cs" Link="Net\Messages\NativeWaterProjection.cs" />
+    <Compile Include="..\..\Net\Messages\NativeWaterCommitWire.cs" Link="Net\Messages\NativeWaterCommitWire.cs" />
     <Compile Include="..\..\Net\Messages\ItemOperationChange.cs" Link="Net\Messages\ItemOperationChange.cs" />
     <Compile Include="..\..\Net\Primitives\Crc32.cs" Link="Net\Primitives\Crc32.cs" />
     <Compile Include="..\..\Net\Messages\Messages.cs" Link="Net\Messages\Messages.cs" />

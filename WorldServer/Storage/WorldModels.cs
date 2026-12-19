@@ -65,6 +65,7 @@ namespace SailwindCoop.WorldServer
         NativeLampSocketV1 = 31,
         NativeWallV1 = 32,
         HandTransferV1 = 33,
+        NativeConsumptionV1 = 38,
     }
 
     public sealed class VesselRecord
@@ -101,6 +102,7 @@ namespace SailwindCoop.WorldServer
         public string CustomName = "";
         public int PurchasePriceGold;
         public bool StarterSetPending;
+        internal long ScopedStarterSetHoldUntilMs; // Run-local; not checkpointed or replicated.
         public bool HasCustomRig;
         public NetSailConfiguration[] Sails = Array.Empty<NetSailConfiguration>();
         public string ModRig = "";
@@ -220,6 +222,7 @@ namespace SailwindCoop.WorldServer
         // A legacy ID-only despawn cannot prove it happened after a typed hand
         // transition. The release guard is session-local; reconnect reads WAL.
         internal uint NativeSocketReleaseRevision;
+        internal uint NativeConsumeRevision; // Runtime scalar fence. Initial projections use the checkpoint item revision.
 
         // Runtime-only high-water mark for loose ItemState samples, not a save
         // or bootstrap timestamp. Every new leader lease starts independently.

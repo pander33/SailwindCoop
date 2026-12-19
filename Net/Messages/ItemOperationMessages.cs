@@ -18,12 +18,18 @@ namespace SailwindCoop.Net
         public int[] Consumed = Array.Empty<int>();
         public DamageRequestMsg[] Damage = Array.Empty<DamageRequestMsg>();
         public byte WorldEffects;
-        internal const byte SealCrate = 4;
+        internal const byte SealCrate = 4, Caulk = 0x20;
+        internal bool HasCaulk => (WorldEffects & Caulk) != 0;
+        internal CaulkIntent CaulkTarget;
+        internal uint CaulkLease;
+        internal float CaulkAmount, CaulkUnits;
+        internal uint CaulkSourceRevision, CaulkHullRevision;
+        internal long CaulkProjectionTick;
         public float TotemAttraction;
         public uint WeatherRevision;
         public long WorldTick;
         public BoatDamageStateMsg[] Hull = Array.Empty<BoatDamageStateMsg>();
-        internal const byte WaitingTarget = 3;
+        internal const byte WaitingTarget = 3, CaulkProjected = 4;
         internal const byte Applied = 0, MissingTarget = 1, PartialFault = 2;
         public byte Status;
         public abstract MsgType Type { get; }
@@ -36,6 +42,7 @@ namespace SailwindCoop.Net
             PutCount(w, Consumed.Length); foreach (int id in Consumed) w.Put(id);
             PutCount(w, Hull.Length); foreach (var state in Hull) state.Serialize(w);
             PutCount(w, Damage.Length); foreach (var damage in Damage) damage.Serialize(w);
+            WriteCaulk(w);
         }
         public virtual void Deserialize(NetDataReader r)
         {
@@ -50,6 +57,30 @@ namespace SailwindCoop.Net
             for (int i = 0; i < Hull.Length; i++) { Hull[i] = new BoatDamageStateMsg(); Hull[i].Deserialize(r); }
             Damage = new DamageRequestMsg[Count(r, 11)];
             for (int i = 0; i < Damage.Length; i++) { Damage[i] = new DamageRequestMsg(); Damage[i].Deserialize(r); }
+            ReadCaulk(r);
+        }
+
+        protected void WriteCaulk(NetDataWriter w)
+        {
+            if (!HasCaulk) return;
+            CaulkTarget.Write(w);
+            w.Put(CaulkLease);
+            w.Put(CaulkAmount);
+            w.Put(CaulkUnits); w.Put(CaulkSourceRevision); w.Put(CaulkHullRevision); w.Put(CaulkProjectionTick);
+        }
+        protected void ReadCaulk(NetDataReader r)
+        {
+            CaulkTarget = default; CaulkLease = 0; CaulkAmount = 0f;
+            if (!HasCaulk) return;
+            CaulkTarget = CaulkIntent.Read(r);
+            CaulkLease = r.GetUInt();
+            CaulkAmount = r.GetFloat();
+            CaulkUnits = r.GetFloat(); CaulkSourceRevision = r.GetUInt();
+            CaulkHullRevision = r.GetUInt(); CaulkProjectionTick = r.GetLong();
+            if (WorldEffects != Caulk || OperationId == 0 || !CaulkTarget.Valid || !CaulkMath.Finite(CaulkAmount) || !CaulkMath.Finite(CaulkUnits) ||
+                CaulkProjectionTick < 0 ||
+                Created.Length != 0 || Consumed.Length != 0 || Damage.Length != 0 || r.AvailableBytes != 0)
+                throw new InvalidDataException("Invalid Dedicated caulk action.");
         }
         protected static void PutCount(NetDataWriter w, int count)
         { if (count > ushort.MaxValue) throw new InvalidDataException("operation count exceeds wire format"); w.Put((ushort)count); }
@@ -78,6 +109,7 @@ namespace SailwindCoop.Net
             {
                 w.Put(SealNailsId); w.Put(SealNailsPrefab); w.Put(SealNailsDelta);
             }
+            WriteCaulk(w);
         }
 
         public override void Deserialize(NetDataReader r)
@@ -97,6 +129,10 @@ namespace SailwindCoop.Net
             {
                 SealNailsId = r.GetInt(); SealNailsPrefab = r.GetInt(); SealNailsDelta = r.GetFloat();
             }
+            ReadCaulk(r);
+            if (HasCaulk && (Changes.Length != 0 || !CaulkMath.Positive(CaulkAmount) || CaulkUnits != 0f ||
+                CaulkSourceRevision != 0 || CaulkHullRevision != 0 || CaulkProjectionTick != 0))
+                throw new InvalidDataException("A caulk request cannot carry pre-applied effects.");
         }
     }
     public sealed class ItemOperationResultMsg : ItemOperationBody { public override MsgType Type => MsgType.ItemOperationResult; }

@@ -393,6 +393,7 @@ namespace SailwindCoop.Sync
                 }
                 else child.Stream.Sent(final);
                 child.Sent = request;
+                child.Resend = false;
                 SessionGateway.Send(_net, request, reliable ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable); return;
             }
             var state = NextStateMsg(child, final);
@@ -425,6 +426,27 @@ namespace SailwindCoop.Sync
         {
             foreach (var child in _instruments.Values) { child.Stream.Reset(); child.Resend = true; }
         }
+        internal void OnScopedInstrumentRouteChanged(bool producerChanged)
+        {
+            // Called only after the stamped route has changed. Parent item
+            // revisions and pending root actions are independently authoritative.
+            _waitingInstruments.Clear();
+            foreach (var child in _instruments.Values)
+            {
+                child.Pending.Clear();
+                if (producerChanged)
+                {
+                    child.Gate.Clear();
+                    child.Requests.Clear();
+                    ClearInstrumentSamples(child);
+                    child.SampleHolder = 0;
+                }
+                child.Stream.Reset();
+                child.Sent = null;
+                child.Resend = true;
+            }
+        }
+
         internal void InstrumentFinal(ShipItem item)
         {
             if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready || !HasInstrument(item)) return;
@@ -479,7 +501,7 @@ namespace SailwindCoop.Sync
                 if (!remote && child.Slaved) continue; // A binding wait must not publish the stale local simulation.
                 if (SessionGateway.IsBubbleLeader(_net))
                 {
-                    if (!remote) SendInstrument(entry, child, false, periodic: true);
+                    if (!remote) SendInstrument(entry, child, child.Resend, periodic: !child.Resend);
                     else if (child.Resend && child.Latest != null && child.SampleHolder == entry.HolderNetId)
                     {
                         // Use the actual source snapshot for a joining peer, even if the guest stopped moving.
@@ -491,7 +513,7 @@ namespace SailwindCoop.Sync
                         child.Resend = false;
                     }
                 }
-                else if (SessionGateway.IsBubbleMember(_net) && LocalHand(child.Item)) SendInstrument(entry, child, false, periodic: true);
+                else if (SessionGateway.IsBubbleMember(_net) && LocalHand(child.Item)) SendInstrument(entry, child, child.Resend, periodic: !child.Resend);
             }
         }
         private readonly List<int> _expiredInstruments = new List<int>();

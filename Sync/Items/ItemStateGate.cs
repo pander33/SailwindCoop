@@ -153,6 +153,12 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        internal void Clear()
+        {
+            _actions.Clear();
+            _poses?.Clear();
+        }
+
         internal void RemoveActor(uint actor)
         {
             _actions.Remove(actor);

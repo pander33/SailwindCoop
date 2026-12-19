@@ -1,0 +1,180 @@
+using System;
+using System.IO;
+using LiteNetLib;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+
+namespace SailwindCoop.WorldServer
+{
+    public sealed partial class WorldServerHost
+    {
+        private NativeConsumptionWal _nativeConsumptionWal;
+
+        private bool CanSendConsumeTransaction(WorldClientSession session) =>
+            Database.RequiresNativeConsumption && session != null && session.SupportsNativeConsumption &&
+            session.Stage == PeerJoinStage.Playing && session.PlayerId != Guid.Empty &&
+            (!RequiresScopedAuthorityV1 || session.ScopedGrantSent) &&
+            _onlineSessionByPlayerId.TryGetValue(session.PlayerId, out uint bound) && bound == session.SessionId;
+
+        private bool AcceptConsumeCharacterSample(WorldClientSession session, PlayerCharacterStateMsg state)
+        {
+            if (!Database.RequiresNativeConsumption) return state.ConsumeEpoch == 0;
+            if (!CanSendConsumeTransaction(session) || state.ConsumeEpoch != Database.WorldEpoch ||
+                state.ConsumeSession != session.SessionId || state.ConsumeOperation != session.ConsumeOperation ||
+                state.ConsumeSequence == 0 || !IsNewRescueSample(state.ConsumeSequence, session.ConsumeSequence))
+                return false;
+            session.ConsumeSequence = state.ConsumeSequence;
+            return true;
+        }
+
+        private void AcceptFirstNativeCoconutPickup(WorldClientSession session, byte[] payload)
+        {
+            if (IsPaused || IsDraining ||
+                !NativeConsumptionWire.TryCoconutPickup(payload, out uint bubbleId, out uint epoch, out uint item,
+                    out uint revision, out var pos, out var rot) ||
+                !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || bubble.BubbleEpoch != epoch ||
+                bubble.LeaderNetId != session.NetId || !IsPlayingHandScope(session, bubble) ||
+                !bubble.MemberNetIds.Contains(session.NetId) || session.PendingTeleportVesselId != Guid.Empty ||
+                session.PendingTeleportGuardUntilMs > CurrentLogicMs() ||
+                !IsReasonablePos(pos) || !IsFinite(rot) || !IsReasonablePos(session.Routing.RealPos) ||
+                (session.Routing.RealPos - pos).sqrMagnitude > 6f * 6f ||
+                Database.Items.ContainsKey(item) || IsDeckAuthorityPending(itemId: item) ||
+                BlocksNativeLampPlacement(item) || IsManagedConsumablePrefab(session, NativeConsumptionWire.CoconutPrefab))
+                return;
+
+            // Only introduce an absent identity, through the ordinary leader spawn
+            // validation. An existing item, even a tombstone, can never change
+            // owner or be revived by this path. Eat still checks canonical custody.
+            var spawn = new SpawnObjectMsg
+            {
+                Kind = (byte)NetObjKind.Item, InstanceId = (int)item, PrefabIndex = NativeConsumptionWire.CoconutPrefab,
+                Revision = revision, Tick = CurrentLogicMs(), Sold = true, Amount = 0f,
+                Health = NativeConsumptionWire.FreshCoconutHealth, Frame = CoordFrame.World,
+                BoatIndex = ushort.MaxValue, HolderNetId = session.NetId, Pos = pos, Rot = rot,
+            };
+            if (HandleBubbleLeaderSpawnObject(bubble, session, spawn, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()))
+                BroadcastWithinBubbleInternal(session, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, spawn);
+        }
+
+        private bool TryHandleNativeConsumptionEnvelope(WorldClientSession session, byte channel, DeliveryMethod method,
+            ArraySegment<byte> wire)
+        {
+            if (!NativeConsumptionWire.IsEnvelope(wire)) return false;
+            if (channel != PeerExt.InteractiveChannel || method != DeliveryMethod.ReliableOrdered ||
+                wire.Count > 160 || !CanSendConsumeTransaction(session))
+                return true;
+
+            var reader = new NetDataReader(wire.Array, wire.Offset, wire.Offset + wire.Count);
+            if (!(Protocol.ReadBody(MsgType.BubbleControlEnvelope, reader) is BubbleControlEnvelopeMsg env) ||
+                reader.AvailableBytes != 0) return true;
+            if (env.SubType == NativeConsumptionWire.FirstCoconutPickup)
+            {
+                AcceptFirstNativeCoconutPickup(session, env.Payload);
+                return true;
+            }
+            if (env.SubType == NativeConsumptionWire.Sample)
+            {
+                if (NativeConsumptionWire.TrySample(env.Payload, out var state))
+                    ApplyPlayerCharacterState(session, state, CurrentLogicMs(),
+                        DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(), ignoreThrottle: false);
+                return true;
+            }
+            if (env.SubType != NativeConsumptionWire.Intent || !NativeConsumptionWire.TryRequest(env.Payload, out var request) ||
+                request.Epoch != Database.WorldEpoch || request.Session != session.SessionId) return true;
+
+            long utc = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            void Reply(BubbleControlEnvelopeMsg reply)
+            {
+                if (CanSendConsumeTransaction(session))
+                    _transport.SendToPeer(session.SessionId, PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered, reply);
+            }
+            if (Receipts.TryGet(session.PlayerId, request.Id, utc, out var existing))
+            {
+                // A receipt may be evicted; the session's applied-operation
+                // high-water mark still prevents reusing its pre-action intent.
+                if (existing.OperationId == session.ConsumeOperation && NativeConsumptionWal.TryRecall(existing, request, out var cached))
+                    Reply(NativeConsumptionWire.Wrap(NativeConsumptionWire.Result, cached));
+                return true;
+            }
+
+            if (!IsNewRescueSample(request.Sequence, session.ConsumeRequestSequence)) return true;
+            // Refusals do not need a WAL row, but an abandoned request must
+            // never turn into a live action on a later duplicate.
+            session.ConsumeRequestSequence = request.Sequence;
+            uint bubbleId = session.Routing.BubbleId;
+            if (request.ObservedOperation < session.ConsumeOperation)
+                return true; // An old reliable retry cannot change a confirmed outcome after cache eviction.
+            if (request.ObservedOperation != session.ConsumeOperation || IsPaused || IsDraining ||
+                !Clusterer.CurrentBubbles.TryGetValue(bubbleId, out var bubble) || !IsPlayingHandScope(session, bubble) ||
+                !bubble.MemberNetIds.Contains(session.NetId) || session.PendingTeleportVesselId != Guid.Empty ||
+                session.PendingTeleportGuardUntilMs > CurrentLogicMs() ||
+                !Database.Items.TryGetValue(request.Item, out var source) || source == null ||
+                !IsItemInBubbleScope(source, bubble) || IsDeckAuthorityPending(itemId: request.Item) ||
+                BlocksNativeLampPlacement(request.Item) || IsManagedCarrierItem((int)request.Item) ||
+                IsManagedConsumablePrefab(session, source.PrefabIndex) || Economy.IsBoundFreightItem(source))
+            {
+                Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused));
+                return true;
+            }
+
+            ulong operation;
+            ItemRecord after;
+            byte[] payload;
+            try
+            {
+                var store = _nativeConsumptionWal ?? (_nativeConsumptionWal = new NativeConsumptionWal(WalTx));
+                if (!store.TryCommit(session.PlayerId, request, source, utc, out operation, out after, out _, out payload))
+                {
+                    Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Refused));
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                EmitLog("[Consumption] Durable outcome unknown; the world must recover before any retry: " + ex.Message);
+                Reply(NativeConsumptionWire.EncodeResult(request, NativeConsumptionWire.Outcome.Uncertain));
+                return true;
+            }
+
+            session.ConsumeOperation = operation;
+            Reply(NativeConsumptionWire.Wrap(NativeConsumptionWire.Result, payload));
+
+            if (after.Placement == ItemPlacementKind.Tombstone)
+                ForgetPublicHandSample(session.PlayerId, after.ItemId);
+            else if (session.PublicHands != null)
+            {
+                // Last observed pose stays valid; advance only the canonical
+                // scalar revision used to seed reconnecting observers.
+                foreach (var sample in session.PublicHands)
+                    if (sample.State.InstanceId == (int)after.ItemId && sample.State.Revision == source.ItemRevision)
+                    {
+                        sample.State.Revision = after.ItemRevision;
+                        sample.State.Health = after.Health;
+                        sample.State.Amount = after.Amount;
+                    }
+            }
+
+            var projection = NativeConsumptionWire.EncodeItem(NativeConsumptionWal.Project(Database.WorldEpoch, operation, after));
+            foreach (uint viewerId in bubble.MemberNetIds)
+                if (viewerId != session.NetId && _sessionsByNetId.TryGetValue(viewerId, out var viewer) &&
+                    viewer.SupportsNativeConsumption && IsPlayingHandScope(viewer, bubble))
+                    SendItemMessageToPeer(viewer, projection, null);
+
+            // A bootstrap may contain the older bottle or a public copy of the
+            // now-consumed item. Only include scoped joining viewers; there is
+            // nothing to spawn and the payload contains no private needs.
+            void CatchUp(WorldClientSession viewer)
+            {
+                if (viewer != session && viewer.SupportsNativeConsumption &&
+                    (viewer.Stage == PeerJoinStage.LoadingBootstrap || viewer.Stage == PeerJoinStage.WaitingCatchUpAck))
+                    SendItemMessageToPeer(viewer, projection, null);
+            }
+            if (after.VesselId != Guid.Empty && Database.Vessels.TryGetValue(after.VesselId, out var vessel))
+                Replication.SendToVesselBubbleOrQueue(vessel, CatchUp, _ => { }, includeJoiningPeers: true);
+            else
+                Replication.SendWithinHorizontalRadius(session.Routing.RealPos,
+                    ScopedReplicationService.DefaultShoreItemRadiusMeters, CatchUp, includeJoiningPeers: true);
+            return true;
+        }
+    }
+}

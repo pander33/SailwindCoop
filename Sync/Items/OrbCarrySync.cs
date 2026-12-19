@@ -31,7 +31,7 @@ namespace SailwindCoop.Sync
             internal readonly NetTransform Pose = new NetTransform { SmoothUnderruns = true }, ParentPose = new NetTransform { SmoothUnderruns = true };
             internal long LastPushTick;
             internal Vector3 LastPushRealPos, LastPushParentReal;
-            internal bool HasLastPush;
+            internal bool HasLastPush, NeedsScopedBaseline;
         }
         private readonly Dictionary<string, Carry> _orbs = new Dictionary<string, Carry>();
         private readonly Dictionary<string, OrbStateMsg> _waitingOrbs = new Dictionary<string, OrbStateMsg>();
@@ -182,6 +182,14 @@ namespace SailwindCoop.Sync
                     OrbVisual(carry);
                 }
                 if (!send) continue;
+                if (isMember && carry.NeedsScopedBaseline)
+                {
+                    carry.NeedsScopedBaseline = false;
+                    SessionGateway.Send(_net, new OrbRequestMsg
+                    {
+                        OrbId = carry.Id, ParentId = carry.Parent, Action = OrbAction.Baseline,
+                    }, DeliveryMethod.ReliableOrdered);
+                }
                 if (isLeader && (carry.RemoteHeldPose == null || Local(carry.Orb))) StreamOrb(carry);
                 else if (isMember && Local(carry.Orb)) SendOrbRequest(carry, OrbAction.Pose);
             }
@@ -358,6 +366,34 @@ namespace SailwindCoop.Sync
                         carry.Holder = 0u;
                     RestoreOrb(carry);
                 }
+            }
+        }
+
+        internal void OnScopedOrbRouteChanged(bool producerChanged, bool isLeader)
+        {
+            if (producerChanged)
+                OnBubbleAuthorityChanged(isLeader);
+            else
+            {
+                ResetWindInputStream();
+                _waitingOrbs.Clear();
+            }
+            foreach (var carry in _orbs.Values)
+            {
+                if (producerChanged) carry.Order.Clear();
+                else
+                {
+                    // A pending action addressed to the old epoch is no
+                    // longer correlated, but the same publisher still owns
+                    // its revision/pose high-water marks.
+                    var current = carry.Gate.CaptureSnapshot();
+                    current.Pending = 0;
+                    current.PendingSince = 0;
+                    carry.Gate.Commit(current);
+                    carry.Stream.Reset();
+                    carry.RequestStream.Reset();
+                }
+                carry.NeedsScopedBaseline = !isLeader;
             }
         }
 
