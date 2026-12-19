@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -199,6 +200,210 @@ internal static partial class Program
             File.ReadAllBytes(Path.Combine(backup, "external-server.config.json")).SequenceEqual(File.ReadAllBytes(config)) &&
             File.ReadAllBytes(Path.Combine(backup, "external-server.config.json.bak")).SequenceEqual(File.ReadAllBytes(config + ".bak")),
             "capture the actual selected configuration even inside an excluded runtime directory");
+    }
+
+    private static void TestPro6PanelRpcRotation(string root, bool nestedConfig)
+    {
+        string name = nestedConfig ? "profile-panel-nested" : "profile-panel-root";
+        string world = Path.Combine(root, name);
+        string configParent = nestedConfig ? Path.Combine(world, "operator") : world;
+        string config = Path.Combine(configParent, "server.config.json");
+        string mailbox = Path.Combine(configParent, "logs", "panel-rpc");
+        string keepPlugin = Path.Combine(world, "plugin_data", "sample", "logs", "panel-rpc", Guid.NewGuid().ToString("N") + ".req.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(keepPlugin));
+        File.WriteAllText(keepPlugin, "this is a plugin-owned file, not panel traffic");
+        Directory.CreateDirectory(configParent);
+        var cfg = new ServerConfig { WorldId = name, ConfigFilePath = config, ShareMods = false };
+        cfg.Save(config);
+        File.Copy(config, config + ".bak");
+        const UnixFileMode privateFile = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        const UnixFileMode privateDir = privateFile | UnixFileMode.UserExecute;
+        if (OperatingSystem.IsLinux())
+        {
+            File.SetUnixFileMode(config, privateFile);
+            File.SetUnixFileMode(config + ".bak", privateFile);
+        }
+
+        string otherMailbox = Path.Combine(world, "logs", "panel-rpc", Guid.NewGuid().ToString("N") + ".tmp");
+        if (nestedConfig)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(otherMailbox));
+            File.WriteAllText(otherMailbox, "not the mailbox for the selected nested configuration");
+        }
+
+        Guid actor = Guid.NewGuid();
+        var legacy = WorldDatabase.CreateDefault(name);
+        legacy.GetOrCreatePlayer(actor, "Pilot", "");
+        var item = new ItemRecord { ItemId = legacy.AllocateItemId(), PrefabIndex = 6, MissionIndex = -1,
+            Placement = ItemPlacementKind.WorldShore, LocalPos = new Vector3(12, 1, 15), AccessMode = ItemAccessMode.Public };
+        legacy.Items.Add(item.ItemId, item);
+        using (var cp = new CheckpointWriter(world))
+        {
+            cp.EnsureTemplate();
+            cp.WriteCheckpoint(legacy, Array.Empty<OperationReceiptRecord>());
+        }
+        using (var host = new WorldServerHost(world, new NullTransport(), cfg))
+            host.SimulateCrashDispose();
+        using (var cp = new CheckpointWriter(world))
+        {
+            Assert(cp.TryLoadLatestValid(out var old, out var receipts, out var manifest), "panel fixture has a PRO5 baseline");
+            cp.LoadCheckpointTemplate(manifest);
+            old.Sidecars["mission-accept-fence:v1:" + actor.ToString("N")] = BitConverter.GetBytes(22u);
+            cp.WriteCheckpoint(old, receipts);
+        }
+
+        string[] Images() => Directory.GetDirectories(root, name + ".before-pro6-*")
+            .Where(s => File.Exists(Path.Combine(s, "COMPLETE.txt"))).ToArray();
+        void FailBeforeFence(int expected)
+        {
+            using var cp = new CheckpointWriter(world);
+            cp.AcquireWorldLock();
+            cp.AfterProfileBackupForTest = () => throw new IOException("injected before panel cutover");
+            bool stopped = false;
+            try { using var host = new WorldServerHost(world, new NullTransport(), cfg, cp); }
+            catch (IOException e) when (e.Message == "injected before panel cutover") { stopped = true; }
+            Assert(stopped && Images().Length == expected && File.Exists(Path.Combine(world, "template.save")),
+                "panel mailbox appearance or rotation must not consume another verified cutover slot");
+        }
+
+        Dictionary<string, object> InvokePanel(string mode, string fingerprint, out string responsePath)
+        {
+            string id = Guid.NewGuid().ToString("N");
+            Directory.CreateDirectory(mailbox);
+            var request = new Dictionary<string, object>
+            {
+                ["version"] = 1, ["entity"] = "item", ["mode"] = mode, ["action"] = "move", ["id"] = item.ItemId.ToString(),
+                ["target"] = new Dictionary<string, object> { ["kind"] = "port_pier", ["portId"] = 0 },
+                ["operationId"] = Guid.NewGuid().ToString("N"), ["fingerprint"] = fingerprint,
+            };
+            File.WriteAllText(Path.Combine(mailbox, id + ".req.json"), SimpleJson.SerializeObject(request, false));
+            int exit = PanelFileRpcHost.RunOfflineRpc(config, world, id);
+            responsePath = Path.Combine(mailbox, id + ".res.json");
+            Assert(exit == 0 && File.Exists(responsePath), "use the real offline RPC file transport");
+            return SimpleJson.ParseObject(File.ReadAllText(responsePath));
+        }
+
+        FailBeforeFence(2);
+        Assert(!Directory.Exists(mailbox), "first cutover snapshot predates the mailbox");
+        string first = Images().Single(path => path.EndsWith("-cutover-1", StringComparison.Ordinal));
+        var absentSnapshot = File.ReadAllBytes(Path.Combine(first, "COMPLETE.txt"));
+        for (int attempt = 0; attempt < 3; attempt++)
+        {
+            var preview = InvokePanel("preview", "", out var response);
+            Assert(!string.IsNullOrEmpty(SimpleJson.GetString(preview, "fingerprint", "")), "offline item move preview succeeded");
+            if (OperatingSystem.IsLinux()) File.SetUnixFileMode(mailbox, privateDir);
+            string temp = Path.Combine(mailbox, Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllText(temp, "unfinished panel response");
+            string status = Path.Combine(configParent, "logs", "server.status.json");
+            File.WriteAllText(status, Guid.NewGuid().ToString("N"));
+            using var diagnostics = File.Open(status, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            using (var pending = File.Open(temp, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            using (var answer = File.Open(response, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+                FailBeforeFence(2);
+            File.Delete(temp);
+            File.Delete(response);
+        }
+        Assert(File.ReadAllBytes(Path.Combine(first, "COMPLETE.txt")).SequenceEqual(absentSnapshot),
+            "retries neither replace nor rewrite the older verified inventory");
+
+        // A genuine operator change needs a fresh image; a non-GUID request,
+        // a GUID in another format and a similar but longer extension all survive.
+        string[] custom =
+        {
+            "manual.req.json",
+            Guid.NewGuid().ToString("D") + ".res.json",
+            Guid.NewGuid().ToString("N") + ".tmp.keep",
+        };
+        foreach (string file in custom) File.WriteAllText(Path.Combine(mailbox, file), file);
+        Directory.CreateDirectory(Path.Combine(mailbox, "operator-empty-folder"));
+        string rpcShapedDirectory = Path.Combine(mailbox, Guid.NewGuid().ToString("N") + ".tmp");
+        Directory.CreateDirectory(rpcShapedDirectory);
+        string durableChild = Path.Combine(rpcShapedDirectory, "operator-note.txt");
+        File.WriteAllText(durableChild, "operator state in a directory, not an RPC file");
+        if (OperatingSystem.IsLinux())
+        {
+            File.SetUnixFileMode(Path.Combine(mailbox, custom[0]), privateFile);
+            File.CreateSymbolicLink(Path.Combine(mailbox, Guid.NewGuid().ToString("N") + ".req.json"), keepPlugin);
+        }
+        string activeTemp = Path.Combine(mailbox, Guid.NewGuid().ToString("N") + ".tmp");
+        File.WriteAllText(activeTemp, "write in progress");
+        using (var pending = File.Open(activeTemp, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            FailBeforeFence(3);
+        string second = Images().Single(path => path.EndsWith("-cutover-2", StringComparison.Ordinal));
+        string image = Path.Combine(second, "world");
+        string Restored(string path) => Path.Combine(image, Path.GetRelativePath(world, path));
+        string restoredMailbox = Restored(mailbox);
+        Assert(!File.Exists(Restored(Path.Combine(configParent, "logs", "server.status.json"))) &&
+            Directory.GetFiles(restoredMailbox).Select(Path.GetFileName).OrderBy(x => x)
+                .SequenceEqual(custom.OrderBy(x => x)) &&
+            Directory.Exists(Path.Combine(restoredMailbox, "operator-empty-folder")) &&
+            File.ReadAllText(Restored(durableChild)) == File.ReadAllText(durableChild) &&
+            File.ReadAllBytes(Restored(config)).SequenceEqual(File.ReadAllBytes(config)) &&
+            File.ReadAllBytes(Restored(config + ".bak")).SequenceEqual(File.ReadAllBytes(config + ".bak")) &&
+            File.ReadAllText(Restored(keepPlugin)) == File.ReadAllText(keepPlugin) &&
+            (!nestedConfig || File.ReadAllText(Restored(otherMailbox)) == File.ReadAllText(otherMailbox)),
+            "new image keeps only operator RPC lookalikes, exact selected config and unrelated plugin paths");
+        if (OperatingSystem.IsLinux())
+        {
+            Assert(File.GetUnixFileMode(restoredMailbox) == privateDir &&
+                File.GetUnixFileMode(Restored(config)) == privateFile &&
+                File.GetUnixFileMode(Restored(config + ".bak")) == privateFile &&
+                File.GetUnixFileMode(Path.Combine(restoredMailbox, custom[0])) == privateFile,
+                "durable files and retained runtime directories keep restrictive modes");
+            File.SetUnixFileMode(mailbox, privateDir | UnixFileMode.GroupExecute);
+            bool recognizedModeChange = false;
+            try { using var refused = new WorldServerHost(world, new NullTransport(), cfg); }
+            catch (IOException e) when (e.Message.Contains("retry limit")) { recognizedModeChange = true; }
+            Assert(recognizedModeChange && Images().Length == 3, "a chmod on a retained directory changes the exact cut");
+            File.SetUnixFileMode(mailbox, privateDir);
+        }
+
+        // A directory shaped like an RPC filename changes the durable cut.
+        string originalNote = File.ReadAllText(durableChild);
+        File.WriteAllText(durableChild, "new operator state");
+        bool recognizedDirectoryChange = false;
+        try { using var refused = new WorldServerHost(world, new NullTransport(), cfg); }
+        catch (IOException e) when (e.Message.Contains("retry limit")) { recognizedDirectoryChange = true; }
+        Assert(recognizedDirectoryChange && Images().Length == 3, "RPC-shaped directories participate in the exact retry digest");
+        File.WriteAllText(durableChild, originalNote);
+
+        var finalPreview = InvokePanel("preview", "", out _);
+        var result = InvokePanel("apply", SimpleJson.GetString(finalPreview, "fingerprint", ""), out _);
+        Assert(SimpleJson.GetBool(result, "applied", false) && Images().Length == 3 &&
+            File.Exists(Path.Combine(world, CheckpointWriter.Pro6TemplateName)) &&
+            CheckpointWriter.TryLoadCurrentValidReadOnly(world, out var saved, out _, out var current) && current.VerifiedPro6 &&
+            saved.Players[actor].CanonicalAcceptRevision == 22u && saved.Items[item.ItemId].ItemRevision > item.ItemRevision,
+            "actual writable panel operation reuses its exact backup and migrates the checkpoint");
+    }
+
+    private static void TestPro6RpcLookingFileIsConfiguration(string root)
+    {
+        foreach (bool external in new[] { false, true })
+        {
+            string name = external ? "profile-external-rpc-name" : "profile-nested-rpc-name";
+            string world = Path.Combine(root, name);
+            string candidate = Path.Combine(world, "logs", "panel-rpc", Guid.NewGuid().ToString("N") + ".req.json");
+            string config = external ? Path.Combine(root, name + ".json") : candidate;
+            Directory.CreateDirectory(Path.GetDirectoryName(candidate));
+            var cfg = new ServerConfig { WorldId = name, ConfigFilePath = config, ShareMods = false };
+            cfg.Save(config);
+            File.Copy(config, config + ".bak");
+            if (external) File.WriteAllText(candidate, "operator file in an inactive mailbox path");
+            string activeMailbox = Path.Combine(Path.GetDirectoryName(config), "logs", "panel-rpc");
+            Directory.CreateDirectory(activeMailbox);
+            string transient = Path.Combine(activeMailbox, Guid.NewGuid().ToString("N") + ".tmp");
+            File.WriteAllText(transient, "actual panel file for the selected config parent");
+            using var host = new WorldServerHost(world, new NullTransport(), cfg);
+            string backup = host.Checkpoints.StoppedProfileBackup;
+            string image = Path.Combine(backup, "world");
+            string copied = external ? Path.Combine(backup, "external-server.config.json") :
+                Path.Combine(image, Path.GetRelativePath(world, config));
+            Assert(File.ReadAllBytes(copied).SequenceEqual(File.ReadAllBytes(config)) &&
+                File.ReadAllBytes(copied + ".bak").SequenceEqual(File.ReadAllBytes(config + ".bak")) &&
+                File.ReadAllBytes(Path.Combine(image, Path.GetRelativePath(world, candidate))).SequenceEqual(File.ReadAllBytes(candidate)) &&
+                (external || !File.Exists(Path.Combine(image, Path.GetRelativePath(world, transient)))),
+                "do not infer config or runtime status from a lookalike name in an inactive path");
+        }
     }
 
     private static void TestPro6UnrelatedWalDoesNotRestage(string root)

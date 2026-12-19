@@ -37,7 +37,13 @@ namespace SailwindCoop.Runtime
             if (sameMissionArray != sameDayArrays ||
                 warm && (cursor.World != world || cursor.Epoch != epoch || cursor.Player != player))
                 return Status.NeedsNewScene;
-            if (warm && cursor.Last >= book.LastOperation) return Status.Applied;
+            if (warm && cursor.Last >= book.LastOperation)
+            {
+                // A duplicate book is not another receipt. Reapply only the
+                // retained dated view if the native/calendar cut has moved.
+                FlushPendingDays(world, epoch, player, serverDay);
+                return Status.Applied;
+            }
             if (warm && !book.CanResume(cursor.Last)) return Status.NeedsNewScene;
 
             // Prepare both native logs before replacing either. No replay of

@@ -262,6 +262,8 @@ internal static partial class Program
             }
             if (args[0] == VanillaSlotWriterChild)
                 return RunVanillaSlotWriterChild(args[1]);
+            if (args[0] == NativeSlotOpenPublishChild)
+                return RunNativeSlotOpenPublishChild(args[1]);
             if (args[0].StartsWith("coop-init-", StringComparison.Ordinal))
             {
                 RunLocalInstanceInitChildStage(args[0], args[1]);
@@ -298,6 +300,13 @@ internal static partial class Program
                 Console.WriteLine("Runtime dedicated parity: " + _passed + " passed, " + _failed + " failed");
                 return _failed == 0 ? 0 : 1;
             }
+            Test("Native save open pins the selected version without holding the writer lease", () => VerifyNativeWorldReadEntry(dir));
+            if (args.Contains("--native-world-open-only"))
+            {
+                Console.WriteLine("Runtime native world open: " + _passed + " passed, " + _failed + " failed");
+                return _failed == 0 ? 0 : 1;
+            }
+
             Test("Save slots rotate only a plausible previous save and retain the last backup", () => VerifySlotAudit(dir));
             Test("Prepared vanilla exports retire only the right cargo overlay, even for identical bytes", () => VerifyPreparedCargoOverlayRetirement(dir));
             Test("Native save writers coordinate between two processes without blocking other slots", () => VerifyVanillaSlotWriterProtocol(dir));
@@ -4934,15 +4943,15 @@ internal static partial class Program
                 "GameMenuUI.FormatVersionLabel must format 'v' + Plugin.Version");
 
             var savePatches = plugin.MainModule.Types.Single(t => t.FullName == "SailwindCoop.Sync.SavePatches");
-            var worldReadPath = savePatches.Methods.Single(m => m.Name == "WorldReadPath");
-            Assert(worldReadPath.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetDedicatedStagedLoadPath"),
-                "SavePatches.WorldReadPath must check GetDedicatedStagedLoadPath for per-instance dedicated staging");
+            var openWorldRead = savePatches.Methods.Single(m => m.Name == "OpenWorldReadFile");
+            Assert(openWorldRead.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "GetDedicatedStagedLoadPath"),
+                "SavePatches.OpenWorldReadFile must check GetDedicatedStagedLoadPath for per-instance dedicated staging");
             var preSaveGame = savePatches.Methods.Single(m => m.Name == "PreSaveGame");
             Assert(preSaveGame.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "get_CanSaveActiveClientProfile"),
                 "SavePatches.PreSaveGame must check CoopBehaviour.CanSaveActiveClientProfile before writing CoopProfile");
-            var currentWorldPath = savePatches.Methods.Single(m => m.Name == "CurrentWorldPath");
-            Assert(currentWorldPath.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveSlotSavePath"),
-                "SavePatches.CurrentWorldPath must isolate slot6 via ResolveSlotSavePath");
+            var openCurrentWorld = savePatches.Methods.Single(m => m.Name == "OpenCurrentWorldRead");
+            Assert(openCurrentWorld.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveSlotSavePath"),
+                "SavePatches.OpenCurrentWorldRead must isolate slot6 via ResolveSlotSavePath");
             var writeWorld = savePatches.Methods.Single(m => m.Name == "WriteWorld");
             Assert(writeWorld.Body.Instructions.Any(i => i.Operand is MethodReference mr && mr.Name == "ResolveSlotSavePath") &&
                    AllMethods(savePatches).Any(m => m.HasBody &&

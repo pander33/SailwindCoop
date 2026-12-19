@@ -105,48 +105,56 @@ namespace SailwindCoop.Sync
         {
             var code = instructions.ToList();
             var currentPath = AccessTools.DeclaredMethod(typeof(SaveSlots), nameof(SaveSlots.GetCurrentSavePath));
-            var calls = code.Where(instruction => instruction.Calls(currentPath)).ToList();
-            if (calls.Count != 1) throw new InvalidOperationException("Could not match the guest world load path");
-            calls[0].operand = AccessTools.DeclaredMethod(typeof(SavePatches), nameof(WorldReadPath));
+            var backupPath = AccessTools.DeclaredMethod(typeof(SaveSlots), nameof(SaveSlots.GetBackupPath), new[] { typeof(int), typeof(int) });
+            var nativeOpen = AccessTools.DeclaredMethod(typeof(File), nameof(File.Open), new[] { typeof(string), typeof(FileMode) });
+            var opens = code.Where(instruction => instruction.Calls(nativeOpen)).ToList();
+            int open = opens.Count == 1 ? code.IndexOf(opens[0]) : -1;
+            if (open < 2 || code.Count(instruction => instruction.Calls(currentPath)) != 1 ||
+                code.Count(instruction => instruction.Calls(backupPath)) != 1 ||
+                code[open - 2].opcode != OpCodes.Ldloc_0 || code[open - 1].opcode != OpCodes.Ldc_I4_3 ||
+                code[open].blocks.Count != 0)
+                throw new InvalidOperationException("Could not match the native world file open");
+
+            // Both native branches still yield their original path and mode. Pass
+            // the backup number at the Open call so nonzero backups bypass our router.
+            var backupNumber = new CodeInstruction(OpCodes.Ldarg_1);
+            backupNumber.labels.AddRange(code[open].labels);
+            code[open].labels.Clear();
+            code[open].operand = AccessTools.DeclaredMethod(typeof(SavePatches), nameof(OpenWorldReadFile));
+            code.Insert(open, backupNumber);
             return code;
         }
 
-        private static string WorldReadPath()
+        private static FileStream OpenWorldReadFile(string nativePath, FileMode mode, int backupIndex)
         {
+            if (backupIndex != 0) return File.Open(nativePath, mode);
             CoopBehaviour coop = CoopBehaviour.Instance;
             if (coop != null)
             {
                 string ded = coop.GetDedicatedStagedLoadPath();
-                if (ded != null) return ded;
+                if (ded != null) return File.Open(ded, mode);
                 string p2p = coop.SaveTransfer != null ? coop.SaveTransfer.GetStagedLoadPath() : null;
-                if (p2p != null) return p2p;
+                if (p2p != null) return File.Open(p2p, mode);
             }
-            return CurrentWorldPath();
+            return OpenVanillaSlotRead(InstanceSlotPath(nativePath, SaveSlots.currentSlot), mode);
         }
+
+        private static string InstanceSlotPath(string raw, int slot)
+            => slot == CoopSettingsLogic.DedicatedCoopSaveSlot && !string.IsNullOrEmpty(raw)
+                ? LocalInstanceSlot.FormatSlotFileName(raw, LocalInstanceSlot.CurrentSlot) : raw;
 
         internal static string ResolveSlotSavePath(int slot)
-        {
-            string raw = SaveSlots.GetSlotSavePath(slot);
-            if (slot == CoopSettingsLogic.DedicatedCoopSaveSlot && !string.IsNullOrEmpty(raw))
-                return LocalInstanceSlot.FormatSlotFileName(raw, LocalInstanceSlot.CurrentSlot);
-            return raw;
-        }
+            => InstanceSlotPath(SaveSlots.GetSlotSavePath(slot), slot);
 
         internal static string ResolveSlotBackupPath(int slot, int backupIndex)
-        {
-            string raw = SaveSlots.GetBackupPath(slot, backupIndex);
-            if (slot == CoopSettingsLogic.DedicatedCoopSaveSlot && !string.IsNullOrEmpty(raw))
-                return LocalInstanceSlot.FormatSlotFileName(raw, LocalInstanceSlot.CurrentSlot);
-            return raw;
-        }
+            => InstanceSlotPath(SaveSlots.GetBackupPath(slot, backupIndex), slot);
 
-        internal static string CurrentWorldPath()
-        {
-            string primary = ResolveSlotSavePath(SaveSlots.currentSlot);
-            try { return AtomicSaveFile.ResolveVanillaSlotReadPath(primary); }
-            catch (Exception error) { Plugin.Logger.LogWarning("[SavePatches] Co-op checkpoint lookup: " + error.Message); }
-            return primary;
-        }
+        internal static FileStream OpenCurrentWorldRead()
+            => OpenVanillaSlotRead(ResolveSlotSavePath(SaveSlots.currentSlot), FileMode.Open);
+
+        private static FileStream OpenVanillaSlotRead(string primary, FileMode mode)
+            => AtomicSaveFile.OpenVanillaSlotRead(primary, mode,
+                error => Plugin.Logger?.LogWarning("[SavePatches] Co-op checkpoint lookup: " + error.Message));
 
         private static string CargoCheckpointPath(string primary)
         {

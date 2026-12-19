@@ -234,6 +234,13 @@ internal static partial class Program
             () => TestPro6ColdRollbackAndReaderFence(tempRoot));
         Test("PRO6 saves explicitly configured server JSON inside an otherwise excluded path",
             () => TestPro6PreservesExplicitSkippedConfig(tempRoot));
+        Test("PRO6 root and nested offline panel RPC rotation reuses cutover images without hiding operator files", () =>
+        {
+            TestPro6PanelRpcRotation(tempRoot, nestedConfig: false);
+            TestPro6PanelRpcRotation(tempRoot, nestedConfig: true);
+        });
+        Test("PRO6 preserves an explicitly selected or operator-created RPC lookalike outside the active mailbox",
+            () => TestPro6RpcLookingFileIsConfiguration(tempRoot));
         Test("PRO6 startup leaves ordinary WAL recovery in PRO5 without staging a copy",
             () => TestPro6UnrelatedWalDoesNotRestage(tempRoot));
         Test("PRO6 cuts over from a WAL-only prepared delivery with no canonical accept",

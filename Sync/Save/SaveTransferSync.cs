@@ -318,13 +318,19 @@ namespace SailwindCoop.Sync
             if (ShipyardSync.RentalRecoveryBlocked) return null;
             try
             {
-                string path = SavePatches.CurrentWorldPath();
-                if (!File.Exists(path))
+                using (var source = SavePatches.OpenCurrentWorldRead())
+                using (var reader = new BinaryReader(source))
                 {
-                    Plugin.Logger.LogWarning("[SaveTransfer] Host save file not found: " + path);
-                    return null;
+                    int length = checked((int)source.Length);
+                    byte[] snapshot = reader.ReadBytes(length);
+                    if (snapshot.Length != length) throw new EndOfStreamException("Host save ended before its reported length.");
+                    return snapshot;
                 }
-                return File.ReadAllBytes(path);
+            }
+            catch (FileNotFoundException e)
+            {
+                Plugin.Logger.LogWarning("[SaveTransfer] Host save file not found: " + e.FileName);
+                return null;
             }
             catch (Exception e)
             {

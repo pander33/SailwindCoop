@@ -513,7 +513,7 @@ internal static class ItemReliabilityTests
             var load = transfer.NestedTypes.Single(type => type.Name.StartsWith("<LoadRoutine>", StringComparison.Ordinal));
             var moveNext = Method(load, "MoveNext");
             var apply = Method(transfer, "ApplyHostSave");
-            Assert(Calls(Method(save, "WorldReadPath"), "GetStagedLoadPath") &&
+            Assert(Calls(Method(save, "OpenWorldReadFile"), "GetStagedLoadPath") &&
                 Calls(Method(save, "PreSaveGame"), "get_ProtectLocalSlot") &&
                 !Calls(apply, "Commit") && !Calls(apply, "CommitVanillaSlot") &&
                 Calls(apply, "ClampSaveSlot") &&

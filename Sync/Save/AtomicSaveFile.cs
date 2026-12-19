@@ -45,18 +45,35 @@ namespace SailwindCoop.Sync
         // All Co-op writers of a game slot share this lease across processes. The
         // file stays put; removing it on release would race the next holder.
         internal static FileStream AcquireVanillaSlotWriter(string target)
+            => AcquireVanillaSlotLease(target, reading: false);
+
+        private static FileStream AcquireVanillaSlotLease(string target, bool reading)
         {
             string path = Path.GetFullPath(target);
             FileStream lease = null;
             try
             {
-                RetryIo(() => lease = new FileStream(path + ".coop-write.lock", FileMode.OpenOrCreate,
-                    FileAccess.ReadWrite, FileShare.None));
+                string lockPath = path + ".coop-write.lock";
+                RetryIo(() =>
+                {
+                    if (reading)
+                    {
+                        // An existing lock needs no write permission for a reader.
+                        // Every publisher requires FileShare.None on the same file.
+                        try
+                        {
+                            lease = new FileStream(lockPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                            return;
+                        }
+                        catch (FileNotFoundException) { } // First cooperating reader creates the lock.
+                    }
+                    lease = new FileStream(lockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+                });
                 return lease;
             }
             catch (Exception e) when (e is IOException || e is UnauthorizedAccessException)
             {
-                throw new IOException("Could not lock vanilla save slot '" + path + "' for writing.", e);
+                throw new IOException("Could not lock vanilla save slot '" + path + "' for " + (reading ? "reading" : "writing") + ".", e);
             }
         }
 
@@ -103,6 +120,21 @@ namespace SailwindCoop.Sync
             byte[] fingerprint = ReadSlotFingerprint(primary, keepBytes: false, out _);
             string checkpoint = fingerprint == null ? null : VanillaCargoCheckpointPath(primary, fingerprint);
             return File.Exists(checkpoint) ? checkpoint : primary;
+        }
+
+        internal static FileStream OpenVanillaSlotRead(string primary, FileMode mode, Action<Exception> reportLookupError)
+        {
+            string path = Path.GetFullPath(primary);
+            using (AcquireVanillaSlotLease(path, reading: true))
+            {
+                string effective = path;
+                try { effective = ResolveVanillaSlotReadPath(path); }
+                catch (Exception error) { reportLookupError?.Invoke(error); }
+                // Pin this exact version while the slot is leased, then release the
+                // lease before reading it. On Windows the publisher may now rename
+                // or replace the name without invalidating the old open descriptor.
+                return File.Open(effective, mode, FileAccess.Read, FileShare.Read | FileShare.Delete);
+            }
         }
 
         // Call after committing, under the writer lease. The exact overlay of the
