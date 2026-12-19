@@ -148,6 +148,30 @@ namespace SailwindCoop.WorldServer
             return true;
         }
 
+        private void RequireMatchingLiveAccessConfig(string path, ServerConfig disk, Dictionary<string, object> fields)
+        {
+            if (!Config.CanonicalDedicatedGameplay) return;
+            string BindingString(string key, string fallback)
+            {
+                if (fields == null || !fields.TryGetValue(key, out object raw)) return fallback;
+                if (raw is string value) return value;
+                throw new InvalidDataException("The selected configuration " + key + " must be a string when present.");
+            }
+
+            // Do not mistake explicitly malformed identity/routing fields for
+            // an omitted key. Ordinary config parsing intentionally has defaults.
+            _ = BindingString("WorldDirectory", disk.WorldDirectory);
+            string storedWorldId = BindingString("WorldId", fields == null ? disk.WorldId : "");
+            // Resolve against the config directory (not the world directory):
+            // the operator may have changed WorldDirectory since process start.
+            if (!disk.PointsAtWorld(path, _worldDir))
+                throw new InvalidDataException("The selected configuration points to a different world directory.");
+            if (!ServerConfig.IsPlaceholderOrEmptyWorldId(storedWorldId) &&
+                (!Guid.TryParse(storedWorldId, out var stored) ||
+                 !Guid.TryParse(Database.WorldId, out var active) || active != stored))
+                throw new InvalidDataException("The selected configuration WorldId differs from the active world.");
+        }
+
         // All moderation runs on the server thread. Write only the requested identifier
         // into the current disk config, not CLI overrides or stale copies of other lists.
         // Do not publish even a transient permission change before the atomic replacement.
@@ -168,7 +192,11 @@ namespace SailwindCoop.WorldServer
             try
             {
                 string path = Config.ResolveSavePath(_worldDir);
-                if (!_hasAccessConfig && string.IsNullOrWhiteSpace(Config.ConfigFilePath)
+                if (Config.AccessChangesSessionOnly)
+                {
+                    note = " (session only: configuration belongs to a different world)";
+                }
+                else if (!_hasAccessConfig && string.IsNullOrWhiteSpace(Config.ConfigFilePath)
                     && !File.Exists(path) && !File.Exists(path + ".bak"))
                 {
                     // In-memory hosts must never materialize temporary credentials on disk.
@@ -176,8 +204,9 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
-                    _hasAccessConfig = true;
                     var map = ServerConfig.ReadFields(path, out var disk, out bool recovered, Config.CanonicalDedicatedGameplay);
+                    RequireMatchingLiveAccessConfig(path, disk, map);
+                    _hasAccessConfig = true;
                     var ids = Select(disk) ?? new List<string>();
                     bool diskChanged = UpdateAccessList(ids, id, add);
                     if (diskChanged || recovered)
@@ -219,6 +248,7 @@ namespace SailwindCoop.WorldServer
 
         private void SaveConfigSafe()
         {
+            if (Config.AccessChangesSessionOnly) return;
             try
             {
                 string savePath = Config.ResolveSavePath(_worldDir);
@@ -228,7 +258,8 @@ namespace SailwindCoop.WorldServer
 
                 if (hasExisting)
                 {
-                    var map = ServerConfig.ReadFields(savePath, out _, out bool recovered, Config.CanonicalDedicatedGameplay);
+                    var map = ServerConfig.ReadFields(savePath, out var disk, out bool recovered, Config.CanonicalDedicatedGameplay);
+                    RequireMatchingLiveAccessConfig(savePath, disk, map);
                     if (!string.IsNullOrEmpty(Config.WorldId))
                         map["WorldId"] = Config.WorldId;
                     if ((Config.AdminIds != null && Config.AdminIds.Count > 0) || map.ContainsKey("AdminIds"))
@@ -242,6 +273,7 @@ namespace SailwindCoop.WorldServer
                 }
                 else
                 {
+                    RequireMatchingLiveAccessConfig(savePath, Config, fields: null);
                     Config.Save(savePath);
                 }
             }

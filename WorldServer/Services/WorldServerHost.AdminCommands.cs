@@ -459,10 +459,12 @@ namespace SailwindCoop.WorldServer
                 case "reloadmods":
                 {
                     string cfgPath = Config.ResolveSavePath(_worldDir);
-                    if (!string.IsNullOrWhiteSpace(cfgPath) && (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak")))
+                    if (!Config.AccessChangesSessionOnly && !string.IsNullOrWhiteSpace(cfgPath) &&
+                        (File.Exists(cfgPath) || File.Exists(cfgPath + ".bak")))
                     {
                         if (ServerConfig.TryLoadReadOnlyFromFile(cfgPath, out ServerConfig diskCfg, out string loadErr,
-                            Config.CanonicalDedicatedGameplay) && diskCfg != null)
+                            Config.CanonicalDedicatedGameplay,
+                            (disk, fields) => RequireMatchingLiveAccessConfig(cfgPath, disk, fields)) && diskCfg != null)
                         {
                             Config.RequiredModGuids = diskCfg.RequiredModGuids ?? new List<string>();
                             Config.PinFirstClientMods = diskCfg.PinFirstClientMods;
@@ -484,7 +486,8 @@ namespace SailwindCoop.WorldServer
                     }
                     int sharedCount = snap != null && snap.Entries != null ? snap.Entries.Length : 0;
                     int reqCount = Config.RequiredModGuids != null ? Config.RequiredModGuids.Count : 0;
-                    return "Reloaded client mods: catalog=" + sharedCount + ", shareMods=" + Config.ShareMods + ", required=" + reqCount;
+                    return "Reloaded client mods: catalog=" + sharedCount + ", shareMods=" + Config.ShareMods + ", required=" + reqCount +
+                        (Config.AccessChangesSessionOnly ? " (using live settings; configuration belongs to a different world)" : "");
                 }
 #endif
 

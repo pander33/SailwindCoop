@@ -110,6 +110,12 @@ internal static partial class Program
 
                        Calls(Find("CoopBehaviour", "TickSteamJoin"), "CoopBehaviour", "StartDedicatedClientSession"),
                     "warm callback and cold launch must route the dedicated token through normal join");
+                var session = plugin.MainModule.Types.Single(t => t.Name == "DedicatedClientSession");
+                Assert(session.Fields.All(f => f.FieldType.Name != "DatagramTunnel") &&
+                       session.Methods.SelectMany(m => m.Parameters).All(p => p.ParameterType.Name != "DatagramTunnel") &&
+                       !Calls(Find("DedicatedClientSession", "ConnectSteam"), "DedicatedClientSession", "ConnectCore") &&
+                       Calls(Find("CoopNet", "PollEvents"), "SteamLink", "Tick"),
+                    "client game traffic has no Steam relay; the regular runtime still pumps Steam invitations");
             }
         });
     }

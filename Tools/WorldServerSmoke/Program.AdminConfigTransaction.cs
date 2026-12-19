@@ -113,4 +113,71 @@ internal static partial class Program
             savedText.Contains("CustomSetting") && savedText.Contains("nested") && !savedText.Contains("MissionTimerMode"),
             "admin command keeps current operator fields/extensions, not backup values or CLI overrides");
     }
+
+    private static void TestDedicatedAccessConfigEditWhileRunning(string root)
+    {
+        string dir = Path.Combine(root, "dedicated-admin-reroute");
+        Directory.CreateDirectory(dir);
+        string path = Path.Combine(dir, "server.config.json");
+        string backupPath = path + ".bak";
+        Guid active = Guid.NewGuid(), foreign = Guid.NewGuid();
+        Guid ordinary = Guid.NewGuid(), denied = Guid.NewGuid(), legacy = Guid.NewGuid(), recovered = Guid.NewGuid();
+        string Settings(string worldDirectory, string worldId, int port = 18777, bool shareMods = false) =>
+            new ServerConfig { WorldDirectory = worldDirectory, WorldId = worldId, Port = port, ShareMods = shareMods }.ToJson();
+        string current = Settings("world", active.ToString("N"));
+        File.WriteAllText(path, current);
+
+        var cfg = DedicatedServerApp.ResolveStartupConfig(new ServerCliOptions { ConfigArg = path, BaseDir = dir },
+            out _, out _, out var world, out _, out var publishConfig);
+        using var host = new WorldServerHost(world, new NullTransport(), cfg, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: publishConfig);
+        string Grant(Guid player) => host.ExecuteAdminCommand("op " + player.ToString("N"));
+        Assert(Grant(ordinary).StartsWith("Granted admin", StringComparison.Ordinal) && host.Identity.IsAdmin(ordinary) &&
+            ServerConfig.FromJson(File.ReadAllText(path)).AdminIds.Contains(ordinary.ToString("N")),
+            "normal same-world grants commit to disk before updating permissions");
+
+        void ExpectRefusal(string primary, string backup)
+        {
+            File.WriteAllText(path, primary);
+            File.WriteAllText(backupPath, backup);
+            string reply = Grant(denied);
+            string reload = host.ExecuteAdminCommand("reload-mods");
+            Assert(reload.StartsWith("Failed to read server configuration", StringComparison.Ordinal) &&
+                !host.Config.ShareMods, "a missing or invalid primary cannot reload foreign mod settings from its backup");
+            Assert(reply.StartsWith("Failed to save", StringComparison.Ordinal) && !host.Identity.IsAdmin(denied) &&
+                !host.Config.AdminIds.Contains(denied.ToString("N")) &&
+                File.ReadAllText(path) == primary && File.ReadAllText(backupPath) == backup,
+                "a rerouted live config must not affect memory or rewrite primary/backup");
+        }
+
+        string otherRoute = Settings("other-world", active.ToString("N"), shareMods: true);
+        string otherId = Settings("world", foreign.ToString("N"), shareMods: true);
+        ExpectRefusal(otherRoute, current);
+        ExpectRefusal(otherId, current);
+        ExpectRefusal(Settings("world", active.ToString("N"), shareMods: true)
+            .Replace("\"" + active.ToString("N") + "\"", "[]"), current);
+        ExpectRefusal(Settings("world", active.ToString("N"), shareMods: true).Replace("\"world\"", "null"), current);
+        const string broken = "{broken";
+        ExpectRefusal(broken, otherRoute);
+        ExpectRefusal(broken, otherId);
+        File.Delete(path);
+        Assert(Grant(denied).StartsWith("Failed to save", StringComparison.Ordinal) &&
+            host.ExecuteAdminCommand("reload-mods").StartsWith("Failed to read server configuration", StringComparison.Ordinal) &&
+            !host.Identity.IsAdmin(denied) && !host.Config.ShareMods && !File.Exists(path) &&
+            File.ReadAllText(backupPath) == otherId, "an absent primary cannot make a foreign backup authoritative");
+
+        // A missing UUID is not a mismatch when the route still matches and the
+        // live checkpoint is already the authority. Don't invent another UUID.
+        File.WriteAllText(path, Settings(Path.Combine(".", "world") + Path.DirectorySeparatorChar, ""));
+        Assert(Grant(legacy).StartsWith("Granted admin", StringComparison.Ordinal) && host.Identity.IsAdmin(legacy) &&
+            host.ExecuteAdminCommand("reload-mods").StartsWith("Reloaded client mods", StringComparison.Ordinal) &&
+            ServerConfig.IsPlaceholderOrEmptyWorldId(ServerConfig.FromJson(File.ReadAllText(path)).WorldId),
+            "a live config without a UUID can still receive a grant at the same resolved route");
+
+        File.WriteAllText(path, broken);
+        File.WriteAllText(backupPath, current);
+        Assert(Grant(recovered).StartsWith("Granted admin", StringComparison.Ordinal) && host.Identity.IsAdmin(recovered) &&
+            ServerConfig.FromJson(File.ReadAllText(path)).AdminIds.Contains(recovered.ToString("N")) &&
+            File.ReadAllText(backupPath) == current, "atomic recovery accepts only a matching-world backup and preserves it");
+    }
 }

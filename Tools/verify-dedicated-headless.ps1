@@ -125,13 +125,15 @@ try {
     $world = Join-Path $boot 'world'
     $config = Join-Path $boot 'server.config.json'
     $statusPath = Join-Path $boot 'status.json'
+    # A fresh Dedicated world requires a GUID. Persist the one chosen by
+    # this invocation so the second boot verifies the same world, not a new one.
+    $worldId = [Guid]::NewGuid().ToString('N')
     [ordered]@{
-        WorldId = 'headless-acceptance'
+        WorldId = $worldId
         WorldName = 'Isolated Headless Acceptance'
         WorldDirectory = 'world'
         BindAddress = '127.0.0.1'
         MaxClients = 2
-        UseRealStarterWorld = $false
         EnableServerPlugins = $false
         AllowSteamFriendJoin = $false
     } | ConvertTo-Json | Set-Content -LiteralPath $config -Encoding utf8
@@ -162,7 +164,7 @@ try {
     Invoke-Step -Name 'standalone-restart' -Program 'dotnet' -Arguments $bootArgs
     $second = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
     Assert-IsolatedBoot -Name 'standalone-restart' -Manifest $second
-    if ($first.WorldId -ne 'headless-acceptance' -or $second.WorldId -ne $first.WorldId -or
+    if ($first.WorldId -ne $worldId -or $second.WorldId -ne $first.WorldId -or
         $second.Generation -le $first.Generation -or [ulong]$second.LastOperationId -lt [ulong]$first.LastOperationId) {
         throw 'Loopback restart did not advance an intact checkpoint.'
     }

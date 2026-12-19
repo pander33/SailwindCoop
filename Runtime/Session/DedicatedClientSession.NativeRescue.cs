@@ -316,7 +316,7 @@ namespace SailwindCoop.Runtime
             string key = ResolveIdentityKeyPath(out _);
             // Do not store credentials/addresses, only a one-way scoped filename and opaque ticket.
             using var sha = SHA256.Create();
-            string endpoint = OverSteam ? "steam:" + SteamHostId : Host.Trim().ToLowerInvariant() + ":" + Port;
+            string endpoint = Host.Trim().ToLowerInvariant() + ":" + Port;
             string scope = endpoint + "\n" + WorldId + "\n" + WorldEpoch + "\n" + PlayerId.ToString("N");
             return Path.Combine(Path.GetDirectoryName(key), "rescue-status-" + IdentityCrypto.ToHex(sha.ComputeHash(Encoding.UTF8.GetBytes(scope))) + ".bin");
         }

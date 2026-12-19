@@ -171,6 +171,43 @@ internal static partial class Program
         Assert(badReset.ExitCode == 2, "Expected exit 2 for corrupt reset config even with .bak, got " + badReset.ExitCode);
     }
 
+    private static void TestDedicatedOfflineResetConfig(string tempRoot)
+    {
+        string root = Path.Combine(tempRoot, "dedicated-offline-reset-cli");
+        string world = Path.Combine(root, "current");
+        string cfgPath = Path.Combine(root, "server.config.json");
+        var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), WorldDirectory = "current" };
+        Guid selected = Guid.NewGuid(), preserved = Guid.NewGuid();
+        using (var udp = new LiteNetLibWorldTransport(10, 10000))
+        using (var host = new WorldServerHost(world, udp, cfg, prelockedCheckpoints: null, standardStandaloneWorlds: true))
+        {
+            host.Database.GetOrCreatePlayer(selected, "Reset me", "npc:auto");
+            host.Database.GetOrCreatePlayer(preserved, "Keep me", "npc:auto");
+            host.DrainAndSave();
+        }
+
+        string ConfigFor(string route) => "{\"WorldId\":\"" + cfg.WorldId + "\",\"WorldDirectory\":\"" + route +
+            "\",\"MissionTimerMode\":\"retired\"}";
+        File.WriteAllText(cfgPath, ConfigFor("missing"));
+        // Marker selection must use the explicit world, not the config's stale route.
+        var reset = RunServerCliProcess("--config \"" + cfgPath + "\" --world \"" + world +
+            "\" --reset-player " + selected.ToString("N") + " --no-pause");
+        Assert(reset.ExitCode == 0, "Dedicated reset failed: " + reset.StdErr);
+
+        var inspect = RunServerCliProcess("--config \"" + cfgPath + "\" --inspect-world-json \"" + world + "\" --no-pause");
+        Assert(inspect.ExitCode == 0 && !inspect.StdOut.Contains(selected.ToString("N")) &&
+            inspect.StdOut.Contains(preserved.ToString("N")),
+            "the explicitly selected Dedicated world must remove only the requested player");
+        Assert(File.ReadAllText(cfgPath) == ConfigFor("missing") && !Directory.Exists(Path.Combine(root, "missing")),
+            "offline reset must not rewrite the operator route or initialize another world");
+
+        // Test the same condition with config-relative implicit routing.
+        File.WriteAllText(cfgPath, ConfigFor("current"));
+        reset = RunServerCliProcess("--config \"" + cfgPath + "\" --reset-player " + preserved.ToString("N") + " --no-pause");
+        Assert(reset.ExitCode == 0 && File.ReadAllText(cfgPath) == ConfigFor("current"),
+            "implicit Dedicated route must ignore removed timer values without rewriting the config: " + reset.StdErr);
+    }
+
     private sealed class Wave2PluginAlc : AssemblyLoadContext
     {
         public Wave2PluginAlc() : base(isCollectible: true) { }

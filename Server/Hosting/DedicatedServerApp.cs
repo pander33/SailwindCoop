@@ -44,14 +44,13 @@ namespace SailwindCoop.Server
                     candidate.SecondarySaveSearchDir = worldOnly ? "" : baseDir;
                     if (string.IsNullOrWhiteSpace(explicitWorld))
                         resolvedWorld = candidate.ResolveWorldDirectory(baseDir);
-                    else if (explicitConfig)
+                    else
                     {
+                        // This also covers a world-local config whose default
+                        // route points somewhere other than the explicit world.
                         try
                         {
-                            unrelatedWorldOverride = !string.Equals(
-                                Path.TrimEndingDirectorySeparator(Path.GetFullPath(resolvedWorld)),
-                                Path.TrimEndingDirectorySeparator(candidate.ResolveWorldDirectory(baseDir)),
-                                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+                            unrelatedWorldOverride = !candidate.PointsAtWorld(candidate.ConfigFilePath, resolvedWorld);
                         }
                         catch (Exception ex) when (ex is ArgumentException || ex is NotSupportedException || ex is PathTooLongException)
                         {
@@ -70,8 +69,9 @@ namespace SailwindCoop.Server
                 }, out publishStartupConfig, canonicalDedicated: true);
             if (unrelatedWorldOverride)
             {
-                // --world overrides the route for this launch only. A UUID
-                // for this target must not be written into another world's config.
+                // --world overrides the route for this launch only. Neither
+                // the new UUID nor access changes belong in another world's config.
+                config.AccessChangesSessionOnly = true;
                 publishStartupConfig = _ => { };
                 createdNewConfig = false;
             }

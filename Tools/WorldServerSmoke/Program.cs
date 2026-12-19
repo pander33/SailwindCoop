@@ -143,6 +143,8 @@ internal static partial class Program
         Test("Access changes commit before permissions, roster and disconnects", () => TestAccessConfigTransaction(tempRoot));
         Test("Live Dedicated admin commands ignore retired config keys without restoring stale operator settings",
             () => TestDedicatedRetiredConfigAdmin(tempRoot));
+        Test("Live Dedicated access writes reject rerouted configs and foreign backups",
+            () => TestDedicatedAccessConfigEditWhileRunning(tempRoot));
         Test("Dedicated treasury export and retired routes", () => TestDedicatedTreasuryAndRetiredRoutes(tempRoot));
         Test("Embedded metadata-only mod compatibility", () => TestModManifestParity(tempRoot));
         Test("Dedicated backup rotation, restore and first-launch defaults", () => TestDedicatedBackups(tempRoot));
@@ -312,6 +314,8 @@ internal static partial class Program
             {
                 Test("Dedicated startup, retired keys, backup isolation and world overrides", () => TestDedicatedStartupReplacementGuard(tempRoot));
                 Test("Canonical Dedicated admin config and reload", () => TestDedicatedRetiredConfigAdmin(tempRoot));
+                Test("Live config reroute and backup recovery", () => TestDedicatedAccessConfigEditWhileRunning(tempRoot));
+                Test("Offline reset uses the selected Dedicated world's config grammar", () => TestDedicatedOfflineResetConfig(tempRoot));
                 Test("Current profile versus historical world and Rescue layouts", () => TestStandardStandaloneConsumption(tempRoot));
                 return _failed == 0 ? 0 : 1;
             }

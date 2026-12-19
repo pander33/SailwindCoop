@@ -636,6 +636,17 @@ namespace SailwindCoop.WorldServer
 
         public string ResolveWorldDirectory(string baseDir) => ResolveWorldDirectory(baseDir, WorldDirectory);
 
+        internal bool PointsAtWorld(string configPath, string worldPath)
+        {
+            string target = ResolveWorldDirectory(Path.GetDirectoryName(Path.GetFullPath(configPath)));
+            var comparison = Path.DirectorySeparatorChar == '\\' ?
+                StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+            return string.Equals(
+                target.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                Path.GetFullPath(worldPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar),
+                comparison);
+        }
+
         private static string ResolveWorldDirectory(string baseDir, string configuredDirectory)
         {
             string raw = string.IsNullOrWhiteSpace(configuredDirectory) ? "world" : configuredDirectory.Trim();
@@ -646,6 +657,9 @@ namespace SailwindCoop.WorldServer
 
         // Runtime provenance only. Offline readers keep the original layout semantics.
         internal bool CanonicalDedicatedGameplay;
+        // A temporary --world override can reuse settings without binding
+        // access writes to a config whose default target is another world.
+        internal bool AccessChangesSessionOnly;
 
         public string ToJson() => SimpleJson.SerializeObject(ToFields());
 
@@ -907,8 +921,8 @@ namespace SailwindCoop.WorldServer
             => TryLoadReadOnlyFromFile(configFilePath, out config, out error, canonicalDedicated: false);
 
         internal static bool TryLoadReadOnlyFromFile(string configFilePath, out ServerConfig config, out string error,
-            bool canonicalDedicated)
-            => TryReadConfig(configFilePath, out config, out error, _ => canonicalDedicated);
+            bool canonicalDedicated, Action<ServerConfig, Dictionary<string, object>> validateBinding = null)
+            => TryReadConfig(configFilePath, out config, out error, _ => canonicalDedicated, validateBinding);
 
         internal static bool TryLoadReadOnlyForWorld(string configFilePath, string worldDirectory, string configDirectory,
             out ServerConfig config, out string error)
@@ -918,7 +932,8 @@ namespace SailwindCoop.WorldServer
                     : ResolveWorldDirectory(configDirectory, SimpleJson.GetString(fields, "WorldDirectory", "world"))));
 
         private static bool TryReadConfig(string configFilePath, out ServerConfig config, out string error,
-            Func<Dictionary<string, object>, bool> usesDedicatedGrammar)
+            Func<Dictionary<string, object>, bool> usesDedicatedGrammar,
+            Action<ServerConfig, Dictionary<string, object>> validateBinding = null)
         {
             config = null;
             error = "";
@@ -954,6 +969,7 @@ namespace SailwindCoop.WorldServer
                 }
                 loaded.UseRealStarterWorld = true;
                 loaded.ConfigFilePath = fullPath;
+                validateBinding?.Invoke(loaded, fields);
                 config = loaded;
                 error = "";
                 return true;

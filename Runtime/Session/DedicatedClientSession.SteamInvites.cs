@@ -14,14 +14,14 @@ namespace SailwindCoop.Runtime
         private static readonly Func<DedicatedSteamInviteSnapshot, bool> PublishInviteSteam = PublishSteamInvitePresence;
 
         private bool SteamInviteSessionActive =>
-            !_stopping && !_disposed && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner && !OverSteam &&
+            !_stopping && !_disposed && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner &&
             ReferenceEquals(CoopBehaviour.Instance?.Dedicated, this) && IsConnected && State == DedicatedClientState.Playing && SessionId != 0UL && AssignedNetId != 0u &&
             WorldEpoch != 0UL && AllowSteamFriendJoin;
 
         private void ArmSteamInvite()
         {
             ReleaseSteamInvite();
-            _steamInvite.Arm(AllowSteamFriendJoin && !OverSteam && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner,
+            _steamInvite.Arm(AllowSteamFriendJoin && !SkipDiskStageForLocalHost && !IsLocalEmbeddedOwner,
                 ServerPublicEndpoint, Port, Protocol.Version);
         }
 
@@ -61,9 +61,7 @@ namespace SailwindCoop.Runtime
             {
                 reason = State == DedicatedClientState.Playing && !AllowSteamFriendJoin
                     ? "This server has disabled Steam friend joining."
-                    : State == DedicatedClientState.Playing && OverSteam
-                        ? "Steam invites require a direct server connection."
-                        : "Join a dedicated server before inviting friends.";
+                    : "Join a dedicated server before inviting friends.";
                 return false;
             }
             if (_steamInvite.Current == null)

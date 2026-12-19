@@ -155,5 +155,50 @@ internal static partial class Program
             overridden.WorldId != ServerConfig.FromJson(original).WorldId &&
             File.ReadAllText(otherConfig) == original && !File.Exists(otherConfig + ".bak"),
             "a temporary --world override must not rewrite a config whose default target is another world");
+
+        Guid sessionAdmin = Guid.NewGuid(), sessionBanned = Guid.NewGuid(), sessionAllowed = Guid.NewGuid();
+        var foreignCfg = DedicatedServerApp.ResolveStartupConfig(explicitOpts, out _, out _, out var foreignWorld,
+            out _, out var foreignPublish);
+        using (var host = new WorldServerHost(foreignWorld, new NullTransport(), foreignCfg, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: foreignPublish))
+        {
+            string op = host.ExecuteAdminCommand("op " + sessionAdmin.ToString("N"));
+            string ban = host.ExecuteAdminCommand("ban " + sessionBanned.ToString("N"));
+            string whitelist = host.ExecuteAdminCommand("whitelist add " + sessionAllowed.ToString("N"));
+            foreignCfg.RequiredModGuids.Add("example.session-only");
+            string reload = host.ExecuteAdminCommand("reload-mods");
+            Assert(reload.Contains("using live settings") && foreignCfg.RequiredModGuids.Contains("example.session-only"),
+                "borrowed config does not replace the live mod rules when rescanning the mod catalog");
+            Assert(op.Contains("session only") && ban.Contains("session only") && whitelist.Contains("session only") &&
+                host.Identity.IsAdmin(sessionAdmin) && host.Identity.IsBanned(sessionBanned) &&
+                host.Identity.IsWhitelisted(sessionAllowed), "override admin changes change only this live session");
+        }
+        Assert(File.ReadAllText(otherConfig) == original && !File.Exists(otherConfig + ".bak"),
+            "session-only access changes cannot write another world's persistent rules or rotate its backup");
+
+        // Explicit --config and --world can still name the same world.
+        var matchingDefaults = new ServerConfig { WorldDirectory = explicitTarget };
+        string correctConfig = Path.Combine(split, "same-world.json");
+        File.WriteAllText(correctConfig, matchingDefaults.ToJson());
+        var sameOpts = new ServerCliOptions { BaseDir = split, ConfigArg = correctConfig, WorldArg = explicitTarget };
+        var sameCfg = DedicatedServerApp.ResolveStartupConfig(sameOpts, out _, out _, out var sameWorld, out _, out var samePublish);
+        using (var host = new WorldServerHost(sameWorld, new NullTransport(), sameCfg, prelockedCheckpoints: null,
+            standardStandaloneWorlds: true, publishStartupConfig: samePublish))
+        {
+            Assert(!host.Identity.IsAdmin(sessionAdmin), "session-only grant does not survive reopening");
+            string op = host.ExecuteAdminCommand("op " + sessionAdmin.ToString("N"));
+            Assert(op.StartsWith("Granted admin", StringComparison.Ordinal) && !op.Contains("session only"),
+                "matching world can still publish access changes");
+        }
+        Assert(ServerConfig.FromJson(File.ReadAllText(correctConfig)).AdminIds.Contains(sessionAdmin.ToString("N")),
+            "the matching config contains the persistent grant");
+
+        // Even a config implicitly picked from --world can point elsewhere.
+        string localConfig = Path.Combine(explicitTarget, "server.config.json");
+        File.WriteAllText(localConfig, original);
+        var implicitOpts = new ServerCliOptions { BaseDir = split, WorldArg = explicitTarget };
+        var implicitCfg = DedicatedServerApp.ResolveStartupConfig(implicitOpts, out _, out _, out _, out _, out _);
+        Assert(implicitCfg.AccessChangesSessionOnly && File.ReadAllText(localConfig) == original,
+            "--world does not bind writes to an unrelated world-local config either");
     }
 }

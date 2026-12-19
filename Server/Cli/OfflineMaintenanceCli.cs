@@ -235,12 +235,12 @@ namespace SailwindCoop.Server
                 string worldDir;
                 if (!string.IsNullOrWhiteSpace(configArg))
                 {
-                    if (!ServerConfig.TryLoadReadOnlyFromFile(configArg, out cfg, out string cfgErr))
+                    configDir = Path.GetDirectoryName(configArg) ?? baseDir;
+                    if (!ServerConfig.TryLoadReadOnlyForWorld(configArg, worldArg, configDir, out cfg, out string cfgErr))
                     {
                         Console.Error.WriteLine("[SailwindCoop.Server] " + (string.IsNullOrEmpty(cfgErr) ? ("Configuration file not found: " + configArg) : cfgErr));
                         return 2;
                     }
-                    configDir = Path.GetDirectoryName(configArg) ?? baseDir;
                     worldDir = !string.IsNullOrWhiteSpace(worldArg) ? worldArg : cfg.ResolveWorldDirectory(configDir);
                 }
                 else if (!string.IsNullOrWhiteSpace(worldArg))
@@ -254,7 +254,8 @@ namespace SailwindCoop.Server
                     };
                     for (int i = 0; i < searchPaths.Length && cfg == null; i++)
                     {
-                        if (!ServerConfig.TryLoadReadOnlyFromFile(searchPaths[i], out cfg, out string candidateErr) &&
+                        if (!ServerConfig.TryLoadReadOnlyForWorld(searchPaths[i], worldDir, baseDir,
+                            out cfg, out string candidateErr) &&
                             !string.IsNullOrEmpty(candidateErr))
                         {
                             Console.Error.WriteLine("[SailwindCoop.Server] " + candidateErr);
@@ -266,7 +267,7 @@ namespace SailwindCoop.Server
                 {
                     configDir = baseDir;
                     string defaultCfg = Path.Combine(baseDir, "server.config.json");
-                    if (!ServerConfig.TryLoadReadOnlyFromFile(defaultCfg, out cfg, out string cfgErr) &&
+                    if (!ServerConfig.TryLoadReadOnlyForWorld(defaultCfg, null, configDir, out cfg, out string cfgErr) &&
                         !string.IsNullOrEmpty(cfgErr))
                     {
                         Console.Error.WriteLine("[SailwindCoop.Server] " + cfgErr);

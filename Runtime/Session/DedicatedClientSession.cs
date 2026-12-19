@@ -103,9 +103,6 @@ namespace SailwindCoop.Runtime
         private readonly DedicatedLinkProbeWindow _linkProbes = new DedicatedLinkProbeWindow();
         internal DedicatedProbeStatus LinkProbeStatus => _linkProbes.Status;
         private float _characterSyncTimer;
-        private DatagramTunnel _tunnel;
-        private bool _ownsSteamClientRelay;
-        private ulong _steamHostId;
         private ModCapabilityEntry[] _cachedCapabilities;
         private bool _stopping;
         private bool _disposed;
@@ -202,8 +199,9 @@ namespace SailwindCoop.Runtime
         public ModFeatures EffectiveModFeatures { get; private set; }
         public string ServerPublicEndpoint { get; private set; } = "";
         public bool IsEconomyAuthority { get; private set; }
-        public bool OverSteam => _tunnel != null && _ownsSteamClientRelay;
-        public ulong SteamHostId => _steamHostId;
+        // Compatibility surface: Dedicated game traffic uses UDP for every session.
+        public bool OverSteam => false;
+        public ulong SteamHostId => 0UL;
         public bool SkipDiskStageForLocalHost
         {
             get => Bootstrap.SkipDiskStage;
@@ -294,16 +292,7 @@ namespace SailwindCoop.Runtime
             if (!JoinPreferences.TryNormalizeHost(host?.Trim(), out host) || port < 1 || port > 65535)
                 return ConnectFailed("invalid-address", "Enter a valid host address and port (1..65535).");
 
-            return ConnectCore(
-                host.Trim(),
-                port,
-                playerName,
-                avatar,
-                coopSlot,
-                passcode,
-                tunnel: null,
-                steamHostId: 0UL,
-                overSteam: false);
+            return ConnectCore(host.Trim(), port, playerName, avatar, coopSlot, passcode);
         }
 
         // Kept as a compatibility surface; standalone servers listen on UDP, not Steam relay.
@@ -316,10 +305,7 @@ namespace SailwindCoop.Runtime
             string playerName,
             string avatar,
             int coopSlot,
-            string passcode,
-            DatagramTunnel tunnel,
-            ulong steamHostId,
-            bool overSteam)
+            string passcode)
         {
             try
             {
@@ -327,22 +313,11 @@ namespace SailwindCoop.Runtime
             }
             catch (Exception e)
             {
-                if (tunnel != null)
-                {
-                    try { tunnel.Stop(); } catch { }
-                }
-                if (overSteam)
-                {
-                    try { SteamLink.CloseRelay(); } catch { }
-                }
                 return ConnectFailed("client-identity-error", "Could not load client identity: " + e.Message);
             }
 
             Host = host;
             Port = port;
-            _tunnel = tunnel;
-            _ownsSteamClientRelay = overSteam;
-            _steamHostId = steamHostId;
             ReleaseSteamInvite();
             string trimmedName = string.IsNullOrWhiteSpace(playerName) ? "Player" : playerName.Trim();
             _playerName = trimmedName.Length > 128 ? trimmedName.Substring(0, 128) : trimmedName;
@@ -410,13 +385,6 @@ namespace SailwindCoop.Runtime
                 EnableStatistics = true,
             };
 
-            if (overSteam)
-            {
-                _net.MtuOverride = 1150;
-                _net.ReconnectDelay = 500;
-                _net.MaxConnectAttempts = 60;
-            }
-
             try
             {
                 if (!_net.Start())
@@ -429,13 +397,9 @@ namespace SailwindCoop.Runtime
                 return ConnectFailed("socket-connect-failed", "Could not initiate connection: " + e.Message);
             }
             if (_serverPeer == null)
-                return ConnectFailed("connect-returned-null", overSteam
-                    ? "Could not initiate Steam tunnel connection to " + steamHostId + "."
-                    : "Could not initiate connection to " + Host + ":" + Port + ".");
+                return ConnectFailed("connect-returned-null", "Could not initiate connection to " + Host + ":" + Port + ".");
 
-            Plugin.Logger?.LogInfo(overSteam
-                ? "[Dedicated] Connecting over Steam to " + steamHostId + " via 127.0.0.1:" + Port + " as " + _playerName
-                : "[Dedicated] Connecting to " + Host + ":" + Port + " as " + _playerName);
+            Plugin.Logger?.LogInfo("[Dedicated] Connecting to " + Host + ":" + Port + " as " + _playerName);
             return true;
         }
 
@@ -443,18 +407,6 @@ namespace SailwindCoop.Runtime
         {
             PollNativeConsumption();
             if (_disposed) return;
-
-            if (OverSteam)
-            {
-                try { SteamLink.Tick(); } catch { }
-                if (State == DedicatedClientState.Connecting && SteamLink.FailureIsFinal)
-                {
-                    string failure = SteamLink.TakeFailure();
-                    LastError = string.IsNullOrEmpty(failure) ? "Steam could not reach the dedicated host." : failure;
-                    EndLink("steam-unreachable", LastError);
-                    return;
-                }
-            }
 
             _linkProbes.BeginPoll(_clock?.LocalTick ?? 0L, JoinTicket, SessionId,
                 _clock != null && _joinCommitted && State == DedicatedClientState.Playing && IsConnected &&
@@ -772,22 +724,6 @@ namespace SailwindCoop.Runtime
                 _linkProbes.Reset();
                 _serverPeer = null;
                 _passcode = "";
-
-                if (_tunnel != null)
-                {
-                    try { _tunnel.Stop(); } catch { }
-                    _tunnel = null;
-                }
-                if (_ownsSteamClientRelay)
-                {
-                    _ownsSteamClientRelay = false;
-                    _steamHostId = 0UL;
-                    try { SteamLink.CloseRelay(); } catch { }
-                }
-                else
-                {
-                    _steamHostId = 0UL;
-                }
 
                 Bootstrap.Reset();
                 InPlaceReconnectMode = false;
