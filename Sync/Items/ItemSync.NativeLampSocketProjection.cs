@@ -182,6 +182,41 @@ namespace SailwindCoop.Sync
                 !ItemComponents.Read<bool>(hook, "occupied");
         }
 
+        private void ClearNativeFittingPlayback(ItemEntry entry)
+        {
+            _localHeld.Remove(entry.Item);
+            CancelPendingDynamic(entry.Item);
+            ResetItemPose(entry);
+            entry.AppliedRemoteState = null;
+        }
+
+        private static void RestoreVerifiedFittingPointer(ShipItem item)
+        {
+            // A verified hangable's native joint owns attached/disableCol/inStove.
+            // Restore the visible pointer target, not the joint or its proxy flags.
+            RestoreHiddenVisualsOnly(item);
+            RestoreInteractableLayer(item);
+            SetRootCollider(item, true);
+        }
+
+        private void PresentNativeFittingHand(ItemEntry entry, uint holder)
+        {
+            var item = entry.Item;
+            if (holder == SessionGateway.LocalNetId(_net))
+            {
+                RestoreHiddenVisualsOnly(item);
+                if (SessionGateway.IsBubbleMember(_net))
+                {
+                    _localHeld[item] = holder;
+                    SetPuppet(item, true);
+                }
+                return;
+            }
+            _localHeld[item] = holder;
+            PrepareForRemotePose(item, held: true);
+            EnterRemoteHeldVisual(item, "verified fitting release");
+        }
+
         internal ItemApplyStatus ProjectNativeLampSocket(NativeLampSocketBinding row)
         {
             if (NativeLampParentReady(row) != NativeSocketEndpointState.Current ||
@@ -204,7 +239,8 @@ namespace SailwindCoop.Sync
                         bool localHand = HeldItem() == item;
                         if (localHand && !session.HasNativeLampLocalAction(row, NativeLampSocketAction.AttachFromHand))
                             return ItemApplyStatus.Fault; // Never drop somebody else's input during a baseline reconciliation.
-                        if (localHand && (item.held == null || item.held.GetHeldItem() != item))
+                        if (localHand && (item.held == null || item.held.GetHeldItem() != item) ||
+                            !localHand && item.held != null)
                             return ItemApplyStatus.Fault;
                         if (!bound && !TryReplayVanillaLampSocket(item, hook)) return ItemApplyStatus.Fault;
                         if (localHand)
@@ -215,16 +251,17 @@ namespace SailwindCoop.Sync
                             if (hand.GetHeldItem() == item) return ItemApplyStatus.Fault;
                         }
                         if (!HasVerifiedNativeLampHook(item, hook)) return ItemApplyStatus.Fault;
+                        ClearNativeFittingPlayback(child);
                         SetHolder(child, 0);
                         child.InventorySlot = -1;
-                        RestoreHiddenVisualsOnly(item);
+                        RestoreVerifiedFittingPointer(item);
                     }
                     else
                     {
                         bool ownHand = row.Holder == SessionGateway.LocalNetId(_net);
                         if (!ownHand)
                         {
-                            if (HeldItem() == item) return ItemApplyStatus.Fault;
+                            if (HeldItem() == item || item.held != null) return ItemApplyStatus.Fault;
                             if (bound) item.GetComponent<HangableItem>().DisconnectJoint();
                         }
                         else if (HeldItem() != item)
@@ -237,12 +274,12 @@ namespace SailwindCoop.Sync
                             if (_gp.GetHeldItem() != item) return ItemApplyStatus.Fault;
                         }
                         if (HasVerifiedNativeLampHook(item, hook)) return ItemApplyStatus.Fault;
+                        ClearNativeFittingPlayback(child);
                         SetHolder(child, row.Holder);
                         child.InventorySlot = -1;
-                        RestoreHiddenVisualsOnly(item);
+                        PresentNativeFittingHand(child, row.Holder);
                     }
                     child.Revision = Math.Max(child.Revision, row.Revision);
-                    child.AppliedRemoteState = null;
                     session.NoteNativeLampProjected(row);
                 }
                 return ItemApplyStatus.Applied;

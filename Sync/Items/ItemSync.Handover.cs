@@ -64,11 +64,47 @@ namespace SailwindCoop.Sync
             return Math.Max(1u, confirmed);
         }
 
+        internal readonly struct WarmDeckFuelProof
+        {
+            internal readonly ShipItem Fuel;
+            internal readonly ShipItemStove Stove;
+            internal readonly ItemManifestDto FuelRow, StoveRow;
+            internal readonly uint FuelId, StoveId, FuelRevision, StoveRevision;
+
+            internal WarmDeckFuelProof(ShipItem fuel, ShipItemStove stove, ItemManifestDto fuelRow, ItemManifestDto stoveRow)
+            {
+                Fuel = fuel;
+                Stove = stove;
+                FuelRow = fuelRow;
+                StoveRow = stoveRow;
+                FuelId = fuelRow.ItemId;
+                StoveId = stoveRow.ItemId;
+                FuelRevision = fuelRow.ItemRevision;
+                StoveRevision = stoveRow.ItemRevision;
+            }
+        }
+
+        internal sealed class HandoverDeckEvidence
+        {
+            internal readonly ushort BoatIndex;
+            internal readonly Dictionary<uint, ItemManifestDto> Rows;
+            internal readonly Dictionary<uint, WarmDeckFuelProof> WarmFuel;
+
+            internal HandoverDeckEvidence(ushort boatIndex, Dictionary<uint, ItemManifestDto> rows,
+                Dictionary<uint, WarmDeckFuelProof> warmFuel)
+            {
+                BoatIndex = boatIndex;
+                Rows = rows;
+                WarmFuel = warmFuel;
+            }
+        }
+
         internal bool ReconcileHandoverDeck(ushort index, Transform boat, ItemManifestDto[] deck,
-            out Dictionary<uint, ItemManifestDto> reconciled)
+            out HandoverDeckEvidence reconciled)
         {
             reconciled = null;
-            if (deck == null || !_baselineReady || BoatSync.ResolveSaveableBody(boat) == null) return false;
+            if (deck == null || !_baselineReady || BoatSync.ResolveSaveableBody(boat) == null ||
+                NativeLampSession?.CanReconcileNativeFixtureDeck == false) return false;
             var rows = new Dictionary<uint, ItemManifestDto>(deck.Length);
             foreach (var row in deck)
             {
@@ -76,36 +112,126 @@ namespace SailwindCoop.Sync
                     return false;
                 rows.Add(row.ItemId, row);
             }
+            var warmFuel = new Dictionary<uint, WarmDeckFuelProof>();
+            foreach (var row in deck)
+            {
+                int id = (int)row.ItemId;
+                if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > row.ItemRevision ||
+                    !_byInstanceId.TryGetValue(id, out var entry) || !(entry.Item is ShipItemStoveFuel item) ||
+                    item == null || (!ItemComponents.InStove(item) && entry.AppliedRemoteState?.Details?.FuelInserted != true))
+                    continue;
+
+                // The cold reconciler assigns manifest revisions to existing scene objects. They
+                // cannot attest which stove was attached before that assignment. Only an already
+                // applied, exact-revision state from the remote authority proves this warm link.
+                if (!TryMatchWarmDeckFuel(entry, index, boat, row, rows, out var proof)) return false;
+                warmFuel.Add(row.ItemId, proof);
+            }
             ReconcileColdWakeupDeckItems(index, boat, deck, handoverRestore: true);
             foreach (var row in deck)
             {
                 int id = (int)row.ItemId;
                 if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > row.ItemRevision) continue;
                 if (!_byInstanceId.TryGetValue(id, out var item) || item?.Item == null ||
-                    item.PrefabIndex != row.PrefabIndex || item.Item.currentActualBoat != boat ||
-                    item.Item.transform.parent != boat ||
+                    item.PrefabIndex != row.PrefabIndex) return false;
+                if (warmFuel.TryGetValue(row.ItemId, out var proof))
+                {
+                    if (!MatchesCapturedWarmFuel(item, index, boat, rows, proof)) return false;
+                    continue;
+                }
+                if (item.Item.currentActualBoat != boat || item.Item.transform.parent != boat ||
                     item.Item.GetItemRigidbody()?.GetBody() == null) return false;
             }
-            reconciled = rows;
+            reconciled = new HandoverDeckEvidence(index, rows, warmFuel);
             return true;
         }
 
-        internal bool HandoverDeckReady(Transform boat, DeckItemPoseDto[] poses,
-            Dictionary<uint, ItemManifestDto> reconciled)
+        internal bool HandoverDeckReady(Transform boat, DeckItemPoseDto[] poses, HandoverDeckEvidence reconciled)
         {
             Transform body = BoatSync.ResolveSaveableBody(boat);
             if (body == null || reconciled == null) return false;
+            if ((poses == null || poses.Length == 0) && reconciled.WarmFuel.Count == 0) return true;
             RefreshItems(force: true);
+
+            // A real Final may omit all bound fuel from LiveItems. The warm proof still
+            // has to be valid at takeover, not just at manifest reconcile.
+            foreach (var pair in reconciled.WarmFuel)
+            {
+                int id = (int)pair.Key;
+                if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > pair.Value.FuelRevision) continue;
+                if (!_byInstanceId.TryGetValue(id, out var entry) ||
+                    !MatchesCapturedWarmFuel(entry, reconciled.BoatIndex, boat, reconciled.Rows, pair.Value))
+                    return false;
+            }
+            if (poses == null) return true;
             foreach (var pose in poses)
             {
                 if (pose == null || pose.ItemId == 0 || pose.ItemId > int.MaxValue) continue;
                 int id = (int)pose.ItemId;
                 if (_tombstones.Contains(id) || ConfirmedHandoverRevision(id) > pose.ItemRevision) continue;
                 if (!_byInstanceId.TryGetValue(id, out var entry)) return false;
+                if (reconciled.WarmFuel.TryGetValue(pose.ItemId, out var proof))
+                {
+                    // The DB fallback may repeat the original stationary row, but it must
+                    // never promote the already proven native child into a loose body.
+                    if (!pose.RepeatsStationaryDeckRow(proof.FuelRow)) return false;
+                    continue;
+                }
                 if (CanApplyDeckPose(entry, pose)) continue;
-                if (!reconciled.TryGetValue(pose.ItemId, out var row) || !pose.RepeatsStationaryDeckRow(row) ||
+                if (!reconciled.Rows.TryGetValue(pose.ItemId, out var row) || !pose.RepeatsStationaryDeckRow(row) ||
                     !MatchesBoundDeckAttachment(entry, boat, body, row)) return false;
             }
+            return true;
+        }
+
+        private bool MatchesCapturedWarmFuel(ItemEntry entry, ushort index, Transform boat,
+            Dictionary<uint, ItemManifestDto> rows, WarmDeckFuelProof prior) =>
+            TryMatchWarmDeckFuel(entry, index, boat, prior.FuelRow, rows, out var actual) &&
+            ReferenceEquals(prior.Fuel, actual.Fuel) && ReferenceEquals(prior.Stove, actual.Stove) &&
+            prior.FuelId == actual.FuelId && prior.StoveId == actual.StoveId &&
+            prior.FuelRevision == actual.FuelRevision && prior.StoveRevision == actual.StoveRevision;
+
+        private static bool MatchesAppliedDeckState(ItemStateMsg state, ushort index, ItemManifestDto row) =>
+            state != null && row.ItemRevision != 0 && state.InstanceId == (int)row.ItemId &&
+            state.PrefabIndex == row.PrefabIndex && state.Revision == row.ItemRevision &&
+            state.Frame == CoordFrame.Boat && state.BoatIndex == index && state.Sold &&
+            state.HolderNetId == 0 && state.InventorySlot < 0 && state.CrateId == 0 && state.CargoPort < 0;
+
+        // These checks are intentionally conjunctive: geometry or prefab type alone is not
+        // an identity or an accepted fuel-to-stove transition.
+        private bool TryMatchWarmDeckFuel(ItemEntry entry, ushort index, Transform boat, ItemManifestDto row,
+            Dictionary<uint, ItemManifestDto> rows, out WarmDeckFuelProof proof)
+        {
+            proof = default;
+            var item = entry?.Item;
+            if (item == null || entry.InstanceId != (int)row.ItemId || entry.Revision != Math.Max(1u, row.ItemRevision) ||
+                entry.PrefabIndex != row.PrefabIndex || !item.gameObject.activeInHierarchy || item.nailed ||
+                item.held != null || LocalHand(item) || entry.HolderNetId != 0 || entry.InventorySlot >= 0 ||
+                entry.PendingDrop || entry.PendingDropHandover || entry.NativeContainerReplica ||
+                _localHeld.ContainsKey(item) || _hiddenVisuals.ContainsKey(item) || _destroyingItems.Contains(item) ||
+                IsOperationCreated(item) || InPersonalInventory(item) || CrateIdOf(entry) != 0 || CargoPortOf(item) >= 0 ||
+                !IsCurrentItemEntry(entry) || !MatchesAppliedDeckState(entry.AppliedRemoteState, index, row) ||
+                !ItemComponents.TryGetBoundFuelStove(item, out var stove)) return false;
+            // Vanilla FreezeItem disables the proxy object without necessarily setting inStove.
+            var proxy = item.itemRigidbodyC;
+            if (proxy == null || proxy.gameObject.activeSelf || proxy.GetCurrentBox() != null ||
+                proxy.GetCurrentInventorySlot() != null) return false;
+
+            int stoveId = InstanceIdOf(stove);
+            var binding = entry.AppliedRemoteState.Details;
+            if (stoveId <= 0 || binding?.HasFuel != true || !binding.FuelInserted || binding.FuelStoveId != stoveId ||
+                !rows.TryGetValue((uint)stoveId, out var stoveRow) ||
+                !_byInstanceId.TryGetValue(stoveId, out var parent) || parent.Item != stove ||
+                parent.PrefabIndex != stoveRow.PrefabIndex || parent.Revision != stoveRow.ItemRevision ||
+                !IsCurrentItemEntry(parent) || !MatchesAppliedDeckState(parent.AppliedRemoteState, index, stoveRow) ||
+                parent.AppliedRemoteState.Details?.HasStove != true ||
+                stove.currentActualBoat != boat || !stove.transform.IsChildOf(boat) || !stove.gameObject.activeInHierarchy ||
+                stove.held != null || LocalHand(stove) || parent.HolderNetId != 0 || parent.InventorySlot >= 0 ||
+                parent.PendingDrop || parent.PendingDropHandover || parent.NativeContainerReplica ||
+                _localHeld.ContainsKey(stove) || _hiddenVisuals.ContainsKey(stove) || _destroyingItems.Contains(stove) ||
+                _tombstones.Contains(stoveId) || CrateIdOf(parent) != 0 || CargoPortOf(stove) >= 0) return false;
+
+            proof = new WarmDeckFuelProof(item, stove, row, stoveRow);
             return true;
         }
 
@@ -241,8 +367,12 @@ namespace SailwindCoop.Sync
             if (_pendingDedicatedBootstrapSpawns.Count != 0 && _byItem.TryGetValue(item, out var entry) &&
                 PlacementPending(entry)) return true;
             if (!HandoverManifestHeld()) return false;
-            var hull = item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform);
-            return hull != null && DeckAuthorityHeld(BoatLocator.IndexOf(hull));
+            var hull = ItemSupportBoat(item);
+            if (hull != null && DeckAuthorityHeld(BoatLocator.IndexOf(hull))) return true;
+            // While a moved log's old ledger placement is still in flight, respect both cuts.
+            return item.currentActualBoat != null && item.currentActualBoat != hull &&
+                ItemComponents.TryGetBoundFuelStove(item, out _) &&
+                DeckAuthorityHeld(BoatLocator.IndexOf(item.currentActualBoat));
         }
 
         private bool HandoverManifestHeld()

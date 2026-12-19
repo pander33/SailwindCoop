@@ -388,6 +388,8 @@ namespace SailwindCoop.Sync
                     var mode = child.Stream.Next(InstrumentChanged(child.Sent, request));
                     if (mode == StreamSend.None) return;
                     reliable = mode == StreamSend.Reliable;
+                    // A periodic stream also has one reliable resting packet.
+                    request.Final = reliable;
                 }
                 else child.Stream.Sent(final);
                 child.Sent = request;
@@ -400,6 +402,7 @@ namespace SailwindCoop.Sync
                 var mode = child.Stream.Next(InstrumentChanged(child.Sent, state));
                 if (mode == StreamSend.None) return;
                 reliable = mode == StreamSend.Reliable;
+                state.Final = reliable;
             }
             else child.Stream.Sent(final);
             state.Revision = ++child.Revision; child.Sent = state;
@@ -573,7 +576,9 @@ namespace SailwindCoop.Sync
                 child.Body.isKinematic = msg.Kinematic;
                 if (!msg.Kinematic) child.Body.velocity = msg.Velocity;
             }
-            SessionGateway.Send(_net, state, SessionGateway.CanSendUnreliable(_net) ? DeliveryMethod.Unreliable : DeliveryMethod.ReliableOrdered);
+            // If the owner's stream has settled, no later pose will repair a dropped relay.
+            SessionGateway.Send(_net, state, state.Final || !SessionGateway.CanSendUnreliable(_net)
+                ? DeliveryMethod.ReliableOrdered : DeliveryMethod.Unreliable);
         }
         private static void CopyInstrument(InstrumentBody source, InstrumentBody target)
         {

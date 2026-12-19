@@ -73,10 +73,29 @@ namespace SailwindCoop.WorldServer
         }
 
         private readonly Dictionary<ushort, ShelfHold> _shelfHolds = new Dictionary<ushort, ShelfHold>();
+        private long _nextShelfHoldExpiry = long.MaxValue;
+
+        private void ExpireShelfHolds(long now)
+        {
+            if (now < _nextShelfHoldExpiry) return;
+            _nextShelfHoldExpiry = long.MaxValue;
+            List<ushort> expired = null;
+            foreach (var pair in _shelfHolds)
+            {
+                if (pair.Value.Until <= now)
+                    (expired ??= new List<ushort>()).Add(pair.Key);
+                else
+                    _nextShelfHoldExpiry = Math.Min(_nextShelfHoldExpiry, pair.Value.Until);
+            }
+
+            if (expired != null)
+                foreach (ushort slot in expired)
+                    _shelfHolds.Remove(slot);
+        }
 
         // A live contention guard, not a financial receipt. A grant can execute only for three
-        // seconds on the initiating UI. On a lost reply/disconnect retain the lock for a full
-        // restock instead of assuming no payment. Only confirmed timers enter world_ephemeral.
+        // seconds on the initiating UI. On a lost reply/disconnect retain that slot's lock for
+        // a full restock instead of assuming no payment. Only confirmed timers enter world_ephemeral.
         internal void HandleShelfReservation(WorldClientSession session, ShopRequestMsg request, long now)
         {
             if (session.Stage != PeerJoinStage.Playing || !session.SupportsShelfReservations) return;
@@ -90,6 +109,7 @@ namespace SailwindCoop.WorldServer
                 if (request.Kind == ShopKind.ReserveShelf) Reply(false, ShopFailReason.ShopNotFound);
                 return;
             }
+            ExpireShelfHolds(now);
             if (request.Kind != ShopKind.ReserveShelf)
             {
                 // A late outcome must never release the next customer's lock. A genuine purchase
@@ -127,24 +147,15 @@ namespace SailwindCoop.WorldServer
                 }
             // Never evict another buyer's active deadline to make room. The existing
             // checkpoint format has a 256-entry bound shared by all physical shelves.
-            int occupied = _recentShopTaken.Count;
-            foreach (var pair in _shelfHolds)
-            {
-                if (now >= pair.Value.Until) continue;
-                occupied++;
-                if (pair.Key == slot || pair.Value.Actor == session.NetId)
-                {
-                    Reply(false, ShopFailReason.ItemNotFound);
-                    return;
-                }
-            }
-            if (occupied >= MaxEphemeralShop)
+            if (_shelfHolds.ContainsKey(slot) || _recentShopTaken.Count + _shelfHolds.Count >= MaxEphemeralShop)
             {
                 Reply(false, ShopFailReason.ItemNotFound);
                 return;
             }
-            _shelfHolds[slot] = new ShelfHold { Session = session.SessionId, Actor = session.NetId,
-                Request = request.InstanceId, Until = now + ShopTakenMsg.RespawnMs };
+            long until = now + ShopTakenMsg.RespawnMs;
+            _shelfHolds.Add(slot, new ShelfHold { Session = session.SessionId, Actor = session.NetId,
+                Request = request.InstanceId, Until = until });
+            _nextShelfHoldExpiry = Math.Min(_nextShelfHoldExpiry, until);
             Reply(true, ShopFailReason.None);
         }
     }

@@ -28,7 +28,8 @@ namespace SailwindCoop.Sync
         private static CoopNet Net => CoopBehaviour.Instance?.Net;
         private static bool Active => Ready && SessionGateway.CanReceiveModState(Net);
         private static bool Host => SessionGateway.IsHostOrBubbleLeader(Net);
-        private static bool Guest => SessionGateway.CanReceiveClientModState(Net) && !Host;
+        private static bool Guest => SessionGateway.CanReceiveClientModState(Net) && !Host &&
+            SessionGateway.HasRemoteModFeature(Net, ModFeatures.Clothesline);
 
         internal static void Install(Harmony harmony)
         {

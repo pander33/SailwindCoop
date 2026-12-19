@@ -862,12 +862,28 @@ namespace SailwindCoop.Sync
             if (hookId <= 0 || hookPrefab <= 0) return;
             if (!_hostIds.Contains(e.InstanceId) || !_hostIds.Contains(hookId)) return;
 
+            bool exactLegacyHook = IsVanillaLampSocket(hook);
+            CoordFrame supportFrame = CoordFrame.World;
+            ushort supportBoat = BoatLocator.NoBoat;
+            if (exactLegacyHook && !LegacyHookFrame(hook, out supportFrame, out supportBoat))
+            {
+                // The hook moved outside this authority while we had the item in hand.
+                // Cancel only our verified joint; vanilla can perform the subsequent drop.
+                if (LegacyLampBond(item, hook)) DisconnectHangable(item);
+                return;
+            }
             _suppressNextDrop.Add(item);
             _localHeld.Remove(item);
             SnapHangableToHook(item, hook);
             MoveProxyToItem(item, kinematic: true, Vector3.zero);
             SetProxyAttached(item, true);
             var msg = BuildRequest(e, ItemAction.LampHook, _net.Clock.ServerTick);
+            if (exactLegacyHook)
+            {
+                msg.Frame = supportFrame;
+                msg.BoatIndex = supportBoat;
+                EncodeLegacyHookPose(item, supportFrame, supportBoat, out msg.Pos, out msg.Rot);
+            }
             msg.CrateId = hookId;
             msg.CargoIndex = hookPrefab;
             msg.Attached = true;

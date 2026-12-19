@@ -26,6 +26,7 @@ namespace SailwindCoop.Sync
         private static MethodInfo _swapToOpen;
         private static MethodInfo _withdrawSwap;
         private static PropertyInfo _swapSlotProp;
+        private static float _nextCutUnavailableNotice;
 
         public static void Init()
         {
@@ -69,7 +70,7 @@ namespace SailwindCoop.Sync
             {
                 if (_cutContainer != null)
                     harmony.Patch(_cutContainer,
-                        prefix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PreCutContainer)),
+                        prefix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PreCutContainer)) { priority = Priority.First },
                         postfix: new HarmonyMethod(typeof(RadRefinementsCompat), nameof(PostCutContainer)));
                 if (_swapItems != null)
                     harmony.Patch(_swapItems,
@@ -94,15 +95,33 @@ namespace SailwindCoop.Sync
         private static bool IsClient =>
             ItemSync.Instance?.IsClientSession == true;
 
-        private static void PreCutContainer(out HashSet<ShipItemStoveFuel> __state)
+        private static bool PreCutContainer(out HashSet<ShipItemStoveFuel> __state)
         {
             __state = null;
+            if (SessionGateway.IsDedicatedActive)
+            {
+                // A separate spawn followed by Consume is not atomic. It also cannot
+                // remove this source via the Dedicated food/hook consumption path.
+                // Do not perform either local effect, even on the bubble simulator.
+                if (SessionGateway.IsDedicatedPlaying && !InteractionContext.Suppressed &&
+                    UnityEngine.Time.unscaledTime >= _nextCutUnavailableNotice)
+                {
+                    _nextCutUnavailableNotice = UnityEngine.Time.unscaledTime + 2f;
+                    const string text = "Cutting containers into firewood is unavailable on this server.";
+                    Runtime.CoopBehaviour.Notice(text);
+                    try { NotificationUi.instance?.ShowNotification(text); }
+                    catch { /* The native cut must stay blocked even if the UI is unavailable. */ }
+                }
+                return false;
+            }
+
             try
             {
-                if (!IsClient) return;
-                __state = new HashSet<ShipItemStoveFuel>(UnityEngine.Object.FindObjectsOfType<ShipItemStoveFuel>());
+                if (IsClient)
+                    __state = new HashSet<ShipItemStoveFuel>(UnityEngine.Object.FindObjectsOfType<ShipItemStoveFuel>());
             }
             catch { __state = null; }
+            return true;
         }
 
         private static void PostCutContainer(ShipItem __0, HashSet<ShipItemStoveFuel> __state)

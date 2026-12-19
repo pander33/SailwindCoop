@@ -73,8 +73,8 @@ namespace SailwindCoop.Sync
             {
                 foreach (var stove in UnityEngine.Object.FindObjectsOfType<ShipItemStove>())
                 {
-                    if (stove != null && stove.gameObject.activeInHierarchy && stove.GetHeat() > 0.01f &&
-                        (stove.transform.position - pos).sqrMagnitude <= maxDistSq)
+                    if (stove != null && stove.gameObject.activeInHierarchy &&
+                        (stove.transform.position - pos).sqrMagnitude <= maxDistSq && ItemComponents.HasActiveStoveFire(stove))
                         return true;
                 }
                 return false;
@@ -83,8 +83,8 @@ namespace SailwindCoop.Sync
             _stoves.RemoveWhere(IsStoveGone);
             foreach (var stove in _stoves)
             {
-                if (stove != null && stove.gameObject.activeInHierarchy && stove.GetHeat() > 0.01f &&
-                    (stove.transform.position - pos).sqrMagnitude <= maxDistSq)
+                if (stove != null && stove.gameObject.activeInHierarchy &&
+                    (stove.transform.position - pos).sqrMagnitude <= maxDistSq && ItemComponents.HasActiveStoveFire(stove))
                     return true;
             }
             return false;

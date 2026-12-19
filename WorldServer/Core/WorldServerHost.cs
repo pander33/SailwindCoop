@@ -464,6 +464,7 @@ namespace SailwindCoop.WorldServer
             if (RequiresStorageRecovery) return;
             FlushScheduledDisconnects(logicNowMs);
             ExpireNativeLampTickets(logicNowMs);
+            ExpireShelfHolds(logicNowMs);
             Scheduler?.Pump(logicNowMs);
             if (RequiresStorageRecovery) return;
 

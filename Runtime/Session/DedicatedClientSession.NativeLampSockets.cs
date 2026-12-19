@@ -27,6 +27,15 @@ namespace SailwindCoop.Runtime
         private readonly NativeLampLocalRequest _nativeLampLocalRequest = new NativeLampLocalRequest();
 
         internal bool UsesNativeLampSockets => SupportsScopedAuthorityV1 && _nativeLampAdvertised && _nativeLampModeConfirmed;
+
+        // The vessel manifest is a deck list, not a fitting list. Its negative
+        // reconciliation may run only once the current logical graph is known,
+        // without waiting for any Unity endpoint or handover to finish.
+        internal bool CanReconcileNativeFixtureDeck => !UsesNativeLampSockets ||
+            _scopedJoin.IsValid && _authority.HasBubbleAssignment &&
+            _nativeLampBubble == _authority.ActiveBubbleId && _nativeLampEpoch == _authority.ActiveBubbleEpoch &&
+            _nativeLampProjection.HasCompleteLogicalCut && (!UsesNativeWalls || _nativeFittings.HasCompleteLogicalCut);
+
         internal bool GuardsNativeLampPlacement(uint item) =>
             UsesNativeLampSockets && (_nativeLampProjection.GuardsLegacyPlacement(item) ||
                 UsesNativeWalls && _nativeFittings.Guards(item));
@@ -138,7 +147,8 @@ namespace SailwindCoop.Runtime
                 out _, out _, out _, out _))
                 return true; // An already replaced scope must not cause another reset.
             var result = _nativeLampProjection.Receive(env, snapshot, out _);
-            if (result == NativeSocketStageResult.NeedSnapshot)
+            if (result == NativeSocketStageResult.NeedSnapshot ||
+                snapshot && result == NativeSocketStageResult.Rejected && !_nativeLampProjection.HasCompleteLogicalCut)
                 EndLink("native-lamp-scope-lost", "Native fitting changes could not catch up. Rejoin to recover.");
             bool staged = result == NativeSocketStageResult.Staged || result == NativeSocketStageResult.Duplicate;
             if (staged && !snapshot && UsesNativeWalls &&

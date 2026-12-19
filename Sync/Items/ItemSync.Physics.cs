@@ -435,6 +435,7 @@ namespace SailwindCoop.Sync
                     tr.GetChild(i).localScale = st.ChildScales[i];
             }
             _hiddenVisuals.Remove(item);
+            if (item is ShipItemLight light) LightSync.SetWorldEmissionVisible(light, visible: true);
         }
 
         private static void SetRemoteInventoryVisual(ShipItem item, bool hidden)
@@ -472,6 +473,7 @@ namespace SailwindCoop.Sync
                             st.ChildScales.Add(tr.GetChild(i).localScale);
                         _hiddenVisuals[item] = st;
                     }
+                    if (item is ShipItemLight light) LightSync.SetWorldEmissionVisible(light, visible: false);
                 }
                 else
                 {
@@ -508,19 +510,10 @@ namespace SailwindCoop.Sync
                 // Как и в SetRemoteInventoryVisual: включаем только те рендереры, что выключали
                 // сами, и возвращаем сохранённые масштабы — иначе служебные меши сложных
                 // предметов (мангал) становятся видимыми белыми кубами.
-                if (_hiddenVisuals.TryGetValue(item, out var st))
-                {
-                    foreach (var r in st.Disabled)
-                        if (r != null) r.enabled = true;
-                    if (!inInventory)
-                    {
-                        item.transform.localScale = st.RootScale;
-                        var t = item.transform;
-                        for (int i = 0; i < t.childCount && i < st.ChildScales.Count; i++)
-                            t.GetChild(i).localScale = st.ChildScales[i];
-                    }
-                    _hiddenVisuals.Remove(item);
-                }
+                RestoreHiddenVisualsOnly(item, restoreScale: !inInventory);
+                // Role changes can transfer a previously hidden belt item into our local
+                // belt or hand. The emission flag must clear even if the visual cache was retired.
+                if (item is ShipItemLight light) LightSync.SetWorldEmissionVisible(light, visible: true);
                 SetRootCollider(item, !inInventory);
                 if (item is ShipItemBroom)
                 {
@@ -1345,7 +1338,8 @@ namespace SailwindCoop.Sync
             }
         }
 
-        private static void MoveProxyToItem(ShipItem item, bool kinematic, Vector3 vel, ItemRigidbody preloadedProxy = null)
+        private static void MoveProxyToItem(ShipItem item, bool kinematic, Vector3 vel, ItemRigidbody preloadedProxy = null,
+            bool preserveCollisionMode = false)
         {
             try
             {
@@ -1379,7 +1373,7 @@ namespace SailwindCoop.Sync
                 // detection off entirely; restore it when the item is freed to local physics. Free
                 // cargo on a client stays solid as an obstacle for the hand (_solidCargo).
                 bool wantDetect = !kinematic || solid;
-                if (body.detectCollisions != wantDetect) body.detectCollisions = wantDetect;
+                if (!preserveCollisionMode && body.detectCollisions != wantDetect) body.detectCollisions = wantDetect;
                 // The drop pose can overlap the pile. Keep the correction speed capped even
                 // when the body will only become dynamic after someone gets out of bed.
                 if (!kinematic && !waitingForVanillaCollider) body.maxDepenetrationVelocity = SettleDepenetration;

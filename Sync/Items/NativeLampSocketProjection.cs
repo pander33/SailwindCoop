@@ -24,8 +24,9 @@ namespace SailwindCoop.Sync
         private uint _bubble, _epoch;
         private ulong _cut, _candidateCut;
         private ushort _nextPart, _parts;
-        private bool _ready;
+        private bool _ready, _snapshotPending;
         internal bool IsReady => _ready;
+        internal bool HasCompleteLogicalCut => _ready && !_snapshotPending;
         internal int KnownCount => _known.Count;
         internal IEnumerable<NativeLampSocketBinding> Bindings => _known.Values;
         internal bool TryGet(uint item, out NativeLampSocketBinding row) => _known.TryGetValue(item, out row);
@@ -39,7 +40,7 @@ namespace SailwindCoop.Sync
 
         internal bool BlocksRefit(ushort boat)
         {
-            if (!_ready || _candidate != null) return true;
+            if (!HasCompleteLogicalCut) return true;
             foreach (var row in _known.Values)
                 if (row.Boat == boat && (row.Disposition == NativeSocketDisposition.Attached ||
                     _unresolved.Contains(row.Item))) return true;
@@ -48,7 +49,7 @@ namespace SailwindCoop.Sync
 
         internal bool NeedsNativeBoat(ushort boat)
         {
-            if (!_ready) return true;
+            if (!HasCompleteLogicalCut) return true;
             foreach (uint item in _unresolved)
                 if (_known.TryGetValue(item, out var row) && row.Boat == boat) return true;
             return false;
@@ -60,7 +61,7 @@ namespace SailwindCoop.Sync
             _bubble = bubble;
             _epoch = epoch;
             _cut = 0;
-            _ready = false;
+            _ready = _snapshotPending = false;
             _handWait.Reset();
             _witnessUntil.Clear();
             _known.Clear();
@@ -88,7 +89,7 @@ namespace SailwindCoop.Sync
 
             if (!snapshot)
             {
-                if (!_ready || _candidate != null) return NativeSocketStageResult.NeedSnapshot;
+                if (!HasCompleteLogicalCut) return NativeSocketStageResult.NeedSnapshot;
                 var row = rows[0];
                 if (_known.TryGetValue(row.Item, out var prior))
                 {
@@ -127,6 +128,9 @@ namespace SailwindCoop.Sync
             if (_ready && cut < _cut) return NativeSocketStageResult.Rejected;
             if (part == 0)
             {
+                // An old usable graph is not full coverage for absence
+                // pruning while its reliable replacement is incomplete.
+                _snapshotPending = true;
                 _candidate = new Dictionary<uint, NativeLampSocketBinding>();
                 _candidateOccupancy = new Dictionary<uint, uint>();
                 _candidateCut = cut;
@@ -179,6 +183,7 @@ namespace SailwindCoop.Sync
             _occupancy = _candidateOccupancy;
             _cut = cut;
             _ready = true;
+            _snapshotPending = false;
             CancelCandidate();
             noLongerInterested = noInterest.ToArray();
             return NativeSocketStageResult.Staged;
@@ -199,6 +204,7 @@ namespace SailwindCoop.Sync
             Func<NativeLampSocketBinding, NativeSocketEndpointState> hook,
             Func<NativeLampSocketBinding, ItemApplyStatus> project, float now = 0f)
         {
+            if (!HasCompleteLogicalCut) return false;
             bool needNewScope = false;
             int attempts = Math.Min(DeferredBootstrapSpawns<NativeLampSocketBinding>.ScanBudget, _pending.Count);
             int writes = 0;

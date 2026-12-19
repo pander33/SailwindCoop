@@ -36,8 +36,12 @@ internal static partial class Program
         Assert(p.Stage(start, true) && p.Stage(Snapshot(1, Wall()), true) && !p.Commit(12, new[] { bond }) &&
             !p.IsReady && !p.Guards(5), "unresolved hook never publishes a partial endpoint set");
         Assert(p.Stage(start, true) && p.Stage(Snapshot(1, hook, Wall()), true) &&
-            !p.Commit(13, new[] { bond }) && p.Commit(12, new[] { bond }) && p.Guards(5) &&
-            p.Requires(1020) && !p.Requires(1010), "the endpoint graph and link cut must match per actual vessel");
+            !p.Commit(13, new[] { bond }) && !p.HasCompleteLogicalCut &&
+            p.Commit(12, new[] { bond }) && p.HasCompleteLogicalCut && p.Guards(5) &&
+            p.Requires(1020) && !p.Requires(1010), "the endpoint graph and link cut must match before deck pruning, without waiting for Unity");
+        Assert(p.Stage(start, true) && !p.HasCompleteLogicalCut && p.Guards(6) &&
+            p.Stage(Snapshot(1, hook, Wall()), true) && p.Commit(12, new[] { bond }) && p.HasCompleteLogicalCut,
+            "a replacement fixture graph suspends deck pruning without losing old endpoint protection");
         var applied = new List<uint>();
         NativeFittingResult Apply(NativeFittingSeed seed)
         {

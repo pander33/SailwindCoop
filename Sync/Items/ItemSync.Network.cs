@@ -197,6 +197,12 @@ namespace SailwindCoop.Sync
                 // Host dropped: send exactly one reliable free-state so clients stop following the hand,
                 // place the item at the release point and resume local physics with the throw impulse.
                 SetHolder(e, 0);
+                var nativeHook = ReadVanillaLampSocketClaim(item);
+                if (LegacyLampBond(item, nativeHook))
+                {
+                    if (!PublishLegacyHookAttachment(e, nativeHook)) _pendingLegacyLampHooks[item] = nativeHook;
+                    return;
+                }
                 // The host's own copy may still be a puppet from when a client carried it (a lantern
                 // a client hung on a hook keeps that state while hanging): its ItemRigidbody is off,
                 // so the game would never make it fall. The host's drop gives it back to the game.
@@ -502,6 +508,7 @@ namespace SailwindCoop.Sync
                         ie.Revision = Math.Max(ie.Revision, GetTrackedRevision(ie.InstanceId));
                     if (msg.InventorySlot >= 0)
                     {
+                        if (ie.Item is ShipItemLampHook stowedHook) ReleaseLegacyHookOccupant(stowedHook);
                         SetHolder(ie, actor);
                         if (ie.Item is ShipItemOar invOar) RecordRemoteOarAmount(invOar, -1f);
                         _localHeld[ie.Item] = actor;
@@ -573,22 +580,44 @@ namespace SailwindCoop.Sync
                 }
                 if (hook != null && e.Item != null && e.Item.GetComponent<HangableItem>() != null)
                 {
+                    bool exactHook = IsVanillaLampSocket(hook);
+                    CoordFrame hookFrame = CoordFrame.World;
+                    ushort hookBoat = BoatLocator.NoBoat;
+                    if (exactHook && (!LegacyHookFrame(hook, out hookFrame, out hookBoat) ||
+                        BlocksNativeLampLegacyItem(InstanceIdOf(hook))))
+                    {
+                        SessionGateway.Send(_net, BuildState(e, _net.Clock.ServerTick), LiteNetLib.DeliveryMethod.ReliableOrdered);
+                        return;
+                    }
                     e.InventorySlot = -1;
                     SetHolder(e, 0);
                     _localHeld.Remove(e.Item);
                     e.Item.held = null;
                     RestoreHiddenVisualsOnly(e.Item);
-                    bool vanillaSocket = IsVanillaLampSocket(hook);
+                    bool vanillaSocket = exactHook;
                     bool hung = vanillaSocket && HasVerifiedNativeLampHook(e.Item, hook);
                     if (!hung)
                     {
                         SetProxyAttached(e.Item, false);
-                        ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
-                                      FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
+                        bool supportReady = true;
+                        if (!vanillaSocket)
+                            ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, Vector3.zero,
+                                          FoldableState.Capture(e.Item), e.Item.health, e.Item.sold, e.Item.nailed, held: false);
+                        else
+                        {
+                            SnapHangableToHook(e.Item, hook);
+                            if (hookFrame == CoordFrame.Boat)
+                            {
+                                EnsureBoatParentState(e.Item, hookBoat);
+                                supportReady = e.Item.currentActualBoat == BoatLocator.FindByIndex(hookBoat) &&
+                                    e.Item.currentWalkCol != null;
+                            }
+                            else if (e.Item.currentActualBoat != null) EnsureWorldParentState(e.Item);
+                        }
                         var hangableItem = e.Item.GetComponent<HangableItem>();
                         try
                         {
-                            hung = vanillaSocket ? TryReplayVanillaLampSocket(e.Item, hook) :
+                            hung = vanillaSocket ? supportReady && TryReplayVanillaLampSocket(e.Item, hook) :
                                 (hangableItem.IsHanging() || (hook.OnItemClick(e.Item) && hangableItem.IsHanging()));
                         }
                         catch (Exception ex)
@@ -606,7 +635,10 @@ namespace SailwindCoop.Sync
                         // occupant's joint; only reset this item's unattached proxy.
                         if (vanillaSocket) ClearUnbackedNativeLampClaim(e.Item);
                         ClearStaleHangFlags(e.Item);
-                        EnterFreeDynamic(e.Item, msg.Frame, Vector3.zero, "host lamp-hook occupied #" + e.Index);
+                        var releaseFrame = vanillaSocket
+                            ? (e.Item.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World)
+                            : msg.Frame;
+                        EnterFreeDynamic(e.Item, releaseFrame, Vector3.zero, "host lamp-hook occupied #" + e.Index);
                         e.WasActive = false;
                         var freeState = BuildState(e, _net.Clock.ServerTick);
                         freeState.HolderNetId = 0;
@@ -615,6 +647,11 @@ namespace SailwindCoop.Sync
                         e.WasActive = !e.Item.nailed && !ItemComponents.InStove(e.Item) && !IsHanging(e.Item);
                         SessionGateway.Send(_net, freeState, LiteNetLib.DeliveryMethod.ReliableOrdered);
                         Remember("reject lamp-hook #" + e.Index + " hook=" + msg.CrateId + " occupied, actor=" + actor);
+                        return;
+                    }
+                    if (vanillaSocket)
+                    {
+                        if (!PublishLegacyHookAttachment(e, hook)) _pendingLegacyLampHooks[e.Item] = hook;
                         return;
                     }
                     SnapHangableToHook(e.Item, hook);
@@ -667,6 +704,7 @@ namespace SailwindCoop.Sync
                 Runtime.CoopBehaviour.Instance?.Dedicated?.SupportsReleasedMissionDelivery == true;
             if (msg.Action == ItemAction.Pickup)
             {
+                if (e.Item is ShipItemLampHook pickedHook) ReleaseLegacyHookOccupant(pickedHook);
                 e.InventorySlot = -1;
                 SetHolder(e, actor);
                 _localHeld[e.Item] = actor;
@@ -696,6 +734,9 @@ namespace SailwindCoop.Sync
 
             bool acceptClientScalars = (msg.Action == ItemAction.State || msg.Action == ItemAction.Drop) &&
                 !e.ContentEpoch.SupersedesClientScalars(actor, msg.KnownRevision) && !IsConsumableItem(e.Item, e.PrefabIndex);
+            // A vanilla lamp burns/refuels only on the authority. Old clients send a
+            // generic State immediately after LoadFuel; it must not bypass the paired commit.
+            if (e.Item is ShipItemLight) msg.Health = e.Item.health;
             bool worldDrop = msg.Action == ItemAction.Drop && msg.Frame == CoordFrame.World;
             bool delayedContainerDrop = msg.Action == ItemAction.Drop && msg.CargoIndex == -2;
             bool attachedDrop = msg.Action == ItemAction.Drop && msg.Attached;
@@ -704,24 +745,32 @@ namespace SailwindCoop.Sync
                 msg.Health = KeepWorldOwned(e, msg.Details, msg.Health, captureModPayloads: false);
             // The holder's pose stream is played from a buffer (ApplyClientHeldOnHost); a pose from
             // anyone else, and every other action, is put down at once as before.
+            bool oarWaterChanged = false;
             if (msg.Action == ItemAction.Pose && e.HolderNetId == actor)
+            {
+                var previous = e.HeldSample;
                 BufferClientHeldPose(e, msg);
-            else if (msg.Action == ItemAction.State && e.HolderNetId == actor)
+                if (e.Item is ShipItemOar oar && ReferenceEquals(e.HeldSample, msg) && ValidOarWaterAmount(msg.Amount))
+                {
+                    RecordRemoteOarAmount(oar, msg.Amount);
+                    oarWaterChanged = previous == null || previous.Amount != msg.Amount;
+                }
+            }
+            else if (msg.Action == ItemAction.State && (e.HolderNetId == actor || e.Item is ShipItemLight))
             {
                 if (acceptClientScalars)
-                    ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed);
+                    ApplyScalarState(e.Item, msg.Amount, msg.Health, msg.Sold, msg.Nailed, msg.LightOn);
             }
             else
                 ApplyWirePose(e.Item, msg.Frame, msg.BoatIndex, msg.Pos, msg.Rot, msg.Vel,
                               acceptClientScalars ? msg.Amount : FoldableState.Capture(e.Item),
                               acceptClientScalars ? msg.Health : e.Item.health,
                               acceptClientScalars ? msg.Sold : e.Item.sold, acceptClientScalars ? msg.Nailed : e.Item.nailed,
-                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || attachedDrop || HangingHammocksCompat.IsHung(e.Item));
+                              e.HolderNetId != 0 || worldDrop || delayedContainerDrop || attachedDrop || HangingHammocksCompat.IsHung(e.Item),
+                              lightOn: acceptClientScalars ? (bool?)msg.LightOn : null,
+                              preserveNailedState: msg.Action == ItemAction.State);
             if (acceptClientScalars)
-            {
                 ItemComponents.Apply(e.Item, msg.Details);
-                if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
-            }
             if (msg.Action == ItemAction.Pickup)
                 EnterRemoteHeldVisual(e.Item, "host pickup #" + e.Index);
             else if (msg.Action == ItemAction.Drop)
@@ -765,7 +814,9 @@ namespace SailwindCoop.Sync
                 }
                 state.Vel = dropVel;
             }
-            bool reliableRelay = !(msg.Action == ItemAction.Pose && SessionGateway.CanSendUnreliable(_net));
+            // A held oar can go wet/dry without a position change. A lost transition
+            // would otherwise leave the observer in the wrong state after the stream settles.
+            bool reliableRelay = oarWaterChanged || !(msg.Action == ItemAction.Pose && SessionGateway.CanSendUnreliable(_net));
             RecordHostSentPose(e, state, clearDeferredFar: reliableRelay);
             if (msg.Action == ItemAction.Drop)
             {
@@ -856,6 +907,24 @@ namespace SailwindCoop.Sync
             }
             if (!ItemComponents.BindingsReady(e.Item, msg.Details, out var stoveTargets))
                 return WaitForItemState(msg, "stove binding");
+            // A legacy world/boat attachment is not a free physics sample. Install the
+            // announced hull membership explicitly before playback; keep exact typed
+            // sockets, cookers, containers and mod-managed bonds on their own paths.
+            if (!locallyHeld && msg.Attached && msg.Frame == CoordFrame.Boat && msg.HolderNetId == 0 &&
+                msg.InventorySlot < 0 && msg.CrateId == 0 && msg.CargoPort < 0 &&
+                !BlocksNativeLampLegacyItem(e.InstanceId) && !InStove(e) &&
+                (msg.Details?.CookStoveId ?? 0) == 0 && msg.Details?.FuelInserted != true &&
+                !HooksHangMoreCompat.IsAttached(e.Item) && !HangingHammocksCompat.IsHung(e.Item))
+            {
+                var hull = BoatLocator.FindByIndex(msg.BoatIndex);
+                if (hull == null) return WaitForItemState(msg, "attachment hull");
+                if (e.Item.currentActualBoat != hull || e.Item.transform.parent != hull)
+                {
+                    EnsureBoatParentState(e.Item, msg.BoatIndex);
+                    if (e.Item.currentActualBoat != hull || e.Item.currentWalkCol == null)
+                        return WaitForItemState(msg, "attachment parent");
+                }
+            }
             if (!locallyHeld && (msg.CrateId != 0 || msg.CargoPort >= 0) && !MembershipTargetsReady(e.Item, msg))
                 return WaitForItemState(msg, "container target");
             if (!locallyHeld && !ReleaseRejectedCargoHand(e, msg, myNetId))
@@ -899,9 +968,8 @@ namespace SailwindCoop.Sync
                 float amount = msg.Amount;
                 if (amount > e.Item.amount && ConsumableBoxCapacity(e.PrefabIndex) > 0 &&
                     IsConsumableItem(e.Item, e.PrefabIndex)) amount = e.Item.amount;
-                ApplyScalarState(e.Item, amount, msg.Health, msg.Sold, msg.Nailed);
+                ApplyScalarState(e.Item, amount, msg.Health, msg.Sold, msg.Nailed, msg.LightOn);
                 ItemComponents.Apply(e.Item, msg.Details, stoveTargets);
-                if (e.Item is ShipItemLight light) LightSync.ApplyState(light, msg.LightOn, msg.Health);
             }
             if (!locallyHeld)
             {
@@ -1096,6 +1164,7 @@ namespace SailwindCoop.Sync
         {
             if (actorNetId == 0) return;
             ForgetWaitingOperations(actorNetId);
+            foreach (var child in _instruments.Values) child.Requests.RemoveActor(actorNetId);
             VittlesCompat.ForgetActor(actorNetId);
             BetterStovesCompat.ForgetActor(actorNetId);
             DiscardCargoPreparationsForActor(actorNetId);
@@ -1411,8 +1480,16 @@ namespace SailwindCoop.Sync
             state.PrefabIndex = e.PrefabIndex;
             state.Tick = tick;
             state.HolderNetId = holder;
-            state.Amount = FoldableState.Capture(e.Item);
+            var held = e.HeldSample;
+            state.Amount = e.Item is ShipItemOar && holder != 0 && holder != SessionGateway.LocalNetId(_net) &&
+                held != null && ValidOarWaterAmount(held.Amount) ? held.Amount : FoldableState.Capture(e.Item);
             state.Health = e.Item.health;
+            if (e.Light != null && LightSync.TryGetPendingProjection(e.Light, out bool pendingOn, out float pendingHealth))
+            {
+                state.LightOn = pendingOn;
+                state.Amount = pendingOn ? 1f : 0f;
+                state.Health = pendingHealth;
+            }
             state.Sold = e.Item.sold;
             state.Nailed = e.Item.nailed;
             state.CrateId = CrateIdOf(e);
@@ -1478,12 +1555,30 @@ namespace SailwindCoop.Sync
             return true;
         }
 
+        // A frozen fuel item's own boat fields no longer receive native embark callbacks.
+        // Its visual and wire anchor must follow the current stove, not its previous hull.
+        private Transform ItemSupportBoat(ShipItem item)
+        {
+            if (ItemComponents.TryGetBoundFuelStove(item, out var stove))
+            {
+                if (LocalHand(stove)) return LocalPlayerBoat(resolveNow: true);
+                if (_byItem.TryGetValue(stove, out var stoveEntry) && stoveEntry.HolderNetId != 0 &&
+                    stoveEntry.HeldSample is ItemRequestMsg hand)
+                    return hand.Frame == CoordFrame.Boat ? BoatLocator.FindByIndex(hand.BoatIndex) : null;
+                if (stove.currentActualBoat != null && stove.transform.IsChildOf(stove.currentActualBoat))
+                    return stove.currentActualBoat;
+                var parent = stove.transform.parent;
+                return parent != null && BoatLocator.IndexOf(parent) != BoatLocator.NoBoat ? parent : ParentBoat(stove.transform);
+            }
+            return item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform);
+        }
+
         private void PeekWirePose(ItemEntry e, ShipItem item, bool localHeld,
             out CoordFrame frame, out ushort boatIndex, out Vector3 pos, out Quaternion rot)
         {
             Transform boat = localHeld
                 ? LocalPlayerBoat()
-                : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform));
+                : ItemSupportBoat(item);
             boatIndex = boat != null ? BoatLocator.IndexOf(boat) : BoatLocator.NoBoat;
             if (boatIndex != BoatLocator.NoBoat && !SessionGateway.IsDedicatedBubbleBoat(_net, boatIndex))
             {
@@ -1509,7 +1604,7 @@ namespace SailwindCoop.Sync
             _byItem.TryGetValue(item, out var e);
             Transform boat = usePlayerFrame || LocalHand(item)
                 ? LocalPlayerBoat(resolveNow: usePlayerFrame)
-                : (item.currentActualBoat != null ? item.currentActualBoat : ParentBoat(item.transform));
+                : ItemSupportBoat(item);
             // The frame follows the INDEX, not the transform. A boat whose index is not currently
             // resolvable (BoatLocator withholds them while the boat set is still moving) cannot be used
             // as a frame at all: the receiver addresses the frame by index, so a Boat-frame pose carrying
@@ -1571,11 +1666,13 @@ namespace SailwindCoop.Sync
             catch { return null; }
         }
 
-        private void ApplyWirePose(ShipItem item, CoordFrame frame, ushort boatIndex, Vector3 pos, Quaternion rot, Vector3 vel, float amount, float health, bool sold, bool nailed, bool held)
+        private void ApplyWirePose(ShipItem item, CoordFrame frame, ushort boatIndex, Vector3 pos, Quaternion rot, Vector3 vel,
+            float amount, float health, bool sold, bool nailed, bool held, bool? lightOn = null, bool preserveNailedState = false)
         {
             if (item == null) return;
+            bool adjustingNailed = preserveNailedState && !held && item.nailed && nailed;
             // A late pose of a log already put into a stove would take it out of the stove again.
-            if (ItemComponents.InStove(item)) { ApplyScalarState(item, amount, health, sold, nailed); return; }
+            if (ItemComponents.InStove(item)) { ApplyScalarState(item, amount, health, sold, nailed, lightOn); return; }
             Vector3 worldPos;
             Quaternion worldRot;
             if (frame == CoordFrame.Boat)
@@ -1598,12 +1695,14 @@ namespace SailwindCoop.Sync
                 EnsureBoatParentState(item, boatIndex);
             else
                 EnsureWorldParentState(item);
-            ApplyScalarState(item, amount, health, sold, nailed);
-            // Host simulates authoritatively (never a client here): drop → dynamic, held → kinematic puppet.
-            MoveProxyToItem(item, kinematic: held, vel);
+            ApplyScalarState(item, amount, health, sold, nailed, lightOn);
+            // Repositioning an already nailed item is not a drop or a held puppet.
+            // Keep its native static body and preserve its current collisions.
+            MoveProxyToItem(item, kinematic: held || adjustingNailed,
+                adjustingNailed ? Vector3.zero : vel, preserveCollisionMode: adjustingNailed);
         }
 
-        private void ApplyScalarState(ShipItem item, float amount, float health, bool sold, bool nailed)
+        private void ApplyScalarState(ShipItem item, float amount, float health, bool sold, bool nailed, bool? lightOn = null)
         {
             if (item == null) return;
             bool localOwnedAmount = SessionGateway.IsBubbleMember(_net) && item.held != null &&
@@ -1612,12 +1711,16 @@ namespace SailwindCoop.Sync
                  item is ShipItemTotem);
             if (localOwnedAmount) amount = item.amount; // Do not undo a fresh local fold or height tweak with an old host echo.
             bool amountChanged = !item.amount.Equals(amount);
-            item.amount = amount;
+            var lamp = item as ShipItemLight;
+            if (lamp == null) item.amount = amount;
             if (item is ShipItemOar oarItem)
                 RecordRemoteOarAmount(oarItem, item.held == null && IsRemoteInHand(oarItem) ? amount : -1f);
-            item.health = health;
+            if (lamp == null) item.health = health;
             item.sold = sold;
             item.nailed = nailed;
+            // Snapshots have explicit LightOn; manifests and saves encode it in amount.
+            // SetLight normalizes amount for a fuel-empty lamp; do not overwrite it afterwards.
+            if (lamp != null) LightSync.ApplyState(lamp, lightOn ?? (amount >= 1f), health);
             // У удочки health = наличие крючка; ваниль обновляет hookVisuals только из своих методов
             // (OnItemClick/DetachHook/OnLoad), поэтому после сетевого health зовём UpdateHook сами —
             // иначе удочка «выглядит без крючка», хотя health уже 1 (и наоборот).

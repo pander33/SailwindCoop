@@ -1,9 +1,138 @@
+using System.Collections.Generic;
+using LiteNetLib;
+using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
 {
     public sealed partial class ItemSync
     {
+        private readonly Dictionary<ShipItem, ShipItemLampHook> _pendingLegacyLampHooks =
+            new Dictionary<ShipItem, ShipItemLampHook>();
+        private readonly List<ShipItem> _pendingLegacyLampScratch = new List<ShipItem>();
+
+        private bool LegacyLampBond(ShipItem lamp, ShipItemLampHook hook)
+            => IsVanillaLampSocket(hook) && lamp != null &&
+                !BlocksNativeLampLegacyItem(InstanceIdOf(lamp)) &&
+                !BlocksNativeLampLegacyItem(InstanceIdOf(hook)) &&
+                !HooksHangMoreCompat.IsAttached(lamp) && HasVerifiedNativeLampHook(lamp, hook);
+
+        private bool LegacyHookFrame(ShipItemLampHook hook, out CoordFrame frame, out ushort index)
+        {
+            frame = CoordFrame.World;
+            index = BoatLocator.NoBoat;
+            var hull = ParentBoat(hook.transform) ?? hook.currentActualBoat;
+            if (hull == null) return true;
+            index = BoatLocator.IndexOf(hull);
+            if (index == BoatLocator.NoBoat || !SessionGateway.IsDedicatedBubbleBoat(_net, index) ||
+                DeckAuthorityHeld(index)) return false;
+            frame = CoordFrame.Boat;
+            return true;
+        }
+
+        private void EncodeLegacyHookPose(ShipItem lamp, CoordFrame frame, ushort index,
+            out Vector3 pos, out Quaternion rotation)
+        {
+            var hull = frame == CoordFrame.Boat ? BoatLocator.FindByIndex(index) : null;
+            if (hull != null)
+            {
+                pos = hull.InverseTransformPoint(lamp.transform.position);
+                rotation = Quaternion.Inverse(hull.rotation) * lamp.transform.rotation;
+            }
+            else
+            {
+                pos = CoordSpace.Ready ? CoordSpace.LocalToReal(lamp.transform.position) : lamp.transform.position;
+                rotation = lamp.transform.rotation;
+            }
+        }
+
+        private bool PublishLegacyHookAttachment(ItemEntry e, ShipItemLampHook hook)
+        {
+            var lamp = e.Item;
+            if (!LegacyLampBond(lamp, hook) || !LegacyHookFrame(hook, out var frame, out ushort index)) return false;
+            // The native joint sets attachment flags but the visual snaps in LateUpdate.
+            // Publish neither the previous hand coordinates nor the pointer's boat.
+            SnapHangableToHook(lamp, hook);
+            if (frame == CoordFrame.Boat)
+            {
+                EnsureBoatParentState(lamp, index);
+                if (lamp.currentActualBoat != BoatLocator.FindByIndex(index) || lamp.currentWalkCol == null) return false;
+            }
+            else if (lamp.currentActualBoat != null)
+                EnsureWorldParentState(lamp);
+            if (!LegacyLampBond(lamp, hook)) return false;
+            RestoreHiddenVisualsOnly(lamp);
+            RestoreInteractableLayer(lamp);
+            SetRootCollider(lamp, true);
+            var proxy = lamp.GetItemRigidbody();
+            ComputeProxyPoseForItem(lamp, out var proxyPos, out var proxyRot);
+            proxy.transform.SetPositionAndRotation(proxyPos, proxyRot);
+            // Preserve native hanging flags, proxy kinematics and the established joint;
+            // unlike a generic wall placement it is not a loose body.
+            ClearClientHeldPose(e);
+            e.WasActive = false;
+            var state = BuildState(e, _net.Clock.ServerTick);
+            state.HolderNetId = 0;
+            state.Attached = true;
+            state.Frame = frame;
+            state.BoatIndex = index;
+            EncodeLegacyHookPose(lamp, frame, index, out state.Pos, out state.Rot);
+            state.Vel = Vector3.zero;
+            RecordHostSentPose(e, state, clearDeferredFar: true);
+            SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+            _pendingLegacyLampHooks.Remove(lamp);
+            return true;
+        }
+
+        private void TickLegacyHooks()
+        {
+            if (_pendingLegacyLampHooks.Count == 0) return;
+            foreach (var lamp in _pendingLegacyLampHooks.Keys) _pendingLegacyLampScratch.Add(lamp);
+            try
+            {
+                foreach (var lamp in _pendingLegacyLampScratch)
+                {
+                    if (!_pendingLegacyLampHooks.TryGetValue(lamp, out var hook)) continue;
+                    if (!LegacyLampBond(lamp, hook) || !_byItem.TryGetValue(lamp, out var entry))
+                        _pendingLegacyLampHooks.Remove(lamp);
+                    else PublishLegacyHookAttachment(entry, hook);
+                }
+            }
+            finally { _pendingLegacyLampScratch.Clear(); }
+        }
+
+        internal ShipItem LegacyHookOccupant(ShipItemLampHook hook)
+        {
+            if (!IsHostSession || !IsVanillaLampSocket(hook) ||
+                BlocksNativeLampLegacyItem(InstanceIdOf(hook))) return null;
+            var proxy = hook.GetItemRigidbody();
+            var joint = proxy != null ? proxy.GetComponent<ConfigurableJoint>() : null;
+            var attached = joint != null && joint.connectedBody != null
+                ? joint.connectedBody.GetComponent<ItemRigidbody>()?.GetShipItem() : null;
+            return LegacyLampBond(attached, hook) ? attached : null;
+        }
+
+        internal void ReleaseLegacyHookOccupant(ShipItemLampHook hook)
+        {
+            var lamp = LegacyHookOccupant(hook);
+            if (lamp == null) return;
+            DisconnectHangable(lamp);
+            PublishReleasedLegacyHookOccupant(lamp);
+        }
+
+        internal void PublishReleasedLegacyHookOccupant(ShipItem lamp)
+        {
+            if (lamp == null || LocalHand(lamp) || BlocksNativeLampLegacyItem(InstanceIdOf(lamp)) ||
+                ReadVanillaLampSocketClaim(lamp) != null || !_byItem.TryGetValue(lamp, out var entry)) return;
+            _pendingLegacyLampHooks.Remove(lamp);
+            ResetItemPose(entry);
+            var frame = lamp.currentActualBoat != null ? CoordFrame.Boat : CoordFrame.World;
+            EnterFreeDynamic(lamp, frame, Vector3.zero, "legacy hook removed");
+            var state = BuildState(entry, _net.Clock.ServerTick);
+            RecordHostSentPose(entry, state, clearDeferredFar: true);
+            SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.ReliableOrdered);
+        }
+
         private static bool IsVanillaLampSocket(ShipItemLampHook hook)
             => hook != null && hook.GetType() == typeof(ShipItemLampHook);
 

@@ -81,16 +81,27 @@ namespace SailwindCoop.Sync
             if (session?.UsesNativeWalls != true || InteractionContext.Suppressed || pointer == null ||
                 !(pointer.GetHeldItem() is ShipItem item) || !item.wallAttachment || !item.sold ||
                 !NativeWallPrefabs.Supports(PrefabIndexOf(item))) return false;
-            if (session.WallActionPending) return true;
+            if (session.WallActionPending)
+            {
+                Runtime.CoopBehaviour.Instance?.ShowToast("Waiting for the server to confirm the wall placement.", 2f);
+                return true;
+            }
             if (item.currentActualBoat == null || item.forceDisableRedOutline ||
                 NativeWallAbi.InRange?.GetValue(item) is not bool hasPreview || !hasPreview) return false;
-            // Do not fall back to the generic Attached bit on a stale hand,
-            // wrong collider, missing proof, or a rejected/unanswered intent.
-            if (observed != null && observed.Actor == pointer && observed.Item == item &&
-                TryGetHeldWallBasis(item, out var basis) && ArmNativeWallRelease(observed, basis, true))
-                session.RequestNativeWall(new NativeWallChange(NativeWallAction.Place, NativeWallFrame.VesselWalkColV1,
-                    basis, new NativeWallHullPose(observed.LocalPosition, observed.LocalRotation)));
-            return true;
+            // The preview asks for proof before F. If it is still outstanding,
+            // request/refresh it here as well, but never replay this press later
+            // against a different cursor, held item, collider, or scope.
+            if (!TryGetHeldWallBasis(item, out var basis))
+            {
+                Runtime.CoopBehaviour.Instance?.ShowToast("Checking wall placement. Keep aiming and press F again.", 3f);
+                return true;
+            }
+            if (observed == null || observed.Actor != pointer || observed.Item != item ||
+                !ArmNativeWallRelease(observed, basis, true) ||
+                !session.RequestNativeWall(new NativeWallChange(NativeWallAction.Place, NativeWallFrame.VesselWalkColV1,
+                    basis, new NativeWallHullPose(observed.LocalPosition, observed.LocalRotation))))
+                Runtime.CoopBehaviour.Instance?.ShowToast("Wall placement was not confirmed. Aim at the wall and press F again.", 3f);
+            return true; // Do not fall back to the generic Attached bit.
         }
 
         private void RequestWallPickup(GoPointer pointer, ShipItem item, NativeFittingSeed seed)

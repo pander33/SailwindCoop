@@ -224,6 +224,15 @@ namespace SailwindCoop.Sync
             if (!CrewMusic.Active || __instance == null) return;
 
             bool inOurHands = __instance.held != null;
+            // ReadPrefix restores the previous source volumes before every read.
+            // Remote playback must be mixed even if this peer never sent a note for the item.
+            if (!inOurHands && _remote.ContainsKey(__instance))
+            {
+                float mult = CrewMusic.InstrumentVolume;
+                if (mult < 0.999f)
+                    ScaleItemSources(__instance, mult);
+            }
+
             bool known = _sent.TryGetValue(__instance, out var last);
             if (!inOurHands && !known) return;
 
@@ -240,12 +249,6 @@ namespace SailwindCoop.Sync
             {
                 if (silent) _sent.Remove(__instance);
                 else _sent[__instance] = now;
-            }
-            if (!inOurHands && _remote.ContainsKey(__instance))
-            {
-                float mult = CrewMusic.InstrumentVolume;
-                if (mult < 0.999f)
-                    ScaleItemSources(__instance, mult);
             }
         }
 

@@ -291,18 +291,72 @@ namespace SailwindCoop.Sync
             if (call == null) throw new MissingMethodException(item.GetType().Name, method);
             item.StartCoroutine((IEnumerator)call.Invoke(item, new[] { target }));
         }
+        private static InstrumentRotationEndpoint EndpointOf(ShipItem item)
+        {
+            var endpoint = item.GetComponent<InstrumentRotationEndpoint>();
+            return endpoint != null ? endpoint : item.gameObject.AddComponent<InstrumentRotationEndpoint>();
+        }
+
+        private static void ApplyInstrumentRotation(ShipItem item, Transform moving, string logicalFlag,
+            string animationFlag, bool open, Quaternion target, string nativeRoutine, object nativeArg)
+        {
+            if (!item.gameObject.activeInHierarchy || moving == null)
+            {
+                // Unity does not run a coroutine on an inactive object. Install the
+                // completed native pose and clear the flag that would block interaction.
+                Set(item, logicalFlag, open);
+                Set(item, animationFlag, false);
+                if (moving != null) moving.localRotation = target;
+                return;
+            }
+            if (Read<bool>(item, logicalFlag) == open) return;
+
+            item.StopAllCoroutines();
+            Set(item, logicalFlag, open);
+            Set(item, animationFlag, true);
+            var endpoint = EndpointOf(item);
+            endpoint.Arm(item, moving, target, logicalFlag, animationFlag, open);
+            try { Animate(item, nativeRoutine, nativeArg); }
+            catch { endpoint.Finish(); throw; }
+        }
+
+        private static void ApplyQuadrantRotation(ShipItemQuadrant quadrant, bool inspect)
+        {
+            var target = Read<Quaternion>(quadrant, inspect ? "inspectRot" : "initialRot");
+            // OnLoad records the undisturbed rest orientation. A snapshot can
+            // precede it by a frame; applying that default quaternion would
+            // corrupt the very basis used by the native instrument.
+            if (target.x == 0f && target.y == 0f && target.z == 0f && target.w == 0f)
+            {
+                EndpointOf(quadrant).PendingQuadrant = inspect;
+                return;
+            }
+            var endpoint = quadrant.GetComponent<InstrumentRotationEndpoint>();
+            if (endpoint != null) endpoint.PendingQuadrant = null;
+            ApplyInstrumentRotation(quadrant, Read<Transform>(quadrant, "rotatingParent"), "inspecting",
+                "rotating", inspect, target, "SmoothlyRotate", target);
+        }
+
+        internal static void CompleteQuadrantLoad(ShipItemQuadrant quadrant)
+        {
+            if (quadrant == null) return;
+            var endpoint = quadrant.GetComponent<InstrumentRotationEndpoint>();
+            if (endpoint == null || !endpoint.PendingQuadrant.HasValue) return;
+            bool inspect = endpoint.PendingQuadrant.Value;
+            endpoint.PendingQuadrant = null;
+            ApplyQuadrantRotation(quadrant, inspect);
+        }
+
         internal static void ApplyInstruments(ShipItem item, ItemDetails state)
         {
-            if (state.HasClock && item is ShipItemClock clock && Read<bool>(clock, "lidOpen") != state.ClockOpen)
+            if (state.HasClock && item is ShipItemClock clock)
             {
-                clock.StopAllCoroutines(); Set(clock, "lidOpen", state.ClockOpen); Set(clock, "lidAnimPlaying", true);
-                Animate(clock, "RotateLid", state.ClockOpen ? 105f : 0f);
+                float angle = state.ClockOpen ? 105f : 0f;
+                ApplyInstrumentRotation(clock, Read<Transform>(clock, "lid"), "lidOpen", "lidAnimPlaying",
+                    state.ClockOpen, Quaternion.Euler(angle, 0f, 180f), "RotateLid", angle);
             }
-            if (state.HasQuadrant && item is ShipItemQuadrant quadrant && Read<bool>(quadrant, "inspecting") != state.QuadrantInspect)
-            {
-                quadrant.StopAllCoroutines(); Set(quadrant, "inspecting", state.QuadrantInspect);
-                Animate(quadrant, "SmoothlyRotate", Read<Quaternion>(quadrant, state.QuadrantInspect ? "inspectRot" : "initialRot"));
-            }
+            if (state.HasQuadrant && item is ShipItemQuadrant quadrant)
+                ApplyQuadrantRotation(quadrant, state.QuadrantInspect);
             if (state.HasScroll && item is ShipItemScroll scroll)
             {
                 var pages = Read<Texture[]>(scroll, "pages"); var page = Read<Renderer>(scroll, "page");
@@ -316,8 +370,12 @@ namespace SailwindCoop.Sync
             if (state.HasTotem && item is ShipItemTotem totem && state.TotemSpent)
             {
                 Set(totem, "casting", false); Set(totem, "castingTime", 0f);
-                Read<Renderer>(totem, "rune").gameObject.SetActive(true);
-                Read<Renderer>(totem, "totem").enabled = false; totem.GetComponent<Renderer>().enabled = false;
+                var rune = Read<Renderer>(totem, "rune");
+                if (rune != null) rune.gameObject.SetActive(true);
+                var figure = Read<Renderer>(totem, "totem");
+                if (figure != null) figure.enabled = false;
+                var mesh = totem.GetComponent<Renderer>();
+                if (mesh != null) mesh.enabled = false;
             }
             if (state.HasSpyglass && item is ShipItemSpyglass spy)
             {
@@ -336,6 +394,43 @@ namespace SailwindCoop.Sync
             }
         }
     }
+    // Only network-driven rotations arm this component. Vanilla local
+    // animations keep their existing coroutine and controls.
+    internal sealed class InstrumentRotationEndpoint : MonoBehaviour
+    {
+        private ShipItem _item;
+        private Transform _moving;
+        private Quaternion _target;
+        private string _logicalFlag, _animationFlag;
+        private bool _open;
+
+        internal bool? PendingQuadrant;
+
+        internal void Arm(ShipItem item, Transform moving, Quaternion target, string logicalFlag,
+            string animationFlag, bool open)
+        {
+            _item = item; _moving = moving; _target = target;
+            _logicalFlag = logicalFlag; _animationFlag = animationFlag; _open = open;
+        }
+
+        internal void Finish()
+        {
+            var item = _item;
+            _item = null;
+            if (item == null || ItemComponents.Read<bool>(item, _logicalFlag) != _open ||
+                !ItemComponents.Read<bool>(item, _animationFlag)) return;
+            if (_moving != null) _moving.localRotation = _target;
+            ItemComponents.Set(item, _animationFlag, false);
+        }
+
+        private void OnDisable()
+        {
+            // Deactivation cancels the native coroutine before its final write.
+            try { Finish(); }
+            catch (Exception error) { Plugin.Logger?.LogWarning("[Instrument rotation] " + error.Message); }
+        }
+    }
+
     internal static class ItemInstrumentPatches
     {
         private struct SpyglassAltState
@@ -350,6 +445,7 @@ namespace SailwindCoop.Sync
             var hooks = new PatchHookCatalog();
             foreach (var type in new[] { typeof(ShipItemClock), typeof(ShipItemQuadrant) })
                 hooks.Install(type, "OnAltActivate", Type.EmptyTypes, m => harmony.Patch(m, prefix: Callback(nameof(PreState)), postfix: Callback(nameof(PostState))));
+            hooks.Install(typeof(ShipItemQuadrant), "OnLoad", Type.EmptyTypes, m => harmony.Patch(m, postfix: Callback(nameof(PostQuadrantLoad))));
             hooks.Install(typeof(ShipItemSpyglass), "OnAltActivate", Type.EmptyTypes, m => harmony.Patch(m,
                 prefix: Callback(nameof(PreSpyglassAlt)), postfix: Callback(nameof(PostSpyglassAlt))));
             hooks.Install(typeof(ShipItemSpyglass), "OnScroll", new[] { typeof(float) }, m => harmony.Patch(m,
@@ -397,6 +493,8 @@ namespace SailwindCoop.Sync
                 if (!__state.Details.Equals(ItemComponents.Capture(__instance)))
                     ItemSync.Instance?.NotifyItemStateChanged(__instance, "spyglass toggle");
             }, Report);
+        private static void PostQuadrantLoad(ShipItemQuadrant __instance)
+            => PatchGuard.Run(() => ItemComponents.CompleteQuadrantLoad(__instance), Report);
         private static void PostSpyglassReset(ShipItemSpyglass __instance)
             => PatchGuard.Run(() => ItemComponents.ClearSpyglassTarget(__instance), Report);
         private static void PreState(ShipItem __instance, out ItemDetails __state)

@@ -32,9 +32,20 @@ internal static class NativeLampSocketProjectionTests
         Check(writes == 0 && Receive(true, 10, 1, 2, Claim(105, 101, 4)) == NativeSocketStageResult.Rejected &&
               view.KnownCount == 0, "D5 cross-part duplicate occupancy must not leak a single native mutation");
         Check(Receive(true, 10, 0, 2, a) == NativeSocketStageResult.Staged &&
-              Receive(true, 10, 1, 2, b) == NativeSocketStageResult.Staged && view.IsReady && view.KnownCount == 2 &&
+              Receive(true, 10, 1, 2, b) == NativeSocketStageResult.Staged && view.HasCompleteLogicalCut && view.KnownCount == 2 &&
               view.GuardsLegacyPlacement(a.Item) && view.GuardsLegacyPlacement(a.Hook),
             "D5 publishes protection only after a complete exact scoped baseline");
+        item = hook = NativeSocketEndpointState.Current;
+        Check(Receive(true, 10, 0, 2, a) == NativeSocketStageResult.Staged && !view.HasCompleteLogicalCut &&
+              view.NeedsNativeBoat(a.Boat) && !Tick() && writes == 0 &&
+              Receive(true, 10, 1, 2, Claim(105, 101, 4)) == NativeSocketStageResult.Rejected &&
+              view.IsReady && !view.HasCompleteLogicalCut && view.GuardsLegacyPlacement(a.Item) &&
+              view.BlocksRefit(a.Boat) && !Tick() && writes == 0,
+            "an incomplete or rejected replacement must not permit deck pruning, writer grant or old native projection");
+        item = hook = NativeSocketEndpointState.Waiting;
+        Check(Receive(true, 10, 0, 2, a) == NativeSocketStageResult.Staged &&
+              Receive(true, 10, 1, 2, b) == NativeSocketStageResult.Staged && view.HasCompleteLogicalCut,
+            "a validated retry restores deck pruning before either endpoint loads");
         hook = NativeSocketEndpointState.Current;
         Tick();
         Check(writes == 0, "D5 parent-first bootstrap must wait for the real child");

@@ -20,6 +20,10 @@ namespace SailwindCoop.Sync
             internal MapChart Map;
             internal int Id, Prefab;
             internal uint Revision = 1, DrawOrder;
+            internal bool ProjectionPending;
+            internal bool LocallyAuthored;
+            internal ulong AuthorSession;
+            internal uint AuthorBubble, AuthorEpoch;
             internal readonly Dictionary<object, ulong> Ids = new Dictionary<object, ulong>();
             internal readonly Dictionary<ulong, ChartMark> Marks = new Dictionary<ulong, ChartMark>();
             internal readonly OperationLedger<ChartRequestMsg> Operations = new OperationLedger<ChartRequestMsg>();
@@ -127,14 +131,36 @@ namespace SailwindCoop.Sync
             if (map == null || map.chartData == null) return null;
             if (_byMap.TryGetValue(map, out var cached) && cached.Map == map &&
                 _documents.TryGetValue(cached.Id, out var activeDoc) && ReferenceEquals(activeDoc, cached))
+            {
+                if (cached.ProjectionPending)
+                    Replace(cached, cached.Marks.Values.OrderBy(m => m.Order).ToArray());
                 return cached;
+            }
             Transform origParent = ChartOriginalParentRef != null
                 ? ChartOriginalParentRef(map)
                 : (ChartOriginalParentField != null ? ChartOriginalParentField.GetValue(map) as Transform : ItemComponents.Read<Transform>(map, "originalParent"));
             var root = origParent != null ? origParent.GetComponent<ShipItem>() : map.GetComponentInParent<ShipItem>();
             int id, prefab;
             if (root == null || ItemSync.Instance == null || !ItemSync.Instance.TrySharedIdentity(root, out id, out prefab)) return null;
-            if (_documents.TryGetValue(id, out var existing)) { existing.Map = map; _byMap[map] = existing; return existing; }
+            if (_documents.TryGetValue(id, out var existing))
+            {
+                if (existing.Prefab != prefab) return null;
+                bool rebound = !ReferenceEquals(existing.Map, map);
+                if (rebound && !ReferenceEquals(existing.Map, null))
+                {
+                    _byMap.Remove(existing.Map);
+                    _waitingInput.Remove(existing.Map);
+                }
+                existing.Map = map;
+                _byMap[map] = existing;
+                if (rebound || existing.ProjectionPending)
+                    Replace(existing, existing.Marks.Values.OrderBy(m => m.Order).ToArray());
+                if (rebound && SessionGateway.IsBubbleMember(_net))
+                    RequestChartBaseline(existing);
+                else if (rebound && CanPublishRetainedChart(existing))
+                    Send(existing, null);
+                return existing;
+            }
             var doc = new Document { Map = map, Id = id, Prefab = prefab };
             var initial = _waitingInput.TryGetValue(map, out var waiting) ? waiting : Capture(map);
             foreach (var pair in initial)
@@ -144,11 +170,35 @@ namespace SailwindCoop.Sync
             }
             _documents[id] = doc;
             _byMap[map] = doc;
-            if (SessionGateway.IsBubbleLeader(_net)) Send(doc, null);
-            else if (SessionGateway.IsBubbleMember(_net))
-                SessionGateway.Send(_net, new ChartRequestMsg { InstanceId = id, PrefabIndex = prefab, Action = ChartAction.Baseline }, DeliveryMethod.ReliableOrdered);
+            if (SessionGateway.IsBubbleLeader(_net))
+            {
+                var coop = CoopBehaviour.Instance;
+                doc.LocallyAuthored = true;
+                doc.AuthorSession = SessionGateway.IsDedicatedActive ? coop?.Dedicated?.SessionId ?? 0UL : 0UL;
+                doc.AuthorBubble = coop?.Authority?.ActiveBubbleId ?? 0u;
+                doc.AuthorEpoch = coop?.Authority?.ActiveBubbleEpoch ?? 0u;
+                Send(doc, null);
+            }
+            else if (SessionGateway.IsBubbleMember(_net)) RequestChartBaseline(doc);
             return doc;
         }
+
+        private bool CanPublishRetainedChart(Document doc)
+        {
+            if (!doc.LocallyAuthored || !SessionGateway.IsBubbleLeader(_net)) return false;
+            if (!SessionGateway.IsDedicatedActive) return SessionGateway.IsP2PHost(_net);
+            var coop = CoopBehaviour.Instance;
+            var authority = coop?.Authority;
+            return doc.AuthorSession != 0 && doc.AuthorSession == coop?.Dedicated?.SessionId &&
+                authority?.HasBubbleAssignment == true &&
+                doc.AuthorBubble == authority.ActiveBubbleId && doc.AuthorEpoch == authority.ActiveBubbleEpoch;
+        }
+
+        private void RequestChartBaseline(Document doc) => SessionGateway.Send(_net, new ChartRequestMsg
+        {
+            InstanceId = doc.Id, PrefabIndex = doc.Prefab, Action = ChartAction.Baseline,
+        }, DeliveryMethod.ReliableOrdered);
+
         public void Tick(float dt)
         {
             if (!IsConnectedSession || !GameState.playing || GameState.currentlyLoading) return;
@@ -216,6 +266,16 @@ namespace SailwindCoop.Sync
             uint actor = SessionGateway.SenderNetId(_net, peer); if (actor == 0) return;
             var item = ItemSync.Instance.HostFindItem(msg.InstanceId, msg.PrefabIndex) as ShipItemFoldable;
             var doc = item != null ? Bind(item.mapChart) : null;
+            if (doc == null && msg.Action == ChartAction.Baseline &&
+                _documents.TryGetValue(msg.InstanceId, out var retained) && retained.Prefab == msg.PrefabIndex &&
+                CanPublishRetainedChart(retained) &&
+                ItemSync.Instance?.HasEvictedSharedChartIdentity(msg.InstanceId, msg.PrefabIndex) == true)
+            {
+                // Read-only reply from the same authority and exact unloaded
+                // identity. A normal Upsert/Remove still needs the real map.
+                Send(retained, peer);
+                return;
+            }
             if (doc == null)
             { SessionGateway.Send(_net, peer, new ChartStateMsg { InstanceId = msg.InstanceId, PrefabIndex = msg.PrefabIndex, Requester = actor, RequestId = msg.RequestId, Missing = true }, DeliveryMethod.ReliableOrdered); return; }
             if (msg.Action == ChartAction.Baseline) { Send(doc, peer); return; }
@@ -265,13 +325,29 @@ namespace SailwindCoop.Sync
                 Plugin.Logger.LogWarning("[ChartSync] Missing host map id=" + msg.InstanceId + " request=" + msg.RequestId); return;
             }
             if (!doc.Gate.Receive(msg.Revision, msg.Revision, msg.Requester, msg.RequestId, myNetId, out var changed, out var pose)) return;
-            doc.Revision = msg.Revision; doc.Marks.Clear(); foreach (var mark in marks) doc.Marks[mark.Id] = mark;
+            doc.Revision = msg.Revision;
+            doc.Marks.Clear();
+            foreach (var mark in marks)
+            {
+                doc.Marks[mark.Id] = mark;
+                if (mark.Order > doc.DrawOrder) doc.DrawOrder = mark.Order;
+            }
             Replace(doc, marks);
         }
         private static void Replace(Document doc, ChartMark[] marks)
         {
-            var chart = doc.Map.chartData;
-            var current = Capture(doc.Map).Values.ToArray(); bool visualChanged = current.Length != marks.Length;
+            // A document can receive current authoritative marks while the Unity
+            // map is unloaded. The scene binding is disposable, not the document.
+            var map = doc.Map;
+            if (map == null || map.chartData == null)
+            {
+                doc.Ids.Clear();
+                doc.ProjectionPending = true;
+                return;
+            }
+            doc.ProjectionPending = false;
+            var chart = map.chartData;
+            var current = Capture(map).Values.ToArray(); bool visualChanged = current.Length != marks.Length;
             if (!visualChanged) for (int i = 0; i < marks.Length; i++) if (!Same(current[i], marks[i])) { visualChanged = true; break; }
             chart.lines = new List<ChartLine>(); chart.points = new List<ChartPoint>(); doc.Ids.Clear();
             foreach (var mark in marks.OrderBy(m => m.Order))
@@ -282,12 +358,12 @@ namespace SailwindCoop.Sync
                 doc.Ids[value] = mark.Id; if (mark.Order > doc.DrawOrder) doc.DrawOrder = mark.Order;
             }
             ChartLine currentLine = ChartCurrentLineRef != null
-                ? ChartCurrentLineRef(doc.Map)
-                : (ChartCurrentLineField != null ? ChartCurrentLineField.GetValue(doc.Map) as ChartLine : ItemComponents.Read<ChartLine>(doc.Map, "currentLine"));
+                ? ChartCurrentLineRef(map)
+                : (ChartCurrentLineField != null ? ChartCurrentLineField.GetValue(map) as ChartLine : ItemComponents.Read<ChartLine>(map, "currentLine"));
             if (currentLine == null) chart.tempLine = null;
-            if (visualChanged && doc.Map.chartRenderer?.material.mainTexture is RenderTexture)
+            if (visualChanged && map.chartRenderer != null && map.chartRenderer.material.mainTexture is RenderTexture)
             {
-                doc.Map.UpdateTexture();
+                map.UpdateTexture();
                 // The game's chart renderer is shared. Finish this target before a second
                 // document/preview reassigns its camera target in the same frame.
                 MapChartTextureRenderer.instance?.renderCam?.Render();

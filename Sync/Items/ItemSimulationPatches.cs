@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using SailwindCoop.Runtime;
+using SailwindCoop.Net;
 using UnityEngine;
 
 namespace SailwindCoop.Sync
@@ -289,6 +290,23 @@ namespace SailwindCoop.Sync
         }
         private static bool PreSimulation(object __instance, out Before __state)
         {
+            if (__instance is StoveFuel && ItemSync.Instance is ItemSync sync && sync.IsHostSession &&
+                SessionGateway.IsDedicatedActive)
+            {
+                try
+                {
+                    // Becoming the bubble leader alone is not the deck grant. A burnout in
+                    // this window destroys the local copy before a despawn can reach the server.
+                    var item = Item(__instance);
+                    if (ItemComponents.TryGetBoundFuelStove(item, out var stove) &&
+                        (sync.DeckAuthorityHeld(stove) || sync.DeckAuthorityHeld(item)))
+                    {
+                        __state = default(Before);
+                        return false;
+                    }
+                }
+                catch (Exception error) { Report(error); }
+            }
             if (!ClientSession) { __state = default(Before); return true; }
             return PreSimulationClient(__instance, out __state);
         }
@@ -300,7 +318,8 @@ namespace SailwindCoop.Sync
             try
             {
                 var item = Item(__instance);
-                if (!SharedClient(item)) return true;
+                if (!SharedClient(item) || (item is ShipItemLight waitingLamp && LightSync.HasPendingProjection(waitingLamp)))
+                    return true;
                 var state = new Before();
                 state.Item = item; state.Captured = true; state.Health = item.health; state.Amount = item.amount;
                 state.PipeLocal = item is ShipItemPipe && item.held != null;

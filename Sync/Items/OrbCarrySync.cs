@@ -90,6 +90,7 @@ namespace SailwindCoop.Sync
         {
             if (InteractionContext.Suppressed || !IsConnectedSession || !CoordSpace.Ready) return;
             var carry = BindOrb(orb); if (carry == null) return;
+            if (!held && ReferenceEquals(_windOrb, orb)) ResetWindInputStream();
             RestoreOrb(carry); carry.Holder = held ? SessionGateway.LocalNetId(_net) : 0; carry.Pose.Clear(); carry.ParentPose.Clear(); carry.HasLastPush = false; carry.Quiet = false;
             carry.RemoteHeldPose = null;
             orb.gameObject.layer = held ? 2 : carry.OriginalLayer;
@@ -298,10 +299,12 @@ namespace SailwindCoop.Sync
         }
         public void ClearRemoteActor(uint actor)
         {
-            if (!SessionGateway.IsBubbleLeader(_net) || actor == 0) return;
+            if (actor == 0) return;
+            bool isLeader = SessionGateway.IsBubbleLeader(_net);
             foreach (var carry in _orbs.Values)
             {
-                if (carry.Holder != actor) continue;
+                carry.Order.RemoveActor(actor);
+                if (!isLeader || carry.Holder != actor) continue;
                 carry.RemoteHeldPose = null;
                 if (carry.Orb == null || carry.Orb.totem == null)
                 {
@@ -326,6 +329,7 @@ namespace SailwindCoop.Sync
         }
         public void OnBubbleAuthorityChanged(bool isLeader)
         {
+            ResetWindInputStream();
             _waitingOrbs.Clear();
             _orbScanDue = true;
             _orbTimer = 0f;

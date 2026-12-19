@@ -145,12 +145,15 @@ namespace SailwindCoop.WorldServer
                 SendScopedLiveGrant(s, applied);
                 return;
             }
-            if (s.Stage != PeerJoinStage.WaitingCatchUpAck || NativeLampSocketRuntime && !HasAppliedNativeLampScope(s)) return;
+            if (s.Stage != PeerJoinStage.WaitingCatchUpAck) return;
             if (!VerifyScopedJoinCut(s) || s.Routing.BubbleId != applied.Bubble || s.Routing.BubbleEpoch != applied.Epoch)
             {
                 RequestScopedResnapshot(s);
                 return;
             }
+            // A missing or incorrect ACK for the *current* cut may be retried.
+            // A replaced cut is not recoverable that way, so check scope first.
+            if (NativeLampSocketRuntime && !HasAppliedNativeLampScope(s)) return;
             s.ScopedGrantSent = true;
             SendScopedLiveGrant(s, applied);
             CompleteJoinAdmission(s, CurrentLogicMs());

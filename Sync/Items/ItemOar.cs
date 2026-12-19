@@ -18,6 +18,11 @@ namespace SailwindCoop.Sync
                 oar == null || !LocalHand(oar) || Time.deltaTime <= 0f ||
                 !_byItem.TryGetValue(oar, out var entry) || !_hostIds.Contains(entry.InstanceId)) return;
             Transform hull = GameState.currentBoat;
+            if (!DedicatedBoatAccess.CanUseBoat(hull, notify: false))
+            {
+                ClearOarStroke();
+                return;
+            }
             ushort boat = BoatLocator.IndexOf(hull);
             var body = InteractionSync.BoatForceBody(hull);
             if (boat == BoatLocator.NoBoat || body == null || oar.waterPos == null ||
@@ -34,13 +39,20 @@ namespace SailwindCoop.Sync
         private void FlushOarStroke()
         {
             if (_rowingOar == null || _oarForce.Seconds <= 0f) return;
+            if (SessionGateway.IsDedicatedActive &&
+                (!DedicatedBoatAccess.CanUseBoatIndex(_rowingBoat, notify: false) ||
+                 !SessionGateway.DrivesRemoteBoat(_net, _rowingBoat)))
+            {
+                ClearOarStroke();
+                return;
+            }
             var msg = new OarStrokeMsg { BoatIndex = _rowingBoat, InstanceId = _rowingOar.InstanceId, PrefabIndex = _rowingOar.PrefabIndex };
             _oarForce.Write(msg);
             SessionGateway.Send(_net, msg, DeliveryMethod.ReliableOrdered);
             ClearOarStroke();
         }
 
-        private void ClearOarStroke()
+        internal void ClearOarStroke()
         {
             _oarForce = default;
             _rowingOar = null;
@@ -48,6 +60,9 @@ namespace SailwindCoop.Sync
 
         private readonly System.Collections.Generic.Dictionary<ShipItemOar, bool> _remoteOarOverWater =
             new System.Collections.Generic.Dictionary<ShipItemOar, bool>();
+
+        // ShipItemOar uses exactly 0/1 as a presentation flag, not an impulse or an inventory quantity.
+        private static bool ValidOarWaterAmount(float amount) => amount == 0f || amount == 1f;
 
         internal void RecordRemoteOarAmount(ShipItemOar oar, float amount)
         {
@@ -57,8 +72,8 @@ namespace SailwindCoop.Sync
                 _remoteOarOverWater.Remove(oar);
                 return;
             }
-            if (oar == null) return;
-            _remoteOarOverWater[oar] = amount >= 0.5f;
+            if (oar == null || !ValidOarWaterAmount(amount)) return;
+            _remoteOarOverWater[oar] = amount == 1f;
         }
 
         internal bool TryGetRemoteOarInfo(ShipItemOar oar, out Transform boat, out bool syncedOverWater)
@@ -75,7 +90,7 @@ namespace SailwindCoop.Sync
                 boat = BoatLocator.FindByIndex(entry.LastBoatIndex);
             else
                 boat = oar.currentActualBoat;
-            syncedOverWater = (_remoteOarOverWater.TryGetValue(oar, out bool over) && over) || oar.amount >= 0.5f;
+            syncedOverWater = _remoteOarOverWater.TryGetValue(oar, out bool over) ? over : oar.amount >= 0.5f;
             return true;
         }
 

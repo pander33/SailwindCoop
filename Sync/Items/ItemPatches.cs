@@ -39,7 +39,8 @@ namespace SailwindCoop.Sync
                 _nativeItemRangeEvictionBound = false;
             TryPatch(harmony, hooks, typeof(ShipItemBottle), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreBottleItemClick), postfixName: nameof(PostBottleItemClick));
-            TryPatch(harmony, hooks, typeof(ShipItemOar), "OnAltHeld", Type.EmptyTypes, postfixName: nameof(PostOarAltHeld));
+            TryPatch(harmony, hooks, typeof(ShipItemOar), "OnAltHeld", Type.EmptyTypes,
+                prefixName: nameof(PreOarAltHeld), postfixName: nameof(PostOarAltHeld));
             // Eating food is not an OnAltHeld replay (OnAltHeld only sets a flag; EatFood does the consume
             // + DestroyItem and touches the eater's personal PlayerNeeds). Forward the actual consume so
             // the host destroys its copy without running its own PlayerNeeds.
@@ -59,6 +60,10 @@ namespace SailwindCoop.Sync
                 prefixName: nameof(PreRodItemClick), postfixName: nameof(PostRodItemClick));
             bool lampFence = TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnItemClick", new[] { typeof(PickupableItem) },
                 prefixName: nameof(PreLampHookItemClick), postfixName: nameof(PostLampHookItemClick));
+            TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnPickup", Type.EmptyTypes,
+                prefixName: nameof(PreLegacyLampHookMove), postfixName: nameof(PostLegacyLampHookMove));
+            TryPatch(harmony, hooks, typeof(ShipItemLampHook), "OnEnterInventory", Type.EmptyTypes,
+                prefixName: nameof(PreLegacyLampHookMove), postfixName: nameof(PostLegacyLampHookMove));
             NativeLampHooksInstalled = pickupFence && dropFence && lampFence && nailFence && unNailFence;
             InstallNativeWallInputs(harmony, hooks);
             // Install the consumer first. Only mark rows if the corresponding native restore is bound.
@@ -117,6 +122,11 @@ namespace SailwindCoop.Sync
         {
             bool ok = hooks.Install(type, method, args, target => {
                 HarmonyMethod prefix = prefixName == null ? null : Callback(prefixName);
+                if (prefixName == nameof(PreOarAltHeld))
+                {
+                    prefix.priority = Priority.First;
+                    prefix.before = new[] { RadRefinementsCompat.Guid };
+                }
                 HarmonyMethod postfix = postfixName == null ? null : Callback(postfixName);
                 if (postfixName == nameof(PostWarehouseDestroy)) postfix.priority = Priority.First;
                 HarmonyMethod transpiler = transpilerName == null ? null : Callback(transpilerName);
@@ -412,6 +422,19 @@ namespace SailwindCoop.Sync
             }
         }
 
+        private static bool PreOarAltHeld(ShipItemOar __instance)
+        {
+            if (!SessionGateway.IsDedicatedActive || InteractionContext.Suppressed ||
+                __instance == null || __instance.held == null)
+                return true;
+
+            // The native oar pushes GameState.currentBoat.parent's Rigidbody,
+            // not the item's previous attachment or who owns the oar.
+            if (DedicatedBoatAccess.CanUseBoat(GameState.currentBoat)) return true;
+            ItemSync.Instance?.ClearOarStroke();
+            return false;
+        }
+
         [HarmonyPriority(Priority.Last)]
         private static void PostOarAltHeld(ShipItemOar __instance)
         {
@@ -473,9 +496,32 @@ namespace SailwindCoop.Sync
             return true;
         }
 
-        private static bool PreDestroy(ShipItem __instance)
+        private static void PreLegacyLampHookMove(ShipItemLampHook __instance, out ShipItem __state)
         {
-            try { return ItemSync.Instance?.ClassicCarrierSaveProtects(__instance) != true; }
+            __state = null;
+            try { if (!InteractionContext.Suppressed) __state = ItemSync.Instance?.LegacyHookOccupant(__instance); }
+            catch (Exception e) { WarnPatch("[ItemPatches] PreLegacyLampHookMove: " + e.Message); }
+        }
+
+        private static void PostLegacyLampHookMove(ShipItem __state)
+        {
+            try { if (__state != null) ItemSync.Instance?.PublishReleasedLegacyHookOccupant(__state); }
+            catch (Exception e) { WarnPatch("[ItemPatches] PostLegacyLampHookMove: " + e.Message); }
+        }
+
+        private static bool PreDestroy(ShipItem __instance, out List<ShipItem> __state)
+        {
+            __state = null;
+            try
+            {
+                var sync = ItemSync.Instance;
+                if (sync?.ClassicCarrierSaveProtects(__instance) == true) return false;
+                if (__instance is ShipItemStove stove && !ReferenceEquals(__instance, _nativeRangeEvictionItem) &&
+                    (_nativeItemRangeEvictionBound || InteractionContext.HasInput || _warehouseSale != null))
+                    __state = sync?.CaptureStoveFuelDestruction(stove);
+                if (__instance is ShipItemLampHook hook) sync?.ReleaseLegacyHookOccupant(hook);
+                return true;
+            }
             catch (Exception e) { WarnPatch("[ItemPatches] PreDestroy: " + e.Message); return true; }
         }
         private static bool PreHammerAltActivate(ShipItemHammer __instance, out NailBefore __state)
@@ -733,7 +779,7 @@ namespace SailwindCoop.Sync
             finally { _nativeRangeEvictionItem = previous; }
         }
 
-        private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal)
+        private static void PostWarehouseDestroy(ShipItem __instance, bool __runOriginal, List<ShipItem> __state)
         {
             if (!__runOriginal) return;
             bool warehouseSale = _warehouseSale != null && ReferenceEquals(__instance, _warehouseSale.Item);
@@ -743,6 +789,7 @@ namespace SailwindCoop.Sync
                 ItemSync.Instance?.ObserveCompletedItemDestruction(__instance,
                     ReferenceEquals(__instance, _nativeRangeEvictionItem), _nativeItemRangeEvictionBound,
                     warehouseSale || InteractionContext.HasInput);
+                ItemSync.Instance?.ObserveDestroyedStoveFuel(__state);
             }
             catch (Exception ex) { WarnPatch("[ItemPatches] Record native item destruction: " + ex.Message); }
         }

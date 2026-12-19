@@ -28,11 +28,11 @@ namespace SailwindCoop.Sync
 
         public static void Init()
         {
+            Reset();
             IsInstalled = false;
             SyncEnabled = false;
             _lateUpdate = null;
             _shipItem = _locked = _locking = null;
-            _remoteUnlocked.Clear();
             try
             {
                 if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(Guid, out var info) || info == null)
@@ -74,7 +74,24 @@ namespace SailwindCoop.Sync
 
         public static void Reset()
         {
-            _remoteUnlocked.Clear();
+            try
+            {
+                // The adapter held locking=true to suppress native AutoLevel while
+                // a remote player carried the table. Release only those instances.
+                foreach (object table in _remoteUnlocked)
+                {
+                    if (table is UnityEngine.Object component && component == null) continue;
+                    try { _locking?.SetValue(table, false); }
+                    catch (Exception e)
+                    {
+                        Plugin.Logger?.LogWarning("[BetterTablesCompat] Could not release AutoLevel: " + e.Message);
+                    }
+                }
+            }
+            finally
+            {
+                _remoteUnlocked.Clear();
+            }
         }
 
         private static void PreLateUpdate(object __instance)

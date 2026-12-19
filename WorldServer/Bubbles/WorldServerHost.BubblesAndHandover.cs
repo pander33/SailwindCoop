@@ -703,6 +703,15 @@ namespace SailwindCoop.WorldServer
                 {
                     uint netId = tr.MemberNetIds[m];
                     if (!_sessionsByNetId.TryGetValue(netId, out WorldClientSession sess)) continue;
+                    if (NativeLampSocketRuntime && sess.Stage == PeerJoinStage.WaitingCatchUpAck &&
+                        sess.ScopedFence is ScopedJoinFence joinFence &&
+                        (joinFence.Bubble != tr.BubbleId || joinFence.Epoch != tr.BubbleEpoch))
+                    {
+                        // The client may never acknowledge the replaced native cut.
+                        // Reopen the subscription rather than waiting for that ACK.
+                        RequestScopedResnapshot(sess);
+                        continue;
+                    }
 
                     bool joinedBubble = !prevBubblesByNetId.TryGetValue(netId, out uint prevBId) || prevBId != tr.BubbleId;
                     if (joinedBubble && tr.SimulatedBoatIndices != null && tr.SimulatedBoatIndices.Length > 0)

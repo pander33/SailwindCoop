@@ -203,6 +203,10 @@ namespace SailwindCoop.Sync
                       type == typeof(ShipItemElixir) || type == typeof(ShipItemRandomElixir)) && name == "OnAltActivate"))
                     first = __instance as ShipItem;
 
+                if (name == "LoadFuel" && !ItemOperationCapture.Absorb() && InteractionContext.HasInput &&
+                    !InteractionContext.Suppressed && first is ShipItemLight lamp && second is ShipItemLanternFuel fuel &&
+                    ItemSync.Instance?.RequestLegacyLampFuel(lamp, fuel) == true)
+                { run = false; return; }
                 state = ItemOperationCapture.Begin(type.Name + "." + name,
                     type == typeof(ShipItemKnife) || type == typeof(ShipItemTobaccoPack) || chopping,
                     completion, first, second, requiresTarget: chopping);

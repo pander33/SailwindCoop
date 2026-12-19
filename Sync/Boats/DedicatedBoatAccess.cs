@@ -8,6 +8,10 @@ namespace SailwindCoop.Sync
         private static float _nextNoticeAt;
         private static float _nextRefitNoticeAt;
 
+        internal static bool BlocksLocalHatch(GoPointerButton button) =>
+            button is GPButtonTrapdoor hatch && InteractionContext.HasInput && !InteractionContext.Suppressed &&
+            !CanUseBoat(hatch, allowUnowned: true);
+
         public static bool CanUseBoat(Transform target, bool notify = true, bool allowUnowned = false)
         {
             if (target == null) return true;

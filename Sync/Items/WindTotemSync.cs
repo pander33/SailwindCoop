@@ -19,6 +19,8 @@ namespace SailwindCoop.Sync
     {
         private readonly CoopNet _net;
         private GoPointer _gp;
+        private WindTotemOrb _windOrb;
+        private uint _windCarryRequest;
         private float _sendTimer;
         private bool _active;          // overlay: client currently steering the wind
         private Vector3 _lastWind;
@@ -39,15 +41,20 @@ namespace SailwindCoop.Sync
             TickOrbs(dt);
             if (!IsClientSession)
             {
-                _active = false;
+                if (_active || !ReferenceEquals(_windOrb, null)) ResetWindInputStream();
                 return;
             }
 
             var orb = HeldOrb();
             if (orb == null || orb.totem == null)
             {
-                _active = false;
+                if (_active || !ReferenceEquals(_windOrb, null)) ResetWindInputStream();
                 return;
+            }
+            if (!ReferenceEquals(_windOrb, orb))
+            {
+                ResetWindInputStream();
+                _windOrb = orb;
             }
 
             float interval = 1f / Mathf.Max(1f, SendHz);
@@ -60,7 +67,13 @@ namespace SailwindCoop.Sync
             _active = true;
             var carry = BindOrb(orb);
             if (carry == null) return;
-            // An orb held still asks for the same wind: nothing to send.
+            if (_windCarryRequest != carry.Request)
+            {
+                _windCarryRequest = carry.Request;
+                _windStream.Reset();
+                _haveSentWind = false;
+            }
+            // An orb held still asks for the same wind: nothing to send until a new grip or route.
             var mode = _windStream.Next(!_haveSentWind || (wind - _sentWind).sqrMagnitude > 1e-8f);
             if (mode == StreamSend.None) return;
             _sentWind = wind; _haveSentWind = true;
@@ -87,13 +100,20 @@ namespace SailwindCoop.Sync
         public void Clear()
         {
             ClearOrbs();
+            ResetWindInputStream();
+            _gp = null;
+            _lastWind = Vector3.zero;
+        }
+
+        private void ResetWindInputStream()
+        {
             _windStream.Reset();
+            _windOrb = null;
+            _windCarryRequest = 0;
             _haveSentWind = false;
             _sentWind = Vector3.zero;
-            _gp = null;
             _sendTimer = 0f;
             _active = false;
-            _lastWind = Vector3.zero;
         }
 
         /// <summary>Mirror of <c>WindTotemOrb.Update</c>'s wind computation (vanilla formula).</summary>
@@ -110,16 +130,21 @@ namespace SailwindCoop.Sync
 
         private WindTotemOrb HeldOrb()
         {
-            var held = HeldItem();
-            return held as WindTotemOrb;
-        }
-
-        private PickupableItem HeldItem()
-        {
+            try
+            {
+                if (HelmVRCompat.TryGetHands(out var left, out var right))
+                {
+                    var leftOrb = left != null ? left.GetHeldItem() as WindTotemOrb : null;
+                    var rightOrb = right != null ? right.GetHeldItem() as WindTotemOrb : null;
+                    if (_windOrb != null && (_windOrb == leftOrb || _windOrb == rightOrb)) return _windOrb;
+                    return rightOrb != null ? rightOrb : leftOrb;
+                }
+            }
+            catch { /* Optional VR compatibility; fall back to the standard pointer. */ }
             try
             {
                 if (_gp == null) _gp = Object.FindObjectOfType<GoPointer>();
-                return _gp != null ? _gp.GetHeldItem() : null;
+                return _gp != null ? _gp.GetHeldItem() as WindTotemOrb : null;
             }
             catch { return null; }
         }

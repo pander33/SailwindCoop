@@ -54,7 +54,7 @@ internal static partial class Program
                 PeerExt.InteractiveChannel);
         }
 
-        WorldClientSession Join(uint sid, out ScopedJoinKey joined)
+        WorldClientSession Join(uint sid, out ScopedJoinKey joined, bool replaceCutBeforeAck = false)
         {
             var id = IdentityCrypto.GenerateIdentity();
             var profile = host.Database.GetOrCreatePlayer(id.PlayerId, "Lamp sailor", "npc:auto|scoped");
@@ -95,6 +95,26 @@ internal static partial class Program
             int barrier = transport.Sent.FindIndex(p => p.SessionId == sid && p.Channel == PeerExt.InteractiveChannel &&
                 p.Msg is CatchUpBarrierMsg);
             Assert(graph >= 0 && graph < barrier, "typed fitting baseline is part of the actual applied interactive prefix");
+            if (replaceCutBeforeAck)
+            {
+                Assert(host.Sessions.TryGetBySessionId(sid, out var waiting) && waiting.Stage == PeerJoinStage.WaitingCatchUpAck,
+                    "staged native cut awaiting its ACK");
+                // Inject the routing transition between the frozen join fence
+                // and the corresponding native ACK to exercise the ingress fallback.
+                waiting.Routing.BubbleEpoch = fence.Epoch + 1;
+                var unrelated = new ScopedJoinFence(key, fence.Bubble, fence.Epoch + 1, fence.Interactive, fence.Market, fence.Bulk);
+                ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, unrelated));
+                Assert(ScopedSent(transport, sid, ScopedAuthorityOp.Resnapshot).Length == 0,
+                    "a reply not matching the offered fence cannot restart the subscription");
+                var applied = ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence);
+                ScopedSend(host, sid, applied);
+                ScopedSend(host, sid, applied);
+                var retry = ScopedSent(transport, sid, ScopedAuthorityOp.Resnapshot).Single();
+                Assert(ScopedAuthorityWire.TryKey(retry, out var replaced) && replaced.Equals(key) &&
+                    ScopedSent(transport, sid, ScopedAuthorityOp.LiveGranted).Length == 0,
+                    "only one fresh subscription requested for the replaced cut, even without the old native ACK");
+                return waiting;
+            }
             ScopedSend(host, sid, ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
             Assert(host.Sessions.TryGetBySessionId(sid, out var s) && s.Stage == PeerJoinStage.WaitingCatchUpAck,
                 "D4 markers alone cannot confirm a missing mandatory fitting snapshot");
@@ -474,5 +494,6 @@ internal static partial class Program
             snapshot.LoadWorldState(host.Database.SerializeWorldState());
             Assert(snapshot.Items[hook.ItemId].NativeWall.HasValue, "the empty wall anchor survives a compound restart");
         }
+        Join(77, out _, replaceCutBeforeAck: true);
     }
 }

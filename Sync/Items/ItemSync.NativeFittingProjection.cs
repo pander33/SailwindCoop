@@ -88,17 +88,33 @@ namespace SailwindCoop.Sync
                         // Never reposition an existing unmarked hook. A new
                         // replica started at its verified world seed above.
                         if (!(item is ShipItemLampHook hook) || !hook.nailed || !IsVanillaLampSocket(hook) ||
-                            NativeLampHookBoat(hook) != seed.Boat || HeldItem() == item)
+                            NativeLampHookBoat(hook) != seed.Boat || HeldItem() == item || item.held != null)
                             return NativeFittingResult.Conflict;
-                        RestoreHiddenVisualsOnly(item);
                     }
                     else if (item.GetComponent<HangableItem>() == null) return NativeFittingResult.Conflict;
 
                     // An old interpolated pose must not overwrite this cut next frame.
-                    CancelPendingDynamic(item);
-                    ResetItemPose(entry);
-                    if (seed.Kind == NativeFittingKind.Occupant || seed.Kind == NativeFittingKind.DeckHook)
+                    if (seed.Kind == NativeFittingKind.Occupant)
+                    {
+                        // Actual hand/joint changes belong to the verified socket link.
+                        CancelPendingDynamic(item);
+                        ResetItemPose(entry);
                         ApplyScalarState(item, seed.Amount, seed.Health, true, seed.Nailed);
+                        if (item is ShipItemLight light)
+                            LightSync.ApplyState(light, seed.Amount >= 1f, seed.Health);
+                    }
+                    else
+                    {
+                        ClearNativeFittingPlayback(entry);
+                        if (seed.Kind == NativeFittingKind.Hand)
+                            PresentNativeFittingHand(entry, seed.Holder);
+                        else
+                        {
+                            if (seed.Kind == NativeFittingKind.DeckHook)
+                                ApplyScalarState(item, seed.Amount, seed.Health, true, seed.Nailed);
+                            RestoreVerifiedFittingPointer(item);
+                        }
+                    }
                     ItemComponents.RestoreSavedValues(item, new ItemRecord
                     {
                         ItemId = seed.Item, PrefabIndex = seed.Prefab, Amount = seed.Amount,
@@ -136,11 +152,6 @@ namespace SailwindCoop.Sync
                         NativeLampClientQualification.PickUpItem == null) return false;
                     NativeLampClientQualification.PickUpItem.Invoke(_gp, new object[] { item });
                     if (_gp.GetHeldItem() != item || item.held != _gp) return false;
-                    if (SessionGateway.IsBubbleMember(_net))
-                    {
-                        _localHeld[item] = seed.Holder;
-                        SetPuppet(item, true);
-                    }
                 }
                 else if (local || item.held != null) return false;
                 SetProxyAttached(item, false);
@@ -159,7 +170,6 @@ namespace SailwindCoop.Sync
                     // Clear only the exact hand; the grant supplies the pose.
                     hand.DropItem();
                     if (hand.GetHeldItem() == item || item.held != null) return false;
-                    _localHeld.Remove(item);
                 }
                 ApplyWirePose(item, CoordFrame.Boat, seed.Boat, seed.Pose.Position, seed.Pose.Rotation,
                     Vector3.zero, seed.Amount, seed.Health, true, seed.Nailed, held: true);
@@ -171,10 +181,14 @@ namespace SailwindCoop.Sync
                     !WallNearPosition(walk.InverseTransformPoint(proxy.transform.position), seed.Pose.Position) ||
                     Mathf.Abs(Quaternion.Dot(Quaternion.Inverse(walk.rotation) * proxy.transform.rotation,
                         seed.Pose.Rotation)) < .99999f) return false;
+                // A wall mark (unlike a lamp hanging from a joint) has a solid
+                // native proxy. Cold seeding may have hidden its collider.
+                proxy.disableCol = false;
+                proxy.ToggleCollider(true);
+                InvalidatePuppetState(item);
                 SetHolder(entry, 0);
             }
             entry.InventorySlot = -1;
-            RestoreHiddenVisualsOnly(item);
             return true;
         }
 

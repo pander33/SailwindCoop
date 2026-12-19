@@ -21,6 +21,7 @@ namespace SailwindCoop.WorldServer
         private ushort _next, _parts;
         private ulong _cut, _nextCut;
         internal bool IsReady { get; private set; }
+        internal bool HasCompleteLogicalCut => IsReady && _candidate == null;
 
         internal void Reset(ScopedJoinKey key, uint bubble, uint epoch)
         {

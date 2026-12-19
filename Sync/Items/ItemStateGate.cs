@@ -179,16 +179,18 @@ namespace SailwindCoop.Sync
     {
         private uint _revision;
         private uint _author;
+        private bool _strict;
 
-        internal void Record(uint revision, uint author)
+        internal void Record(uint revision, uint author, bool strict = false)
         {
             if (revision == 0 || author == 0) return;
             _revision = revision;
             _author = author;
+            _strict = strict;
         }
 
         internal bool SupersedesClientScalars(uint actor, uint knownRevision)
-            => _revision != 0 && _author != actor &&
+            => _revision != 0 && (_strict || _author != actor) &&
                (knownRevision == 0 || unchecked((int)(_revision - knownRevision)) > 0);
     }
 

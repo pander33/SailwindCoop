@@ -83,6 +83,7 @@ namespace SailwindCoop.Sync
             if (fuel == null) return;
             var trigger = Read<StoveFuelTrigger>(fuel, "fuelTrigger");
             fuel.inserted = false;
+            Set(fuel, "lit", false);
             Set(fuel, "fuelTrigger", null);
             Set(fuel, "cookTrigger", null);
             RebuildFuelCount(trigger);
@@ -482,10 +483,39 @@ namespace SailwindCoop.Sync
                 ? stove.slots[slot] : null;
         }
 
+        private static StoveFuelTrigger NativeFuelTrigger(ShipItemStove stove) => stove == null ? null :
+            StoveFuelTriggerRef != null ? StoveFuelTriggerRef(stove) : Read<StoveFuelTrigger>(stove, "fuelTrigger");
+
         private static StoveFuelTrigger FindFuelTrigger(int id)
         {
             var stove = FindStove(id);
             return stove != null ? stove.GetComponentInChildren<StoveFuelTrigger>(true) : null;
+        }
+
+        // A wood prefab or proximity to a stove is not a binding. Check the exact
+        // native trigger and the actual child installed by StoveFuelTrigger.InsertFuel.
+        internal static bool TryGetBoundFuelStove(ShipItem item, out ShipItemStove stove)
+        {
+            stove = null;
+            if (!(item is ShipItemStoveFuel)) return false;
+            var fuel = item.GetComponent<StoveFuel>();
+            if (fuel == null || !fuel.inserted) return false;
+            var trigger = FuelTriggerRef != null ? FuelTriggerRef(fuel) : Read<StoveFuelTrigger>(fuel, "fuelTrigger");
+            Transform parent = item.transform.parent;
+            if (parent == null || trigger == null || trigger.transform.parent != parent) return false;
+            var candidate = parent.GetComponent<ShipItemStove>();
+            if (candidate == null || NativeFuelTrigger(candidate) != trigger) return false;
+            stove = candidate;
+            return true;
+        }
+
+        internal static bool HasActiveStoveFire(ShipItemStove stove)
+        {
+            if (stove == null) return false;
+            if (stove.GetHeat() > 0.01f) return true;
+            var trigger = NativeFuelTrigger(stove);
+            return trigger != null && (TriggerCurrentFuelRef != null
+                ? TriggerCurrentFuelRef(trigger) : Read<int>(trigger, "currentFuel")) > 0;
         }
 
         private static bool ApplyCookBinding(ShipItem item, CookableFood cook, int stoveId, int slotIndex, StoveBindings? targets = null)
@@ -510,13 +540,19 @@ namespace SailwindCoop.Sync
             var fuel = item.GetComponent<StoveFuel>();
             if (!state.HasFuel || fuel == null) return true;
             var old = Read<StoveFuelTrigger>(fuel, "fuelTrigger");
-            var target = targets.HasValue ? targets.Value.Fuel : FindFuelTrigger(state.FuelStoveId);
-            if (state.FuelStoveId != 0 && target == null) return false;
-            bool membershipChanged = fuel.inserted != state.FuelInserted || old != target;
-            fuel.inserted = state.FuelInserted; Set(fuel, "lit", state.FuelLit);
+            var target = state.FuelInserted
+                ? (targets.HasValue ? targets.Value.Fuel : FindFuelTrigger(state.FuelStoveId))
+                : null;
+            if (state.FuelInserted && state.FuelStoveId != 0 && target == null) return false;
+            var cook = target != null ? Read<StoveCookTrigger>(target, "cookTrigger") : null;
+            bool inserted = target != null;
+            bool membershipChanged = fuel.inserted != inserted || old != target;
+            fuel.inserted = inserted;
+            // Native fuel.Update dereferences both triggers when lit.
+            Set(fuel, "lit", inserted && cook != null && state.FuelLit);
             Set(fuel, "fuelTrigger", target);
-            Set(fuel, "cookTrigger", target != null ? Read<StoveCookTrigger>(target, "cookTrigger") : null);
-            PlaceFuel(item, state.FuelInserted ? target : null);
+            Set(fuel, "cookTrigger", cook);
+            PlaceFuel(item, target);
             if (membershipChanged)
             {
                 RebuildFuelCount(old);

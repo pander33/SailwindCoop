@@ -103,6 +103,9 @@ namespace SailwindCoop.Sync
             if (self._fleet != null)
                 foreach (var existing in self._fleet.Existing) if (existing._replaying) return false;
             if (!SessionGateway.IsGameplayConnected(self._net)) return false;
+            // GoPointer assigns clickedButton inside LateUpdate, then calls OnActivate
+            // immediately. The outer input fence cannot see the new target yet.
+            if (DedicatedBoatAccess.BlocksLocalHatch(btn)) return true;
             var context = self._fleet != null ? self.ForButton(btn) : self;
             if (context != null ? SessionGateway.SimulatesBoat(self._net, context._boatId) : SessionGateway.IsP2PHost(self._net)) return false;
             // The real hatch awaits the host; the click postfix starts a visual preview.
@@ -292,7 +295,8 @@ namespace SailwindCoop.Sync
             if (_fleet != null) { ForButton(btn)?.NotifyLocalInteract(btn, kind); return; }
             if (_replaying || !InteractionContext.HasInput) return;
             if (!SessionGateway.IsGameplayConnected(_net)) return;
-            if (btn == null) return;
+            if (btn == null || DedicatedBoatAccess.BlocksLocalHatch(btn)) return;
+            // The postfix can run when the prefix prevented the native click.
             if (InteractionPolicy.Classify(btn) != InteractPolicy.Shared) return;  // only SHARED is forwarded
             if (IsExcluded(btn, kind)) return;
 

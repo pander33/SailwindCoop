@@ -376,6 +376,7 @@ namespace SailwindCoop.Sync
                 if (_fRecursive != null && (bool)_fRecursive.GetValue(null)) return true;
                 int group = GunportGroupOf(__instance.name);
                 if (group < 0) return true;
+                if (DedicatedBoatAccess.BlocksLocalHatch(__instance)) return false;
                 Send(new LeopardStateMsg { Kind = LeopardEventKind.GunportToggle, Index = (byte)group });
                 return false;
             }

@@ -326,10 +326,11 @@ namespace SailwindCoop.Sync
         private void SetHolder(ItemEntry e, uint holderNetId)
         {
             if (e == null) return;
-            if (e.HolderNetId != holderNetId) InvalidateLooseCache();
+            bool holderChanged = e.HolderNetId != holderNetId;
+            if (holderChanged) InvalidateLooseCache();
             if (holderNetId != 0) e.ReleasedCargoRevision = 0;
             e.AssignHolder(holderNetId);
-            if (e.Item is ShipItemOar oar && (holderNetId == 0 || holderNetId == SessionGateway.LocalNetId(_net)))
+            if (e.Item is ShipItemOar oar && (holderChanged || holderNetId == 0 || holderNetId == SessionGateway.LocalNetId(_net)))
                 RecordRemoteOarAmount(oar, -1f);
             if (holderNetId != 0)
             {
@@ -766,7 +767,8 @@ namespace SailwindCoop.Sync
 
         internal void ReconcileColdWakeupDeckItems(ushort boatIndex, Transform boat, ItemManifestDto[] deckItems, bool handoverRestore = false)
         {
-            if (boatIndex == 0 || boat == null || deckItems == null)
+            if (boatIndex == 0 || boat == null || deckItems == null ||
+                NativeLampSession?.CanReconcileNativeFixtureDeck == false)
                 return;
 
             Transform body = BoatSync.ResolveSaveableBody(boat);
@@ -777,6 +779,7 @@ namespace SailwindCoop.Sync
                 if (dm == null || dm.ItemId == 0u || dm.ItemId > int.MaxValue) continue;
                 int id = (int)dm.ItemId;
                 manifestById[id] = dm;
+                if (BlocksNativeLampLegacyItem(id)) continue;
                 uint rev = Math.Max(1u, dm.ItemRevision);
                 if (!_seededServerRevisions.TryGetValue(id, out uint existingRev) || rev > existingRev)
                     _seededServerRevisions[id] = rev;
@@ -801,7 +804,7 @@ namespace SailwindCoop.Sync
                         for (int i = cachedList.Count - 1; i >= 0; i--)
                         {
                             SavePrefabData spd = cachedList[i];
-                            if (spd == null) continue;
+                            if (spd == null || BlocksNativeLampLegacyItem(spd.instanceId)) continue;
                             if (manifestById.TryGetValue(spd.instanceId, out ItemManifestDto dm))
                             {
                                 // A private belt item or an already live copy must
@@ -926,7 +929,7 @@ namespace SailwindCoop.Sync
                         ItemEntry e = _items[i];
                         if (e == null || e.Item == null || e.InstanceId <= 0) continue;
                         if (manifestById.ContainsKey(e.InstanceId) || _serverBeltIds.Contains(e.InstanceId) ||
-                            PlacementPending(e)) continue;
+                            BlocksNativeLampLegacyItem(e.InstanceId) || PlacementPending(e)) continue;
                         if (LocalHand(e.Item) || e.Item.held != null || InPersonalInventory(e.Item)) continue;
                         if (CrateIdOf(e) != 0 || InStove(e) || IsOperationCreated(e.Item)) continue;
                         if (e.Item.currentActualBoat == boat || e.Item.transform.IsChildOf(boat))
@@ -1752,6 +1755,7 @@ namespace SailwindCoop.Sync
             SendCancelledCrateResults();
             ProcessPendingDynamic();
             SendHeldFromBelt();
+            TickLegacyHooks();
             SendExtraState(dt);
 
             // Host is the sole simulator; clients are kinematic puppets (see ApplyRemote). Stream an item
@@ -1775,7 +1779,8 @@ namespace SailwindCoop.Sync
             {
                 var e = _items[i];
                 if (e.Item == null || IsBeltProjectionPending(e.InstanceId) ||
-                    DeckAuthorityHeld(e) || ClassicCarrierSaveProtects(e.Item)) continue;
+                    DeckAuthorityHeld(e) || ClassicCarrierSaveProtects(e.Item) ||
+                    _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
                 ResolveComponents(e);
                 if (!HasStableIdentity(e.Item, e.Saveable) || e.InventorySlot >= 0 || InPersonalInventory(e.Item)) continue;
 
@@ -2839,8 +2844,12 @@ namespace SailwindCoop.Sync
             for (int i = from; i < end; i++)
             {
                 var e = _items[i];
-                if (e.Item == null || IsBeltProjectionPending(e.InstanceId) ||
-                    DeckAuthorityHeld(e) || (SessionGateway.IsDedicatedActive && e.InventorySlot >= 0)) continue;
+                if (e.Item == null || IsBeltProjectionPending(e.InstanceId) || DeckAuthorityHeld(e) ||
+                    _pendingLegacyLampHooks.ContainsKey(e.Item)) continue;
+                bool dedicatedBelt = SessionGateway.IsDedicatedActive && e.InventorySlot >= 0;
+                // Keep belt poses out of the ordinary stream. A tracked burning lamp has
+                // one existing simulator (this leader) and needs its fuel/final off saved.
+                if (dedicatedBelt && (!(e.Item is ShipItemLight) || e.HolderNetId == 0)) continue;
                 // Other callers of BuildState (operation capture, pose stream) advance the revision too,
                 // so compare with the revision this pass last sent rather than with the value before the call.
                 // Probe semantic state without BuildPose first; compute wire pose only when broadcasting.
@@ -2852,8 +2861,9 @@ namespace SailwindCoop.Sync
                     PopulateStatePose(e, tick, state);
                     ZeroInactiveStateVelocity(e, state);
                     RecordHostSentPose(e, state);
-                    SessionGateway.Send(_net, state, LiteNetLib.DeliveryMethod.Unreliable);
-                    e.SemanticActive = true;
+                    SessionGateway.Send(_net, state, dedicatedBelt ? LiteNetLib.DeliveryMethod.ReliableOrdered :
+                        LiteNetLib.DeliveryMethod.Unreliable);
+                    e.SemanticActive = !dedicatedBelt;
                 }
                 else if (e.SemanticActive)
                 {
@@ -2944,6 +2954,8 @@ namespace SailwindCoop.Sync
                 for (int i = 0; i < leftoverHidden.Count; i++)
                     RestoreHiddenVisualsOnly(leftoverHidden[i], restoreScale: !InPersonalInventory(leftoverHidden[i]));
                 _hiddenVisuals.Clear();
+            _pendingLegacyLampHooks.Clear();
+            _pendingLegacyLampScratch.Clear();
             }
 
             ClearInstruments();

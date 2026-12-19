@@ -381,6 +381,31 @@ namespace SailwindCoop.Sync
             if (waiting != null) msg = waiting.Request;
             bool sealingCrate = (msg.WorldEffects & ItemOperationBody.SealCrate) != 0;
             if (refreshItems) RefreshItems(force: true);
+            bool refueling = Array.Exists(msg.Changes, c => c.Has(ItemOperationFields.LampFuel | ItemOperationFields.ReplaceCandle));
+            ItemEntry lampEntry = null, fuelEntry = null;
+            if (refueling)
+            {
+                if (!ReadLegacyLampFuel(msg, out var fuelChange, out int sourceId) ||
+                    _tombstones.Contains(sourceId) || _tombstones.Contains(fuelChange.Values.InstanceId) ||
+                    BlocksNativeLampLegacyItem(fuelChange.Values.InstanceId) || BlocksNativeLampLegacyItem(sourceId))
+                { FinishMissingTarget(msg, key, "invalid or retired legacy lamp fuel pair"); return; }
+                lampEntry = HostLookup(fuelChange.Values.InstanceId, fuelChange.Values.PrefabIndex);
+                if (fuelChange.Fields == ItemOperationFields.LampFuel)
+                    fuelEntry = HostLookup(sourceId, fuelChange.OilSourcePrefab);
+                else
+                    _byInstanceId.TryGetValue(sourceId, out fuelEntry);
+                if (lampEntry?.Item == null || fuelEntry?.Item == null ||
+                    DeckAuthorityHeld(lampEntry) || DeckAuthorityHeld(fuelEntry))
+                { WaitForOperation(msg, peer, key); return; }
+                if (!(lampEntry.Item is ShipItemLight lamp) || !(fuelEntry.Item is ShipItemLanternFuel fuel) ||
+                    !lamp.sold || !fuel.sold || lamp.usesOil != fuel.oilBottle ||
+                    fuel.oilBottle != (fuelChange.Fields == ItemOperationFields.LampFuel) ||
+                    fuelEntry.HolderNetId != msg.Actor || fuelEntry.InventorySlot >= 0 ||
+                    _destroyingItems.Contains(fuel) || !FiniteLampFuel(lamp.health) || lamp.health < 0f ||
+                    !FiniteLampFuel(fuel.health) || fuel.health < 0f || !FiniteLampFuel(LampFull(lampEntry)) ||
+                    LampFull(lampEntry) <= 0f)
+                { FinishMissingTarget(msg, key, "lamp source is incompatible or no longer in the actor's hand"); return; }
+            }
             // Distinct actions can consume the same object. Once it is gone, a second
             // conversion must not create another set of products from it.
             if ((msg.Created.Length != 0 || Array.Exists(msg.Changes, change =>
@@ -403,8 +428,6 @@ namespace SailwindCoop.Sync
                 {
                     var state = change.Values;
                     var item = HostLookup(state.InstanceId, state.PrefabIndex)?.Item;
-                    if (change.Has(ItemOperationFields.LampFuel) && _tombstones.Contains(change.OilSourceId))
-                    { FinishMissingTarget(msg, key, "lamp fuel source already consumed"); return; }
                     if (change.SaltTargetId != 0 && _tombstones.Contains(change.SaltTargetId))
                     { FinishMissingTarget(msg, key, "food already consumed"); return; }
                     var binding = change.Has(ItemOperationFields.CookBinding | ItemOperationFields.FuelInserted | ItemOperationFields.FuelStove);
@@ -417,7 +440,6 @@ namespace SailwindCoop.Sync
                         (binding && !ItemComponents.BindingsReady(item, state.Details)) ||
                         (change.Has(ItemOperationFields.Crate | ItemOperationFields.Cargo) && !MembershipTargetsReady(item, state)) ||
                         (change.SaltTargetId != 0 && HostLookup(change.SaltTargetId, change.SaltTargetPrefab)?.Item == null) ||
-                        (change.Has(ItemOperationFields.LampFuel) && HostLookup(change.OilSourceId, change.OilSourcePrefab)?.Item == null) ||
                         (change.Has(ItemOperationFields.SoupIngredient) && HostLookup(change.IngredientId, change.IngredientPrefab)?.Item == null))
                     { WaitForOperation(msg, peer, key); return; }
                 }
@@ -455,9 +477,10 @@ namespace SailwindCoop.Sync
                 {
                     if (sealingCrate && !CommitSealedCrate(msg, changed, created, consumed))
                         result.Status = ItemOperationBody.MissingTarget;
+                    if (refueling) CommitLegacyLampFuel(lampEntry, fuelEntry, msg, changed, consumed);
                     foreach (var change in msg.Changes)
                     {
-                        if (sealingCrate) break;
+                        if (sealingCrate || refueling) break;
                         var state = change.Values;
                         var e = HostLookup(state.InstanceId, state.PrefabIndex);
                         if (e?.Item == null) { result.Status = ItemOperationBody.MissingTarget; continue; }
@@ -502,7 +525,7 @@ namespace SailwindCoop.Sync
                     }
                     foreach (int id in msg.Consumed)
                     {
-                        if (sealingCrate) break;
+                        if (sealingCrate || refueling) break;
                         if (_byInstanceId.TryGetValue(id, out var e) && e.Item != null)
                         { e.Item.DestroyItem(); _destroyingItems.Add(e.Item); }
                         _tombstones.Add(id); consumed.Add(id);
@@ -547,25 +570,35 @@ namespace SailwindCoop.Sync
             Remember("in operation #" + msg.OperationId + " actor=" + msg.Actor + " status=" + result.Status);
         }
 
-        private void RecordOperationChanged(ItemEntry entry, uint actor, uint operationId, List<ItemStateMsg> changed)
+        private void RecordOperationChanged(ItemEntry entry, uint actor, uint operationId, List<ItemStateMsg> changed,
+            bool strictContent = false)
         {
             entry.AckRequester = actor;
             entry.AckRequest = operationId;
+            uint oldRevision = entry.Revision;
             var updated = BuildState(entry, _net.Clock.ServerTick);
+            if (strictContent && updated.Revision == oldRevision)
+            {
+                // Advance even for a no-op so a pre-receipt Drop cannot invent the
+                // contents its sender expected to see; pose remains independently applicable.
+                if (++entry.Revision == 0) ++entry.Revision;
+                updated.Revision = entry.Revision;
+                entry.LastSemantic = updated;
+            }
             ZeroInactiveStateVelocity(entry, updated);
             RecordHostSentPose(entry, updated, clearDeferredFar: true);
-            RecordContentEpoch(entry, updated, actor);
+            RecordContentEpoch(entry, updated, actor, strictContent);
             changed.Add(updated);
         }
 
-        private static void RecordContentEpoch(ItemEntry entry, ItemStateMsg state, uint author)
+        private static void RecordContentEpoch(ItemEntry entry, ItemStateMsg state, uint author, bool strict = false)
         {
             if (state.Revision == 0)
             {
                 if (++entry.Revision == 0) ++entry.Revision;
                 state.Revision = entry.Revision;
             }
-            entry.ContentEpoch.Record(state.Revision, author);
+            entry.ContentEpoch.Record(state.Revision, author, strict);
         }
 
         private void ApplyOperationChange(ItemOperationChange change, ItemEntry entry,
@@ -598,25 +631,15 @@ namespace SailwindCoop.Sync
                 var food = ingredient.GetComponent<FoodState>();
                 if (food != null) state.Details.SoupSpoiled += food.spoiled * ingredient.GetEnergyPerBite();
             }
-            if (item is ShipItemLight lamp)
-            {
-                if (change.Has(ItemOperationFields.LampFuel))
-                {
-                    var source = HostLookup(change.OilSourceId, change.OilSourcePrefab);
-                    if (!(source?.Item is ShipItemLanternFuel bottle))
-                        throw new InvalidOperationException("Lamp fuel binding was lost");
-                    state.Health += bottle.RequestOil(Math.Min(change.Values.Health, Math.Abs(state.Health - LampFull(entry))));
-                    bottle.UpdateLookText();
-                    RecordOperationChanged(source, request.Actor, request.OperationId, changed);
-                }
-                if (change.Has(ItemOperationFields.ReplaceCandle)) state.Health = LampFull(entry);
-                if (change.Has(ItemOperationFields.LightOn | ItemOperationFields.Health |
-                    ItemOperationFields.LampFuel | ItemOperationFields.ReplaceCandle))
-                    LightSync.ApplyState(lamp, state.LightOn, state.Health);
-            }
-            if (change.Has(ItemOperationFields.Amount | ItemOperationFields.AmountSpent | ItemOperationFields.Health |
-                ItemOperationFields.Sold | ItemOperationFields.Nailed))
-                ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed);
+            // Generic item changes may carry a toggle from an old client, but only
+            // the isolated fuel operation (or native leader simulation) writes lamp fuel.
+            if (item is ShipItemLight) state.Health = item.health;
+            bool lampChange = item is ShipItemLight && change.Has(ItemOperationFields.LightOn |
+                ItemOperationFields.Health | ItemOperationFields.Amount);
+            if (lampChange || change.Has(ItemOperationFields.Amount | ItemOperationFields.AmountSpent |
+                ItemOperationFields.Health | ItemOperationFields.Sold | ItemOperationFields.Nailed))
+                ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed,
+                    item is ShipItemLight ? (bool?)state.LightOn : null);
             if (change.Has(ItemOperationChange.DetailsFields)) ItemComponents.ApplyOperation(item, state.Details, change);
             VittlesCompat.SyncHostOperationChange(item, previousWater, change);
             if (change.Has(ItemOperationFields.Crate))
@@ -740,7 +763,7 @@ namespace SailwindCoop.Sync
 
         private void ApplyCreatedOperationState(ShipItem item, ItemStateMsg state)
         {
-            ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed);
+            ApplyScalarState(item, state.Amount, state.Health, state.Sold, state.Nailed, state.LightOn);
             ItemComponents.Apply(item, state.Details);
             if (ItemComponents.HasPendingBinding(item)) throw new InvalidOperationException("Created item binding remains pending");
             if (TryApplyCrateMembership(item, state.CrateId) != ItemApplyStatus.Applied ||
@@ -902,6 +925,8 @@ namespace SailwindCoop.Sync
                     Dictionary<int, ShipItem> local = null;
                     bool chop = false;
                     uint myNetId = SessionGateway.LocalNetId(_net);
+                    LegacyRefuelFlight refuel = null;
+                    if (msg.Actor == myNetId) _legacyRefuelHistory.TryGet(msg.Actor, msg.OperationId, out refuel);
                     if (msg.Actor == myNetId && _localOperations.TryGetValue(msg.OperationId, out var operation))
                     {
                         local = operation.Created;
@@ -948,8 +973,12 @@ namespace SailwindCoop.Sync
                     for (int index = 0; index < msg.Changed.Length; index++)
                     {
                         var state = msg.Changed[index];
-                        complete &= progress.TryApply(ItemResultSection.Changed, index, () => ApplyResultItemState(state), fault);
+                        complete &= progress.TryApply(ItemResultSection.Changed, index, () => refuel != null
+                            ? ApplyLegacyRefuelAfterImage(refuel, state) : ApplyResultItemState(state), fault);
                     }
+                    // Do not retire the candle before the successful after-image has reached
+                    // both the lamp and (for oil) the source. A temporarily unloaded endpoint retries.
+                    if (refuel != null && !complete) return;
                     for (int index = 0; index < msg.Hull.Length; index++)
                     {
                         var state = msg.Hull[index];
@@ -995,6 +1024,7 @@ namespace SailwindCoop.Sync
                         }
                         if (!complete) return;
                         _localOperations.Remove(msg.OperationId);
+                        if (refuel != null) ReleaseLegacyRefuel(msg.OperationId);
                         if (msg.Status != 0)
                             foreach (var entry in _items) entry.Gate.Cancel(msg.Actor, msg.OperationId, myNetId);
                     }
@@ -1057,6 +1087,7 @@ namespace SailwindCoop.Sync
         }
         private void TickOperations(float dt)
         {
+            ExpireLegacyRefuelFlights();
             if (SessionGateway.IsBubbleMember(_net))
             {
                 TickDrain();
@@ -1137,6 +1168,7 @@ namespace SailwindCoop.Sync
                                 Plugin.Logger.LogWarning("[ItemSync] Discarding unconfirmed firewood: " + error.Message));
             _drainItem = null; _lastDrainSent = 0f; _operationApplying = false; _operationResults.Clear(); _waitingOperations.Clear(); _waitingOperationScratch.Clear(); _nextOperationRetry = 0f; _localOperations.Clear();
             _receivedOperations.Clear(); _completedOperationResults.Clear(); _completedOperationOrder.Clear(); _unfinishedResults.Clear(); _destroyingItems.Clear();
+            ClearLegacyRefuelFlights();
             ItemOperationCapture.Clear();
         }
     }

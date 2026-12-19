@@ -558,19 +558,18 @@ namespace SailwindCoop.Sync
                 // still holds the body kinematic until BoatLocalItems unpacks.
                 if (now + 1f < kv.Value && BoatSync.WaitingForCargo(boat)) continue;
                 // Spawning absent manifest IDs is forbidden until the native save
-                // baseline is indexed. Keep this wake pending, even after timeout.
-                if (state.DeckItems != null && state.DeckItems.Length > 0 &&
-                    Runtime.CoopBehaviour.Instance?.Items?.BaselineReady != true) continue;
+                // baseline is indexed. A partial fitting graph also makes an
+                // absent deck row ambiguous; retry against the latest manifest.
+                var coopWakeup = Runtime.CoopBehaviour.Instance;
+                if (state.DeckItems != null &&
+                    (coopWakeup?.Dedicated?.CanReconcileNativeFixtureDeck == false ||
+                     state.DeckItems.Length > 0 && coopWakeup?.Items?.BaselineReady != true)) continue;
 
                 if (_boats != null)
                     _boats.PromoteToDynamicLeader(boatIdx, state.RealPos, state.Rot, Vector3.zero, Vector3.zero);
                 ApplyBoatSubsystems(boat, state.RopeLengths, state.RudderInput, state.WheelLocked, state.Anchor, state.Damage);
                 if (state.DeckItems != null)
-                {
-                    var coopWakeup = Runtime.CoopBehaviour.Instance;
-                    if (coopWakeup != null && coopWakeup.Items != null)
-                        coopWakeup.Items.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
-                }
+                    coopWakeup?.Items?.ReconcileColdWakeupDeckItems(boatIdx, boat, state.DeckItems);
 
                 if (state.Moorings != null && state.Moorings.Length > 0)
                 {

@@ -264,7 +264,11 @@ namespace SailwindCoop.WorldServer
                     }
                     // Requests are a separate route from leader broadcasts. Do
                     // not queue steering or forces against a staged/replaced hull.
-                    if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
+                    if (type == MsgType.OarStroke)
+                    {
+                        if (!CanRouteOarStroke(session, reqBubble, payload)) return;
+                    }
+                    else if (RequiresScopedAuthorityV1 && !ScopedMayRouteDecodedBoatMessage(session, type, payload))
                         return;
                     if (type == MsgType.ResyncRequest && (session.ModFeatures & ModFeatures.EconomicEvents) != 0)
                     {
@@ -1047,6 +1051,24 @@ namespace SailwindCoop.WorldServer
                 list.Add(BuildModCompatSender(s, b));
             }
             return list;
+        }
+
+        private bool CanRouteOarStroke(WorldClientSession session, ActiveBubble bubble, ArraySegment<byte> payload)
+        {
+            var reader = new NetDataReader(payload.Array, payload.Offset, payload.Offset + payload.Count);
+            if (!(Protocol.ReadBody(MsgType.OarStroke, reader) is OarStrokeMsg stroke) || !reader.EndOfData ||
+                !bubble.MemberNetIds.Contains(session.NetId) || !bubble.SimulatedBoatIndices.Contains(stroke.BoatIndex) ||
+                !Database.TryGetVesselByBoatIndex(stroke.BoatIndex, out var vessel) || vessel.IsStored ||
+                (RequiresScopedAuthorityV1 && !ScopedMayRouteBoatMessage(session, MsgType.OarStroke, stroke)))
+                return false;
+
+            // Match the vessel policy rather than authorizing ownership of
+            // the handheld oar. The simulator and the requester are distinct.
+            if (Config.IsSingleCrewMode) return true;
+            if (vessel.PrivateControls && vessel.OriginalOwnerPlayerId != Guid.Empty)
+                return vessel.OriginalOwnerPlayerId == session.PlayerId;
+            return !Config.LockVesselsToCrew || vessel.OwnerCrewId == Guid.Empty ||
+                (Database.Players.TryGetValue(session.PlayerId, out var actor) && actor.CrewId == vessel.OwnerCrewId);
         }
 
         private bool ScopedMayRouteDecodedBoatMessage(WorldClientSession s, MsgType type, ArraySegment<byte> payload)

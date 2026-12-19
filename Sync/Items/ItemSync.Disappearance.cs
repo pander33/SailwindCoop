@@ -32,6 +32,18 @@ namespace SailwindCoop.Sync
             new DeferredBootstrapSpawns<LostItemProjection>();
         private float _nextProjectionResync, _nextProjectionLossLog;
 
+        internal bool HasEvictedSharedChartIdentity(int id, int prefab)
+        {
+            if (id <= 0 || prefab <= 0 || !_hostIds.Contains(id) || _tombstones.Contains(id) ||
+                _localClaimed.Contains(id) || !_projectionLosses.TryGet(id, out var loss) ||
+                loss.Cause != ItemDisappearance.RangeEviction || loss.PrefabIndex != prefab)
+                return false;
+            if (!SessionGateway.IsDedicatedActive) return true;
+            if (loss.Frame == CoordFrame.Boat && !SessionGateway.IsDedicatedBubbleBoat(_net, loss.Boat))
+                return false;
+            return ItemDedicatedBridge.IsAuthoritativeLiveItem(id);
+        }
+
         internal bool RetainAuthoritativeProjection(ShipItem item)
             => IsHostSession && item != null && _byItem.TryGetValue(item, out var entry) &&
                 !_tombstones.Contains(entry.InstanceId) && IsCurrentItemEntry(entry);
@@ -46,6 +58,42 @@ namespace SailwindCoop.Sync
             {
                 entry.HasEvictionPosition = true;
                 entry.EvictionRealPos = CoordSpace.LocalToReal(item.transform.position);
+            }
+        }
+
+        internal List<ShipItem> CaptureStoveFuelDestruction(ShipItemStove stove)
+        {
+            if (!IsHostSession || stove == null || DeckAuthorityHeld(stove) ||
+                InteractionContext.Source == InteractionSource.Baseline || !_byItem.TryGetValue(stove, out var parent) ||
+                parent.InstanceId <= 0 || _tombstones.Contains(parent.InstanceId) || !IsCurrentItemEntry(parent))
+                return null;
+            List<ShipItem> result = null;
+            foreach (var nativeFuel in stove.GetComponentsInChildren<StoveFuel>(true))
+            {
+                var item = nativeFuel != null ? nativeFuel.GetComponent<ShipItem>() : null;
+                if (item == null || !_byItem.TryGetValue(item, out var entry) || entry.InstanceId <= 0 ||
+                    _tombstones.Contains(entry.InstanceId) || !IsCurrentItemEntry(entry) ||
+                    !ItemComponents.TryGetBoundFuelStove(item, out var bound) || bound != stove)
+                    continue;
+                (result ??= new List<ShipItem>()).Add(item);
+            }
+            return result;
+        }
+
+        internal void ObserveDestroyedStoveFuel(List<ShipItem> fuel)
+        {
+            if (fuel == null) return;
+            foreach (var item in fuel)
+            {
+                // The successful native DestroyItem scheduled Unity to destroy the subtree.
+                // Its child receives neither a DestroyItem postfix nor a SaveablePrefab unregister.
+                if (item == null || !_byItem.TryGetValue(item, out var entry) || !IsCurrentItemEntry(entry)) continue;
+                entry.Disappearance = ItemDisappearance.NativeDestruction;
+                try { item.GetComponent<SaveablePrefab>()?.Unregister(); }
+                catch (Exception fault)
+                {
+                    Plugin.Logger.LogWarning("[ItemSync] Stove fuel unregister #" + entry.InstanceId + ": " + fault.Message);
+                }
             }
         }
 
