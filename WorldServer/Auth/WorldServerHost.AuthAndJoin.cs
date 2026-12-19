@@ -290,6 +290,7 @@ namespace SailwindCoop.WorldServer
                     CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                     NativeShelfCheckoutV1 = (Database.RequiredDurableFeatures & DurableWorldFeatures.NativeShelfCheckoutV1) != 0,
                     AtomicNativeWaterV1 = _requireAtomicNativeWater,
+                    NativeWaterReceiptV2 = _requireAtomicNativeWater,
                     WorldId = Database.WorldId,
                     SessionId = session.SessionId,
                     AssignedNetId = 0u,
@@ -332,10 +333,11 @@ namespace SailwindCoop.WorldServer
                 return;
             }
             if (_requireAtomicNativeWater &&
-                (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0))
+                (hello.GameBuild != "1.0.4" || (hello.CoreFeatures & HelloExtClientFeatures.AtomicNativeWaterV1) == 0 ||
+                 !hello.NativeWaterReceiptV2))
             {
                 _transport.DisconnectPeer(session.SessionId, RejectReason.ModVersionMismatch,
-                    "This world requires Sailwind 1.0.4 atomic native water support.");
+                    "This Dedicated world requires the updated Sailwind 1.0.4 water transfer adapter. Update SailwindCoop on the client.");
                 _sessionsById.Remove(session.SessionId);
                 return;
             }
@@ -1051,6 +1053,7 @@ namespace SailwindCoop.WorldServer
                 DeckCharts = DeckChartsEnabled,
                 CompleteNativeConsumption = CompleteNativeConsumptionEnabled,
                 AtomicNativeWaterV1 = _requireAtomicNativeWater,
+                NativeWaterReceiptV2 = _requireAtomicNativeWater,
                 WorldId = Database.WorldId,
                 WorldEpoch = Database.WorldEpoch,
                 SessionId = session.SessionId,

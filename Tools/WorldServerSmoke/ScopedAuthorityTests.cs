@@ -12,6 +12,8 @@ internal static partial class Program
 {
     private static void RunScopedAuthorityTests(string tempRoot)
     {
+        Test("Canonical Dedicated water receipt contract rejects previous clients before profile/bootstrap",
+            () => TestCanonicalNativeWaterAdmission(tempRoot));
         Test("Scoped join barrier requires all exact reliable lane prefixes; roster alone never opens local hull",
             TestScopedBarrierAndRoster);
         Test("Scoped required world refuses legacy clients; default world stays legacy",
@@ -151,6 +153,7 @@ internal static partial class Program
             ProtocolVersion = Protocol.Version, RequestedMode = 1, WorldId = cfg.WorldId,
             PlayerName = "Scoped test skipper", IdentityPubKey = identity.PublicKey, Avatar = "npc:auto|scoped",
             CoreFeatures = features,
+            NativeWaterReceiptV2 = challenge.HasCurrentNativeWaterContract,
             SupportsInteractiveSpawn = interactiveSpawn,
             GameBuild = challenge.NativeRescueV2 ? NativeRecoveryCatalog.CompatibleGameVersion : gameVersion ?? "",
             NativeRescueGameAssembly = challenge.NativeRescueV2 ? NativeRecoveryCatalog.GameAssemblyDigest : "",
@@ -734,7 +737,7 @@ internal static partial class Program
             if (standardDefaults)
             {
                 var ack = client.ReceivedAll.OfType<HelloExtAckMsg>().Single(m => m.Mode == 1);
-                Assert(ack.AtomicNativeWaterV1 && ack.NativeConsumptionV1 && ack.HandTransfersV1,
+                Assert(ack.HasCurrentNativeWaterContract && ack.NativeConsumptionV1 && ack.HandTransfersV1,
                     "confirmed standard dedicated join negotiates all native modes");
             }
             Assert(ScopedAuthorityWire.TryKey(Events(client, ScopedAuthorityOp.JoinBegin).Single(), out var key), "scope key");

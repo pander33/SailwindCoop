@@ -18,6 +18,8 @@ internal static partial class Program
         Test("Soup replays the original 16-frame WAL and rejects a wide v2 row", () => TestLegacySoupWal(tempRoot));
         Test("Strange mushroom lost reply, partial restart, private projection and fixed expiry", () => TestStrangeMushroomLostResult(tempRoot));
         Test("Strange mushroom sampling is bounded, change-driven and submits its final zero", TestMushroomSampleCadence);
+        Test("Real loopback: mushroom departure keeps exact completion and ordinary needs with or without the last periodic packet",
+            () => TestMushroomFinalDepartureUdp(tempRoot));
         Test("A second mushroom replies with the increment and replays its exact typed preimage", () => TestStackedMushroomReplay(tempRoot));
         Test("Soup uses verified per-frame vanilla effects, bounded recipe wire and no side effects on refusal", TestSoupRules);
         Test("Native consumption negotiation, exact vanilla recipes and stamped departure", TestNativeConsumptionWire);

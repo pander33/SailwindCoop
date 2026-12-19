@@ -548,7 +548,7 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private PlayerCharacterStateMsg CaptureCharacterState(bool force)
+        private PlayerCharacterStateMsg CaptureCharacterState(bool force, bool departing = false)
         {
             if (!IsConnected || !_joinCommitted || State != DedicatedClientState.Playing || !GameState.playing ||
                 GameState.currentlyLoading || _nativeRecoveryHeld || _pendingMushroomOperation != 0)
@@ -582,7 +582,7 @@ namespace SailwindCoop.Runtime
                     if (SupportsPreparedMissionReputationFence && rep.Length == CrewMissionStateMsg.NativeReputationRegions)
                         msg.ReputationGeneration = _appliedMissionReputationGeneration;
                 }
-                StampNativeConsumption(msg);
+                StampNativeConsumption(msg, departing);
                 return msg;
             }
             catch { return null; }
@@ -697,7 +697,8 @@ namespace SailwindCoop.Runtime
                     {
                         if (_serverPeer != null && _serverPeer.ConnectionState == ConnectionState.Connected)
                         {
-                            var terminal = !failed && _characterOnDisconnect ? CaptureCharacterState(force: true) : null;
+                            var terminal = !failed && _characterOnDisconnect
+                                ? CaptureCharacterState(force: true, departing: true) : null;
                             if (terminal != null)
                             {
                                 // LiteNetLib sends its disconnect packet immediately. A

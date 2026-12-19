@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Linq;
+using LiteNetLib;
 using SailwindCoop.Net;
 using SailwindCoop.WorldServer;
 
@@ -20,10 +21,103 @@ internal static partial class Program
         cadence.Sent(42, 30f, 3.75f);
         Assert(!cadence.TryPlan(42, 0, 4.99f) && cadence.TryPlan(42, 0f, 5f),
             "the last native slice schedules one explicit zero at the same bounded cadence");
+        var terminal = new PlayerCharacterStateMsg();
+        cadence.StampDepartureCompletion(terminal, 0);
+        Assert(terminal.MushroomOperation == 0, "positive progress is not a completion witness");
         cadence.Sent(42, 0f, 5f);
         cadence.Sent(0, 0f, 15f);
+        cadence.StampDepartureCompletion(terminal, 43);
+        Assert(terminal.MushroomOperation == 0, "an older zero cannot substitute for a newer active operation");
+        cadence.StampDepartureCompletion(terminal, 0);
+        Assert(terminal.MushroomOperation == 42 && terminal.MushroomRemaining == 0,
+            "a quiet ordinary packet does not discard the exact departure completion");
         Assert(!cadence.TryPlan(42, 0f, 20f) && cadence.TryPlan(43, 69f, 20f),
             "normal packets do not rearm the completed dose, but a new committed operation can");
+    }
+
+    private static void TestMushroomFinalDepartureUdp(string tempRoot)
+    {
+        foreach (bool delivered in new[] { false, true })
+        {
+            var cfg = new ServerConfig { WorldId = Guid.NewGuid().ToString("N"), UseRealStarterWorld = false, ShareMods = false };
+            using var tx = new LiteNetLibWorldTransport(10, 10000);
+            Assert(tx.Start("127.0.0.1", 0, 4), "bind isolated mushroom-departure UDP");
+            using var host = new WorldServerHost(Path.Combine(tempRoot, "mushroom-departure-" + delivered), tx, cfg,
+                prelockedCheckpoints: null, standardStandaloneWorlds: true);
+            using var eater = new TestUdpClient
+            {
+                PendingCompleteNativeConsumption = true, PendingDeckCharts = true, PendingGameBuild = "1.0.4",
+                PendingCoreFeatures = ScopedTestFeatures | HelloExtClientFeatures.NativeConsumptionV1 |
+                    HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.HandTransfersV1 |
+                    HelloExtClientFeatures.ExactMoneyOffers | HelloExtClientFeatures.ScopedItemStreamsV1,
+            };
+            var player = host.Database.GetOrCreatePlayer(eater.Identity.PlayerId, "Sailor", "");
+            player.HasCompletedInitialSpawn = true;
+            player.SupportKind = SupportAnchorKind.Shore;
+            player.SupportPos = WorldServerHost.GoldRockHandInCenter;
+            BubbleControlEnvelopeMsg Event(ScopedAuthorityOp op) => eater.ReceivedAll.OfType<BubbleControlEnvelopeMsg>()
+                .LastOrDefault(e => e.SubType == (ushort)op);
+            void Wait(Func<bool> done) => PumpUntilAll(done, 6000, host, eater);
+            void Send(INetMessage msg) =>
+                eater.Peer.Send(Protocol.WriteShared(msg), PeerExt.InteractiveChannel, DeliveryMethod.ReliableOrdered);
+
+            eater.Connect(tx.BoundPort, cfg.WorldId, "Sailor");
+            Wait(() => eater.Peer?.ConnectionState == ConnectionState.Connected);
+            eater.SendHello(cfg.WorldId, "Sailor", host.Checkpoints.TemplateSha256);
+            Wait(() => eater.BootstrapEnds == 1 && Event(ScopedAuthorityOp.JoinBegin) != null);
+            Assert(ScopedAuthorityWire.TryKey(Event(ScopedAuthorityOp.JoinBegin), out var key), "scope key");
+            eater.Send(new ClientBootstrapReadyMsg { SessionId = key.Session, SceneLoadOk = true, AppliedBaselineTick = key.Tick });
+            Wait(() => Event(ScopedAuthorityOp.JoinFence) != null);
+            Assert(ScopedAuthorityWire.TryFence(Event(ScopedAuthorityOp.JoinFence), out var fence) && key.Equals(fence.Key),
+                "exact departure fixture join fence");
+            eater.Send(ScopedAuthorityWire.Fence(ScopedAuthorityOp.JoinApplied, fence));
+            Wait(() => Event(ScopedAuthorityOp.LiveGranted) != null);
+            var actor = host.Sessions.ById.Values.Single(p => p.PlayerId == player.PlayerId);
+            Wait(() => host.Clusterer.CurrentBubbles.Values.Any(b => b.MemberNetIds.Contains(actor.NetId)));
+
+            ulong epoch = host.Database.WorldEpoch;
+            var mushroom = HeldConsume(12109, 48, player.PlayerId, 1, 3f);
+            host.Database.Items[mushroom.ItemId] = mushroom;
+            var intent = EatDrink(NativeEatDrinkKind.StrangeMushroom, epoch, actor.SessionId, 0, 1, mushroom);
+            Send(ConsumeIntent(intent));
+            Wait(() => ReadConsumeReceipt(eater, intent.Id, out _, out _));
+            Assert(ReadConsumeReceipt(eater, intent.Id, out var status, out ulong op) &&
+                status == NativeConsumptionWire.Outcome.Applied && op != 0, "playable mushroom committed on the native lane");
+
+            var progress = ConsumeSample(epoch, actor.SessionId, op, 1);
+            progress.MushroomOperation = op;
+            progress.MushroomRemaining = 7f;
+            Send(NativeConsumptionWire.EncodeSample(progress));
+            Wait(() => host.Database.ReadMushroomDose(player.PlayerId).Remaining == 7f);
+            var finalPeriodic = ConsumeSample(epoch, actor.SessionId, op, 2);
+            finalPeriodic.MushroomOperation = op;
+            var cadence = new NativeMushroomSampleCadence();
+            cadence.Sent(op, progress.MushroomRemaining, 1.25f);
+            cadence.Sent(op, finalPeriodic.MushroomRemaining, 2.5f);
+            if (delivered)
+            {
+                Send(NativeConsumptionWire.EncodeSample(finalPeriodic));
+                Wait(() => !host.Database.ReadMushroomDose(player.PlayerId).IsActive);
+            }
+            // Otherwise no periodic packet reaches the host: only LiteNetLib's
+            // immediate terminal datagram survives the close.
+            ulong before = host.Database.LastOperationId;
+            var terminal = ConsumeSample(epoch, actor.SessionId, op, 3, 73f, 64f);
+            terminal.TobaccoGreen = 17f;
+            terminal.TobaccoBlack = 23f;
+            cadence.StampDepartureCompletion(terminal, 0);
+            eater.Peer.Disconnect(CharacterDepartureWire.Write(terminal));
+            eater.Net.Stop(sendDisconnectMessages: false);
+            Wait(() => host.PlayingCount == 0);
+
+            Assert(!host.Database.ReadMushroomDose(player.PlayerId).IsActive &&
+                !JoinBootstrapCodec.Decode(host.Database.BuildJoinBootstrapRaw(player.PlayerId, 100)).MushroomDose.IsActive,
+                "terminal clears only the matching dose and does not restore it after rejoin");
+            Assert(player.Food == 73f && player.Water == 64f &&
+                player.TobaccoGreen == 17f && player.TobaccoBlack == 23f &&
+                host.Database.LastOperationId == before + (delivered ? 0u : 1u),
+                "terminal always saves normal private needs; already delivered completion does not journal twice");
+        }
     }
 
     private static void TestStrangeMushroomLostResult(string tempRoot)

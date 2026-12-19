@@ -83,6 +83,16 @@ namespace SailwindCoop.Net
             return true;
         }
 
+        // A reliable packet queued just before Disconnect may never be sent.
+        // For the terminal snapshot only, repeat the exact observed completion.
+        // A newer active dose has its own stamp and must never carry this one.
+        internal void StampDepartureCompletion(PlayerCharacterStateMsg state, ulong activeOperation)
+        {
+            if (activeOperation != 0 || _lastOperation == 0 || _lastRemaining != 0f) return;
+            state.MushroomOperation = _lastOperation;
+            state.MushroomRemaining = 0f;
+        }
+
         internal void Sent(ulong operation, float remaining, float now)
         {
             _nextAttempt = now + Interval;

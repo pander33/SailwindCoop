@@ -8,7 +8,7 @@ using SailwindCoop.Sync;
 
 namespace ProtocolSmoke
 {
-    internal static class Program
+    internal static partial class Program
     {
         private static CrestPrewarmVisualMsg NewCrestFixture() => new CrestPrewarmVisualMsg
         {
@@ -429,6 +429,7 @@ namespace ProtocolSmoke
             TestCargoAgeNegotiationWire(failures);
             TestMissionPortPolicyAcknowledgement(failures);
             TestDedicatedRiskCapabilities(failures);
+            TestNativeWaterReceiptCapability(failures);
             TestCargoAgeReplica(failures);
             TestCargoAgeRetirement(failures);
             if (args.Contains("--dedicated-parity-only"))

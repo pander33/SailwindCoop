@@ -5,6 +5,69 @@ using SailwindCoop.Runtime;
 
 internal static partial class Program
 {
+    private static void TestSteamClientInitializationOwnership(System.Reflection.Assembly asm,
+        System.Func<System.Exception, bool> isTerminal)
+    {
+        const System.Reflection.BindingFlags Hidden = System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic;
+        var leaseType = asm.GetType("SailwindCoop.Net.SteamClientInitLease", true);
+        var ensure = leaseType.GetMethod("EnsureInitialized", Hidden);
+        var release = leaseType.GetMethod("Release", Hidden);
+        object lease = System.Activator.CreateInstance(leaseType);
+        bool valid = true;
+        int starts = 0, stops = 0;
+        System.Action start = () => valid = true;
+        System.Action stop = () => valid = false;
+        System.Action startClient = () => { starts++; start(); };
+        System.Action stopClient = () => { stops++; stop(); };
+        System.Func<bool> isValid = () => valid;
+        void EnsureInitialized() => ensure.Invoke(lease, new object[] { isValid, startClient, stopClient });
+        void Release() => release.Invoke(lease, new object[] { stopClient });
+        System.Exception Failure()
+        {
+            try { EnsureInitialized(); }
+            catch (System.Reflection.TargetInvocationException e) { return e.InnerException; }
+            throw new System.InvalidOperationException("Half-initialized Steam must not be reported as ready.");
+        }
+
+        EnsureInitialized();
+        Release();
+        Assert(starts == 0 && stops == 0 && valid, "borrowing another plugin's valid Steam client must not stop or restart it");
+
+        valid = false;
+        start = () => throw new System.InvalidOperationException("SteamApi_Init returned false");
+        Assert(!isTerminal(Failure()) && starts == 1 && stops == 0,
+            "Steam not running before initializing is recoverable and needs no Steam shutdown");
+
+        start = () => { valid = true; throw new System.InvalidOperationException("Dispatch init failed"); };
+        var firstFailure = Failure();
+        Assert(firstFailure.Message == "Dispatch init failed" && starts == 2 && stops == 1 && !valid,
+            "Facepunch raised IsValid before setup failed: roll back our own attempt without hiding the failure");
+
+        start = () => valid = true;
+        EnsureInitialized();
+        Assert(starts == 3 && stops == 1 && valid, "a proven rollback allows the next native initialization");
+        Release();
+        Assert(starts == 3 && stops == 2 && !valid, "shutdown only the successfully owned client");
+
+        start = () => { valid = true; throw new System.InvalidOperationException("Dispatch init failed"); };
+        foreach (bool cleared in new[] { false, true })
+        {
+            lease = System.Activator.CreateInstance(leaseType);
+            valid = false;
+            stop = () => { valid = !cleared; throw new System.InvalidOperationException("Interface teardown failed"); };
+            int beforeStarts = starts, beforeStops = stops;
+            var restart = Failure();
+            Assert(isTerminal(restart) && restart.Message.Contains("Restart Sailwind") &&
+                starts == beforeStarts + 1 && stops == beforeStops + 1 && valid == !cleared,
+                "a failed rollback needs a restart regardless of whether it cleared Facepunch's IsValid");
+            valid = true; // Could be a new externally owned client by the next frame.
+            Assert(isTerminal(Failure()) && starts == beforeStarts + 1 && stops == beforeStops + 1,
+                "unprovable cleanup must never restart, adopt or stop a subsequently visible external wrapper");
+            Release();
+            Assert(stops == beforeStops + 1, "plugin shutdown must not handle an unproven client as an owned success");
+        }
+    }
+
     private static void TestDedicatedUiReview()
     {
         const ulong FriendId = 76561198000000000UL;
@@ -58,16 +121,16 @@ internal static partial class Program
             var controllerType = asm.GetType("SailwindCoop.Runtime.CoopBehaviour", true);
             var tickRegistration = controllerType.GetMethod("TickSteamInviteRegistration", Hidden);
             Assert(tickRegistration != null, "startup registration gate must exist in the production assembly");
-            int attempts = 0, budget = 0;
-            bool available = false, started = false;
+            int attempts = 0;
+            bool available = false, started = false, terminalFailure = false;
             System.Func<bool> ensureReceiver = () => { attempts++; return started = available; };
-            float nextAttempt = 0f;
+            float nextAttempt = 0f, retrySeconds = 0f;
             void RegisterAt(float time, bool ready)
             {
-                object[] args = { time, ready, ensureReceiver, nextAttempt, budget };
+                object[] args = { time, ready, terminalFailure, ensureReceiver, nextAttempt, retrySeconds };
                 tickRegistration.Invoke(null, args);
-                nextAttempt = (float)args[3];
-                budget = (int)args[4];
+                nextAttempt = (float)args[4];
+                retrySeconds = (float)args[5];
             }
             for (float time = 0f; time < 3f; time += .25f) RegisterAt(time, false);
             Assert(attempts == 0, "passive Steam init must stay off the game's first frames");
@@ -83,11 +146,44 @@ internal static partial class Program
             Assert(attempts == 3 && started, "starting Steam during the startup window allows warm invites");
             RegisterAt(500f, started);
             Assert(attempts == 3, "a ready Steam API must not be reinitialized");
-            budget = attempts = 0;
-            nextAttempt = 0f;
-            available = false;
-            foreach (float time in new[] { 3f, 18f, 48f, 108f, 228f, 468f, 3000f }) RegisterAt(time, false);
-            Assert(attempts == 5 && budget == 5, "offline clients must not attempt automatic initialization forever");
+            attempts = 0;
+            nextAttempt = retrySeconds = 0f;
+            available = started = false;
+            foreach (float time in new[] { 3f, 18f, 48f, 108f, 228f }) RegisterAt(time, false);
+            Assert(attempts == 5 && retrySeconds == 120f && nextAttempt == 348f,
+                "after the old startup budget Steam must continue at the capped interval");
+            for (float time = 228.25f; time < 348f; time += .25f) RegisterAt(time, false);
+            Assert(attempts == 5, "long offline sessions must not poll Steam between deadlines");
+            RegisterAt(348f, false);
+            RegisterAt(5000f, false);
+            Assert(attempts == 7 && nextAttempt == 5120f,
+                "a long gap between Unity frames must cause only one retry, not a barrage");
+            available = true;
+            RegisterAt(5119.75f, false);
+            RegisterAt(5120f, false);
+            Assert(attempts == 8 && started, "Steam started after a long offline period can still receive warm invites");
+            RegisterAt(16000f, started);
+            Assert(attempts == 8, "ready Steam must not be reinitialized after a late success");
+
+            var steamType = asm.GetType("SailwindCoop.Net.SteamLink", true);
+            var explainFailure = steamType.GetMethod("ExplainInitFailure", Hidden);
+            bool IsTerminal(System.Exception error)
+            {
+                object[] args = { error, false };
+                explainFailure.Invoke(null, args);
+                return (bool)args[1];
+            }
+            Assert(!IsTerminal(new System.Exception("SteamApi_Init returned false")) &&
+                !IsTerminal(new System.InvalidOperationException("Steam is starting")) &&
+                IsTerminal(new System.TypeInitializationException("Steamworks", new System.DllNotFoundException())) &&
+                IsTerminal(new System.EntryPointNotFoundException()) &&
+                IsTerminal(new System.IO.FileLoadException()) && IsTerminal(new System.PlatformNotSupportedException()),
+                "missing or incompatible dependencies stop passive retries, Steam availability does not");
+            terminalFailure = true;
+            RegisterAt(20000f, false);
+            RegisterAt(30000f, false);
+            Assert(attempts == 8, "broken dependencies must not keep retrying on Unity's main thread");
+            TestSteamClientInitializationOwnership(asm, IsTerminal);
 
             var admissionType = asm.GetType("SailwindCoop.Runtime.DedicatedClientSession", true);
             var profileFlags = admissionType.GetMethod("HasRequiredDedicatedProfileFlags", Hidden);
@@ -174,6 +270,7 @@ internal static partial class Program
             int coldLaunch = tickInstructions.FindIndex(i => i.Operand is MethodReference r && r.Name == "GetCommandLineArgs");
             Assert(startup >= 0 && coldLaunch > startup &&
                 Calls(tickSteam, "SteamLink", "get_Ready") &&
+                Calls(tickSteam, "SteamLink", "get_PassiveInitFailureIsTerminal") &&
                 Calls(Find("CoopBehaviour", ".cctor"), "SteamLink", "EnsureReady") &&
                 !Calls(tickSteam, "SteamLink", "Shutdown") &&
                 !tickInstructions.Any(i => i.Operand is FieldReference f && f.Name == "UseSteam") &&
@@ -185,8 +282,18 @@ internal static partial class Program
             Assert(ack.Body.Instructions.Count(i => i.Operand is MethodReference r &&
                 r.Name == "HasRequiredDedicatedProfileFlags") == 2,
                 "the challenge and the final world grant must use the same required-flags predicate");
+            var ensureSteam = Find("SteamLink", "EnsureReady");
+            Assert(!Calls(ensureSteam, "SteamLink", "get_PassiveInitFailureIsTerminal") &&
+                Calls(ensureSteam, "SteamLink", "set_PassiveInitFailureIsTerminal") &&
+                Calls(ensureSteam, "String", "Equals"),
+                "manual Steam actions can retry dependency failures and repeated failures do not spam logs");
             var steamInit = Find("SteamNative", "Init");
-            Assert(Calls(steamInit, "SteamFriends", "add_OnGameRichPresenceJoinRequested") &&
+            int clientInit = steamInit.Body.Instructions.ToList().FindIndex(i =>
+                i.Operand is MethodReference r && r.DeclaringType.Name == "SteamClientInitLease" && r.Name == "EnsureInitialized");
+            int hookInvite = steamInit.Body.Instructions.ToList().FindIndex(i =>
+                i.Operand is MethodReference r && r.DeclaringType.Name == "SteamFriends" && r.Name == "add_OnGameRichPresenceJoinRequested");
+            Assert(clientInit >= 0 && hookInvite > clientInit &&
+                Calls(Find("SteamNative", "Shutdown"), "SteamClientInitLease", "Release") &&
                 Calls(steamInit, "SteamNative", "OnJoinRequested") &&
                 Find("SteamNative", "OnJoinRequested").Body.Instructions.Any(i => i.OpCode.Code == Mono.Cecil.Cil.Code.Stsfld &&
                     i.Operand is FieldReference f && f.Name == "_dedicatedJoinRequest"),

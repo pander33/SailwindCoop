@@ -1,0 +1,66 @@
+using System.Collections.Generic;
+using System.Linq;
+using LiteNetLib.Utils;
+using SailwindCoop.Net;
+
+namespace ProtocolSmoke
+{
+    internal static partial class Program
+    {
+        private static void TestNativeWaterReceiptCapability(List<string> failures)
+        {
+            HelloExtAckMsg ReadAck(byte[] frame) =>
+                Protocol.ReadBody(MsgType.HelloExtAck, new NetDataReader(frame, 1, frame.Length)) as HelloExtAckMsg;
+            HelloExtMsg ReadHello(byte[] frame) =>
+                Protocol.ReadBody(MsgType.HelloExt, new NetDataReader(frame, 1, frame.Length)) as HelloExtMsg;
+
+            foreach (byte mode in new byte[] { 0, 1 })
+            {
+                // All existing CAP1 features: ensure the new appended ID and
+                // count remain compatible with the original 16-entry limit.
+                var ack = new HelloExtAckMsg
+                {
+                    Mode = mode, WorldId = "water-receipts", WorldEpoch = 5,
+                    NativeRescueV2 = true, HandTransfersV1 = true, CanonicalMissionAcceptV1 = true,
+                    PreparedMissionHistory = true, AtomicNativeShipyardV1 = true, NativeShipyardLeaseContinuity = true,
+                    NativeOnsenPurchaseV1 = true, ScopedItemStreamsV1 = true, DedicatedCaulkV1 = true,
+                    NativeConsumptionV1 = true, AtomicNativeWaterV1 = true, AtomicStarterSetV1 = true,
+                    DeckCharts = true, NativeShelfCheckoutV1 = true, CompleteNativeConsumption = true,
+                };
+                byte[] old = Protocol.Write(ack).CopyData();
+                ack.NativeWaterReceiptV2 = true;
+                byte[] upgraded = Protocol.Write(ack).CopyData();
+                var parsed = ReadAck(upgraded);
+                if (ReadAck(old) is not HelloExtAckMsg legacy || !legacy.AtomicNativeWaterV1 ||
+                    legacy.HasCurrentNativeWaterContract ||
+                    upgraded.Length != old.Length + sizeof(ushort) || parsed?.HasCurrentNativeWaterContract != true ||
+                    !parsed.NativeShipyardLeaseContinuity || !parsed.DeckCharts || !parsed.NativeShelfCheckoutV1 ||
+                    ReadAck(upgraded.Take(upgraded.Length - 1).ToArray()) != null)
+                    failures.Add("Dedicated water must not treat a legacy challenge/grant as the current contract; the full CAP1 trailer must still fit and reject truncation.");
+            }
+
+            var hello = new HelloExtMsg
+            {
+                ProtocolVersion = Protocol.Version, RequestedMode = 1,
+                CoreFeatures = HelloExtClientFeatures.AtomicNativeWaterV1 | HelloExtClientFeatures.NativeConsumptionV1,
+                DeckCharts = true, CompleteNativeConsumption = true,
+            };
+            byte[] baseline = Protocol.Write(hello).CopyData();
+            hello.NativeWaterReceiptV2 = true;
+            byte[] current = Protocol.Write(hello).CopyData();
+            var decoded = ReadHello(current);
+            if (ReadHello(baseline)?.NativeWaterReceiptV2 != false ||
+                current.Length != baseline.Length + sizeof(uint) ||
+                !current.Take(baseline.Length).SequenceEqual(baseline) ||
+                decoded?.NativeWaterReceiptV2 != true || !decoded.DeckCharts || !decoded.CompleteNativeConsumption)
+                failures.Add("NWR2 must append to a qualified client's existing Hello in a deterministic order, never reinterpreting V1.");
+            for (int i = baseline.Length + 1; i < current.Length; ++i)
+                if (ReadHello(current.Take(i).ToArray()) != null)
+                    failures.Add("Incomplete NWR2 capability was accepted.");
+
+            hello.CoreFeatures = HelloExtClientFeatures.NativeConsumptionV1;
+            if (ReadHello(Protocol.Write(hello).CopyData())?.NativeWaterReceiptV2 != false)
+                failures.Add("A world without atomic water must not qualify NWR2.");
+        }
+    }
+}

@@ -69,7 +69,7 @@ namespace SailwindCoop.Runtime
             return true;
         }
 
-        private void StampNativeConsumption(PlayerCharacterStateMsg state)
+        private void StampNativeConsumption(PlayerCharacterStateMsg state, bool departing)
         {
             if (!SupportsNativeConsumption || state == null) return;
             state.ConsumeEpoch = WorldEpoch; state.ConsumeSession = SessionId;
@@ -81,6 +81,8 @@ namespace SailwindCoop.Runtime
                 state.MushroomOperation = _mushroomOperation;
                 state.MushroomRemaining = ReadMushroomRemaining();
             }
+            else if (departing)
+                _mushroomCadence.StampDepartureCompletion(state, _mushroomOperation);
         }
 
         private static float ReadMushroomRemaining() =>
@@ -94,9 +96,9 @@ namespace SailwindCoop.Runtime
         private void ObserveMushroomSampleSent(PlayerCharacterStateMsg state)
         {
             _mushroomCadence.Sent(state.MushroomOperation, state.MushroomRemaining, Time.realtimeSinceStartup);
-            // Reliable ordered send precedes any subsequent ordinary sample or
-            // consumption request. Don't interpret unrelated future vanilla
-            // queue activity as a new positive remainder for a completed dose.
+            // Reliable ordered send precedes later gameplay messages. Keep its
+            // exact zero in the cadence witness for immediate disconnect, but
+            // don't treat unrelated future native queue activity as this dose.
             if (state.MushroomOperation != 0 && state.MushroomOperation == _mushroomOperation &&
                 state.MushroomRemaining == 0f)
                 _mushroomOperation = 0;

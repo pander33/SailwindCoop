@@ -49,6 +49,9 @@ namespace SailwindCoop.Net
         public static bool Ready { get; private set; }
         /// <summary>Why Steam is unavailable, in the player's terms; empty when it is ready.</summary>
         public static string Error { get; private set; } = "";
+        // Broken binaries cannot be fixed by calling the same initializer each time.
+        // Only passive startup honors this; an explicit Steam action can try again.
+        internal static bool PassiveInitFailureIsTerminal { get; private set; }
         /// <summary>Starts the Steam client API on first use. Safe to call again after a failure.</summary>
         public static bool EnsureReady()
         {
@@ -57,12 +60,14 @@ namespace SailwindCoop.Net
             {
                 InitCore();
                 Ready = true;
+                PassiveInitFailureIsTerminal = false;
                 Error = "";
                 Plugin.Logger.LogInfo("[Steam] Ready: " + MyName + " (" + MyId + ")");
             }
             catch (Exception e)
             {
-                string nextError = Explain(e);
+                string nextError = ExplainInitFailure(e, out bool terminal);
+                PassiveInitFailureIsTerminal = terminal;
                 if (!string.Equals(Error, nextError, StringComparison.Ordinal))
                     Plugin.Logger.LogWarning("[Steam] Init failed: " + e.GetType().Name + ": " + e.Message);
                 Error = nextError;
@@ -162,13 +167,21 @@ namespace SailwindCoop.Net
             }
         }
 
-        private static string Explain(Exception e)
+        private static string ExplainInitFailure(Exception e, out bool terminal)
         {
-            while (e.InnerException != null) e = e.InnerException;
-            if (e is DllNotFoundException)
-                return "steam_api64.dll was not found next to SailwindCoop.dll. Reinstall the mod with all its files.";
-            if (e is FileNotFoundException || e is TypeLoadException || e is BadImageFormatException)
-                return "Facepunch.Steamworks.Win64.dll was not found next to SailwindCoop.dll. Reinstall the mod with all its files.";
+            while (e.InnerException != null && !(e is SteamClientRestartRequiredException)) e = e.InnerException;
+            terminal = true;
+            if (e is SteamClientRestartRequiredException) return e.Message;
+            if (e is DllNotFoundException || e is EntryPointNotFoundException)
+                return "steam_api64.dll is missing or incompatible. Reinstall the mod with all its files.";
+            if (e is FileNotFoundException || e is FileLoadException || e is TypeLoadException || e is BadImageFormatException)
+                return "Facepunch.Steamworks.Win64.dll is missing or incompatible. Reinstall the mod with all its files.";
+            if (e is PlatformNotSupportedException)
+                return "Steam is unavailable on this platform.";
+
+            // SteamApi_Init does not distinguish a stopped Steam client from an account
+            // that cannot use this game. Neither is proof of a permanent dependency error.
+            terminal = false;
             if (e.Message != null && e.Message.IndexOf("SteamApi_Init", StringComparison.OrdinalIgnoreCase) >= 0)
                 return "Steam is not running, or this Steam account does not own Sailwind.";
             return "Steam is unavailable: " + e.Message;
@@ -195,13 +208,71 @@ namespace SailwindCoop.Net
             SteamNative.SendDedicatedInvite(connect, friendId);
     }
 
+    internal sealed class SteamClientRestartRequiredException : InvalidOperationException
+    {
+        internal SteamClientRestartRequiredException(Exception inner = null)
+            : base("Steam initialization could not be cleaned up. Restart Sailwind before using Steam invites.", inner) { }
+    }
+
+    // Main-thread ownership of the Facepunch wrapper. Its IsValid becomes true
+    // before native dispatch and SteamFriends initialization are complete.
+    internal struct SteamClientInitLease
+    {
+        private enum State { None, Starting, ReadyOwned, RestartRequired }
+        private State _state;
+
+        internal void EnsureInitialized(Func<bool> isValid, Action start, Action stop)
+        {
+            if (_state == State.RestartRequired) throw new SteamClientRestartRequiredException();
+            if (_state == State.Starting) throw new InvalidOperationException("Steam initialization is already in progress.");
+            if (isValid()) return; // A genuinely pre-existing SteamClient belongs to another plugin.
+
+            _state = State.Starting;
+            try
+            {
+                start();
+                _state = State.ReadyOwned;
+            }
+            catch
+            {
+                try
+                {
+                    // SteamAPI.Init returning false has not set IsValid. Only
+                    // unwind a partially initialized wrapper from OUR call.
+                    if (isValid())
+                    {
+                        stop();
+                        if (isValid()) throw new InvalidOperationException("Steam API remained initialized after rollback.");
+                    }
+                    _state = State.None;
+                }
+                catch (Exception cleanupFailure)
+                {
+                    // Shutdown can fail even after it lowered IsValid. Don't
+                    // attempt to clean or adopt the wrapper in a later frame:
+                    // another plugin may have restarted it in the meantime.
+                    _state = State.RestartRequired;
+                    throw new SteamClientRestartRequiredException(cleanupFailure);
+                }
+                throw;
+            }
+        }
+
+        internal void Release(Action stop)
+        {
+            if (_state != State.ReadyOwned) return;
+            stop();
+            _state = State.None;
+        }
+    }
+
     /// <summary>Everything that names a Steamworks type. Reached only through <see cref="SteamLink"/>.</summary>
     internal static class SteamNative
     {
         /// <summary>Rich presence key a host publishes; the value is its protocol version.</summary>
         private const string PresenceKey = "sailwind_coop";
 
-        private static bool _owned;     // we started the Steam client, so we shut it down
+        private static SteamClientInitLease _clientInit;
         private static bool _hooked;
         private static bool _pluginLibraryLoaded;
         /// <summary>Steam's reserved rich presence key: its value is handed to whoever joins through Steam.</summary>
@@ -218,12 +289,8 @@ namespace SailwindCoop.Net
         public static void Init()
         {
             PreloadNative();
-            // Another plugin may already have started the client through this same wrapper.
-            if (!SteamClient.IsValid)
-            {
-                SteamClient.Init(SteamLink.AppId, false);
-                _owned = true;
-            }
+            _clientInit.EnsureInitialized(() => SteamClient.IsValid,
+                () => SteamClient.Init(SteamLink.AppId, false), SteamClient.Shutdown);
             if (_hooked) return;
             SteamFriends.OnGameRichPresenceJoinRequested += OnJoinRequested;
             _hooked = true;
@@ -404,8 +471,7 @@ namespace SailwindCoop.Net
                 SteamFriends.OnGameRichPresenceJoinRequested -= OnJoinRequested;
                 _hooked = false;
             }
-            if (_owned) SteamClient.Shutdown();
-            _owned = false;
+            _clientInit.Release(SteamClient.Shutdown);
         }
 
     }

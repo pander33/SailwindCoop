@@ -886,24 +886,24 @@ namespace SailwindCoop.Runtime
         // Steam hands the same endpoint to an already-running game or to a game launched with arguments.
         private const float SteamStartDelay = 3f;      // let the game finish its own start-up first
         private const float SteamJoinPatience = 120f;  // how long a request waits for the title screen
-        private const float SteamInviteRegistrationRetrySeconds = 15f;
-        private const int SteamInviteRegistrationMaxAttempts = 5;
+        private const float SteamInviteRegistrationInitialRetrySeconds = 15f;
+        private const float SteamInviteRegistrationMaxRetrySeconds = 120f;
         private static readonly System.Func<bool> EnsureSteamInviteReceiver = SteamLink.EnsureReady;
         private float _nextSteamInviteRegistrationAt;
-        private int _steamInviteRegistrationAttempts;
+        private float _steamInviteRegistrationRetrySeconds;
         private bool _steamStartChecked;
         private JoinLinkTarget _steamDedicatedTarget;
         private float _steamJoinSince;
         private float _steamJoinNextTry;
         private CoopLog.Repeat _steamJoinFailures;
 
-        private static void TickSteamInviteRegistration(float now, bool steamReady, System.Func<bool> ensureReady,
-            ref float nextAttemptAt, ref int attempts)
+        private static void TickSteamInviteRegistration(float now, bool steamReady, bool terminalFailure,
+            System.Func<bool> ensureReady, ref float nextAttemptAt, ref float retrySeconds)
         {
-            if (steamReady || now < SteamStartDelay || now < nextAttemptAt ||
-                attempts >= SteamInviteRegistrationMaxAttempts) return;
-            nextAttemptAt = now + SteamInviteRegistrationRetrySeconds * (1 << attempts);
-            attempts++;
+            if (steamReady || terminalFailure || now < SteamStartDelay || now < nextAttemptAt) return;
+            retrySeconds = retrySeconds == 0f ? SteamInviteRegistrationInitialRetrySeconds
+                : System.Math.Min(SteamInviteRegistrationMaxRetrySeconds, retrySeconds * 2f);
+            nextAttemptAt = now + retrySeconds;
             ensureReady();
         }
 
@@ -911,11 +911,11 @@ namespace SailwindCoop.Runtime
         {
             if (_returningToMainMenu) return;
             float now = Time.realtimeSinceStartup;
-            // Warm invitations do not need a discovery tab. Give the game a
-            // head start and stop passive retries after the startup window; explicit
-            // Steam actions still retry. UDP and the cold-launch link do not wait.
-            TickSteamInviteRegistration(now, SteamLink.Ready, EnsureSteamInviteReceiver,
-                ref _nextSteamInviteRegistrationAt, ref _steamInviteRegistrationAttempts);
+            // Warm invitations do not need a discovery tab. Allow late Steam
+            // startup, but back off to one passive attempt every two minutes.
+            // Broken dependencies stop passive retries; UDP and cold joins do not wait.
+            TickSteamInviteRegistration(now, SteamLink.Ready, SteamLink.PassiveInitFailureIsTerminal,
+                EnsureSteamInviteReceiver, ref _nextSteamInviteRegistrationAt, ref _steamInviteRegistrationRetrySeconds);
             if (!_steamStartChecked && now >= SteamStartDelay)
             {
                 _steamStartChecked = true;

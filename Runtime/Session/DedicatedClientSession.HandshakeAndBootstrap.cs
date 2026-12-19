@@ -530,7 +530,12 @@ namespace SailwindCoop.Runtime
                 if (_offeredNativeConsumption) coreFeatures |= HelloExtClientFeatures.NativeConsumptionV1;
                 _offeredCompleteNativeConsumption = ack.CompleteNativeConsumption && _offeredNativeConsumption &&
                     NativeConsumptionPatches.SpecialReady && NativeConsumptionPatches.SoupReady;
-                if (!_offeredCompleteNativeConsumption || !ack.DeckCharts || !ack.AtomicNativeWaterV1 ||
+                if (ack.AtomicNativeWaterV1 && !ack.HasCurrentNativeWaterContract)
+                {
+                    EndLink("native-water-receipt-mismatch", "The Dedicated server must be updated to match this SailwindCoop client (water transfer adapter).");
+                    return;
+                }
+                if (!_offeredCompleteNativeConsumption || !ack.DeckCharts || !ack.HasCurrentNativeWaterContract ||
                     !ack.ScopedItemStreamsV1 || !HasRequiredDedicatedProfileFlags(ack.ServerFlags))
                 {
                     EndLink("dedicated-world-profile-mismatch", "This Co-op build requires a current Dedicated server on Sailwind 1.0.4 and its complete native gameplay adapters.");
@@ -641,6 +646,7 @@ namespace SailwindCoop.Runtime
                     CoreFeatures = coreFeatures,
                     DeckCharts = DeckCharts,
                     CompleteNativeConsumption = _offeredCompleteNativeConsumption,
+                    NativeWaterReceiptV2 = RequiresAtomicNativeWater,
                     EoMarketSettings = marketSettings,
                     CarrierGameAssembly = carrierGame, CarrierEoAssembly = carrierEo, CarrierEoSettings = carrierSettings,
                     NativeRescueGameAssembly = nativeRescueGame, NativeRescueSceneDigest = nativeRescueScene,
@@ -675,7 +681,8 @@ namespace SailwindCoop.Runtime
                 return;
             }
             if (ack.DeckCharts != DeckCharts) { EndLink("chart-grant-mismatch", "Chart support changed during join."); return; }
-            if (ack.AtomicNativeWaterV1 != RequiresAtomicNativeWater)
+            if (ack.AtomicNativeWaterV1 != RequiresAtomicNativeWater ||
+                ack.NativeWaterReceiptV2 != RequiresAtomicNativeWater)
             {
                 EndLink("native-water-grant-mismatch", "The server changed its native water requirements during join.");
                 return;

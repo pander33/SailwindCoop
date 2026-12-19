@@ -1703,6 +1703,7 @@ internal static partial class Program
         public byte AuthRequestedMode = 1;
         public HelloExtClientFeatures PendingCoreFeatures;
         public bool PendingDeckCharts, PendingCompleteNativeConsumption;
+        public bool SupportsNativeWaterReceiptV2 = true;
         public string PendingGameBuild = "1.0-beta";
         public bool SupportsInteractiveSpawn;
         public bool WasDisconnected;
@@ -1821,6 +1822,7 @@ internal static partial class Program
                             CoreFeatures = PendingCoreFeatures,
                             DeckCharts = ack.DeckCharts && PendingDeckCharts,
                             CompleteNativeConsumption = ack.CompleteNativeConsumption && PendingCompleteNativeConsumption,
+                            NativeWaterReceiptV2 = ack.HasCurrentNativeWaterContract && SupportsNativeWaterReceiptV2,
                             WorldId = ack.WorldId,
                             PlayerName = PendingName,
                             IdentityPubKey = Identity.PublicKey,
