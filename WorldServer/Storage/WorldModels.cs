@@ -197,6 +197,10 @@ namespace SailwindCoop.WorldServer
         public int DaysInStorage;
         internal int CargoStorageLastCountedDay; // persisted by the cargo calendar sidecar, not the item codec
         internal uint CargoStorageStayRevision; // runtime carrier-transition identity; not refreshed by poses
+        // Volatile staged mission routing; not written by any item codec. On
+        // restart only an actual current-lineage durable Open rebuilds this fence.
+        internal uint AtomicMissionFenceLifecycle, AtomicMissionFenceRevision;
+        internal bool AtomicMissionRecoveryFence;
         public uint LifecycleRevision = 1;
         public uint ItemRevision = 1;
 

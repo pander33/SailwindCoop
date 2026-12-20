@@ -53,6 +53,13 @@ namespace SailwindCoop.WorldServer
             void Reply(uint requestId, bool delivered, string message) =>
                 SendObservedMissionResult(source, requestId, released?.ObserverReceipt, delivered, message);
 
+            if (!witnessedRelease && request.InstanceId > 0 && BlocksLegacyAtomicBoundMission((uint)request.InstanceId))
+            {
+                if (request.RequestId != 0)
+                    Reply(request.RequestId, false, "This drop belongs to the cargo owner's pending hand-in.");
+                return;
+            }
+
             // For a policy-aware sender the existing PrepareOnly bit is also a
             // no-downgrade intent. The server still decides whether it fits.
             bool requiresPreparation = source.SupportsMissionPortPolicy && request.PrepareOnly;
@@ -255,6 +262,7 @@ namespace SailwindCoop.WorldServer
         private void FinishOwnMissionDelivery(WorldClientSession source, PlayerRecord actor, CrewRecord crew,
             ActiveBubble bubble, DeliveryRoute route, bool positionConfirmed)
         {
+            if (TryStageAtomicBoundMission(source, route, positionConfirmed)) return;
             MissionEntry settled = default;
             bool delivered = positionConfirmed && TryCommitPreparedDelivery(source, actor, crew, bubble, route, out settled);
             SendObservedMissionResult(source, route.ClientRequest, route.ObserverReceipt, delivered,
@@ -465,6 +473,16 @@ namespace SailwindCoop.WorldServer
                 !PreparedMissionPorts.TryResolve(Ports, prior.DestinationPort, route.SurveyedVanillaPorts, out var end) ||
                 !EconomyEngine.TryPreparedFreightRewardInputs(prior, out int price, out float baseRep) ||
                 prior.DeliveredGoods < 0 || prior.DeliveredGoods >= prior.GoodCount) return false;
+
+            // Staging permits ordinary settlement here only for a currently
+            // witnessed Drop. A loose pose replayed from a checkpoint cannot
+            // replace consent when a Ready or a closed attempt kept no live route.
+            // The staged proof currently covers crew members observed by a
+            // different leader; don't enable it as a production parity path.
+            if (AtomicMissionStageConfigured && route.Freight != Guid.Empty &&
+                prior.DestinationPort == AtomicBoundMissionDelivery.DestinationPort &&
+                (route.Release?.Witnessed != true || route.Release.Revision == 0))
+                return false;
 
             if (route.Release != null && (!StillReleasedForSettlement(session, actor, cargo, route) ||
                 !_sessionsByNetId.TryGetValue(bubble.LeaderNetId, out var leader) || !VanillaMissionPeers(session, leader)))

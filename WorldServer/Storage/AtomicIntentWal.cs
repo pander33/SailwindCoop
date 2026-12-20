@@ -122,6 +122,27 @@ namespace SailwindCoop.WorldServer
             ? AtomicIntentCodec.Row(bytes, k.WorldId, k.WorldEpoch, k.Lineage, k.Actor, Db.LastOperationId)
             : new AtomicStreamRow();
 
+        // Startup projection only. Never copy a volatile lease, or an archive's
+        // Open into a new restore lineage. Decoding yields detached request/facts.
+        internal IReadOnlyList<AtomicIntentFrame> CopyCommittedOpensForDomain(ushort kind)
+        {
+            lock (_tx.SyncRoot)
+            {
+                if (!Available() || !Guid.TryParse(Db.WorldId, out var world)) throw AtomicIntentCodec.Bad();
+                Guid lineage = ReadLineage(Db);
+                string prefix = Prefix(Db.WorldEpoch, lineage);
+                var result = new List<AtomicIntentFrame>();
+                foreach (var kv in Db.Sidecars)
+                {
+                    if (!kv.Key.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                    if (!Guid.TryParseExact(kv.Key.Substring(prefix.Length), "N", out var actor)) throw AtomicIntentCodec.Bad();
+                    var row = AtomicIntentCodec.Row(kv.Value, world, Db.WorldEpoch, lineage, actor, Db.LastOperationId);
+                    if (row.Open?.Kind == kind) result.Add(row.Open);
+                }
+                return result;
+            }
+        }
+
         private bool Available()
         {
             if (_tx.IsReadOnly || _tx.Wal == null || !(_tx.Wal.CanWriteDurableFeature(DurableWorldFeatures.AtomicIntentV1)) ||
