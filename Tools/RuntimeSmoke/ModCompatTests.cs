@@ -59,6 +59,28 @@ internal static class ModCompatTests
             assert(remote.ItemProblem(301, null).Contains("missing on the host"), "a stale host save's item index was accepted");
         });
 
+        test("Kemy Fort shelf rejection keeps strict identity and gives narrow host repair guidance", () =>
+        {
+            var manifest = new JoinWorldManifest();
+            const string shelf = "451 shelf M scroll";
+            var host = new byte[JoinWorldManifest.PrefabHashBytes];
+            var guest = (byte[])host.Clone();
+            guest[0] = 1;
+            manifest.Prefabs.Add(451, new JoinWorldManifest.PrefabIdentity(shelf, host));
+            assert(manifest.ItemProblem(451, new JoinWorldManifest.PrefabIdentity(shelf, guest)) != null &&
+                manifest.ItemProblem(451, new JoinWorldManifest.PrefabIdentity(shelf, host)) == null,
+                "same Kemy prefab name does not override the existing exact registry decision");
+            string hint = ModCatalog.KemyShelfRepairHint(451, shelf, shelf, true);
+            assert(hint.Contains("If the host is on Sailwind Co-op 0.14.1") && hint.Contains("0.14.2") &&
+                hint.Contains("fully restart") && hint.Contains("same Kemy's Furniture package") && hint.Contains("Retry"),
+                "known mismatch tells the player how to fix this world without presuming the host version");
+            assert(ModCatalog.KemyShelfRepairHint(450, shelf, shelf, true) == null &&
+                ModCatalog.KemyShelfRepairHint(451, shelf, "other shelf", true) == null &&
+                ModCatalog.KemyShelfRepairHint(451, "other shelf", shelf, true) == null &&
+                ModCatalog.KemyShelfRepairHint(451, shelf, shelf, false) == null,
+                "unrelated item or missing plugin should not get Kemy-specific guidance");
+        });
+
         test("world join registry rejects truncated, duplicate and trailing records", () =>
         {
             var manifest = new JoinWorldManifest();

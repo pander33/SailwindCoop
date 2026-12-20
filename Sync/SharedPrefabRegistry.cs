@@ -54,7 +54,19 @@ namespace SailwindCoop.Sync
                 {
                     if (prefab.Key >= local.Length || local[prefab.Key] == null) continue;
                     string problem = ItemProblem(host, prefab.Key, local[prefab.Key], hash);
-                    if (problem != null) return problem;
+                    if (problem != null)
+                    {
+                        // Only enrich the already-refused join diagnostic. This
+                        // does not change item matching or the live item path.
+                        if (prefab.Key == 451 &&
+                            BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.KemyFurnitureGuid, out var kemy) &&
+                            kemy?.Instance != null)
+                        {
+                            string hint = ModCatalog.KemyShelfRepairHint(prefab.Key, prefab.Value.Name, local[prefab.Key].name, true);
+                            if (hint != null) return problem + ". " + hint;
+                        }
+                        return problem;
+                    }
                 }
             }
             return null;

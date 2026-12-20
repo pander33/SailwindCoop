@@ -138,6 +138,16 @@ namespace SailwindCoop.Sync
             return null;
         }
 
+        internal static string KemyShelfRepairHint(int slot, string hostName, string localName, bool localKemyLoaded)
+        {
+            const string shelf = "451 shelf M scroll";
+            if (!localKemyLoaded || slot != 451 || hostName != shelf || localName != shelf) return null;
+            // Keep this conditional: the world manifest does not prove which
+            // Co-op version the host is running or why the shelf differs.
+            return "If the host is on Sailwind Co-op 0.14.1, update the host to 0.14.2 and fully restart Sailwind. " +
+                "Make sure both games use the same Kemy's Furniture package, then select Retry";
+        }
+
         private static bool ListsKemy(IEnumerable<ModEntry> listedMods)
         {
             if (listedMods == null) return false;
