@@ -478,6 +478,78 @@ namespace SailwindCoop.RuntimeSmoke
                 ov.Notify(AvatarActionOverlays.KindSleepBreath, 0, 0, 70.0f);
                 assert(ov.Evaluate(70.001f, 0f, 0f, false, false, out var yawnStart) && Math.Abs(yawnStart.RightWrist.Yaw) < 1f,
                     "Awake yawn wrist must ramp smoothly from 0 deg at start");
+
+                // Tool overlays populate wrist orientations and swing rotation deltas
+                ov.Notify(AvatarActionOverlays.KindAxeSwing, 0, 0, 80.0f);
+                assert(ov.Evaluate(80.30f, 0f, 0f, false, false, out var axeSwing) &&
+                       axeSwing.HasRightWrist && Math.Abs(axeSwing.HeldItemRotDelta.Pitch) > 10f,
+                    "AxeSwing must emit HeldItemRotDelta for held tool pitch swing");
+                ov.Notify(AvatarActionOverlays.KindKnifeCut, 0, 0, 82.0f);
+                assert(ov.Evaluate(82.12f, 0f, 0f, false, false, out var knife) &&
+                       knife.HasRightWrist && Math.Abs(knife.HeldItemRotDelta.Pitch) > 4f,
+                    "KnifeCut must set wrist orientation and tool rotation");
+                ov.Notify(AvatarActionOverlays.KindOakumCaulk, 0, 0, 84.0f);
+                assert(ov.Evaluate(84.26f, 0f, 0f, false, false, out var oakum) &&
+                       oakum.HasRightWrist && Math.Abs(oakum.HeldItemRotDelta.Pitch) > 5f,
+                    "OakumCaulk must set wrist orientation and tool rotation");
+                ov.Notify(AvatarActionOverlays.KindRodCast, 0, 0, 86.0f);
+                assert(ov.Evaluate(86.50f, 0f, 0f, false, false, out var cast) &&
+                       cast.HasRightWrist && Math.Abs(cast.HeldItemRotDelta.Pitch) > 8f,
+                    "RodCast must set wrist orientation and rod pitch swing");
+                ov.Notify(AvatarActionOverlays.KindRiggingClimb, 0, 0, 88.0f);
+                assert(ov.Evaluate(88.34f, 0f, 0f, false, false, out var climbWrists) &&
+                       climbWrists.HasRightWrist && climbWrists.HasLeftWrist,
+                    "RiggingClimb must orient both wrists on rope rungs");
+            });
+
+            test("Anatomical joint clamps cap crouch-walk knee/ankle stacking, emote lower-body stays grounded, and arm IK uses twist-free plane frames", () =>
+            {
+                // Crouch-walk must never hyperflex knees (> 128 deg) or ankles (< -56 deg)
+                var st = default(AvatarPoseMath.LocomotionState);
+                var inp = new AvatarPoseMath.LocomotionInputs
+                {
+                    Grounded = true,
+                    TargetCrouch = 1f,
+                    ForwardMps = 2.6f,
+                    LookPitchDeg = 55f,
+                    HipHeightM = 0.92f,
+                    ThighLenM = 0.42f,
+                    ShinLenM = 0.42f,
+                };
+                st.Snap(in inp);
+                for (int i = 0; i < 120; i++)
+                {
+                    inp.TimeSec += 1f / 60f;
+                    var p = AvatarPoseMath.Evaluate(ref st, in inp, 1f / 60f, 1f / 60f);
+                    AssertFinitePose(in p, assert, "crouch-walk");
+                    assert(p.ShinL.Pitch >= 0f && p.ShinL.Pitch <= 128.01f &&
+                           p.ShinR.Pitch >= 0f && p.ShinR.Pitch <= 128.01f,
+                        $"crouch-walk knee exceeded anatomical clamp (L={p.ShinL.Pitch:F1}, R={p.ShinR.Pitch:F1})");
+                    assert(p.FootL.Pitch >= -56.01f && p.FootL.Pitch <= 48.01f &&
+                           p.FootR.Pitch >= -56.01f && p.FootR.Pitch <= 48.01f,
+                        $"crouch-walk ankle exceeded anatomical clamp (L={p.FootL.Pitch:F1}, R={p.FootR.Pitch:F1})");
+                }
+
+                // ApplyEmoteLowerBody shifts weight and keeps soles flat when standing, and is a no-op when standMask == 0
+                AvatarPoseMath.FullBodyPose stand = default;
+                AvatarPoseMath.ApplyEmoteLowerBody(ref stand, -0.02f, 0.3f, new AvatarPoseMath.BoneEuler(0f, 4f, 2f), 1f);
+                assert(Math.Abs(stand.RootOffset.X - (-0.02f)) < 1e-4f && stand.RootOffset.Y < -0.005f,
+                    "emote lower-body did not shift weight and soften knees");
+                float netSole = stand.ThighL.Pitch + stand.ShinL.Pitch + stand.FootL.Pitch;
+                assert(Math.Abs(netSole) < 1e-3f, $"emote knee bounce tilted sole off deck (net={netSole:F2})");
+
+                AvatarPoseMath.FullBodyPose seated = default;
+                AvatarPoseMath.ApplyEmoteLowerBody(ref seated, -0.02f, 0.3f, new AvatarPoseMath.BoneEuler(0f, 4f, 2f), 0f);
+                assert(seated.RootOffset.X == 0f && seated.ShinL.Pitch == 0f, "emote lower-body leaked when standMask == 0");
+
+                using (var plugin = AssemblyDefinition.ReadAssembly(ItemReliabilityTests.PluginPath()))
+                {
+                    var ik = plugin.MainModule.GetType("SailwindCoop.Sync.AvatarArmIk");
+                    var solve = ik.Methods.Single(m => m.Name == "SolveArmKinematics");
+                    var calls = solve.Body.Instructions.Select(i => i.Operand).OfType<MethodReference>().Select(m => m.Name).ToArray();
+                    assert(calls.Contains("LookRotation") && calls.Contains("AngleAxis"),
+                        "AvatarArmIk.SolveArmKinematics must use plane-aligned LookRotation + forearm AngleAxis pronation split");
+                }
             });
         }
 

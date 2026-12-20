@@ -323,14 +323,28 @@ namespace SailwindCoop.Sync
         /// Moves a remote 1-handed held prop (pipe, elixir, bottle, oakum) along with an active right-hand
         /// action overlay trajectory (e.g. raising pipe/elixir to lips) and restores it before physics/net ticks.
         /// </summary>
-        public void ApplyOverlayHeldItemShift(uint netId, Vector3 worldShift, byte overlayKind = 0)
+        public void ApplyOverlayHeldItemShift(
+            uint netId,
+            Vector3 worldShift,
+            byte overlayKind = 0,
+            Transform avatarRoot = null,
+            AvatarPoseMath.BoneEuler rotDelta = default)
         {
-            if (_inEyeOverrides || worldShift.sqrMagnitude <= 1e-6f || !CanShiftRemoteHeldItem(netId, overlayKind))
+            bool hasRot = avatarRoot != null &&
+                          (Mathf.Abs(rotDelta.Pitch) > 0.05f || Mathf.Abs(rotDelta.Yaw) > 0.05f || Mathf.Abs(rotDelta.Roll) > 0.05f);
+            if (_inEyeOverrides || (worldShift.sqrMagnitude <= 1e-6f && !hasRot) || !CanShiftRemoteHeldItem(netId, overlayKind))
                 return;
             ShipItem held = netId == 0u ? ItemSync.Instance?.LocalHeldItem : ItemSync.Instance?.HeldItemOf(netId);
             if (held == null) return;
             SaveEyePose(held, netId);
             held.transform.position += worldShift;
+            if (hasRot)
+            {
+                Quaternion deltaWorld = avatarRoot.rotation *
+                                        Quaternion.Euler(rotDelta.Pitch, rotDelta.Yaw, rotDelta.Roll) *
+                                        Quaternion.Inverse(avatarRoot.rotation);
+                held.transform.rotation = deltaWorld * held.transform.rotation;
+            }
             RememberPresentedPose(held.transform);
         }
 

@@ -1167,10 +1167,12 @@ namespace SailwindCoop.Sync
                         leftWrist = pose.LeftWrist;
                     }
                     ik.SetBodyAccent(in pose.SpineAdd, in pose.HeadAdd, pose.ShrugLift);
+                    a.Rig.Loco?.SetEmoteLowerBody(pose.WeightShiftX, pose.KneeBounce, in pose.HipsAdd);
                 }
                 else
                 {
                     ik.ClearBodyAccent();
+                    a.Rig.Loco?.ClearEmoteLowerBody();
                 }
                 emoteTookHand = rightEmote || leftEmote;
                 bool rightRelative = rightEmote, leftRelative = leftEmote;

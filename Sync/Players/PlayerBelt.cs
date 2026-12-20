@@ -26,9 +26,10 @@ namespace SailwindCoop.Sync
         private const float RepeatSeconds = 5f;
         /// <summary>How far the slots sit from the middle of the hips, and how much smaller a belt
         /// copy is than the item.</summary>
-        private const float Radius = 0.2f, ItemScale = 0.7f;
-        /// <summary>Slot places around the waist, degrees from straight ahead (right is positive).</summary>
-        private static readonly float[] SlotAngles = { -100f, -55f, 55f, 100f, 180f };
+        private const float Radius = 0.23f, ItemScale = 0.58f;
+        /// <summary>Slot places around the waist, degrees from straight ahead (right is positive);
+        /// leaves the ±90..105 deg arm-hang corridor clear so bulky casks do not clip hanging arms.</summary>
+        private static readonly float[] SlotAngles = { -135f, -68f, 68f, 135f, 180f };
 
         private readonly CoopNet _net;
         private readonly PlayerSync _players;
@@ -315,7 +316,7 @@ namespace SailwindCoop.Sync
                     float angle = SlotAngles[slot] * Mathf.Deg2Rad;
                     var t = copy.Go.transform;
                     t.SetParent(view.Root.transform, false);
-                    Vector3 pocket = new Vector3(Mathf.Sin(angle) * Radius, -0.05f, Mathf.Cos(angle) * Radius);
+                    Vector3 pocket = new Vector3(Mathf.Sin(angle) * Radius, -0.08f, Mathf.Cos(angle) * Radius);
                     Quaternion rotation = Quaternion.Euler(0f, SlotAngles[slot], 0f);
                     float scale = ItemScale;
                     if (copy.CompactSpyglass)

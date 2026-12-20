@@ -36,6 +36,9 @@ namespace SailwindCoop.Sync
         public AvatarPoseMath.BoneEuler RightWrist, LeftWrist;
         public AvatarPoseMath.BoneEuler SpineAdd;
         public AvatarPoseMath.BoneEuler HeadAdd;
+        public AvatarPoseMath.BoneEuler HipsAdd;
+        public float WeightShiftX; // meters lateral pelvis shift when standing
+        public float KneeBounce;   // 0..1 subtle stance knee soften/bounce when standing
         public float ShrugLift; // 0..1 clavicle elevation accent
     }
 
@@ -107,31 +110,40 @@ namespace SailwindCoop.Sync
                 case EmoteId.Wave:
                 {
                     float wave = Mathf.Sin(t * 9.5f);
-                    Vector3 active = new Vector3(0.32f + 0.14f * wave, 0.72f - 0.03f * Mathf.Abs(wave), 0.28f);
+                    Vector3 active = new Vector3(0.36f + 0.14f * wave, 0.74f - 0.03f * Mathf.Abs(wave), 0.28f);
                     pose.Right = true;
                     pose.RightArm = Vector3.Lerp(restRight, active, env);
                     pose.HasRightWrist = true;
-                    // Hanging -Y bind basis: Yaw -80° faces raised palm forward (+Z), Pitch 24°*wave waves thumb-to-pinky left/right
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(24f * wave * env, -80f * env, 10f * env);
+                    // Plane-aligned overhead IK already faces palm forward (+Z); gentle Yaw -12° keeps palm open to viewer
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(22f * wave * env, -12f * env, 8f * env);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-3f * env, 0f, (-4f + 2.5f * wave) * env);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-2f * env, 0f, -2.5f * env);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-2f * env, -3f * env, -3.5f * env);
+                    pose.HipsAdd = new AvatarPoseMath.BoneEuler(0f, 3f * env, 2.5f * env);
+                    pose.WeightShiftX = -0.022f * env;
                     return true;
                 }
 
                 case EmoteId.LandHo:
                 {
                     pose.Right = true;
-                    pose.RightArm = Vector3.Lerp(restRight, Pointing(lookPitchDeg), env);
+                    Vector3 aim = Pointing(lookPitchDeg);
+                    aim.x += 0.08f;
+                    aim.y += 0.06f;
+                    pose.RightArm = Vector3.Lerp(restRight, aim, env);
                     pose.HasRightWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, -20f * env, 6f * env);
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-4f * env, -18f * env, 4f * env);
 
-                    // Left palm shades brow cleanly like a visor (Yaw +36° pronates left palm flat over eyes)
+                    // Left hand shades brow with wider elbow flare so silhouette clearly separates from Point even under wide hats
                     pose.Left = true;
-                    pose.LeftArm = Vector3.Lerp(restLeft, new Vector3(-0.20f, 0.47f, 0.30f), env);
+                    pose.LeftArm = Vector3.Lerp(restLeft, new Vector3(-0.08f, 0.44f, 0.34f), env);
                     pose.HasLeftWrist = true;
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-8f * env, 38f * env, -6f * env);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * env, 22f * env, -8f * env);
 
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(6f * env, 4f * env, 0f);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(7f * env, 9f * env, -2f * env);
+                    pose.HeadAdd = new AvatarPoseMath.BoneEuler(-4f * env, -5f * env, 0f);
+                    pose.HipsAdd = new AvatarPoseMath.BoneEuler(0f, -5f * env, 0f);
+                    pose.WeightShiftX = 0.018f * env;
+                    pose.KneeBounce = 0.14f * env;
                     return true;
                 }
 
@@ -140,20 +152,23 @@ namespace SailwindCoop.Sync
                     pose.Right = true;
                     pose.RightArm = Vector3.Lerp(restRight, Pointing(lookPitchDeg), env);
                     pose.HasRightWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, -20f * env, 6f * env);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(3f * env, 8f * env, 0f);
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-4f * env, -18f * env, 4f * env);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(3f * env, 11f * env, 0f);
+                    pose.HipsAdd = new AvatarPoseMath.BoneEuler(0f, -6f * env, 0f);
+                    pose.WeightShiftX = 0.014f * env;
                     return true;
                 }
 
                 case EmoteId.Offer:
                 {
                     float holdEnv = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t / 0.25f));
-                    Vector3 offerArm = new Vector3(0.03f, -0.05f + 0.018f * Mathf.Sin(t * 2.4f), 0.78f);
+                    Vector3 offerArm = new Vector3(0.04f, -0.04f + 0.018f * Mathf.Sin(t * 2.4f), 0.78f);
                     pose.Right = true;
                     pose.RightArm = Vector3.Lerp(restRight, offerArm, holdEnv);
                     pose.HasRightWrist = true;
-                    // Yaw +82° supinates palm straight up (+Y) along forearm axis so the coin rests squarely on the open palm
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, 82f * holdEnv, 8f * holdEnv);
+                    // Yaw +80° (split across forearm + wrist) supinates palm straight up so the coin rests squarely on open palm
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, 80f * holdEnv, 6f * holdEnv);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(3f * holdEnv, 4f * holdEnv, 0f);
                     return true;
                 }
 
@@ -161,13 +176,16 @@ namespace SailwindCoop.Sync
                 {
                     float raise = Envelope(t, duration, 0.30f, 0.35f);
                     float clink = Mathf.Exp(-Mathf.Pow((t - 0.58f) / 0.13f, 2f));
-                    Vector3 cheersArm = new Vector3(0.08f - 0.06f * clink, 0.24f + 0.14f * clink, 0.58f + 0.22f * clink);
+                    Vector3 cheersArm = new Vector3(0.10f - 0.05f * clink, 0.28f + 0.16f * clink, 0.56f + 0.24f * clink);
                     pose.Right = true;
                     pose.RightArm = Vector3.Lerp(restRight, cheersArm, raise);
                     pose.HasRightWrist = true;
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler((-12f + 10f * clink) * raise, 0f, -8f * raise);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler((-4f + 8f * clink) * raise, 4f * raise, 0f);
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler((-12f + 10f * clink) * raise, 0f, -6f * raise);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler((-4f + 9f * clink) * raise, 5f * raise, -2f * raise);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler((-5f + 8f * clink) * raise, 0f, 0f);
+                    pose.HipsAdd = new AvatarPoseMath.BoneEuler(0f, -3f * raise, 1.5f * raise);
+                    pose.WeightShiftX = 0.016f * raise;
+                    pose.KneeBounce = (0.10f + 0.14f * clink) * raise;
                     return true;
                 }
 
@@ -175,11 +193,11 @@ namespace SailwindCoop.Sync
                 {
                     float crisp = Envelope(t, duration, 0.18f, 0.24f);
                     pose.Right = true;
-                    pose.RightArm = Vector3.Lerp(restRight, new Vector3(-0.13f, 0.46f, 0.27f), crisp);
+                    pose.RightArm = Vector3.Lerp(restRight, new Vector3(-0.11f, 0.46f, 0.28f), crisp);
                     pose.HasRightWrist = true;
-                    // Keep fingers straight with forearm (Pitch/Roll ~ 0) and pronate slightly (-34° Yaw) for brow salute
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * crisp, -34f * crisp, 0f);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-5f * crisp, 0f, 0f);
+                    // Plane-aligned brow reach aligns fingers neatly; gentle -20° pronation sets flat salute palm
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-4f * crisp, -20f * crisp, 0f);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-6f * crisp, 0f, 0f);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-2f * crisp, 0f, 0f);
                     return true;
                 }
@@ -187,13 +205,15 @@ namespace SailwindCoop.Sync
                 case EmoteId.ComeHere:
                 {
                     float pull = 0.5f + 0.5f * Mathf.Sin(t * 7.2f);
-                    Vector3 beckon = new Vector3(0.08f, 0.16f + 0.18f * pull, 0.78f - 0.36f * pull);
+                    Vector3 beckon = new Vector3(0.10f, 0.14f + 0.20f * pull, 0.84f - 0.44f * pull);
                     pose.Right = true;
                     pose.RightArm = Vector3.Lerp(restRight, beckon, env);
                     pose.HasRightWrist = true;
-                    // Yaw +80° supinates palm up; negative Roll curls palmar flexion upward/inward toward chest
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, 80f * env, (-10f - 42f * pull) * env);
+                    // Yaw +74° supinates palm up (split across forearm + wrist); negative Roll curls fingers inward
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, 74f * env, (-8f - 36f * pull) * env);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler((3f - 5f * pull) * env, 4f * env, 0f);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-4f * pull * env, 0f, 0f);
+                    pose.WeightShiftX = -0.012f * pull * env;
                     return true;
                 }
 
@@ -201,48 +221,54 @@ namespace SailwindCoop.Sync
                 {
                     float rawSin = Mathf.Abs(Mathf.Sin(t * 9.6f));
                     float apart = Mathf.Pow(rawSin, 0.68f);
-                    Vector3 clapArm = new Vector3(-0.26f + 0.17f * apart, 0.08f + 0.02f * (1f - apart), 0.54f);
+                    Vector3 clapArm = new Vector3(-0.24f + 0.24f * apart, 0.12f + 0.03f * (1f - apart), 0.56f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = Vector3.Lerp(restRight, clapArm, env);
                     pose.LeftArm = Vector3.Lerp(restLeft, clapArm, env);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    // At Yaw 0 palms naturally face each other; radial Pitch -22° tilts fingers upward, +-10° Roll opens palms flat
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-22f * env, 0f, 10f * env);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-22f * env, 0f, -10f * env);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(2f * (1f - apart) * env, 0f, 0f);
+                    // At Yaw 0 palms naturally face each other; radial Pitch -20° tilts fingers upward
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-20f * env, 0f, 8f * env);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-20f * env, 0f, -8f * env);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(2.5f * (1f - apart) * env, 0f, 0f);
+                    pose.HeadAdd = new AvatarPoseMath.BoneEuler(2f * (1f - apart) * env, 0f, 0f);
+                    pose.KneeBounce = 0.14f * (1f - apart) * env;
                     return true;
                 }
 
                 case EmoteId.Shrug:
                 {
                     float shrugEnv = Envelope(t, duration, 0.22f, 0.28f);
-                    Vector3 shrugArm = new Vector3(0.46f, -0.06f, 0.32f);
+                    Vector3 shrugArm = new Vector3(0.38f, -0.04f, 0.34f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = Vector3.Lerp(restRight, shrugArm, shrugEnv);
                     pose.LeftArm = Vector3.Lerp(restLeft, shrugArm, shrugEnv);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    // Yaw +-78° supinates both palms upward
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-8f * shrugEnv, 78f * shrugEnv, 12f * shrugEnv);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-8f * shrugEnv, -78f * shrugEnv, -12f * shrugEnv);
+                    // Yaw +-62° (62% forearm + 38% wrist) turns palms cleanly upward without splaying the wrists
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(-6f * shrugEnv, 62f * shrugEnv, 8f * shrugEnv);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(-6f * shrugEnv, -62f * shrugEnv, -8f * shrugEnv);
                     pose.ShrugLift = shrugEnv;
-                    pose.HeadAdd = new AvatarPoseMath.BoneEuler(-3f * shrugEnv, 0f, 10f * shrugEnv);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-3f * shrugEnv, 0f, 0f);
+                    pose.HeadAdd = new AvatarPoseMath.BoneEuler(-3f * shrugEnv, 0f, 11f * shrugEnv);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler(-3f * shrugEnv, 0f, -2f * shrugEnv);
+                    pose.HipsAdd = new AvatarPoseMath.BoneEuler(0f, 0f, 2f * shrugEnv);
+                    pose.WeightShiftX = -0.020f * shrugEnv;
+                    pose.KneeBounce = 0.16f * shrugEnv;
                     return true;
                 }
 
                 case EmoteId.Hooray:
                 {
                     float pump = Mathf.Sin(t * 9.5f);
-                    Vector3 cheerArm = new Vector3(0.26f, 0.88f + 0.07f * pump, 0.14f);
+                    Vector3 cheerArm = new Vector3(0.32f, 0.86f + 0.08f * pump, 0.16f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = Vector3.Lerp(restRight, cheerArm, env);
                     pose.LeftArm = Vector3.Lerp(restLeft, cheerArm, env);
                     pose.HasRightWrist = pose.HasLeftWrist = true;
-                    // Yaw -+75° faces both raised palms forward
-                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, -75f * env, 8f * env);
-                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(0f, 75f * env, -8f * env);
-                    pose.SpineAdd = new AvatarPoseMath.BoneEuler((-7f - 2f * pump) * env, 0f, 0f);
+                    // Plane-aligned overhead IK naturally faces raised palms forward (+Z) with zero sleeve twist
+                    pose.RightWrist = new AvatarPoseMath.BoneEuler(0f, -10f * env, 6f * env);
+                    pose.LeftWrist = new AvatarPoseMath.BoneEuler(0f, 10f * env, -6f * env);
+                    pose.SpineAdd = new AvatarPoseMath.BoneEuler((-7f - 2.5f * pump) * env, 0f, 0f);
                     pose.HeadAdd = new AvatarPoseMath.BoneEuler(-9f * env, 0f, 0f);
+                    pose.KneeBounce = 0.28f * (0.5f - 0.5f * pump) * env;
                     return true;
                 }
             }

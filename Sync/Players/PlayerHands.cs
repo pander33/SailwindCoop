@@ -847,6 +847,8 @@ namespace SailwindCoop.Sync
             public Quaternion ClavicleBind, UpperBind, LowerBind, HandBind;
             public Quaternion ClavModelToBone, ClavBoneToModel;
             public Quaternion HandModelToBone, HandBoneToModel;
+            public Quaternion UpperFrameInBone, LowerFrameInBone;
+            public bool HasPlaneFrames;
             public float Side;            // +1 right, -1 left
             public bool Active;
             public Vector3 Target;        // in avatar root frame, or shoulder-relative fractions of reach
@@ -1008,6 +1010,34 @@ namespace SailwindCoop.Sync
             Quaternion handModel = invModel * arm.Hand.rotation;
             arm.HandBoneToModel = handModel;
             arm.HandModelToBone = Quaternion.Inverse(handModel);
+
+            // Capture twist-free bind plane frames so 2-bone IK aligns both segments to the
+            // (shoulder -> elbow -> hand) bend plane with a pure 1-DOF elbow hinge and zero
+            // axial holonomy flip on overhead reaches.
+            arm.HasPlaneFrames = false;
+            Vector3 uBindModel = invModel * (arm.Lower.position - arm.Upper.position);
+            Vector3 lBindModel = invModel * (arm.Hand.position - arm.Lower.position);
+            if (uBindModel.sqrMagnitude > 1e-5f && lBindModel.sqrMagnitude > 1e-5f)
+            {
+                uBindModel.Normalize();
+                lBindModel.Normalize();
+                Vector3 uBackModel = Vector3.ProjectOnPlane(-Vector3.forward, uBindModel);
+                if (uBackModel.sqrMagnitude < 1e-5f)
+                    uBackModel = Vector3.ProjectOnPlane(Vector3.right * arm.Side, uBindModel);
+                Vector3 lBackModel = Vector3.ProjectOnPlane(-Vector3.forward, lBindModel);
+                if (lBackModel.sqrMagnitude < 1e-5f)
+                    lBackModel = Vector3.ProjectOnPlane(Vector3.right * arm.Side, lBindModel);
+                if (uBackModel.sqrMagnitude > 1e-5f && lBackModel.sqrMagnitude > 1e-5f)
+                {
+                    uBackModel.Normalize();
+                    lBackModel.Normalize();
+                    Quaternion upperModelToBone = Quaternion.Inverse(invModel * arm.Upper.rotation);
+                    Quaternion lowerModelToBone = Quaternion.Inverse(invModel * arm.Lower.rotation);
+                    arm.UpperFrameInBone = upperModelToBone * Quaternion.LookRotation(uBindModel, uBackModel);
+                    arm.LowerFrameInBone = lowerModelToBone * Quaternion.LookRotation(lBindModel, lBackModel);
+                    arm.HasPlaneFrames = true;
+                }
+            }
 
             if (arm.Clavicle != null)
             {
@@ -1429,13 +1459,44 @@ namespace SailwindCoop.Sync
             Vector3 elbow = a + dir * (upperLen * cosA) + pole * (upperLen * sinA);
             Vector3 hand = a + dir * dist;
 
-            arm.Upper.rotation = Quaternion.FromToRotation(b - a, elbow - a) * arm.Upper.rotation;
-            Quaternion ikUpperLocal = arm.Upper.localRotation;
+            Quaternion ikUpperLocal;
+            Quaternion ikLowerLocal;
+            float forePronationDeg = 0f;
 
-            b = arm.Lower.position;
-            c = arm.Hand.position;
-            arm.Lower.rotation = Quaternion.FromToRotation(c - b, hand - b) * arm.Lower.rotation;
-            Quaternion ikLowerLocal = arm.Lower.localRotation;
+            if (arm.HasPlaneFrames)
+            {
+                Vector3 uDir = (dir * cosA + pole * sinA).normalized;
+                Vector3 uBack = (-dir * sinA + pole * cosA).normalized;
+
+                float cosB = (dist - upperLen * cosA) / lowerLen;
+                float sinB = (upperLen * sinA) / lowerLen;
+                Vector3 lDir = (dir * cosB - pole * sinB).normalized;
+                Vector3 lBack = (dir * sinB + pole * cosB).normalized;
+
+                arm.Upper.rotation = Quaternion.LookRotation(uDir, uBack) * Quaternion.Inverse(arm.UpperFrameInBone);
+                ikUpperLocal = arm.Upper.localRotation;
+
+                Quaternion lowerWorld = Quaternion.LookRotation(lDir, lBack) * Quaternion.Inverse(arm.LowerFrameInBone);
+                if (arm.EffectiveHasWrist && Mathf.Abs(arm.EffectiveWrist.Yaw) > 0.01f)
+                {
+                    // Distribute ~62% of pronation/supination along the forearm axis so low-poly
+                    // wrists stay smooth instead of pinching or splaying awkwardly.
+                    forePronationDeg = Mathf.Clamp(arm.EffectiveWrist.Yaw * 0.62f, -55f, 55f);
+                    lowerWorld = Quaternion.AngleAxis(-forePronationDeg, lDir) * lowerWorld;
+                }
+                arm.Lower.rotation = lowerWorld;
+                ikLowerLocal = arm.Lower.localRotation;
+            }
+            else
+            {
+                arm.Upper.rotation = Quaternion.FromToRotation(b - a, elbow - a) * arm.Upper.rotation;
+                ikUpperLocal = arm.Upper.localRotation;
+
+                b = arm.Lower.position;
+                c = arm.Hand.position;
+                arm.Lower.rotation = Quaternion.FromToRotation(c - b, hand - b) * arm.Lower.rotation;
+                ikLowerLocal = arm.Lower.localRotation;
+            }
 
             arm.Upper.localRotation = Quaternion.Slerp(locoUpper, ikUpperLocal, w);
             arm.Lower.localRotation = Quaternion.Slerp(locoLower, ikLowerLocal, w);
@@ -1445,7 +1506,8 @@ namespace SailwindCoop.Sync
                 Quaternion ikHandLocal = arm.HandBind;
                 if (arm.EffectiveHasWrist)
                 {
-                    Quaternion modelDelta = Quaternion.Euler(arm.EffectiveWrist.Pitch, arm.EffectiveWrist.Yaw, arm.EffectiveWrist.Roll);
+                    float wristYaw = arm.EffectiveWrist.Yaw - forePronationDeg;
+                    Quaternion modelDelta = Quaternion.Euler(arm.EffectiveWrist.Pitch, wristYaw, arm.EffectiveWrist.Roll);
                     Quaternion localDelta = arm.HandModelToBone * modelDelta * arm.HandBoneToModel;
                     ikHandLocal = arm.HandBind * localDelta;
                 }

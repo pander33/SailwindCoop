@@ -415,6 +415,7 @@ namespace SailwindCoop.Sync
 
             // 7. Upper-body gaze, chart lean, heavy carry, drunk sway & voice syllable motion
             ApplyGazeAndOverlays(in s, in inp, crouchEff, sitSmooth, lb, lr, ref pose);
+            ClampAnatomicalJoints(ref pose);
 
             // 8. Smooth lying <-> standing transition so waking from bed/knockdown never pedals upright legs while horizontal
             if (lieWeight > 0.001f)
@@ -1047,6 +1048,60 @@ namespace SailwindCoop.Sync
             p.Neck.Yaw += vy * 0.35f;
             p.Head.Yaw += vy * 0.65f;
             p.Head.Roll += vr;
+        }
+
+        public static void ApplyEmoteLowerBody(
+            ref FullBodyPose p,
+            float weightShiftX,
+            float kneeBounce,
+            in BoneEuler hipsAdd,
+            float standMask)
+        {
+            float m = Clamp01(Sanitize(standMask));
+            if (m <= 0.001f) return;
+
+            p.RootOffset.X += Clamp(Sanitize(weightShiftX), -0.05f, 0.05f) * m;
+            p.Hips = BoneEuler.Add(in p.Hips, BoneEuler.Scale(in hipsAdd, m));
+
+            float kb = Clamp01(Sanitize(kneeBounce)) * m;
+            if (kb > 0.001f)
+            {
+                float knee = 16f * kb;
+                float thigh = -8f * kb;
+                p.RootOffset.Y -= 0.028f * kb;
+                p.ThighL.Pitch += thigh;
+                p.ThighR.Pitch += thigh;
+                p.ShinL.Pitch += knee;
+                p.ShinR.Pitch += knee;
+                p.FootL.Pitch -= (thigh + knee);
+                p.FootR.Pitch -= (thigh + knee);
+            }
+        }
+
+        /// <summary>
+        /// Keeps cumulative additive layers (crouch-walk knees, gaze + action spine/neck tilt, climbing legs)
+        /// inside natural anatomical bounds while preserving exact stationary crouch sole-flatness (-54 deg).
+        /// </summary>
+        public static void ClampAnatomicalJoints(ref FullBodyPose p)
+        {
+            p.ShinL.Pitch = Clamp(p.ShinL.Pitch, 0f, 128f);
+            p.ShinR.Pitch = Clamp(p.ShinR.Pitch, 0f, 128f);
+
+            p.ThighL.Pitch = Clamp(p.ThighL.Pitch, -112f, 55f);
+            p.ThighR.Pitch = Clamp(p.ThighR.Pitch, -112f, 55f);
+
+            p.FootL.Pitch = Clamp(p.FootL.Pitch, -56f, 48f);
+            p.FootR.Pitch = Clamp(p.FootR.Pitch, -56f, 48f);
+
+            p.Spine1.Pitch = Clamp(p.Spine1.Pitch, -28f, 36f);
+            p.Spine2.Pitch = Clamp(p.Spine2.Pitch, -28f, 36f);
+            p.Spine1.Roll = Clamp(p.Spine1.Roll, -22f, 22f);
+            p.Spine2.Roll = Clamp(p.Spine2.Roll, -22f, 22f);
+
+            p.Neck.Pitch = Clamp(p.Neck.Pitch, -44f, 44f);
+            p.Head.Pitch = Clamp(p.Head.Pitch, -48f, 48f);
+            p.Neck.Roll = Clamp(p.Neck.Roll, -26f, 26f);
+            p.Head.Roll = Clamp(p.Head.Roll, -26f, 26f);
         }
 
         public static void ComputeDrunkSway(float drunk, float timeSec, float phaseOffset, out float roll, out float pitch, out float yaw)

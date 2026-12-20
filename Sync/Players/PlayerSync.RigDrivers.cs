@@ -79,6 +79,26 @@ namespace SailwindCoop.Sync
             private bool _pendingStep;
             private bool _hasDirectionalTargets;
             private bool _lastLyingKnockedDown;
+            private float _emoteWeightShiftTarget;
+            private float _emoteKneeBounceTarget;
+            private AvatarPoseMath.BoneEuler _emoteHipsTarget;
+            private float _emoteWeightShift;
+            private float _emoteKneeBounce;
+            private AvatarPoseMath.BoneEuler _emoteHips;
+
+            public void SetEmoteLowerBody(float weightShiftX, float kneeBounce, in AvatarPoseMath.BoneEuler hipsAdd)
+            {
+                _emoteWeightShiftTarget = weightShiftX;
+                _emoteKneeBounceTarget = kneeBounce;
+                _emoteHipsTarget = hipsAdd;
+            }
+
+            public void ClearEmoteLowerBody()
+            {
+                _emoteWeightShiftTarget = 0f;
+                _emoteKneeBounceTarget = 0f;
+                _emoteHipsTarget = default;
+            }
 
             public void Setup()
             {
@@ -122,8 +142,24 @@ namespace SailwindCoop.Sync
                 if (_state.SteppedLeft || _state.SteppedRight)
                     _pendingStep = true;
 
-                _overlay = default;
+                float emoteBlend = 1f - Mathf.Exp(-12f * poseDt);
+                _emoteWeightShift += (_emoteWeightShiftTarget - _emoteWeightShift) * emoteBlend;
+                _emoteKneeBounce += (_emoteKneeBounceTarget - _emoteKneeBounce) * emoteBlend;
+                _emoteHips = AvatarPoseMath.BoneEuler.Lerp(in _emoteHips, in _emoteHipsTarget, emoteBlend);
+
                 bool suppressOverlaysForLie = Lying || LyingBlend > 0.25f;
+                if (!suppressOverlaysForLie &&
+                    (Mathf.Abs(_emoteWeightShift) > 1e-4f || _emoteKneeBounce > 1e-3f ||
+                     Mathf.Abs(_emoteHips.Pitch) > 0.01f || Mathf.Abs(_emoteHips.Yaw) > 0.01f || Mathf.Abs(_emoteHips.Roll) > 0.01f))
+                {
+                    float standMask = (1f - Mathf.Clamp01(_state.Sit + _state.LeanBack + _state.LeanRail)) *
+                                      (1f - _state.SwimBlend) * (1f - _state.AirBlend) *
+                                      (1f - Mathf.Clamp01(LyingBlend)) *
+                                      (1f - Mathf.Clamp01(_state.SpeedMps / 0.8f));
+                    AvatarPoseMath.ApplyEmoteLowerBody(ref _pose, _emoteWeightShift, _emoteKneeBounce, in _emoteHips, standMask);
+                }
+
+                _overlay = default;
                 if (ActionOverlays != null &&
                     ActionOverlays.Evaluate(Time.unscaledTime, _state.Pitch, _state.Yaw, suppressOverlaysForLie, EmoteActive, out _overlay) &&
                     _overlay.Active)
@@ -134,11 +170,20 @@ namespace SailwindCoop.Sync
                     _pose.Head = AvatarPoseMath.BoneEuler.Add(in _pose.Head, AvatarPoseMath.BoneEuler.Scale(in _overlay.HeadAdd, 0.62f));
                     if (_overlay.HasClimbLegs)
                     {
-                        _pose.ThighL = AvatarPoseMath.BoneEuler.Add(in _pose.ThighL, in _overlay.ThighLAdd);
-                        _pose.ShinL = AvatarPoseMath.BoneEuler.Add(in _pose.ShinL, in _overlay.ShinLAdd);
-                        _pose.ThighR = AvatarPoseMath.BoneEuler.Add(in _pose.ThighR, in _overlay.ThighRAdd);
-                        _pose.ShinR = AvatarPoseMath.BoneEuler.Add(in _pose.ShinR, in _overlay.ShinRAdd);
+                        // Blend cleanly toward climbing leg flexion instead of stacking on top of airborne/walk angles.
+                        float climbMask = Mathf.Clamp01(Mathf.Max(
+                            Mathf.Abs(_overlay.ThighLAdd.Pitch),
+                            Mathf.Abs(_overlay.ThighRAdd.Pitch)) / 34f);
+                        _pose.ThighL = AvatarPoseMath.BoneEuler.Lerp(in _pose.ThighL, in _overlay.ThighLAdd, climbMask);
+                        _pose.ShinL = AvatarPoseMath.BoneEuler.Lerp(in _pose.ShinL, in _overlay.ShinLAdd, climbMask);
+                        _pose.ThighR = AvatarPoseMath.BoneEuler.Lerp(in _pose.ThighR, in _overlay.ThighRAdd, climbMask);
+                        _pose.ShinR = AvatarPoseMath.BoneEuler.Lerp(in _pose.ShinR, in _overlay.ShinRAdd, climbMask);
                     }
+                    AvatarPoseMath.ClampAnatomicalJoints(ref _pose);
+                }
+                else if (!suppressOverlaysForLie)
+                {
+                    AvatarPoseMath.ClampAnatomicalJoints(ref _pose);
                 }
             }
 
@@ -527,7 +572,10 @@ namespace SailwindCoop.Sync
                     Ik.Solve();
                     if (BodyEffects != null && !eyeOverride && _lastOverrideOverlayKind != 0 && Ik.TryGetRightOverlayWorldShift(out Vector3 itemShift))
                     {
-                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, _lastOverrideOverlayKind);
+                        AvatarPoseMath.BoneEuler itemRot = (Loco != null && Loco.ActiveOverlay.Active)
+                            ? Loco.ActiveOverlay.HeldItemRotDelta
+                            : default;
+                        BodyEffects.ApplyOverlayHeldItemShift(NetId, itemShift, _lastOverrideOverlayKind, root, itemRot);
                     }
                     else
                     {

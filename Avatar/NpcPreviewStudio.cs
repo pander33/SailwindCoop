@@ -164,6 +164,7 @@ namespace SailwindCoop.Avatar
             else
             {
                 SetLayerRecursive(_model.transform, PreviewLayer);
+                EnableOffscreenSkinning(_model);
                 RestoreRestPose();
                 _boundsDirty = true;
             }
@@ -209,6 +210,7 @@ namespace SailwindCoop.Avatar
             else
             {
                 SetLayerRecursive(_model.transform, PreviewLayer);
+                EnableOffscreenSkinning(_model);
                 RestoreRestPose();
                 _boundsDirty = true;
             }
@@ -391,6 +393,7 @@ namespace SailwindCoop.Avatar
             model.transform.localPosition = Vector3.zero;
             model.transform.localRotation = Quaternion.identity;
             SetLayerRecursive(model.transform, PreviewLayer);
+            EnableOffscreenSkinning(model);
             CacheIdleBones(model.transform);
             _groundOffsetY = 0f;
             _hasRendererBounds = false;
@@ -486,6 +489,11 @@ namespace SailwindCoop.Avatar
             };
 
             AvatarPoseMath.FullBodyPose pose = AvatarPoseMath.Evaluate(ref _locoState, in inp, dt, dt);
+            EmotePose waveEp = default;
+            bool hasWave = _motion == PreviewMotion.Wave &&
+                           EmoteCatalog.Evaluate(EmoteId.Wave, unscaledTime % 2.65f, 0f, out waveEp);
+            if (hasWave)
+                AvatarPoseMath.ApplyEmoteLowerBody(ref pose, waveEp.WeightShiftX, waveEp.KneeBounce, in waveEp.HipsAdd, 1f);
             _rigMap.ApplyPose(in pose);
 
             // When seated in FullBody framing, soften vertical drop so the figure stays centered in the viewport
@@ -497,11 +505,10 @@ namespace SailwindCoop.Avatar
 
             if (_armIk != null)
             {
-                if (_motion == PreviewMotion.Wave &&
-                    EmoteCatalog.Evaluate(EmoteId.Wave, unscaledTime % 2.65f, 0f, out EmotePose ep))
+                if (hasWave)
                 {
-                    _armIk.SetBodyAccent(in ep.SpineAdd, in ep.HeadAdd, ep.ShrugLift);
-                    _armIk.SetTarget(true, ep.Right, ep.RightArm, relative: true, smooth: true, ep.HasRightWrist, ep.RightWrist);
+                    _armIk.SetBodyAccent(in waveEp.SpineAdd, in waveEp.HeadAdd, waveEp.ShrugLift);
+                    _armIk.SetTarget(true, waveEp.Right, waveEp.RightArm, relative: true, smooth: true, waveEp.HasRightWrist, waveEp.RightWrist);
                     _armIk.SetTarget(false, false, Vector3.zero);
                 }
                 else
@@ -560,22 +567,9 @@ namespace SailwindCoop.Avatar
                 Renderer r = rends[i];
                 if (r == null || !r.enabled || !r.gameObject.activeInHierarchy) continue;
                 var smr = r as SkinnedMeshRenderer;
-                bool prevOffscreen = false;
-                if (smr != null)
-                {
-                    prevOffscreen = smr.updateWhenOffscreen;
-                    if (!prevOffscreen) smr.updateWhenOffscreen = true;
-                }
-                Bounds b;
-                try
-                {
-                    b = r.bounds;
-                }
-                finally
-                {
-                    if (smr != null && !prevOffscreen)
-                        smr.updateWhenOffscreen = false;
-                }
+                if (smr != null && !smr.updateWhenOffscreen)
+                    smr.updateWhenOffscreen = true;
+                Bounds b = r.bounds;
                 if (b.size.sqrMagnitude < 0.0001f || b.size.y > 10f) continue;
                 if (!has) { wb = b; has = true; }
                 else wb.Encapsulate(b);
@@ -638,6 +632,14 @@ namespace SailwindCoop.Avatar
             Vector3 focus = _root.transform.position + new Vector3(0f, targetY, 0f);
             _camera.transform.position = focus + new Vector3(0f, 0.04f * dist * 0.25f, dist);
             _camera.transform.LookAt(focus, Vector3.up);
+        }
+
+        private static void EnableOffscreenSkinning(GameObject root)
+        {
+            if (root == null) return;
+            var smrs = root.GetComponentsInChildren<SkinnedMeshRenderer>(true);
+            for (int i = 0; i < smrs.Length; i++)
+                if (smrs[i] != null) smrs[i].updateWhenOffscreen = true;
         }
 
         private static void SetLayerRecursive(Transform root, int layer)

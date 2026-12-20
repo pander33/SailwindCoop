@@ -49,6 +49,8 @@ namespace SailwindCoop.Sync
             public AvatarPoseMath.BoneEuler RightWrist;
             /// <summary>True when a 1-handed held prop (pipe, elixir/bottle, oakum) should travel with the overlay trajectory.</summary>
             public bool OverridesHeldItem;
+            /// <summary>Model-space Euler swing applied to a shifted held tool (axe, hammer, knife, rod, oakum).</summary>
+            public AvatarPoseMath.BoneEuler HeldItemRotDelta;
 
             public bool LeftHand;
             public AvatarPoseMath.Vec3 LeftRelTarget;
@@ -546,6 +548,7 @@ namespace SailwindCoop.Sync
                         0.22f - 0.44f * chop,
                         0.48f + 0.24f * Math.Max(0f, chop));
                     p.OverridesHeldItem = true;
+                    p.HeldItemRotDelta = new AvatarPoseMath.BoneEuler(44f * chop, -10f * chop, 0f);
                     p.HasRightWrist = true;
                     p.RightWrist = new AvatarPoseMath.BoneEuler(32f * chop, 0f, 0f);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(14f * chop * active, -6f * chop * active, 0f);
@@ -560,6 +563,7 @@ namespace SailwindCoop.Sync
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(0.04f, 0.14f + 0.20f * strike, 0.56f - 0.10f * strike);
                     p.OverridesHeldItem = true;
+                    p.HeldItemRotDelta = new AvatarPoseMath.BoneEuler(-34f * strike, 0f, 0f);
                     p.HasRightWrist = true;
                     p.RightWrist = new AvatarPoseMath.BoneEuler(-28f * strike, 0f, 0f);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(-5f * strike * pulse, 0f, 0f);
@@ -574,6 +578,9 @@ namespace SailwindCoop.Sync
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(-0.04f, -0.02f, 0.52f + 0.16f * slice);
                     p.OverridesHeldItem = true;
+                    p.HeldItemRotDelta = new AvatarPoseMath.BoneEuler(16f * slice, -12f * pulse, -8f * pulse);
+                    p.HasRightWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(12f * slice, -38f * pulse, -8f * pulse);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(6f * pulse, 0f, 0f);
                     return;
                 }
@@ -598,6 +605,9 @@ namespace SailwindCoop.Sync
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(0.02f, -0.04f, 0.48f + 0.22f * pulse);
                     p.OverridesHeldItem = true;
+                    p.HeldItemRotDelta = new AvatarPoseMath.BoneEuler(18f * pulse, 0f, -10f * pulse);
+                    p.HasRightWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(18f * pulse, -28f * pulse, -10f * pulse);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(10f * pulse, 0f, 0f);
                     return;
                 }
@@ -622,6 +632,9 @@ namespace SailwindCoop.Sync
                     p.RightHand = true;
                     p.RightRelTarget = new AvatarPoseMath.Vec3(0.08f, 0.38f - 0.22f * cast, 0.38f + 0.42f * Math.Max(0f, cast));
                     p.OverridesHeldItem = true;
+                    p.HeldItemRotDelta = new AvatarPoseMath.BoneEuler(38f * cast, 0f, 0f);
+                    p.HasRightWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(-26f * cast, -12f * pulse, 0f);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(10f * cast * pulse, 0f, 0f);
                     return;
                 }
@@ -639,6 +652,10 @@ namespace SailwindCoop.Sync
                         float lY = leftLead ? (0.42f + 0.40f * w) : (0.34f + 0.14f * (1f - u));
                         p.RightRelTarget = new AvatarPoseMath.Vec3(-0.08f, rY, 0.38f);
                         p.LeftRelTarget = new AvatarPoseMath.Vec3(-0.08f, lY, 0.38f);
+                        p.HasRightWrist = true;
+                        p.RightWrist = new AvatarPoseMath.BoneEuler(-14f * w, -24f * w, -10f * w);
+                        p.HasLeftWrist = true;
+                        p.LeftWrist = new AvatarPoseMath.BoneEuler(-14f * w, 24f * w, 10f * w);
                     }
                     p.HasClimbLegs = true;
                     if (leftLead)
