@@ -31,6 +31,11 @@ namespace SailwindCoop.Runtime
 		private bool initialLobbyUnfoldDone;
 		private long lastDicePushTick = long.MinValue;
 		private DiceActionSparkles actionSparkles;
+		private bool reactedInit;
+		private string reactedMatch;
+		private uint reactedRoll;
+		private int reactedLiarRound;
+		private bool reactedCompleted;
 		/// <summary>The local reader turned the board to the rules and the match history.</summary>
 		public bool ShowHistory;
 		public string HistoryText = "";
@@ -275,6 +280,7 @@ namespace SailwindCoop.Runtime
 		}
 		public void Apply(DiceStateMsg state, long tick)
 		{
+			ObserveAvatarReactions(state);
 			if (state.Mode == 1) { ApplyLiar(state, tick); return; }
 			HideLiar();
 			if (state.BoatIndex == BoatLocator.NoBoat)
@@ -399,6 +405,78 @@ namespace SailwindCoop.Runtime
 			try { if (currency < WalletSync.CurrencyCount) return PlayerGold.GetCurrencyName(currency); } catch { }
 			return "coins";
 		}
+		private void ObserveAvatarReactions(DiceStateMsg state)
+		{
+			if (state == null) return;
+			bool completed = state.Phase == (byte) DicePhase.Completed;
+			if (!reactedInit)
+			{
+				reactedInit = true;
+				reactedMatch = state.MatchId;
+				reactedRoll = state.RollId;
+				reactedLiarRound = state.LiarRound;
+				reactedCompleted = completed;
+				return;
+			}
+			if (state.MatchId != reactedMatch)
+			{
+				reactedMatch = state.MatchId;
+				reactedRoll = 0;
+				reactedLiarRound = 0;
+				reactedCompleted = false;
+			}
+			var players = CoopBehaviour.Instance?.Players;
+			if (players == null || state.Players == null || state.Players.Length == 0)
+			{
+				reactedRoll = state.RollId;
+				reactedLiarRound = state.LiarRound;
+				reactedCompleted = completed;
+				return;
+			}
+
+			if (state.Mode == 0 && state.RollId > reactedRoll)
+			{
+				reactedRoll = state.RollId;
+				if (state.Seat < state.Players.Length)
+					players.NotifyAvatarOverlay(state.Players[state.Seat].NetId, AvatarActionOverlays.KindDiceShake);
+			}
+			else if (state.Mode == 1 && state.LiarRound > reactedLiarRound && state.Phase != (byte) DicePhase.Lobby)
+			{
+				reactedLiarRound = state.LiarRound;
+				for (int i = 0; i < state.Players.Length && i < state.DiceLeft.Length; i++)
+					if (state.DiceLeft[i] > 0)
+						players.NotifyAvatarOverlay(state.Players[i].NetId, AvatarActionOverlays.KindDiceShake);
+			}
+
+			if (!reactedCompleted && completed)
+			{
+				reactedCompleted = true;
+				if (state.Mode == 1)
+				{
+					for (int i = 0; i < state.Players.Length && i < state.DiceLeft.Length; i++)
+						players.NotifyAvatarOverlay(
+							state.Players[i].NetId,
+							state.DiceLeft[i] > 0 ? AvatarActionOverlays.KindDiceWin : AvatarActionOverlays.KindDiceLose);
+				}
+				else if (state.Players.Length >= 2)
+				{
+					int best = int.MinValue;
+					for (int i = 0; i < state.Players.Length; i++)
+					{
+						int sum = state.Players[i].Scores[0] + state.Players[i].Scores[1] + state.Players[i].Scores[2];
+						if (sum > best) best = sum;
+					}
+					for (int i = 0; i < state.Players.Length; i++)
+					{
+						int sum = state.Players[i].Scores[0] + state.Players[i].Scores[1] + state.Players[i].Scores[2];
+						players.NotifyAvatarOverlay(
+							state.Players[i].NetId,
+							sum == best ? AvatarActionOverlays.KindDiceWin : AvatarActionOverlays.KindDiceLose);
+					}
+				}
+			}
+		}
+
 		public void ObservePresentation(DiceStateMsg state)
 		{
 			if (state.Mode == 1) return;

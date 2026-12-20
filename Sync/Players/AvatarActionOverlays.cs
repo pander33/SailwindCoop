@@ -32,9 +32,12 @@ namespace SailwindCoop.Sync
         public const byte KindOakumCaulk = 25;
         public const byte KindRiggingClimb = 26;
         public const byte KindItemCatch = 28;
-        // Local-only synthesized overlay kinds (driven by CrewMusic / mooring haul probes)
+        // Local-only synthesized overlay kinds (driven by CrewMusic / mooring haul / dice table reactions)
         public const byte KindPlayInstrument = 250;
         public const byte KindMooringHaul = 251;
+        public const byte KindDiceShake = 252;
+        public const byte KindDiceWin = 253;
+        public const byte KindDiceLose = 254;
 
         public struct OverlayPose
         {
@@ -304,6 +307,18 @@ namespace SailwindCoop.Sync
 
                 case KindMooringHaul:
                     SetMooringHaul((flags & 1) != 0, now);
+                    return;
+
+                case KindDiceShake:
+                    StartOneShot(KindDiceShake, now, 0.85f);
+                    return;
+
+                case KindDiceWin:
+                    StartOneShot(KindDiceWin, now, 1.35f);
+                    return;
+
+                case KindDiceLose:
+                    StartOneShot(KindDiceLose, now, 1.45f);
                     return;
             }
         }
@@ -714,6 +729,60 @@ namespace SailwindCoop.Sync
                     p.HasLeftWrist = true;
                     p.LeftWrist = new AvatarPoseMath.BoneEuler(-6f, 20f, 10f);
                     p.SpineAdd = new AvatarPoseMath.BoneEuler(4f * beat, 0f, 0f);
+                    return;
+                }
+
+                case KindDiceShake:
+                {
+                    if (emoteActive) return;
+                    // Shake dice cup briskly (0..0.55) then flick wrist down to pour onto tray (0.55..1.0)
+                    float shakeEnv = EnvelopeHold(u, 0.12f, 0.82f);
+                    float shakeOsc = u < 0.58f ? (float)Math.Sin(u * Math.PI * 10f) : 0f;
+                    float pour = u >= 0.55f ? AvatarPoseMath.SmoothStep01((u - 0.55f) / 0.25f) * (1f - AvatarPoseMath.SmoothStep01((u - 0.80f) / 0.20f)) : 0f;
+                    p.Active = true;
+                    p.RightHand = true;
+                    p.RightRelTarget = new AvatarPoseMath.Vec3(
+                        0.06f + 0.04f * shakeOsc,
+                        -0.06f + 0.06f * Math.Abs(shakeOsc) - 0.08f * pour,
+                        0.48f + 0.10f * pour);
+                    p.HasRightWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler((14f * shakeOsc + 28f * pour) * shakeEnv, (-24f - 30f * pour) * shakeEnv, 0f);
+                    p.SpineAdd = new AvatarPoseMath.BoneEuler((10f + 5f * pour) * shakeEnv, 0f, 0f);
+                    p.HeadAdd = new AvatarPoseMath.BoneEuler(8f * shakeEnv, 0f, 0f);
+                    return;
+                }
+
+                case KindDiceWin:
+                {
+                    if (emoteActive) return;
+                    float w = EnvelopeHold(u, 0.18f, 0.72f);
+                    float pump = (float)Math.Sin(u * Math.PI * 3f);
+                    p.Active = true;
+                    p.RightHand = true;
+                    p.LeftHand = true;
+                    p.RightRelTarget = new AvatarPoseMath.Vec3(0.28f, 0.62f + 0.08f * pump, 0.22f);
+                    p.LeftRelTarget = new AvatarPoseMath.Vec3(0.28f, 0.62f + 0.08f * pump, 0.22f);
+                    p.HasRightWrist = true;
+                    p.HasLeftWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(0f, -12f * w, 8f * w);
+                    p.LeftWrist = new AvatarPoseMath.BoneEuler(0f, 12f * w, -8f * w);
+                    p.SpineAdd = new AvatarPoseMath.BoneEuler(-6f * w, 0f, 0f);
+                    p.HeadAdd = new AvatarPoseMath.BoneEuler(-7f * w, 0f, 0f);
+                    return;
+                }
+
+                case KindDiceLose:
+                {
+                    if (emoteActive) return;
+                    float w = EnvelopeHold(u, 0.20f, 0.76f);
+                    float shake = (float)Math.Sin(u * Math.PI * 3f);
+                    p.Active = true;
+                    p.RightHand = true;
+                    p.RightRelTarget = new AvatarPoseMath.Vec3(-0.12f, 0.40f, 0.28f);
+                    p.HasRightWrist = true;
+                    p.RightWrist = new AvatarPoseMath.BoneEuler(-10f * w, -42f * w, -10f * w);
+                    p.SpineAdd = new AvatarPoseMath.BoneEuler(7f * w, 0f, 0f);
+                    p.HeadAdd = new AvatarPoseMath.BoneEuler(12f * w, 6f * shake * w, 0f);
                     return;
                 }
             }

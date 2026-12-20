@@ -68,6 +68,9 @@ namespace SailwindCoop.Sync
             public long EmoteVoicedTick;          // start tick of the emote whose shout was played
             public long? PendingEmoteVoiceTick;
             public long EmoteSoundTick;
+            public EmoteId LastDanceEmote;
+            public float LastDancePhase01 = -1f;
+            public bool PendingDanceStep;
             public bool Sitting;
             public bool SittingLedge;
             public uint NetId;
@@ -226,6 +229,23 @@ namespace SailwindCoop.Sync
         public int SnapshotHz = 20;
 
         public int RemoteCount => _remotes.Count;
+
+        public EmoteId ActiveLocalEmote => _emote;
+
+        /// <summary>Triggers a local-only synthesized overlay (e.g. dice table reaction) on a local or remote avatar.</summary>
+        public void NotifyAvatarOverlay(uint netId, byte overlayKind)
+        {
+            float now = Time.unscaledTime;
+            var ded = CoopBehaviour.Instance?.Dedicated;
+            uint localId = (ded != null && ded.State == DedicatedClientState.Playing) ? ded.AssignedNetId : _net.MyNetId;
+            if (netId == 0u || (localId != 0u && netId == localId))
+            {
+                _localActionOverlays.Notify(overlayKind, 0, 0, now);
+                return;
+            }
+            if (_remotes.TryGetValue(netId, out RemoteAvatar a) && a != null)
+                a.ActionOverlays.Notify(overlayKind, 0, 0, now);
+        }
 
         /// <summary>The model of a remote player, or null while it has none (not created yet, gone).</summary>
         internal GameObject RemoteAvatarObject(uint netId)

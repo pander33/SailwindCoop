@@ -47,6 +47,8 @@ namespace SailwindCoop.Sync
 
             public float DeckRollDeg;
             public float DeckPitchDeg;
+            public float ChillFactor;
+            public float StormBrace;
 
             public float PhaseOffset;
             public float TargetTurn;
@@ -82,15 +84,46 @@ namespace SailwindCoop.Sync
             private float _emoteWeightShiftTarget;
             private float _emoteKneeBounceTarget;
             private AvatarPoseMath.BoneEuler _emoteHipsTarget;
+            private AvatarPoseMath.EmoteFullLegsPose _emoteFullLegsTarget;
             private float _emoteWeightShift;
             private float _emoteKneeBounce;
             private AvatarPoseMath.BoneEuler _emoteHips;
+            private AvatarPoseMath.EmoteFullLegsPose _emoteFullLegs;
+            private float _emoteFullLegsBlend;
 
             public void SetEmoteLowerBody(float weightShiftX, float kneeBounce, in AvatarPoseMath.BoneEuler hipsAdd)
             {
                 _emoteWeightShiftTarget = weightShiftX;
                 _emoteKneeBounceTarget = kneeBounce;
                 _emoteHipsTarget = hipsAdd;
+                _emoteFullLegsTarget = default;
+            }
+
+            public void SetEmoteLowerBody(in EmotePose pose)
+            {
+                _emoteWeightShiftTarget = pose.WeightShiftX;
+                _emoteKneeBounceTarget = pose.KneeBounce;
+                _emoteHipsTarget = pose.HipsAdd;
+                if (pose.HasFullLegs)
+                {
+                    _emoteFullLegsTarget = new AvatarPoseMath.EmoteFullLegsPose
+                    {
+                        Active = true,
+                        Weight = pose.FullLegsWeight,
+                        RootOffsetY = pose.RootOffsetY,
+                        RootOffsetZ = pose.RootOffsetZ,
+                        ThighL = pose.ThighL,
+                        ThighR = pose.ThighR,
+                        ShinL = pose.ShinL,
+                        ShinR = pose.ShinR,
+                        FootL = pose.FootL,
+                        FootR = pose.FootR,
+                    };
+                }
+                else
+                {
+                    _emoteFullLegsTarget = default;
+                }
             }
 
             public void ClearEmoteLowerBody()
@@ -98,6 +131,7 @@ namespace SailwindCoop.Sync
                 _emoteWeightShiftTarget = 0f;
                 _emoteKneeBounceTarget = 0f;
                 _emoteHipsTarget = default;
+                _emoteFullLegsTarget = default;
             }
 
             public void Setup()
@@ -128,6 +162,8 @@ namespace SailwindCoop.Sync
                 _emoteWeightShift = _emoteWeightShiftTarget;
                 _emoteKneeBounce = _emoteKneeBounceTarget;
                 _emoteHips = _emoteHipsTarget;
+                _emoteFullLegs = _emoteFullLegsTarget;
+                _emoteFullLegsBlend = _emoteFullLegsTarget.Active ? _emoteFullLegsTarget.Weight : 0f;
                 _pose = AvatarPoseMath.Evaluate(ref _state, in inp, 1f / 60f, 1f / 60f);
                 _pendingStep = false;
             }
@@ -150,9 +186,35 @@ namespace SailwindCoop.Sync
                 _emoteKneeBounce += (_emoteKneeBounceTarget - _emoteKneeBounce) * emoteBlend;
                 _emoteHips = AvatarPoseMath.BoneEuler.Lerp(in _emoteHips, in _emoteHipsTarget, emoteBlend);
 
+                float legsTargetW = _emoteFullLegsTarget.Active ? Mathf.Clamp01(_emoteFullLegsTarget.Weight) : 0f;
+                _emoteFullLegsBlend += (legsTargetW - _emoteFullLegsBlend) * emoteBlend;
+                if (_emoteFullLegsTarget.Active)
+                {
+                    if (!_emoteFullLegs.Active)
+                    {
+                        _emoteFullLegs = _emoteFullLegsTarget;
+                    }
+                    else
+                    {
+                        _emoteFullLegs.RootOffsetY += (_emoteFullLegsTarget.RootOffsetY - _emoteFullLegs.RootOffsetY) * emoteBlend;
+                        _emoteFullLegs.RootOffsetZ += (_emoteFullLegsTarget.RootOffsetZ - _emoteFullLegs.RootOffsetZ) * emoteBlend;
+                        _emoteFullLegs.ThighL = AvatarPoseMath.BoneEuler.Lerp(in _emoteFullLegs.ThighL, in _emoteFullLegsTarget.ThighL, emoteBlend);
+                        _emoteFullLegs.ThighR = AvatarPoseMath.BoneEuler.Lerp(in _emoteFullLegs.ThighR, in _emoteFullLegsTarget.ThighR, emoteBlend);
+                        _emoteFullLegs.ShinL = AvatarPoseMath.BoneEuler.Lerp(in _emoteFullLegs.ShinL, in _emoteFullLegsTarget.ShinL, emoteBlend);
+                        _emoteFullLegs.ShinR = AvatarPoseMath.BoneEuler.Lerp(in _emoteFullLegs.ShinR, in _emoteFullLegsTarget.ShinR, emoteBlend);
+                        _emoteFullLegs.FootL = AvatarPoseMath.BoneEuler.Lerp(in _emoteFullLegs.FootL, in _emoteFullLegsTarget.FootL, emoteBlend);
+                        _emoteFullLegs.FootR = AvatarPoseMath.BoneEuler.Lerp(in _emoteFullLegs.FootR, in _emoteFullLegsTarget.FootR, emoteBlend);
+                    }
+                }
+                else if (_emoteFullLegsBlend <= 1e-3f)
+                {
+                    _emoteFullLegs = default;
+                    _emoteFullLegsBlend = 0f;
+                }
+
                 bool suppressOverlaysForLie = Lying || LyingBlend > 0.25f;
                 if (!suppressOverlaysForLie &&
-                    (Mathf.Abs(_emoteWeightShift) > 1e-4f || _emoteKneeBounce > 1e-3f ||
+                    (Mathf.Abs(_emoteWeightShift) > 1e-4f || _emoteKneeBounce > 1e-3f || _emoteFullLegsBlend > 1e-3f ||
                      Mathf.Abs(_emoteHips.Pitch) > 0.01f || Mathf.Abs(_emoteHips.Yaw) > 0.01f || Mathf.Abs(_emoteHips.Roll) > 0.01f))
                 {
                     float standMask = (1f - Mathf.Clamp01(_state.Sit + _state.LeanBack + _state.LeanRail)) *
@@ -160,6 +222,12 @@ namespace SailwindCoop.Sync
                                       (1f - Mathf.Clamp01(LyingBlend)) *
                                       (1f - Mathf.Clamp01(_state.SpeedMps / 0.8f));
                     AvatarPoseMath.ApplyEmoteLowerBody(ref _pose, _emoteWeightShift, _emoteKneeBounce, in _emoteHips, standMask);
+                    if (_emoteFullLegs.Active && _emoteFullLegsBlend > 1e-3f)
+                    {
+                        var scaledLegs = _emoteFullLegs;
+                        scaledLegs.Weight = _emoteFullLegsBlend;
+                        AvatarPoseMath.ApplyEmoteFullLegs(ref _pose, in scaledLegs, standMask);
+                    }
                 }
 
                 _overlay = default;
@@ -233,6 +301,9 @@ namespace SailwindCoop.Sync
                     LyingBlend = LyingBlend,
                     DeckRollDeg = DeckRollDeg,
                     DeckPitchDeg = DeckPitchDeg,
+                    ChillFactor = ChillFactor,
+                    StormBrace = StormBrace,
+                    SuppressIdleFidget = EmoteActive || (ActionOverlays != null && _overlay.Active),
                     HipHeightM = _rig != null ? _rig.HipHeightAboveSolesM : 0.92f,
                     ThighLenM = _rig != null ? _rig.ThighLengthM : 0.42f,
                     ShinLenM = _rig != null ? _rig.ShinLengthM : 0.42f,

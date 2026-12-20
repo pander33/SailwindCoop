@@ -490,7 +490,7 @@ namespace SailwindCoop.Avatar
                 _studio.YawDegrees -= 30f;
             GUILayout.EndHorizontal();
 
-            // Motion preview strip (Idle / Walk / Run / Sit / Wave)
+            // Motion preview strip (Idle / Walk / Run / Sit / Wave / Dance)
             GUILayout.Space(2f);
             GUILayout.BeginHorizontal();
             DrawMotionButton("Idle", NpcPreviewStudio.PreviewMotion.Idle);
@@ -498,6 +498,7 @@ namespace SailwindCoop.Avatar
             DrawMotionButton("Run", NpcPreviewStudio.PreviewMotion.Run);
             DrawMotionButton("Sit", NpcPreviewStudio.PreviewMotion.Sit);
             DrawMotionButton("Wave", NpcPreviewStudio.PreviewMotion.Wave);
+            DrawMotionButton("Dance", NpcPreviewStudio.PreviewMotion.Dance);
             GUILayout.EndHorizontal();
 
             GUILayout.Space(4f);

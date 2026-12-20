@@ -128,9 +128,11 @@ namespace SailwindCoop.Sync
             if (_emote != EmoteId.None)
             {
                 float emoteSecs = (tick - _emoteTick) / 1000f;
-                // Первые доли секунды шаг не считаем: иначе жест сбивала бы инерция остановки.
-                if (emoteSecs >= EmoteCatalog.Duration(_emote) ||
-                    (_emote != EmoteId.Offer && emoteSecs > 0.3f && moveSpeed > EmoteCancelSpeed))
+                bool localLying = (hands & PlayerStateMsg.Lying) != 0;
+                bool localInWater = StepSignal.Swims(hands);
+                bool localGrounded = sitting || localLying || StepSignal.Ground(hands) != StepGround.None;
+                if (AvatarEmoteMath.ShouldCancelEmote(
+                        _emote, emoteSecs, moveSpeed, sitting, _lastLocalCrouch, localLying, localInWater, localGrounded))
                     _emote = EmoteId.None;
             }
 
@@ -342,10 +344,24 @@ namespace SailwindCoop.Sync
             a.Coin.transform.localScale = new Vector3(0.06f / Mathf.Max(0.01f, s.x), 0.004f / Mathf.Max(0.01f, s.y), 0.06f / Mathf.Max(0.01f, s.z));
         }
 
-        /// <summary>Запустить жест локального игрока; новый жест заменяет идущий.</summary>
+        /// <summary>Запустить жест или танец локального игрока; повторный выбор зацикленного танца/стойки отменяет его.</summary>
         public void StartEmote(EmoteId id)
         {
             if (EmoteCatalog.Duration(id) <= 0f) return;
+            if (EmoteCatalog.IsLooping(id) && _emote == id)
+            {
+                _emote = EmoteId.None;
+                return;
+            }
+            if ((EmoteCatalog.FlagsOf(id) & EmoteFlags.CancelOnPosture) != 0)
+            {
+                bool sitting = PlayerSit.Instance?.Sitting == true;
+                bool crouch = !sitting && IsLocalCrouching();
+                bool lying = LocalLyingWorld(out _, out _);
+                byte stepBits = StepSounds.SampleLocal();
+                if (sitting || crouch || lying || StepSignal.Swims(stepBits))
+                    return;
+            }
             _emote = id;
             _emoteTick = _net.Clock.ServerTick;
             if (id == EmoteId.LandHo) EmoteAudio.PlayLandHoLocal();

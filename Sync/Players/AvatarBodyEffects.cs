@@ -55,6 +55,8 @@ namespace SailwindCoop.Sync
         private ParticleSystem _voiceBubbles;
         private float _heatProbeAt;
         private bool _nearHeatSource;
+        public float LastChillFactor { get; private set; }
+        public float LastStormBraceFactor { get; private set; }
 
         private float _oarStart;
         private float _oarUntil;
@@ -154,6 +156,10 @@ namespace SailwindCoop.Sync
             TickWetDrips(avatarRoot, body, head, layer, simSpace);
 
             float chill = ComputeCurrentChillFactor(avatarRoot);
+            LastChillFactor = chill;
+            float rain = 0f;
+            try { rain = Mathf.Clamp01(GameState.rainIntensity); } catch { }
+            LastStormBraceFactor = _nearHeatSource ? 0f : Mathf.Clamp01((rain - 0.35f) / 0.65f);
             bool smoking = _inhaling || Time.unscaledTime < _exhaleUntil;
             VoiceAvatarVisuals.ComputeMouthEffects(
                 voiceEnvelope,
@@ -570,6 +576,8 @@ namespace SailwindCoop.Sync
             _wetFactor = 0f;
             _heatProbeAt = 0f;
             _nearHeatSource = false;
+            LastChillFactor = 0f;
+            LastStormBraceFactor = 0f;
             _oarStart = 0f;
             _oarUntil = 0f;
             _oarWakeAccum = 0f;

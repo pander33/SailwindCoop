@@ -346,16 +346,25 @@ namespace SailwindCoop.Sync
             a.Drunk = drunk;
 
             long nowTick = _net != null ? _net.Clock.ServerTick : (long)(Time.unscaledTime * 1000f);
+            byte localStepBits = StepSounds.SampleLocal();
+            bool localCcGrounded = true;
+            try
+            {
+                CharacterController ccCheck = Refs.charController;
+                if (ccCheck != null && ccCheck.enabled) localCcGrounded = ccCheck.isGrounded;
+            }
+            catch { }
+            bool localGrounded = sitting || lying || localCcGrounded || StepSignal.Ground(localStepBits) != StepGround.None;
             if (_emote != EmoteId.None)
             {
                 float emoteSecs = (nowTick - _emoteTick) / 1000f;
-                if (emoteSecs >= EmoteCatalog.Duration(_emote) ||
-                    (_emote != EmoteId.Offer && emoteSecs > 0.3f && moveSpeed > EmoteCancelSpeed))
+                if (AvatarEmoteMath.ShouldCancelEmote(
+                        _emote, emoteSecs, moveSpeed, sitting, crouch, lying, StepSignal.Swims(localStepBits), localGrounded))
                     _emote = EmoteId.None;
             }
 
             _handProbe.Sample(body.position, bodyWorldRot);
-            byte hands = StepSounds.SampleLocal();
+            byte hands = localStepBits;
             Vector3 handR = Vector3.zero, handL = Vector3.zero;
             if (_handProbe.HasRight && ToHandLocal(_handProbe.RightWorld, body.position, bodyWorldRot, out handR))
                 hands |= PlayerStateMsg.HandRight;
@@ -414,6 +423,8 @@ namespace SailwindCoop.Sync
                 a.NpcLoco.KnockedDown = knockedDown;
                 a.NpcLoco.DeckRollDeg = deckRoll;
                 a.NpcLoco.DeckPitchDeg = deckPitch;
+                a.NpcLoco.ChillFactor = (lying || !LocalAvatarVisible) ? 0f : a.BodyEffects.LastChillFactor;
+                a.NpcLoco.StormBrace = (lying || !LocalAvatarVisible) ? 0f : a.BodyEffects.LastStormBraceFactor;
                 a.NpcLoco.TargetCarryHeavy = (!lying && !a.Sitting && localHeld != null && localHeld.big) ? 1f : 0f;
                 a.NpcLoco.ActionOverlays = _localActionOverlays;
                 a.NpcLoco.TargetCrouch = (lying || a.Sitting) ? 0f : a.AnimTargetCrouch;
@@ -468,8 +479,20 @@ namespace SailwindCoop.Sync
                 AvatarPoseMath.BoneEuler rightWrist = default, leftWrist = default;
 
                 EmotePose emotePose;
+                ShipItem localHeldItem = ItemSync.Instance?.LocalHeldItem;
+                float localThighLen = a.NpcLoco?.RigMap != null ? a.NpcLoco.RigMap.ThighLengthM : 0.42f;
+                float localShinLen = a.NpcLoco?.RigMap != null ? a.NpcLoco.RigMap.ShinLengthM : 0.42f;
                 if (!suppressHandsForLie && _emote != EmoteId.None &&
-                    EmoteCatalog.Evaluate(_emote, (nowTick - _emoteTick) / 1000f, LookPitch(a), out emotePose))
+                    EmoteCatalog.Evaluate(
+                        _emote,
+                        (nowTick - _emoteTick) / 1000f,
+                        nowTick,
+                        LookPitch(a),
+                        a.Drunk,
+                        rightHandBusy: localHeldItem != null,
+                        localThighLen,
+                        localShinLen,
+                        out emotePose))
                 {
                     if (emotePose.Right)
                     {
@@ -486,7 +509,7 @@ namespace SailwindCoop.Sync
                         leftWrist = emotePose.LeftWrist;
                     }
                     ik.SetBodyAccent(in emotePose.SpineAdd, in emotePose.HeadAdd, emotePose.ShrugLift);
-                    a.Rig.Loco?.SetEmoteLowerBody(emotePose.WeightShiftX, emotePose.KneeBounce, in emotePose.HipsAdd);
+                    a.Rig.Loco?.SetEmoteLowerBody(in emotePose);
                 }
                 else
                 {

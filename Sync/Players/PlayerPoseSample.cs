@@ -59,7 +59,8 @@ namespace SailwindCoop.Sync
             byte curEmote,
             long curEmoteTick)
         {
-            if (curEmote != 0 || prevEmote != 0 || prevEmoteTick != curEmoteTick) return true;
+            if (prevEmote != curEmote || prevEmoteTick != curEmoteTick) return true;
+            if (curEmote != 0 && !AvatarEmoteMath.IsLoopingRaw(curEmote)) return true;
             if (prev.Frame != cur.Frame || (cur.Frame == CoordFrame.Boat && prev.BoatIndex != cur.BoatIndex)) return true;
             if (prev.Crouch != cur.Crouch || prev.HasLocalAnim != cur.HasLocalAnim ||
                 prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags || prev.Alcohol != cur.Alcohol) return true;
@@ -98,7 +99,8 @@ namespace SailwindCoop.Sync
 
         internal static bool IsStationaryPose(in PlayerPoseSample prev, byte prevEmote, in PlayerPoseSample cur, byte curEmote)
         {
-            if (prevEmote != 0 || curEmote != 0) return false;
+            if (prevEmote != curEmote) return false;
+            if (curEmote != 0 && !AvatarEmoteMath.IsLoopingRaw(curEmote)) return false;
             if (prev.Frame != cur.Frame || (cur.Frame == CoordFrame.Boat && prev.BoatIndex != cur.BoatIndex)) return false;
             if (prev.Crouch != cur.Crouch || prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags) return false;
             if ((cur.Hands & PlayerStateMsg.HandRight) != 0 &&

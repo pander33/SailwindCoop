@@ -139,6 +139,9 @@ namespace SailwindCoop.Sync
 
             public float DeckRollDeg;      // boat roll in avatar frame (+ tilts deck left)
             public float DeckPitchDeg;     // boat pitch in avatar frame (+ pitches deck nose-down)
+            public float ChillFactor;      // 0..1 cold exposure without nearby lit stove
+            public float StormBrace;       // 0..1 storm rain/wind intensity on open deck
+            public bool SuppressIdleFidget;
 
             public float HipHeightM;       // measured Hips height above soles (default ~0.92 m)
             public float ThighLenM;        // measured thigh length (default ~0.42 m)
@@ -181,6 +184,9 @@ namespace SailwindCoop.Sync
 
             public float DeckRoll;
             public float DeckPitch;
+            public float Chill;
+            public float Storm;
+            public float IdleStillSec;
 
             public bool SteppedLeft;
             public bool SteppedRight;
@@ -212,6 +218,9 @@ namespace SailwindCoop.Sync
                 WasGrounded = inp.Grounded || inp.InWater || inp.Lying || inp.TargetSit > 0.5f;
                 DeckRoll = Clamp(Sanitize(inp.DeckRollDeg), -20f, 20f);
                 DeckPitch = Clamp(Sanitize(inp.DeckPitchDeg), -20f, 20f);
+                Chill = Clamp01(Sanitize(inp.ChillFactor));
+                Storm = Clamp01(Sanitize(inp.StormBrace));
+                IdleStillSec = 0f;
                 SteppedLeft = false;
                 SteppedRight = false;
                 Initialized = true;
@@ -308,12 +317,19 @@ namespace SailwindCoop.Sync
 
             s.DeckRoll += (Clamp(Sanitize(inp.DeckRollDeg), -20f, 20f) - s.DeckRoll) * slowBlend;
             s.DeckPitch += (Clamp(Sanitize(inp.DeckPitchDeg), -20f, 20f) - s.DeckPitch) * slowBlend;
+            s.Chill += (Clamp01(Sanitize(inp.ChillFactor)) - s.Chill) * slowBlend;
+            s.Storm += (Clamp01(Sanitize(inp.StormBrace)) - s.Storm) * slowBlend;
 
             float seatedOrLean = Clamp01(s.Sit + s.LeanBack + s.LeanRail);
             bool deepWater = inp.InWater && !inp.Grounded && !inp.Lying && seatedOrLean < 0.35f;
             bool wading = inp.InWater && inp.Grounded && !inp.Lying && seatedOrLean < 0.35f;
             s.SwimBlend += ((deepWater ? 1f : 0f) - s.SwimBlend) * (1f - (float)Math.Exp(-6.5 * safePoseDt));
             s.WadeBlend += ((wading ? 1f : 0f) - s.WadeBlend) * (1f - (float)Math.Exp(-6.5 * safePoseDt));
+
+            bool standingIdle = !inp.Lying && !inp.SuppressIdleFidget &&
+                                seatedOrLean < 0.1f && s.SwimBlend < 0.1f && s.AirBlend < 0.1f &&
+                                s.SpeedMps < 0.08f && Math.Abs(s.Turn) < 0.1f;
+            s.IdleStillSec = standingIdle ? Math.Min(60f, s.IdleStillSec + safeDt) : 0f;
 
             // Airborne & landing shock-absorber spring
             bool effectivelyGrounded = inp.Grounded || inp.InWater || inp.Lying || seatedOrLean > 0.2f;
@@ -413,8 +429,9 @@ namespace SailwindCoop.Sync
                 pose = BlendFullPose(in pose, in swimPose, SmoothStep01(s.SwimBlend));
             }
 
-            // 7. Upper-body gaze, chart lean, heavy carry, drunk sway & voice syllable motion
+            // 7. Upper-body gaze, chart lean, heavy carry, drunk sway, idle fidgets, weather & voice syllable motion
             ApplyGazeAndOverlays(in s, in inp, crouchEff, sitSmooth, lb, lr, ref pose);
+            ApplyIdleFidgetAndWeather(in s, in inp, seatedOrLean, ref pose);
             ClampAnatomicalJoints(ref pose);
 
             // 8. Smooth lying <-> standing transition so waking from bed/knockdown never pedals upright legs while horizontal
@@ -1048,6 +1065,139 @@ namespace SailwindCoop.Sync
             p.Neck.Yaw += vy * 0.35f;
             p.Head.Yaw += vy * 0.65f;
             p.Head.Roll += vr;
+        }
+
+        private static void ApplyIdleFidgetAndWeather(
+            in LocomotionState s,
+            in LocomotionInputs inp,
+            float seatedOrLean,
+            ref FullBodyPose p)
+        {
+            float t = Sanitize(inp.TimeSec) + Sanitize(inp.PhaseOffset);
+
+            // 1. Subtle deterministic idle micro-gestures after 10 s of standing still (zero wire cost)
+            if (s.IdleStillSec > 10f && !inp.SuppressIdleFidget && s.SwimBlend < 0.1f && seatedOrLean < 0.1f)
+            {
+                float ready = SmoothStep01((s.IdleStillSec - 10f) / 2.5f);
+                const float period = 19f;
+                const float win = 2.8f;
+                float cyclePos = t % period;
+                if (cyclePos < 0f) cyclePos += period;
+                if (cyclePos < win)
+                {
+                    float u = cyclePos / win;
+                    float bell = (float)Math.Sin(u * Math.PI);
+                    float w = bell * bell * ready;
+                    int kind = Math.Abs((int)Math.Floor(t / period)) % 3;
+                    if (kind == 0)
+                    {
+                        // Gentle weight shift onto one leg
+                        float dir = (Math.Abs((int)Math.Floor(t / period)) & 1) == 0 ? 1f : -1f;
+                        p.RootOffset.X += 0.020f * dir * w;
+                        p.Hips.Roll -= 2.4f * dir * w;
+                        p.Spine1.Roll += 1.7f * dir * w;
+                        if (dir > 0f)
+                        {
+                            p.ThighL.Pitch -= 4f * w;
+                            p.ShinL.Pitch += 8f * w;
+                            p.FootL.Pitch -= 4f * w;
+                        }
+                        else
+                        {
+                            p.ThighR.Pitch -= 4f * w;
+                            p.ShinR.Pitch += 8f * w;
+                            p.FootR.Pitch -= 4f * w;
+                        }
+                    }
+                    else if (kind == 1)
+                    {
+                        // Subtle shoulder roll & neck stretch
+                        float roll = (float)Math.Sin(u * Math.PI * 2f);
+                        p.ClavicleL.Roll -= 3.5f * w;
+                        p.ClavicleR.Roll += 3.5f * w;
+                        p.Spine2.Pitch -= 2.2f * w;
+                        p.Head.Roll += 6.5f * roll * w;
+                        p.Head.Pitch -= 2.5f * w;
+                    }
+                    else if (Math.Abs(s.Yaw) < 25f)
+                    {
+                        // Casual glance around when head is otherwise near center
+                        float glance = (float)Math.Sin(u * Math.PI * 2f);
+                        p.Head.Yaw += 11f * glance * w;
+                        p.Neck.Yaw += 5f * glance * w;
+                    }
+                }
+            }
+
+            // 2. Cold exposure hunch & intermittent shoulder shiver (when away from a lit stove)
+            float chillLevel = InverseLerp(0.42f, 0.95f, s.Chill) * (1f - s.SwimBlend);
+            if (chillLevel > 0.01f && !inp.Lying)
+            {
+                p.Spine1.Pitch += 3.2f * chillLevel;
+                p.Spine2.Pitch += 2.4f * chillLevel;
+                p.ClavicleL.Roll -= 3.0f * chillLevel;
+                p.ClavicleR.Roll += 3.0f * chillLevel;
+
+                const float shiverPeriod = 7.6f;
+                const float shiverWin = 0.78f;
+                float sp = t % shiverPeriod;
+                if (sp < 0f) sp += shiverPeriod;
+                if (sp < shiverWin)
+                {
+                    float u = sp / shiverWin;
+                    float env = (float)Math.Sin(u * Math.PI);
+                    float osc = (float)Math.Sin(sp * 38.0f);
+                    float sh = env * osc * chillLevel;
+                    p.Spine2.Yaw += 1.9f * sh;
+                    p.Spine2.Roll += 1.4f * sh;
+                    p.ClavicleL.Roll -= 2.2f * Math.Abs(sh);
+                    p.ClavicleR.Roll += 2.2f * Math.Abs(sh);
+                    p.Head.Yaw += 1.5f * sh;
+                }
+            }
+
+            // 3. Heavy storm rain/wind protective lean
+            float stormLevel = InverseLerp(0.35f, 0.95f, s.Storm) * (1f - seatedOrLean * 0.7f) * (1f - s.SwimBlend);
+            if (stormLevel > 0.01f && !inp.Lying)
+            {
+                p.Spine1.Pitch += 4.5f * stormLevel;
+                p.Spine2.Pitch += 3.5f * stormLevel;
+                p.Neck.Pitch -= 4.2f * stormLevel;
+                p.Head.Pitch += 3.0f * stormLevel;
+                p.ClavicleL.Roll -= 2.5f * stormLevel;
+                p.ClavicleR.Roll += 2.5f * stormLevel;
+            }
+        }
+
+        public struct EmoteFullLegsPose
+        {
+            public bool Active;
+            public float Weight;
+            public float RootOffsetY;
+            public float RootOffsetZ;
+            public BoneEuler ThighL, ThighR;
+            public BoneEuler ShinL, ShinR;
+            public BoneEuler FootL, FootR;
+        }
+
+        public static void ApplyEmoteFullLegs(
+            ref FullBodyPose p,
+            in EmoteFullLegsPose legs,
+            float standMask)
+        {
+            if (!legs.Active) return;
+            float m = Clamp01(Sanitize(legs.Weight)) * Clamp01(Sanitize(standMask));
+            if (m <= 0.001f) return;
+
+            p.RootOffset.Y = Lerp(p.RootOffset.Y, Clamp(Sanitize(legs.RootOffsetY), -0.45f, 0.08f), m);
+            p.RootOffset.Z += Clamp(Sanitize(legs.RootOffsetZ), -0.15f, 0.15f) * m;
+
+            p.ThighL = BoneEuler.Lerp(in p.ThighL, in legs.ThighL, m);
+            p.ThighR = BoneEuler.Lerp(in p.ThighR, in legs.ThighR, m);
+            p.ShinL = BoneEuler.Lerp(in p.ShinL, in legs.ShinL, m);
+            p.ShinR = BoneEuler.Lerp(in p.ShinR, in legs.ShinR, m);
+            p.FootL = BoneEuler.Lerp(in p.FootL, in legs.FootL, m);
+            p.FootR = BoneEuler.Lerp(in p.FootR, in legs.FootR, m);
         }
 
         public static void ApplyEmoteLowerBody(

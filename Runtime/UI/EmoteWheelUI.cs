@@ -40,6 +40,7 @@ namespace SailwindCoop.Runtime
 
         private bool _open;
         private int _hover = -1;
+        private int _page;
         private float _openedAt;
 
         private bool _prevCursorVisible;
@@ -75,12 +76,23 @@ namespace SailwindCoop.Runtime
                 return EmoteId.None;
             }
 
-            _hover = HoverIndex();
+            int pageCount = EmoteCatalog.WheelPages.Length;
+            if (pageCount > 1)
+            {
+                float scroll = Input.mouseScrollDelta.y;
+                if (Input.GetMouseButtonDown(1) || Input.GetKeyDown(KeyCode.Tab) || scroll < -0.05f)
+                    _page = (_page + 1) % pageCount;
+                else if (scroll > 0.05f)
+                    _page = (_page + pageCount - 1) % pageCount;
+            }
+
+            EmoteId[] activeWheel = CurrentWheel();
+            _hover = HoverIndex(activeWheel.Length);
             if (Input.GetKey(key)) return EmoteId.None;
 
             int picked = _hover;
             Close();
-            return picked >= 0 ? EmoteCatalog.Wheel[picked] : EmoteId.None;
+            return (picked >= 0 && picked < activeWheel.Length) ? activeWheel[picked] : EmoteId.None;
         }
 
         /// <summary>Закрыть без выбора (сессия кончилась, мир выгружается).</summary>
@@ -96,6 +108,7 @@ namespace SailwindCoop.Runtime
             _open = true;
             _active = this;
             _hover = -1;
+            _page = 0;
             _openedAt = Time.unscaledTime;
             _prevCursorVisible = Cursor.visible;
             _prevLockState = Cursor.lockState;
@@ -124,14 +137,21 @@ namespace SailwindCoop.Runtime
             }
         }
 
-        private static int HoverIndex()
+        private EmoteId[] CurrentWheel()
         {
+            var pages = EmoteCatalog.WheelPages;
+            int idx = (_page >= 0 && _page < pages.Length) ? _page : 0;
+            return pages[idx];
+        }
+
+        private static int HoverIndex(int count)
+        {
+            if (count <= 0) return -1;
             Vector2 d = (Vector2)Input.mousePosition - new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
             if (d.magnitude < DeadZone) return -1;
-            int n = EmoteCatalog.Wheel.Length;
             // 0° — вверх, дальше по часовой стрелке; у Input.mousePosition ось Y направлена вверх.
             float angle = Mathf.Atan2(d.x, d.y) * Mathf.Rad2Deg;
-            return (int)Mathf.Repeat(Mathf.Round(angle / (360f / n)), n);
+            return (int)Mathf.Repeat(Mathf.Round(angle / (360f / count)), count);
         }
 
         public void Draw()
@@ -152,20 +172,24 @@ namespace SailwindCoop.Runtime
             GUI.DrawTexture(Centered(center, BackdropSize, BackdropSize), _backdrop);
             GUI.DrawTexture(Centered(center, 2f * radius, 2f * radius), _ring);
 
-            int n = EmoteCatalog.Wheel.Length;
+            EmoteId[] wheel = CurrentWheel();
+            int n = wheel.Length;
             for (int i = 0; i < n; i++)
             {
                 if (i == _hover) continue;
-                GUI.Label(PlateRect(center, radius, i, n, 1f), WheelLabel(EmoteCatalog.Wheel[i]), _plate);
+                GUI.Label(PlateRect(center, radius, i, n, 1f), WheelLabel(wheel[i]), _plate);
             }
             // Выбранная рисуется последней и крупнее — поверх соседей.
-            if (_hover >= 0)
-                GUI.Label(PlateRect(center, radius, _hover, n, HotScale), WheelLabel(EmoteCatalog.Wheel[_hover]), _plateHot);
+            if (_hover >= 0 && _hover < n)
+                GUI.Label(PlateRect(center, radius, _hover, n, HotScale), WheelLabel(wheel[_hover]), _plateHot);
 
             GUI.DrawTexture(Centered(center, 2f * DeadZone, 2f * DeadZone), _seal);
-            bool picked = _hover >= 0;
+            bool picked = _hover >= 0 && _hover < n;
+            string centerText = picked
+                ? WheelLabel(wheel[_hover])
+                : (EmoteCatalog.PageTitle(_page) + "\n" + (_page + 1) + "/" + EmoteCatalog.WheelPages.Length + " · RMB");
             GUI.Label(Centered(center, 2f * DeadZone - 16f, 2f * DeadZone - 16f),
-                picked ? WheelLabel(EmoteCatalog.Wheel[_hover]) : "Release\nto cancel",
+                centerText,
                 picked ? _hintHot : _hint);
 
             GUI.color = oldColor;
@@ -176,6 +200,8 @@ namespace SailwindCoop.Runtime
             var sit = PlayerSit.Instance;
             if (id == EmoteId.Sit && sit != null && sit.Sitting && !sit.Leaning) return "Stand up";
             if (id == EmoteId.Lean && sit != null && sit.Leaning) return "Stand up";
+            if (EmoteCatalog.IsLooping(id) && CoopBehaviour.Instance?.Players?.ActiveLocalEmote == id)
+                return "Stop";
             return EmoteCatalog.Label(id);
         }
 

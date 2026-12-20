@@ -25,6 +25,7 @@ namespace SailwindCoop.Avatar
             Run = 2,
             Sit = 3,
             Wave = 4,
+            Dance = 5,
         }
 
         public const int PreviewLayer = 30; // Sailwind uses layers 0..27; 28..31 are unused.
@@ -489,12 +490,46 @@ namespace SailwindCoop.Avatar
             };
 
             AvatarPoseMath.FullBodyPose pose = AvatarPoseMath.Evaluate(ref _locoState, in inp, dt, dt);
-            EmotePose waveEp = default;
-            bool hasWave = _motion == PreviewMotion.Wave &&
-                           EmoteCatalog.Evaluate(EmoteId.Wave, unscaledTime % 2.65f, 0f, out waveEp);
-            if (hasWave)
+            EmotePose ep = default;
+            bool hasEmote = false;
+            if (_motion == PreviewMotion.Wave)
             {
-                AvatarPoseMath.ApplyEmoteLowerBody(ref pose, waveEp.WeightShiftX, waveEp.KneeBounce, in waveEp.HipsAdd, 1f);
+                hasEmote = EmoteCatalog.Evaluate(EmoteId.Wave, unscaledTime % 2.65f, 0f, out ep);
+            }
+            else if (_motion == PreviewMotion.Dance)
+            {
+                long tickMs = (long)(unscaledTime * 1000.0);
+                hasEmote = EmoteCatalog.Evaluate(
+                    EmoteId.SeaJig,
+                    1.0f + (unscaledTime % 590f),
+                    tickMs,
+                    0f,
+                    0f,
+                    rightHandBusy: false,
+                    _rigMap.ThighLengthM,
+                    _rigMap.ShinLengthM,
+                    out ep);
+            }
+            if (hasEmote)
+            {
+                AvatarPoseMath.ApplyEmoteLowerBody(ref pose, ep.WeightShiftX, ep.KneeBounce, in ep.HipsAdd, 1f);
+                if (ep.HasFullLegs)
+                {
+                    var legs = new AvatarPoseMath.EmoteFullLegsPose
+                    {
+                        Active = true,
+                        Weight = ep.FullLegsWeight,
+                        RootOffsetY = ep.RootOffsetY,
+                        RootOffsetZ = ep.RootOffsetZ,
+                        ThighL = ep.ThighL,
+                        ThighR = ep.ThighR,
+                        ShinL = ep.ShinL,
+                        ShinR = ep.ShinR,
+                        FootL = ep.FootL,
+                        FootR = ep.FootR,
+                    };
+                    AvatarPoseMath.ApplyEmoteFullLegs(ref pose, in legs, 1f);
+                }
                 AvatarPoseMath.ClampAnatomicalJoints(ref pose);
             }
             _rigMap.ApplyPose(in pose);
@@ -508,11 +543,11 @@ namespace SailwindCoop.Avatar
 
             if (_armIk != null)
             {
-                if (hasWave)
+                if (hasEmote)
                 {
-                    _armIk.SetBodyAccent(in waveEp.SpineAdd, in waveEp.HeadAdd, waveEp.ShrugLift);
-                    _armIk.SetTarget(true, waveEp.Right, waveEp.RightArm, relative: true, smooth: true, waveEp.HasRightWrist, waveEp.RightWrist);
-                    _armIk.SetTarget(false, false, Vector3.zero);
+                    _armIk.SetBodyAccent(in ep.SpineAdd, in ep.HeadAdd, ep.ShrugLift);
+                    _armIk.SetTarget(true, ep.Right, ep.RightArm, relative: true, smooth: true, ep.HasRightWrist, ep.RightWrist);
+                    _armIk.SetTarget(false, ep.Left, ep.LeftArm, relative: true, smooth: true, ep.HasLeftWrist, ep.LeftWrist);
                 }
                 else
                 {

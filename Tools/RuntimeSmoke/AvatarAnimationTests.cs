@@ -554,6 +554,166 @@ namespace SailwindCoop.RuntimeSmoke
                         "AvatarArmIk.SolveArmKinematics must use plane-aligned LookRotation + forearm AngleAxis pronation split");
                 }
             });
+
+            test("AvatarEmoteMath dances, stances, gestures, beat-sync lockstep, wheel pages, and cancellation rules hold", () =>
+            {
+                // 1. Wheel pages: 2 full pages, no duplicates, no empty labels
+                assert(AvatarEmoteMath.WheelPages.Length == 2 &&
+                       AvatarEmoteMath.WheelPageTitles.Length == 2, "expected 2 wheel pages");
+                var seen = new System.Collections.Generic.HashSet<EmoteId>();
+                for (int p = 0; p < AvatarEmoteMath.WheelPages.Length; p++)
+                {
+                    var page = AvatarEmoteMath.WheelPages[p];
+                    assert(page.Length == 12, $"page {p} expected 12 sectors, got {page.Length}");
+                    foreach (var id in page)
+                    {
+                        assert(id != EmoteId.None, "None in wheel page");
+                        assert(seen.Add(id), "duplicate emote across wheel pages: " + id);
+                        assert(!string.IsNullOrEmpty(AvatarEmoteMath.Label(id)), "missing label for " + id);
+                    }
+                }
+
+                // 2. Every animated EmoteId evaluates cleanly across its full curve and stays inside anatomical clamps
+                EmoteId[] allAnimated =
+                {
+                    EmoteId.Wave, EmoteId.LandHo, EmoteId.Salute, EmoteId.ComeHere, EmoteId.Clap,
+                    EmoteId.Shrug, EmoteId.Hooray, EmoteId.Point, EmoteId.Offer, EmoteId.Cheers,
+                    EmoteId.SeaJig, EmoteId.TavernStomp, EmoteId.Sway, EmoteId.Nod, EmoteId.HeadShake,
+                    EmoteId.Facepalm, EmoteId.WipeBrow, EmoteId.Bow, EmoteId.HatTip,
+                    EmoteId.CrossedArms, EmoteId.HandsOnHips, EmoteId.Squats,
+                };
+                foreach (var id in allAnimated)
+                {
+                    float dur = AvatarEmoteMath.Duration(id);
+                    assert(dur > 0f, "zero duration for " + id);
+                    float sampleSpan = Math.Min(dur * 0.95f, 3.0f);
+                    for (int step = 0; step < 30; step++)
+                    {
+                        float elapsed = 0.05f + sampleSpan * (step / 29f);
+                        long tickMs = 10_000_000_000L + (long)(elapsed * 1000f);
+                        bool ok = AvatarEmoteMath.Evaluate(id, elapsed, tickMs, 5f, 0.4f, false, 0.42f, 0.42f, out var ep);
+                        assert(ok, "Evaluate returned false for " + id);
+                        assert(!float.IsNaN(ep.RightArm.X) && !float.IsNaN(ep.LeftArm.X) &&
+                               !float.IsNaN(ep.SpineAdd.Pitch) && !float.IsNaN(ep.HeadAdd.Yaw) &&
+                               !float.IsNaN(ep.RootOffsetY), "NaN in emote " + id);
+
+                        AvatarPoseMath.FullBodyPose full = default;
+                        AvatarPoseMath.ApplyEmoteLowerBody(ref full, ep.WeightShiftX, ep.KneeBounce, in ep.HipsAdd, 1f);
+                        if (ep.HasFullLegs)
+                        {
+                            var legs = new AvatarPoseMath.EmoteFullLegsPose
+                            {
+                                Active = true, Weight = ep.FullLegsWeight,
+                                RootOffsetY = ep.RootOffsetY, RootOffsetZ = ep.RootOffsetZ,
+                                ThighL = ep.ThighL, ThighR = ep.ThighR,
+                                ShinL = ep.ShinL, ShinR = ep.ShinR,
+                                FootL = ep.FootL, FootR = ep.FootR,
+                            };
+                            AvatarPoseMath.ApplyEmoteFullLegs(ref full, in legs, 1f);
+                        }
+                        AvatarPoseMath.ClampAnatomicalJoints(ref full);
+                        AssertFinitePose(in full, assert, "emote:" + id);
+                    }
+                }
+
+                // 3. Beat-synced dances produce identical poses for two crewmates with different start times
+                //    even after 115+ days of continuous Dedicated WorldServer uptime (10_000_000_000 ms).
+                long largeServerTick = 10_000_000_420L;
+                foreach (var dance in new[] { EmoteId.SeaJig, EmoteId.TavernStomp, EmoteId.Sway, EmoteId.Squats })
+                {
+                    assert(AvatarEmoteMath.IsLooping(dance) && AvatarEmoteMath.IsBeatSynced(dance), dance + " flags");
+                    assert(AvatarEmoteMath.Evaluate(dance, 1.5f, largeServerTick, 0f, 0f, false, 0.42f, 0.42f, out var pA), "pA");
+                    assert(AvatarEmoteMath.Evaluate(dance, 4.83f, largeServerTick, 0f, 0f, false, 0.42f, 0.42f, out var pB), "pB");
+                    assert(Math.Abs(pA.RootOffsetY - pB.RootOffsetY) < 1e-4f &&
+                           Math.Abs(pA.ThighL.Pitch - pB.ThighL.Pitch) < 1e-3f &&
+                           Math.Abs(pA.SpineAdd.Roll - pB.SpineAdd.Roll) < 1e-3f,
+                        "beat-sync drift between two crewmates for " + dance);
+                }
+
+                // 4. YieldRightToHeldItem keeps mug/lantern in right hand during SeaJig and Sway; Nod/HeadShake take zero hands
+                assert(AvatarEmoteMath.Evaluate(EmoteId.SeaJig, 1.0f, 1000L, 0f, 0f, rightHandBusy: true, 0.42f, 0.42f, out var jigHeld) &&
+                       !jigHeld.Right && jigHeld.Left, "SeaJig must yield right hand when holding item");
+                assert(AvatarEmoteMath.Evaluate(EmoteId.Sway, 1.0f, 1000L, 0f, 0f, rightHandBusy: true, 0.42f, 0.42f, out var swayHeld) &&
+                       !swayHeld.Right && swayHeld.Left, "Sway must yield right hand when holding item");
+                assert(AvatarEmoteMath.Evaluate(EmoteId.Nod, 0.33f, 1000L, 0f, 0f, false, 0.42f, 0.42f, out var nod) &&
+                       !nod.Right && !nod.Left && nod.HeadAdd.Pitch > 12f, "Nod must animate head without taking hands");
+                assert(AvatarEmoteMath.Evaluate(EmoteId.HeadShake, 0.4f, 1000L, 0f, 0f, false, 0.42f, 0.42f, out var shake) &&
+                       !shake.Right && !shake.Left && Math.Abs(shake.HeadAdd.Yaw) > 5f, "HeadShake must animate head without taking hands");
+
+                // 5. Dance rhythm pulse detection fires steps and claps
+                int jigSteps = 0, stompSteps = 0, stompClaps = 0;
+                float prev = 0f;
+                for (int i = 1; i <= 100; i++)
+                {
+                    float cur = (i % 100) / 100f;
+                    AvatarEmoteMath.DetectDanceRhythmPulses(EmoteId.SeaJig, prev, cur, out bool js, out _);
+                    if (js) jigSteps++;
+                    AvatarEmoteMath.DetectDanceRhythmPulses(EmoteId.TavernStomp, prev, cur, out bool ts, out bool tc);
+                    if (ts) stompSteps++;
+                    if (tc) stompClaps++;
+                    prev = cur;
+                }
+                assert(jigSteps == 4, $"SeaJig expected 4 steps per bar, got {jigSteps}");
+                assert(stompSteps == 2 && stompClaps == 2, $"TavernStomp expected 2 stomps + 2 claps per bar, got {stompSteps}/{stompClaps}");
+
+                // 6. Cancellation rules
+                assert(!AvatarEmoteMath.ShouldCancelEmote(EmoteId.Nod, 0.5f, 3.0f, sittingOrLeaning: true, false, false, false, true),
+                    "Nod must work while walking or sitting");
+                assert(!AvatarEmoteMath.ShouldCancelEmote(EmoteId.HeadShake, 0.5f, 3.0f, sittingOrLeaning: true, false, false, false, true),
+                    "HeadShake must work while walking or sitting");
+                assert(AvatarEmoteMath.ShouldCancelEmote(EmoteId.SeaJig, 1.0f, 1.5f, false, false, false, false, true),
+                    "SeaJig must cancel on walking");
+                assert(AvatarEmoteMath.ShouldCancelEmote(EmoteId.CrossedArms, 1.0f, 0f, sittingOrLeaning: true, false, false, false, true),
+                    "CrossedArms must cancel on sitting");
+                assert(!AvatarEmoteMath.IsLoopingRaw((byte)EmoteId.Wave) && AvatarEmoteMath.IsLoopingRaw((byte)EmoteId.SeaJig),
+                    "IsLoopingRaw must separate one-shots from looping dances for keepalive throttling");
+            });
+
+            test("Ambient idle fidgets, cold shiver, storm brace, and dice table overlays behave safely", () =>
+            {
+                // Idle fidget activates after 10 s standing still and stays finite
+                var st = default(AvatarPoseMath.LocomotionState);
+                var inp = new AvatarPoseMath.LocomotionInputs
+                {
+                    Grounded = true,
+                    HipHeightM = 0.92f,
+                    ThighLenM = 0.42f,
+                    ShinLenM = 0.42f,
+                    TimeSec = 0f,
+                };
+                st.Snap(in inp);
+                for (int i = 0; i < 800; i++)
+                {
+                    inp.TimeSec += 1f / 30f;
+                    var p = AvatarPoseMath.Evaluate(ref st, in inp, 1f / 30f, 1f / 30f);
+                    AssertFinitePose(in p, assert, "idle-fidget");
+                }
+                assert(st.IdleStillSec > 15f, "IdleStillSec did not accumulate while standing still");
+
+                // Cold shiver + storm brace bend posture cleanly without NaNs
+                inp.ChillFactor = 0.9f;
+                inp.StormBrace = 0.9f;
+                AvatarPoseMath.FullBodyPose weatherPose = default;
+                for (int i = 0; i < 60; i++)
+                {
+                    inp.TimeSec += 1f / 30f;
+                    weatherPose = AvatarPoseMath.Evaluate(ref st, in inp, 1f / 30f, 1f / 30f);
+                    AssertFinitePose(in weatherPose, assert, "weather");
+                }
+                assert(weatherPose.Spine1.Pitch > 3f, $"expected forward cold/storm hunch (got Spine1.Pitch={weatherPose.Spine1.Pitch:F1})");
+
+                // Dice overlays (shake, win, lose)
+                var ov = new AvatarActionOverlays();
+                ov.Notify(AvatarActionOverlays.KindDiceShake, 0, 0, 10f);
+                assert(ov.Evaluate(10.3f, 0f, 0f, false, false, out var shake) && shake.Active && shake.RightHand, "DiceShake active");
+                assert(!ov.Evaluate(10.3f, 0f, 0f, false, emoteActive: true, out _), "DiceShake must yield to explicit emote");
+
+                ov.Notify(AvatarActionOverlays.KindDiceWin, 0, 0, 20f);
+                assert(ov.Evaluate(20.5f, 0f, 0f, false, false, out var win) && win.Active && win.RightHand && win.LeftHand, "DiceWin both hands");
+
+                ov.Notify(AvatarActionOverlays.KindDiceLose, 0, 0, 30f);
+                assert(ov.Evaluate(30.5f, 0f, 0f, false, false, out var lose) && lose.Active && lose.RightHand && lose.HeadAdd.Pitch > 4f, "DiceLose pose");
+            });
         }
 
         private static void AssertFinitePose(in AvatarPoseMath.FullBodyPose p, Action<bool, string> assert, string label)

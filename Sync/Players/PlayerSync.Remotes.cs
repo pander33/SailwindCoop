@@ -1068,7 +1068,11 @@ namespace SailwindCoop.Sync
                 Mathf.Max(Time.unscaledDeltaTime, 0.0001f));
             a.ActionAudio.SetOcclusion(avatarOcc);
             EmoteAudio.RefreshRemote(a.EmoteSource, ref a.EmoteFilter, avatarOcc);
-            bool? phaseStep = a.NpcLoco != null && a.NpcLoco.Ready ? (bool?)a.NpcLoco.ConsumeStepTrigger() : null;
+            bool danceStep = a.PendingDanceStep;
+            a.PendingDanceStep = false;
+            bool? phaseStep = a.NpcLoco != null && a.NpcLoco.Ready
+                ? (bool?)(a.NpcLoco.ConsumeStepTrigger() || danceStep)
+                : (danceStep ? (bool?)true : null);
             a.Steps.Tick(a.Go.transform, a.Hands, silent ? 0f : a.NpcTargetSpeedMps, a.LastSampleVel.y, Time.deltaTime, a.ActionAudio, avatarOcc, phaseStep);
             a.ActionAudio.Tick(a.Go.transform);
             a.BodyEffects.SetWetFactor(a.Steps.WetFactor);
@@ -1106,6 +1110,8 @@ namespace SailwindCoop.Sync
                 a.NpcLoco.KnockedDown = lying && StepSignal.IsKnockedDown(a.Hands);
                 a.NpcLoco.DeckRollDeg = deckRoll;
                 a.NpcLoco.DeckPitchDeg = deckPitch;
+                a.NpcLoco.ChillFactor = lying ? 0f : a.BodyEffects.LastChillFactor;
+                a.NpcLoco.StormBrace = lying ? 0f : a.BodyEffects.LastStormBraceFactor;
                 a.NpcLoco.TargetCarryHeavy = (!lying && !a.Sitting && heldRemote != null && heldRemote.big) ? 1f : 0f;
                 a.NpcLoco.ActionOverlays = a.ActionOverlays;
                 a.NpcLoco.TargetCrouch = (lying || a.Sitting) ? 0f : a.AnimTargetCrouch;
@@ -1149,8 +1155,20 @@ namespace SailwindCoop.Sync
 
                 // Жест берёт только те руки, которыми пользуется; вторая остаётся на предмете.
                 EmotePose pose;
+                long serverTickMs = _net.Clock.ServerTick;
+                float thighLen = a.NpcLoco?.RigMap != null ? a.NpcLoco.RigMap.ThighLengthM : 0.42f;
+                float shinLen = a.NpcLoco?.RigMap != null ? a.NpcLoco.RigMap.ShinLengthM : 0.42f;
                 if (!suppressHandsForLie && a.Emote != EmoteId.None &&
-                    EmoteCatalog.Evaluate(a.Emote, (_net.Clock.ServerTick - a.EmoteTick) / 1000f, LookPitch(a), out pose))
+                    EmoteCatalog.Evaluate(
+                        a.Emote,
+                        (serverTickMs - a.EmoteTick) / 1000f,
+                        serverTickMs,
+                        LookPitch(a),
+                        a.Drunk,
+                        rightHandBusy: heldRemote != null,
+                        thighLen,
+                        shinLen,
+                        out pose))
                 {
                     if (pose.Right)
                     {
@@ -1167,12 +1185,33 @@ namespace SailwindCoop.Sync
                         leftWrist = pose.LeftWrist;
                     }
                     ik.SetBodyAccent(in pose.SpineAdd, in pose.HeadAdd, pose.ShrugLift);
-                    a.Rig.Loco?.SetEmoteLowerBody(pose.WeightShiftX, pose.KneeBounce, in pose.HipsAdd);
+                    a.Rig.Loco?.SetEmoteLowerBody(in pose);
+
+                    if (EmoteCatalog.IsBeatSynced(a.Emote) && !a.Sitting && !StepSignal.Swims(a.Hands))
+                    {
+                        float curPhase = AvatarEmoteMath.ComputeBeatPhase01(serverTickMs, EmoteCatalog.BeatPeriodMs(a.Emote));
+                        if (a.LastDanceEmote == a.Emote && a.LastDancePhase01 >= 0f)
+                        {
+                            AvatarEmoteMath.DetectDanceRhythmPulses(a.Emote, a.LastDancePhase01, curPhase, out bool dStep, out bool dClap);
+                            if (dStep) a.PendingDanceStep = true;
+                            if (dClap && !silent)
+                                a.ActionAudio.Play(a.Head != null ? a.Head : a.Go.transform, PlayerSoundKind.Clap, 0, 0, a.NetId);
+                        }
+                        a.LastDanceEmote = a.Emote;
+                        a.LastDancePhase01 = curPhase;
+                    }
+                    else
+                    {
+                        a.LastDanceEmote = EmoteId.None;
+                        a.LastDancePhase01 = -1f;
+                    }
                 }
                 else
                 {
                     ik.ClearBodyAccent();
                     a.Rig.Loco?.ClearEmoteLowerBody();
+                    a.LastDanceEmote = EmoteId.None;
+                    a.LastDancePhase01 = -1f;
                 }
                 emoteTookHand = rightEmote || leftEmote;
                 bool rightRelative = rightEmote, leftRelative = leftEmote;
