@@ -10,7 +10,7 @@ namespace SailwindCoop.Sync
             // reparent completes. A later item removal cannot unobserve it.
             if (state.PrefabIndex == PortablePumpTarget.Prefab && state.HolderNetId == 0 &&
                 state.Frame == CoordFrame.Boat && state.BoatIndex != BoatLocator.NoBoat &&
-                (KemyPortableBilgePump.Ready || KemyPortableBilgePump.HasKemyCompanion(item)))
+                KemyPortableBilgePump.HasKemyCompanion(item))
                 BoatDamageSync.Instance?.NotePortablePumpHull(state.BoatIndex);
         }
 
