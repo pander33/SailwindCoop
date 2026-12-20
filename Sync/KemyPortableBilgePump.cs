@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 using SailwindCoop.Net;
@@ -65,13 +64,10 @@ namespace SailwindCoop.Sync
         internal static bool IsPortableItem(ShipItem item)
             => item != null && item.GetPrefabIndex() == PortablePumpTarget.Prefab;
 
+        internal static bool IsKemyHandle(BilgePump handle) => HasKemyCompanion(MovableRoot(handle));
+
         internal static BilgePump[] FixedHandles(Transform boat)
-        {
-            var result = new List<BilgePump>();
-            foreach (var handle in boat.GetComponentsInChildren<BilgePump>(true))
-                if (handle != null && MovableRoot(handle) == null) result.Add(handle);
-            return result.ToArray();
-        }
+            => PortablePumpTarget.FixedRoster(boat.GetComponentsInChildren<BilgePump>(true), IsKemyHandle);
 
         internal static bool TryPlacement(ShipItem item, BilgePump handle, out Transform boat,
             out ushort index, out Vector3 axis, out float sign)
@@ -183,14 +179,21 @@ namespace SailwindCoop.Sync
         private static bool Permit(BilgePump handle, bool alwaysNotice, out bool guestPortable)
         {
             guestPortable = false;
-            var net = CoopBehaviour.Instance?.Net;
+            var coop = CoopBehaviour.Instance;
+            var net = coop?.Net;
             if (net == null || net.State != LinkState.Connected || net.Role == Role.None) return true;
             var item = MovableRoot(handle);
             bool guest = net.Role == Role.Client;
             bool tell = alwaysNotice || (handle != null && (handle.IsStickyClicked() || handle.IsCliked()));
-            if (!HasKemyCompanion(item))
+            bool portable = HasKemyCompanion(item);
+            if (!PortablePumpTarget.NativeUpdateAllowed(portable, coop.WorldGameplayPaused))
             {
-                if (item == null && tell && guest && !KemyFurnitureProtocol.CanExchange(net.HostModFeatures) &&
+                if (tell) Notice("The world is paused. The portable pump will work when it resumes.");
+                return false; // Before native rotation, stamina, water/food costs and drain.
+            }
+            if (!portable)
+            {
+                if (tell && guest && !KemyFurnitureProtocol.CanExchange(net.HostModFeatures) &&
                     BoatDamageSync.Instance?.CanUseLegacyFixedPump(handle) == false)
                 {
                     Notice("This boat's pump layout changed. Update the host before using its fixed pumps from a guest.");

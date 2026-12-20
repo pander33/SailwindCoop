@@ -1300,6 +1300,22 @@ namespace SailwindCoop.Net
         // every fixed slot is still the identical raw prefix. Once a mixed
         // hull has shown otherwise the unverified legacy map stays closed.
         internal static bool LegacySafe(bool negotiated, bool rawPrefixKnown) => negotiated || rawPrefixKnown;
+
+        internal static bool NativeUpdateAllowed(bool actualKemyPortable, bool paused)
+            => !actualKemyPortable || !paused;
+
+        // Preserve the actual legacy traversal, including third-party handles,
+        // unless a positively identified Kemy companion belongs to it.
+        internal static T[] FixedRoster<T>(T[] raw, Predicate<T> actualKemyPortable)
+        {
+            int first = Array.FindIndex(raw, actualKemyPortable);
+            if (first < 0) return raw;
+            var kept = new List<T>(raw.Length - 1);
+            for (int i = 0; i < first; ++i) kept.Add(raw[i]);
+            for (int i = first + 1; i < raw.Length; ++i)
+                if (!actualKemyPortable(raw[i])) kept.Add(raw[i]);
+            return kept.ToArray();
+        }
     }
 
     // Per-session observation. Removal does not attest what an earlier

@@ -44,10 +44,10 @@ namespace SailwindCoop.Sync
         {
             if (input <= 0f || Time.deltaTime <= 0f || !Ready || InteractionContext.Suppressed) return;
             var movable = KemyPortableBilgePump.MovableRoot(handle);
-            if (movable != null)
+            if (KemyPortableBilgePump.HasKemyCompanion(movable))
             {
-                if (KemyPortableBilgePump.IsPortableItem(movable)) RecordPortable(handle, movable, input);
-                return; // A movable item never reserves a fixed stock index.
+                RecordPortable(handle, movable, input);
+                return; // Only the Kemy portable pump leaves the legacy index map.
             }
             if (!_bindings.TryGetValue(handle, out var pump))
             {

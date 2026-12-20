@@ -55,6 +55,21 @@ namespace ProtocolSmoke
                 !PortablePumpTarget.TryCanonicalDrain(.12f, 0f, .0005f, out var observer) && observer == .12f &&
                 PortablePumpTarget.TryCanonicalDrain(.0001f, 20f, .0005f, out var dry) && dry == 0f,
                 "only credited positive work drains native water; observer motion applies no drain");
+            // Values are stand-ins for distinct native objects. Only the
+            // supplied actual companion witness can leave the stock map.
+            var stockAndOtherMod = new[] { "stock-A", "unrelated movable #498", "stock-B" };
+            Predicate<string> kemyWitness = handle => handle == "actual Kemy companion";
+            Check(ReferenceEquals(PortablePumpTarget.FixedRoster(stockAndOtherMod, kemyWitness), stockAndOtherMod),
+                "no actual Kemy leaves the same raw roster, including unrelated movable items and numeric slot overlap");
+            var mixed = new[] { "actual Kemy companion", stockAndOtherMod[0], stockAndOtherMod[1], stockAndOtherMod[2],
+                "actual Kemy companion" };
+            Check(PortablePumpTarget.FixedRoster(mixed, kemyWitness).SequenceEqual(stockAndOtherMod),
+                "two genuine portable handles alone leave the fixed roster; ordinary mod indices retain baseline order");
+            Check(!PortablePumpTarget.NativeUpdateAllowed(true, true) &&
+                PortablePumpTarget.NativeUpdateAllowed(true, false) &&
+                PortablePumpTarget.NativeUpdateAllowed(false, true),
+                "pause fence applies before native updates only to qualified Kemy portable handles");
+
             var history = new StockPumpLegacyHistory();
             history.ObserveMovable(10); // canonical placement arrives before any local stock probe
             history.ObserveMovable(11); // moved/removed from the first hull before the new client acts

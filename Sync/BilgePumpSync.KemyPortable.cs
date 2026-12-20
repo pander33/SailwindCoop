@@ -45,16 +45,14 @@ namespace SailwindCoop.Sync
             if (_stockProbeFrames.TryGetValue(boat, out int frame) && frame == Time.frameCount) return true;
             _stockProbe.Clear();
             hull.Boat.GetComponentsInChildren(true, _stockProbe);
-            // Old peers cache the raw traversal. Presence alone invalidates
-            // our proof of their ordering; we cannot infer a moved pump's old
-            // ordinal from the new local hierarchy, even if it is now last.
-            bool exact = _stockProbe.Count == hull.Pumps.Length;
-            for (int i = 0; exact && i < _stockProbe.Count; ++i)
-                exact = _stockProbe[i] == hull.Pumps[i].Handle;
+            // Only a positively identified Kemy portable pump was omitted
+            // from our raw map. Other modded handles retain baseline ordinal
+            // behavior, even if their own component list changes.
+            bool hasKemy = _stockProbe.Exists(KemyPortableBilgePump.IsKemyHandle);
             _stockProbe.Clear();
-            if (!exact) NotePortableHull(boat);
+            if (hasKemy) NotePortableHull(boat);
             else _stockProbeFrames[boat] = Time.frameCount;
-            return exact;
+            return !hasKemy;
         }
 
         private bool PeerUsesFixedPumpMap(NetPeer peer, bool host)
