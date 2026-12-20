@@ -97,9 +97,11 @@ namespace SailwindCoop.Sync
             return dx * dx + dy * dy + dz * dz;
         }
 
-        internal static bool IsStationaryPose(in PlayerPoseSample prev, byte prevEmote, in PlayerPoseSample cur, byte curEmote)
+        internal static bool IsStationaryPose(
+            in PlayerPoseSample prev, byte prevEmote, long prevEmoteTick,
+            in PlayerPoseSample cur, byte curEmote, long curEmoteTick)
         {
-            if (prevEmote != curEmote) return false;
+            if (prevEmote != curEmote || prevEmoteTick != curEmoteTick) return false;
             if (curEmote != 0 && !AvatarEmoteMath.IsLoopingRaw(curEmote)) return false;
             if (prev.Frame != cur.Frame || (cur.Frame == CoordFrame.Boat && prev.BoatIndex != cur.BoatIndex)) return false;
             if (prev.Crouch != cur.Crouch || prev.Hands != cur.Hands || prev.SitFlags != cur.SitFlags) return false;
@@ -122,13 +124,15 @@ namespace SailwindCoop.Sync
                 curTurnRate: cur.TurnRate);
         }
 
-        internal static bool IsStationaryKeepalive(in PlayerPoseSample prev, byte prevEmote, in PlayerPoseSample cur, byte curEmote)
+        internal static bool IsStationaryKeepalive(
+            in PlayerPoseSample prev, byte prevEmote, long prevEmoteTick,
+            in PlayerPoseSample cur, byte curEmote, long curEmoteTick)
         {
             long gapMs = cur.Tick - prev.Tick;
             if (gapMs <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs ||
                 gapMs > PlayerStreamPolicy.StationaryKeepaliveMaxGapMs)
                 return false;
-            return IsStationaryPose(in prev, prevEmote, in cur, curEmote);
+            return IsStationaryPose(in prev, prevEmote, prevEmoteTick, in cur, curEmote, curEmoteTick);
         }
     }
 }

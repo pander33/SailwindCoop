@@ -157,7 +157,7 @@ namespace SailwindCoop.Sync
             double localNow = _net.Clock.LocalTimeMs;
             double serverNow = localNow + _net.Clock.OffsetMs;
             bool stationaryKeepalive = a.HasLastRecvSample &&
-                PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, in sample, msg.Emote);
+                PlayerPoseSample.IsStationaryKeepalive(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
             if (stationaryKeepalive)
             {
                 a.Playback.ObserveIdle(sample.Tick, serverNow, localNow);
@@ -166,7 +166,7 @@ namespace SailwindCoop.Sync
             {
                 bool stationaryTail = a.HasLastRecvSample &&
                     sample.Tick - a.LastRecvSample.Tick <= PlayerStreamPolicy.StationaryKeepaliveMinGapMs &&
-                    PlayerPoseSample.IsStationaryPose(in a.LastRecvSample, (byte)a.Emote, in sample, msg.Emote);
+                    PlayerPoseSample.IsStationaryPose(in a.LastRecvSample, (byte)a.Emote, a.EmoteTick, in sample, msg.Emote, msg.EmoteTick);
                 a.Playback.Observe(sample.Tick, serverNow, localNow, stationaryTail, EstimateRelayThrottleMs(in sample));
             }
             if (!a.History.Push(sample)) return;
@@ -1185,7 +1185,11 @@ namespace SailwindCoop.Sync
                         leftWrist = pose.LeftWrist;
                     }
                     ik.SetBodyAccent(in pose.SpineAdd, in pose.HeadAdd, pose.ShrugLift);
-                    a.Rig.Loco?.SetEmoteLowerBody(in pose);
+                    if (a.Rig.Loco != null)
+                    {
+                        a.Rig.Loco.AnyEmoteActive = true;
+                        a.Rig.Loco.SetEmoteLowerBody(in pose);
+                    }
 
                     if (EmoteCatalog.IsBeatSynced(a.Emote) && !a.Sitting && !StepSignal.Swims(a.Hands))
                     {
@@ -1209,7 +1213,11 @@ namespace SailwindCoop.Sync
                 else
                 {
                     ik.ClearBodyAccent();
-                    a.Rig.Loco?.ClearEmoteLowerBody();
+                    if (a.Rig.Loco != null)
+                    {
+                        a.Rig.Loco.AnyEmoteActive = false;
+                        a.Rig.Loco.ClearEmoteLowerBody();
+                    }
                     a.LastDanceEmote = EmoteId.None;
                     a.LastDancePhase01 = -1f;
                 }

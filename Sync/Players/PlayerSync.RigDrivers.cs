@@ -59,6 +59,7 @@ namespace SailwindCoop.Sync
             public float VoiceYaw;
 
             public bool EmoteActive;
+            public bool AnyEmoteActive;
             public AvatarActionOverlays ActionOverlays;
 
             public bool Ready { get; private set; }
@@ -69,6 +70,7 @@ namespace SailwindCoop.Sync
 
             public bool IsStandingNeutral =>
                 Ready && _state.Initialized && !InWater && Grounded && !Lying && LyingBlend <= 0.005f &&
+                !EmoteActive && !AnyEmoteActive && _emoteFullLegsBlend <= 0.005f && Mathf.Abs(_emoteWeightShift) <= 0.002f &&
                 _state.SwimBlend <= 0.005f && _state.AirBlend <= 0.005f && Mathf.Abs(_state.LandingPos) <= 0.003f &&
                 _state.Crouch <= 0.01f && _state.Sit <= 0.005f &&
                 _state.LeanBack <= 0.005f && _state.LeanRail <= 0.005f &&
@@ -303,7 +305,7 @@ namespace SailwindCoop.Sync
                     DeckPitchDeg = DeckPitchDeg,
                     ChillFactor = ChillFactor,
                     StormBrace = StormBrace,
-                    SuppressIdleFidget = EmoteActive || (ActionOverlays != null && _overlay.Active),
+                    SuppressIdleFidget = EmoteActive || AnyEmoteActive || (ActionOverlays != null && _overlay.Active),
                     HipHeightM = _rig != null ? _rig.HipHeightAboveSolesM : 0.92f,
                     ThighLenM = _rig != null ? _rig.ThighLengthM : 0.42f,
                     ShinLenM = _rig != null ? _rig.ShinLengthM : 0.42f,

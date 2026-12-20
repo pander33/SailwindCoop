@@ -185,9 +185,18 @@ namespace SailwindCoop.Runtime
 
             GUI.DrawTexture(Centered(center, 2f * DeadZone, 2f * DeadZone), _seal);
             bool picked = _hover >= 0 && _hover < n;
-            string centerText = picked
-                ? WheelLabel(wheel[_hover])
-                : (EmoteCatalog.PageTitle(_page) + "\n" + (_page + 1) + "/" + EmoteCatalog.WheelPages.Length + " · RMB");
+            string centerText;
+            if (picked)
+            {
+                EmoteId hoveredId = wheel[_hover];
+                centerText = (EmoteCatalog.IsLooping(hoveredId) && CoopBehaviour.Instance?.Players?.ActiveLocalEmote == hoveredId)
+                    ? ("Stop\n" + EmoteCatalog.Label(hoveredId))
+                    : WheelLabel(hoveredId);
+            }
+            else
+            {
+                centerText = EmoteCatalog.PageTitle(_page) + "\n" + (_page + 1) + "/" + EmoteCatalog.WheelPages.Length + " · RMB";
+            }
             GUI.Label(Centered(center, 2f * DeadZone - 16f, 2f * DeadZone - 16f),
                 centerText,
                 picked ? _hintHot : _hint);

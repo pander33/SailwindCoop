@@ -130,7 +130,7 @@ namespace SailwindCoop.Sync
                 float emoteSecs = (tick - _emoteTick) / 1000f;
                 bool localLying = (hands & PlayerStateMsg.Lying) != 0;
                 bool localInWater = StepSignal.Swims(hands);
-                bool localGrounded = sitting || localLying || StepSignal.Ground(hands) != StepGround.None;
+                bool localGrounded = IsLocalGroundedForEmote(sitting, localLying, hands);
                 if (AvatarEmoteMath.ShouldCancelEmote(
                         _emote, emoteSecs, moveSpeed, sitting, _lastLocalCrouch, localLying, localInWater, localGrounded))
                     _emote = EmoteId.None;
@@ -245,6 +245,33 @@ namespace SailwindCoop.Sync
         private long _emoteTick;
         private float _localCheersAt = -99f;
         private float _lastCheersClinkAt = -99f;
+        private float _localAirborneSince = -1f;
+
+        /// <summary>Debounced grounded check so 1-frame pitching-deck flickers or unmatched step surfaces never kill dances.</summary>
+        private bool IsLocalGroundedForEmote(bool sitting, bool lying, byte stepBits)
+        {
+            if (sitting || lying)
+            {
+                _localAirborneSince = -1f;
+                return true;
+            }
+            bool ccGrounded = true;
+            try
+            {
+                CharacterController cc = Refs.charController;
+                if (cc != null && cc.enabled) ccGrounded = cc.isGrounded;
+            }
+            catch { }
+            bool groundedNow = ccGrounded || StepSignal.Ground(stepBits) != StepGround.None;
+            if (groundedNow)
+            {
+                _localAirborneSince = -1f;
+                return true;
+            }
+            float now = Time.unscaledTime;
+            if (_localAirborneSince < 0f) _localAirborneSince = now;
+            return (now - _localAirborneSince) < 0.22f;
+        }
 
         /// <summary>Шаг быстрее этого прерывает жест.</summary>
         private const float EmoteCancelSpeed = 0.6f;
@@ -359,7 +386,12 @@ namespace SailwindCoop.Sync
                 bool crouch = !sitting && IsLocalCrouching();
                 bool lying = LocalLyingWorld(out _, out _);
                 byte stepBits = StepSounds.SampleLocal();
-                if (sitting || crouch || lying || StepSignal.Swims(stepBits))
+                if (sitting || crouch)
+                {
+                    CoopBehaviour.Notice("Stand up first");
+                    return;
+                }
+                if (lying || StepSignal.Swims(stepBits))
                     return;
             }
             _emote = id;

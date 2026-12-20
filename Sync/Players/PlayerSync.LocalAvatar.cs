@@ -347,14 +347,7 @@ namespace SailwindCoop.Sync
 
             long nowTick = _net != null ? _net.Clock.ServerTick : (long)(Time.unscaledTime * 1000f);
             byte localStepBits = StepSounds.SampleLocal();
-            bool localCcGrounded = true;
-            try
-            {
-                CharacterController ccCheck = Refs.charController;
-                if (ccCheck != null && ccCheck.enabled) localCcGrounded = ccCheck.isGrounded;
-            }
-            catch { }
-            bool localGrounded = sitting || lying || localCcGrounded || StepSignal.Ground(localStepBits) != StepGround.None;
+            bool localGrounded = IsLocalGroundedForEmote(sitting, lying, localStepBits);
             if (_emote != EmoteId.None)
             {
                 float emoteSecs = (nowTick - _emoteTick) / 1000f;
@@ -509,12 +502,20 @@ namespace SailwindCoop.Sync
                         leftWrist = emotePose.LeftWrist;
                     }
                     ik.SetBodyAccent(in emotePose.SpineAdd, in emotePose.HeadAdd, emotePose.ShrugLift);
-                    a.Rig.Loco?.SetEmoteLowerBody(in emotePose);
+                    if (a.Rig.Loco != null)
+                    {
+                        a.Rig.Loco.AnyEmoteActive = true;
+                        a.Rig.Loco.SetEmoteLowerBody(in emotePose);
+                    }
                 }
                 else
                 {
                     ik.ClearBodyAccent();
-                    a.Rig.Loco?.ClearEmoteLowerBody();
+                    if (a.Rig.Loco != null)
+                    {
+                        a.Rig.Loco.AnyEmoteActive = false;
+                        a.Rig.Loco.ClearEmoteLowerBody();
+                    }
                 }
                 emoteTookHand = rightEmote || leftEmote;
 

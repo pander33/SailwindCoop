@@ -542,9 +542,9 @@ namespace SailwindCoop.Sync
                     float liftR = Math.Max(0f, -(float)Math.Sin(halfRad));
                     float kickAccent = Math.Max(0f, (float)Math.Sin(barRad - 0.4f));
 
-                    // Classic sailor hornpipe: folded arms across chest with lively bounce, opening slightly on bar accent
-                    var jigRight = new AvatarPoseMath.Vec3(-0.26f + 0.06f * kickAccent, -0.02f + 0.06f * hop, 0.34f);
-                    var jigLeft = new AvatarPoseMath.Vec3(-0.24f + 0.06f * kickAccent, -0.10f + 0.06f * hop, 0.29f);
+                    // Classic sailor hornpipe: folded arms across mid-chest with lively bounce, opening slightly on bar accent
+                    var jigRight = new AvatarPoseMath.Vec3(-0.26f + 0.06f * kickAccent, -0.18f + 0.06f * hop, 0.34f);
+                    var jigLeft = new AvatarPoseMath.Vec3(-0.24f + 0.06f * kickAccent, -0.26f + 0.06f * hop, 0.29f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in jigRight, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in jigLeft, loopEnv);
@@ -601,8 +601,8 @@ namespace SailwindCoop.Sync
                     float kneeDip = 0.25f + 0.75f * slapWave;
 
                     // Alternate clapping in front of chest and slapping thighs/knees
-                    var clapPos = new AvatarPoseMath.Vec3(-0.24f + 0.18f * (1f - clapWave), 0.08f + 0.05f * clapWave, 0.54f);
-                    var slapPos = new AvatarPoseMath.Vec3(0.08f, -0.34f, 0.34f);
+                    var clapPos = new AvatarPoseMath.Vec3(-0.24f + 0.18f * (1f - clapWave), -0.06f + 0.05f * clapWave, 0.52f);
+                    var slapPos = new AvatarPoseMath.Vec3(0.06f, -0.54f, 0.36f);
                     var armTarget = AvatarPoseMath.Vec3.Lerp(in clapPos, in slapPos, slapWave);
 
                     pose.Right = pose.Left = true;
@@ -742,9 +742,9 @@ namespace SailwindCoop.Sync
                 case EmoteId.Bow:
                 {
                     float bEnv = Envelope(t, duration, 0.36f, 0.44f);
-                    // Right arm sweeps smoothly across chest; left arm opens gracefully back/outward
-                    var rightChest = new AvatarPoseMath.Vec3(-0.24f, -0.06f, 0.36f);
-                    var leftOpen = new AvatarPoseMath.Vec3(0.42f, -0.34f, -0.10f);
+                    // Right arm sweeps smoothly across mid-chest; left arm opens gracefully back/outward
+                    var rightChest = new AvatarPoseMath.Vec3(-0.24f, -0.20f, 0.35f);
+                    var leftOpen = new AvatarPoseMath.Vec3(0.42f, -0.38f, -0.10f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in rightChest, bEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in leftOpen, bEnv);
@@ -792,9 +792,9 @@ namespace SailwindCoop.Sync
                 case EmoteId.CrossedArms:
                 {
                     float breathe = (float)Math.Sin(t * 1.5f);
-                    // Staggered Y/Z so forearms stack cleanly in front of bulky coats with zero interpenetration
-                    var rFold = new AvatarPoseMath.Vec3(-0.28f, -0.01f + 0.008f * breathe, 0.34f);
-                    var lFold = new AvatarPoseMath.Vec3(-0.26f, -0.09f + 0.008f * breathe, 0.29f);
+                    // Staggered Y/Z at mid-chest height so forearms stack cleanly in front of bulky coats
+                    var rFold = new AvatarPoseMath.Vec3(-0.28f, -0.18f + 0.008f * breathe, 0.34f);
+                    var lFold = new AvatarPoseMath.Vec3(-0.26f, -0.26f + 0.008f * breathe, 0.29f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in rFold, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in lFold, loopEnv);
@@ -812,8 +812,8 @@ namespace SailwindCoop.Sync
                 case EmoteId.HandsOnHips:
                 {
                     float breathe = (float)Math.Sin(t * 1.5f);
-                    // Placed cleanly on outer waist above the belt ellipse so hands never clip belt items or coat ribs
-                    var hipGrip = new AvatarPoseMath.Vec3(0.06f, -0.35f + 0.008f * breathe, 0.08f);
+                    // Placed cleanly on outer waist just above the belt ellipse so knuckles rest at hip level
+                    var hipGrip = new AvatarPoseMath.Vec3(-0.02f, -0.48f + 0.008f * breathe, 0.06f);
                     pose.Right = pose.Left = true;
                     pose.RightArm = AvatarPoseMath.Vec3.Lerp(in restRight, in hipGrip, loopEnv);
                     pose.LeftArm = AvatarPoseMath.Vec3.Lerp(in restLeft, in hipGrip, loopEnv);
