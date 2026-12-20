@@ -14,8 +14,11 @@ namespace SailwindCoop.Sync
         private const string SpawnerType = "KemyFurniture.ShopStallInjection";
         private static bool _applied;
 
-        internal static void TryInstall(Harmony harmony, PluginInfo plugin)
+        // Return the verified loaded assembly even when the optional shop
+        // transpiler cannot apply. Other adapters can share this startup proof.
+        internal static void TryInstall(Harmony harmony, PluginInfo plugin, out Assembly releasedAssembly)
         {
+            releasedAssembly = null;
             if (plugin == null) return;
             MethodInfo target = null;
             MethodInfo patch = null;
@@ -32,6 +35,7 @@ namespace SailwindCoop.Sync
                     Warn("the loaded Furniture plugin is not the verified 1.8.0 build");
                     return;
                 }
+                releasedAssembly = assembly;
 
                 patch = AccessTools.DeclaredMethod(typeof(KemyShopMeshPatch), nameof(UseSharedPreviewMesh));
                 var type = assembly.GetType(SpawnerType);
