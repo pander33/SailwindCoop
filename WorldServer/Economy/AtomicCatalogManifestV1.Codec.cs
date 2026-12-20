@@ -51,6 +51,22 @@ namespace SailwindCoop.WorldServer
             }
         }
 
+        // Identity-only promotion is licensed by the canonical bytes, not by an
+        // installed provider's claim. In ACM1 schema 2 the one excluded field
+        // follows the two words and the length-prefixed canonical ASCII build.
+        internal bool IsEquivalentExceptRevision(AtomicCatalogManifestV1 other)
+        {
+            if (other == null || GameBuild != other.GameBuild || _encoded.Length != other._encoded.Length)
+                return false;
+            int revisionOffset = sizeof(uint) + sizeof(int) + sizeof(ushort) + GameBuild.Length;
+            for (int i = 0; i < _encoded.Length; ++i)
+            {
+                if (i >= revisionOffset && i < revisionOffset + sizeof(int)) continue;
+                if (_encoded[i] != other._encoded[i]) return false;
+            }
+            return true;
+        }
+
         // A stopped-world reader can validate existing declarations without a loaded plugin.
         // This is NOT a source of startup authorization: before quoting, a host must
         // independently compile its installed providers and match the selected generation.
