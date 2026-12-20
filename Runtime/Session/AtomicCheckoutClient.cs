@@ -34,6 +34,16 @@ namespace SailwindCoop.Runtime
             var timer = Stopwatch.StartNew(); milliseconds = monotonicMilliseconds ?? (() => timer.ElapsedMilliseconds);
         }
         bool Current => !invalid && admitted();
+        internal bool RouteIsCurrent => Current;
+        // Internal projections for a domain presenter. Never export its action ticket
+        // or let the presenter alter the live journal without the exact core transition.
+        internal bool TryReadCurrentJournal(out J.State state)
+        {
+            state = null;
+            return Current && journal.TryRead(out state) && (state == null || state.Stream.Equals(scope));
+        }
+        internal bool QuoteIsCurrent(W.Key key) => Current && quote != null && quote.K.Equals(key) && milliseconds() < deadline;
+        internal void DisarmQuote() => ForgetQuote();
         internal void EndRoute() { invalid = true; ForgetQuote(); head = null; headNonce = Guid.Empty; }
         void ForgetQuote() { preparedHere = default(W.Key); quote = null; deadline = 0; }
         internal W.Frame GetHead()
