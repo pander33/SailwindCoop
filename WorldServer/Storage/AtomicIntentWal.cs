@@ -78,9 +78,16 @@ namespace SailwindCoop.WorldServer
             RowPrefix + epoch.ToString("x16", CultureInfo.InvariantCulture) + "-" + lineage.ToString("N") + "-";
         private static string RowKey(AtomicIntentKey k) => Prefix(k.WorldEpoch, k.Lineage) + k.Actor.ToString("N");
 
-        private void ValidateCurrentCheckpoint(WorldDatabase db)
+        internal bool HasCurrentOpenIntentForCatalogPromotion()
+        {
+            lock (_tx.SyncRoot) return ValidateCurrentCheckpoint(Db);
+        }
+
+        private bool ValidateCurrentCheckpoint(WorldDatabase db)
         {
             var history = LineageCuts(db);
+            Guid active = ReadLineage(db);
+            bool hasOpen = false;
             if (!Guid.TryParse(db.WorldId, out var world) || world == Guid.Empty || db.WorldEpoch == 0) throw AtomicIntentCodec.Bad();
             string epochPrefix = RowPrefix + db.WorldEpoch.ToString("x16", CultureInfo.InvariantCulture) + "-";
             foreach (var kv in db.Sidecars)
@@ -103,10 +110,12 @@ namespace SailwindCoop.WorldServer
                 {
                     if (!_domains.TryGetValue(row.Open.Kind, out var reducer)) throw AtomicIntentCodec.Bad();
                     reducer.ValidateOpen(row.Open.Key, row.Open.Request, row.Open.Terms);
+                    hasOpen |= lineage == active;
                 }
                 if (row.ClosedKind != 0 && !_domains.ContainsKey(row.ClosedKind))
                     throw new InvalidDataException("Required atomic domain schema is unavailable for this checkpoint.");
             }
+            return hasOpen;
         }
 
         private AtomicStreamRow ReadRow(AtomicIntentKey k) => Db.Sidecars.TryGetValue(RowKey(k), out var bytes)
