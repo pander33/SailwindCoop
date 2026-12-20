@@ -61,9 +61,12 @@ namespace SailwindCoop.WorldServer
                     continue;
                 if (generation >= long.MaxValue - 1)
                     throw new InvalidDataException("There is no remaining checkpoint generation number.");
-                // A failed attempt can leave a later staged generation. It
-                // is not a retained cut unless a published pointer names it.
-                if (generation > current.Generation) continue;
+                // A failed attempt can leave a later staged generation. A
+                // successful promotion would make it look like retained
+                // history on the next pass. Do not select, move or delete it.
+                if (generation > current.Generation)
+                    throw new InvalidDataException("A newer generation " + generation +
+                        " is not published. Verify and resolve the abandoned checkpoint stage offline before promotion.");
                 if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0 ||
                     !TryLoadFromManifestPointerCore(_worldDir, Path.Combine(dir, "manifest.json"),
                         out var db, out _, out var entry, allowPointerBackup: false) ||

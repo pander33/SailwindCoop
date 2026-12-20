@@ -26,11 +26,14 @@ namespace SailwindCoop.WorldServer
             return ReadSnapshotLocked(stopped, config, includeCatalogEvidence: false);
         }
 
-        internal static Snapshot ReadSnapshotLocked(CheckpointWriter stopped, ServerConfig config, bool includeCatalogEvidence)
+        internal static Snapshot ReadSnapshotLocked(CheckpointWriter stopped, ServerConfig config,
+            bool includeCatalogEvidence, string expectedManifestFingerprint = null)
         {
             string worldDir = stopped.RequireStoppedWorldLease();
             if (!CheckpointWriter.TryLoadCurrentValidReadOnly(worldDir, out var db, out var savedReceipts, out var manifest))
                 throw new InvalidDataException("Cannot verify current world checkpoint and its catalog dependencies. Recover the stopped world explicitly before exporting.");
+            if (expectedManifestFingerprint != null && manifest.DurableFingerprint() != expectedManifestFingerprint)
+                throw new InvalidDataException("The selected closed checkpoint manifest or operation cut has changed.");
             if (string.IsNullOrEmpty(db.WorldId) || !string.Equals(db.WorldId, manifest.WorldId, StringComparison.Ordinal) ||
                 db.WorldEpoch == 0 || db.LastOperationId != manifest.LastOperationId || db.ServerTick != manifest.ServerTick)
                 throw new InvalidDataException("World identity or operation watermark does not match the current checkpoint.");

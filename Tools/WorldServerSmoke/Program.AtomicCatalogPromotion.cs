@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using SailwindCoop.Net;
@@ -15,6 +16,8 @@ internal static partial class Program
             () => TestEquivalentCatalogPromotion(root));
         Test("Stopped catalog rejects stale cuts, missing planners, changed declarations and lost retained packs",
             () => TestStoppedCatalogPromotionRefusals(root));
+        Test("Stopped catalog refuses both partial and complete abandoned generation stages",
+            () => TestAbandonedCatalogPromotionStages(root));
         Test("Stopped catalog leaves unresolved atomic intents and uncheckpointed journal ancestry untouched",
             () => TestStoppedCatalogPendingRefusals(root));
     }
@@ -88,7 +91,7 @@ internal static partial class Program
                 Assert((OperationReceiptStatus)wallet.Status == OperationReceiptStatus.Applied, "Ordinary receipt also exists.");
             }
             Checkpoint = cp.WriteCheckpoint(db, receipts.Snapshot());
-            Cut = new AtomicCatalogPromotion.ClosedCut(world, db.WorldEpoch, Lineage, Checkpoint.Generation, Checkpoint.LastOperationId);
+            Cut = new AtomicCatalogPromotion.ClosedCut(world, db.WorldEpoch, Lineage, Checkpoint);
             Balance = sailor.Currencies[0];
 
             if (state == PromotionCase.CheckpointBehind)
@@ -164,7 +167,7 @@ internal static partial class Program
             originalState.Sidecars.Where(row => row.Key != AtomicCatalogCheckpoint.SidecarKey)
                 .All(row => db.Sidecars.TryGetValue(row.Key, out var saved) && saved.SequenceEqual(row.Value)),
             "Not a single non-catalog sidecar, including the typed receipt, changed a byte.");
-        var next = new AtomicCatalogPromotion.ClosedCut(f.Cut.WorldId, f.Cut.Epoch, f.Cut.Lineage, upgraded.Generation, f.Cut.OperationId);
+        var next = new AtomicCatalogPromotion.ClosedCut(f.Cut.WorldId, f.Cut.Epoch, f.Cut.Lineage, upgraded);
         Assert(AtomicCatalogPromotion.RequireSelectedProviders(f.WorldDir, next, PromotionRegistry(3)).Pin == f.Candidate.Pin,
             "A fresh installed registry matches the new selection.");
         var published = PromotionFiles(f.WorldDir);
@@ -182,9 +185,14 @@ internal static partial class Program
     {
         var f = new CatalogPromotionFixture(root, PromotionCase.Closed);
         var before = PromotionFiles(f.WorldDir);
-        var stale = new AtomicCatalogPromotion.ClosedCut(f.Cut.WorldId, f.Cut.Epoch, Guid.NewGuid(), f.Cut.Generation, f.Cut.OperationId);
+        var stale = new AtomicCatalogPromotion.ClosedCut(f.Cut.WorldId, f.Cut.Epoch, Guid.NewGuid(), f.Checkpoint);
         RefuseCatalogClosure(() => AtomicCatalogPromotion.PromoteEquivalentRevision(f.WorldDir, stale, Ref(f.Candidate),
             PromotionRegistry(3)), "cut has changed");
+        var replacedManifest = GenerationManifest.FromJson(f.Checkpoint.ToJson());
+        replacedManifest.SidecarsSha256 = new string('b', 64);
+        var substituted = new AtomicCatalogPromotion.ClosedCut(f.Cut.WorldId, f.Cut.Epoch, f.Cut.Lineage, replacedManifest);
+        RefuseCatalogClosure(() => AtomicCatalogPromotion.PromoteEquivalentRevision(f.WorldDir, substituted, Ref(f.Candidate),
+            PromotionRegistry(3)), "manifest or operation cut has changed");
         RefuseCatalogClosure(() => AtomicCatalogPromotion.RequireSelectedProviders(f.WorldDir, f.Cut,
             new AtomicCatalogRegistryV1("1.0.5", 2, new AtomicProviderDependency("vanilla", 1))), "Missing selected atomic provider");
         RefuseCatalogClosure(() => AtomicCatalogPromotion.PromoteEquivalentRevision(f.WorldDir, f.Cut, Ref(f.Candidate),
@@ -209,6 +217,39 @@ internal static partial class Program
             "Current detached inspection does not need a different generation's packs.");
         RefuseCatalogClosure(() => f.Promote(), "content/1.pack");
         AssertNoPromotionWrites(f.WorldDir, afterLoss);
+    }
+
+    private static void TestAbandonedCatalogPromotionStages(string root)
+    {
+        foreach (bool complete in new[] { false, true })
+        {
+            var f = new CatalogPromotionFixture(root, PromotionCase.Closed);
+            string stage = Path.Combine(f.WorldDir, "generations",
+                (f.Checkpoint.Generation + 1).ToString("D6", CultureInfo.InvariantCulture));
+            if (complete)
+            {
+                using var writer = new CheckpointWriter(f.WorldDir);
+                writer.AcquireWorldLock();
+                Assert(writer.TryLoadLatestValid(out var db, out var receipts, out var old), "Published fixture is readable.");
+                writer.LoadCheckpointTemplate(old);
+                db.Sidecars[AtomicCatalogCheckpoint.SidecarKey] = AtomicCatalogCheckpoint.Encode(3, Ref(f.Candidate));
+                writer.BeforeCurrentManifestPublishForTest = () => throw new IOException("Synthetic unpublished checkpoint");
+                RefuseCatalogClosure(() => writer.WriteCheckpoint(db, receipts), "Synthetic unpublished checkpoint");
+                Assert(File.Exists(Path.Combine(stage, "manifest.json")), "Complete candidate files were saved before the failure.");
+            }
+            else
+            {
+                Directory.CreateDirectory(stage);
+                File.WriteAllBytes(Path.Combine(stage, "world-state.bin"), new byte[] { 1, 2, 3 });
+            }
+
+            var before = PromotionFiles(f.WorldDir);
+            Assert(AtomicCatalogPromotion.InspectSelected(f.WorldDir, f.Cut).Pin == f.Active.Pin,
+                "An abandoned stage is not the published selection.");
+            RefuseCatalogClosure(() => f.Promote(), "abandoned checkpoint stage");
+            AssertNoPromotionWrites(f.WorldDir, before);
+            Assert(Directory.Exists(stage), "Promotion must not automatically clean up an abandoned stage.");
+        }
     }
 
     private static void TestStoppedCatalogPendingRefusals(string root)

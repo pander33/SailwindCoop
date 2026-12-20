@@ -45,6 +45,9 @@ namespace SailwindCoop.WorldServer
             return SimpleJson.SerializeObject(dict);
         }
 
+        internal string DurableFingerprint() =>
+            CheckpointWriter.ComputeSha256Hex(Encoding.UTF8.GetBytes(ToJson()));
+
         public static GenerationManifest FromJson(string json)
         {
             var map = SimpleJson.ParseObject(json);

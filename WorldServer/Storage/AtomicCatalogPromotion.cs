@@ -15,9 +15,13 @@ namespace SailwindCoop.WorldServer
                 internal readonly Guid WorldId, Lineage;
                 internal readonly ulong Epoch, OperationId;
                 internal readonly long Generation;
-                internal ClosedCut(Guid worldId, ulong epoch, Guid lineage, long generation, ulong operationId)
+                internal readonly string ManifestFingerprint;
+                internal ClosedCut(Guid worldId, ulong epoch, Guid lineage, GenerationManifest verified)
                 {
-                    WorldId = worldId; Epoch = epoch; Lineage = lineage; Generation = generation; OperationId = operationId;
+                    if (verified == null) throw new ArgumentNullException(nameof(verified));
+                    WorldId = worldId; Epoch = epoch; Lineage = lineage;
+                    Generation = verified.Generation; OperationId = verified.LastOperationId;
+                    ManifestFingerprint = verified.DurableFingerprint();
                 }
             }
 
@@ -79,7 +83,10 @@ namespace SailwindCoop.WorldServer
             {
                 // No operator configuration is read or written. Replay is detached
                 // and any tail bars promotion; the exact world is identified below.
-                var cut = PortableWorldTransfer.ReadSnapshotLocked(stopped, new ServerConfig { WorldId = "" }, includeCatalogEvidence: true);
+                if (expected.ManifestFingerprint == null)
+                    throw new InvalidDataException("A verified observed checkpoint is required for catalog selection.");
+                var cut = PortableWorldTransfer.ReadSnapshotLocked(stopped, new ServerConfig { WorldId = "" },
+                    includeCatalogEvidence: true, expectedManifestFingerprint: expected.ManifestFingerprint);
                 var db = cut.Database;
                 if (!AtomicCatalogCheckpoint.IsRequired(db.RequiredDurableFeatures))
                     throw new InvalidDataException("This world does not use a marked atomic catalog checkpoint.");
