@@ -107,12 +107,21 @@ namespace SailwindCoop.Sync
                     }
 
             string local = ReadKemyBundle(localPlugin);
-            const string install = "Put the official kemyfurnitureassets file next to KemyFurniture.dll, restart Sailwind, and rejoin.";
+            const string install = "Put the official kemyfurnitureassets file next to KemyFurniture.dll, restart Sailwind, then rejoin the same host from Co-op.";
             const string prefix = "Kemy's Furniture: ";
             if (matches == 1 && hostEvidence == BundleMissing)
             {
                 needsChoice = true;
                 return prefix + "the host is missing its furniture asset file. The host should reinstall the matching package, restart Sailwind, and reopen the same world.";
+            }
+            if (matches != 1 || !ValidKemyBundleEvidence(hostEvidence))
+            {
+                // Older hosts send no proof. Do not insert a new wait into the
+                // original join even when local on-disk files look incomplete.
+                const string unreported = "the host did not provide verifiable furniture asset information.";
+                return prefix + unreported + (local == BundleMissing
+                    ? " Your furniture asset file is missing. " + install
+                    : " Use the same official package on both games. Older Co-op hosts do not report this check.");
             }
             if (local == BundleMissing)
             {
@@ -121,8 +130,6 @@ namespace SailwindCoop.Sync
             }
             if (local == BundleUnknown)
                 return prefix + "your furniture asset file could not be verified. " + install;
-            if (matches != 1 || !ValidKemyBundleEvidence(hostEvidence))
-                return prefix + "the host did not provide verifiable furniture asset information. Use the same official package on both games. Older Co-op hosts do not report this check.";
             if (!string.Equals(hostEvidence, local, StringComparison.Ordinal))
             {
                 needsChoice = true;
@@ -144,6 +151,7 @@ namespace SailwindCoop.Sync
         private static string ReadKemyBundle(LoadedPlugin plugin)
         {
             if (plugin == null || !Same(plugin.Guid, KemyFurnitureGuid)) return BundleMissing;
+            if (plugin.Version != "1.8.0") return BundleUnknown;
             try
             {
                 if (string.IsNullOrEmpty(plugin.Location) || !Path.IsPathRooted(plugin.Location)) return BundleUnknown;

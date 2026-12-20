@@ -781,7 +781,10 @@ namespace SailwindCoop.Sync
         private static LoadedPlugin LoadedKemyAssembly()
         {
             if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ModCatalog.KemyFurnitureGuid, out var info)) return null;
-            var plugin = new LoadedPlugin { Guid = ModCatalog.KemyFurnitureGuid };
+            var plugin = new LoadedPlugin
+            {
+                Guid = ModCatalog.KemyFurnitureGuid, Version = info?.Metadata?.Version?.ToString() ?? "",
+            };
             try { plugin.Location = info?.Instance != null ? info.Instance.GetType().Assembly.Location : ""; }
             catch (NotSupportedException) { }
             return plugin;

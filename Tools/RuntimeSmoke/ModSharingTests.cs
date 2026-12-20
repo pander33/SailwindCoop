@@ -126,8 +126,11 @@ internal static class ModSharingTests
             Assert(mismatchWaits && mismatch.Contains("differs") && !mismatch.Contains(vendorDir) && !mismatch.Contains(row.Value),
                 "mismatch gives repair guidance, not private file paths/metadata");
             File.Delete(localBundle);
-            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out _).Contains("your furniture asset file is missing"),
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out bool newHostWaits).Contains("your furniture asset file is missing") && newHostWaits,
                 "unrelated root copy must not look like the loaded DLL's own asset file");
+            Assert(ModCatalog.KemyPackageAdvisory(list, new ModSetting[0], b, out bool legacyHostWaits)
+                .Contains("Your furniture asset file is missing") && !legacyHostWaits,
+                "legacy omission cannot create a new wait even if the local disk changed after launch");
             File.Copy(hostBundle, localBundle);
             Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out _) == null, "corrected bundle matches after retry");
             File.Delete(hostBundle);
@@ -150,6 +153,9 @@ internal static class ModSharingTests
                 "package proof is not a simulation setting");
             Assert(ModCatalog.Compare(list, client, new[] { b }).Single().Kind == ModDiffKind.Different,
                 "matching assets cannot suppress a DLL version mismatch");
+            Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row }, b, out bool oldKemyWaits)
+                .Contains("could not be verified") && !oldKemyWaits,
+                "a different unqualified Kemy release is not compared by assuming where it loads assets");
             Assert(ModCatalog.KemyPackageAdvisory(list, new[] { row, row }, b, out _).Contains("did not provide"),
                 "duplicate proof is unverified");
             row.Value = "bad";
